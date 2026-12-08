@@ -1,5 +1,5 @@
 // split: ]TS.;]Vm.
-// A compiler-shaped program, interpreter form (docs/design/SHIFT-5.md 2.6): the type system describes classes, fields with default
+// A compiler-shaped program, interpreter form: the type system describes classes, fields with default
 // values (`object`: boxed numbers and strings) and methods; the work side runs them: frames that refer to their caller and to the
 // method they run, instances whose field values are `object`s (numbers, strings, other instances), and errors that carry the frame
 // they were raised in. Each call's frame and the objects it made are let go when it returns. SplitChecks checks the split.

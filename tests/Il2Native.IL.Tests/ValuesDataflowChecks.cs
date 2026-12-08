@@ -5,7 +5,7 @@ using Il2Native.IL.Reach.Dataflow;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Values inside the whole-program fixed point (docs/design/SHIFT-6.md 1.2, 2.2, 2.7, 6.3), tests 770-779: small
+/// <summary>Values inside the whole-program fixed point, tests 770-779: small
 /// programs against the framework, reached by the engine with its monotonicity check on (in log mode, so that every
 /// violation is seen). Each fact has a negative twin, where the fact does not hold and .NET's error path stays. What each asserts:
 /// <list type="bullet">
@@ -113,7 +113,7 @@ static class ValuesDataflowChecks
         c.True("777 the callee is marked and live", top.Live("Program.Never("));
 
         // 778: canonical filters. The importer makes each instantiation's body here (Is<Dog>, Is<string>), so the proofs it
-        // gives are of exact types and must be the true ones; a canonical target (shared code, shift 4's universal canon and
+        // gives are of exact types and must be the true ones; a canonical target (shared code, the universal canon and
         // the run-time types over it) is never proved, whatever the operand
         var canon = Reach(fw, "v778", Program("f778_values_canonical_filters.cs"));
         c.Eq("778 Is<Dog>(a Dog) proved, Is<string>(a Dog) kept", string.Join(",", canon.CastsIn("Program.Is<Dog>").Concat(canon.CastsIn("Program.Is<string>"))), "True,False");

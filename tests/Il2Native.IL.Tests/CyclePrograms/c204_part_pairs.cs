@@ -1,5 +1,5 @@
 // live: 0
-// A part and its owner (MEMORY-IR 5.2): the owner holds the part in a field, and the part refers back to its owner.
+// A part and its owner: the owner holds the part in a field, and the part refers back to its owner.
 // The back reference is not counted while the part is in its owner's slot and nothing else holds it; a holder of the
 // part keeps the owner alive, as .NET's does through the back reference; and when the part leaves the slot, or goes to
 // another owner, nothing is freed early or left. The finalizers (of the owners; a part has none) say what was freed.

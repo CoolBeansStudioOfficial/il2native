@@ -1,4 +1,4 @@
-// Takes (docs/design/SHIFT-2.md 2.4, piece moves): a load of a slot that is overwritten before anything can read the
+// Takes: a load of a slot that is overwritten before anything can read the
 // slot again moves the slot's count into the loaded value (MethodPlan.Loads[load] = Take) and the overwrite releases
 // nothing (Stores[store] = InitAfterTake). Push-front on a static (frames bigdrop's `new Item { Next = s_world };
 // s_world = it`, with calls and throwing operations between the load and the overwrite) and on a field, then a drop of

@@ -8,7 +8,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Exports (SPEC 6.2): a static method marked [UnmanagedCallersOnly(EntryPoint = "name")] in the program's assembly
+// Exports (SPEC 11.1.2): a static method marked [UnmanagedCallersOnly(EntryPoint = "name")] in the program's assembly
 // becomes a WASM export of that name, its parameters and result WASM numbers. No exception crosses an export: the
 // export is wrapped, an exception that escapes it is reported through the host's exception-report import (type,
 // message, stack trace: Rt.ReportUnhandled) and the export returns its failure value (zero).

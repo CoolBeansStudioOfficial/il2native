@@ -1,4 +1,4 @@
-// A module's network (SPEC section 8: every module gets HTTP and WebSockets as .NET's browser target does): the
+// A module's network (SPEC section 10: every module gets HTTP and WebSockets as .NET's browser target does): the
 // il2native.http_* imports of System.Net.Http's browser handler (src/Il2Native/Upstream/System.Net.Http/Boundary/
 // BrowserHttpInterop.cs) and the il2native.ws_* imports of System.Net.WebSockets.Client's browser WebSocket
 // (src/Il2Native/Upstream/System.Net.WebSockets.Client/Boundary/BrowserWebSocketInterop.cs), over the global fetch and

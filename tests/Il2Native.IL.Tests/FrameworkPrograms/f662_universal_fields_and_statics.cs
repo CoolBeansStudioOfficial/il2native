@@ -1,4 +1,4 @@
-// Universal shared code (docs/design/SHIFT-4.md 2.2): a template with two fields of T, a static method over ref T (its context from the
+// Universal shared code: a template with two fields of T, a static method over ref T (its context from the
 // runtime-determined lookup), constrained ToString/GetHashCode/Equals and `is` patterns on T, run for a struct with a counted string and for int.
 using System;
 public struct Point { public int X, Y; public string? Tag; public override string ToString() => $"({X},{Y},{Tag})"; }

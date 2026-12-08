@@ -1,5 +1,5 @@
-// Type.GetMethod("name") with a constant name and with a name that flows in as an argument (SPEC 6.6; docs/design/SHIFT-6.md
-// 6.5): the methods of that name are kept and callable, the others are not asked for. As .NET.
+// Type.GetMethod("name") with a constant name and with a name that flows in as an argument (SPEC 4.3):
+// the methods of that name are kept and callable, the others are not asked for. As .NET.
 using System;
 using System.Reflection;
 

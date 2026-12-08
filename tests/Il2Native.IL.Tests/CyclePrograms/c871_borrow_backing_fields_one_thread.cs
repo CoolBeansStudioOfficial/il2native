@@ -1,5 +1,5 @@
 // live: 1
-// B12 (shift-5-b12 115625): c870's program, and one thread started (it touches none of the containers). Borrows' proof 2
+// c870's program, and one thread started (it touches none of the containers). Borrows' proof 2
 // decides these reads now: before the token proof they flip ("Thread"), with it FindValue's hold again (the dictionary's
 // tokens are Main's alone). The output is .NET's, the thread's line before the sum; every object is freed but the lambda's
 // cached closure singleton, which a static holds (live: 1).

@@ -1,4 +1,4 @@
-// The .NET oracle for live objects per type at exit (docs/MEMORY-IR.md 9.2), as a startup hook:
+// The .NET oracle for live objects per type at exit, as a startup hook:
 //   DOTNET_STARTUP_HOOKS=<path>/il-live-oracle.dll IL2NATIVE_LIVE_OUT=live.json <program>
 // The hook runs the program's entry point itself (at ProcessExit the runtime no longer delivers its events), then:
 // GC.Collect, WaitForPendingFinalizers, GC.Collect, and the runtime's heap walk: an EventPipe session of the runtime's

@@ -9,7 +9,7 @@ using Mem = Il2Native.IL.Memory;
 
 namespace Il2Native.IL.Plugins;
 
-/// <summary>What a plugin pass reads and changes (version 8, docs/PLUGINS.md). The analyses are those of the build's
+/// <summary>What a plugin pass reads and changes (version 8). The analyses are those of the build's
 /// own reach and solve, over the IR the compile imports (each method's body after the constant propagation's facts):
 /// a plugin reads them, it does not change them; what it registers is applied to the compile that follows.</summary>
 public sealed partial class PluginContext
@@ -309,7 +309,7 @@ public sealed partial class PluginContext
         return r;
     }
 
-    /// <summary>Whether the object an allocation makes stays its method's own (SPEC 4.1's single owner): it is not
+    /// <summary>Whether the object an allocation makes stays its method's own (SPEC 5.1's single owner): it is not
     /// stored, returned, thrown, or handed to a call whose parameter escapes (the solve's escape facts).</summary>
     public bool IsOwned(MethodDesc m, Node allocation)
     {
@@ -371,7 +371,7 @@ public sealed partial class PluginContext
         return true;
     }
 
-    /// <summary>Thread escape and scheduling-dependent values (SPEC 4.5, 7).</summary>
+    /// <summary>Thread escape and scheduling-dependent values (SPEC 6, 8).</summary>
     public ThreadInfo Threads { get; }
 
     // ------------------------------------------------------------------ diagnostics and sections

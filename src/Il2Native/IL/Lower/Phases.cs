@@ -10,7 +10,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower;
 
-// The phase split of docs/MEMORY-IR.md 1.2 (IlCompiler.Reach: ReachPhase, SolvePhase, LowerPhase): what the reach
+// The phase split (IlCompiler.Reach: ReachPhase, SolvePhase, LowerPhase): what the reach
 // phase asks of the compiler (IReachHost), a method's import with no effect on the module, and a method's plan with
 // the S1 hooks (Memory/Plan.cs, Ir/Inline.cs, Memory/Canon.cs, Memory/Verify.cs) between the solve and lowering.
 public sealed partial class IlCompiler : IReachHost
@@ -22,7 +22,7 @@ public sealed partial class IlCompiler : IReachHost
     {
         var u = new ImportedMethod(m);
         // (IL2NATIVE_SIZE_CUT=text|text..., a measurement aid only, it changes behaviour: each method whose name contains
-        // one of the texts has no body (it traps), so what only it reached is not emitted; docs/SIZE-HELLO.md)
+        // one of the texts has no body (it traps), so what only it reached is not emitted)
         if (s_sizeCut != null && m.ToString() is { } mn && s_sizeCut.Any(c => mn.Contains(c, System.StringComparison.Ordinal))) return u;
         try
         {
@@ -68,7 +68,7 @@ public sealed partial class IlCompiler : IReachHost
 
     bool IReachHost.LoweredInline(MethodDesc m)
     {
-        // (called by imports on several threads at once, shift 1 piece 5: the answer is a function of m)
+        // (called by imports on several threads at once: the answer is a function of m)
         return _inline.GetOrAdd(m, LoweredInline);
     }
 

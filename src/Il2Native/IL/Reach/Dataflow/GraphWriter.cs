@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 
-// The dependency graph as text (docs/design/SHIFT-6.md 3.4), for tools/size-keep.mjs: what keeps each byte.
+// The dependency graph as text, for tools/size-keep.mjs: what keeps each byte.
 //   N <id> <node>              every marked node, in id order (roots first)
 //   F <id> <function name>     each function the node's lowering makes, by the name IL2NATIVE_SIZES_FILE gives it
 //   E <from> <to> <reason>     every edge of the fixed point with its reason (from -1: a root): each node's last dependencies;

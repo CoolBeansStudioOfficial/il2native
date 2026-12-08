@@ -1,10 +1,10 @@
 // live: 3
 // thread-class: sendable Job, JobResult
-// Shift 3, piece handoff (docs/design/SHIFT-3.md 2.3): work handed to a worker through a queue under a lock, the
+// Work handed to a worker through a queue under a lock, the
 // threads benchmark's Channel. The Jobs (and the int[] each carries, made before the put and stored nowhere else) and the
 // results the worker makes are each held by one thread at a time: they move only through the queues' arrays, every load
 // of which is Queue.Dequeue's take and every store Enqueue's put of a value no one else holds. So they are Sendable:
-// their counts and fields are plain (piece counts' lowering). The sums do not depend on the interleaving.
+// their counts and fields are plain. The sums do not depend on the interleaving.
 using System;
 using System.Collections.Generic;
 using System.Text;

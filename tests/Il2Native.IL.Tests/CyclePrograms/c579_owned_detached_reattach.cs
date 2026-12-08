@@ -1,5 +1,5 @@
 // live: 0
-// A detached subtree reattached (the Owned store's detached-root case, docs/design/SHIFT-2.md 2.5): a subtree taken out
+// A detached subtree reattached (the Owned store's detached-root case): a subtree taken out
 // of a tree held by a static (`x = s_tree.Left.Right; s_tree.Left.Right = null`), changed while detached, and stored
 // back into a node reached from the static by field reads, at a place that is not below it. Then the negative twin: a
 // detached node that was given a reference to the container before the store (`x.Up = c; c.Right = x`), a real cycle

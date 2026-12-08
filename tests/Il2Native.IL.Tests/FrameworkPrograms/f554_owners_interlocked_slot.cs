@@ -1,4 +1,4 @@
-// Shift 2's uniqueness (2.3 rule 4): Interlocked.Exchange and CompareExchange store a reference through the slot's address;
+// Uniqueness: Interlocked.Exchange and CompareExchange store a reference through the slot's address;
 // a value that is also in another field becomes Shared there, and the value read back is the one stored.
 // owners: shared Box.Current, Box.Last
 using System;

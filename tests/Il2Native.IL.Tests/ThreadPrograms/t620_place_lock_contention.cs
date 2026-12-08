@@ -1,5 +1,5 @@
 // live: 0
-// Place locks under contention (shift 3, SHIFT-3.md 2.4.4): eight threads load and store the reference in one static
+// Place locks under contention: eight threads load and store the reference in one static
 // (one place, so one lock line) and in the elements of one small shared array (neighbouring places, which the hashed table
 // spreads over lines) half a million times in all, more threads than cores, so a holder is preempted now and then and the
 // others spin, then sleep on the lock word until its unlock wakes them. Every string is freed once; the loads always see

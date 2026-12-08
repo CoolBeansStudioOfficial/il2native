@@ -1,5 +1,5 @@
 // live: 0
-// B10 (Plan.cs Kinds' Next borrows): the runtime's Retain(Borrow<object>(p)) and Release(Borrow<object>(p)) are one
+// Plan.cs Kinds' Next borrows: the runtime's Retain(Borrow<object>(p)) and Release(Borrow<object>(p)) are one
 // count operation each, the borrow held across the one intrinsic that uses it, not a retain, the operation and a
 // release. The paths through them: Interlocked.Exchange and CompareExchange of objects (the result's count, taken from
 // the slot's object), and functions that return a span into an object they made or were handed (Rt.ReturnKeepers.Hold

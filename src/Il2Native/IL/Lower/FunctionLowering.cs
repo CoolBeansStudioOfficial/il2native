@@ -45,7 +45,7 @@ sealed partial class FunctionLowering
         // the frame: the variables whose address is taken, on the shadow stack
         foreach (var v in body.Vars.Where(v => v.InFrame))
         {
-            if (Univ(v.Type)) { v.Offset = Reserve(v.Type); continue; } // (shift 4: a universal value's slot, Reserve)
+            if (Univ(v.Type)) { v.Offset = Reserve(v.Type); continue; } // (a universal value's slot, Reserve)
             int size = Math.Max(4, Kinds.SizeOf(v.Type)), align = Math.Min(8, size);
             _frameSize = (_frameSize + align - 1) / align * align;
             v.Offset = _frameSize;
@@ -61,7 +61,7 @@ sealed partial class FunctionLowering
                 else if (n.Op == Opc.NewObj && n.Kind is VK.I32 or VK.I64 or VK.F32 or VK.F64 or VK.Ptr) _slot[n] = Reserve(((MethodDesc)n.X!).OwningType);
                 if (n.Op is Opc.Call or Opc.NewObj or Opc.CallI)
                     for (int i = 0; i < n.A.Length; i++) if (n.A[i].Kind == VK.Struct) _argSlot[(n, i)] = Reserve(n.A[i].Type!);
-                // (MEMORY-IR 2.3: an object the plan keeps in the frame, Virtual or FrameOwned, gets a slot of its own)
+                //
                 if (!own.Allocs.IsEmpty && own.Allocs[n] != AllocKind.Heap) ReserveFrameObject(n);
             }
         _frameSize = (_frameSize + 15) & ~15;
@@ -97,7 +97,7 @@ sealed partial class FunctionLowering
 
     int Reserve(TypeDesc t)
     {
-        // (shift 4: a universal value's slot holds the address of its storage, made at entry at its descriptor's size: UniversalFrame)
+        // (a universal value's slot holds the address of its storage, made at entry at its descriptor's size: UniversalFrame)
         if (Univ(t))
         {
             _frameSize = (_frameSize + 3) & ~3;
@@ -119,7 +119,7 @@ sealed partial class FunctionLowering
 
     static int SizeOfStruct(TypeDesc t) => ((DefType)t).InstanceFieldSize.AsInt;
 
-    // ---- shift 4's universal values (Lower/UniversalLowering.cs; docs/design/SHIFT-4.md 2.2): a value whose size is its descriptor's at run
+    // ---- universal values (Lower/UniversalLowering.cs): a value whose size is its descriptor's at run
     // time. Each hook compiles away without piece B's file (Univ is then false); none changes anything for a type that is not universal.
     partial void UniversalType(TypeDesc t, ref bool universal);
     partial void UniversalSize(TypeDesc t, ref bool done);
@@ -183,7 +183,7 @@ sealed partial class FunctionLowering
             return;
         }
         if (StoreStructLocked(dst, v, t, moved, site)) return; // (threads: FunctionLowering.Threads.cs)
-        if (Univ(t)) { bool ud = false; UniversalStore(dst, v, t, moved, site, ref ud); if (ud) return; } // (shift 4: with cycle groups)
+        if (Univ(t)) { bool ud = false; UniversalStore(dst, v, t, moved, site, ref ud); if (ud) return; } // (with cycle groups)
         if (Kinds.Counted(t) && OldReleased(site)) { Rc(site, RcCategory.StoreOld); E.Get(dst); StructCounts(t, false); }
         E.Get(dst); Get(v); PushStructSize(t); E.Emit(WOp.MemoryCopy);
         if (Kinds.Counted(t)) { if (moved) Clear(v); else { Rc(site, RcCategory.StoreRetain); E.Get(dst); StructCounts(t, true); } }
@@ -256,7 +256,7 @@ sealed partial class FunctionLowering
 
     // ------------------------------------------------------------------ the function
 
-    /// <summary>Called with each method as its lowering starts (null by default): shift 1's import harness
+    /// <summary>Called with each method as its lowering starts (null by default): the import harness
     /// (Cache/ImportHarness.cs) takes the encoded round's compiler and its methods from it.</summary>
     internal static Action<IlCompiler, MethodDesc>? Observer;
 
@@ -290,8 +290,8 @@ sealed partial class FunctionLowering
         // (pre-create the locals of the reference values: the cleanup below names them all)
         foreach (var v in _own.CountedValues) if (v.Op != Opc.Const && v.Kind != VK.Struct) L(v);
         PrepareRdLookups();
-        UniversalFrame(); // (shift 4: the storage of the universal values, below the fixed frame)
-        if (UniversalBodySkipped) { E.Op(WOp.Unreachable); return; } // (shift 4: a universal body the gate refused throws at entry)
+        UniversalFrame(); // (the storage of the universal values, below the fixed frame)
+        if (UniversalBodySkipped) { E.Op(WOp.Unreachable); return; } // (a universal body the gate refused throws at entry)
         // (the shape the back end's passes know: block $ok, block $c (exnref), try_table, the body, br $ok)
         Label? cleanup = null, ok = null;
         int exn = -1;
@@ -557,7 +557,7 @@ sealed partial class FunctionLowering
     }
 
     partial void FindUnwindFree();
-    /// <summary>v's count is never held at an operation that can throw (shift 2, FunctionLowering.Plan.cs).</summary>
+    /// <summary>v's count is never held at an operation that can throw (FunctionLowering.Plan.cs).</summary>
     partial void UnwindFree(Node v, ref bool free);
     bool IsUnwindFree(Node v) { bool f = false; UnwindFree(v, ref f); return f; }
 
@@ -797,16 +797,16 @@ sealed partial class FunctionLowering
         return null;
     }
 
-    /// <summary>Shift 4's hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
+    /// <summary>The hook (Lower/UniversalLowering.cs): sets done when it lowered the operation itself.</summary>
     partial void LowerUniversal(Node n, ref bool done);
     partial void LowerUniversalArray(Node n, ref bool done);
-    /// <summary>Shift 4's hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
+    /// <summary>The hook (Lower/CanonicalArrays.cs): a new md-array's constructor call, after its arguments; sets done
     /// when it emitted the call itself.</summary>
     partial void MdNew(Node n, ArrayType mat, int argCount, ref bool done);
-    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): sets put when the store at site is a handoff's put, so
+    /// <summary>The hook (Lower/Handoffs.cs): sets put when the store at site is a handoff's put, so
     /// that an initializing store goes through StoreRefLocked's exchange too. Without an implementation nothing changes.</summary>
     partial void HandoffPut(Node site, ref bool put);
-    /// <summary>Shift 3's hook (Lower/Handoffs.cs, impl-3-counts): may replace the direct callee f of call n of m with a
+    /// <summary>The hook (Lower/Handoffs.cs): may replace the direct callee f of call n of m with a
     /// function of the same signature (the moving wrapper at a MoveTake site). Without an implementation nothing changes.</summary>
     partial void HandoffCallee(Node n, MethodDesc m, ref WasmFunction f);
 
@@ -814,8 +814,8 @@ sealed partial class FunctionLowering
     {
         if (_gcRegions.Count > 0) RegisterGcRegion(n);
         if (n.I != 0 && TryRdOp(n)) return;
-        { bool ua = false; LowerUniversalArray(n, ref ua); if (ua) return; } // (shift 4 piece C: an element of an array of a universal type argument)
-        { bool ud = false; LowerUniversal(n, ref ud); if (ud) return; } // (shift 4: an operation over a universal value)
+        { bool ua = false; LowerUniversalArray(n, ref ua); if (ua) return; } // (an element of an array of a universal type argument)
+        { bool ud = false; LowerUniversal(n, ref ud); if (ud) return; } // (an operation over a universal value)
         if (CanonDependent(n) is { } unsupported && !(n.Op is Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call && RdTypeOf(n) != null))
         {
             E.I32Addr(C.StringLiteral(unsupported));
@@ -1356,7 +1356,7 @@ sealed partial class FunctionLowering
             // (an initializing store, 5.3: the old value is known null, it is neither read nor released)
             bool oldGoes = OldReleased(site);
             // (threads: an exchange under the place's lock, FunctionLowering.Threads.cs)
-            // (shift 3, a handoff's put on an initializing store also goes through the exchange: Lower/Handoffs.cs)
+            // (a handoff's put on an initializing store also goes through the exchange: Lower/Handoffs.cs)
             bool hput = false; HandoffPut(site, ref hput);
             if ((oldGoes || hput) && StoreRefLocked(addr, offset, v, moved, site)) return;
             int old = oldGoes ? E.AddLocal(ValType.I32) : -1;
@@ -1486,7 +1486,7 @@ sealed partial class FunctionLowering
         StoreRegionExit(took);
     }
     static readonly bool s_noInlineLinks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_LINKS") == "1";
-    /// <summary>Shift 2's hook (Lower/LocalGroups.cs): the store's container is in a group no other thread can reach.</summary>
+    /// <summary>The hook (Lower/LocalGroups.cs): the store's container is in a group no other thread can reach.</summary>
     partial void LocalGroupStore(Node site, StoreKind gk, ref bool local);
 
     static readonly bool s_noConstDiv = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_DIV") == "1";
@@ -1654,7 +1654,7 @@ sealed partial class FunctionLowering
         if (rdCall) RdStaticCallContext(n);
         if (kind == CallKind.Direct)
         {
-            // (shift 3, a call at a MoveTake site goes to a moving wrapper with the callee's signature: Lower/Handoffs.cs)
+            // (a call at a MoveTake site goes to a moving wrapper with the callee's signature: Lower/Handoffs.cs)
             var f = Direct(n, m);
             HandoffCallee(n, m, ref f);
             E.Call(f);
@@ -1782,7 +1782,7 @@ sealed partial class FunctionLowering
         {
             EntryOnly(n);
             PushCallArgs(n);
-            // (shift 4's hook, Lower/CanonicalArrays.cs: in shared code it pushes the lookup's exact array id and calls the canonical
+            // (the hook, Lower/CanonicalArrays.cs: in shared code it pushes the lookup's exact array id and calls the canonical
             // md constructor; without it, or in exact code, the exact constructor, byte for byte)
             bool mdDone = false; MdNew(n, mat, ctor.Signature.Length, ref mdDone);
             if (!mdDone) E.Call(C.MdArrayCtor(mat, ctor.Signature.Length));

@@ -7,12 +7,11 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Objects that live in their frame (docs/MEMORY-IR.md 2.3's FrameOwned; the old front end's
-/// EscapeAnalysis.ParamEscape on SSA, in its simplest form): a <c>newobj</c> of a class whose constructor keeps
+/// <summary>Objects that live in their frame (escape analysis on SSA in its simplest form): a <c>newobj</c> of a class whose constructor keeps
 /// <c>this</c> in (InitStores' rule), with no finalizer, at most 256 bytes, used by this body only as the base of its
 /// field loads and stores, in comparisons, branches and its own counts, never stored, passed, returned, thrown, cast or
 /// carried by a phi. Nothing but this frame can reach it, so lowering makes it in the frame (Rt.InitFrameObject, an
-/// immortal header) and the plan's release of it at its last use releases its children (SPEC 4.3: never later than
+/// immortal header) and the plan's release of it at its last use releases its children (SPEC 5.1: never later than
 /// the object's last use). IL2NATIVE_NO_FRAME_OBJECTS=1 turns it off.</summary>
 public static class FrameObjects
 {
@@ -76,7 +75,7 @@ public static class FrameObjects
         if (ctor.OwningType is not DefType { IsValueType: false, IsString: false, IsDelegate: false } t) return false;
         if (!ctor.IsConstructor || ctor.Signature.IsStatic) return false;
         if (Il2Native.IL.Lower.IlCompiler.FinalizerOf(t) != null) return false;
-        // (an object whose layout is made at run time, a universal template's: its size is not the compiler's; docs/design/SHIFT-4.md 2.2)
+        // (an object whose layout is made at run time, a universal template's: its size is not the compiler's)
         if (IlContext.HasUniversal(t)) return false;
         int size;
         try { size = IlContext.InstanceSize(t); } catch (Exception) { return false; }

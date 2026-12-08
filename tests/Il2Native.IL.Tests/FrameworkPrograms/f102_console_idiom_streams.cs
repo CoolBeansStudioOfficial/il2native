@@ -1,4 +1,4 @@
-// idiom: any (on when the proof holds: docs/SIZE-HELLO.md section 8)
+// idiom: any (on when the console idiom's proof holds)
 // StreamWriters of the program's own over the stock UTF-8 encodings (Encoding.UTF8 with its byte order mark, a writer
 // of the default encoding), next to the console's: the idiom still holds, and everything the stock Flush does around
 // the transcoding is kept: the preamble written once and first, the chunks the stream sees, the stream's Flush, the

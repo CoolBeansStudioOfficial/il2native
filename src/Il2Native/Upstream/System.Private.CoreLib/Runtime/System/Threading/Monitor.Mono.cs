@@ -3,7 +3,7 @@
 
 // il2native: Mono's runtime half of Monitor. An object's lock state lives in a table in linear memory keyed by the
 // object's address (il2native's object header has no sync word).
-//   The threaded build (docs/design/SHIFT-3.md 2.4.1): a lock-free table of entries found by compare-and-swap, a thin
+//   The threaded build: a lock-free table of entries found by compare-and-swap, a thin
 //   lock word per entry (one compare-and-swap to enter, one to exit), and waits per waiter (Boundary/Waits.cs): a
 //   thread that waits sleeps on a word of its own and only the thread that hands it the lock wakes it. No runtime lock,
 //   no wake of every waiter. A lock on an object only its thread reaches (Rt.LocalLock, Lower/MonitorElision.cs) takes

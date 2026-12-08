@@ -1,5 +1,5 @@
 // live: 0
-// Shift 3, piece handoff: items made on one thread and freed on another through a ConcurrentQueue, no lock. Its segments'
+// Items made on one thread and freed on another through a ConcurrentQueue, no lock. Its segments'
 // slots are structs read through addresses (Volatile, Interlocked): not a handoff key, so the items stay Shared, and the
 // program must behave exactly as before. Every item is taken once, whatever the interleaving.
 using System;

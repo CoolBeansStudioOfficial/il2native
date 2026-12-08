@@ -1,4 +1,4 @@
-// The smallest program, for timing a toolchain run (tests/Godot/proof5_hello2d/README.md).
+// The smallest program, for timing a toolchain run.
 using System;
 using System.Runtime.InteropServices;
 

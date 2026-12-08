@@ -1,5 +1,5 @@
 // live: 0
-// Delegate targets by creation through Combine and Remove (docs/design/SHIFT-5.md 2.2a): a long-lived Bus's event takes handlers
+// Delegate targets by creation through Combine and Remove: a long-lived Bus's event takes handlers
 // over a long-lived Log and, for a while, over short-lived Sessions; a Session points at the bus and at its partner (a cycle of
 // sessions). The sessions' handlers are removed again, and each round's sessions are freed while the bus and its log live on.
 // The invocation order, Remove's last-match rule and GetInvocationList are as .NET's.

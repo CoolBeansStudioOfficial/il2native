@@ -1,4 +1,4 @@
-// Shift 2's uniqueness: an item stored into one list's array through CollectionsMarshal.AsSpan (a store through a span's
+// Uniqueness: an item stored into one list's array through CollectionsMarshal.AsSpan (a store through a span's
 // element address) and added to a second list is in two arrays: the elements' key is Shared, and a write through one
 // list's item shows through the other's.
 // owners: shared Item[]

@@ -11,7 +11,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Reach;
 
-/// <summary>The feature switches a program is compiled with (SPEC 5: feature switches folded): the values .NET's
+/// <summary>The feature switches a program is compiled with (SPEC 4.3: feature switches folded): the values .NET's
 /// browser-wasm target gives them, then the project's own (its runtimeconfig.json's configProperties, which is where
 /// RuntimeHostConfigurationOption items and MSBuild's feature properties such as EventSourceSupport land). A switch
 /// with no value here is unknown: nothing that depends on it is folded.</summary>

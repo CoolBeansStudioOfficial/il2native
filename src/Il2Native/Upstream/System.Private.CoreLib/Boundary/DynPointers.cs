@@ -1,4 +1,4 @@
-// Pointer types made at run time (shift 4 D4, Type.MakePointerType): the pointer section of DynTypes, in its own file beside DynArrays.cs. A pointer type
+// Pointer types made at run time (Type.MakePointerType): the pointer section of DynTypes, in its own file beside DynArrays.cs. A pointer type
 // the program names (int*) is its own type, found through the compiler's table TypeInfo.PointerOf; any other (string*, int**, a pointer to a made
 // instance) is an interned record of definition PointerDef over the element id, reflection-only: it has no objects. The kinds its record doesn't answer
 // (the element kind PTR, the size, the flags and attributes) are its template's, the program's __Canon*, which no program can name; an array of

@@ -1,5 +1,5 @@
 // live: 0
-// Address sites (shift 2, Memory/AddressSites.cs): a store through a ref parameter (Put, not inlined) is placed at its calls:
+// Address sites (Memory/AddressSites.cs): a store through a ref parameter (Put, not inlined) is placed at its calls:
 // a ref to a local (a frame) and a ref to a class's field, making a cycle (the node refers back to what holds it); PutE, the
 // same for a ref to an array element. Two methods must stay unplaced: PutViaDelegate's target is reached through a delegate
 // (its callers are not known), and Keep stores its parameter's address into a ref field. Their stores close as before, and

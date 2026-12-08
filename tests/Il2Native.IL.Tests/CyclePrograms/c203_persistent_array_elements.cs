@@ -4,7 +4,7 @@
 // The shape of the timer queues (TimerQueue.Instances): a static readonly array of objects, filled by a helper the
 // static constructor calls, that live as long as the program. Garbage cycles that link into such an object (a timer
 // queue's list, here Queue.Head) must not be merged with it: the queue is held by the static for good, so a group it
-// joined would never reach a total of 0. Their finalizers say they were freed while the queues were still held (MEMORY-IR 2.5).
+// joined would never reach a total of 0. Their finalizers say they were freed while the queues were still held.
 using System;
 
 sealed class Queue { public Item? Head; public int Count; }

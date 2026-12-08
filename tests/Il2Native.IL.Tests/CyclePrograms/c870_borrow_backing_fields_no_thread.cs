@@ -1,5 +1,5 @@
 // live: 0
-// B12 (shift-5-b12 115625): a container's backing fields read across calls. Dictionary<Node,Node>.TryGetValue with a
+// A container's backing fields read across calls. Dictionary<Node,Node>.TryGetValue with a
 // Node that overrides Equals and GetHashCode (FindValue's _buckets/_entries read across the comparer's calls), List<Node>
 // foreach and indexer (the enumerator's _list/_items, get_Item's _items), HashSet<Node>.Add and Contains (FindItemIndex,
 // AddIfNotPresent across Resize). No thread: Borrows' proof 1 holds these reads (but AddIfNotPresent's across Resize,

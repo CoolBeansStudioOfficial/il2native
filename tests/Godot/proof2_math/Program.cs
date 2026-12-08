@@ -1,4 +1,4 @@
-// Proof 2 (SPEC section 10): upstream GodotSharp math types, unmodified, with a test program; output equals .NET.
+// Proof 2 (SPEC 16): upstream GodotSharp math types, unmodified, with a test program; output equals .NET.
 using System;
 using System.Runtime.InteropServices;
 using Godot;

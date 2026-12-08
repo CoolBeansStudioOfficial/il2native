@@ -6,16 +6,15 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// B11b (docs/design/SHIFT-5.md, ruling coord/shift-5 221802, rule 4 "boxes from a type id"): the leaf-Top kind of an unknown
+// The leaf-Top kind of an unknown
 // set. LeafTop means "some box of a program value type with a type record, no reference fields, not Nullable`1; which one is
 // unknown". It is not a set: a LeafTop variable's set is null (Top), as every other unknown one, and the kind is one bit beside
 // it (State.LeafTop for a solve variable, MethodState.Leaf for a node's value). So every consumer that does not name LeafTop
 // sees Top, and no dispatch, cast, type test, devirtualization or delegate answer changes. Only the consumers that ask what a
-// value can REACH name it, each with a "// leaf-top:" comment, and the list is closed (a grep check waits for testing, step 3
-// of docs/ROSTER.md section 1; `grep -rn "leaf-top" src/Il2Native/IL` lists them):
+// value can REACH name it, each with a "// leaf-top:" comment, and the list is closed (`grep -rn "leaf-top" src/Il2Native/IL` lists them):
 //   - Threads.cs, the type-level phase (ShareField): storing it in a shared slot shares the leaf types the slot admits and
 //     saturates nothing (a leaf reaches nothing); the box's own counts stay as Top's (the box may move between threads).
-//   - Threads.cs, the site-token phase (ShareSet, coord/shift-5 225254 (2)): a slot whose field is LeafTop shares the leaf tokens
+//   - Threads.cs, the site-token phase (ShareSet): a slot whose field is LeafTop shares the leaf tokens
 //     its declared cone admits (LeafTokensUnder: AllLeaf through TokenType) and saturates nothing. The fact is the type solve's
 //     (FieldLeafTop): both solves see the same stores, so a field the type solve holds only leaf boxes in holds only their tokens.
 //   - Groups.cs: a slot that holds it has edges to the leaf types its declared type admits, none of which has an edge out.

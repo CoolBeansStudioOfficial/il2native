@@ -1,4 +1,4 @@
-// SPEC 4.4 with threads: finalizers that run inline on worker threads (and on the main thread) all run as the one
+// SPEC 5.4 with threads: finalizers that run inline on worker threads (and on the main thread) all run as the one
 // finalizer thread of .NET (Boundary/FinalizerThread.cs): the same Thread object, a background thread with no name, not
 // the pool's, with an id no worker and not the main thread has; its [ThreadStatic] values are its own, kept from one
 // finalizer to the next, and a worker's stay the worker's. One finalizer runs at a time (a second thread's waits for it).

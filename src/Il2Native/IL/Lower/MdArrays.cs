@@ -15,7 +15,7 @@ namespace Il2Native.IL.Lower;
 /// its header, the template's, does not say: Boundary/DynArrays.cs), the elements from (20 + 8 rank) rounded up to 8. A
 /// one-dimensional vector (T[]) has the length at 12 and its elements from 16. Lower bounds are .NET's: an index is
 /// taken relative to its dimension's bound. The array's Get, Set and Address methods and its constructors are
-/// generated here (they have no IL: ECMA-335 II.14.2). docs/design/SHIFT-4.md 2.3.</summary>
+/// generated here (they have no IL: ECMA-335 II.14.2).</summary>
 public sealed partial class IlCompiler
 {
     /// <summary>The offset of element 0 in an array of the type.</summary>

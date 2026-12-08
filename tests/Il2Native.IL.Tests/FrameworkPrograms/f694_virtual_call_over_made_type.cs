@@ -1,4 +1,4 @@
-// Shift 4 (D3): a virtual call in shared canonical code over a type made only at run time. Gen.Of<A> exists only through
+// A virtual call in shared canonical code over a type made only at run time. Gen.Of<A> exists only through
 // MakeGenericMethod, so Shelf<A> is never named by the program; its Show(int) runs as the canonical body Shelf<__Canon>.Show,
 // called virtually from Shelf<T>.Make. The same for an interface call (IShow.Show on a Shelf<A>) and for an override in a
 // derived made type (Tray<A> : Shelf<A>), called through the base's slot.

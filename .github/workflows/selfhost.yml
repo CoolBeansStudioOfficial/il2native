@@ -1,8 +1,8 @@
-# Self-hosting (SPEC 10, 13; docs/SELFHOST-IL.md): il2native compiles itself to WebAssembly, the self-hosted module
+# Self-hosting (SPEC 14, 16): il2native compiles itself to WebAssembly, the self-hosted module
 # compiles the sample programs to the same bytes as the .NET build, and the compile time and peak memory are measured
 # against NativeAOT-LLVM's WebAssembly build of il2native in the same Node (proof 3; tools/selfhost-naot.mjs).
-# Linux, 4 cores and 16 GB: the self-compile fits (docs/design/SHIFT-5.md 1.1 has the numbers of a container of that
-# shape). Every step has its own time limit, so a regression fails in minutes instead of running for hours. Runs on a
+# Linux, 4 cores and 16 GB: the self-compile fits.
+# Every step has its own time limit, so a regression fails in minutes instead of running for hours. Runs on a
 # push to main that changes the compiler (a newer push cancels an older run: the latest main is the one to measure) and
 # by hand on a branch: gh workflow run selfhost.yml --ref work/<task> [-f env="IL2NATIVE_IL_THREADS_TRACE=1 ..."]
 # [-f heap=0x380000000] [-f compile_only=true]. The compile's full output is the artifact selfhost (selfbuild.txt: traces,

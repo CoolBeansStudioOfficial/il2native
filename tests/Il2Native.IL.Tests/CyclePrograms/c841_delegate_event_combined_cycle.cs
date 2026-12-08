@@ -1,5 +1,5 @@
 // live: 0
-// B8 (SHIFT-5.md 2.9, C4): an EventHandler that is combined and removed (+=, -=) on a Source that its handlers' targets hold: a
+// An EventHandler that is combined and removed (+=, -=) on a Source that its handlers' targets hold: a
 // cycle through the event's invocation list, which the list rule keeps (EventHandler is WithList's receiver). Each round's
 // source and listeners are freed with their group. The invocation order, Remove's last-match rule and the list length are as .NET's.
 using System;

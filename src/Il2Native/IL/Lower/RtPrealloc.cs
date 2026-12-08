@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-// E4b (lead 235744, design 001235 with design-lead-5's 001316): the RuntimeType of each type a typeof names is data, laid
+// E4b: the RuntimeType of each type a typeof names is data, laid
 // out here as an immortal object (count -1, RuntimeType's id, hash 0, its handle's value the type's id, the rest 0), and
 // typeof(T) is that object's address: no call of Type.FromId, no allocation, no count (RuntimeType is [ImmortalInstances],
 // so a typeof value's counts were elided already, B13). The objects' table, Rt.PreallocatedTypes ([count, then (id, address)
@@ -88,7 +88,7 @@ public sealed partial class IlCompiler
         var byId = new List<(int Id, TypeDesc T)>(_rtEntryOrder.Count);
         foreach (var t in _rtEntryOrder)
         {
-            // (the entries are typeof's targets, which are CloseTypeIds' seeds: always in the final reflectable set; design-lead-5 001316)
+            // (the entries are typeof's targets, which are CloseTypeIds' seeds: always in the final reflectable set)
             if (!IsReflectable(t)) throw new InvalidOperationException($"IL2NATIVE: the preallocated type object of {t} is not in CloseTypeIds' reflectable set");
             byId.Add((_finalIds[_typeIds[t]], t));
         }

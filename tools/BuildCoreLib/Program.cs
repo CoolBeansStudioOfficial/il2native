@@ -1,4 +1,4 @@
-// tools/BuildCoreLib: il2native's framework, ahead of time (SPEC 9, docs/CORELIB.md).
+// tools/BuildCoreLib: il2native's framework, ahead of time (SPEC 10).
 //
 //   build  [--out DIR]   System.Private.CoreLib.dll + .pdb from dotnet/runtime v11.0.0 and the manifest, then the
 //                        framework directory: that CoreLib, the stock IL of the browser-wasm runtime pack, and

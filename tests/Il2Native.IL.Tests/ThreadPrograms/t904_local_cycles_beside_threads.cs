@@ -1,5 +1,5 @@
 // live: 0
-// S3 round 3, step 3: parent-linked chains (cycle-capable objects) that stay on the thread that made them, the main thread's and the
+// Parent-linked chains (cycle-capable objects) that stay on the thread that made them, the main thread's and the
 // worker's. No object of the type can be reached by two threads, so its groups need no locks: they take the sentinel stripe and a
 // member's first and last outside reference take the paths a program without threads does (Rt.GroupLocalType, GroupLocks.cs LocalStripe).
 // escape: local Node

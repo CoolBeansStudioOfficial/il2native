@@ -8,12 +8,12 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Plugins;
 
-// The plugin pass interface, version 8 (SPEC 11.1, docs/PLUGINS.md): the IL front end's IR and type model. Version 7
+// The plugin pass interface, version 8 (SPEC 12.1): the IL front end's IR and type model. Version 7
 // and earlier were the operation-tree front end's (src/Il2Native/Plugins.cs, in Roslyn's terms); version 8 is in the
 // terms of IL: methods, fields and types of the type system (Internal.TypeSystem), the SSA IR (Il2Native.IL.Ir), and
 // every operation mapped back to its IL offset, member and source position (the portable PDB).
 
-/// <summary>A whole-program pass (SPEC 11.1). It runs once per build, after the whole-program analyses (reach, the
+/// <summary>A whole-program pass (SPEC 12.1). It runs once per build, after the whole-program analyses (reach, the
 /// solve: call graph with devirtualized targets, type sets, ownership facts) and before the program is planned,
 /// specialized, optimized and lowered. What it registers (hooks, sources, clones, sections) is part of the one compile
 /// that follows: every analysis of that compile sees the hooks as calls like any other.</summary>
@@ -116,8 +116,8 @@ public sealed record LoopRule(Node Value, Loop Loop, UpdateKind Kind, Node? Fact
 
 public enum UpdateKind { Add, Multiply, Affine }
 
-/// <summary>Whether a value can be seen by another thread, and whether it can depend on how threads interleave (SPEC 4.5,
-/// 7). Until the IR's thread escape analysis (Memory/Threads.cs) is on main, a program that starts no thread has
+/// <summary>Whether a value can be seen by another thread, and whether it can depend on how threads interleave (SPEC 6,
+/// 8). Until the IR's thread escape analysis (Memory/Threads.cs) is on main, a program that starts no thread has
 /// neither, and one that does is answered conservatively: statics and what can reach them are shared, and loads of
 /// shared places depend on scheduling.</summary>
 public sealed class ThreadInfo

@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Delegate targets by creation (docs/design/SHIFT-5.md 2.2a, 3.2). A delegate made at `newobj D(target, ldftn f)` (or
+/// <summary>Delegate targets by creation. A delegate made at `newobj D(target, ldftn f)` (or
 /// ldvirtftn) whose target's set is exact holds, in place of D's own id, the pseudo-types (D, t) for each type t its target can
 /// be ((D, none) for a null target): ids past the constructed types', so that the groups graph can give each its own target
 /// hub instead of one hub for every delegate of D (Groups.cs, hook E).

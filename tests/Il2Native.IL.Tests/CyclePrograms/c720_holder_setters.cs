@@ -1,5 +1,5 @@
 // live: 0
-// Holder keys (docs/design/SHIFT-5.md 2.3): a base class's field set by one setter (Node.SetParent) for two subclasses. The long-lived
+// Holder keys: a base class's field set by one setter (Node.SetParent) for two subclasses. The long-lived
 // side (TypeNode, held by a context that lives to the end of Run) only ever holds TypeNodes there; the work side (WorkNode: trees of
 // parents and children, cycles) holds TypeNodes and WorkNodes. With one key for the field, the context's nodes would seem to reach the
 // work nodes through it and both would be one group; split by the holder's type, each phase's work is freed when it is let go, while

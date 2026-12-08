@@ -1,6 +1,6 @@
 // live: 5
 // live-uncounted: Program+<>c__DisplayClass0_1
-// Loop-free counts and shared generic code (shift 3 piece counts, SHIFT-3.md 2.4.2): a value of shared canonical code
+// Loop-free counts and shared generic code: a value of shared canonical code
 // (__Canon) can have an empty exact type set, which is no evidence that its objects count without a loop: the objects it
 // holds at run time can be cycle groups' members, whose counts go through the group protocol (count words below -1).
 // Here IQueryable queries over an array are compiled from expression trees on several threads at once: the rewriter makes
@@ -10,7 +10,7 @@
 // count a loop (IL2NATIVE_NO_LOOPFREE_COUNTS=1): the four people and the outer closure that holds them. The per-thread closures
 // (<>c__DisplayClass0_1) are not counted: the expression trees' nodes join them to a cycle group that also holds
 // Linq.Expressions' static caches, and which of the three are live when that merge happens depends on the threads' timing
-// (1 to 3 of them, run to run; docs/design/SHIFT-5.md 2.9 C3). t680, C3's done-condition, expects none of them.
+// (1 to 3 of them, run to run). t680 expects none of them.
 using System;
 using System.Linq;
 using System.Threading;

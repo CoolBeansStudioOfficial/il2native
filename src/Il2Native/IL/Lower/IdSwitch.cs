@@ -11,7 +11,7 @@ namespace Il2Native.IL.Lower;
 //
 // The chain these replace, one test per case in order (EmitIdTest, then if), costs a call one compare per case before
 // its own: on the self-compile the arenas' chains are about 10,000 tests long and the hot dispatch stubs thousands, which
-// was 35-45% of hello by the self-hosted compiler (impl-5-proof3, shift-5 102613). A br_table makes the dispatch one
+// was 35-45% of hello by the self-hosted compiler. A br_table makes the dispatch one
 // indexed branch, as rt.destroy's already is (DestroyDepth.cs, from the old front end's RuntimeFns2.IdSwitch).
 //
 // The meaning is the chain's by construction: the first case that lists an id owns it, as the chain's first match
@@ -30,7 +30,7 @@ public sealed partial class IlCompiler
     const int IdSwitchMinRanges = 6;
     /// <summary>... and while its span is at most this many entries per range (a sparse switch keeps the chain).</summary>
     const int IdSwitchSpanPerRange = 8;
-    /// <summary>... or whatever its span when the chain has this many ranges (design-lead-5's 120752): linear work on every call,
+    /// <summary>... or whatever its span when the chain has this many ranges: linear work on every call,
     /// and its code (about 10 bytes a range) already in the size class of a table over the whole id space. The every-type
     /// stubs (object.GetHashCode, Equals, ToString) are these: their span is all the ids.</summary>
     const int IdSwitchLongRanges = 256;

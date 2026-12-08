@@ -7,8 +7,8 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// The Owned store (docs/design/SHIFT-2.md 2.5, StoreReason.Owned): a store `c.k = v` after which no path leads from v back
-// to c, so the new reference closes no cycle (MEMORY-IR 5.1's order argument: no reference goes up). One reason with the
+// The Owned store (StoreReason.Owned): a store `c.k = v` after which no path leads from v back
+// to c, so the new reference closes no cycle (an order argument: no reference goes up). One reason with the
 // case it was proven by (OwnedBy), which replaces the old Fresh, Construction, FreshParameter and Iso reasons:
 //
 // - Container, Construction, Parameter: c is detached at the store (no heap slot refers to it: this body made it and has
@@ -27,7 +27,7 @@ namespace Il2Native.IL.Memory;
 // - Depth (the depth rule): v and c have paths from one root by Unique, owning steps, c's shorter. With in-degree one,
 //   an object's depth under the root is unique, and anything below v is deeper than v. Same window as Root.
 //
-// Root and Depth count owning in-edges only (Unique, SHIFT-2.md 2.3's first refinement), so a back edge (KeyEdge.Back) from
+// Root and Depth count owning in-edges only (Unique), so a back edge (KeyEdge.Back) from
 // v's structure to c is not ruled out by them: they are refused when a Back key's slot is reachable in the type graph from
 // v's type (a part's U is uncounted and keeps its protocol, but a Back key Groups does not make a part is a counted edge;
 // a back edge elsewhere cannot close a cycle through v's structure). Tree needs no such care: v's structure holds only
@@ -47,7 +47,7 @@ public sealed partial class ProgramSolution
         OwnerFacts? _owners;
         readonly Dictionary<TypeDesc, bool> _backBelow = new();
 
-        /// <summary>The program's ownership facts (SHIFT-2.md 3.1), solved on first use.</summary>
+        /// <summary>The program's ownership facts, solved on first use.</summary>
         OwnerFacts Owners => _owners ??= OwnerFacts.Of(S);
 
         /// <summary>A slot whose key is a back edge (KeyEdge.Back) is reachable in the type graph from the types a value of
@@ -118,7 +118,7 @@ public sealed partial class ProgramSolution
                 // made in it alone. An earlier round's groups prove its stores by the other cases; the owners' whole-program
                 // solve, about 6% of a compile when run every round, is made once). An earlier round's None counts the store
                 // (conservative), and no round facts read OwnedBy: the rounds and their facts are the same with the owners in
-                // every round, and so is the module (hello, bench, threads; coord/shift-2-core)
+                // every round, and so is the module (hello, bench, threads)
                 if (!G.S.FinalRound) return OwnedBy.None;
                 if (s_ownedStoresBreak) return OwnedBy.Root;
                 var o = G.Owners;

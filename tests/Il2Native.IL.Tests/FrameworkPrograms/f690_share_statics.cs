@@ -1,4 +1,4 @@
-// Shared bodies keep each exact instance's own statics (docs/design/SHIFT-4.md 2.4, piece D): Counter<A>.Count and Counter<B>.Count
+// Shared bodies keep each exact instance's own statics: Counter<A>.Count and Counter<B>.Count
 // are different fields, each type's static constructor runs once and in .NET's order, thread statics and static readonly values
 // stay per instance, although the methods that use them are one body (their addresses and type ids are its hidden parameters).
 using System;

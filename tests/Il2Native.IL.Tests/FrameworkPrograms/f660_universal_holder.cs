@@ -1,4 +1,4 @@
-// Universal shared code (docs/design/SHIFT-4.md 2.2): Holder<T> made at run time over value types the program never instantiates it
+// Universal shared code: Holder<T> made at run time over value types the program never instantiates it
 // with (a struct with a counted reference, a primitive, an enum) runs one universal template's code; its fields lay out at run time
 // (Boundary/DynLayout.cs), Box/Unbox and typeof(T) read the argument's descriptor, and reflection invokes its methods. A reference type
 // argument stays on the __Canon template. The leak check covers the struct's counted string inside the made object.

@@ -15,9 +15,9 @@ namespace Il2Native.IL.Lower;
 // let go at its head) nested rt.release -> rt.destroy as deep as it is long, and ran out of stack. Two parts:
 //   - the depth queue: rt.destroy counts how deep it is; past MaxDestroyNesting an object (dead: its count is 0) is
 //     put on a list by its count word instead, and the outermost destruction, when it is done, takes them from the
-//     list one by one, within the same release (SPEC 4.3: nothing freed later than the statement that made it
+//     list one by one, within the same release (SPEC 5.3: nothing freed later than the statement that made it
 //     unreachable). The same order of events as far as a program can tell: a finalizer runs when the count is gone,
-//     its weak handles are cleared at its own destruction (SPEC 4.4), in some order, as under .NET;
+//     its weak handles are cleared at its own destruction (SPEC 5.4), in some order, as under .NET;
 //   - the sealed tail: a sealed class without a finalizer whose field holds its own type (a list's node and its
 //     next) holds null or an object of exactly that class there, so when this object's reference is the last, its
 //     destruction is this case again: a loop, not a call. That field is let go of last, after the memory is freed

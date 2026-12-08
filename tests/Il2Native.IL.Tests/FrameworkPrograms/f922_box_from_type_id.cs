@@ -1,7 +1,7 @@
-// A box made from a type id of a value type the program never boxes itself (B11d, work/shift-5-boxfromid; STATUS's B11d cases):
+// A box made from a type id of a value type the program never boxes itself:
 // Enum.ToObject of an enum and of a [Flags] byte enum, RuntimeHelpers.Box through a generic BoxOf<T>, Activator.CreateInstance of a struct
 // with a string field, and an enum used only as an attribute argument read through GetCustomAttributesData. Each box's virtual calls,
-// casts, Equals and GetHashCode answer as .NET's (before B11d the first virtual call trapped: no dispatch case).
+// casts, Equals and GetHashCode answer as .NET's.
 using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;

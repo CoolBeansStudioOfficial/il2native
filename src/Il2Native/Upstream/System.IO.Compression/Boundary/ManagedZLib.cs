@@ -1,5 +1,5 @@
 // il2native: deflate and inflate in C# (RFC 1950, 1951, 1952). .NET's System.IO.Compression calls native zlib; a module
-// has no native libraries (SPEC section 8), so the functions upstream declares as platform invokes (Interop.ZLib) are
+// has no native libraries (SPEC section 9), so the functions upstream declares as platform invokes (Interop.ZLib) are
 // these. The streams are valid deflate, zlib and gzip streams that any inflater reads; the compressed bytes are not
 // the ones native zlib would have chosen (nor are .NET's own the same from one version or platform to the next).
 using System;

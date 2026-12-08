@@ -11,8 +11,7 @@ namespace Il2Native.Runtime
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Field)]
     public sealed class IntrinsicAttribute : Attribute { }
 
-    /// <summary>On a method: the memory model takes its effects as declared instead of solving its body (docs/TRUST-BOUNDARY.md
-    /// lists every such method). Declared: it writes only its type's private memory (the heap's
+    /// <summary>On a method: the memory model takes its effects as declared instead of solving its body . Declared: it writes only its type's private memory (the heap's
     /// blocks, pages and records, a table of its own, or a dead or fresh object's words: no program key), may throw (a
     /// fresh exception: out of memory, an overflow), runs no program code and releases nothing but fresh objects it allocated
     /// itself that hold no reference and never left it (a scratch buffer). On a host import ([Import]) too: the solver takes
@@ -24,13 +23,13 @@ namespace Il2Native.Runtime
     /// or release changes it, nothing frees it). The compiler proves it (Memory/ImmortalInstances.cs: every allocation of
     /// the class goes through a [MakesImmortal] method or stores the -1 itself, and its constructors do not leak this)
     /// and then puts the class in no cycle group, counts no value that can only be such an instance and never makes it a
-    /// reason to share-count across threads. docs/TRUST-BOUNDARY.md lists every such class.</summary>
+    /// reason to share-count across threads.</summary>
     [AttributeUsage(AttributeTargets.Class, Inherited = false)]
     public sealed class ImmortalInstancesAttribute : Attribute { }
 
     /// <summary>On a constructor or method the runtime boundary adds to a type of .NET's that .NET's own type does not have: reflection does
     /// not list it (no member record, no thunk), so GetConstructors, GetMethods and the binder see what .NET's type has
-    /// (Lower/MemberRecords.cs). docs/TRUST-BOUNDARY.md lists every such member.</summary>
+    /// (Lower/MemberRecords.cs).</summary>
     [AttributeUsage(AttributeTargets.Constructor | AttributeTargets.Method)]
     public sealed class NotReflectedAttribute : Attribute { }
 
@@ -41,7 +40,7 @@ namespace Il2Native.Runtime
 
     /// <summary>On a method: where its stores of references through an address the memory model cannot place (one made
     /// from an integer: Unsafe.AsRef&lt;object&gt;((void*)address)) land, so the type sets need not count them in every
-    /// slot of their type (docs/TRUST-BOUNDARY.md lists every such method). "elements": an element of an
+    /// slot of their type. "elements": an element of an
     /// array, or memory only references the memory model cannot place read (a span's): never a field or a static;
     /// "frame": a frame variable of a caller whose address the
     /// method was handed (a variable whose address is taken, which the type sets do not know already). Any other such
@@ -117,7 +116,7 @@ namespace Il2Native.Runtime
         /// </summary>
         [Import("il2native", "capture_stack")] public static extern int CaptureStack(int bufPtr, int capacityChars);
         /// <summary>The number of visible C# frames on the calling thread's stack ([DeclaredEffects]: it reads the host's stack
-        /// and writes no memory; docs/TRUST-BOUNDARY.md).</summary>
+        /// and writes no memory).</summary>
         [DeclaredEffects]
         [Import("il2native", "stack_depth")] public static extern int StackDepth();
         /// <summary>A seed for System.Random's default constructor (the engine makes it match across peers).</summary>
@@ -771,12 +770,12 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_NO_TAKE_IN=1 (a diagnosis, at compile time): the check at the drop tries what the top owns
         /// alone, as before 2026-11-21 (Dropped).</summary>
         [Intrinsic] static extern bool NoTakeIn();
-        /// <summary>The module has state exports (docs/SNAPSHOT.md): a worker counts itself in and out and parks at safe points.</summary>
+        /// <summary>The module has state exports: a worker counts itself in and out and parks at safe points.</summary>
         [Intrinsic] internal static extern bool StateWanted();
         [Intrinsic] internal static extern void StateWorkerEnter();
         [Intrinsic] internal static extern void StateWorkerExit();
         [Intrinsic] internal static extern void StateSafePoint();
-        /// <summary>A safe point of a worker for a snapshot (SNAPSHOT.md): parks while the host has asked for it, at a place
+        /// <summary>A safe point of a worker for a snapshot: parks while the host has asked for it, at a place
         /// where the thread holds neither the runtime lock nor the heap lock. Nothing in a build without state exports.</summary>
         internal static void ParkHere() { if (StateWanted() && ThreadId() != 1 && !RuntimeLockHeld()) StateSafePoint(); }
         /// <summary>IL2NATIVE_NO_FRESH_JOIN=1 (at compile time): an object that joins an arena for the store that links it is
@@ -2698,7 +2697,7 @@ namespace Il2Native.Runtime
             if (d != 0) Release(Borrow<object>(d));
         }
 
-        // ---- the IL front end's returned-span keepers (Memory/Plan.cs, docs/MEMORY-IR.md 7.4; S1 row c's region)
+        // ---- the IL front end's returned-span keepers (Memory/Plan.cs)
         // (a function that returns a span or a byref into an object only it held hands that object's count to its
         // caller: Hold before it returns, Take right after the call, which gives the count to the caller as an owned
         // base of the returned value, released at that value's last use. A take matches only the newest hold and only
@@ -3266,7 +3265,7 @@ namespace Il2Native.Runtime
             PS(container, 28, (w & ~(3 << (2 * i))) | (b << (2 * i)));
         }
 
-        /// <summary>The owner's ruling on the fallback (docs/MEMORY-IR.md 5.4, Q1): no up-reference is made at run time
+        /// <summary>The fallback's rule: no up-reference is made at run time
         /// (a store's value found on the container's owner chain, OnChainOwned, or a slot of a member that got an owner,
         /// ReevaluateSlot), so every inside reference is counted and a group goes when its last outside reference does;
         /// the owner bookkeeping stays as it is. 1 with IL2NATIVE_CHAIN_WALK=1 at compile time (the operation-tree front
@@ -3420,7 +3419,7 @@ namespace Il2Native.Runtime
         }
 
         /// <summary>The checked build's assert of the owner bookkeeping (IL2NATIVE_IL_CHECKED=1): the first wrong step traps,
-        /// with what it saw. (docs/MEMORY-IR.md 5.4: the hold counts never go below zero; a member is killed or destroyed only
+        /// with what it saw. (the hold counts never go below zero; a member is killed or destroyed only
         /// with no reference of either kind; the u of a member never goes below zero.)</summary>
         static void ChkOwner(bool ok, string what, int m)
         {
@@ -4528,8 +4527,7 @@ namespace Il2Native.Runtime
             return r;
         }
 
-        /// <summary>ArenaLink of a store whose container the compiler proved in a group no other thread can reach (shift 2, arena 4b
-        /// step 4, Lower/LocalGroups.cs: every cycle-capable type the container can be is of a component Rt.GroupLocalType calls
+        /// <summary>ArenaLink of a store whose container the compiler proved in a group no other thread can reach (Lower/LocalGroups.cs: every cycle-capable type the container can be is of a component Rt.GroupLocalType calls
         /// local): the container's group is taken by no lock and the store has no region. What the link touches is of that group
         /// alone (CanLink: a value of another group is linked to nothing; ArenaLinkJoined walks the group's own), whose members
         /// are on LocalStripe, which every stripe question already treats as this thread's.</summary>
@@ -5871,8 +5869,7 @@ namespace Il2Native.Runtime
         }
 
         /// <summary>The elements of a static readonly array, as ArenaPin pins the array: the objects it holds when it is
-        /// stored (filled by its maker, a static constructor's helper) live as long as the program too (MEMORY-IR 2.5's
-        /// Persistent), so they join no group: a store into one is a plain counted reference, and what is linked into
+        /// stored (filled by its maker, a static constructor's helper) live as long as the program too (Persistent), so they join no group: a store into one is a plain counted reference, and what is linked into
         /// it is not merged with the queue's other holders (TimerQueue.Instances: its Timers' garbage never reached a
         /// total of 0 when a queue joined it). One level; `dataOffset` is the array's first element.</summary>
         public static int ArenaPinElements(int arr, int dataOffset)
@@ -5887,7 +5884,7 @@ namespace Il2Native.Runtime
             return arr;
         }
 
-        // ------------------------------------------------------------------ parts (docs/MEMORY-IR.md 5.2)
+        // ------------------------------------------------------------------ parts
         // The part protocol: the run-time half of the part pairs (Memory/Groups.cs DetectParts). A part p is held by one
         // owning slot D of its owner c (a field), and its back reference U is the owner. The state is in p's count word:
         //   detached: the count is positive and counts every reference including the owning slot's; U is counted;
@@ -6053,7 +6050,7 @@ namespace Il2Native.Runtime
             if (list != 0 && Mem.LoadI32(list) < -2 && Mem.LoadI32(list + sizeOff) == 1 && ListElement(list, 0, itemsOff, dataOff) == p) PartListFixTo(c, list, false);
         }
 
-        // ---- the list's hold on its owner (docs/MEMORY-IR.md 5.2, parts held by a List<P>). The list, held by its owner's
+        // ---- the list's hold on its owner (parts held by a List<P>). The list, held by its owner's
         // slot, is a part of the owner as any: its count is -(k + 2), k the references from outside (the slot's is not
         // counted). While k > 0 and the list has an element, it holds the owner (a counted reference, recorded in a table
         // keyed by the list, the thread's own: the objects of a part pair are no other thread's), so that an owner never dies under a list somebody holds, whose elements' U it is. The hold
@@ -6204,7 +6201,7 @@ namespace Il2Native.Runtime
             Release(Borrow<object>(list));
         }
 
-        // ------------------------------------------------------------------ dependents (docs/MEMORY-IR.md 5.5)
+        // ------------------------------------------------------------------ dependents
         // A dependent handle's dependent (a ConditionalWeakTable's value) is a key-to-value edge: the handle's slot
         // [target, dependent] is a slot of the target (the key) for the groups. Where the key and the value can be on a
         // cycle (their types of one group), the store of the dependent is linked with the key as its container, so a
@@ -7568,8 +7565,7 @@ namespace Il2Native.Runtime
             e._stackTraceString = e._fullTrace;
         }
 
-        /// <summary>The calling thread's trace as the host writes it, a fresh string (null when it is empty). [DeclaredEffects]
-        /// (docs/TRUST-BOUNDARY.md): it writes only a fresh buffer, through the host's capture_stack, and a fresh string, and
+        /// <summary>The calling thread's trace as the host writes it, a fresh string (null when it is empty). [DeclaredEffects]: it writes only a fresh buffer, through the host's capture_stack, and a fresh string, and
         /// releases only that buffer, which holds no reference and never leaves it. The boundary is here and not at
         /// Engine.CaptureStack, whose raw address only this method can vouch for.</summary>
         [DeclaredEffects]

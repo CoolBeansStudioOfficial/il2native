@@ -80,7 +80,7 @@ public sealed partial class IlCompiler
         return b;
     }
 
-    // ------------------------------------------------------------------ native libraries (docs/CORELIB.md 7)
+    // ------------------------------------------------------------------ native libraries
 
     readonly HashSet<string> _libraries = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<(string, string), (string type, string method)> _pinvokes = new();
@@ -121,7 +121,7 @@ public sealed partial class IlCompiler
         t.ContainingType is MetadataType c ? MetadataName(c) + "/" + t.GetName() : (t.GetNamespace().Length > 0 ? t.GetNamespace() + "." : "") + t.GetName();
 
     /// <summary>A P/Invoke or an internal call: the runtime method that serves it, or the function that throws what
-    /// .NET throws when the library or its entry point is missing (SPEC 8: a build warning names it).</summary>
+    /// .NET throws when the library or its entry point is missing (SPEC 9: a build warning names it).</summary>
     /// <summary>The CoreLib method that serves a P/Invoke or an internal call, by the natives table, or null.</summary>
     internal MethodDesc? NativeMethod(MethodDesc m)
     {
@@ -555,14 +555,14 @@ public sealed partial class IlCompiler
                 Il2Native.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, but the reach never constructed it");
     }
 
-    /// <summary>B11d's round step (coord/shift-5 233910), after lowering: in Reach (the single compile with no facts) and in
+    /// <summary>B11d's round step, after lowering: in Reach (the single compile with no facts) and in
     /// CompileDataflow after LowerPhase. When this lowering lowered a box-from-id site, the boxable value types of the
     /// reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not constructed are constructed by
     /// lowering, in a stable order; CompileDataflow roots them (BoxFromIdSeeds) and resumes the engine, so the next lowering
     /// reaches them as constructed, and the request (Solver.RequestRound) stands until then. Both sets only grow, so it ends.
     /// With no facts (IL2NATIVE_NO_SCCP) lowering's construction alone covers them: dispatch and destroy are made from the
     /// constructed types after lowering; with no resume left, a type that declares virtual methods of its own is the gap error instead
-    /// (the memory analyses' callee lists are the solve's, coord/shift-5 004433). What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
+    /// (the memory analyses' callee lists are the solve's). What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
     void BoxFromIdRound()
     {
         if (_solver == null) return;
@@ -575,13 +575,13 @@ public sealed partial class IlCompiler
         if (missing.Count == 0) return;
         missing.Sort((a, b) => string.CompareOrdinal(Il2Native.IL.Memory.StableKey.Of(a), Il2Native.IL.Memory.StableKey.Of(b)));
         // (a resume after this lowering: CompileDataflow sets _resumeLeft before LowerPhase, and the engine resumes from the types
-        // constructed here, design-lead-5 005930; the single compile with no facts has none)
+        // constructed here; the single compile with no facts has none)
         bool roundAfter = _resumeLeft ?? false;
         foreach (var t in missing)
         {
             // (no round after this one: the memory analyses' callee lists for a Top receiver are the solve's, which never saw t, so
             // a method t declares itself (an override, or an interface's implementation) is missing from them; a hard error (a warning
-            // under IL2NATIVE_BOXFROMID_CHECK=warn) and not an analysis silently missing a callee, coord/shift-5 004433. A type with no
+            // under IL2NATIVE_BOXFROMID_CHECK=warn) and not an analysis silently missing a callee. A type with no
             // method of its own (an enum, a plain struct) runs only its base's methods, which the solve has)
             if (!roundAfter && DeclaresVirtual(t))
             {
@@ -590,7 +590,7 @@ public sealed partial class IlCompiler
             }
             if (s_boxFromIdTrace) Console.Error.WriteLine($"b11d: round {_round}: constructed by lowering, for a box from a type id: {t}");
             Constructed(t);
-            // (the types constructed here are the roots CompileDataflow resumes the engine from: E5, lead 005148)
+            // (the types constructed here are the roots CompileDataflow resumes the engine from)
             (BoxFromIdSeeds ??= []).Add(t);
         }
         // (on the dataflow path the request is satisfied by the engine's resume: the next lowering is a fresh compiler whose solver
@@ -780,7 +780,7 @@ public sealed partial class IlCompiler
     int _arrayDeclaredCount;
 
     /// <summary>The pointer type of each element type that has one with an id (TypeInfo.PointerOf: MakePointerType's answer is the program's own
-    /// pointer type when it names one, shift 4 D4).</summary>
+    /// pointer type when it names one).</summary>
     Dictionary<TypeDesc, TypeDesc> PointerOfTable()
     {
         if (_pointerOf != null && _pointerOfCount == _typeIds.Count) return _pointerOf;
@@ -792,7 +792,7 @@ public sealed partial class IlCompiler
     Dictionary<TypeDesc, TypeDesc>? _pointerOf;
     int _pointerOfCount;
     /// <summary>IL2NATIVE_NO_MADE_POINTERS=1: MakePointerType of a type whose pointer type the program does not name throws NotSupportedException, as before
-    /// shift 4 D4 (TypeInfo.PointerOf answers -2; no __Canon* template).</summary>
+    /// (TypeInfo.PointerOf answers -2; no __Canon* template).</summary>
     internal static readonly bool s_noMadePointers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MADE_POINTERS") == "1";
     Dictionary<TypeDesc, TypeDesc>? _arrayOf;
     int _arrayOfCount;

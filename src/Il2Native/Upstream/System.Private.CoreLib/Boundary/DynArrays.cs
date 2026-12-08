@@ -1,8 +1,7 @@
-// Arrays of made element types and of any rank (shift 4 piece C, docs/design/SHIFT-4.md 2.3): the array section of DynTypes, moved here so the
-// universal-generics piece and this one own disjoint files. A made array type is an interned record (definition ArrayDef for a vector, MdDef(rank) for
+// Arrays of made element types and of any rank: the array section of DynTypes, moved here. A made array type is an interned record (definition ArrayDef for a vector, MdDef(rank) for
 // any other array, then the element id); its objects use the program's template array's header id. A made vector's exact id is the word after its
 // elements; any other array has its exact id in its own header (Lower/MdArrays.cs: lengths, lower bounds, the exact id, then the elements), whether
-// the program made its type or not. docs/SPEC.md 6.6.
+// the program made its type or not. SPEC 4.3.
 using System;
 using System.Runtime.CompilerServices;
 
@@ -221,7 +220,7 @@ namespace Il2Native.Runtime
             return IsDynamic(at) ? NewDynArray(length, at) : Rt.AllocArray(length, (TypeInfo.Flags(elementId) & 1) != 0 ? TypeInfo.Size(elementId) : 4, at);
         }
 
-        // ---- made vectors of value types (D2 step 2, docs/design/SHIFT-4.md 2.3): a value type the program makes no array of has its made
+        // ---- made vectors of value types: a value type the program makes no array of has its made
         // vectors over the program's __UniversalCanon[] (compiled only when universal code or an array creator over an unfollowed element can
         // need it). The element's size and references are its descriptor's (DynLayout.DescOf). The exact id is the word after the elements,
         // as for any made vector, but finding that word needs the element size, which needs the exact id: so a side table maps each live
@@ -245,7 +244,7 @@ namespace Il2Native.Runtime
             }
         }
 
-        // ---- made md arrays of value types (lead shift-4-arrays 001337): over the program's __UniversalCanon[*], __UniversalCanon[,], ... (the
+        // ---- made md arrays of value types: over the program's __UniversalCanon[*], __UniversalCanon[,], ... (the
         // universal md templates, made for the ranks the program's creators can ask for, Lower/CanonicalArrays.cs). Their layout is any made md
         // array's (NewMdArray): lengths and lower bounds at 16, the exact id at 16 + 8 rank, the elements at MdDataOffset(rank) by the element
         // descriptor's size, one word after them; the exact id is in the header, so they need no side table. The Univ* functions below take
@@ -425,7 +424,7 @@ namespace Il2Native.Runtime
         /// <summary>rt.array_copy's case for a destination of __UniversalCanon[] (src, si, dst, di, n). Elements with references: element by
         /// element, each a linked store of a struct (AssignOne), in the order that keeps overlapping ranges right; the elements are slots a cycle
         /// can close through (the element hub is closed, Memory/Groups.cs), so each reference is linked as Array.Copy of a program array of such
-        /// structs does (rt.move_structs, MEMORY-IR 5.3). Others: the bytes moved.</summary>
+        /// structs does (rt.move_structs). Others: the bytes moved.</summary>
         public static void UnivCopy(int src, int si, int dst, int di, int n)
         {
             int desc = UnivElemDesc(dst), size = DynLayout.Size(desc);

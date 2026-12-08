@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>The handoff proof's input from the ownership side (docs/design/SHIFT-3.md 2.3, 2.5). Shift 2's inference implements it
+/// <summary>The handoff proof's input from the ownership side. Shift 2's inference implements it
 /// when it lands (TakeAt forwards to OwnerFacts.TakeOverwrite); until then <see cref="InterimOwnership"/> does, over the IR as it is.</summary>
 public interface IOwnershipFacts
 {
@@ -353,7 +353,7 @@ public sealed class InterimOwnership : IOwnershipFacts
     }
 }
 
-/// <summary>The handoff proof (docs/design/SHIFT-3.md 2.3). A handoff key is a slot key (the elements of arrays, or an instance field
+/// <summary>The handoff proof. A handoff key is a slot key (the elements of arrays, or an instance field
 /// of a reference type) of a set of container tokens H such that, over every body the solve holds:
 /// <list type="number">
 /// <item>every load of the key from a container of H is a take (<see cref="IOwnershipFacts.TakeAt"/>);</item>
@@ -452,7 +452,7 @@ public sealed class Handoff
         return _moveCone = cone;
     }
 
-    /// <summary>The runtime boundary (docs/TRUST-BOUNDARY.md): the runtime's own classes (Il2Native.Runtime: Boundary/*.cs, Runtime.cs),
+    /// <summary>The runtime boundary: the runtime's own classes (Il2Native.Runtime: Boundary/*.cs, Runtime.cs),
     /// and Interlocked, whose reference operations compare and store references by their addresses and never read the referents'
     /// slots. Their bodies act only on the objects and addresses they are given, as the operation that called them says (a clear
     /// clears, a copy copies, a count counts): their own intrinsics are not raw for the proof, and a call into them from outside is
@@ -572,7 +572,7 @@ public sealed class Handoff
     /// where another thread can find it: stored to memory (a raw store's value, a field, a static, an element), returned, or given to
     /// a method that keeps that parameter so. A weak handle's slot (GCHandle), the weak slots' map (WeakSlots), a dependent handle and
     /// ObjectMarks keep their targets so: whoever reads the handle back can count the object while its holder does, so such an object
-    /// is no unique value (docs/TRUST-BOUNDARY.md, handoff's contract). By the stores, not by the names.</summary>
+    /// is no unique value (handoff's contract). By the stores, not by the names.</summary>
     bool NumberKept(MethodDesc m, Node num, int depth = 0)
     {
         if (_interim.Info(m) is not { } info) return true;
@@ -620,7 +620,7 @@ public sealed class Handoff
     /// <summary>An intrinsic that makes a number of a reference argument (Rt.AddressOf, Rt.TypeIdOf: its table entry writes nothing and
     /// it gives an integer): the argument is kept if the number is (<see cref="NumberKept"/>).</summary>
     /// <para>Rt.Share(o) is the runtime's own declaration that o is kept where another thread reads it back (GCHandle's and
-    /// DependentHandle's stores call it before they store; section 4.5): its argument is kept, by its tokens or, without a set, every
+    /// DependentHandle's stores call it before they store): its argument is kept, by its tokens or, without a set, every
     /// object of its type. A number kept is a reference kept for the objects of the argument's known tokens; one with no token set
     /// (Monitor's lock table, keyed by the address of any object locked: a key never read back as a reference) is no evidence alone.</para>
     void Keeps(MethodDesc m, Node n, MethodDesc callee)

@@ -1,4 +1,4 @@
-// Proof 2 (SPEC 13): a project with a
+// Proof 2 (SPEC 16): a project with a
 // P/Invoke into a small native library shipped in a package as WASM (Il2Native.Samples.NativeLib). The output must be
 // .NET's (tools/packages.mjs runs both).
 using System;

@@ -1,4 +1,4 @@
-// Objects a static constructor made at compile time are immortal data (MEMORY-IR 2.5, owner ruling Q11): no count changes
+// Objects a static constructor made at compile time are immortal data: no count changes
 // them, nothing frees them. The program must not be able to tell: the objects are shared and stored and dropped like any
 // other, a container that dies lets go of them, an array of them is copied and cleared, a field is replaced and the old
 // value released, a weak reference to one stays alive, and what code stores into one afterwards (a fresh object, a

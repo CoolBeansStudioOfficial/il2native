@@ -1,5 +1,5 @@
 // live: 0
-// Delegates over virtual methods (ldvirtftn: the target's exact types give the pseudo-types, docs/design/SHIFT-5.md 2.2a): a
+// Delegates over virtual methods (ldvirtftn: the target's exact types give the pseudo-types): a
 // Scheduler holds Func<int, int> over Shape subclasses picked at run time, each pointing at the scheduler's current batch (a cycle
 // through the batch's list of delegates); a long-lived Clock makes a Func<int, int> over its own virtual method. The batches are
 // freed each round; the dispatch goes to the override, as in .NET.

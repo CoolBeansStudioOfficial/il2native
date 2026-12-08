@@ -1,4 +1,4 @@
-# Speed, size, peak memory and frame times against NativeAOT-LLVM's WebAssembly (SPEC sections 1, 7.6 and 10).
+# Speed, size, peak memory and frame times against NativeAOT-LLVM's WebAssembly (SPEC sections 1, 14 and 15).
 # Both sides are built and run on the same runner in the same Node, so the comparison is relative: a GitHub runner's
 # absolute times differ from the desk's, the ratios are what to read. Each job uploads its JSON and puts the table in
 # the step summary. Runs on every push to main; dispatch it on a work/** branch to measure a change.

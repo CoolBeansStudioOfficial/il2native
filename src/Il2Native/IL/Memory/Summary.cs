@@ -10,7 +10,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>A method as the reach phase left it for lowering (section 1.2): its IL, its body (the import after the
+/// <summary>A method as the reach phase left it for lowering: its IL, its body (the import after the
 /// constant propagation's facts), its local summary, or why there is none: no IL (it traps), an ILLink substitution
 /// (the stub is its body), or the import's exception, rethrown where lowering reaches the method (so a failure is
 /// reported exactly where and as it was before the phase split).</summary>
@@ -68,7 +68,7 @@ public interface IReachHost
     bool FinalRound => true;
 }
 
-/// <summary>A method's local transfer summary (section 2.8, the local part; section 3.2's transfer functions): built
+/// <summary>A method's local transfer summary (the local part; section 3.2's transfer functions): built
 /// once from one body, with no whole-program facts and no shared state, so summaries can be built in any order or in
 /// parallel and the solver sees the same input. Three parts:
 /// <list type="bullet">
@@ -106,7 +106,7 @@ public sealed class MethodSummary
     public bool AttributeQueryUnknownTarget, AttributeQueryUnknownType;
     public readonly List<TypeDesc> MarshalTargets = [];
     public bool MarshalUnknown;
-    /// <summary>Type flow (SPEC 6.6): where Type values go, and the reflection calls that ask of them (Reach/TypeFlow.cs).</summary>
+    /// <summary>Type flow (SPEC 4.3): where Type values go, and the reflection calls that ask of them (Reach/TypeFlow.cs).</summary>
     public Il2Native.IL.Reach.FlowFacts? Flow;
     public readonly List<TypeDesc> Aliased = [];
     /// <summary>Unsafe.As's reinterpretations: the static type of the operand (the pointee's, for a ref) and the type viewed as.</summary>
@@ -126,7 +126,7 @@ public sealed class MethodSummary
     /// <summary>Types whose static constructor a use may start.</summary>
     public readonly List<TypeDesc> Initializes = [];
 
-    // ---- memory (the local half of Mods, 2.8; the solver closes it over the call graph)
+    // ---- memory (the local half of Mods; the solver closes it over the call graph)
     /// <summary>The keys the body stores to directly (fields, elements, statics, slots through a ref; never its own
     /// frame variables).</summary>
     public readonly List<MemKey> Stores = [];
@@ -142,7 +142,7 @@ public sealed class MethodSummary
     public readonly HashSet<MethodDesc> IntrinsicsByAddress = [];
     public bool MayThrow, MayReturn, ObservesLifetime;
 
-    // ---- threads (Memory/Threads.cs, docs/MEMORY-IR.md 6.2)
+    // ---- threads (Memory/Threads.cs)
     /// <summary>The statics the body reads, stores or takes the address of (a thread's worker statics).</summary>
     public readonly List<FieldDesc> StaticsRead = [];
     /// <summary>Each delegate made here (newobj of a delegate type over ldftn): its type, the method it calls and its
@@ -181,7 +181,7 @@ public sealed class MethodSummary
     public void AddEdges(Body body, IReachHost host) { Edges(body, host); ReturnsRead = Plan.ReturnsReadAddress(body); OutWrites = Plan.OutWritesOf(body); ReturnReadPath = ReturnsRead ? Plan.ReturnReadPathOf(body) : null; }
 
     /// <summary>Some return gives an address into an object read from a field, an element, a byref or a static (Plan.Replaceable
-    /// read off the body alone, init-only fields aside): the keeper rule (7.4) asks it when the body is no longer held.</summary>
+    /// read off the body alone, init-only fields aside): the keeper rule asks it when the body is no longer held.</summary>
     public bool ReturnsRead;
     /// <summary>The out parameters' address writes (Plan.OutWritesOf), or null.</summary>
     internal List<Plan.OutWrite>? OutWrites;
@@ -621,12 +621,12 @@ public sealed class MethodSummary
     };
 
     /// <summary>IL2NATIVE_NO_RAW_FRAME_WRITES=1: a raw store into the method's own stackalloc buffer or into an array's elements
-    /// through a pointer is a store through an unknown address, as before (SHIFT-2 wiring (1)).</summary>
+    /// through a pointer is a store through an unknown address, as before.</summary>
     public static readonly bool NoRawFrameWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RAW_FRAME_WRITES") == "1";
 
     internal enum RawPlace : byte { Pending, Null, Frame, Elements, Unknown }
 
-    /// <summary>Where a raw pointer is proven to point (SHIFT-2 wiring (1)).
+    /// <summary>Where a raw pointer is proven to point.
     /// <list type="bullet">
     /// <item>Frame: into the method's own stackalloc buffer (LocAlloc). No caller and no other method can hold that memory,
     /// and it holds no reference, so a store there writes no key.</item>
@@ -694,7 +694,7 @@ public sealed class MethodSummary
     /// <summary>IL2NATIVE_NO_TYPED_RAW_BLOCKS=1: a block copy or fill through a typed raw pointer is a store through an unknown address, as before.</summary>
     public static readonly bool NoTypedRawBlocks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPED_RAW_BLOCKS") == "1";
 
-    /// <summary>The keys a block copy or fill through a typed raw pointer writes (SHIFT-2 wiring (1), the lead's 133811). This is the
+    /// <summary>The keys a block copy or fill through a typed raw pointer writes. This is the
     /// raw primitive store rule (AddressStore) extended from stind to the block intrinsics, with the same assumption: the code's
     /// own pointer type says the memory is T. T is the declared element type at the pointer's source: a T* parameter, local or
     /// field, followed through conversions to a pointer, integer offsets and phis. It is never the type after a cast; IL erases

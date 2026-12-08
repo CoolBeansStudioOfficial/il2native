@@ -1,4 +1,4 @@
-// S3 piece tokens (docs/design/SHIFT-3.md 2.2): two workers each call Make and keep what it returns to themselves. By type
+// Two workers each call Make and keep what it returns to themselves. By type
 // the Items of both are of one class reached by two threads; by clone token each call's Items are its own thread's, and
 // Make's own allocation reaches no thread but through a call's clone: no Item token is shared.
 // (IL2NATIVE_NO_CLONE_TOKENS=1: the analysis says 1/1, the output is the same.)

@@ -1,4 +1,4 @@
-// Shift 4 (D4): Type.MakePointerType. A pointer type the program names (int*) is its own type, so MakePointerType of int is equal to
+// Type.MakePointerType. A pointer type the program names (int*) is its own type, so MakePointerType of int is equal to
 // typeof(int*); a pointer type the program never names (string*, Pt*, int**) is made at run time, one type per element. Name, FullName,
 // Namespace, Assembly, IsPointer, HasElementType, GetElementType and equality as .NET has them; an array of a pointer type; Type.GetType of
 // a pointer name.

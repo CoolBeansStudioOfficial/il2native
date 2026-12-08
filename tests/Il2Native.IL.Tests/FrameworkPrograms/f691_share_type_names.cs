@@ -1,4 +1,4 @@
-// What a shared body knows of its exact instance (docs/design/SHIFT-4.md 2.4, piece D): typeof(T), GetType(), default(T) == null,
+// What a shared body knows of its exact instance: typeof(T), GetType(), default(T) == null,
 // is/as casts to T and to List<T>, arrays of T, ToString of generic types, EqualityComparer<T>.Default and Comparer<T>.Default by
 // type name: each instance answers for its own arguments, as .NET does, although the instances share one body.
 using System;

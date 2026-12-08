@@ -10,14 +10,14 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Cache;
 
-/// <summary>A method's import as bytes (docs/design/SHIFT-1.md 3.2 Q1, 4.4; shift 1 piece 2): the facts it read, each
+/// <summary>A method's import as bytes: the facts it read, each
 /// with its answer, then what it made: the constant propagation's decisions (<see cref="ImportFacts"/>) and the summary
 /// (<see cref="MethodSummary"/>, with its type flow). Type-system entities go through <see cref="SymbolCodec"/>; every
 /// collection is written in its enumeration order and read back in that order (a HashSet or a Dictionary with no
 /// removal enumerates in insertion order), so equal objects give equal bytes, which verify mode compares.
 ///
 /// Every field of the serialized types is written: <see cref="Covered"/> names them, and ImportCacheChecks fails when
-/// one of those types has a field the list does not name (a field added by shift 6 or shift 2 must be written here, or
+/// one of those types has a field the list does not name (a field added later must be written here, or
 /// a cached import would silently lose it). The writer also notes whether the entry names anything outside the
 /// framework (<see cref="NamesProgram"/>), which decides its invalidation tier.</summary>
 internal sealed class ImportCodec

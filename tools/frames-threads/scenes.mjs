@@ -1,6 +1,6 @@
 // What tools/frames-threads.mjs, tools/frames-threads-quick.mjs and tools/threads-ab.mjs share about the threads scenes:
 // how many threads a scene keeps busy, the machine's baseline for it (spinN), the cap at the machine's cores and the
-// frame target of shift 3 (docs/design/SHIFT-3.md section 5): for N <= cores, every scene's worst frame <= spinN's
+// frame target: for N <= cores, every scene's worst frame <= spinN's
 // worst + 1 ms; for N > cores, reported, not a target.
 import { spawnSync } from 'node:child_process';
 import { availableParallelism } from 'node:os';

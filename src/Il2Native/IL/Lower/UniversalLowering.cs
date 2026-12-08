@@ -12,7 +12,7 @@ using WOp = Il2Native.Wasm.Op;
 namespace Il2Native.IL.Lower;
 
 /// <summary>
-/// Universal canonical code (docs/design/SHIFT-4.md 2.2), the compiler's half of the run-time layout: the descriptor table and the
+/// Universal canonical code, the compiler's half of the run-time layout: the descriptor table and the
 /// field specs of the universal definitions that Boundary/DynLayout.cs reads (DynLayout.Info). CoreRT kept these facts per type in its
 /// native layout (NativeLayoutVertexNode's GC layout and field layout vertices, MIT); here they are one blob made when the ids are final.
 ///
@@ -280,7 +280,7 @@ public sealed partial class IlCompiler
         return (end + 3) & ~3;
     }
 
-    /// <summary>The destroy of a universal template's object (shift 6's destroy writer calls it; true: done): its fields' references released through
+    /// <summary>The destroy of a universal template's object (the destroy writer calls it; true: done): its fields' references released through
     /// the made type's layout, then the object and its size on the stack for the free, as the destroy of an exact type leaves them.</summary>
     internal bool TryUniversalDestroy(Emitter e, TypeDesc x)
     {
@@ -302,7 +302,7 @@ public sealed partial class IlCompiler
         return true;
     }
 
-    /// <summary>The retain of every field of a universal template's object (the case of shift 6's field-retain writer for the type; true: done).</summary>
+    /// <summary>The retain of every field of a universal template's object (the case of the field-retain writer for the type; true: done).</summary>
     internal bool TryUniversalRetainFields(Emitter e, TypeDesc x, int tid, int finalId)
     {
         if (!IlContext.IsUniversalTemplate(x) || x.IsValueType) return false;
@@ -324,7 +324,7 @@ public sealed partial class IlCompiler
         return true;
     }
 
-    // ---- the cycle groups (Lower/Groups.cs's arena functions; docs/MEMORY-IR.md section 11): a universal template's own fields are laid out at
+    // ---- the cycle groups (Lower/Groups.cs's arena functions): a universal template's own fields are laid out at
     // run time, so their Inside slots are found through the made layout, by the template's mask of Inside fields.
 
     /// <summary>The Inside fields of a level (the template itself or a universal base) as a mask by DynLayout's field index.</summary>
@@ -469,7 +469,7 @@ public sealed partial class IlCompiler
     readonly Dictionary<TypeDesc, Blob> _univImplements = [];
     WasmFunction? _univIdAnswer;
 
-    /// <summary>A Generics intrinsic over a type argument known at run time only (shift 4 piece B): the hook answers it.</summary>
+    /// <summary>A Generics intrinsic over a type argument known at run time only: the hook answers it.</summary>
     internal static bool AnyUniversalArgument(MethodDesc m)
     {
         for (int i = 0; i < m.Instantiation.Length; i++) if (m.Instantiation[i].IsCanonicalSubtype(CanonicalFormKind.Universal)) return true;
@@ -655,20 +655,20 @@ public sealed partial class IlCompiler
         blob.Relocs = relocs;
     }
 
-    // ---- shift 6's IlCompiler.cs hooks (declared in IlCompiler.cs, from work/shift-6-needs 4dacf4f6): B's implementations
+    // ---- IlCompiler.cs's hooks (declared in IlCompiler.cs): the implementations
     partial void UniversalInfoHook(Emitter e, ref bool done) { e.I32Addr(UnivInfoTable); done = true; }
     partial void IsUniversalTemplateHook(TypeDesc t, ref bool yes) => yes |= IlContext.IsUniversalTemplate(t);
     partial void UniversalDestroyHook(Emitter e, TypeDesc x, ref bool done) => done |= TryUniversalDestroy(e, x);
     partial void UniversalRetainFieldsHook(Emitter e, TypeDesc x, int tid, int finalId, ref bool done) => done |= TryUniversalRetainFields(e, x, tid, finalId);
     partial void FillUnivInfoHook(Func<TypeDesc, int> final) => FillUnivInfo(final);
     partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any) { if (RequestUniversalCases(slot)) any = true; }
-    // (shift 2's Lower/Groups.cs hooks, 7f327060: a universal template's arena functions are written from its run-time layout)
+    // (Lower/Groups.cs's hooks: a universal template's arena functions are written from its run-time layout)
     partial void UniversalArenaHook(int kind, Emitter e, TypeDesc x, IGroupFacts g, ref bool done) => done |= TryUniversalArena(kind, e, x, g);
     static partial void UniversalTemplateHook(TypeDesc x, ref bool isTemplate) => isTemplate |= IlContext.IsUniversalTemplate(x);
 }
 
-/// <summary>Universal lowering (docs/design/SHIFT-4.md 2.2 operations table): the operations of a universal template's body whose values
-/// are universal (Kinds.IsUniversal), lowered over the value's descriptor. Reached through shift 1's hook in EmitOp.</summary>
+/// <summary>Universal lowering: the operations of a universal template's body whose values
+/// are universal (Kinds.IsUniversal), lowered over the value's descriptor. Reached through The hook in EmitOp.</summary>
 sealed partial class FunctionLowering
 {
     // A universal method (an instance or static method of a universal template) learns its type argument's descriptor once at entry (from
@@ -708,7 +708,7 @@ sealed partial class FunctionLowering
     /// operations no lowering of a universal value has, which would stop the compiler).</summary>
     internal bool UniversalBodySkipped => _univTrapped;
 
-    /// <summary>The gate (lead 215326): a universal template's body is lowered only if universal lowering handles every node of it. The first
+    /// <summary>The gate: a universal template's body is lowered only if universal lowering handles every node of it. The first
     /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. A vector of the universal type itself (its
     /// element's access, address or creation) is made by D2 step 2 (Lower/UniversalArrays.cs, Boundary/DynArrays.cs) unless
     /// IL2NATIVE_NO_UNIVERSAL_ARRAYS is set; an array whose element is only built over it (a U[][] element, a U[,], a Pair&lt;U&gt;[]) is refused.</summary>
@@ -733,7 +733,7 @@ sealed partial class FunctionLowering
                     case Opc.NewObj when n.X is MethodDesc c && c.OwningType is DefType { IsValueType: false } ct && !IlContext.IsUniversalTemplate(ct)
                         && ct.InstanceByteCount.IsIndeterminate:
                         return "an object of a type made over a type argument";
-                    // (a generic virtual method over the argument: its targets' method-level contexts are not made by the dispatch (STATUS item 13))
+                    // (a generic virtual method over the argument: its targets' method-level contexts are not made by the dispatch)
                     case Opc.Call when !s_noUnivMethods && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc { HasInstantiation: true } gm && IlCompiler.AnyUniversalArgument(gm):
                         return "a generic virtual method over a type argument";
                 }
@@ -1005,7 +1005,7 @@ sealed partial class FunctionLowering
         E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynLayout", "FieldAddress")));
     }
 
-    /// <summary>FunctionLowering's StoreStruct (shift 1's hook): in a build with cycle groups, a universal value with references is stored as
+    /// <summary>FunctionLowering's StoreStruct (The hook): in a build with cycle groups, a universal value with references is stored as
     /// UnivLinkedFn stores it (where it lands is known at run time only, so every store asks).</summary>
     partial void UniversalStore(int dst, Node v, TypeDesc t, bool moved, Node site, ref bool done)
     {

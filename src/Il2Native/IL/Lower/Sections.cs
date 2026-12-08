@@ -9,7 +9,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower;
 
-// The module's own custom sections (SPEC 6.1):
+// The module's own custom sections (SPEC 11.1.1):
 //   - il2native.version: "il2native <compiler version>\nabi <ABI version>\n", so a host can refuse a module it does not
 //     understand (host/engine.mjs checkAbi). The ABI version changes when the import surface or a section's format
 //     does in a way an older host cannot follow.

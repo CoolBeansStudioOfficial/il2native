@@ -1,5 +1,5 @@
 // live: 1
-// Shift 3, the immortal-literal count rule (Memory/Threads.cs, ThreadEscape.ImmortalToken): a string literal is one object
+// A string literal is one object
 // every thread reaches (count -1, immortal), so its counts may be plain: the plain paths leave a word <= -1 alone. Four
 // threads churn it through a counted loop, and through the same variables a string built at run time that all of them reach
 // (s_built, kept atomic: its token is shared and not a literal) and one interned with string.Intern (the literal's object

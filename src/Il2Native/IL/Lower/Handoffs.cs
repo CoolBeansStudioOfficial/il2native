@@ -7,18 +7,17 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// The lowering of handoff slots (docs/design/SHIFT-3.md 2.3, piece counts): a key whose every load is a take and whose
+// The lowering of handoff slots: a key whose every load is a take and whose
 // every store of a non-null value is a put of a unique value (Memory/Handoff.cs proves it, IThreadFacts.HandoffAt says
 // where) needs no place lock. A take is one atomic exchange of the slot for null: the value takes the slot's count, and
 // the clearing store that follows it in the IR (IThreadFacts.TakeClear) is not emitted. A put is one atomic exchange of
 // the slot for the value: the old value, if any, comes back to the putter, which releases it. Both are sequentially
 // consistent, so the taker sees every plain write the putter made to the object before its put (wasm atomics), and two
-// takers racing on one slot get the object and null: no two threads ever hold a Sendable object (SPEC 4.5).
+// takers racing on one slot get the object and null: no two threads ever hold a Sendable object (SPEC 6).
 // Racy programs: the exchange is one interleaving of .NET's load-then-store-null (take) or of the store with the read of
 // the old value it replaces (put), with nothing scheduled between them, so every behaviour shows is one .NET allows.
 // IL2NATIVE_NO_HANDOFF=1 (Memory/Handoff.cs) proves no key. The exchanges are off by default (IL2NATIVE_HANDOFF_LOWERING=1 turns
-// them on) until Ir/Inline.cs maps an inlined copy to its origin and HandoffAt answers copies by it (DECISION design-lead-3,
-// coord/shift-3-counts 22:31): a key whose inlined sites kept the place-lock protocol while the others exchanged would not
+// them on) until Ir/Inline.cs maps an inlined copy to its origin and HandoffAt answers copies by it: a key whose inlined sites kept the place-lock protocol while the others exchanged would not
 // be memory-safe for a racy program.
 sealed partial class FunctionLowering
 {
@@ -47,7 +46,7 @@ sealed partial class FunctionLowering
         return true;
     }
 
-    /// <summary>The exchange of a take (SHIFT-3.md 2.5, the seam with shift 2's planner: LoadKind.Take on a shared key where
+    /// <summary>The exchange of a take (the seam with the planner: LoadKind.Take on a shared key where
     /// HandoffAt == Take): (address) -> the reference that was there, the slot left null.</summary>
     internal void EmitTakeLoad(int offset = 0)
     {
@@ -77,14 +76,14 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>A store at a Put site whose plan knows the slot empty (StoreKind.Init): still the exchange, so the taker's
-    /// exchange synchronizes with it (FunctionLowering.StoreAt's hook, impl-1-parallel 7f099852).</summary>
+    /// exchange synchronizes with it (FunctionLowering.StoreAt's hook).</summary>
     partial void HandoffPut(Node site, ref bool put)
     {
         if (site.Op is Opc.StFld or Opc.StElem && site.A[^1].Kind == VK.Ref && HandoffAt(site) == HandoffOp.Put) put = true;
     }
 
     /// <summary>The direct callee of a call at a MoveTake site (Array.Copy out of a handoff key's array that is dropped
-    /// after it, SHIFT-3.md 2.3 point 3): a wrapper with the callee's signature that moves element by element when the copy
+    /// after it): a wrapper with the callee's signature that moves element by element when the copy
     /// is between two SZ arrays of references of the array type the site names, with indexes in range and two different
     /// arrays, and calls the callee otherwise (its checks, its exceptions, its copy: exactly as before). Any other call: f.</summary>
     partial void HandoffCallee(Node n, MethodDesc m, ref WasmFunction f) => f = MoveTakeCallee(n, m, f);

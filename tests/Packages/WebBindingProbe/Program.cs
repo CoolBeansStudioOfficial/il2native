@@ -1,4 +1,4 @@
-// tools/web-bindings-check.mjs: Web API bindings (docs/WEB-BINDINGS.md) over the fake web of fake-web.mjs. Every member
+// tools/web-bindings-check.mjs: Web API bindings over the fake web of fake-web.mjs. Every member
 // kind and marshalled type, nullable strings, spans, callbacks, promises, identity, release, JSBody, errors and the
 // thread check. The expected output is the tool's.
 using System;

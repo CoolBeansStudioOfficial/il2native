@@ -6,7 +6,7 @@ using Internal.TypeSystem;
 namespace Il2Native.IL.Ir;
 
 /// <summary>
-/// Array accesses whose index is proven in range (docs/SPEED.md, bounds checks): an <c>ldelem</c>, <c>stelem</c> or
+/// Array accesses whose index is proven in range: an <c>ldelem</c>, <c>stelem</c> or
 /// <c>ldelema</c> needs neither its null check nor its bounds check when
 /// <list type="bullet">
 /// <item>the access is reached only after a branch that says <c>index &lt; array.Length</c> (a for loop's condition, a

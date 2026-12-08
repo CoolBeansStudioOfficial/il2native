@@ -1,5 +1,5 @@
 // live: 0
-// A made value array in a cycle without universal code (shift 4 piece C step 2): Array.CreateInstance of the program's struct makes a vector over
+// A made value array in a cycle without universal code: Array.CreateInstance of the program's struct makes a vector over
 // the universal array; its elements hold nodes that hold the array (array -> element -> node -> array). SetValue replaces and clears elements,
 // Array.Copy within the array and into a second one, Array.Clear and Clone run over cycle members; the arrays are dropped and every node is
 // finalized once (the heap check at exit).

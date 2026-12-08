@@ -10,7 +10,7 @@ namespace Il2Native.IL.Memory;
 /// <summary>A plan that breaks the pairing rules: an internal compiler error naming the method, the value and the path.</summary>
 public sealed class PlanVerifyException(string message) : Exception(message);
 
-/// <summary>The ownership pairing verifier (docs/MEMORY-IR.md 8.1): after Plan.Build and after each inline and Canon
+/// <summary>The ownership pairing verifier: after Plan.Build and after each inline and Canon
 /// step; always in a Debug build, else with IL2NATIVE_VERIFY=1. S1 agent c's file (with Plan.cs).
 ///
 /// It runs the planned body forward, with each Owned value's state at each point: held on every path, on some, or on
@@ -29,10 +29,10 @@ public sealed class PlanVerifyException(string message) : Exception(message);
 /// 8. a call's argument conventions match the variant it calls (HandOver or KeepAlive exactly at the variant's owned
 ///    parameters, HandOver with its Moves bit); only direct sites call variants;
 /// 9. in a build without threads, no Atomic count, load or access kinds;
-/// 10. a take (Loads Take, shift 2's moves, docs/design/SHIFT-2.md 3.2): the load is Owned from its definition, its
+/// 10. a take (Loads Take, shift 2's moves): the load is Owned from its definition, its
 ///    slot's overwrite (Stores InitAfterTake) follows in its block, and between them nothing reads the slot, calls,
 ///    releases or can throw (Moves.Window); every InitAfterTake store is a take's overwrite;
-/// and every call to a target that may keep (7.4) is followed by its Rt.ReturnKeepers.Take (after the releases that follow the
+/// and every call to a target that may keep is followed by its Rt.ReturnKeepers.Take (after the releases that follow the
 /// call, nothing else between). (Check 4, a flip's retain at the
 /// definition, is lowering's: a flipped load is an Owned load, which lowering counts.)</summary>
 public static class Verify

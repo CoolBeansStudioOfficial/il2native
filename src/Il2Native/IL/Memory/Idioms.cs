@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Idiom rules (docs/IDIOMS.md): shapes of IL whose meaning under a tracing collector would be lost under
+/// <summary>Idiom rules: shapes of IL whose meaning under a tracing collector would be lost under
 /// counting, rewritten in the body as the importer makes it, before any analysis sees it, so every later pass (the
 /// solver, the plan, the inliner) treats the result as ordinary code. A rule matches the shape of the operations and
 /// the types the BCL's weak-handle API names, never a method of a library by its name.

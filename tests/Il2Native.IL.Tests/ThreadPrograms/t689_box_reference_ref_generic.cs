@@ -1,10 +1,10 @@
-// B11a: RuntimeHelpers.Box over a reference-typed ref, through a generic (Wrap<T>(ref T)). For a reference type the box is
+// RuntimeHelpers.Box over a reference-typed ref, through a generic (Wrap<T>(ref T)). For a reference type the box is
 // the reference itself, read through the ref as Box reads it (InternalBox's reference branch made it from a loaded int,
 // an unknown type set: a root of IL2NATIVE_TYPESETS_TOPROOTS). A worker boxes Nodes it made and publishes them in Cells; the
 // main thread boxes its own Notes, which no worker sees, through a second generic (Mine<T>: a reference-type T shares one
 // body, whose result is every T's). Values box as .NET's (a copy), and null as null.
 // The Notes are still shared: InternalBox's value branch (a box from a type id) is unknown too, and Box's result joins
-// both branches, so Cell.Item saturates. B11b (the leaf-top boxes) adds "escape: local Note" here.
+// both branches, so Cell.Item saturates. The leaf-top boxes add "escape: local Note" here.
 // escape: shared Node, Cell
 using System;
 using System.Collections.Generic;

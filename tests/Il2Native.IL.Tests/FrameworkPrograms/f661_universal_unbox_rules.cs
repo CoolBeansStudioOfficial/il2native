@@ -1,4 +1,4 @@
-// Universal shared code (docs/design/SHIFT-4.md 2.2): unbox.any and isinst to T, and box of T, in a universal template made over a struct, int and
+// Universal shared code: unbox.any and isinst to T, and box of T, in a universal template made over a struct, int and
 // an enum. .NET's rules and messages: null to a value type is NullReferenceException, the box's type or an enum and its underlying
 // primitive unbox (int and long do not), anything else is InvalidCastException naming both types.
 using System;

@@ -1,6 +1,6 @@
 using Godot;
 
-// Proof 3 (SPEC section 10): a Node2D script whose engine calls are logged under stock Godot 4.7.2 with .NET and
+// Proof 3 (SPEC 16): a Node2D script whose engine calls are logged under stock Godot 4.7.2 with .NET and
 // under the compiled module; the two logs must be equal. Fixed steps, not delta-based, so both runs are the same.
 public partial class Mover : Node2D
 {

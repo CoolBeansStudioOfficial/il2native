@@ -1,6 +1,6 @@
 namespace Il2Native.IL.Tests;
 
-/// <summary>Shift 2, arena 4b step 4 (Lower/LocalGroups.cs): the runtime's link and unlink of a local store (Rt.ArenaLinkLocal,
+/// <summary>The runtime's link and unlink of a local store (Rt.ArenaLinkLocal,
 /// ArenaUnlinkLocal) are ArenaLinkWith and ArenaUnlinkWith, which are ArenaLink's and ArenaUnlinkOld's bodies line for line plus
 /// the lines marked "// (local)". The two stay separate functions (a call from one into the other cost the benchmarks 3%), so this
 /// holds them in step: a change to one that the other lacks fails here.</summary>

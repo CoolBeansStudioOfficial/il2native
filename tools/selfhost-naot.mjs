@@ -1,4 +1,4 @@
-// SPEC 13, proof 3: the self-hosted il2native against NativeAOT-LLVM's WebAssembly build of il2native, on fixed programs,
+// SPEC 16, proof 3: the self-hosted il2native against NativeAOT-LLVM's WebAssembly build of il2native, on fixed programs,
 // in the same Node: wall time and peak memory of each compile, and the modules compared byte for byte. The .NET (JIT)
 // build is measured too, as a reference only.
 //   node tools/selfhost-naot.mjs [--self il2native.self.wasm] [--naot dir] [--runs n] [--json file] <program>...
@@ -6,7 +6,7 @@
 // project directory (dotnet build -c Release; its output assembly, with its package assemblies beside it).
 // --naot: the directory of `dotnet publish tools/selfhost-naot/il2native-naot.csproj -c Release -o <dir>` (EMSDK set to
 // the Emscripten SDK 3.1.56; default tests/out/selfhost-naot/naot, published when missing). --self: the self-hosted
-// module (docs/SELFHOST-IL.md); without it that column is left out. Each compile is the best of --runs (default 1).
+// module; without it that column is left out. Each compile is the best of --runs (default 1).
 // Peak memory: the process's peak resident set (Linux VmHWM, Windows PeakWorkingSet64), and for the two WebAssembly
 // builds the module's linear memory at exit (a memory never shrinks), the measure tools/bench.mjs takes.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -35,7 +35,7 @@ const out = join(root, 'tests', 'out', 'selfhost-naot');
 
 // NativeAOT-LLVM's build of il2native
 // NativeAOT-LLVM's build is the reference for proof 3's numbers only: a failure there is reported (naotBad) and never sets
-// the exit code, which only the self-hosted build against the .NET build's modules does (SPEC 13).
+// the exit code, which only the self-hosted build against the .NET build's modules does (SPEC 16).
 const naotJs = join(naotDir, 'il2native-naot.js');
 let naotOk = existsSync(naotJs), naotBad = 0;
 if (!naotOk) {

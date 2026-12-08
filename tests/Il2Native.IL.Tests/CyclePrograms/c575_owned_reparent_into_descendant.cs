@@ -1,5 +1,5 @@
 // live: 0
-// A reparent into a descendant (the Owned store's negative, docs/design/SHIFT-2.md 2.5): a node taken out of its
+// A reparent into a descendant (the Owned store's negative): a node taken out of its
 // parent's list and added to the list of one of its own descendants. That closes a cycle cut off from the root, which
 // no depth or detached-root proof may take as acyclic: it must stay in a group and be freed with it when the cut-off
 // cycle is let go (the heap check). Children arrays, a List and plain fields; the output is .NET's.

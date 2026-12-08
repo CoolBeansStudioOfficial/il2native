@@ -1,5 +1,4 @@
-// What keeps each byte of a module, exactly: the dominator tree of the dataflow engine's dependency graph
-// (docs/design/SHIFT-6.md 3.4).
+// What keeps each byte of a module, exactly: the dominator tree of the dataflow engine's dependency graph.
 //
 // usage: node tools/size-keep.mjs <graph file> <sizes file> [--top n] [--tree minBytes] [--path text] [--paths n] [--node text]
 //   (IL2NATIVE_DATAFLOW=1 IL2NATIVE_DATAFLOW_GRAPH=<graph file> IL2NATIVE_NAMES=1 IL2NATIVE_SIZES_FILE=<sizes file> when compiling)

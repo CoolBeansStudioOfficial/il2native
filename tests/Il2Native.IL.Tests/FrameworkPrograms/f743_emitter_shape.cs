@@ -1,5 +1,5 @@
 // split: ]TS.;]Emit.
-// A compiler-shaped program, back-end form (docs/design/SHIFT-5.md 2.6): the type system lays its types out once (sizes and field
+// A compiler-shaped program, back-end form: the type system lays its types out once (sizes and field
 // offsets cached on the types) and announces what it loads through an event the driver listens to; the work side emits each
 // function through passes behind an interface, keeps its instructions in a generic worklist the type system also uses (for its own
 // types), sorts with comparison delegates, and writes text with a StringBuilder. SplitChecks checks the split.

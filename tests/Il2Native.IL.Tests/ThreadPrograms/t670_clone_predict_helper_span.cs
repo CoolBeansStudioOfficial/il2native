@@ -1,4 +1,4 @@
-// S3 piece tokens, the prediction (CloneTokens.PredictOffs): the worker's array from Make reaches an element's address only
+// The worker's array from Make reaches an element's address only
 // through a helper's parameter (Fill takes it as a Span, whose op_Implicit makes the address). The clone is turned off before
 // the first token solve, as the audit would after it; the other worker's array, which reaches no address, keeps its clone.
 // Behaviour is .NET's either way.

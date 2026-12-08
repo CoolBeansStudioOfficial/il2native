@@ -1,5 +1,5 @@
 // live: 0
-// Universal arrays freed and their space taken by arrays of other element types (shift 4 piece C step 2; lead 2026-12-06 215441: a stale
+// Universal arrays freed and their space taken by arrays of other element types (a stale
 // side-table entry for a reused address would give the new array the old one's type): each round makes a universal Store<T> over each of three
 // structs (named only by strings) whose T[] is in a cycle (each element's node holds its store), checks every array's GetType() and elements,
 // and drops them; the next round's stores take the freed space with other element types. Every node is finalized.

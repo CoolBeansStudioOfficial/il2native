@@ -1,4 +1,4 @@
-// Proof 2 (SPEC 13): a project with real NuGet packages (Newtonsoft.Json, System.Collections.Immutable). The output
+// Proof 2 (SPEC 16): a project with real NuGet packages (Newtonsoft.Json, System.Collections.Immutable). The output
 // must be .NET's (tools/packages.mjs runs both).
 using System;
 using System.Collections.Immutable;

@@ -8,7 +8,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// The generic dictionaries of shared canonical code (docs/design/SHIFT-4.md 2.1), after NativeAOT's DictionaryLayoutNode and
+// The generic dictionaries of shared canonical code, after NativeAOT's DictionaryLayoutNode and
 // GenericDictionaryNode (dotnet/runtime src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/DependencyAnalysis, MIT, (c) .NET Foundation
 // and Contributors): each canonical owner has a layout, an ordered list of slots fixed at compile time; each instance the shared code runs
 // for has a dictionary (Boundary/DynDict.cs), one exact type id per slot, made once and filled lazily. A shared method finds its dictionary
@@ -16,7 +16,7 @@ namespace Il2Native.IL.Lower;
 // (an interpreted walk of the spec expression, an allocation and the interner's scans per lookup). IL2NATIVE_NO_DICT=1: the lookups as before.
 // il2native's code, written to that design.
 
-/// <summary>What a slot holds. Piece A uses TypeId; the other kinds are the universal pieces' (SHIFT-4.md 3).</summary>
+/// <summary>What a slot holds. Piece A uses TypeId; the other kinds are the universal pieces'.</summary>
 public enum DictSlotKind : byte
 {
     TypeId = 1, TypeSize, FieldOffset, ArrayOf, MdArrayOf, StaticBase, ThreadStaticBase, MethodEntry, MethodContext, ConstrainedMethod, Desc, IsInstTarget,

@@ -1,4 +1,4 @@
-// Values (design-lead-6 DECISION 00:03, test 777): a condition that is Top only behind a callee that never returns (it
+// Values (test 777): a condition that is Top only behind a callee that never returns (it
 // always throws). The engine never gets a value for Never's return, so the branch on it goes no way (ImportFacts.NoWay, a
 // trap the throw keeps from being reached); the monotonicity check stays clean, and the output is .NET's.
 using System;

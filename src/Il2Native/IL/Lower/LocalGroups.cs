@@ -1,4 +1,4 @@
-// Shift 2, arena 4b step 4: a store into a group no other thread can reach takes no lock, decided at compile time.
+// A store into a group no other thread can reach takes no lock, decided at compile time.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;

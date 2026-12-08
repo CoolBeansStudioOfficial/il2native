@@ -1,4 +1,4 @@
-/* il2native's small C library for native libraries shipped as WebAssembly side modules (docs/PACKAGES.md section 2).
+/* il2native's small C library for native libraries shipped as WebAssembly side modules.
  * Freestanding: what a library such as libbrotli or libzstd needs of a C library, and nothing more. The allocator is
  * the module's own heap, reached through the host (il2native.alloc and il2native.free, host/natives.mjs): one heap, since
  * the module owns the memory's growth. Memory operations are the wasm bulk-memory instructions (-mbulk-memory). */

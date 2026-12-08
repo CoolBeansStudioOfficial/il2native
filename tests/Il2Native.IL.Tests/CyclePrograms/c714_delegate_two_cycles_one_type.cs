@@ -1,5 +1,5 @@
 // live: 0
-// Two pseudo-types of one delegate type on two different cycles (docs/design/SHIFT-5.md 2.2a, section 8: the groups union every
+// Two pseudo-types of one delegate type on two different cycles (the groups union every
 // capable component that holds a node of one delegate type, since every delegate of it carries its type id): Func<int> over a
 // Node, which points at its neighbour and holds its delegate, and Func<int> over a Ring member, which does the same in a ring of
 // its own. Both kinds are freed each round; their delegates and the cycles through them are as .NET's.

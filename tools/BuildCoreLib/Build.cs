@@ -118,7 +118,7 @@ static class Build
         Src.WriteLines(Path.Combine(outDir, "il2native.substitutions.txt"),
             ["# the manifest's substitute lines (already applied to CoreLib's source as bodies; kept for call-site folding)", .. substitutions.Select(p => string.Join('\t', p))]);
 
-        // the runtime's native bindings (docs/CORELIB.md section 7)
+        // the runtime's native bindings
         File.WriteAllText(Path.Combine(outDir, "il2native.natives.txt"), Src.Read(Path.Combine(UpstreamDir, Lib, "natives.txt")));
         Layout(outDir);
         Console.Error.WriteLine($"corelib: {sw.ElapsedMilliseconds,6} ms  framework laid out in {outDir}");
@@ -206,7 +206,7 @@ static class Build
 /// <summary>Source text as the repository holds it, with LF line endings, whatever the checkout did to it: git on Windows
 /// (core.autocrlf) checks out this repository's files and dotnet/runtime's with CRLF, which would change the PDB's
 /// checksums, the DLL's PDB id and every string literal that spans lines. The framework is the same bytes on every
-/// machine (SPEC 7; ci.yml's determinism job compares Linux and Windows).</summary>
+/// machine (SPEC 8; ci.yml's determinism job compares Linux and Windows).</summary>
 static class Src
 {
     public static string Read(string path) => Lf(File.ReadAllText(path));

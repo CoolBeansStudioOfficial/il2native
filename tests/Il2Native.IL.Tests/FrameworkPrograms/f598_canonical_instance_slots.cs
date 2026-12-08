@@ -1,4 +1,4 @@
-// f598: virtual and interface calls whose slot's owner holds a canonical form (shift 2, the canonical cone; case List<__Canon>).
+// f598: virtual and interface calls whose slot's owner holds a canonical form (the canonical cone; case List<__Canon>).
 // In Work<__Canon> (20 instantiations made by MakeGenericType), `b.Hit()` calls Base<__Canon>::Hit and `s.Put(..)` calls
 // ISink<__Canon>::Put, on objects of exact compile-time types (Sub<R3>, Sink<R3>). Their cone was empty, and no exact type casts
 // to a canonical form, so the solve found no implementation on them: the calls had no effects and the second read of

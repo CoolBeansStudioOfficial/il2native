@@ -57,7 +57,7 @@ static class RuntimePrograms
         }
         """;
 
-    /// <summary>SPEC 6.2: an [UnmanagedCallersOnly(EntryPoint)] method is an export; an exception that escapes it is
+    /// <summary>SPEC 11.1.2: an [UnmanagedCallersOnly(EntryPoint)] method is an export; an exception that escapes it is
     /// reported to the host (type, message, trace) and the export returns.</summary>
     static void Exports(Checks c, string dir)
     {

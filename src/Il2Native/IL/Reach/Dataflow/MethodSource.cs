@@ -8,7 +8,7 @@ using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Internal.TypeSystem;
 
-// The dependency source over today's imports and method summaries (docs/design/SHIFT-6.md 2.2, 2.3, 4.1): the program
+// The dependency source over today's imports and method summaries: the program
 // reached from its roots by the engine, with the facts as cells in the same fixed point.
 // - MethodNode: the method's import (IL, SCCP, the import with its decisions) reads the facts through RoundFacts,
 //   which reads the engine's cells through the node's view: each read recorded, so that the import is made
@@ -62,7 +62,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     readonly IReadOnlyList<MethodDesc> _roots;
     public int Imports, Hits;
     /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, shift 4), called after
-    /// the import on its thread, before the body is dropped (SHIFT-6.md 3.1).</summary>
+    /// the import on its thread, before the body is dropped.</summary>
     public readonly List<IImportFacet> Facets = [];
 
     public MethodSource(IDataflowHost host, IReadOnlyList<MethodDesc> roots)
@@ -123,7 +123,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// not executable or the final body has none (an earlier import put it there); Generics.New's constructor, which no node
     /// names, is added where its Generics.New call is. Meets: each executable direct call's and constructor call's argument values under
     /// that propagation, in node order (what MethodSummary.ArgMeets records of the first body, here of the final one:
-    /// a call's arguments come from the body the call is in, SHIFT-6.md 2.4).</summary>
+    /// a call's arguments come from the body the call is in).</summary>
     /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
     /// Constructs: the same for the types a newobj, newarr or box makes. Initializes: the same for MethodSummary.Initializes. Statics: the same for the static fields
     /// read, written or addressed (StaticsRead, StaticsWritten).
@@ -137,7 +137,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         HashSet<FieldDesc> statics = [];
         var meets = new List<(MethodDesc, Val[])>();
         // (what MethodSummary.Edges records, block by block, kept only for the executable blocks: declared means "the final
-        // body makes it in executable code", and absent counts as unexecutable. DECISION shift-6-core 01:01.)
+        // body makes it in executable code", and absent counts as unexecutable.)
         foreach (var b in body.Blocks)
         {
             if (!exec.Contains(b)) continue;
@@ -209,8 +209,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // unreachable. IL2NATIVE_NO_THUNK_ARGS=1: not)
         if (!s_noThunkArgs && m is Il2Native.IL.Lower.ReflectionThunk) Unknown(m, sink);
         // (an instance method runs only on an object: while no way in has passed a receiver (`this` Top) its body cannot run, so
-        // it is not imported; it is once the cell descends. A call on null passes Null and imports. DECISION shift-6-core 00:48:
-        // ruling B taken at the callee; lowering lowers such a method as a trap, Result.NoReceiver.)
+        // it is not imported; it is once the cell descends. A call on null passes Null and imports.
+        // Lowering lowers such a method as a trap, Result.NoReceiver.)
         if (NoReceiver(m, facts)) return;
         System.Threading.Interlocked.Increment(ref Imports);
         IReadOnlyCollection<MethodDesc> introduced;
@@ -241,7 +241,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         u.Body = null;
         _summaries[m] = s;
         // (the calls of the final body, the one lowering lowers, in the blocks its constant propagation found executable,
-        // and function pointers (SHIFT-6.md 2.4); a call the facts introduced counts, one they removed is gone. A helper a
+        // and function pointers; a call the facts introduced counts, one they removed is gone. A helper a
         // fact-guarded rule put in place of a call is a replacement.)
         var declared = new HashSet<MethodDesc>();
         foreach (var c in InCallOrder(introduced, s.Calls))
@@ -253,12 +253,12 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             if (!declared.Add(c)) continue;
             sink.Replacement(new MethodNode(c), "fact-guarded replacement");
             // (a helper the final body calls in executable code has its arguments met there; one called only in code its
-            // propagation found not executable has none: unknown. DECISION 23:44 item 2, as refined 00:13 and 00:41.)
+            // propagation found not executable has none: unknown.)
             if (!met.Contains(c)) Unknown(c, sink);
         }
         // (a call of the final body that the first body's executable code does not make (MethodSummary.Direct and the
         // constructors' targets: known on a cache hit too) was introduced by the facts the import read: a devirtualized
-        // target, Concat8, a format hole. It is a replacement, as are its argument contributions (DECISION shift-6-core 00:51).)
+        // target, Concat8, a format hole. It is a replacement, as are its argument contributions.)
         var firstCalls = new HashSet<MethodDesc>(s.Direct);
         foreach (var d in s.Direct) if (d.IsConstructor && d.OwningType is not ArrayType) firstCalls.Add(_host.ConstructorTarget(d));
         foreach (var c in s.Calls)
@@ -439,7 +439,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         Unknown(cctor, sink);
     }
 
-    /// <summary>The non-fact configuration an import depends on, as text (EngineOptions.ImportConfig, SHIFT-6.md 3.7): every
+    /// <summary>The non-fact configuration an import depends on, as text (EngineOptions.ImportConfig): every
     /// IL2NATIVE_ switch that is not an output or a trace, the threads and checked builds, and each plugin's path and content
     /// hash.</summary>
     public static string ImportConfig(bool threads, bool isChecked, IEnumerable<string> pluginPaths)
@@ -465,7 +465,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// <summary>IL2NATIVE_DATAFLOW=1: the program reached by the engine from the compiler's roots, beside today's rounds, which
     /// still make the module (piece needs switches lowering over). Prints what it marked and how long it took;
     /// IL2NATIVE_DATAFLOW_GRAPH=file writes the graph. sources: the other pieces' sources, after this one; facets: their
-    /// additions to each import, in order (SHIFT-6.md 3.1). options: the engine's, as given (the tests'); else from the
+    /// additions to each import, in order. options: the engine's, as given (the tests'); else from the
     /// environment, a violation counted rather than thrown.</summary>
     public static Result Probe(IReachHost host, IEnumerable<MethodDesc> roots, IEnumerable<IDependencySource>? sources = null, IEnumerable<IImportFacet>? facets = null, EngineOptions? options = null)
     {
@@ -477,7 +477,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(firstRoot)) if (rootSet.Add(m)) rootList.Add(m);
         foreach (var m in roots) if (rootSet.Add(m)) rootList.Add(m);
-        // (the import cache, across the imports the engine makes again: its key is the reads' answers, SHIFT-6.md 3.7)
+        // (the import cache, across the imports the engine makes again: its key is the reads' answers)
         if (ImportCache.On) h.ProgramFacts.Cache ??= new ImportCache();
         var src = new MethodSource(h, rootList);
         if (facets != null) src.Facets.AddRange(facets);

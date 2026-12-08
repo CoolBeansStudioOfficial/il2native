@@ -12,7 +12,7 @@ using PluginContext = Il2Native.IL.Plugins.PluginContext;
 using IPlugin = Il2Native.IL.Plugins.IPlugin;
 using AccessKind = Il2Native.IL.Plugins.AccessKind;
 
-/// <summary>The plugin interface's other parts (docs/PLUGINS.md), each against a small program: instrumenting before an
+/// <summary>The plugin interface's other parts, each against a small program: instrumenting before an
 /// operation and after a write, a clone with an import suppressed, an export of an existing method, a custom section, a
 /// diagnostic at a source position, the call graph (a virtual call's targets), loop rules, def-use, the CFG, and a
 /// plugin of another interface version refused.</summary>

@@ -1,4 +1,4 @@
-// S3 piece tokens (docs/design/SHIFT-3.md 2.2): the worker's array from Make is also written through a span (an address in
+// The worker's array from Make is also written through a span (an address in
 // its elements, which the token solve reads and writes by type): the clone of that call is turned off, so its Items are
 // the type's and may be anything stored through the span. Behaviour is the same; the analysis is the type's.
 // escape: shared Item

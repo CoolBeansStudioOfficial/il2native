@@ -6,7 +6,7 @@ using Internal.TypeSystem;
 namespace Il2Native.IL.Memory;
 
 /// <summary>A saturated memory type set as the union of at most <see cref="WideCap"/> cones: the type ids (into the
-/// solution's constructed types) of the cone roots, sorted (docs/design/SHIFT-5.md 2.2, 3.2). Exact, then wide, then Top:
+/// solution's constructed types) of the cone roots, sorted. Exact, then wide, then Top:
 /// a variable only goes up.</summary>
 public sealed record WideSet(int[] Roots)
 {

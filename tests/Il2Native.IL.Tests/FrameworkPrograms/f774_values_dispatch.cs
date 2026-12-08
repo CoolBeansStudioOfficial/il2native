@@ -1,4 +1,4 @@
-// Values (docs/design/SHIFT-6.md 6.3, tests 774-775): a constant through a virtual call. Every dispatch of Op.Run passes
+// Values: a constant through a virtual call. Every dispatch of Op.Run passes
 // 3, so Sq.Run's argument is 3 and its error path (FailC) is never reached. Twin: Op2.Run is dispatched with 3 and with an
 // input-dependent value, and P2.Run's error is taken, as in .NET. Several slots: Both.Run implements a virtual and an
 // interface method; with 3 through both (Both), and with 3 and 9 (Mixed, whose error is taken).

@@ -9,7 +9,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower.Preinit;
 
-// The interpreter of a type's static constructor (SPEC 3, docs/PREINIT.md). After NativeAOT's TypePreinit.cs
+// The interpreter of a type's static constructor (SPEC 3). After NativeAOT's TypePreinit.cs
 // (src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/TypePreinit.cs, MIT, Copyright (c) .NET Foundation): the
 // constructor's IL is run at compile time over a model of the heap; anything the model does not cover (a call it
 // cannot interpret, a store into another type's statics, a throw, a finally it cannot run, a delegate) fails the

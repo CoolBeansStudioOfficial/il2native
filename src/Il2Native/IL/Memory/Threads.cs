@@ -8,19 +8,19 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>What a thread may do with an object (docs/design/SHIFT-3.md 2.1), a may-lattice per allocation-site token: Local (only
+/// <summary>What a thread may do with an object, a may-lattice per allocation-site token: Local (only
 /// the thread that made it reaches it), Sendable (at every moment reachable from one thread; it moves between threads only through a
 /// handoff slot, by an atomic exchange: its counts and its own slots are plain), Shared (two threads may hold it at once: atomic
 /// counts, the shared-slot protocol). The order is the join: a token reached two ways has the larger class.</summary>
 public enum ThreadClass : byte { Local = 0, Sendable = 1, Shared = 2 }
 
-/// <summary>What lowering does at a load, store or block move of a handoff key (SHIFT-3.md 2.3): nothing special (None), a take (an
+/// <summary>What lowering does at a load, store or block move of a handoff key: nothing special (None), a take (an
 /// atomic exchange with null that replaces the load and the clearing store after it), a put (an atomic exchange that moves the value
 /// in and hands the old one to the putter), a block move out of a handoff array that is dropped right after (per element: take, then
 /// put).</summary>
 public enum HandoffOp : byte { None, Take, Put, MoveTake }
 
-/// <summary>The thread escape's answers by class (SHIFT-3.md 2.5). ThreadEscape implements it; the booleans MayShareNode,
+/// <summary>The thread escape's answers by class. ThreadEscape implements it; the booleans MayShareNode,
 /// MayShareField, MayShareElements and KeyMayBeShared are its `!= Local` until every caller asks for the class (a Sendable object is
 /// then counted as a shared one: correct, and as slow as before).</summary>
 public interface IThreadFacts
@@ -36,7 +36,7 @@ public interface IThreadFacts
     HandoffOp HandoffAt(MethodDesc m, Node site);
     /// <summary>The clearing store of a take (HandoffAt == Take), which lowering drops: the exchange leaves null.</summary>
     Node? TakeClear(MethodDesc m, Node take);
-    /// <summary>SHIFT-3.md 2.4.1: the lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
+    /// <summary>The lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
     bool MonitorLocal(MethodDesc m, Node lockArg);
     /// <summary>The node's site tokens (null: Top), for monitor's rule.</summary>
     IdSet? TokensOf(MethodDesc m, Node v);
@@ -44,12 +44,12 @@ public interface IThreadFacts
     ThreadClass OfToken(int token);
 }
 
-/// <summary>Thread escape (docs/MEMORY-IR.md 2.4, 6.2; slice S3), by type: the constructed types whose objects another
+/// <summary>Thread escape (slice S3), by type: the constructed types whose objects another
 /// thread than the one that made them may reach, and the statics worker code touches. A count of an object of no such
 /// type is plain (rt.retain_plain), and a slot of an object of no such type, or a static no worker touches, is read and
 /// stored plainly; everything else keeps the threaded build's atomic counts and locked loads and stores
 /// (Lower/Threads.cs).
-/// <para>The roots are found from the IL, with no name lists (6.2):</para>
+/// <para>The roots are found from the IL, with no name lists:</para>
 /// <list type="number">
 /// <item>the Thread every Threads.SpawnCore call starts (the cone of Thread): its start delegate, the delegate's
 /// target, what that captured, by the closure below;</item>
@@ -540,7 +540,7 @@ public sealed class ThreadEscape : IThreadFacts
         return true;
     }
 
-    /// <summary>The same closure as Solve does, over the site tokens (docs/MEMORY-IR.md 6.3): the roots (the Thread, the Rt.Take types, the
+    /// <summary>The same closure as Solve does, over the site tokens: the roots (the Thread, the Rt.Take types, the
     /// statics a worker touches), then what the slots of a shared object hold, by the token solve's sets. The worker methods, the
     /// worker statics and the delegate sites a worker invokes are the type-level fixed point's (it shares at least what this does, so
     /// they are a superset). When it is done the shared types are those with a shared token: a refinement of the type-level answer,
@@ -554,8 +554,8 @@ public sealed class ThreadEscape : IThreadFacts
 
     void SolveTokensCore(TypeDesc? thread, List<TypeDesc> takes, List<Site> sites, HashSet<int> invokable)
     {
-        // (every token reached, with its class: Sendable through a handoff slot or a Sendable object's slot, Shared otherwise;
-        // SHIFT-3.md 2.1, 2.3. The tokens reached are those of the closure without classes: only the classes are new)
+        // (every token reached, with its class: Sendable through a handoff slot or a Sendable object's slot, Shared otherwise.
+        // The tokens reached are those of the closure without classes: only the classes are new)
         var cls = new Dictionary<int, ThreadClass>();
         var work = new Queue<int>();
         var structs = new HashSet<(TypeDesc, ThreadClass)>();
@@ -723,7 +723,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>For the tests: the class is an immortal-instance one, proven (Memory/ImmortalInstances.cs).</summary>
     public bool ImmortalInstanceType(TypeDesc t) => _sol.IsImmortalInstanceType(t);
 
-    // ---- the classes (SHIFT-3.md 2.1, 2.5)
+    // ---- the classes
 
     /// <summary>The Sendable tokens (a subset of _sharedTokens, which holds every token of class Sendable or Shared: the booleans'
     /// answer is `!= Local`); null: none (no closure over tokens, or IL2NATIVE_NO_HANDOFF=1).</summary>
@@ -821,12 +821,12 @@ public sealed class ThreadEscape : IThreadFacts
     }
 
     /// <summary>Ir/Inline.cs's map from a node of a body after inlining to the (callee, node) it was copied from, nested copies composed
-    /// to the first origin; null for a node no inlining made. Set by the inliner's owner (SHIFT-3.md, the counts DECISION 22:31).</summary>
+    /// to the first origin; null for a node no inlining made. Set by the inliner's owner.</summary>
     public static Func<MethodDesc, Node, (MethodDesc Callee, Node Src)?>? InlineOriginHook;
 
     (MethodDesc, Node) Origin(MethodDesc m, Node n) => InlineOriginHook?.Invoke(m, n) is var (c, src) ? (c, src) : (m, n);
 
-    /// <summary>Lock elision's whole-program condition (SHIFT-3.md 2.4.1, Lower/MonitorElision.cs): the lock argument of the
+    /// <summary>Lock elision's whole-program condition (Lower/MonitorElision.cs): the lock argument of the
     /// Rt.LocalLock site (an inlined copy resolved to its origin, so every copy of a site and the site itself answer alike, whether or
     /// not a call is inlined) has a token set, and every token of it is monitor-local (<see cref="MonitorLocalTokens"/>).
     /// IL2NATIVE_NO_MONITOR_LOCAL=1: false everywhere.</summary>

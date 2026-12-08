@@ -1,4 +1,4 @@
-// The compiler's own cost (shift 1, docs/design/SHIFT-1.md sections 1, 7, 9): wall time, CPU time and peak RSS of a
+// The compiler's own cost: wall time, CPU time and peak RSS of a
 // compile, in total and per phase, for hello, the benchmarks and the self-build, for one or more builds of the compiler
 // (this tree, another commit, compiler switches, a cold or warm cache), run in turn so the builds share the machine's
 // state. Reproducible: every run's raw numbers, the commits, the switches and the machine go into a JSON file; the
@@ -17,7 +17,7 @@
 // options:
 //   --programs hello,bench,package,self   what is compiled (default hello,bench,package). package: the il2native CLI on
 //                                 tests/Packages/PackagesProbe (a console project with a NuGet package, built once by
-//                                 dotnet build); self: the il2native CLI compiling itself (SELFHOST-IL.md), slow and over
+//                                 dotnet build); self: the il2native CLI compiling itself, slow and over
 //                                 10 GB, with a 12 GB heap cap unless --heap is given
 //   --env K=V                     a switch for every build (repeatable)
 //   --runs N                      timed runs per build and program (default 3)
@@ -27,7 +27,7 @@
 //                                 build compiles against the same framework, so only the compiler differs
 //   --self-input DLL              the assembly the self-build compiles (default: the first build's il2native.dll, so every
 //                                 build does the same work)
-//   --heap HEX                    DOTNET_GCHeapHardLimit for the compiles (default 0x300000000, as SHIFT-1.md section 1.1;
+//   --heap HEX                    DOTNET_GCHeapHardLimit for the compiles (default 0x300000000;
 //                                 0xC00000000 for self)
 //   --compare A.json B.json       no compiles: the medians of two earlier runs side by side, B against A, for every
 //                                 program and build name the two have in common (or the first build of each)
@@ -45,7 +45,7 @@
 // seen during it. Elsewhere only wall time and the compiler's own phase log are reported. hello and bench are compiled
 // through the IL tests' `framework` mode, which first compiles the C# to IL with Roslyn: "wall" is the process,
 // "compile" the compiler's part (the last phase's stamp). The phases are grouped as
-//   reach       rN reach (import, SCCP, summaries of the reached methods; shift 6's fixed point when it has its own name)
+//   reach       rN reach (import, SCCP, summaries of the reached methods)
 //   solve       summaries, type sets, groups, released, rN signatures
 //   lower       the lowering of rounds whose module is thrown away (all but the encoded round)
 //   lower-final the encoded round's lowering

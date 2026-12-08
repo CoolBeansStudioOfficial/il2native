@@ -1,4 +1,4 @@
-// Borrowed returns through methods that check and throw (Memory/Signatures.cs ReturnPath; MEMORY-IR 4.4): a getter
+// Borrowed returns through methods that check and throw (Memory/Signatures.cs ReturnPath): a getter
 // whose only call is a throw helper (List<T>'s indexer, ThrowHelper.ThrowArgumentOutOfRange...) returns its path as a
 // borrow; the caller's proofs keep the value alive when the list's slot is written or the list cleared while it is used.
 // IL2NATIVE_NO_RETBORROW_THROWS=1: such getters return owned, as before.

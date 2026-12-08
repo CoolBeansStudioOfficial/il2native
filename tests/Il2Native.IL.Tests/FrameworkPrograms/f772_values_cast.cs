@@ -1,4 +1,4 @@
-// Values (docs/design/SHIFT-6.md 2.7, tests 772-773): a cast the whole program's facts prove. CastA's argument is only ever
+// Values: a cast the whole program's facts prove. CastA's argument is only ever
 // a Dog (MakeDog's return, exact), so its castclass and isinst are no test. CastB's argument is a Dog or a Cat, so its cast
 // stays and throws InvalidCastException for the Cat, as in .NET.
 using System;

@@ -1,6 +1,6 @@
-// Build a .NET project to a module with no .NET install (SPEC 10, proof 4; docs/SELFHOST-PROJECT.md): restore its
+// Build a .NET project to a module with no .NET install (SPEC 14, 16): restore its
 // packages from nuget.org (host/nuget.mjs), compile its C# with Roslyn compiled to WebAssembly (tools/selfhost-il/Csc,
-// tools/selfhost-roslyn.sh), and compile the program's IL with il2native compiled to WebAssembly (docs/SELFHOST-IL.md).
+// tools/selfhost-roslyn.sh), and compile the program's IL with il2native compiled to WebAssembly.
 //
 // usage: node host/build.mjs <project.csproj | directory> --csc <csc.wasm> --il2native <il2native.wasm> [-o out.wasm] [--run]
 //        node host/build.mjs <project> --native [-o out.wasm] [--run]       (the same build by the .NET builds of both)
@@ -11,7 +11,7 @@
 //   --restore-only      stop after the restore
 //   --run               run the module (host/run.mjs) when it is built; its exit code is this command's
 // The modules run under host/run.mjs with the machine's file system as theirs (IL2NATIVE_FS_ROOT) and one processor
-// (IL2NATIVE_PROCESSORS, default 1: docs/SELFHOST-IL.md). The obj/ and bin/ folders are the SDK's
+// (IL2NATIVE_PROCESSORS, default 1). The obj/ and bin/ folders are the SDK's
 // (obj/<configuration>/<tfm>, bin/<configuration>/<tfm>), the module goes to bin/<configuration>/<tfm>/<name>.wasm.
 import * as fs from 'node:fs';
 import * as path from 'node:path';

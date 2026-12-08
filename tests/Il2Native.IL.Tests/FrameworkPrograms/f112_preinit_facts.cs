@@ -1,4 +1,4 @@
-// What the compiler may know of a preinitialized static (docs/PREINIT.md, facts): a static no code writes has the value its
+// What the compiler may know of a preinitialized static: a static no code writes has the value its
 // constructor gave it (a constant, not null, an exact type, which a branch or a call can use); one something writes, or
 // whose address is taken, has not; nor has a field of an object in the data that code changes afterwards. The output
 // must be .NET's whatever the compiler concluded.

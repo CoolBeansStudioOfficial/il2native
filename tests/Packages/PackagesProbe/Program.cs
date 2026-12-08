@@ -1,4 +1,4 @@
-// Proof 2 (SPEC 13): a project with a real NuGet package (System.Collections.Immutable). The output must be .NET's
+// Proof 2 (SPEC 16): a project with a real NuGet package (System.Collections.Immutable). The output must be .NET's
 // (tools/packages.mjs runs both). The Newtonsoft.Json probe is JsonProbe (opt-in: its compile is past 8 GB today).
 using System;
 using System.Collections.Immutable;

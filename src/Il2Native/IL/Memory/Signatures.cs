@@ -11,7 +11,7 @@ using Internal.TypeSystem.Ecma;
 namespace Il2Native.IL.Memory;
 
 /// <summary>Ownership signatures, dispatch-group signatures, the call rule and the specialization policy
-/// (docs/MEMORY-IR.md section 4.1 to 4.5). S1 agent a's file. Nothing reads it under IL2NATIVE_MEM_NAIVE=1.
+///. S1 agent a's file. Nothing reads it under IL2NATIVE_MEM_NAIVE=1.
 /// <para><b>Entries and variants</b> (agreed with rows c and f, 2026-11-24). Every method's own function, the
 /// <see cref="Variant.Entry"/>, has the all-Lend convention: every parameter is <c>Guaranteed(Arg(i))</c> inside and
 /// the result is owned. That is what every caller that is not a planned IR call site assumes (generated code:
@@ -108,8 +108,8 @@ public static class Signatures
 
     // ------------------------------------------------------------------ Compute
 
-    /// <summary>After the solve: every reached method's demand signature (4.1, 4.3: HandOver by store or by
-    /// KeepsRunningAfter) and borrowed return (4.4, Q4), into <c>Solution.Facts(m)</c>, to the least fixed point.</summary>
+    /// <summary>After the solve: every reached method's demand signature (4.3: HandOver by store or by
+    /// KeepsRunningAfter) and borrowed return (Q4), into <c>Solution.Facts(m)</c>, to the least fixed point.</summary>
     public static void Compute(ProgramSolution solution)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -480,7 +480,7 @@ public static class Signatures
             if (Forwards(v)) { v = v.A[0]; continue; }
             switch (v.Op)
             {
-                // (a getter of a persistent static, MEMORY-IR 2.5: the object is held for the program's life by a static
+                // (a getter of a persistent static: the object is held for the program's life by a static
                 // nothing writes again, so the caller's borrow needs no proof; its fields can change, so no steps.
                 // IL2NATIVE_NO_STATIC_RETBORROW=1: off)
                 case Opc.LdSFld when !s_noStaticReturn && steps.Count == 0 && v.Kind == VK.Ref && v.X is FieldDesc sf && sol.Persistent(sf):
@@ -558,7 +558,7 @@ public static class Signatures
         return g;
     }
 
-    /// <summary>The call rule (4.3) for one counted operand (an index into call.A): HandOver when the caller holds it
+    /// <summary>The call rule for one counted operand (an index into call.A): HandOver when the caller holds it
     /// Owned (<paramref name="owned"/>: its own count, not a borrow, not a field's or an element's load, not kept
     /// through another operand) and this is its last use, to a parameter the callee's demand hands over, at a direct
     /// site that can call an owned variant; else Lend. The final convention is decided by the variant ChooseVariant
@@ -573,7 +573,7 @@ public static class Signatures
         return lastUse && (owned || s_variantAlways) ? ArgConv.HandOver : ArgConv.Lend;
     }
 
-    /// <summary>KeepsRunningAfter(m, i) (4.3, Q8): a path from a last use of parameter i to an exit passes a loop header
+    /// <summary>KeepsRunningAfter(m, i) (Q8): a path from a last use of parameter i to an exit passes a loop header
     /// or a call that is not inlined there (or is inlined but runs long itself) and is not a cheap intrinsic;
     /// exceptional exits count (liveness runs through the handlers).</summary>
     public static bool KeepsRunningAfter(ProgramSolution solution, Body body, int parameter)
@@ -591,7 +591,7 @@ public static class Signatures
     /// use (borrowed or loaded too), and a medium or large callee's all-HandOver variant whatever it costs the caller.</summary>
     static readonly bool s_variantAlways = Environment.GetEnvironmentVariable("IL2NATIVE_OWNED_VARIANT_ALWAYS") == "1";
 
-    /// <summary>The callee entry a call uses (4.4), for the parameters handed over at their last use
+    /// <summary>The callee entry a call uses, for the parameters handed over at their last use
     /// (<paramref name="handedOverMask"/>, bit i = parameter i, only operands the caller holds Owned): with none, the
     /// borrowed-return variant when the method has one, else the Entry. Else a small method's owned variant for
     /// exactly that mask; a medium or large one's all-HandOver variant only when what it saves is at least what it

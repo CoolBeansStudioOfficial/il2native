@@ -1,5 +1,4 @@
-// il2native: libSystem.Native's entry points that the stock browser-wasm libraries above CoreLib call (docs/CORELIB.md
-// section 5; the binding is natives.txt beside the manifest). Each is the function of System.Native's C as the browser
+// il2native: libSystem.Native's entry points that the stock browser-wasm libraries above CoreLib call (the binding is natives.txt beside the manifest). Each is the function of System.Native's C as the browser
 // runtime builds it with Emscripten (src/native/libs/System.Native/pal_io.c, pal_errno.c, pal_random.c at v11.0.0):
 // the same results and the same errno (Emscripten's numbers, Errno.g.cs), with the host's imports where Emscripten
 // has its file system and console. The signatures are the native ones: a pointer or intptr_t is an int (wasm32),
@@ -55,7 +54,7 @@ namespace Il2Native.Runtime.Natives
         /// <summary>write(2). Descriptors 0 to 2 are the console: their UTF-8 goes to the engine's log import as it is,
         /// and the host decodes it (as Emscripten's TTY sends stdout and stderr to the console); others are the host's
         /// files. (No decoding here: the decoder and its fallback's message formatting stay out of every module that
-        /// writes to the console; docs/SIZE-HELLO.md, cause 3.)</summary>
+        /// writes to the console.)</summary>
         public static int SystemNative_Write(int fd, byte* buffer, int bufferSize)
         {
             if (fd < 0) { SetErrno(Errno.EBADF); return -1; }
@@ -119,7 +118,7 @@ namespace Il2Native.Runtime.Natives
         }
 
         // ---------------- pal_random.c ----------------
-        /// <summary>The host's randomness (SPEC 7, 9), as CoreLib's own; 0 for success.</summary>
+        /// <summary>The host's randomness (SPEC 8, 10), as CoreLib's own; 0 for success.</summary>
         public static int SystemNative_GetCryptographicallySecureRandomBytes(byte* buffer, int bufferLength) =>
             Interop.Sys.GetCryptographicallySecureRandomBytes(buffer, bufferLength);
 

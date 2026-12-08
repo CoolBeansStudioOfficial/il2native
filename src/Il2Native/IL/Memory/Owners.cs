@@ -8,16 +8,16 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// Shift 2's ownership, uniqueness and provenance inference (docs/design/SHIFT-2.md sections 2.1-2.4 and 3.1).
+// Shift 2's ownership, uniqueness and provenance inference.
 //
 // One whole-program solve over the bodies the reach phase holds, in the solve phase after the type sets and groups. It
 // reads the marked set and the final facts only (the type sets' boundary, the summaries, the call graph) and adds no
-// helper of its own (5.6). Every fact is a may-set that only grows (MEMORY-IR 3.1): Prov per value, ParamProv,
+// helper of its own. Every fact is a may-set that only grows: Prov per value, ParamProv,
 // ResultProv, the stored-parameter masks and Shared(k); the must-facts (Unique, detached) are the emptiness of their
 // counter-evidence, read off the final solution. Paths (Path, ResultPath) are functions of the values' paths, with a
 // phi of two different paths falling to a path of its own (Val), so they settle too.
 //
-// The soundness boundary of Unique (2.3) is Groups' (MEMORY-IR 5.1): every store of a reference into the heap is seen
+// The soundness boundary of Unique is Groups': every store of a reference into the heap is seen
 // (field, element, static and address stores, the reference-slot APIs, the counted block copies), a raw reference store
 // through a pointer makes every key Shared, reflection's FieldInfo.SetValue every field key, and every key written by a
 // late import of an earlier round (a seed), or by a covered method whose body is not held, is Shared.
@@ -28,7 +28,7 @@ namespace Il2Native.IL.Memory;
 // IL2NATIVE_OWNERS_TRACE=1 (sizes, time and memory of the solve). With DUMP or TRACE the solve runs in the solve phase
 // (Solver.Solve), otherwise when a consumer first asks.
 
-/// <summary>A may-set of the places an object may be held by a heap slot (2.1): <c>Key(k)</c> atoms, <c>Arg(i)</c> atoms
+/// <summary>A may-set of the places an object may be held by a heap slot: <c>Key(k)</c> atoms, <c>Arg(i)</c> atoms
 /// (bit i: whatever the caller passed for parameter i) and Unknown. Empty: detached (fresh, or taken out of its slot).</summary>
 public readonly record struct Prov(IdSet Keys, uint Args, bool Unknown)
 {
@@ -39,11 +39,11 @@ public readonly record struct Prov(IdSet Keys, uint Args, bool Unknown)
     public override string ToString() => IsDetached ? "detached" : (Unknown ? "?" : "") + (Keys.IsEmpty ? "" : Keys.ToString()) + (Args == 0 ? "" : $" args:{Args:x}");
 }
 
-/// <summary>An access path's root (2.1). Any: an unknown prefix (a path longer than <see cref="AccessPath.MaxSteps"/>, or a
+/// <summary>An access path's root. Any: an unknown prefix (a path longer than <see cref="AccessPath.MaxSteps"/>, or a
 /// callee's root the caller cannot name).</summary>
 public enum PathRoot : byte { Arg, Val, Static, Var, Any }
 
-/// <summary>An access path: a root and its last <see cref="MaxSteps"/> steps (2.1). Immutable; compared by value. A static
+/// <summary>An access path: a root and its last <see cref="MaxSteps"/> steps. Immutable; compared by value. A static
 /// root names the static's own slot: <c>Static(s)</c> is the object in static s, <c>Static(s).f</c> its field f. A write of
 /// static s is the slot <c>(Static(s), s)</c>: a container of root Static with no steps whose key is that static.</summary>
 public sealed class AccessPath : IEquatable<AccessPath>
@@ -95,14 +95,14 @@ public readonly record struct SlotRef(AccessPath Container, int Key)
     public bool Wild => Key < 0;
 }
 
-/// <summary>What a key's slots are (2.1): counted owning references, a part's back reference, or frozen (init-only or
+/// <summary>What a key's slots are: counted owning references, a part's back reference, or frozen (init-only or
 /// persistent).</summary>
 public enum KeyEdge : byte { Owning, Back, Frozen }
 
 /// <summary>Why a write may break a borrowed path (Borrows' statistics).</summary>
 public enum ConflictReason : byte { None, TypeAndPath, SharedStep, RootAlias, Wild, Finalizer, Thread, Top }
 
-/// <summary>A method's ownership summary (2.1), closed over its callees. Arg(i) atoms and roots stay symbolic: a caller
+/// <summary>A method's ownership summary, closed over its callees. Arg(i) atoms and roots stay symbolic: a caller
 /// substitutes its own arguments.</summary>
 public sealed class MethodOwners
 {
@@ -111,7 +111,7 @@ public sealed class MethodOwners
     public Prov ResultProv = Prov.Top;
     public AccessPath? ResultPath;
     /// <summary>The result is fresh and its reachable slots hold only fresh or frozen values (Groups' isolated value;
-    /// shift 3's IsFreshResult, SHIFT-2.md 5.7).</summary>
+    /// shift 3's IsFreshResult).</summary>
     public bool ResultIsolated;
     /// <summary>Sorted, at most 64 entries; past the cap one wild-container entry per key (today's Mods). Its projection on
     /// keys holds the method's Mods (a write the paths do not place is an entry with root Any).</summary>
@@ -137,7 +137,7 @@ public sealed class MethodOwners
     public IdSet[] ParamKeys = [];
 }
 
-/// <summary>The program's ownership facts (docs/design/SHIFT-2.md 2, 3.1), solved once in the solve phase.</summary>
+/// <summary>The program's ownership facts, solved once in the solve phase.</summary>
 public sealed partial class OwnerFacts
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OWNERS") == "1";
@@ -246,7 +246,7 @@ public sealed partial class OwnerFacts
 
     /// <summary>After the solve, one lock for everything that makes or asks a body flow (Body, BodyOwners' queries,
     /// HeldFlow, MayAlias, Conflicts): a flow interns keys and joins sets in the solution's pools, which are not
-    /// thread-safe, so lowering in parallel serializes here (SHIFT-2.md, shift 2's thread rule). The solve itself is
+    /// thread-safe, so lowering in parallel serializes here (shift 2's thread rule). The solve itself is
     /// serial, in the freeze.</summary>
     internal readonly object Gate = new();
 
@@ -260,8 +260,7 @@ public sealed partial class OwnerFacts
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
-    /// <summary>The take shape for any key, shared or not, from the whole-program solve without a plan (SHIFT-2.md 5.7,
-    /// shift 3's IOwnershipFacts.TakeAt forwards here): the same answer as BodyOwners.TakeOverwrite, for a node of the
+    /// <summary>The take shape for any key, shared or not, from the whole-program solve without a plan (IOwnershipFacts.TakeAt forwards here): the same answer as BodyOwners.TakeOverwrite, for a node of the
     /// method's held body (null for any other node).</summary>
     public Node? TakeOverwrite(MethodDesc m, Node load)
     {
@@ -538,7 +537,7 @@ public sealed partial class OwnerFacts
         };
     }
 
-    /// <summary>ParamProv (2.1): the join of every call site's argument provenance, in the caller's resolved terms (its
+    /// <summary>ParamProv: the join of every call site's argument provenance, in the caller's resolved terms (its
     /// Arg atoms through its own ParamProv); Unknown for a method called from where the solve cannot see. A worklist over
     /// callers; sets only grow.</summary>
     void SolveParamProv(IReadOnlyList<MethodDesc> methods)
@@ -686,7 +685,7 @@ public sealed partial class OwnerFacts
         public override string ToString() => M == null ? Text : Text + StableKey.Of(M) + (Site == null ? "" : " v" + Site.Id + " " + Site.Op);
     }
 
-    /// <summary>Writes (2.1): the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
+    /// <summary>Writes: the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
     /// cap, one Any entry per key: today's Mods); then every key of its Mods no entry names, as an Any entry, so that the
     /// projection on keys always holds Mods.</summary>
     IReadOnlyList<SlotRef> FinishWrites(MethodDesc m, IReadOnlyList<SlotRef> writes)
@@ -727,7 +726,7 @@ public sealed partial class OwnerFacts
         return 0;
     }
 
-    // ------------------------------------------------------------------------------------------------ the alias test (2.2)
+    // ------------------------------------------------------------------------------------------------ the alias test
 
     /// <summary>A path normalized for the walk: a static root becomes a step on the program's statics (root Global).</summary>
     readonly struct NPath(PathRoot root, int index, PathStep[] steps, bool global)
@@ -742,7 +741,7 @@ public sealed partial class OwnerFacts
         return new NPath(p.Root, p.Index, p.Steps, false);
     }
 
-    /// <summary>May the two paths denote the same object (2.2)?</summary>
+    /// <summary>May the two paths denote the same object?</summary>
     public bool MayAlias(AccessPath a, AccessPath b, BodyOwners where)
     {
         EnsureSolved();
@@ -799,7 +798,7 @@ public sealed partial class OwnerFacts
         return false;
     }
 
-    /// <summary>Does a write to <paramref name="write"/> break a borrow of <paramref name="path"/> (2.2)? The write
+    /// <summary>Does a write to <paramref name="write"/> break a borrow of <paramref name="path"/>? The write
     /// conflicts at step i when its key may alias the step's key by type and its container may be the object the path
     /// reaches before that step.</summary>
     public bool Conflicts(SlotRef write, AccessPath path, BodyOwners where, out ConflictReason why)
@@ -827,7 +826,7 @@ public sealed partial class OwnerFacts
 
 }
 
-/// <summary>A body's values (2.1, 2.4), for one plan (or a held body in the solve).</summary>
+/// <summary>A body's values, for one plan (or a held body in the solve).</summary>
 public sealed class BodyOwners
 {
     internal static readonly BodyOwners Top = new(null, null);
@@ -836,15 +835,15 @@ public sealed class BodyOwners
 
     internal BodyOwners(OwnerFacts? facts, BodyFlow? flow) { _facts = facts; Flow = flow; }
 
-    /// <summary>The value's provenance at its definition, Arg atoms symbolic (2.1). Top for a value the flow does not track.</summary>
+    /// <summary>The value's provenance at its definition, Arg atoms symbolic. Top for a value the flow does not track.</summary>
     public Prov Prov(Node v) { if (Flow == null) return Memory.Prov.Top; lock (_facts!.Gate) return Flow.ProvOf(v); }
     public AccessPath? Path(Node v) { if (Flow == null) return null; lock (_facts!.Gate) return Flow.PathOf(v); }
 
-    /// <summary>The value's object is in no heap slot at <paramref name="use"/> (2.4): detached at its definition (its Arg
+    /// <summary>The value's object is in no heap slot at <paramref name="use"/>: detached at its definition (its Arg
     /// atoms through ParamProv), and no store of it, or of a value it is joined with, may come before the use.</summary>
     public bool DetachedAt(Node v, Node use) { if (Flow == null || _facts == null) return false; lock (_facts.Gate) return Flow.DetachedAt(v, use); }
 
-    /// <summary>The store that makes <paramref name="load"/> a take (2.4), or null: the same slot (same container value, same
+    /// <summary>The store that makes <paramref name="load"/> a take, or null: the same slot (same container value, same
     /// index value, or the same static) overwritten after the load in its block with nothing between that may throw, call,
     /// read or write a slot of an aliasing key. The slot's thread sharing is not asked here (R3: the consumer asks).</summary>
     public Node? TakeOverwrite(Node load) { if (Flow == null) return null; lock (_facts!.Gate) return Flow.TakeOverwrite(load); }
@@ -884,7 +883,7 @@ internal readonly record struct StoreEv(Node Site, int[] Keys, AccessPath? Conta
 /// <summary>A tracked argument passed to a parameter of the call's targets (empty: not known, an unknown store).</summary>
 internal sealed record PassEv(Node Call, MethodDesc[] Callees, int Param, Node Arg, Prov Prov);
 
-/// <summary>One body's values (2.1): provenance and access path per tracked value (a reference, or a struct holding
+/// <summary>One body's values: provenance and access path per tracked value (a reference, or a struct holding
 /// references), the classes of values that may be one object (phis, casts, frame variables, a call's result that is an
 /// argument), the heap stores, the arguments passed, the takes, and the method's summary. Flow-insensitive over SSA,
 /// iterated to its fixed point; made once per held body in the solve and once per plan for a consumer.</summary>
@@ -1428,7 +1427,7 @@ internal sealed class BodyFlow
             return;
         }
         if (type == null || addr.Kind == VK.Ptr && !(addr.Type is ByRefType)) { AddWrite(AccessPath.AnyRoot, -1); if (value != null && Tracked(value)) Store(site, [], null, value); return; }
-        // (a method's [RawStores] contract, docs/TRUST-BOUNDARY.md, as the type sets read it: "frame" and "modeled" land in no
+        // (a method's [RawStores] contract, as the type sets read it: "frame" and "modeled" land in no
         // heap slot the store names (a modeled method's callers are the stores), "elements" in an array's elements)
         // (the body of a reference-slot API: its callers' calls are the stores, rule 4)
         if (RefSlotApi(M) != null) return;
@@ -1658,7 +1657,7 @@ internal sealed class BodyFlow
         return set.Contains(to);
     }
 
-    // ---------------------------------------------------------------------------------------------- takes (2.4)
+    // ---------------------------------------------------------------------------------------------- takes
 
     void FindTakes()
     {
@@ -1773,7 +1772,7 @@ internal sealed class BodyFlow
         _ => false,
     };
 
-    /// <summary>2.4's take (amended: the window rule of impl-2-moves' Moves.cs, SHIFT-2.md 5.8): the first store of the load's
+    /// <summary>2.4's take (amended: the window rule of impl-2-moves' Moves.cs): the first store of the load's
     /// slot on its straight line, when every operation strictly between cannot throw (or is a store of the load into an object
     /// made in this body, or a read of a field of an object already dereferenced), none reads or writes the slot's key, the
     /// loaded value is not counted or released there, and the overwrite cannot throw (an element overwrite stores null).

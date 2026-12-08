@@ -1,4 +1,4 @@
-// Loads that are not takes (docs/design/SHIFT-2.md 2.4, piece moves): the slot overwritten on one path only (the other
+// Loads that are not takes: the slot overwritten on one path only (the other
 // path keeps the object in the slot and in the loaded value: two counts), the slot read again before its overwrite,
 // the loaded value stored back, an element overwritten at another index, a call between the load and the overwrite.
 // Each must keep both counts. IL2NATIVE_TAKES_BREAK=1 makes them takes (the line through a branch, the window rule

@@ -1,5 +1,5 @@
 // live: 0
-// A universal class whose field is a T[] of a made value type, in a ring of such objects (shift 4 piece C step 2): Ring<T>.Items holds structs
+// A universal class whose field is a T[] of a made value type, in a ring of such objects: Ring<T>.Items holds structs
 // whose node points to the next ring; the last closes the ring. Items grow (new T[] in universal code, the old array let go), an element's node
 // is swapped by reference (ldelema), and the ring is dropped: every node is finalized.
 using System;

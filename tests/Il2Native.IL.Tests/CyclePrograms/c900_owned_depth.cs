@@ -1,5 +1,5 @@
 // live: 0
-// The depth rule's shapes (the Owned store, docs/design/SHIFT-2.md 2.5): under one root, a node read at depth 3 stored
+// The depth rule's shapes (the Owned store): under one root, a node read at depth 3 stored
 // at depth 1 after it was taken out of its slot (shallower: no cycle), the same between two branches, and the negatives:
 // a node stored below itself at depth 3 (`r.L.L.L = r.L`), and a node stored into a deeper node of another branch that
 // holds it (`r.R.L.L = r.L` after `r.L.R = r.R`). The cycles must be freed with their groups; the output is .NET's.

@@ -1,4 +1,4 @@
-// A .NET project as the self-hosted toolchain builds it (SPEC 10; docs/SELFHOST-PROJECT.md): the part of MSBuild and the
+// A .NET project as the self-hosted toolchain builds it (SPEC 14): the part of MSBuild and the
 // .NET SDK a plain C# project needs, without MSBuild. It reads the .csproj, restores its packages (host/nuget.mjs),
 // writes the files the SDK generates (global usings, assembly attributes, the runtime config), and gives the C#
 // compiler's command line (tools/selfhost-il/Csc) and the output folder il2native compiles. Host-agnostic: the host

@@ -161,7 +161,7 @@ public sealed partial class IlCompiler
     /// <summary>A core method the generated code may call with arguments of its own: reached other than by a seen call. In the
     /// rounds a write (ProgramFacts.MarkIndirect). Lowering from the fixed point (IL2NATIVE_DATAFLOW) writes nothing: the lookup is
     /// pure (many are only asked whether the method is reached), and FunctionFor checks it when the generated code calls it
-    /// (CoreCalled; design-lead-6, coord/shift-1-parallel 20261206-024633).</summary>
+    /// (CoreCalled).</summary>
     void CoreIndirect(MethodDesc r)
     {
         if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.CoreIndirect, r); return; }
@@ -188,7 +188,7 @@ public sealed partial class IlCompiler
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
         if (Il2Native.IL.Reach.ImportCache.On && _round == 0) { Facts.Cache = new Il2Native.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
-        // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow, SHIFT-6.md), lowered once from its facts)
+        // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
         if (_round == 0 && !Il2Native.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
         // (without the engine (IL2NATIVE_NO_SCCP: no facts at all) the program is reached and lowered once, with no facts)
         var only = Reach(entry);
@@ -198,16 +198,16 @@ public sealed partial class IlCompiler
         return one;
     }
 
-    /// <summary>Shift 4's instance families (Lower/InstanceSharing.cs implements it with SetFamily; without that file the calls
+    /// <summary>The instance families (Lower/InstanceSharing.cs implements it with SetFamily; without that file the calls
     /// compile to nothing): a function's generic family, so that ShareConstants can share instances' constants.</summary>
     static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix);
 
-    /// <summary>Shift 4's dispatch cases (Lower/DispatchCases.cs implements it: identical implementations merged, universal
+    /// <summary>The dispatch cases (Lower/DispatchCases.cs implements it: identical implementations merged, universal
     /// adapters added); not implemented, cases stays null and the writer groups by implementation.</summary>
     partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases);
 
-    // Shift 4 piece B's universal templates (Lower/Universal*.cs implement them; not implemented, each compiles away and every
-    // answer stays false: coord/shift-6/20261206-013531, confirmed by impl-4-univ 01:38)
+    // The universal templates (Lower/Universal*.cs implement them; not implemented, each compiles away and every
+    // answer stays false)
     /// <summary>The intrinsic DynLayout.Info: the universal layouts' table.</summary>
     partial void UniversalInfoHook(Emitter e, ref bool done);
     /// <summary>A universal template: its own objects pass its own type test, as a canonical template's do.</summary>
@@ -224,7 +224,7 @@ public sealed partial class IlCompiler
     /// IsEnum) or its exact id (Implements, whose generic definition argument is still on the stack); sets done when it lowered the call.</summary>
     partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, Emitter e, ref bool done);
 
-    /// <summary>Shift 1's hook on the compile's import cache, once the plugins have run (implemented in shift 1's files under
+    /// <summary>The hook on the compile's import cache, once the plugins have run (implemented in the files under
     /// src/Il2Native/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
     /// <summary>F1: the compile's plugins in the import cache's store key (the store stays on with plugins).</summary>
     internal void ConfigureImportCache(Il2Native.IL.Reach.ImportCache cache)
@@ -233,7 +233,7 @@ public sealed partial class IlCompiler
         cache.PluginConfig = DataflowImportConfig();
     }
 
-    /// <summary>An intrinsic another shift lowers in a file of its own (shift 3: Rt.LocalLock in Lower/MonitorElision.cs), after the
+    /// <summary>An intrinsic another shift lowers in a file of its own (Rt.LocalLock in Lower/MonitorElision.cs), after the
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done);
 
@@ -257,7 +257,7 @@ public sealed partial class IlCompiler
     internal bool FinalRound = true;
     readonly List<string> _nativePaths = [];
 
-    /// <summary>One round over the whole program, in the three phases of docs/MEMORY-IR.md 1.2: reach (every method
+    /// <summary>One round over the whole program, in the three phases: reach (every method
     /// reached is imported and summarized, nothing lowered: Memory/Solver.cs), the solve, then lowering from main in
     /// the order lowering reaches methods (each one planned, then lowered with the body the reach phase imported).</summary>
     WasmFunction? Reach(MethodDesc? entry)
@@ -605,7 +605,7 @@ public sealed partial class IlCompiler
         return f;
     }
 
-    // ------------------------------------------------------------------ the variant queue (docs/MEMORY-IR.md 4.4)
+    // ------------------------------------------------------------------ the variant queue
 
     readonly Dictionary<(MethodDesc, Il2Native.IL.Memory.Variant), WasmFunction> _variantFns = new();
     readonly Dictionary<WasmFunction, Il2Native.IL.Memory.Variant> _variantOf = new();
@@ -1226,7 +1226,7 @@ public sealed partial class IlCompiler
         fl.PushArgs(n);
         if (key.StartsWith("TypeInfo.") && TryTypeInfo(e, key[9..])) { fl.SetResult(n); return true; }
         bool shifted = false;
-        ShiftIntrinsic(key, e, n, fl, ref shifted); // (shift 3's lock elision: Rt.LocalLock, Lower/MonitorElision.cs)
+        ShiftIntrinsic(key, e, n, fl, ref shifted); // (lock elision: Rt.LocalLock, Lower/MonitorElision.cs)
         if (shifted) return true;
         switch (key)
         {
@@ -1320,7 +1320,7 @@ public sealed partial class IlCompiler
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
             case "Generics.IsNullable" or "Generics.IsEnum" or "Generics.Implements" or "Generics.New" or "Generics.NewOfNullableArg" when AnyUniversalArgument(m):
             {
-                // (shift 4 piece B: T is known only at run time, so the answer comes from its descriptor or its exact id)
+                // (T is known only at run time, so the answer comes from its descriptor or its exact id)
                 bool done = false;
                 UniversalGenericsHook(fl, key, m, n, e, ref done);
                 if (!done) throw new NotSupportedException($"{key} over {m.Instantiation[0]} without universal templates");
@@ -1698,7 +1698,7 @@ public sealed partial class IlCompiler
             int tid = e.AddLocal(ValType.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(WOp.I32Load, 4); e.Set(tid);
             // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs;
-            // shift 4's DispatchCasesHook may give the cases instead: identical implementations merged, universal adapters)
+            // the DispatchCasesHook may give the cases instead: identical implementations merged, universal adapters)
             var candidates = new List<(TypeDesc type, MethodDesc impl)>();
             foreach (var p in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null))
                 candidates.Add((p.x, p.impl!));
@@ -2034,8 +2034,8 @@ public sealed partial class IlCompiler
         _staticsEnd = at;
         int stackTop = ((at + 15) & ~15) + StackSize;
         _heapBase = stackTop + 1024;
-        // (SPEC 5, packing data: the segment travels LZ-packed when that is smaller with the expander, docs/SIZE-HELLO.md
-        // cause 8; IL2NATIVE_NO_DATA_PACKING=1 keeps it plain)
+        // (SPEC 7, packing data: the segment travels LZ-packed when that is smaller with the expander;
+        // IL2NATIVE_NO_DATA_PACKING=1 keeps it plain)
         byte[] raw = [.. data];
         byte[]? packed = !s_noDataPacking && raw.Length >= 1024 ? DataCompression.Compress(raw) : null;
         if (packed != null && packed.Length + 256 >= raw.Length) packed = null;
@@ -2396,7 +2396,7 @@ public sealed partial class IlCompiler
             }
         });
 
-        /// <summary>(f64) -> the same, a NaN made the canonical one (SPEC 7.3).</summary>
+        /// <summary>(f64) -> the same, a NaN made the canonical one (SPEC 8).</summary>
         public WasmFunction CanonF64 => Cached("rt.canon_f64", FT([ValType.F64], [ValType.F64]), e =>
         {
             e.Get(0); e.Get(0); e.Op(WOp.F64Ne);

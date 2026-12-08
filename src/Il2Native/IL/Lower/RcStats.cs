@@ -11,7 +11,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>Executed counts per count site (docs/MEMORY-IR.md 9.1, R11, Lobster's --rcstats): IL2NATIVE_COUNT_RC=1.
+/// <summary>Executed counts per count site: IL2NATIVE_COUNT_RC=1.
 /// The sites are counted where they end up, after the back end's passes (Module.AfterOptimize): every call of
 /// rt.retain and rt.release in the module, in the program's, the library's, the runtime's and the generated functions
 /// (destroy, dispatch, the struct helpers), gets a counter of its own. A call to a struct helper (rt.retain_struct,
@@ -25,7 +25,7 @@ namespace Il2Native.IL.Lower;
 /// number of sites; host/run.mjs writes it out at exit (IL2NATIVE_RCSTATS_OUT=file), and IL2NATIVE_COUNT_RC_SITES=file
 /// gets the site table: one line per site (id, kind, owner, role, category, function, cause, context), then the types
 /// by id. With IL2NATIVE_IL_COUNT_OBJECTS=1 as well, the objects allocated and freed are counted per type too (live
-/// objects at exit per type, MEMORY-IR 9.2).
+/// objects at exit per type).
 ///
 /// A site's role (what the count is for: a parameter, a local, a field, an element, a static, a return...) is the
 /// lowering's tag when FunctionLowering called <see cref="Count"/> right after emitting the count call, else what the
@@ -345,7 +345,7 @@ public sealed class RcStats
             if (IsArenaFn(f.Name)) return ("arena", "Arena");
             return (owner == "helper" ? "struct" : "runtime", "untagged");
         }
-        // (the runtime's C#: the arena's and the part pairs' bookkeeping, MEMORY-IR section 11, else the runtime's own)
+        // (the runtime's C#: the arena's and the part pairs' bookkeeping, else the runtime's own)
         if (owner == "runtime") return (IsArenaFn(f.Name) ? "arena" : FromContext(f, b, i), IsArenaFn(f.Name) ? "Arena" : "Runtime");
         string role = first switch
         {
@@ -360,7 +360,7 @@ public sealed class RcStats
         return (role, "untagged");
     }
 
-    /// <summary>The arena's code (cycle-capable groups, MEMORY-IR section 11): the generated arena.* functions and
+    /// <summary>The arena's code (cycle-capable groups): the generated arena.* functions and
     /// rt.copy_assign_linked, and the runtime's Rt.Arena*, Rt.Part*, Rt.UpStore.</summary>
     static bool IsArenaFn(string name)
     {

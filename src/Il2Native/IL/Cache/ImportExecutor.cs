@@ -6,9 +6,9 @@ using System.Threading;
 
 namespace Il2Native.IL.Cache;
 
-/// <summary>Runs one batch of imports for shift 6's engine (docs/design/SHIFT-1.md 4.6, SHIFT-6.md 2.6). A batch is the
+/// <summary>Runs one batch of imports for the dataflow engine. A batch is the
 /// engine's whole queue of method nodes at that point, never sized by the thread count, and the engine applies the
-/// results in node-id order after Run returns (DECISION 20261205-212605, amendment a): so range widening and the module
+/// results in node-id order after Run returns: so range widening and the module
 /// bytes do not depend on the executor. Run returns when every item is done. When items throw, Run rethrows the
 /// exception of the earliest item in the batch, the one the serial loop would have met first; items after it may still
 /// have run (an import has no effect beyond its own result, which the engine then does not apply).
@@ -36,8 +36,8 @@ public sealed class SerialImportExecutor : IImportExecutor
 public sealed class ParallelImportExecutor : IImportExecutor, IDisposable
 {
     /// <summary>The workers IL2NATIVE_PARALLEL asks for: 0 serial, 1 one per core (at most 16), n that many; unset or not a
-    /// number: serial (the default until piece 4 shows every suite byte-identical, docs/design/SHIFT-1.md 3.4). Read per
-    /// compile by the caller (RULE 20261205-215248), never into a static.</summary>
+    /// number: serial (the default). Read per
+    /// compile by the caller, never into a static.</summary>
     public static int Workers(string? value)
     {
         int cores = Math.Min(Environment.ProcessorCount, 16);

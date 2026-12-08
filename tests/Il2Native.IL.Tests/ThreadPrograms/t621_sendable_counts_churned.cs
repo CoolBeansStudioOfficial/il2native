@@ -1,5 +1,5 @@
 // live: 0
-// Sendable objects counted hard on both sides of a handoff (shift 3, SHIFT-3.md 2.4, piece counts): a job and its parts are
+// Sendable objects counted hard on both sides of a handoff: a job and its parts are
 // made on the main thread, handed to a worker through a locked queue, and on the worker every part is taken into locals,
 // stored into the job's fields and dropped again thousands of times (each a retain and a release of a part); the job then
 // comes back the same way and the main thread churns it again before it drops it. No two threads ever hold a job or a part

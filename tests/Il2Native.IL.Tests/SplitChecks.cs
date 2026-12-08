@@ -5,7 +5,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Memory/GroupSplit.cs (docs/design/SHIFT-5.md 3.4): the split check's answer and report on a compiler-shaped program
+/// <summary>Memory/GroupSplit.cs: the split check's answer and report on a compiler-shaped program
 /// whose type-system side and work side are split, and on the same program with one edge from the type system back to the
 /// work (a typed field, then an object field), which joins them. The programs are reached and solved twice by the real reach
 /// phase, as GroupChecks does (the second solve is the first with type sets, which the groups are built from).</summary>
@@ -70,7 +70,7 @@ static class SplitChecks
 
     public static void Run(Checks c)
     {
-        c.Section("split: the split check on a compiler-shaped program (SHIFT-5.md 3.4, Memory/GroupSplit.cs)");
+        c.Section("split: the split check on a compiler-shaped program");
         if (Groups.Off) { c.Info("IL2NATIVE_NO_GROUPS=1: skipped"); return; }
 
         // (side names)

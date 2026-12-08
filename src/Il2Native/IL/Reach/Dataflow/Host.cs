@@ -6,7 +6,7 @@ using Il2Native.IL.Reach;
 using Il2Native.IL.Reach.Dataflow;
 using Internal.TypeSystem;
 
-// The compiler as the dataflow engine's host (docs/design/SHIFT-6.md 4.1): what the method source asks of it beyond
+// The compiler as the dataflow engine's host: what the method source asks of it beyond
 // IReachHost. A part of the partial IlCompiler, in shift 6 core's folder, so that the engine's needs stay out of
 // Lower/IlCompiler.cs (piece needs' file).
 namespace Il2Native.IL.Lower;
@@ -22,7 +22,7 @@ public sealed partial class IlCompiler : IDataflowHost
     {
         var now = PreinitNow(mt);
         // (the manager is the compile's: lowering between the engine's runs may refuse a type it ran (Lower/Preinit/Emit.cs).
-        // The engine keeps its first answer, marked refused, so that a resumed run declares no less: monotone, SHIFT-6.md 2.2)
+        // The engine keeps its first answer, marked refused, so that a resumed run declares no less: monotone)
         lock (_preinitSeen)
         {
             if (_preinitSeen.TryGetValue(mt, out var seen)) return now ?? (seen is { } s ? s with { Refused = true } : null);

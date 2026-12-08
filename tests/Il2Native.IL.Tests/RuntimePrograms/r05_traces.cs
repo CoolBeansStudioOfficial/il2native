@@ -1,4 +1,4 @@
-// Stack traces (SPEC 6.3): an exception's StackTrace has the methods from the throw to the catching frame, with the
+// Stack traces (SPEC 4.2): an exception's StackTrace has the methods from the throw to the catching frame, with the
 // file and line of each from the PDB (here only the line is printed: the file names of the two builds differ), the
 // parameters' types and names, generic methods and nested types; a rethrow keeps the frames; a NullReferenceException
 // and an IndexOutOfRangeException raised by the runtime name the method they happened in (their top frame only: .NET's

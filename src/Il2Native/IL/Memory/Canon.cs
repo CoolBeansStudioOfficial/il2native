@@ -5,7 +5,7 @@ using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Local re-canonicalization after each inlining step (docs/MEMORY-IR.md 3.7). S1 agent d's file (with
+/// <summary>Local re-canonicalization after each inlining step. S1 agent d's file (with
 /// Ir/Inline.cs).
 ///
 /// Inline.Step leaves the caller's body with no plan in it: it strips the Retain and Release nodes and the Moves

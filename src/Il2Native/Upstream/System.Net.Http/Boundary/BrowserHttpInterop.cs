@@ -1,5 +1,5 @@
 // il2native: the boundary of .NET's browser HTTP handler (upstream BrowserHttpHandler, unchanged, calls this), over the
-// host's fetch (SPEC section 8) instead of the browser runtime's JavaScript interop: each JSImport is an import of
+// host's fetch (SPEC section 10) instead of the browser runtime's JavaScript interop: each JSImport is an import of
 // module il2native (http_*); a promise is a host operation (Il2Native.Runtime.HostOps) the host completes when its fetch
 // does, and a rejected one faults with the stock JSException (System.Runtime.InteropServices.JavaScript), whose message
 // is the JavaScript error's toString() as the browser runtime marshals it. The controller is a handle of the host's.

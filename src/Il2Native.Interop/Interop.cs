@@ -1,4 +1,4 @@
-// il2native's Web API bindings (docs/WEB-BINDINGS.md): what a package's declarations use. The compiler recognizes these
+// il2native's Web API bindings: what a package's declarations use. The compiler recognizes these
 // by full name in the namespace Il2Native.Interop, as NativeAOT recognizes attributes by name, so a package may define
 // them itself instead of referencing this assembly (keep the names, the namespace, the kinds' values and JSHandle's
 // one int field).

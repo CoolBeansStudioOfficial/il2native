@@ -1,5 +1,5 @@
 // live: 0
-// A delegate whose target the type sets cannot pin down (docs/design/SHIFT-5.md 2.2a: D's own id, "any target") in one slot with
+// A delegate whose target the type sets cannot pin down in one slot with
 // delegates whose targets are known: an Action made over an object that came through an object-typed array of many types
 // (IHandler implementations picked at run time), next to Actions over a known Owner. The slot then holds D's own id, and every
 // target is reachable through it, so the cycles through either kind are still found: everything is freed each round.

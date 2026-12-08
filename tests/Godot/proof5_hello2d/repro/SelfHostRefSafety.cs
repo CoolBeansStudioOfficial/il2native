@@ -7,7 +7,7 @@
 // -> inferDeclarationExpressionValEscape) runs EscapeValue.Deconstruct(out ParameterSymbol, out BoundExpression,
 // out EscapeLevel, out bool), and there the toolchain module traps, in a worker thread, about three seconds into the
 // build: "RuntimeError: operation does not support unaligned accesses" (an atomic operation at an address that is
-// not aligned; the frames are named in ../README.md). A call with an out argument and no ref struct builds
+// not aligned). A call with an out argument and no ref struct builds
 // (int.TryParse("42", out int x)).
 //   node tests/Godot/proof5_hello2d/check/self.mjs tests/Godot/proof5_hello2d/repro/SelfHostRefSafety.cs -o r.wasm
 using System;

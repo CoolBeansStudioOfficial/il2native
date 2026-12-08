@@ -1,5 +1,5 @@
 // live: 0
-// Holder keys in shared canonical code (docs/design/SHIFT-5.md 2.4): one generic class, Cell<T>, whose Value is set by its constructor and
+// Holder keys in shared canonical code: one generic class, Cell<T>, whose Value is set by its constructor and
 // by a setter, both analysed once as Cell<__Canon>. Cell<Work> objects close cycles (work -> cell -> work); Cell<Name> objects, kept by a
 // context that lives on, never hold work. The store in canonical code writes the key of the instantiated holder its receiver is, so each
 // instantiation's cells hold their own; every work object and its cells are freed phase by phase.

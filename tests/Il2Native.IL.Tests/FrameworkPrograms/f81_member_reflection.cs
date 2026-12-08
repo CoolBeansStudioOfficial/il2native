@@ -1,4 +1,4 @@
-// Property, constructor and method reflection (SPEC 6.6): GetProperty, GetProperties (order, flags, indexers, static, read-only
+// Property, constructor and method reflection (SPEC 4.3): GetProperty, GetProperties (order, flags, indexers, static, read-only
 // and write-only), PropertyInfo.GetValue and SetValue, GetConstructor and GetConstructors with ConstructorInfo.Invoke (by
 // parameters, struct and class, an exception wrapped in TargetInvocationException), GetMethods in .NET's order, the attributes
 // on members, and Activator.CreateInstance over types named at run time.

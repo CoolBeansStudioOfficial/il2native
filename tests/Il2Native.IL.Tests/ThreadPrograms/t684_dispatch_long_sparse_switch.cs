@@ -1,4 +1,4 @@
-// t684 (design-lead-5's 120752): dispatch through an interface implemented by 260 classes, with ten unrelated classes made
+// dispatch through an interface implemented by 260 classes, with ten unrelated classes made
 // between each two of them, so the stub's ids are 260 ranges or more over a span of more than eight ids a range: a table
 // only by the rule for long chains (IdSwitch.cs, 256 ranges or more). Each implementation is called on its own object
 // and on one of its subclass's (which inherits it), the fillers are asked whether they implement it, and every result

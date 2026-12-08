@@ -1,5 +1,5 @@
 // live: 0
-// Address sites (shift 2, Memory/AddressSites.cs): a struct method's store through `this` (Slot.Set, not inlined) is placed at
+// Address sites (Memory/AddressSites.cs): a struct method's store through `this` (Slot.Set, not inlined) is placed at
 // its calls. On a local Slot the store is a frame's and closes nothing; on holder.S it is a store into Holder.S's slot, whose
 // hub it must still close or link: the node it stores refers back to the holder, a cycle that must be collected. A local Slot
 // set and then copied into holder.S makes the same cycle through the struct copy, a store site of its own (the frame needs no

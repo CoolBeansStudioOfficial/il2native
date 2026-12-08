@@ -1,4 +1,4 @@
-// SPEC 4.4: the locks the code a finalizer interrupted holds are not the finalizer's own (Boundary/FinalizerThread.cs):
+// SPEC 5.4: the locks the code a finalizer interrupted holds are not the finalizer's own (Boundary/FinalizerThread.cs):
 // the finalizer runs inline, inside the lock statement whose release frees its object, yet as .NET's finalizer thread it
 // does not own the Monitor or the Lock the main thread holds (TryEnter fails, IsEntered is false), and a lock of its own
 // it takes and gives back as any thread. Under .NET the finalizer thread runs it while Main waits in

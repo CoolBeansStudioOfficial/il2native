@@ -1,4 +1,4 @@
-// The heap report at exit (the leak check's build, docs/MEMORY-IR.md) follows every word of the statics, and of what they
+// The heap report at exit (the leak check's build) follows every word of the statics, and of what they
 // reach, that looks like an address. Here such words point into the memory of a large array that was freed and then cut into
 // pages, which until they are taken keep the array's bytes, header too: the walk must take them for no block (it once read a
 // page's size from those bytes and ran off the memory's end, after the program's own output: an unhandled exception's

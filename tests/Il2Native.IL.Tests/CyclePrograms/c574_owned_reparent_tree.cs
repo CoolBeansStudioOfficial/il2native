@@ -1,5 +1,5 @@
 // live: 0
-// The frames tree's shape (the Owned store, docs/design/SHIFT-2.md 2.5): entities with a Parent link and a List of
+// The frames tree's shape (the Owned store): entities with a Parent link and a List of
 // children, a subtree replaced every round and a leaf group moved to another parent (`moved` read at depth 4, `to` at
 // depth 2, RemoveAt in between), the whole tree rebuilt now and then. The moves never put a node below itself; every
 // entity cut off is freed (the heap check), and the output is .NET's.

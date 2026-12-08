@@ -9,7 +9,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Plugins;
 
-// The closed-form solver (SPEC 11.1's "closed forms of loop-carried values"), re-derived on the IR: a per-tick method's
+// The closed-form solver (SPEC 12.1's "closed forms of loop-carried values"), re-derived on the IR: a per-tick method's
 // body executed symbolically over SSA, as if called n times with the same arguments. Every field it writes (of `this`,
 // or static) is a state variable; every value is an affine function of the state at the tick's start, x' = A x + b,
 // with coefficients that are polynomials in invariants (constants, parameters, fields it only reads, expressions of

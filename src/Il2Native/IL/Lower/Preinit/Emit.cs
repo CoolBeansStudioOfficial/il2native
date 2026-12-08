@@ -12,10 +12,10 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-// What a preinitialized type becomes in the module (docs/PREINIT.md): its statics are initial data in place of a zeroed
+// What a preinitialized type becomes in the module: its statics are initial data in place of a zeroed
 // block, the objects they hold (and those hold) are data too, immortal (a count of -1: no retain or release changes
 // it, nothing frees it, its finalizer, if it had one, would never run: such a class is not preinitialized), and the
-// type has no run-time constructor and no check at its accesses. MEMORY-IR 2.5's Persistent objects, owner ruling Q11.
+// type has no run-time constructor and no check at its accesses.
 public sealed partial class IlCompiler
 {
     PreinitManager PreMgr
@@ -49,7 +49,7 @@ public sealed partial class IlCompiler
     /// <summary>The type's static constructor, interpreted at compile time: its statics as it leaves them, which become
     /// the module's data; or null, and the type keeps its constructor, run before its first use as before.</summary>
     /// <summary>No preinitialization: switched off, or a build with plugins (a plugin reads and instruments the program as
-    /// written, its static constructors' writes included, SPEC 11.1: preinitialization is an optimization after it).</summary>
+    /// written, its static constructors' writes included, SPEC 12.1: preinitialization is an optimization after it).</summary>
     internal bool PreinitOff => PreinitManager.Off || Plugins.Count > 0 || _pluginAnalysis || ThreadBuild;   // (threads: the escape analysis sees statics by their stores, which preinit moves to compile time: t281)
 
     internal TypeResult? Preinit(TypeDesc t)

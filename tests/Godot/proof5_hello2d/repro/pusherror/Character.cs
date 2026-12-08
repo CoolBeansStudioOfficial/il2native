@@ -1,5 +1,5 @@
 // Repro (proof 5): GD.PushError under il2native. Stock Godot .NET prints the error (godotsharp_err_print_error after
-// ProjectSettings.localize_path of the caller's file); see ../README.md for what the compiled module does.
+// ProjectSettings.localize_path of the caller's file).
 // Build as the game is built, with this file in place of Character.cs and Hud.cs, and run on the replay backend:
 //   il2native PushError.cs -r GodotSharp.dll -a Godot.SourceGenerators.dll --property GodotProjectDir=<dir>/
 //     --property GodotDisabledSourceGenerators=GodotPluginsInitializer -o r.wasm

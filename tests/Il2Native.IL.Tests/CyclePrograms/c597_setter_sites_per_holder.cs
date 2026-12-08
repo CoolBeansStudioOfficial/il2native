@@ -1,6 +1,6 @@
 // live: 0
-// Setter sites and site hubs per holder (shift 2, Groups.cs): a base class's field stored by one setter on the base (Base.SetNext,
-// not inlined) for two subclasses. Shift 5's holder keys write the setter's store at each call by the receiver's exact type; the
+// Setter sites and site hubs per holder (Groups.cs): a base class's field stored by one setter on the base (Base.SetNext,
+// not inlined) for two subclasses. The holder keys write the setter's store at each call by the receiver's exact type; the
 // groups prove the setter's store at each call too, with the hubs of the holders that call's receiver can be. The A objects make
 // rings through the field, their only cycles (unproven stores: A's holder hub closes, and only it makes A an arena type). Each new B points at the chain made so far, a store into a
 // fresh object that the call proves; in the setter's body, whose receiver may be an A, it is unproven and would close B's hub

@@ -1,5 +1,5 @@
 // live: 0
-// A move under exceptions (the Owned store, docs/design/SHIFT-2.md 2.5): a child taken out of one parent and stored into
+// A move under exceptions (the Owned store): a child taken out of one parent and stored into
 // another, with a throw between the take and the store on some rounds (the handler puts it back, or into its own
 // descendant: a cycle, or drops it), a finally that reattaches, and a filter that reads the tree; the same with a tree
 // of plain fields (a component of its own). Every node is freed

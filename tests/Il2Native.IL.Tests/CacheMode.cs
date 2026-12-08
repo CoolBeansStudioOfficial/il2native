@@ -4,7 +4,7 @@ using Il2Native.IL.Types;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>The runner mode `cache` (shift 1, docs/design/SHIFT-1.md section 3.1 and piece 4): every IL test program
+/// <summary>The runner mode `cache`: every IL test program
 /// (Programs, FrameworkPrograms, CyclePrograms, ThreadPrograms, RuntimePrograms shipped and checked, and the
 /// benchmarks) compiled once per mode, and every mode's module must be byte-identical to the first mode's. Nothing is
 /// run: the suites check behaviour; this checks that a cached, a verified or a parallel compile makes exactly the

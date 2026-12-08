@@ -1,4 +1,4 @@
-// `new T[n, m]` and `new T[n, m, k]` in shared code over a class made at run time (shift 4 piece C, docs/design/SHIFT-4.md 2.3): the arrays have
+// `new T[n, m]` and `new T[n, m, k]` in shared code over a class made at run time: the arrays have
 // the exact type (GetType, `is`, casts in shared and in exact code), their elements are stored and read in shared code, cloned, enumerated and
 // released; out-of-range indices throw .NET's exception in shared code too.
 using System;

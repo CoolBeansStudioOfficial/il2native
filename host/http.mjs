@@ -1,4 +1,4 @@
-// The network of a module in Node (SPEC section 8: every module gets HTTP and WebSockets as .NET's browser target
+// The network of a module in Node (SPEC section 10: every module gets HTTP and WebSockets as .NET's browser target
 // does): the il2native.http_* and il2native.ws_* imports, served by io-core.mjs (the browser runtime's http.ts and
 // web-socket.ts, ported) in one I/O worker (io.mjs) over Node's global fetch and WebSocket. Every thread's import is a
 // synchronous call into the worker; a settled operation is a completion in a shared ring, which the module's pump

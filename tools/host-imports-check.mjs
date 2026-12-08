@@ -1,4 +1,4 @@
-// Host imports from a package (SPEC 6.1, 8.2): tests/Packages/HostImportProbe uses HostImportLib, whose
+// Host imports from a package (SPEC 11.1.1): tests/Packages/HostImportProbe uses HostImportLib, whose
 // [WasmImportLinkage] P/Invokes import the host's module "page" and whose page.imports.mjs implements it. The probe is
 // compiled from its project file, checked and as shipped, run on host/run.mjs, and its output compared with the
 // output the JavaScript defines. (No .NET oracle: under .NET the library "page" does not exist.) Then the page variant: built with
@@ -23,11 +23,11 @@ for (const checked of [false, true]) {
   const out = join(root, 'tests', 'out', 'host-imports', checked ? 'checked' : 'shipped', 'probe.wasm');
   const c = spawnSync(cli, [join(root, 'tests', 'Packages', 'HostImportProbe'), '-o', out, ...(checked ? ['--checked'] : [])], { encoding: 'utf8' });
   if (c.status !== 0) { console.error(c.stdout, c.stderr); process.exit(1); }
-  // the diagnostic for the library with no WASM build (SPEC 6.4, 8): id, the probe's source line, the library
+  // the diagnostic for the library with no WASM build (SPEC 4.1, 9): id, the probe's source line, the library
   if (!/Program\.cs\(\d+,\d+\): warning IL2N1001: P\/Invoke into 'nosuchlib'/.test(c.stderr)) { console.error('no IL2N1001 diagnostic at the source line:\n' + c.stderr); bad++; }
-  // the build notice for a blocking wait on the main thread (SPEC 4.5)
+  // the build notice for a blocking wait on the main thread (SPEC 6)
   if (!/Program\.cs\(\d+,\d+\): info IL2N4001: Thread\.Sleep blocks/.test(c.stderr)) { console.error('no IL2N4001 notice:\n' + c.stderr); bad++; }
-  // the source map beside the module (SPEC 6.3)
+  // the source map beside the module (SPEC 4.2)
   const map = JSON.parse(readFileSync(out + '.map', 'utf8'));
   if (map.version !== 3 || !map.sources.some((f) => f.endsWith('HostImportProbe/Program.cs')) || map.mappings.length < 8) { console.error('source map:', JSON.stringify(map).slice(0, 300)); bad++; }
   if (!existsSync(join(dirname(out), 'page.imports.mjs'))) { console.error('page.imports.mjs was not copied next to the module'); bad++; }

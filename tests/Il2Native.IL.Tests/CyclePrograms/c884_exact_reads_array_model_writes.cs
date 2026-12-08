@@ -1,5 +1,5 @@
 // live: 0
-// B9a: the array model's writes and a ref store. An exact object[] is filled by Array.Copy from a Node[], by
+// The array model's writes and a ref store. An exact object[] is filled by Array.Copy from a Node[], by
 // Array.SetValue (the boxed store) and through `ref arr[i]`, then read through the exact receiver; each read closes a cycle
 // Holder -> Node -> Holder. Each write reaches the element key the exact read keeps.
 using System;

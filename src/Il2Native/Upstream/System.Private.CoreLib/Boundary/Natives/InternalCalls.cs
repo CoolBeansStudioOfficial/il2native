@@ -54,7 +54,7 @@ namespace Il2Native.Runtime.Natives
 internal static partial class Interop
 {
     /// <summary>Hybrid globalization's call into the browser's Intl (Interop.Locale.Mono.cs, replaced). il2native's
-    /// globalization is invariant (SPEC 9): CultureData never asks the browser, as .NET's invariant mode never does, and
+    /// globalization is invariant (SPEC 10): CultureData never asks the browser, as .NET's invariant mode never does, and
     /// the answer, if it were asked, is the invariant culture's names, in the browser's "language##country" form, with
     /// no exception.</summary>
     internal static unsafe partial class JsGlobalization

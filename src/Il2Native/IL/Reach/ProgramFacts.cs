@@ -178,7 +178,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// DestroyStructure) name; MarshalUnknown when a call's type is not one the code names (any type then).</summary>
     public readonly HashSet<TypeDesc> MarshalTargets = [];
     public bool MarshalUnknown;
-    /// <summary>Type flow (SPEC 6.6): where the Type values of the code that can run go, and its reflection calls.</summary>
+    /// <summary>Type flow (SPEC 4.3): where the Type values of the code that can run go, and its reflection calls.</summary>
     public readonly FlowSolver Flow = new();
     /// <summary>The types Type.GetType("name") with a constant name finds: Type objects the program can get (like typeof's).</summary>
     public readonly HashSet<TypeDesc> NamedTypes = [];
@@ -198,9 +198,9 @@ public sealed class ProgramFacts : ISccpOracle
     public Func<TypeDesc, MethodDesc, MethodDesc?>? Resolve;
     /// <summary>The runtime's method that serves a P/Invoke or an internal call (il2native.natives.txt), or null: its
     /// arguments and value are the call's. Off by default (IL2NATIVE_NATIVE_FACTS=1 to use them: they pay only with more
-    /// rounds than the default six, docs/SIZE-HELLO.md 7.7).</summary>
+    /// rounds than the default six).</summary>
     public Func<MethodDesc, MethodDesc?>? Native;
-    /// <summary>Native facts are on in the dataflow engine (SHIFT-6.md 4.4) unless IL2NATIVE_NO_NATIVE_FACTS=1.</summary>
+    /// <summary>Native facts are on in the dataflow engine unless IL2NATIVE_NO_NATIVE_FACTS=1.</summary>
     internal static readonly bool NoNativeFactsAtAll = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1";
     static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NATIVE_FACTS") != "1";
 

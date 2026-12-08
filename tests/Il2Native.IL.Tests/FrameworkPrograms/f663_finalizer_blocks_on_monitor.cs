@@ -1,5 +1,5 @@
 // expect: before\nUnhandled exception. System.InvalidOperationException: A finalizer would block on a lock that the code it interrupted holds (the finalizer runs inline, at the release that freed its object).\n
-// SPEC 4.4: a finalizer that would block on a lock the code it interrupted holds is reported to the host and ends the
+// SPEC 5.4: a finalizer that would block on a lock the code it interrupted holds is reported to the host and ends the
 // instance (FinalizerThread.CheckBlock, from Monitor's wait): the finalizer runs inline, so that code cannot go on to
 // release it. (Under .NET this program waits for ever: Main holds the lock while it waits for the finalizer, which waits
 // for the lock; the oracle cannot run it, so the expected text is il2native's report.) A wait with a timeout is no block:

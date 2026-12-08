@@ -1,5 +1,5 @@
 // live: 0
-// SHIFT-5.md 2.9 C2: a ConditionalWeakTable<object, object> whose values come from its insertion sites. Its values (Note) point
+// A ConditionalWeakTable<object, object> whose values come from its insertion sites. Its values (Note) point
 // back at their keys (Doc): a cycle through the dependent handle that .NET collects with the key. Beside it, an unrelated cycle
 // (Ring) whose nodes are keys of a second table of the same instantiation, with values (Tag) that point back at them. One hub
 // for the instantiation joined the two (Doc, Note, Ring and Tag in one group); per key type, from the insertion sites, Doc's

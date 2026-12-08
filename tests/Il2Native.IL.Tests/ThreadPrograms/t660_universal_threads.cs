@@ -1,4 +1,4 @@
-// Universal shared code under threads (docs/design/SHIFT-4.md 2.2): four threads call made Holder<Point> and Holder<int>
+// Universal shared code under threads: four threads call made Holder<Point> and Holder<int>
 // instances through IGet<T> (the int calls through adapters), alternating between the two so each thread's context cache
 // (a per-thread global) misses and refills, every value and reference count kept per instance.
 using System;

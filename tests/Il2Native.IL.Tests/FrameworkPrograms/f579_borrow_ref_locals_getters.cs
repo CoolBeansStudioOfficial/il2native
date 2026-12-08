@@ -1,4 +1,4 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.1): values that had no path and were counted ("Generic"): a reference read through a
+// Values that had no path and were counted ("Generic"): a reference read through a
 // `ref` local (`ref var slot = ref h.Tag; var t = slot;`, `ref var e = ref arr[i]; var t = e.Tag;`) and a getter's result
 // (`h.Item`, a getter returning a field, `h.Inner.Item`, `list[i]`) are borrows of the field or element they read, with
 // that path. Each is used after a store that frees what it read (it must have kept its count) and after a store that does

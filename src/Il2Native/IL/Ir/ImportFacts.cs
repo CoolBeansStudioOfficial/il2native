@@ -12,8 +12,8 @@ public sealed class ImportFacts
 {
     public readonly Dictionary<int, int> BranchTo = new();
     /// <summary>A BranchTo target meaning no way at all: the branch's condition is Top (the dataflow engine has no value for
-    /// it yet: an argument no call gave, a return not yet known), so neither arm can run yet; the block ends in a trap
-    /// (docs/design/SHIFT-6.md 2.2: a source reads Top as the optimistic end). Only the engine makes it: at its fixed point a
+    /// it yet: an argument no call gave, a return not yet known), so neither arm can run yet; the block ends in a trap.
+    /// Only the engine makes it: at its fixed point a
     /// condition is Top only where the code before it never completes (a call that never returns, a load from no object),
     /// so the trap is never reached.</summary>
     public const int NoWay = -1;
@@ -25,7 +25,7 @@ public sealed class ImportFacts
     /// value where one has an exact type (the argument after the format is index 0).</summary>
     public readonly Dictionary<int, Il2Native.IL.Reach.Val[]> FormatArgs = new();
     /// <summary>The castclass and isinst instructions (by IL offset) whose operand the whole program's facts show to be of
-    /// the target type or null (the dataflow engine only: docs/design/SHIFT-6.md 2.7): the cast is its operand, no test.</summary>
+    /// the target type or null (the dataflow engine only): the cast is its operand, no test.</summary>
     public readonly HashSet<int> Casts = new();
     /// <summary>Each virtual or interface call that can run, with its arguments' values (the dataflow engine only, for the
     /// arguments a dispatch passes on: Reach/Dataflow/TypeSets.cs DispatchFacts). Not a decision: the importer does not read

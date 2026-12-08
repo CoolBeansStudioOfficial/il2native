@@ -8,7 +8,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Finalizers and weak references (SPEC 4.4), through the runtime the operation-tree front end drove
+// Finalizers and weak references (SPEC 5.4), through the runtime the operation-tree front end drove
 // (Boundary/ObjectMarks.cs, GC.Mono.cs, GCHandle.Mono.cs, DependentHandle.cs): the compiler's part is the destroy
 // path. An object of a class with a finalizer, at its last release:
 //   - ObjectMarks.OnFinalize clears the short weak handles to it (before the finalizer, as .NET clears them) and
@@ -22,7 +22,7 @@ namespace Il2Native.IL.Lower;
 // finalizer's part is there. In IL a C# destructor already calls its base class's (try { body } finally
 // { base.Finalize(); }), so the most derived override is the one call (the operation-tree front end called the chain
 // itself: Roslyn's operations leave the base call out).
-// A finalizer runs as .NET's finalizer thread (SPEC 4.4, docs/MEMORY-IR.md 6.9): FinalizerThread.Enter before it and
+// A finalizer runs as .NET's finalizer thread (SPEC 5.4): FinalizerThread.Enter before it and
 // Leave after it (Boundary/FinalizerThread.cs) switch the thread statics, and so the current thread, its execution
 // context and the owner Monitor records, to the finalizer thread's; an exception that escapes it is reported to the
 // host and ends the instance (FinalizerThread.Escaped), as it ends the process under .NET. Only a destroy that runs a

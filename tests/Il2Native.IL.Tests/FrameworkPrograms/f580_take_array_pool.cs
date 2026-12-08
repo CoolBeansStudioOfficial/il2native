@@ -1,4 +1,4 @@
-// Takes in ArrayPool<T>.Shared (docs/design/SHIFT-2.md 2.4, piece moves): renting pops an array out of a thread-local
+// Takes in ArrayPool<T>.Shared: renting pops an array out of a thread-local
 // slot or a partition's stack (`arr = slot; slot = null`), returning pushes it back. The arrays rented are written,
 // read, kept or returned; a pool of a reference element type holds counted arrays whose elements must be released
 // when the pool lets them go. IL2NATIVE_TAKES_BREAK=1: a take's load still takes its count, and the rented arrays leak.

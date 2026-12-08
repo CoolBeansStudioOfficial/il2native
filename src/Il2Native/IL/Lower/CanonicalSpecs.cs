@@ -10,7 +10,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Shared canonical code for the generic instances made at run time over reference types the compiler cannot name (docs/SPEC.md 6.6), after
+// Shared canonical code for the generic instances made at run time over reference types the compiler cannot name (SPEC 4.3), after
 // NativeAOT (MIT, dotnet/runtime): the canonical form of a generic class, Repo<__Canon>, is compiled once (the template; ILCompiler.Compiler's
 // CanonicalFormKind.Specific, its code is every reference instance's), and each instance made at run time is a type id above the program's
 // own, recorded by Boundary/DynTypes.cs (System.Private.TypeLoader's TypeBuilder, EETypeCreator). Where NativeAOT's type loader reads the
@@ -66,7 +66,7 @@ public sealed partial class IlCompiler
     /// IlCompiler): whether the program wants canonical code, the signatures of fat function pointers, the templates whose statics
     /// shared code reaches, the instances the program has statics of. Any growth while a round lowers makes the round again
     /// (IlCompiler.Compile compares the counts), so the last round's lowering only reads what was there at its start.
-    /// The sets keep insertion order (the order the ids are given in); adds are serialized. When shift 6's fixed point replaces
+    /// The sets keep insertion order (the order the ids are given in); adds are serialized. When the dataflow fixed point replaces
     /// the rounds these become facts declared by Reach/Dataflow/Instantiation.cs.</summary>
     internal sealed class CanonState
     {
@@ -74,7 +74,7 @@ public sealed partial class IlCompiler
         internal HashSet<string>? FatSigs;
         internal HashSet<TypeDesc>? RdOwners, StaticOwners;
         internal readonly object Lock = new();
-        /// <summary>A copy, to lower a round again from the state it started with (shift 1 piece 5b: a wave round whose sets grew is
+        /// <summary>A copy, to lower a round again from the state it started with (a wave round whose sets grew is
         /// lowered again serially; the copies keep insertion order, as nothing is ever removed).</summary>
         internal CanonState Copy()
         {
@@ -90,7 +90,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The calling thread's compilation state, to hand to the threads that lower for the same compilation.</summary>
     internal static CanonState CurrentCanonState => CanonNow;
-    /// <summary>A lowering thread (shift 1's waves) works for the compilation whose state this is, until the scope ends. Adds made
+    /// <summary>A lowering thread (a wave) works for the compilation whose state this is, until the scope ends. Adds made
     /// on such a thread must go through the waves' replay (ISymbols) in queue order to keep the bytes; reads see the shared state.</summary>
     internal static System.IDisposable EnterCanonState(CanonState state) { var old = t_canon; t_canon = state; return new CanonScope(old); }
     sealed class CanonScope(CanonState? old) : System.IDisposable { public void Dispose() => t_canon = old; }
@@ -115,7 +115,7 @@ public sealed partial class IlCompiler
     internal static void NoteFatSig(FuncType t) => NoteCanon(1, SigKey(t));
     internal static bool FatSigPossible(FuncType t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
 
-    // The route of the adds (shift 1 piece 5b, coord shift-4-dict 20261205-231338): a lowering thread of a wave sets it, so its adds go
+    // The route of the adds: a lowering thread of a wave sets it, so its adds go
     // to its method's log and are replayed through ApplyCanonNote in queue order (the serial insertion order); a serial compile never
     // sets it, so each add is applied where it is made, as before. Sets: 0 Known (key: true), 1 FatSigs (key: SigKey), 2 RdOwners,
     // 3 StaticOwners (key: the TypeDesc).
@@ -183,7 +183,7 @@ public sealed partial class IlCompiler
             FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "NewDynArray")); FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "CloneArray")); FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ArrayFor"));
             any = true;
         }
-        // (shift 4 D4: the template of the pointer types made at run time, __Canon*, which no program names, and of their vectors, __Canon*[]: four-byte
+        // (the template of the pointer types made at run time, __Canon*, which no program names, and of their vectors, __Canon*[]: four-byte
         // elements that hold no reference, a template array like a shared generic struct's (CanonArrayTemplates), never __Canon[]'s)
         if (MadePointersWanted && _canonPointerType == null)
         {
@@ -334,7 +334,7 @@ public sealed partial class IlCompiler
     }
 
     // ---- IL2NATIVE_INST_CHECK=1: what Reach/Dataflow/Instantiation.cs declares for the shared code lowered is what lowering made
-    // (no dependency the engine would mark that lowering does not need: the size side of shift 6's scanner-vs-codegen check)
+    // (no dependency the engine would mark that lowering does not need: the size side of the scanner-vs-codegen check)
 
     internal static readonly bool InstCheck = System.Environment.GetEnvironmentVariable("IL2NATIVE_INST_CHECK") == "1";
     readonly List<(string From, DepNode Node, DepNode? Condition, string Reason)> _instDeclared = [];

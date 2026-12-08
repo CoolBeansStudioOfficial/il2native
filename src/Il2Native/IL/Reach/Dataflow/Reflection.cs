@@ -7,7 +7,7 @@ using Il2Native.IL.Memory;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
-// Reflection inside the whole-program fixed point (docs/design/SHIFT-6.md 2.8, 6.5): the type flow of Reach/TypeFlow.cs as
+// Reflection inside the whole-program fixed point: the type flow of Reach/TypeFlow.cs as
 // dependencies, after ILLink's MarkStep (dotnet/runtime src/tools/illink/src/linker/Linker.Steps/MarkStep.cs: a reflection
 // sink's dynamic dependencies, marked as the Type values that reach it are found) and its ReflectionMarker (the members a
 // DynamicallyAccessedMemberTypes mask or a GetMethod("name") asks for, and what marking them needs), and NativeAOT's trim
@@ -126,7 +126,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         {
             sink.Static(new MethodNode(fromId), "typeof");
             // (the id is lowering's, not known here, but every type id is allocated below Meta.ByRef and no typeof names a by-ref
-            // type: Range[0, ByRef-1], so RuntimeType.FromId's by-ref branch can fold; design-lead-6 DECISION 2026-12-06 02:38)
+            // type: Range[0, ByRef-1], so RuntimeType.FromId's by-ref branch can fold)
             sink.Contribute(new Cell('a', fromId, 0), Val.Between(0, MetaByRef - 1));
             sink.Contribute(new Cell('u', fromId), Val.Bottom);
         }
@@ -573,8 +573,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         if (!m.IsAbstract && invoker != null) foreach (var p in PointerGetters()) sink.Conditional(p, new MethodNode(m), why + " (its function pointer)");
         if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) Need(new SlotUseNode(m));
         // (Invoke and CreateDelegate dispatch a virtual method: every implementation of its slot gets arguments no recorded call
-        // holds, so the slot's dispatch facts are unknown: Cell('v', slot) Bottom, values' DispatchFacts.Unknown; design-lead-6
-        // DECISION 2026-12-06 00:28)
+        // holds, so the slot's dispatch facts are unknown: Cell('v', slot) Bottom, values' DispatchFacts.Unknown)
         if (m.IsVirtual)
         {
             sink.Contribute(new Cell('v', m), Val.Bottom);

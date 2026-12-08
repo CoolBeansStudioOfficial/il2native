@@ -1,5 +1,5 @@
 // live: 0
-// A cycle through a made value array's element (shift 4 piece C step 2; lead 2026-12-06 215441): a universal Bag<T> over a struct the program
+// A cycle through a made value array's element: a universal Bag<T> over a struct the program
 // names only by a string holds its elements in a T[] over the universal array; each element holds a node that holds the bag, so bag -> array ->
 // element -> node -> bag. Elements are replaced, removed (a move within the array) and cleared while the cycle lives; each round drops the bag,
 // and every node is freed and finalized (the heap check at exit).

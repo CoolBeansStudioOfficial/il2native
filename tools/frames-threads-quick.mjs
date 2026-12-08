@@ -1,7 +1,7 @@
 // A quick look at one module of tools/frames-threads.mjs's scenes, without NativeAOT's side: per scene the median,
 // p99, p99.9 and worst frame, the wall time and the memory, lowest of the runs. Beside every scene with threads, spinN
 // (N threads of arithmetic alone, N the scene's busy threads) and the target "worst <= spinN worst + 1 ms"
-// (docs/design/SHIFT-3.md section 5); a scene of more busy threads than the machine has cores is skipped unless
+// ; a scene of more busy threads than the machine has cores is skipped unless
 // --oversubscribe. --no-spin leaves spinN out (a module without the spin scenes, or for speed).
 //   node tools/frames-threads-quick.mjs <module.wasm> [--runs N] [--oversubscribe] [--no-spin] scene...
 import { dirname, resolve } from 'node:path';

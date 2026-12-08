@@ -1,4 +1,4 @@
-// Type.GetType of array names (shift 4 piece C, design-lead-4's ruling 2026-12-06 023149): a vector `[]`, a rank-1 array that is not a vector `[*]`,
+// Type.GetType of array names: a vector `[]`, a rank-1 array that is not a vector `[*]`,
 // ranks 2 and 5, jagged both ways, by-refs, a nested class's arrays, CoreLib's types, assembly-qualified names (this assembly's, built at run time,
 // and System.Private.CoreLib's) and malformed names, which give null; each type's FullName, IsArray, IsSZArray, rank and element, and an instance made
 // from it for a class the program names only by these strings. Type.GetType is a rank-taking creator: a constant name gives its own ranks, a

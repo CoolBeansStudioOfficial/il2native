@@ -1,4 +1,4 @@
-// Finalizers and weak references (SPEC 4.4): a finalizer runs once when its object becomes unreachable, the base
+// Finalizers and weak references (SPEC 5.4): a finalizer runs once when its object becomes unreachable, the base
 // class's after the derived one's; a short weak reference reads empty before the finalizer runs, one that tracks
 // resurrection only once the object is gone; GC.SuppressFinalize and GC.ReRegisterForFinalize; an object its
 // finalizer brings back; WeakReference<T>, GCHandle, ConditionalWeakTable. Each object dies alone (between

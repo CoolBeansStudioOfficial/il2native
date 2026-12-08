@@ -52,8 +52,7 @@ public static class Kinds
     };
 
     /// <summary>A value of the type holds __UniversalCanon by value (T, KeyValuePair&lt;T,int&gt;, Nullable&lt;T&gt; in universal code): a VK.Struct whose
-    /// size, alignment and references are known at run time only, from its descriptor (a TypeSize/Desc dictionary slot;
-    /// docs/design/SHIFT-4.md 2.2). A reference type over __UniversalCanon (List&lt;T&gt;) is an ordinary reference.</summary>
+    /// size, alignment and references are known at run time only, from its descriptor (a TypeSize/Desc dictionary slot). A reference type over __UniversalCanon (List&lt;T&gt;) is an ordinary reference.</summary>
     public static bool IsUniversal(TypeDesc t) =>
         t.Category is TypeFlags.ValueType or TypeFlags.Nullable && t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 

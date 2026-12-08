@@ -1,5 +1,5 @@
 // live: 0
-// Shift 3, piece handoff: a producer and two consumers meet at a BlockingCollection (a ConcurrentQueue under semaphores),
+// A producer and two consumers meet at a BlockingCollection (a ConcurrentQueue under semaphores),
 // and the consumers hand results back through a second one. Behaviour unchanged; every item consumed once.
 using System;
 using System.Collections.Concurrent;

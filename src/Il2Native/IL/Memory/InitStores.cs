@@ -7,8 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Stores whose old value is known null (docs/MEMORY-IR.md 5.3's <c>Init</c>; the old front end's
-/// InitOnlyFields.ResolveInitStores and FreshStores' "an object only the code running knows"): the store needs no
+/// <summary>Stores whose old value is known null (StoreKind.Init): the store needs no
 /// load and no release of the old value. A store <c>o.f = v</c> qualifies when o is an object this code made and has
 /// not let out of its hands, and nothing has written o.f yet on any path to the store:
 /// <list type="bullet">
@@ -228,7 +227,7 @@ public static class InitStores
     }
 
     /// <summary>The class constructor keeps <c>this</c> in and writes no counted field on it (nor do the constructors it
-    /// hands over to): an object it makes holds no reference (Groups.cs's isolated values, MEMORY-IR 5.2 d).</summary>
+    /// hands over to): an object it makes holds no reference (Groups.cs's isolated values).</summary>
     public static bool MakesEmpty(ProgramSolution sol, MethodDesc ctor)
     {
         if (!IsClassCtor(ctor)) return false;

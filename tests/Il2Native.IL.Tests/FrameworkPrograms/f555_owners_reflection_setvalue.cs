@@ -1,4 +1,4 @@
-// Shift 2's uniqueness (2.3 rule 5): FieldInfo.SetValue can store any object into any field the program has, so with it
+// Uniqueness: FieldInfo.SetValue can store any object into any field the program has, so with it
 // reached every field key is Shared; the field read back holds what reflection stored, the object another field holds.
 // owners: shared Target.Tag, Target.Other
 using System;

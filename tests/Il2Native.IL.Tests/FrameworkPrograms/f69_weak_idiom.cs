@@ -1,4 +1,4 @@
-// The weak-target idiom (docs/IDIOMS.md): a fresh object whose last strong use is the weak-handle constructor lives,
+// The weak-target idiom: a fresh object whose last strong use is the weak-handle constructor lives,
 // under a collector, until the next collection, and code reads it back. System.Xml.Linq's XNamespace.EnsureNamespace
 // is the shape (here in plain C#, with a cap on the loop so a build without the rule prints "spun" instead of
 // hanging); the loop whose body has no read; the exception path; and the library itself, `XName n = "a"`.

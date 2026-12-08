@@ -12,7 +12,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Web API bindings (docs/WEB-BINDINGS.md). A P/Invoke marked Il2Native.Interop.WebMemberAttribute or JSBodyAttribute
+// Web API bindings. A P/Invoke marked Il2Native.Interop.WebMemberAttribute or JSBodyAttribute
 // (recognized by full name: a package may define them itself) is a binding: when lowering first reaches a call of it,
 // its identity (entry, kind, identity flag, body), C# signature and marshalling plan are collected here, the build's
 // binding backend (IWebBindingBackend: WebBindingJs.cs today) chooses the module import the stub calls, and the stub
@@ -564,7 +564,7 @@ internal sealed class WebBinding
 /// <summary>Where a string's length and chars are (the host reads them in place).</summary>
 internal sealed record WebLayout(int StringChars, int StringLength);
 
-/// <summary>A binding backend (docs/WEB-BINDINGS.md section 2): which bindings it serves, the module the imports are of
+/// <summary>A binding backend: which bindings it serves, the module the imports are of
 /// (each import's field is the binding's, its type the crossing's), the module parts its host code calls, and the host
 /// files once lowering is done.</summary>
 internal interface IWebBindingBackend

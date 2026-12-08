@@ -11,7 +11,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// F2, shift 1's parallel lowering (docs/design/SHIFT-1.md 3.4; the inventory docs/design/shift-1-parallel/lowering-inventory.md).
+// F2, the parallel lowering.
 //
 // The lowering queue is drained in waves. A wave is the queue's longest prefix of methods lowered from the reach phase's body
 // (no variant, no late import, no substitution, a body with no import error). For each, in queue order on the compiling
@@ -30,7 +30,7 @@ namespace Il2Native.IL.Lower;
 // On only with IL2NATIVE_PARALLEL (more than one worker), on the dataflow engine (the only path since E5 step B),
 // and never in the measuring modes that read the emitting thread (IL2NATIVE_COUNT_RC, IL2NATIVE_STATS, the rcstats mode).
 // IL2NATIVE_NO_PARALLEL_LOWERING=1: the serial loop. The test of the shift: every suite's module byte-identical with and
-// without IL2NATIVE_PARALLEL (docs/STATUS.md's testing cases).
+// without IL2NATIVE_PARALLEL.
 public sealed partial class IlCompiler
 {
     /// <summary>The wave log of the calling thread, when it lowers a method of a parallel wave (null: the serial loop).</summary>

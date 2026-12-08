@@ -1,9 +1,9 @@
-// SPEC 4.4: a finalizer runs inline, at the release that frees its object, but as .NET's finalizer thread
-// (Boundary/FinalizerThread.cs, docs/MEMORY-IR.md 6.9): Thread.CurrentThread there is a thread of its own (id 2, a
+// SPEC 5.4: a finalizer runs inline, at the release that frees its object, but as .NET's finalizer thread
+// (Boundary/FinalizerThread.cs): Thread.CurrentThread there is a thread of its own (id 2, a
 // background thread with no name, not the pool's), with its own [ThreadStatic] values and AsyncLocal state, kept from one
 // finalizer to the next; the code it interrupted keeps its own. Printed only after GC.Collect and
 // GC.WaitForPendingFinalizers, where .NET has run them on its finalizer thread. The ids themselves are not printed: .NET 11
-// gives its finalizer thread 1 and the main thread 2 (SPEC 4.4 has the finalizer thread's 2, the main thread's 1).
+// gives its finalizer thread 1 and the main thread 2 (SPEC 5.4 has the finalizer thread's 2, the main thread's 1).
 using System;
 using System.Runtime.CompilerServices;
 using System.Threading;

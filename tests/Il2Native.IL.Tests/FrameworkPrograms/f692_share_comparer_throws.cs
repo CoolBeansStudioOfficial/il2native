@@ -1,4 +1,4 @@
-// An exception from the program's comparer inside shared library code (docs/design/SHIFT-4.md 2.4, piece D): List<T>.Sort over
+// An exception from the program's comparer inside shared library code: List<T>.Sort over
 // several reference types shares ArraySortHelper's body, and the comparer's exception comes out wrapped as .NET wraps it
 // (InvalidOperationException, the comparer's exception its InnerException), with the throwing frame named as .NET names it.
 using System;

@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-// Made vectors of value types (shift 4 piece C step 2, docs/design/SHIFT-4.md 2.3; lead's approval, coord shift-4-arrays 2026-12-06 215441), the
+// Made vectors of value types, the
 // compiler's half; the run time's is Boundary/DynArrays.cs (UnivArrayId, the side table, the Univ* functions).
 // - A value type the program makes no array of has its made vectors over the program's __UniversalCanon[] (the universal array): an object
 //   of that type in its header, its elements at 16 + i * size (the element descriptor's size), the exact id after them, and an entry in
@@ -25,7 +25,7 @@ public sealed partial class IlCompiler
 {
     internal static readonly bool s_noUnivArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_ARRAYS") == "1";
     /// <summary>IL2NATIVE_NO_UNIVERSAL_MD_ARRAYS=1: no universal md template (__UniversalCanon[*], [,], ...): a made md array of a value type throws
-    /// PlatformNotSupportedException, as before (lead shift-4-arrays 001337).</summary>
+    /// PlatformNotSupportedException, as before.</summary>
     internal static readonly bool s_noUnivMdArrays = s_noUnivArrays || Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_MD_ARRAYS") == "1";
 
     ArrayType? _univArrayType;

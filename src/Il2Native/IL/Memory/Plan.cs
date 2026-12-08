@@ -8,20 +8,20 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>The per-method OSSA plan (docs/MEMORY-IR.md 1.2, 2.1, 4.3, 4.6, 4.7, 7): every counted value is Owned
+/// <summary>The per-method OSSA plan: every counted value is Owned
 /// (it holds one count, consumed exactly once on every path: moved into a consuming use, or released) or Guaranteed
 /// (it holds none; its root lives over its uses) or Trivial (null, a literal). It replaces Ownership.Insert and keeps
 /// Ownership's analysis (the split edges, the derived addresses, liveness with the handlers as successors and a
 /// finally's end followed by its leave targets), with these differences:
 /// - parameters follow the entry's convention (Signatures): a Lend parameter is Guaranteed(Arg), with no retain on
-///   entry and no release (4.2); a HandOver one is Owned with no retain on entry (the caller's count moved in); a
+///   entry and no release; a HandOver one is Owned with no retain on entry (the caller's count moved in); a
 ///   method outside the solution keeps the naive retain on entry, as its callers may be generated code;
 /// - counted loads, phis and borrowed-return results are Guaranteed where Borrows says so; a Guaranteed value's uses
 ///   are uses of its root (its Val root lives to them);
-/// - at a direct call the call rule (4.3) and the variant chosen (4.4) decide each argument: HandOver (a move, Moves
+/// - at a direct call the call rule and the variant chosen decide each argument: HandOver (a move, Moves
 ///   bit), KeepAlive (lowering's retain at the push) or Lend (a release after the call at the last use);
 /// - an address carried round a loop by a phi keeps its objects (7.3's one fix);
-/// - a returned span or byref over an object only this function holds hands that object to its caller (7.4):
+/// - a returned span or byref over an object only this function holds hands that object to its caller:
 ///   Rt.ReturnKeepers.Hold before the return, Rt.ReturnKeepers.Take after the call, an Owned base of the result; where the keeper
 ///   protocol does not reach (a callee outside the solution, the stub CoreLib), the naive keep stays (a leak, counted);
 /// - GC.KeepAlive's argument is held by a count of this frame to the call (a borrow with a root that may be written
@@ -193,7 +193,7 @@ public static class Plan
     }
     static readonly Dictionary<TypeSystemContext, MethodDesc?> s_holdFrom = new();
 
-    /// <summary>The method may hand its caller a keeper (7.4): it is in the solution, returns an address, and either makes
+    /// <summary>The method may hand its caller a keeper: it is in the solution, returns an address, and either makes
     /// an object (a type that can be on the heap: a byref-like struct cannot), calls what it cannot see (calli, a
     /// delegate), calls something whose result is counted (Unsafe's forwarding casts aside), or calls a target that
     /// may itself hand it a keeper (the only ways an object only it holds comes to be). The callee hands a keeper only
@@ -333,7 +333,7 @@ public static class Plan
     /// gets no keeper (the caller keeps only the holder, which may replace the object while the address lives).</summary>
     static readonly bool s_noReplaceableKeep = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REPLACEABLE_KEEP") == "1";
 
-    /// <summary>A reference read from a place its holder may write again (7.4): a field that is not init-only (or one
+    /// <summary>A reference read from a place its holder may write again: a field that is not init-only (or one
     /// of an object read so itself), an array element, a byref's target, a static that is not Persistent. An address
     /// into such an object, returned, outlives the holder's hold on it: `CollectionsMarshal.AsSpan(list)` points into
     /// `list._items`, which the list's growth replaces and lets go while the span is still used. Under .NET the span
@@ -421,7 +421,7 @@ public static class Plan
     }
 
     /// <summary>The out parameters' writes of a body (null: none). An address written into what an out parameter points
-    /// to outlives the call as a returned one does (7.4): the callee holds a keeper of each address there at its return,
+    /// to outlives the call as a returned one does: the callee holds a keeper of each address there at its return,
     /// the caller takes them (OutKeeps).</summary>
     internal static List<OutWrite>? OutWritesOf(Body body)
     {
@@ -624,7 +624,7 @@ public static class Plan
     /// <summary>IL2NATIVE_RELOAD_TRACE=1: each ReloadPath decision, on stderr.</summary>
     static readonly bool s_reloadTrace = Environment.GetEnvironmentVariable("IL2NATIVE_RELOAD_TRACE") == "1";
 
-    /// <summary>The caller's form of the replaceable-read keeper (7.4): when m's returned address points only into the object
+    /// <summary>The caller's form of the replaceable-read keeper: when m's returned address points only into the object
     /// one chain of fields from a parameter reads (MethodSummary.ReturnReadPath), and that chain still names that object
     /// when m returns (nothing m does or lets go may write a field of it: Mods and ReleaseEffects; no other thread may:
     /// the thread escape), each direct caller reads the chain again after the call, a base of the result like any load
@@ -959,7 +959,7 @@ public static class Plan
 
         static readonly bool s_noArmCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARM_COUNTS") == "1";
 
-        /// <summary>Shift 2's arm counts (SHIFT-2.md 2.4, a move counted as a copy): a borrowed phi with a null or literal
+        /// <summary>Shift 2's arm counts (a move counted as a copy): a borrowed phi with a null or literal
         /// input whose one use is a store that takes a count, `Label = c ? s_words[i] : null`, is Owned instead: its other
         /// inputs are counted on their edges and the null arm counts nothing, where the store counted every pass. The
         /// phi's only use is the store, so no borrow is rooted in it.</summary>
@@ -994,7 +994,7 @@ public static class Plan
             }
         }
 
-        // ---- takes (SHIFT-2.md 2.4, 3.2; Moves.cs)
+        // ---- takes (Moves.cs)
 
         /// <summary>The planned takes: load to overwrite.</summary>
         Dictionary<Node, Node> _slotTakes = [];
@@ -1117,7 +1117,7 @@ public static class Plan
             _ => null,
         };
 
-        // ---- variants and the call rule (4.3, 4.4)
+        // ---- variants and the call rule
 
         void Variants(Ownership.Info info)
         {
@@ -1181,7 +1181,7 @@ public static class Plan
             _variant[n] = v;
         }
 
-        // ---- keepers, caller side (7.4)
+        // ---- keepers, caller side
 
         /// <summary>After a direct call whose callee leaves its returned address's replaceable object to its callers (ReloadPath):
         /// the chain read again, from the call's operand, a base of the result (Ownership.ExtraBases, before the analysis,
@@ -1354,7 +1354,7 @@ public static class Plan
         void FindBases()
         {
             var varBases = new Dictionary<int, HashSet<Node>>();
-            // (an out parameter's take after a call given a local's address: a base of the local from there on, 7.4)
+            // (an out parameter's take after a call given a local's address: a base of the local from there on)
             if (_outTakes != null)
                 foreach (var (t, slot) in _outTakes) { if (!varBases.TryGetValue(slot, out var set)) varBases[slot] = set = []; set.Add(t); }
             for (bool changed = true; changed;)
@@ -1609,7 +1609,7 @@ public static class Plan
                         live.Add(v);
                     }
                 }
-                // (an address into an object read from a place its holder may write again: held for the caller too, 7.4)
+                // (an address into an object read from a place its holder may write again: held for the caller too)
                 if (kept == null && n.Op == Opc.Ret && n.A.Length == 1 && !IsRef(n.A[0]) && _bases.TryGetValue(n.A[0], out var rb)
                     && ReloadPath(_ctx.Solution, _ctx.Method) == null && rb.Any(x => x.Kind == VK.Ref && Replaceable(_ctx.Solution, x))) kept = [];
                 // (a function that holds its out parameters' addresses holds its returned ones on every return: the caller's takes match one for one)
@@ -1700,7 +1700,7 @@ public static class Plan
             return false;
         }
 
-        /// <summary>The keeper (7.4): the object the returned address points into goes to the caller (Rt.ReturnKeepers.Hold
+        /// <summary>The keeper: the object the returned address points into goes to the caller (Rt.ReturnKeepers.Hold
         /// counts it, found from the address itself, until the caller's ReturnKeepers.Take), then this function's own counts go
         /// as usual: one hold per return, whichever of the bases it turns out to be; where the protocol does not reach,
         /// the naive keep.</summary>
@@ -1758,7 +1758,7 @@ public static class Plan
             Keepers++;
         }
 
-        /// <summary>The out parameters' keepers (7.4, OutKeeps): before the return's own holds, each address in what an out
+        /// <summary>The out parameters' keepers (OutKeeps): before the return's own holds, each address in what an out
         /// parameter points to is held, parameters ascending, addresses in field order.</summary>
         void OutHolds(Block b, List<Node> before)
         {

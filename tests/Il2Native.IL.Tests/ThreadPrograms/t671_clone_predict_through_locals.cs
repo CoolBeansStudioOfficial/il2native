@@ -1,4 +1,4 @@
-// S3 piece tokens, the prediction: the root's flow to the address goes through a local, a phi (two branches store it) and
+// The root's flow to the address goes through a local, a phi (two branches store it) and
 // Array.Copy in a helper that calls itself (the parameter's memo while it recurses). The audit would turn the clone off
 // (the array model reads the elements by type); the prediction does it before the solve. Behaviour is .NET's.
 using System;

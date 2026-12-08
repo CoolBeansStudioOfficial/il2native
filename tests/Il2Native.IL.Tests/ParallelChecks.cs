@@ -5,7 +5,7 @@ using Il2Native.IL.Types;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Shift 1 piece 5 (docs/design/SHIFT-1.md 3.4, 4.6), group `parallel`, tests 540-549: the import executor's
+/// <summary>Group `parallel`, tests 540-549: the import executor's
 /// contract, and import's thread safety on real programs: every method hello and the bench reach imported again serially
 /// and through the parallel executor gives the same body, import facts and summary (Cache/ImportHarness.cs).</summary>
 static class ParallelChecks

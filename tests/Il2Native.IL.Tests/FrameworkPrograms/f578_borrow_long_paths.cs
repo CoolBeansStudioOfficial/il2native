@@ -1,4 +1,4 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.1, 2.2): paths of four to six steps (`w.A.B.C.D.Tag`), borrowed where the alias test
+// Paths of four to six steps (`w.A.B.C.D.Tag`), borrowed where the alias test
 // decides proof 1 (three steps, with the type test). Stores to the same keys of other objects along the chain, and to the
 // same object through an alias, at each depth; a list inside the chain (`w.L._items[i].Tag`).
 using System;

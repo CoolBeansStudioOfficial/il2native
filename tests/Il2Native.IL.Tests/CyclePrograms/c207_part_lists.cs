@@ -1,5 +1,5 @@
 // live: 0
-// Parts held in a List (MEMORY-IR 5.2): a node with a Parent field and a list of children, built, moved, removed from and let
+// Parts held in a List: a node with a Parent field and a list of children, built, moved, removed from and let
 // go the ways a scene tree is. Every Add is of a part whose Parent was just set to the owner (a builder's result, or the
 // field stored before the Add), so the Parent field is not counted while the child is in its parent's list and nothing else
 // holds it; a holder of a child keeps its parents, as under .NET; and what was cut off is freed (the live count is checked).

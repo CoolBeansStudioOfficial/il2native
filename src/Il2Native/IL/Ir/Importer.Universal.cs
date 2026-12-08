@@ -4,7 +4,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
 
-// Shift 4 piece B (universal shared code, docs/design/SHIFT-4.md 2.2): the implementations of the Importer's two hooks.
+// Universal shared code: the implementations of the Importer's two hooks.
 // Both are false or null without a universal template (IlContext.UniversalActive off, or no __UniversalCanon in the type).
 public sealed partial class Importer
 {

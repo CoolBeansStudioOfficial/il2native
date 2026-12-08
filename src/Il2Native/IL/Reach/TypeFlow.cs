@@ -14,7 +14,7 @@ using System.Reflection.Metadata;
 // where it differs: a call it cannot follow warns and keeps the members of the types the program constructs, where ILLink keeps nothing.
 namespace Il2Native.IL.Reach;
 
-/// <summary>What a reflection query asks for (SPEC 6.6): a kind of member.</summary>
+/// <summary>What a reflection query asks for (SPEC 4.3): a kind of member.</summary>
 public enum QKind : byte { Field, Property, Method, Ctor, Event, Member, Nested, Array }
 
 /// <summary>A reflection query resolved to a type: the members of Target (null: not known, any type the program
@@ -182,7 +182,7 @@ sealed class FlowBuilder
 
     public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; _engine = RoundFacts.Current != null; }
 
-    /// <summary>Inside the dataflow engine (docs/design/SHIFT-6.md 3.1): an argument still Top has no contribution yet, so a reflection call
+    /// <summary>Inside the dataflow engine: an argument still Top has no contribution yet, so a reflection call
     /// whose name or binding flags is Top asks for nothing yet (the optimistic end), rather than for any name; it is made again when the
     /// argument descends. The rounds never see Top here, so their behaviour is unchanged.</summary>
     readonly bool _engine;

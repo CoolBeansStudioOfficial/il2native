@@ -1,7 +1,7 @@
 // Fails (exit 1) if the retired cs2wasm compiler comes back. cs2wasm compiled C# source (Roslyn syntax trees, the
 // "operation tree" front end) to WebAssembly; it was replaced by il2native's IL front end on 2026-11-23 and removed on
-// 2026-12-04 (SPEC 12). It must not be revived, restored from history or used as a fallback: every fix goes into the
-// IL front end. See docs/STATUS.md, "The retired compiler". CI runs this first.
+// 2026-12-04. It must not be revived, restored from history or used as a fallback: every fix goes into the
+// IL front end. CI runs this first.
 // usage: node tools/retired-check.mjs
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -31,7 +31,7 @@ for (const f of files) {
   }
 }
 if (problems.length) {
-  console.error('cs2wasm is retired and must not come back (docs/STATUS.md, "The retired compiler"):');
+  console.error('cs2wasm is retired and must not come back:');
   for (const p of problems) console.error('  ' + p);
   process.exit(1);
 }

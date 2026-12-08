@@ -10,7 +10,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Activator.CreateInstance<T>() and CreateInstance(Type[, nonPublic]) (SPEC 6.6) for the types the module keeps: the
+// Activator.CreateInstance<T>() and CreateInstance(Type[, nonPublic]) (SPEC 4.3) for the types the module keeps: the
 // IL CoreLib's RuntimeType.CreateInstanceOfT, CreateInstanceMono and CallDefaultStructConstructor (which need
 // reflection's constructor records) are served by generated functions, rt.create_instance(type id, nonPublic, wrap)
 // and rt.struct_ctor(type id, address, wrap), switches over the types the program can name at run time: those it

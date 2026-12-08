@@ -1,5 +1,5 @@
 // live: 0
-// Parameter-store summaries for methods that are not constructors (docs/design/SHIFT-5.md 2.3): an Init method and a property setter of
+// Parameter-store summaries for methods that are not constructors: an Init method and a property setter of
 // a base class, called on objects of three subclasses with different arguments, and the same field also stored by plain code (not a
 // parameter store) in one subclass. Each holder type's key holds what its own calls gave it; what reads the field back is what .NET
 // reads, and every object is freed when let go, cycles among them included.

@@ -3,7 +3,7 @@
 // {string}, not object's cone, and what is read out of it and stored into the long-lived log (Log.Last, an object field) is
 // a plain counted store, not an arena link (the record's thunk reads SetValueInternal's value: Memory/ReflectWrites.cs
 // FieldThunkValue). Every note is freed as it is replaced; the log and its last note are left.
-// Waiting on piece roots (coord shift-5-roots, 2026-12-05): RuntimeFieldInfo.SetValue passes the value by ref to
+// RuntimeFieldInfo.SetValue passes the value by ref to
 // RuntimeType.CheckValue, and the type sets read that `ref object` as unknown, so SetValueInternal's value, and with it
 // Note.Text's key, is still unknown and Log.Last's store still a link. The output and the live count hold today; the
 // {string} key and the plain store follow once that root is modelled, with no change to this test or ReflectWrites.cs.

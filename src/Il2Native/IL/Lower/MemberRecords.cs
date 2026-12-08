@@ -15,7 +15,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>The member reflection records (SPEC 6.6; the runtime reads them in Boundary/Meta.cs and RuntimeType's
+/// <summary>The member reflection records (SPEC 4.3; the runtime reads them in Boundary/Meta.cs and RuntimeType's
 /// GetFields_internal, GetMethodsByName, GetPropertiesByName, GetConstructors_internal). A type's record lists the
 /// members the program's reflection can reach: those of the type and of its bases a query asks for (the queries the
 /// type flow resolves: Reach/TypeFlow.cs, the Type objects the code names or can pass to a call that asks, with the
@@ -75,7 +75,7 @@ public sealed partial class IlCompiler
     const int MetaByRef = 0x40000000, MetaParamOut = 0x20000000, MetaParamIn = 0x10000000;
     const int QIgnoreCase = 1, QInstance = 4, QStatic = 8, QPublic = 16, QNonPublic = 32;
 
-    /// <summary>The assemblies and types whose metadata is kept whole (SPEC 6.6: the project setting Il2NativeKeepMetadata, or
+    /// <summary>The assemblies and types whose metadata is kept whole (SPEC 4.3: the project setting Il2NativeKeepMetadata, or
     /// --keep-metadata): an assembly's simple name keeps every type of it, a type's full name (with '+' for a nested one) that
     /// type. Every member of a kept type has a record, with its attributes, as if the program asked for them all.</summary>
     public List<string> KeepMetadata { get; } = [];
@@ -304,7 +304,7 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
 
-    /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs, docs/design/SHIFT-5.md 2.1): a field
+    /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs): a field
     /// a record keeps a writing thunk for is one the solve let reflection set, or its thunk, imported late (it was queued
     /// by the call before this one, and the loop that calls this drained the queue), made another round
     /// necessary, so this round is never encoded.</summary>

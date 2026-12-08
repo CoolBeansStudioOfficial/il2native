@@ -1,4 +1,4 @@
-// il2native: System.Native's file system (SPEC section 8: every module gets the platform .NET's browser target gets,
+// il2native: System.Native's file system (SPEC section 10: every module gets the platform .NET's browser target gets,
 // files over the host's file system). .NET's browser runtime runs System.Native's C over Emscripten's file system; here
 // the host serves it through imports, with POSIX meaning. Paths go as UTF-16 (address, length in chars); a failure
 // comes back as a negative PAL error code (Interop.Error), which becomes the last platform invoke error, as the
@@ -86,7 +86,7 @@ internal static partial class Interop
 
         internal static unsafe partial int Write(SafeHandle fd, byte* buffer, int bufferSize) => Write(fd.DangerousGetHandle(), buffer, bufferSize);
 
-        /// <summary>Standard output and error go to the engine's log import (SPEC 7.4), as UTF-16; other descriptors are
+        /// <summary>Standard output and error go to the engine's log import (SPEC 10), as UTF-16; other descriptors are
         /// the host's files.</summary>
         internal static unsafe partial int Write(IntPtr fd, byte* buffer, int bufferSize)
         {

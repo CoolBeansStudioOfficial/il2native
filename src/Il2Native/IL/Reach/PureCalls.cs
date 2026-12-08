@@ -36,7 +36,7 @@ public sealed class PureCalls
     public static int MemoHits, LocalHits, Runs, TaintedRuns;
     /// <summary>The evaluation under way met the depth bound or a call into an evaluation in progress above it: its
     /// result depends on where it was asked from, so it is kept only for the rest of the outermost evaluation
-    /// (_local, cleared when it ends), never in _memo (MEMORY-IR 3.5: answers must not depend on the order methods are
+    /// (_local, cleared when it ends), never in _memo (answers must not depend on the order methods are
     /// imported in). An untainted result is what the call evaluated at depth 0 gives; a tainted one is a function of
     /// the outermost call it was made for.</summary>
     // (the evaluation under way is the thread's own: _active, _depth, _tainted and _local are per thread)

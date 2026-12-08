@@ -1,5 +1,5 @@
 #!/bin/bash
-# Live objects per type at exit under .NET, for tools/il-rcstats.mjs live --oracle (docs/MEMORY-IR.md 9.2).
+# Live objects per type at exit under .NET, for tools/il-rcstats.mjs live --oracle.
 # Runs .NET cases (a machine set aside for that): bash tools/il-live-oracle/run.sh <case id>...
 # Each case of the NetWasm suite's cache (IL2NATIVE_NETWASM_CACHE, else %LOCALAPPDATA%/il2native/netwasm; the newest work-*
 # directory) runs its built case.exe with the startup hook; each result is printed as "== <id>" then its JSON line.

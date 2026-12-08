@@ -1,5 +1,5 @@
 // Type.MakeGenericType over Type values the flow follows (a constant definition, arguments that are typeof constants, one chosen at
-// run time, one passed in as an argument) and over an argument it cannot follow (docs/design/SHIFT-6.md 6.5): the made types exist,
+// run time, one passed in as an argument) and over an argument it cannot follow: the made types exist,
 // Activator makes them and their members work. As .NET.
 using System;
 using System.Collections.Generic;

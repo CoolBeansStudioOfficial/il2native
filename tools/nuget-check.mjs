@@ -1,4 +1,4 @@
-// Checks of host/nuget.mjs, the self-hosted toolchain's NuGet client (docs/SELFHOST-PROJECT.md): versions, ranges and
+// Checks of host/nuget.mjs, the self-hosted toolchain's NuGet client: versions, ranges and
 // frameworks as NuGet orders them, then a live restore of samples/selfhost-project from nuget.org into a temporary
 // folder, whose lock file must equal the committed one (which is what NuGet itself writes for the project, content
 // hashes included), and whose packages must give the assemblies the build reads. No .NET needed. CI runs it first.

@@ -1,4 +1,4 @@
-// Values (design-lead-6 DECISIONs 00:20 and 00:22, test 778): a type test against a canonical form in shared code filters
+// Values (test 778): a type test against a canonical form in shared code filters
 // as object. Is<T> and IsList<T> are compiled once for every reference type (T is __Canon there), and each is called only
 // with one exact type, so a filter that narrowed by __Canon would wrongly prove (or wrongly refute) the test. The output is .NET's.
 using System;

@@ -1,6 +1,6 @@
-// The self-hosted IL toolchain against the .NET one (SPEC 10, 13): each C# program is compiled to a DLL by Roslyn and
+// The self-hosted IL toolchain against the .NET one (SPEC 14, 16): each C# program is compiled to a DLL by Roslyn and
 // the DLL to a module by il2native, once by the .NET builds (tools/selfhost-il/Csc, src/Il2Native.Cli) and once by
-// their WebAssembly builds (il2native compiling itself, docs/SELFHOST-IL.md; the C# compiler, tools/selfhost-roslyn.sh), and the DLLs
+// their WebAssembly builds (il2native compiling itself; the C# compiler, tools/selfhost-roslyn.sh), and the DLLs
 // and modules must be the same byte for byte. Exits 1 when any differs.
 // usage: node tools/selfhost-il.mjs [--il2native self.wasm] [--csc csc.wasm] [--framework dir] [--out dir] [--times]
 //        <program.cs>...

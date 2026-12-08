@@ -233,7 +233,7 @@ static class SolverChecks
             c.True("Comparer<int>.Default: the dead branches' ObjectComparer<int> and EnumComparer<int> are not", !made.Any(t => t.Contains("ObjectComparer`1<int32>") || t.Contains("EnumComparer`1<int32>")));
         }
         {
-            // TypeSets (MEMORY-IR 2.6): a store into an array's element reaches a read through a reference the solve
+            // TypeSets: a store into an array's element reaches a read through a reference the solve
             // cannot place (a span's element, Slot(A)): the virtual call on what it read targets C.F
             var sol = SecondSolve(dir, "typesets_span", SpanRead);
             var read = sol.Methods.Items.First(m => m.GetName() == "Read" && m.OwningType.ToString()!.EndsWith("P"));
@@ -243,7 +243,7 @@ static class SolverChecks
                 sol.TypeSetsSolved && call != null && (targets == null || targets.Any(t => t.OwningType.ToString()!.EndsWith("C"))));
         }
         {
-            // the raw-write contracts (TypeSets.RawStoresOf, the trust boundary in docs/TRUST-BOUNDARY.md): a raw store of a
+            // the raw-write contracts (TypeSets.RawStoresOf): a raw store of a
             // reference without one still lands in Slot(its type), the slots every reference the solve cannot place
             // reads (for object: Slot(object), which every field read of a reference type joins); with "elements" it
             // lands in the array elements' key instead (the keys' own sets: KeyTypes)
@@ -360,7 +360,7 @@ static class SolverChecks
             string relShow = rel == null ? "unknown" : string.Join(", ", rel);
             c.True($"solver: the old value of the holder's field is a string ({relShow})", off ? rel == null || rel.Any(t => t.IsObject) : rel != null && !rel.Any(t => t.IsObject) && rel.Any(t => t.IsString));
             // a raw clear of memory without references writes no program key (IntrinsicWrites.NoReferences, the trust
-            // boundary in docs/TRUST-BOUNDARY.md; IL2NATIVE_NO_CLEAR_NO_REFS=1: Wild)
+            // IL2NATIVE_NO_CLEAR_NO_REFS=1: Wild)
             var sh = (Internal.TypeSystem.MetadataType)holder!.Context.SystemModule.GetType("System"u8, "SpanHelpers"u8);
             var cwr = sh.GetMethods().First(m => m.GetName() == "ClearWithoutReferences");
             var ce = IntrinsicSignatures.Effects(sol, cwr, true);

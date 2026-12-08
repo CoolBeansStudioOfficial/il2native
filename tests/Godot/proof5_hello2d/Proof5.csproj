@@ -5,7 +5,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
     <!-- (the game's scripts are made by reflection, as stock Godot's NativeAOT export roots the game assembly with
-         TrimmerRootAssembly: il2native's setting for it, SPEC 6.6) -->
+         TrimmerRootAssembly: il2native's setting for it, SPEC 4.3) -->
     <Il2NativeKeepMetadata>Proof5</Il2NativeKeepMetadata>
   </PropertyGroup>
   <ItemGroup>

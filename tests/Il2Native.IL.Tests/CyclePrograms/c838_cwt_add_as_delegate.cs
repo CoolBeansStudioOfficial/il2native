@@ -1,5 +1,5 @@
 // live: 0
-// SHIFT-5.md 2.9 C2: an insertion method taken as a function (a delegate over the table's Add): the analysis does not count it
+// An insertion method taken as a function (a delegate over the table's Add): the analysis does not count it
 // as a site, so the table keeps its one hub (no pairs by key type). The value (Link) points back at its key; a direct Add of
 // another value type (Mark) beside it. Every object is freed when let go.
 using System;

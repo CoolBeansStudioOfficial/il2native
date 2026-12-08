@@ -1,5 +1,5 @@
 // live: 0
-// Immortal objects (string literals, a type's RuntimeType) counted by many threads at once (shift 3 piece counts): their
+// Immortal objects (string literals, a type's RuntimeType) counted by many threads at once: their
 // count word never reaches zero and nothing frees them, whether the count at the site is the loop-free atomic one, the
 // compare-and-swap loop or the plain one. Eight threads store the same literals into shared and private slots and drop
 // them a hundred thousand times each; the literals are still whole at the end.

@@ -10,7 +10,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// The plugin pass (SPEC 11.1, Plugins/*.cs, docs/PLUGINS.md): where the compile runs the plugins and applies what they
+// The plugin pass (SPEC 12.1, Plugins/*.cs): where the compile runs the plugins and applies what they
 // registered. Without a plugin none of this runs and the compile is the same, byte for byte.
 public sealed partial class IlCompiler
 {

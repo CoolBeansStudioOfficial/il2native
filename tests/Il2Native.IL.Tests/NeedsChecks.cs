@@ -3,8 +3,8 @@ using Il2Native.IL.Types;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Lowering's dependencies declared to the whole-program fixed point (docs/design/SHIFT-6.md 2.4, 2.5, 6.2; piece
-/// needs, tests 760-769), on programs compiled against the framework with IL2NATIVE_DATAFLOW's engine and its check:
+/// <summary>Lowering's dependencies declared to the whole-program fixed point
+/// tests 760-769, on programs compiled against the framework with IL2NATIVE_DATAFLOW's engine and its check:
 /// <list type="bullet">
 /// <item>760: a program whose lowering asks for every kind of helper the IR's shape picks (bounds, divide, overflow, casts,
 /// allocation, typeof, a static constructor's check, a P/Invoke's server, string from a span, an exception thrown and caught)

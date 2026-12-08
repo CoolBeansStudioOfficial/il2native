@@ -1,5 +1,5 @@
 // live: 0
-// Universal shared code and cycles (docs/design/SHIFT-4.md 2.2, D1): a Cell<S> made at run time over a struct the program never
+// Universal shared code and cycles: a Cell<S> made at run time over a struct the program never
 // instantiates it with runs the universal template's code, and its Value is laid out from S's descriptor. Here S's counted field points back
 // at the cell that holds it, so the cell and the value form a cycle through a universal field. Each round drops the cycle; the heap check
 // requires every cell and string to be freed. Then a cell held by a static and by its own value, with a second cell reached only through the

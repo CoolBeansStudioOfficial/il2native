@@ -1,6 +1,6 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.2): a release can run a finalizer, and a finalizer's writes have root Any: a borrow of
+// A release can run a finalizer, and a finalizer's writes have root Any: a borrow of
 // `s_holder.Tag` across the release of an object whose finalizer may overwrite `s_holder.Tag` keeps its own count, whatever
-// the path test says. When the finalizer runs is the one allowed difference from .NET (SPEC 4.4), so nothing printed
+// the path test says. When the finalizer runs is the one allowed difference from .NET (SPEC 5.4), so nothing printed
 // depends on whether it ran: the borrowed value is read into the output before the finalizer's value could be printed, and
 // the holder's field is printed only as "set" or not after GC.Collect and WaitForPendingFinalizers.
 using System;

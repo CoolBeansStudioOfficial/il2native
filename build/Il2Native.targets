@@ -9,7 +9,7 @@
          Il2NativeFramework      the framework directory (default: this repository's artifacts/framework)
          Il2NativeOutput         the module (default: $(PublishDir)$(AssemblyName).wasm)
          Il2NativeChecked        true: the checked build
-         Il2NativeNoThreads      true: a module with one thread (a page's main thread without workers: host/README.md)
+         Il2NativeNoThreads      true: a module with one thread (a page's main thread without workers)
          Il2NativeMaxPages       the module's largest memory in 64 KiB pages
          Il2NativeKeepMetadata   assemblies or types whose metadata is kept whole (semicolon-separated)
          Il2NativeSourceMapUrl   the sourceMappingURL the module names

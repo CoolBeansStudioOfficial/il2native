@@ -1,7 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-// il2native: computed in WASM (SPEC 7.3): what WASM defines exactly is an instruction, the rest is portable code (CMath).
+// il2native: computed in WASM (SPEC 8): what WASM defines exactly is an instruction, the rest is portable code (CMath).
 
 using System.Runtime.CompilerServices;
 

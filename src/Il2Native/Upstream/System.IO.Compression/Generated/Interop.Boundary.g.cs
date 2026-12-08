@@ -131,7 +131,7 @@ internal static partial class Interop
     }
 }
 
-// il2native: the System.Native functions the library calls that are the engine's (SPEC 7.4): the clock, the seeded
+// il2native: the System.Native functions the library calls that are the engine's (SPEC 10): the clock, the seeded
 // randomness, the waits of the low-level monitor (over the threads proposal's atomics), and errno bookkeeping.
 // Every other platform invoke is a build error when reached (Generated/Interop.Unavailable.g.cs).
 internal static partial class Interop

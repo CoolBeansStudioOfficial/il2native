@@ -1,4 +1,4 @@
-// (rc-elision's f224, renumbered into shift 2 moves' range.) Unwinding only what a throw can find held (FunctionLowering.Plan.cs, FindUnwindFree): a value that holds its count at
+// (rc-elision's f224, renumbered.) Unwinding only what a throw can find held (FunctionLowering.Plan.cs, FindUnwindFree): a value that holds its count at
 // an operation that can throw (a division, a failing cast, a call) is released when the exception leaves the function
 // or enters a handler; a value whose count is gone before any such operation is not, and its local is not zeroed. A
 // cast of a counted value borrows its operand's count (Plan.cs, IL2NATIVE_NO_CAST_FORWARD). IL2NATIVE_UNWIND_ELIDE_BREAK=1

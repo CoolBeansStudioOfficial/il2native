@@ -1,7 +1,7 @@
 // live: 1
 // thread-class: sendable Order
 // thread-class: shared Catalog
-// Shift 3, piece handoff: each order is handed to a worker, but every order points at one Catalog the main thread keeps
+// Each order is handed to a worker, but every order points at one Catalog the main thread keeps
 // using. The orders are Sendable (only the queue moves them); the catalog is reached from a Sendable order's field and
 // stored more than once, so it is no unique value at any store and stays Shared.
 using System;

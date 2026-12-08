@@ -1,5 +1,5 @@
 // The engine's side of stock GodotSharp's boundary for a game compiled by il2native, over an engine that is not in the
-// module's address space (SPEC section 10, proof 5). The game's project is compiled as it is (its assembly, stock
+// module's address space (SPEC section 16, proof 5). The game's project is compiled as it is (its assembly, stock
 // GodotSharp.dll from NuGet, Godot's source generators); the module starts as stock Godot starts a NativeAOT game:
 // godotsharp_game_main_init (the game assembly's generated GodotPlugins.Game.Main) is handed the engine's functions as
 // a table of function pointers (NativeFuncs.UnmanagedCallbacks) and fills in the managed functions the engine calls

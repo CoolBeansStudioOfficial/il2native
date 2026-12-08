@@ -1,4 +1,4 @@
-// A minimal NuGet client for the self-hosted toolchain (SPEC 8, 10; docs/SELFHOST-PROJECT.md): a project's package
+// A minimal NuGet client for the self-hosted toolchain (SPEC 14): a project's package
 // references resolved into a dependency graph from a NuGet V3 feed (nuget.org by default), each package downloaded,
 // checked against the lock file, and extracted into the global-packages layout (<root>/<id>/<version>/, lower case) that
 // the build reads. No .NET is needed: it runs on any host with fetch and DecompressionStream (Node 18+, a browser, a
@@ -17,7 +17,7 @@
 //     .nupkg. A restore with a lock file takes its versions and refuses a package whose hash differs.
 // Not done: authenticated or several feeds, floating versions (`1.*`), version conflicts reported as NU1605 (the higher
 // version is taken), runtime-specific assets other than browser-wasm, content files, MSBuild props and targets in
-// packages, analyzers and source generators (docs/SELFHOST-PROJECT.md, limits).
+// packages, analyzers and source generators.
 
 export const NUGET_ORG = 'https://api.nuget.org/v3/index.json';
 

@@ -3,8 +3,7 @@
 // a field of Tree, so Tree's hubs are not closed by it and its proofs stand (a tree whose leaves are new objects stored down
 // from the root: acyclic, plain counted stores). A long-lived root replaces its leaves again and again: every replaced leaf
 // is freed at once, as .NET's collector frees it; the root, its two last leaves and the config are left. With every field
-// hub closed (IL2NATIVE_NO_REFLECT_SCOPE=1, the rule before the scope) Tree is cycle-capable (Memory/ReflectWrites.cs,
-// docs/design/SHIFT-5.md 2.1).
+// hub closed (IL2NATIVE_NO_REFLECT_SCOPE=1, the rule before the scope) Tree is cycle-capable (Memory/ReflectWrites.cs).
 using System;
 
 class Tracked

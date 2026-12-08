@@ -12,7 +12,7 @@ namespace Il2Native.IL.Lower;
 // the clearing loop worked out, and Rt.AllocObject for the rest. An engine inlines a small function into its callers and
 // calls a large one, within a budget it gives each function by its size (V8: about 3 times the function's own size);
 // the whole of Rt.AllocObject (229 graph nodes) did not fit that budget where a recursive method (Build) had spent it on
-// itself first, and the allocation stayed a call (docs/SPEED.md). The class function is about a third of that.
+// itself first, and the allocation stayed a call. The class function is about a third of that.
 //
 // The same behaviour as Rt.AllocObject's single-threaded usual case, to the byte: s_allocated is added first, the freed
 // block is taken off the size's hot slot and cleared, else the run's next block; a build that asks for more (threads,

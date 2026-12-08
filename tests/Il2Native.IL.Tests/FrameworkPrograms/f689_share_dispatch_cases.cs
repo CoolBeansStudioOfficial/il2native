@@ -1,4 +1,4 @@
-// A dispatch stub has one case per class of identical implementations (docs/design/SHIFT-4.md 3.1, IDispatchCases, piece D): the
+// A dispatch stub has one case per class of identical implementations: the
 // exact instances of a generic type over reference types whose method's code names nothing of its own type (an enumerator's
 // Dispose, a holder's Name) are one test over all their type ids. Calls through interfaces and virtual slots on class and
 // boxed struct receivers of many such instances, and the one implementation that differs, each reach their own method.

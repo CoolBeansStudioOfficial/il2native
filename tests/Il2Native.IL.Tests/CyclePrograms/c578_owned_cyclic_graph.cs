@@ -1,5 +1,5 @@
 // live: 0
-// A graph that really is cyclic (the Owned store's negative, docs/design/SHIFT-2.md 2.5): vertices with a List of
+// A graph that really is cyclic (the Owned store's negative): vertices with a List of
 // out-edges and an array of neighbours, edges added between random vertices (self loops, back edges, two-cycles),
 // vertices detached and reconnected, and the graph let go through its last outside reference; and a graph of
 // vertices that hold their edges in fields only (a component of its own). Nothing here is a

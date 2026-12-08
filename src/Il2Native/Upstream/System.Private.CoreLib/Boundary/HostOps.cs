@@ -1,4 +1,4 @@
-// il2native: asynchronous operations of the host (its fetch and WebSocket: SPEC sections 8 and 9). An operation is started
+// il2native: asynchronous operations of the host (its fetch and WebSocket: SPEC section 10). An operation is started
 // through an import with the id Begin gives; the host reports its end as a completion, which becomes the result of the
 // operation's task (completed with RunContinuationsAsynchronously: what awaits it runs from the thread pool), by Deliver.
 // Two ways the completion comes:

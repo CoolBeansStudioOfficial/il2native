@@ -1,4 +1,4 @@
-// Field reflection (SPEC 6.6): typeof(X).GetField(name, flags) and GetFields(flags) find the fields the program names, in
+// Field reflection (SPEC 4.3): typeof(X).GetField(name, flags) and GetFields(flags) find the fields the program names, in
 // metadata order, derived type first; FieldInfo.GetValue and SetValue read and write them (boxing and unboxing as .NET does:
 // a value-type field boxed, a null into a value-type field its default, a wrong type an ArgumentException); the literals of an
 // enum (GetField(name).GetValue(null), GetFields(Public | Static)) and a const; the exceptions .NET throws.

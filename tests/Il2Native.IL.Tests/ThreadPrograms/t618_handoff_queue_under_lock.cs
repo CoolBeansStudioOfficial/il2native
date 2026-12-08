@@ -1,5 +1,5 @@
 // live: 0
-// Handoff slots (shift 3, SHIFT-3.md 2.3; lowering by piece counts): items made on one thread are handed to workers
+// Handoff slots: items made on one thread are handed to workers
 // through a Queue<T> under a lock (every load of its array's elements is a take, every store a put of a fresh item, and
 // SetCapacity's Array.Copy a move), and their results come back the same way. The queue starts small, so it grows
 // while items are in it. Every item and result is freed exactly once (the leak check; checked mode poisons freed memory).

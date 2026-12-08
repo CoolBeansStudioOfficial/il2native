@@ -1,4 +1,4 @@
-// The reflection invoker gate (IL2NATIVE_NO_REFLECT_INVOKER_GATE; STATUS 16): a reflected method's body is kept only once InternalInvoke is marked.
+// The reflection invoker gate (IL2NATIVE_NO_REFLECT_INVOKER_GATE): a reflected method's body is kept only once InternalInvoke is marked.
 // A delegate made by CreateDelegate (static, and closed over an instance) with no MethodInfo.Invoke anywhere must still have its body (.NET's
 // answer, not a trap). (MethodHandle.GetFunctionPointer + calli: f925.) Also merged dispatch (D5): a virtual call over List<A>/List<B>'s
 // GetEnumerator through IEnumerable, and a struct implementation beside them.

@@ -1,4 +1,4 @@
-// Values (design-lead-6 DECISION 23:36, test 776): a format whose argument is a field that goes from null to a boxed int.
+// Values (test 776): a format whose argument is a field that goes from null to a boxed int.
 // The engine first sees the field null (the format's argument Top or null), then a boxed int: the format lowering's facts
 // must follow without breaking the monotonicity check, and the output is .NET's.
 using System;

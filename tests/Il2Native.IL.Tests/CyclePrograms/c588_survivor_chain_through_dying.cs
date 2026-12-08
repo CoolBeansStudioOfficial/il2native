@@ -3,7 +3,7 @@
 // survive it one by one (each held by the next one's Base). The first survivor is adopted by the next, whose own owner
 // is still the dying array, and its reference to the context turned into an up-reference through that array: the next
 // held the dying array and kept it as its owner, and the walk of the up-reference later read the freed array (the
-// checked build trapped, the shipped build read and wrote freed memory). Found by impl-5-split (shift 5, c738).
+// checked build trapped, the shipped build read and wrote freed memory).
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;

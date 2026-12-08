@@ -1,5 +1,5 @@
 // live: 0
-// Parameter-store summaries through virtual calls (docs/design/SHIFT-5.md 2.3, 3.3): a virtual setter whose base implementation stores
+// Parameter-store summaries through virtual calls: a virtual setter whose base implementation stores
 // its parameter into the base class's field, overridden by one subclass that stores elsewhere and by one that calls the base. Each call
 // applies the store of the target it dispatches to, with its own receiver and argument. The long-lived registry's entries only ever
 // hold registry entries; the work items hold each other (cycles) and entries; every work item is freed phase by phase.

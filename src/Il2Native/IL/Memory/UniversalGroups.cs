@@ -5,7 +5,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// Shift 4 piece B's implementations of shift 2's hooks (7f327060, coord/shift-4-univ 01:47): a universal value (__UniversalCanon, or a struct
+// The implementations of the universal-value hooks: a universal value (__UniversalCanon, or a struct
 // with one inside) is any value type, laid out at run time from its descriptor, so the cycle analysis takes it for a struct that may hold any
 // reference. In a program without universal code no type is universal and nothing changes.
 

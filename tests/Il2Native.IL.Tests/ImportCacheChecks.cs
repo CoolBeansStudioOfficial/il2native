@@ -9,9 +9,9 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Shift 1 piece 2 (docs/design/SHIFT-1.md 3.2 Q1, 4.4, 6): the persisted import cache.
+/// <summary>The persisted import cache.
 /// 510: every field of the types ImportCodec serializes (ImportFacts, MethodSummary, the type flow's, Val, MemKey) is one
-/// it writes: a field added by shift 6 or shift 2 fails here until the codec writes it.
+/// it writes: a field added to the cache's records fails here until the codec writes it.
 /// 511: every import a compile kept round-trips through ImportCodec: the object read back equals the one written, field
 /// by field, and encodes to the same bytes (hello on the framework when there is one, and stub-CoreLib programs).
 /// 512: a program compiled cold, warm and in verify mode: the same module bytes; the warm compile takes every import

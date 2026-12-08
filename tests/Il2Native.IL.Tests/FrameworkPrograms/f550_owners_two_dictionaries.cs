@@ -1,4 +1,4 @@
-// Shift 2's uniqueness (docs/design/SHIFT-2.md 2.3): one object stored as a value in two dictionaries is in two heap slots,
+// Uniqueness: one object stored as a value in two dictionaries is in two heap slots,
 // so the entries' value slot is Shared; a write through one dictionary's value is seen through the other's. A dictionary
 // a holder made itself and stores once is Unique in its field.
 // owners: shared Entry.value

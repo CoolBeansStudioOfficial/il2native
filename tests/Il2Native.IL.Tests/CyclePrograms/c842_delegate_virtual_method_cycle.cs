@@ -1,5 +1,5 @@
 // live: 0
-// B8 (SHIFT-5.md 2.9, C4): delegates over virtual methods (newobj D(x, ldvirtftn m)), which the delegate model now indexes by
+// Delegates over virtual methods (newobj D(x, ldvirtftn m)), which the delegate model now indexes by
 // m's implementations. A Shape holds a Func<int, bool> over its own override of Contains, and an Action over its virtual
 // Grow (each a cycle through the delegate's target); subclasses override both. Each round's shapes are freed with their
 // group, and each delegate runs the override of its target's type, as .NET's.

@@ -5,7 +5,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Which parts of the memory model's per-method phase run (docs/MEMORY-IR.md 1.2, 3.8's switches). The planner is
+/// <summary>Which parts of the memory model's per-method phase run (3.8's switches). The planner is
 /// the default; IL2NATIVE_MEM_NAIVE=1 selects the naive plan (Ir/Ownership.cs), the baseline the removal share is measured
 /// against. IL2NATIVE_MEM_PLAN=1 is still accepted and is a no-op.</summary>
 public static class Pipeline
@@ -25,7 +25,7 @@ public static class Pipeline
 }
 
 /// <summary>What every per-method pass reads: the method, its body, the program's solution, and the entry being
-/// planned (the method's own function, or an owned or lend variant, 4.4).</summary>
+/// planned (the method's own function, or an owned or lend variant).</summary>
 public sealed class PlanContext
 {
     public readonly MethodDesc Method;
@@ -52,5 +52,5 @@ public sealed class PlanContext
 }
 
 /// <summary>One inlining step's result (Ir/Inline.cs): the call that was replaced and the blocks the callee's body
-/// became in the caller, for Canon's local re-canonicalization (3.7).</summary>
+/// became in the caller, for Canon's local re-canonicalization.</summary>
 public sealed record InlineSite(Node Call, MethodDesc Callee, Block First, Block Last);

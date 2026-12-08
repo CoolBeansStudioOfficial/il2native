@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Clone tokens (docs/design/SHIFT-3.md 2.2): a call site whose result is an isolated structure, objects the callee made and
+/// <summary>Clone tokens: a call site whose result is an isolated structure, objects the callee made and
 /// stored nowhere but in each other before it returned, gets tokens of its own for the whole structure, and the structure's slots
 /// are the clone's own. The token solve's heap is keyed by type (MemKey.Elem(string): every string any string[] of the program was
 /// given), so a token for the returned array alone (FreshInfo's call tokens) still reads every string of the program out of it. A

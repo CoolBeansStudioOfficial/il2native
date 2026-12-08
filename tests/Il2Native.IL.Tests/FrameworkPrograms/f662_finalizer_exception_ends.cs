@@ -1,5 +1,5 @@
 // expect: before\nUnhandled exception. System.InvalidOperationException: thrown by a finalizer\n
-// SPEC 4.4 (docs/MEMORY-IR.md 6.9, Q12): an exception that escapes a finalizer ends the process under .NET; under
+// SPEC 5.4: an exception that escapes a finalizer ends the process under .NET; under
 // il2native the finalizer runs inline, and the exception is reported to the host and ends the instance
 // (FinalizerThread.Escaped): nothing after the release runs. The oracle cannot run this in the test's process (it
 // would end it), so the expected text is what .NET's crash prints first: the output before, then the exception.

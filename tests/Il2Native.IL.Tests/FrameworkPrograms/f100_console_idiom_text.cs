@@ -1,6 +1,6 @@
-// idiom: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default, docs/PREINIT.md)
+// idiom: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default)
 // oracle: utf8-stream
-// The console idiom (Lower/ConsoleIdiom.cs, docs/SIZE-HELLO.md section 8): Console.Out and Console.Error are the only
+// The console idiom (Lower/ConsoleIdiom.cs): Console.Out and Console.Error are the only
 // StreamWriters, over the stock UTF-8 encoding, so StreamWriter.Flush is lowered to the in-place transcoder. The output
 // bytes are .NET's: text beyond ASCII (2, 3 and 4 byte sequences), lines past the writer's 256-char buffer with a
 // multi-byte char or a surrogate pair on its edge, numbers, and the two streams in order (the oracle's own Console.Out

@@ -1,5 +1,5 @@
 // live: 0
-// B8 (SHIFT-5.md 2.9, C4): a delegate type that nothing combines has no invocation list (Delegate.WithList is the one store of
+// A delegate type that nothing combines has no invocation list (Delegate.WithList is the one store of
 // _list, into a delegate of its receiver's type). A Worker holds a Func<int> over itself (a cycle through the delegate's target)
 // and a Func<int, int> over a Counter; neither type is ever combined. Each round's workers are let go and freed with their group,
 // while a long-lived Registry keeps its own handlers. The results are as .NET's.

@@ -1,4 +1,4 @@
-// Shift 2's uniqueness: a tree built from fresh nodes, each stored once into its parent, keeps its child keys Unique; an
+// Uniqueness: a tree built from fresh nodes, each stored once into its parent, keeps its child keys Unique; an
 // index array that also holds every node makes the index's elements Shared, and so the nodes' child slots too, since an
 // object in the index is also in its parent's slot. The output walks both.
 // owners: unique Leaf.Label

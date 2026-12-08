@@ -1,4 +1,4 @@
-// c206: the LINQ closure pipelines of c127 reduced (they leaked: an InlineArray count bug, fixed on claude/speed ba8c5db4, and the cycle through a dictionary of tuples, freed with the drop check and the chain walk).
+// c206: the LINQ closure pipelines of c127 reduced (they leaked: an InlineArray count bug, fixed, and the cycle through a dictionary of tuples, freed with the drop check and the chain walk).
 using System;
 using System.Collections.Generic;
 using System.Linq;

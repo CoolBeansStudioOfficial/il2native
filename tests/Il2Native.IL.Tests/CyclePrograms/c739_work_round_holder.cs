@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern (c730) as il2native's own driver has it (Lower/IlCompiler.cs's RoundHolder; docs/design/SHIFT-5.md 2.5): a holder keeps
+// The work pattern (c730) as il2native's own driver has it (Lower/IlCompiler.cs's RoundHolder): a holder keeps
 // one compiler at a time and replaces it each round; a compiler keeps its bodies and a per-round state object that it also parks in
 // the context's object-typed slot while the round runs (as IlContext.PreinitState holds the PreinitManager). The parked state holds
 // only type-system objects and values; when the round ends the slot is cleared and the holder lets the compiler go: the round's

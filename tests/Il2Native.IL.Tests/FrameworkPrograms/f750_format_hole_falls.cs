@@ -1,4 +1,4 @@
-// A value rise downstream of a lost replacement (docs/design/SHIFT-6.md 2.2, DECISION shift-6-core 01:22): under the
+// A value rise downstream of a lost replacement: under the
 // dataflow engine a format hole's argument is at first a boxed int (the only store seen when Message is first imported),
 // so the format lowering (Importer.LowerFormat, a typed hole) takes string.Format to Concat8, whose value "" reaches the
 // Concat after it. Once a Point is stored (reached many calls deep, so it is seen after Concat8's return), no hole covers

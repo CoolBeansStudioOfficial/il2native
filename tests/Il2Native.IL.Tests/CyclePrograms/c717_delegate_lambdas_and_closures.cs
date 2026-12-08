@@ -1,5 +1,5 @@
 // live: 1
-// Lambdas of every kind in one delegate type (docs/design/SHIFT-5.md 2.2a): a long-lived Registry keeps Func<string, int> by name:
+// Lambdas of every kind in one delegate type: a long-lived Registry keeps Func<string, int> by name:
 // a static lambda (its target is the compiler's singleton), a closure over locals (a display class), one over the registry itself.
 // Each request makes closures of the same type over its own state and the request (a display class that points at the request,
 // which holds the closure: a cycle), registered for a while and unregistered. Requests are freed each round.

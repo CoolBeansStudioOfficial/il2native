@@ -9,7 +9,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Shift 1 piece 1 (docs/design/SHIFT-1.md 4.1, 4.2, 4.5, 6): the cache's encodings and its store.
+/// <summary>The cache's encodings and its store.
 /// 500: the writer and reader. 501/502: every type, method and field hello's and the bench's compiles made round-trips
 /// through SymbolCodec, into the same context (the same object) and into a fresh one (the same bytes again), with its
 /// tier. 503/504: every function of their modules round-trips through LoweredCodec (the bytes again, and the body's key).
@@ -240,7 +240,7 @@ static class CacheChecks
         public IAddress Literal(string s) => throw new NotSupportedException();
         public IAddress StaticAddress(TypeDesc owner, int block) => throw new NotSupportedException();
         public void Warn(string id, string message, MethodDesc? at, int ilOffset) { }
-        // (ISymbols' members past piece 1's eight: a reader of stored bodies asks none of them; carried for impl-1-store, Symbols.cs 0bbb7e5+)
+        // (ISymbols' members past the first eight: a reader of stored bodies asks none of them)
         public WasmFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v) => throw new NotSupportedException();
         public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => throw new NotSupportedException();
         public WasmFunction OwnFunction(string name, FuncType type) => throw new NotSupportedException();

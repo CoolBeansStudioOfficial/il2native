@@ -11,7 +11,7 @@ using Internal.TypeSystem.Ecma;
 namespace Il2Native.IL.Types;
 
 /// <summary>il2native's type system context over NativeAOT's (TypeSystem/): the program's assemblies, loaded by simple
-/// name from the files given, for a wasm32 target (pointers of 4 bytes, SPEC 3), with NativeAOT's metadata layout,
+/// name from the files given, for a wasm32 target (pointers of 4 bytes, SPEC 4), with NativeAOT's metadata layout,
 /// virtual and interface resolution and canonical forms (__Canon) for shared generic code.</summary>
 public sealed class IlContext : MetadataTypeSystemContext
 {
@@ -124,7 +124,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     }
 
     /// <summary>IL2NATIVE_NO_CANONICAL=1: none. Shared canonical code for the generic instances made at run time over reference types the compiler cannot name
-    /// (NativeAOT's __Canon sharing; docs/SPEC.md 6.6). A canonical template, Repo&lt;__Canon&gt;, has a hidden word after its fields: the type id of
+    /// (NativeAOT's __Canon sharing; SPEC 4.3). A canonical template, Repo&lt;__Canon&gt;, has a hidden word after its fields: the type id of
     /// the instance the object is (the header's id is the template's, so dispatch, destroy and the casts need no per-instance table).</summary>
     public static readonly bool CanonEnabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CANONICAL") != "1";
 
@@ -137,7 +137,7 @@ public sealed class IlContext : MetadataTypeSystemContext
 
     /// <summary>IL2NATIVE_NO_NESTED_CANON=1: a class instance whose argument is a struct over __Canon (Thr2&lt;KeyValuePair&lt;__Canon,int&gt;&gt;) is no
     /// template, and a made instance of it (Thr2&lt;KeyValuePair&lt;C,int&gt;&gt; for a class C named at run time, made by __Canon code) throws
-    /// PlatformNotSupportedException in DynTypes.Allocate (STATUS item 13's gap). On: it is a template like Repo&lt;__Canon&gt;, the canonical
+    /// PlatformNotSupportedException in DynTypes.Allocate. On: it is a template like Repo&lt;__Canon&gt;, the canonical
     /// form NativeAOT's shared code has for it, and DynTypes.TemplateFor matches the made instance's struct argument against its own.</summary>
     public static readonly bool NoNestedCanon = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NESTED_CANON") == "1";
 
@@ -183,7 +183,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     public override bool SupportsUniversalCanon => UniversalEnabled;
 
     /// <summary>IL2NATIVE_NO_UNIVERSAL=1: none (a made instance over a value type the program compiles no code for is a
-    /// PlatformNotSupportedException, as before). Universal canonical code (docs/design/SHIFT-4.md 2.2): a definition reached by an
+    /// PlatformNotSupportedException, as before). Universal canonical code: a definition reached by an
     /// unfollowed MakeGenericType gets, besides its __Canon template, Cell&lt;__UniversalCanon&gt;, whose code serves every instance the program
     /// does not compile, value-type arguments included; a value of universal type lives at an address, its size and references read
     /// from a descriptor (Boundary/DynLayout.cs).</summary>

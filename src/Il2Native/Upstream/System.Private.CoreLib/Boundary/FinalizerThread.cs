@@ -1,4 +1,4 @@
-// il2native runtime boundary: the finalizer thread's identity (SPEC 4.4, docs/MEMORY-IR.md 6.9).
+// il2native runtime boundary: the finalizer thread's identity (SPEC 5.4).
 #pragma warning disable CS0626, CS0436
 using System;
 

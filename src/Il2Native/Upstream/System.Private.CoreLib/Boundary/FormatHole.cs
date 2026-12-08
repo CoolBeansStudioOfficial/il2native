@@ -3,7 +3,6 @@
 // boxed T, T an integer primitive or char, with no provider and no alignment or item format: there string.Format writes
 // the value through ISpanFormattable.TryFormat with an empty format and a null provider, which is T.ToString() (the
 // current culture's negative sign for a negative integer), and nothing for null. Nothing else calls it.
-// docs/SIZE-HELLO.md section 3, cause 4.
 
 namespace Il2Native.Runtime
 {

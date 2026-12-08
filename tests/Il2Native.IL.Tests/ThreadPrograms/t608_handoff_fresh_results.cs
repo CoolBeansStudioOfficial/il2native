@@ -1,6 +1,6 @@
 // live: 3
 // thread-class: sendable Request, Response
-// Shift 3, piece handoff: requests go one way and responses come back on a second queue. Each response is the fresh
+// Requests go one way and responses come back on a second queue. Each response is the fresh
 // result of a method (built from the request's data, never stored elsewhere before the put), so both queues' arrays are
 // handoff keys, and requests and responses are Sendable. The queues grow (Array.Copy moves) while in use.
 using System;

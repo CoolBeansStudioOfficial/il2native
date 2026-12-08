@@ -1,13 +1,13 @@
 // il2native <project | main assembly> -o <module.wasm> [options]
 //
-// Compiles a .NET project (SPEC 1, 8): given a project file (or a directory holding one), it is built as `dotnet build`
+// Compiles a .NET project (SPEC 2): given a project file (or a directory holding one), it is built as `dotnet build`
 // builds it, NuGet restore included, and the assembly the build writes is compiled; given an assembly, that `dotnet
 // build` output is compiled as it is. The program is the main assembly, the assemblies next to it (project and
 // package references) and the framework: the IL CoreLib and the stock libraries above it, with the runtime's binding
 // table of native libraries (il2native.natives.txt). The framework directory is --framework, else $IL2NATIVE_FRAMEWORK,
 // else artifacts/framework of the repository the command line is in (tools/build-corelib.mjs makes it).
 //
-// The roots (SPEC 6.1): Main when the program has one; otherwise its exports, the [UnmanagedCallersOnly(EntryPoint =
+// The roots (SPEC 11.1.1): Main when the program has one; otherwise its exports, the [UnmanagedCallersOnly(EntryPoint =
 // ...)] methods of the main assembly and of every assembly next to it that is not the framework's (a package can
 // carry exports: an engine package's callbacks). A library with neither is an error.
 //
@@ -17,15 +17,15 @@
 //   --max-pages <n>        the module's largest memory in 64 KiB pages (default 16384, 1 GiB; at most 65536)
 //   --gc-stress            GC.CollectionCount counts each allocation as a collection (a counter, no collector; NetWasm's stress cases)
 //   --no-threads           a module with one thread (as IL2NATIVE_NO_THREADS=1): timers and the pool's work run on it; on a host
-//                          whose main thread must not block (a browser page) the host's event loop drives it (host/README.md)
+//                          whose main thread must not block (a browser page) the host's event loop drives it
 //   --framework <dir>      the framework directory
 //   -c <configuration>     the configuration a project is built in (default Release)
 //   -p:<name>=<value>      an MSBuild property for the project's build (repeatable)
 //   -r <assembly>          one more assembly in the program (repeatable): its exports are roots too
 //   --no-build             a project's output as the last build left it
-//   --plugin <library.dll> a plugin (docs/PLUGINS.md), a .NET library loaded in-process (repeatable)
-//   --state-exports        export the program's state (docs/SNAPSHOT.md)
-//   --web-binding <name>   the Web API binding backend (docs/WEB-BINDINGS.md): js (the default)
+//   --plugin <library.dll> a plugin (SPEC 12.1), a .NET library loaded in-process (repeatable)
+//   --state-exports        export the program's state (SPEC 12.2)
+//   --web-binding <name>   the Web API binding backend: js (the default)
 //   --source-map-url <url> name the source map in the module's sourceMappingURL section (the map itself is always
 //                          written beside the module as <module>.map)
 //   --keep-metadata <name> an assembly (its simple name) or a type (its full name) whose metadata is kept whole: every member
@@ -55,8 +55,8 @@ for (int i = 0; i < args.Length; i++)
         case "--gc-stress": Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1"); break;
         case "--no-threads": Il2Native.IL.Lower.IlCompiler.NoThreads = true; break;
         case "--framework": framework = args[++i]; break;
-        case "--plugin": plugins.Add(args[++i]); break;   // (docs/PLUGINS.md: a .NET library, loaded in-process)
-        case "--state-exports": stateExports = true; break;   // (docs/SNAPSHOT.md)
+        case "--plugin": plugins.Add(args[++i]); break;   // (SPEC 12.1: a .NET library, loaded in-process)
+        case "--state-exports": stateExports = true; break;   // (SPEC 12.2)
         case "-c": configuration = args[++i]; break;
         case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
         case "--no-build": noBuild = true; break;
@@ -122,7 +122,7 @@ static string? FindFramework()
     return null;
 }
 
-/// <summary>A project's build (SPEC 8: restore is .NET's): `dotnet build`, then the assembly it wrote (TargetPath).</summary>
+/// <summary>A project's build (SPEC 2: restore is .NET's): `dotnet build`, then the assembly it wrote (TargetPath).</summary>
 static class ProjectBuild
 {
     /// <summary>The main assembly: the input itself when it is one, else the project's built output; null when the

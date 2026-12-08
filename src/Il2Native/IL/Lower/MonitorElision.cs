@@ -7,7 +7,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>Lock elision for Monitor (docs/design/SHIFT-3.md 2.4.1). Monitor.Mono.cs asks <c>Rt.LocalLock(obj)</c> at every
+/// <summary>Lock elision for Monitor. Monitor.Mono.cs asks <c>Rt.LocalLock(obj)</c> at every
 /// public entry (Enter, TryEnter, Exit, IsEntered, Wait, Pulse, PulseAll); lowering folds it per call site, after
 /// inlining, to whether the object is one only the calling thread ever reaches. Folded true, the call takes the thread's
 /// own table with plain loads and stores (no atomic instruction); false, the shared table.
@@ -21,13 +21,13 @@ namespace Il2Native.IL.Lower;
 /// The whole-program condition is the thread escape's (IThreadFacts.MonitorLocal, Memory/Threads.cs): it sees every body, and an
 /// inlined copy of a site answers as its origin does, so whether a call is inlined never splits an object between the tables.
 /// It elides nothing yet:
-///   - the escape is built after lowering took bodies, until shift 2's Freeze builds it before lowering;
+///   - the escape is built after lowering took bodies, until Freeze builds it before lowering;
 ///   - the token solve is per method, so Monitor.Mono.cs's sites, which lock a parameter, see every object the program locks.
 /// The call-site design (lock entries found by pattern through forwarders, a twin of each lowered with Rt.LocalLock true, the
-/// fold made on the caller's argument set at each direct call) is SHIFT-3.md's follow-up (t648 pins the soundness side).
+/// fold made on the caller's argument set at each direct call) is a follow-up (t648 pins the soundness side).
 /// IL2NATIVE_NO_MONITOR_LOCAL=1: false everywhere; IL2NATIVE_MONITOR_LOCAL_WHY=1: the monitor-local tokens and why others are not.
 ///
-/// Finalizers (SPEC 4.4): a finalizer runs inline on the thread whose release freed its object, so it shares that thread's
+/// Finalizers (SPEC 5.4): a finalizer runs inline on the thread whose release freed its object, so it shares that thread's
 /// local table, while the shared table records it as the finalizer thread (FinalizerThread.MonitorOwner). The local table
 /// keeps no owner: a finalizer would re-enter a local lock the code it interrupted holds, where .NET's finalizer thread
 /// would block. So no site inside a finalizer, or inside what one may call, is elided, unless the local table records the
@@ -64,7 +64,7 @@ sealed partial class FunctionLowering
 
 public sealed partial class IlCompiler
 {
-    /// <summary>Shift 6's hook (IlCompiler.TryIntrinsic, work/shift-6 1dedbff): Rt.LocalLock folds per site here.</summary>
+    /// <summary>The hook (IlCompiler.TryIntrinsic): Rt.LocalLock folds per site here.</summary>
     partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done)
     {
         if (key == "Rt.LocalLock") { fl.FoldLocalLock(e, n); fl.SetResult(n); done = true; }

@@ -1,4 +1,4 @@
-// Static constructors the compiler runs at compile time (docs/PREINIT.md): the statics are data in the module, with no
+// Static constructors the compiler runs at compile time: the statics are data in the module, with no
 // run-time constructor. What the program sees must be what .NET shows: values, object identity, strings, arrays that code
 // changes afterwards, virtual calls on the objects, structs, generic statics, and a type that is used before and after.
 using System;
@@ -42,7 +42,7 @@ static class Plain
     public static readonly string Joined = string.Empty + "x" + string.Empty;
 }
 
-// a class that points to its own kind is cycle-capable (docs/MEMORY-IR.md 5.1): its statics stay lazy
+// a class that points to its own kind is cycle-capable: its statics stay lazy
 static class Chain
 {
     public static readonly Node Head = new Node(1, new Node(2, null, "second"), "first");

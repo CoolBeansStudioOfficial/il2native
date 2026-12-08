@@ -1,7 +1,7 @@
 // Minimal engine for tests: creates the shared memory, supplies il2native's engine imports, logs boundary calls.
 // usage: node host/run.mjs module.wasm [export=main] [--pages N] [--max-pages N] [--no-block] [-- program arguments...]
 // (the program's command line is the module's file name, then the arguments after --)
-// --no-block: the host of a browser page's main thread, emulated (host/README.md, "A page's main thread"): the main thread
+// --no-block: the host of a browser page's main thread, emulated: the main thread
 // must not block (main_can_block 0), and a module with one thread (il2native --no-threads) is driven by this host's event loop:
 // Main returns and the program lives on; its timers are setTimeout, its pool's work a setTimeout 0 that calls il2native_work,
 // its host operations' completions calls of il2native_host_complete, and a package's JavaScript may call its exports at any

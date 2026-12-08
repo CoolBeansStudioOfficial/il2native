@@ -1,4 +1,4 @@
-// Activator.CreateInstance<T>() and CreateInstance(Type) (SPEC 6.6, for the types the module keeps): a class's
+// Activator.CreateInstance<T>() and CreateInstance(Type) (SPEC 4.3, for the types the module keeps): a class's
 // parameterless constructor, a struct's (or its zero value), null for a Nullable, a constructor's exception wrapped
 // in TargetInvocationException, MissingMethodException for an abstract class, an interface, a class without a
 // public parameterless constructor (CreateInstance(Type, nonPublic: true) finds a private one); Lazy<T> and

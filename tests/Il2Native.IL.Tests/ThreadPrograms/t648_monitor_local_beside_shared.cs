@@ -2,7 +2,7 @@
 // thread-class: local Box
 // thread-class: shared Gate
 // monitor-local: no Box, Gate
-// Shift 3, lock elision's soundness side (Lower/MonitorElision.cs, IThreadFacts.MonitorLocal): an object only its thread reaches
+// An object only its thread reaches
 // (a Box) is locked through `lock`, the same Monitor.Enter(obj, ref taken) and Exit sites that lock an object both threads reach
 // (the Gate). The token solve sees one argument set at those sites, holding a Shared token, so the Box's lock must not take the
 // thread's own table: a site's copies and the site itself answer alike whether or not the call is inlined, and an Exit at a shared

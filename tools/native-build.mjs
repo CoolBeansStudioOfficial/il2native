@@ -1,4 +1,4 @@
-// Builds a native library as a WebAssembly side module (docs/PACKAGES.md section 2) with Emscripten's clang from
+// Builds a native library as a WebAssembly side module with Emscripten's clang from
 // EMSDK (default C:/tools/emsdk) and il2native's small C library (native/libc), the one a library such as libbrotli or
 // libzstd links. Used by tools/native.mjs; usable on its own:
 //   import { sideModule } from './native-build.mjs';

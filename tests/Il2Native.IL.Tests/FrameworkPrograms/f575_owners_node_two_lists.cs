@@ -1,4 +1,4 @@
-// Shift 2's uniqueness: a node linked into two hand-written lists is in two heap slots (one list's Next and the other's
+// Uniqueness: a node linked into two hand-written lists is in two heap slots (one list's Next and the other's
 // Head), so both keys are Shared; a change through one list is seen walking the other. A list's own count holder, made
 // once per list and stored once, stays Unique.
 // owners: shared Node.Next, Chain.Head

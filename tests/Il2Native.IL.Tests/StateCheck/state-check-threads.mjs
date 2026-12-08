@@ -1,4 +1,4 @@
-// SPEC 11.2 with worker threads (docs/SNAPSHOT.md): StateCheck/ThreadGame.cs built with state exports. A worker counts its
+// SPEC 12.2 with worker threads: StateCheck/ThreadGame.cs built with state exports. A worker counts its
 // turns; the host parks it at a safe point, keeps the state, lets it go on, and puts the state back into an instance that
 // never ran, where a new worker goes on from the count.
 //   node state-check-threads.mjs game.wasm

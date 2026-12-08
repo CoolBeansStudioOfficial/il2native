@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern with no immortal root (docs/design/SHIFT-5.md 2.6, shift 5's split): a context that lives to the end (held by a
+// The work pattern with no immortal root: a context that lives to the end (held by a
 // static, made by a method that is not the entry, so Memory/Immortals.cs does not apply) holds a type system whose objects refer to
 // each other in both directions; each phase makes work objects that point into the type system and at each other (cycles of their
 // own) and lets them go. The work side and the type system are split in the type graph, so every phase's objects are a group of

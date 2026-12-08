@@ -1,4 +1,4 @@
-// A program with a worker thread, for the snapshot check of a threaded module (docs/SNAPSHOT.md, state-check-threads.mjs):
+// A program with a worker thread, for the snapshot check of a threaded module (state-check-threads.mjs):
 // the worker builds a ring of byte arrays and counts its turns; the host parks it, keeps the memory, lets it go, and puts
 // the state back into an instance that never ran, where a new worker goes on from the count.
 using System;

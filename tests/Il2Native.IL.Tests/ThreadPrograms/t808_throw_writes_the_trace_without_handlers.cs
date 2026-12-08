@@ -1,4 +1,4 @@
-// Class 1 of the lowering calls' hidden effects (backlog 162817, design-lead-3 224417), with no first-chance handler: a throw runs
+// Class 1 of the lowering calls' hidden effects, with no first-chance handler: a throw runs
 // Rt.OnThrow, which writes the exception's trace (Exception._fullTrace, _stackTraceString) and site; no summary has that write unless
 // the program can add a first-chance handler (Summary.Edges' throw edges). An exception's StackTrace is read before the throw and after
 // it: in the method that throws and catches, in a caller after a callee threw and caught it, and through a static that holds it, so a

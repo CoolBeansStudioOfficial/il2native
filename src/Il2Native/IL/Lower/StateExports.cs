@@ -5,8 +5,8 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Snapshot, restore and partial runs (SPEC 11.2, docs/SNAPSHOT.md). A module's whole state is its linear memory and its
-// mutable globals (SPEC 4.6): every mutable global the module uses is exported under its name already (WasmModule.cs),
+// Snapshot, restore and partial runs (SPEC 12.2). A module's whole state is its linear memory and its
+// mutable globals (SPEC 11.1.3): every mutable global the module uses is exported under its name already (WasmModule.cs),
 // and the memory is the host's (env.memory). What a host also needs is how much of the memory to keep, and, with worker
 // threads, a way to stop them where their state is whole. With StateExports (IL2NATIVE_STATE_EXPORTS=1, or a plugin
 // asking: PluginContext.ExportState) the module also exports:

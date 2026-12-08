@@ -8,7 +8,7 @@ using InvisibleApi;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Plugins (SPEC 11.1, interface version 8, docs/PLUGINS.md): the Invisible API's first slice
+/// <summary>Plugins (SPEC 12.1, interface version 8): the Invisible API's first slice
 /// (samples/invisible-api), the game compiled from IL by il2native with the plugin, played from the
 /// script by the driver, against .NET playing the same game without the plugin.
 ///  - the plugin's classification of every write (samples/invisible-api/expected-writes.txt), everything registered
@@ -39,15 +39,15 @@ static class PluginChecks
         failure = Invisible(dir, sample, true);
         c.True("invisible-api slice built in Debug: the same classification (variables as the source names them), the same play" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
         failure = State(dir, sample);
-        c.True("snapshot, restore and partial runs (SPEC 11.2): the Arena game with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
+        c.True("snapshot, restore and partial runs (SPEC 12.2): the Arena game with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
         if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREAD_STATE") != "1")
         {
             failure = State(dir, Path.Combine(EndToEnd.RepoRoot, "tests", "Il2Native.IL.Tests", "StateCheck", "ThreadGame.cs"), "thread_game", "state-check-threads.mjs");
-            c.True("snapshot, restore and parking with a worker thread (docs/SNAPSHOT.md): a threaded module with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
+            c.True("snapshot, restore and parking with a worker thread: a threaded module with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
         }
     }
 
-    /// <summary>SPEC 11.2: the game built with the state exports, kept and restored by host/state.mjs (the memory in use and
+    /// <summary>SPEC 12.2: the game built with the state exports, kept and restored by host/state.mjs (the memory in use and
     /// the mutable globals), re-run from a restored state on the same instance and on a fresh one.</summary>
     static string? State(string fw, string sample) => State(fw, Path.Combine(sample, "Game", "Arena.cs"), "arena_state", "state-check.mjs");
 

@@ -3,13 +3,13 @@ using System;
 namespace Il2Native.Runtime
 {
     /// <summary>
-    /// Universal canonical code's value descriptors (docs/design/SHIFT-4.md 2.2.1; CoreRT's TypeLoader keeps the same facts per
+    /// Universal canonical code's value descriptors (CoreRT's TypeLoader keeps the same facts per
     /// type: size, alignment, GC layout, boxed type). A value whose type holds __UniversalCanon by value lives at an address; its
     /// size and the offsets of the references in it come from a descriptor, a record in raw memory, immortal like a made type's
     /// record:
     ///   [0] size, [4] align, [8] flags (1 reference type, 2 has references, 4 Nullable, 8 enum, 16 byref-like),
     ///   [12] type id, [16] boxed id, [20] reference count n, [24..] n offsets, then a Nullable's underlying descriptor (0 otherwise).
-    /// Prototype (design lead): the operations universal lowering calls; nothing reaches them until piece B lowers universal code.
+    /// Prototype: the operations universal lowering calls; nothing reaches them until universal code is lowered.
     /// Counts are those the exact code's struct helpers (rt.retain_struct T, rt.release_struct T) make for the same value.
     /// </summary>
     public static unsafe class DynLayout

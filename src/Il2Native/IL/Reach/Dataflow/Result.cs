@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using Internal.TypeSystem;
 
-// The fixed point's result (docs/design/SHIFT-6.md 3.3): the marked nodes and the final facts, read-only. Lowering reads
+// The fixed point's result: the marked nodes and the final facts, read-only. Lowering reads
 // facts only through it (an IFactView), and lowers the import the fixed point last made (Summary).
 namespace Il2Native.IL.Reach.Dataflow;
 
@@ -43,18 +43,18 @@ public sealed class Result : IFactView
     }
 
     /// <summary>A marked instance method whose `this` is Top at the fixed point: no way in passes a receiver, so its body cannot
-    /// run and was not imported. Lowering lowers it as a trap that declares nothing (DECISION shift-6-core 00:48).</summary>
+    /// run and was not imported. Lowering lowers it as a trap that declares nothing.</summary>
     public bool NoReceiver(MethodDesc m) => IsMarked(new MethodNode(m)) && MethodSource.NoReceiver(m, this);
 
     /// <summary>The nodes the check found not monotone (IL2NATIVE_DATAFLOW_CHECK=log), in the order found.</summary>
     public IReadOnlyList<string> NotMonotone => _e.ViolationsOf;
-    /// <summary>The value or type contributions the check accepted rising downstream of a lost replacement (SHIFT-6.md 2.2).</summary>
+    /// <summary>The value or type contributions the check accepted rising downstream of a lost replacement.</summary>
     public int ValueRises => _e.ValueRises;
 
     /// <summary>A node's id (its first-mark order), or -1.</summary>
     public int IdOf(DepNode n) => _e.IdOf(n);
 
-    /// <summary>The reads the node's last processing made, in order, with their answers (SHIFT-6.md 3.7).</summary>
+    /// <summary>The reads the node's last processing made, in order, with their answers.</summary>
     public IReadOnlyList<FactRead> Reads(DepNode n) => _e.ReadsOf(n);
 
     /// <summary>The summary the last import of the method made (or the import cache's), or null: not imported.</summary>

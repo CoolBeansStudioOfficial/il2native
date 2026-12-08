@@ -1,5 +1,5 @@
 // live: 0
-// A tree under a static root (the Owned store's detached-root case, docs/design/SHIFT-2.md 2.5): a scene held by a
+// A tree under a static root (the Owned store's detached-root case): a scene held by a
 // static, whose nodes keep children in arrays and a List; new nodes and detached subtrees stored into containers read
 // from the static, nodes swapped between two slots by takes, a builder's result stored at once, and a subtree dropped.
 // Then a store of the root into a node of its own tree (a cycle through the static's object), freed when the static

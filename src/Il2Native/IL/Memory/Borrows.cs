@@ -11,7 +11,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>A body's borrow decisions (4.6): each counted value's ownership fact (Guaranteed with its path, or Owned
+/// <summary>A body's borrow decisions: each counted value's ownership fact (Guaranteed with its path, or Owned
 /// after a flip), and each speculative borrow's counter-evidence.</summary>
 public sealed class BorrowFacts
 {
@@ -21,7 +21,7 @@ public sealed class BorrowFacts
     public readonly NodeTable<bool> Flipped = new(false);
 }
 
-/// <summary>Speculative borrows, path keys, the two proofs and flip decisions (docs/MEMORY-IR.md 2.2, 4.6). S1 row b.
+/// <summary>Speculative borrows, path keys, the two proofs and flip decisions. S1 row b.
 /// <para>Every counted reference load starts as a borrow of its source path: <c>LdFld</c> and <c>LdElem</c> (the old
 /// front end's FieldBorrows, with its element and nested-field forms), <c>LdSFld</c> (FieldBorrows' static form and
 /// StaticLoads' conditions), <c>VarLd</c> of a frame variable whose address is never taken, casts of a borrow
@@ -86,8 +86,8 @@ public static class Borrows
     internal static readonly bool BreakSpec = Env("IL2NATIVE_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2NATIVE_INIT_ONLY_BREAK");
     internal static readonly bool BreakSelfStores = Env("IL2NATIVE_SELF_STORES_BREAK");
-    /// <summary>IL2NATIVE_NO_PATH_ALIAS=1: proof 1 decides by key types alone (MEMORY-IR 4.6 as on main), paths of three steps; else, once
-    /// OwnerFacts is solved, a store or call the type test flags breaks a borrow only if OwnerFacts.Conflicts agrees (SHIFT-2.md 2.2).
+    /// <summary>IL2NATIVE_NO_PATH_ALIAS=1: proof 1 decides by key types alone (the type-based test), paths of three steps; else, once
+    /// OwnerFacts is solved, a store or call the type test flags breaks a borrow only if OwnerFacts.Conflicts agrees.
     /// IL2NATIVE_PATH_ALIAS_BREAK=1: the break twin, every store or call the alias test is asked about clears (the tests must fail).</summary>
     internal static readonly bool NoPathAlias = Env("IL2NATIVE_NO_PATH_ALIAS");
     internal static readonly bool BreakPathAlias = Env("IL2NATIVE_PATH_ALIAS_BREAK");
@@ -112,7 +112,7 @@ public static class Borrows
     static readonly ConditionalWeakTable<Body, Analyzer> s_last = new();
     static ProgramSolution? s_statsSolution;
 
-    /// <summary>A value's borrow path (2.2): the root and up to three field or element steps, or null (generic). For a
+    /// <summary>A value's borrow path: the root and up to three field or element steps, or null (generic). For a
     /// loop phi's group it is the external input's path (the group's representative: its evidence holds the keys of
     /// the loop's steps too). From the last Analyze of the body, else computed from the body alone.</summary>
     public static BorrowPath? PathOf(PlanContext ctx, Node value)
@@ -193,7 +193,7 @@ sealed class PInfo
     public static readonly PInfo Trivial = new() { Kind = PK.Trivial };
 }
 
-/// <summary>Values decided together (4.6): one borrow, its forwards, a loop phi with its input and the chain that
+/// <summary>Values decided together: one borrow, its forwards, a loop phi with its input and the chain that
 /// feeds it back.</summary>
 sealed class Group
 {
@@ -280,7 +280,7 @@ sealed class Analyzer
     readonly Ownership.Info? _info;
     readonly bool _decide;
     readonly ProgramBorrows _pb;
-    /// <summary>Shift 2's ownership facts (SHIFT-2.md 2.2); <see cref="_paths"/>: proof 1 asks them to clear a type-based conflict.</summary>
+    /// <summary>Shift 2's ownership facts; <see cref="_paths"/>: proof 1 asks them to clear a type-based conflict.</summary>
     readonly OwnerFacts _owners;
     readonly bool _paths;
     BodyOwners? _bo;
@@ -472,7 +472,7 @@ sealed class Analyzer
                 if (Borrows.NoElem) return RootOf(n);
                 return Step(n, n.A[0], MemKey.Elem(at.ElementType), true);
             // (a load through the address of a field or an element, a `ref` local: `ref Entry e = ref entries[i]; ... e.key`: the slot a
-            // field or element load reads, SHIFT-2.md 2.1's ref-local forwarding. IL2NATIVE_NO_REF_LOCAL_BORROWS=1: generic, as before)
+            // field or element load reads: ref-local forwarding. IL2NATIVE_NO_REF_LOCAL_BORROWS=1: generic, as before)
             case Opc.LdInd when !Borrows.NoRefLocal && n.A.Length == 1 && n.A[0] is { Op: Opc.LdFldA, X: FieldDesc { IsStatic: false } af } fa
                 && fa.A.Length == 1 && fa.A[0].Kind == VK.Ref && !af.FieldType.IsValueType && !af.FieldType.IsPointer && !af.FieldType.IsByRef:
                 if (Borrows.NoField) return RootOf(n);
@@ -526,8 +526,8 @@ sealed class Analyzer
     PInfo Step(Node n, Node baseNode, MemKey key, bool elem) => Steps(n, baseNode, [(key, elem)]);
 
     /// <summary>A value read out of <paramref name="baseNode"/> through one or more field or element steps: a load (one step), a load
-    /// through a field's or an element's address, or a getter's borrowed result (its callee's path with the argument's path in front,
-    /// SHIFT-2.md 2.1's ResultPath forwarding).</summary>
+    /// through a field's or an element's address, or a getter's borrowed result (its callee's path with the argument's path in front:
+    /// ResultPath forwarding).</summary>
     PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps)
     {
         var b = Info(baseNode);
@@ -602,8 +602,8 @@ sealed class Analyzer
         return r;
     }
 
-    /// <summary>How many steps a path may have: six where the path alias test of SHIFT-2.md 2.2 decides proof 1 (the suffix test
-    /// compares them), else three (MEMORY-IR 4.6's type-based test, whose precision falls with every step).</summary>
+    /// <summary>How many steps a path may have: six where the path alias test decides proof 1 (the suffix test
+    /// compares them), else three (the type-based test, whose precision falls with every step).</summary>
     int StepLimit => _paths ? 6 : 3;
 
     BorrowPath? Next(BorrowPath p, PathStep s) => p.Steps.Length >= StepLimit ? null : p.Then(s);
@@ -933,7 +933,7 @@ sealed class Analyzer
         if (stored is not { } k) return false;
         bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value, members));
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
-        // (another object's slot of the same key, SHIFT-2.md 2.2: the suffix test of the container's path against the borrow's)
+        // (another object's slot of the same key: the suffix test of the container's path against the borrow's)
         if (hit && !self && k.Kind != KeyKind.Var && container != null && StoreClears(g, container, k)) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
         if (hit)
         {
@@ -950,7 +950,7 @@ sealed class Analyzer
         return false;
     }
 
-    /// <summary>A self-store stores the borrowed value itself (MEMORY-IR 4.6): a member that is a load, or a cast of one. Then no value of the
+    /// <summary>A self-store stores the borrowed value itself: a member that is a load, or a cast of one. Then no value of the
     /// group is displaced that was not already put back: the store of a load of the slot's key into a slot of that key replaces an old value
     /// with the one the borrow holds, whichever object's slot it is (the same slot: nothing changes; another: the borrowed value's own slot is
     /// untouched and its count stays). That holds only when the load is the group's one reader of the key. Another member that reads it, or a
@@ -972,7 +972,7 @@ sealed class Analyzer
         return true;
     }
 
-    // ------------------------------------------------------------------ the path alias test (SHIFT-2.md 2.2)
+    // ------------------------------------------------------------------ the path alias test
 
     /// <summary>The path as OwnerFacts takes it. A parameter the plan owns is a value root of the borrows (RootOf: it holds its own
     /// count), but to the alias test it is still a parameter: the caller may pass that one object for another parameter too
@@ -1014,7 +1014,7 @@ sealed class Analyzer
 
     /// <summary>A call the type test flags breaks the group only if one of its targets' Writes, with the call's operands put in for
     /// the targets' parameters, conflicts with the path, or their release effects hit its keys (finalizers: writes with root Any).
-    /// Writes are closed over the callees and the static constructors they may start, as Mods is (SHIFT-2.md 2.1). An intrinsic,
+    /// Writes are closed over the callees and the static constructors they may start, as Mods is. An intrinsic,
     /// an indirect call, a target outside the solution: the type test's answer.</summary>
     bool CallClears(Group g, Node n, AliasSet alias, bool intrinsic)
     {
@@ -1317,7 +1317,7 @@ sealed class ProgramBorrows
         return r;
     }
 
-    // ---- destroy effects (3.6): the solve's, per type (ProgramSolution.DestroyEffects)
+    // ---- destroy effects: the solve's, per type (ProgramSolution.DestroyEffects)
 
     readonly Dictionary<TypeDesc, KeySet> _destroy = new();
 
@@ -1359,7 +1359,7 @@ sealed class ProgramBorrows
     internal static readonly bool WildWhyOn = Environment.GetEnvironmentVariable("IL2NATIVE_BORROW_WILD_WHY") == "1";
 
     /// <summary>IL2NATIVE_BORROW_WILD_WHY=1: why a callee's effects are wild, the first chain of callees to a method that is wild
-    /// by itself (a diagnostic for SHIFT-2's Writes: these are the calls no alias test can see through).</summary>
+    /// by itself (a diagnostic: these are the calls no alias test can see through).</summary>
     internal string WildWhy(MethodDesc t)
     {
         var seen = new HashSet<MethodDesc>();
@@ -1428,7 +1428,7 @@ sealed class ProgramBorrows
         return Of(cctor);
     }
 
-    // ---- FilterMods (7.2)
+    // ---- FilterMods
 
     KeySet? _filterMods;
 

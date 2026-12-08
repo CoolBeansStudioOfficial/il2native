@@ -6,7 +6,7 @@ using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
 using Internal.TypeSystem;
 
-// What shared canonical code needs, declared to the whole-program fixed point (docs/design/SHIFT-4.md 3.1, SHIFT-6.md 3.5):
+// What shared canonical code needs, declared to the whole-program fixed point:
 // the one implementation of IInstantiationSource. After NativeAOT's GenericLookupResult dependencies (dotnet/runtime
 // src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/GenericLookupResult.cs, MIT, (c) .NET Foundation and Contributors):
 // each lookup a shared method makes (a type handle, a cast target, an allocator, an array of a type argument, a static base,

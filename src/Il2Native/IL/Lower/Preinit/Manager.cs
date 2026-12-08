@@ -17,7 +17,7 @@ internal sealed class TypeResult
     public bool InProgress;
 }
 
-/// <summary>Static constructor preinitialization for a whole compilation (docs/PREINIT.md; NativeAOT's
+/// <summary>Static constructor preinitialization for a whole compilation (NativeAOT's
 /// PreinitializationManager over TypePreinit): the type's static constructor is interpreted once (Interp.cs), the
 /// result kept for every round of the compilation (it does not depend on the facts of a round), and what the module
 /// does with it (data in place of a run-time constructor and its check) is the compiler's (Emit.cs). A type whose
@@ -48,7 +48,7 @@ internal sealed class PreinitManager
 
     /// <summary>The implementation of a slot on objects of an exact type: IlCompiler's static lookup over the type's own
     /// context. (No delegate and no compiler: the manager lives on the context, ctx.PreinitState, and must hold nothing of a
-    /// round's compiler, SHIFT-5.md 2.9 C1.)</summary>
+    /// round's compiler.)</summary>
     public MethodDesc? Implementation(TypeDesc exact, MethodDesc slot) => IlCompiler.ImplementationOn((Il2Native.IL.Types.IlContext)exact.Context, exact, slot);
 
     /// <summary>The string an ldstr makes: one object per text.</summary>

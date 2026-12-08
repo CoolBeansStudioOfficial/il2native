@@ -1,5 +1,5 @@
-// A module's state kept from one process to the next (SPEC section 7.2: a module's whole state is its memory and its
-// mutable globals; section 7.6: the analysis of library compilations that did not change may be cached). For the
+// A module's state kept from one process to the next (SPEC section 12.2: a module's whole state is its memory and its
+// mutable globals; section 7: the analysis of library compilations that did not change may be cached). For the
 // self-hosted compiler: its libraries stay parsed and bound from build to build, as in one process they do under
 // `--watch` (Library.s_built), so a later build of a small program does not read them again.
 //

@@ -1,5 +1,5 @@
 // live: 0
-// B9a: array covariance through an interface. An exact Node[] is filled through its views as IComparable[] and object[]
+// Array covariance through an interface. An exact Node[] is filled through its views as IComparable[] and object[]
 // (covariant stores, checked at run time) and read through the exact Node[]; the read closes the cycle Holder -> Node ->
 // Holder. The views are types Node casts to, by the type system's own cast test, so the exact read keeps both stores.
 using System;

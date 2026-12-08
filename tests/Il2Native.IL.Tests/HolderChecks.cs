@@ -5,7 +5,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Memory/TypeSets.cs, shift 5 piece holder (docs/design/SHIFT-5.md 2.3, 3.3, 8): the frozen read view of the solved type
+/// <summary>Memory/TypeSets.cs: the frozen read view of the solved type
 /// sets. A program is reached and solved twice (the second solve is the first with type sets) in two compilations: in one, every
 /// field's and element type's set is read the way the passes read it today, one thread; in the other the reads are frozen
 /// (ProgramSolution.FreezeReads) and the same sets are read from four threads at once, each in its own order. The answers must be the
@@ -86,7 +86,7 @@ static class HolderChecks
 
     public static void Run(Checks c)
     {
-        c.Section("type sets: the frozen read view (shift 5 holder: FreezeReads, reads from four threads)");
+        c.Section("type sets: the frozen read view (FreezeReads, reads from four threads)");
         if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPESETS") == "1") { c.Info("IL2NATIVE_NO_TYPESETS=1: skipped"); return; }
         // (today's reads, one thread)
         var a = Solve("holder");

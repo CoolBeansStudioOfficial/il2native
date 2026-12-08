@@ -1,4 +1,4 @@
-// The native libraries of the framework directory (docs/PACKAGES.md section 2): C libraries the browser pack's managed
+// The native libraries of the framework directory: C libraries the browser pack's managed
 // libraries P/Invoke that il2native serves as WebAssembly side modules, built here with Emscripten's clang (EMSDK, default
 // C:/tools/emsdk) and il2native's small C library (native/libc) by tools/native.mjs:
 //   libSystem.IO.Compression.Native.wasm: libbrotli (dotnet/runtime's src/native/external/brotli, MIT), whose entry points

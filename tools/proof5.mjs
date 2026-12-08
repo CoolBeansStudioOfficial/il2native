@@ -1,5 +1,5 @@
-// Proof 5 (SPEC section 13): a game made with stock Godot 4.7.2 .NET, its C# compiled by il2native and played in stock
-// Godot's web export through a JavaScript bridge. The steps, each a command (tests/Godot/proof5_hello2d/README.md):
+// Proof 5 (SPEC section 16): a game made with stock Godot 4.7.2 .NET, its C# compiled by il2native and played in stock
+// Godot's web export through a JavaScript bridge. The steps, each a command:
 //   node tools/proof5.mjs fetch              the stock .NET editor and the stock web export template from Godot's GitHub
 //                                            release (checked), and the engine's extension_api.json, into the cache
 //   node tools/proof5.mjs oracle [dir]       the game under the stock editor (.NET), headless: its engine-call logs

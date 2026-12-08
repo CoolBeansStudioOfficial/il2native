@@ -11,8 +11,8 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Reach;
 
-/// <summary>Imports kept across the rounds of one compilation (on by default, IL2NATIVE_NO_IMPORT_CACHE=1: off; MEMORY-IR 3.4's phase 2),
-/// and across compilations (IL2NATIVE_CACHE=on|verify; docs/design/SHIFT-1.md 3.2 Q1, shift 1 piece 2).
+/// <summary>Imports kept across the rounds of one compilation (on by default, IL2NATIVE_NO_IMPORT_CACHE=1: off),
+/// and across compilations (IL2NATIVE_CACHE=on|verify).
 /// A method's import is its IL, the substitutions and switches, the compile-time calls (PureCalls, whose answers are a
 /// function of the call since its memo is order-free) and the round before's facts. Of those only the facts change
 /// between rounds, and the import reads them through RoundFacts' accessors: each read, with its answer, is recorded.
@@ -54,7 +54,7 @@ public sealed class ImportCache
     /// <summary>The cache of the compile that started last (ImportCacheChecks reads its entries).</summary>
     internal static ImportCache? Last;
 
-    /// <summary>Shift 1 measurement (docs/design/SHIFT-1.md 3.5): IL2NATIVE_IMPORT_DUMP=file writes, at exit, each kept import's
+    /// <summary>Shift 1 measurement: IL2NATIVE_IMPORT_DUMP=file writes, at exit, each kept import's
     /// method and its reads with their answers as stable text, one line per method, sorted; two programs' files compared say
     /// how many imports a cache persisted from one would serve in the other.</summary>
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_IMPORT_DUMP") is { Length: > 0 } d ? d : null;

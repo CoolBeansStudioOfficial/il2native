@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>What lowering reads about cycle groups (docs/MEMORY-IR.md 5.1, 5.3): which constructed types are
+/// <summary>What lowering reads about cycle groups: which constructed types are
 /// cycle-capable (a member of some group at run time, with the arena prefix), which of their slots are Inside edges (a
 /// store there goes through the group fallback: link, unlink, visit, is_slot), and each store site's StoreKind.
 /// <para>The contract the lowering relies on (the run-time fallback breaks if it does not hold):</para>
@@ -21,7 +21,7 @@ namespace Il2Native.IL.Memory;
 /// is ever written by a plain store while its container is a member;</item>
 /// <item>the answers do not change during a round's lowering (they are made once from the round's solution).</item>
 /// </list>
-/// Groups.cs (the owner-chain proofs, 5.2) replaces the default by setting <see cref="StoreKinds.Provider"/>: it may
+/// Groups.cs (the owner-chain proofs) replaces the default by setting <see cref="StoreKinds.Provider"/>: it may
 /// remove edges (fewer cycle-capable types, fewer Inside slots) and give a site a cheaper kind (Down, Fresh, Iso, the
 /// part kinds) where its proof holds; lowering reads only this interface.</summary>
 public interface IGroupFacts
@@ -49,7 +49,7 @@ public interface IGroupFacts
     /// <summary>A cycle-capable type whose objects can be a dependent handle's target (a ConditionalWeakTable's key)
     /// with a dependent of its own component (5.5's pseudo-hub): its visit goes through its dependents' slots too.</summary>
     bool VisitsDependents(TypeDesc t);
-    /// <summary>Some class has a part pair (5.2 a, b): a field that holds its part and the part's back reference to it. The
+    /// <summary>Some class has a part pair: a field that holds its part and the part's back reference to it. The
     /// back reference is not counted while the part is attached to its owner and nothing else holds the part, so the pair
     /// closes no cycle and neither type is cycle-capable on its account (Lower/Parts.cs, Rt.PartAttach and its kin).</summary>
     bool AnyParts { get; }
@@ -125,7 +125,7 @@ sealed class NoGroups : IGroupFacts
 /// structs) are no edges: such slots stay plain counted references, so a cycle through one is not collected.</summary>
 sealed partial class SimpleGroups : IGroupFacts
 {
-    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 01:47), as ProgramSolution's: a universal value may hold any reference. Never set without shift 4.</summary>
+    /// <summary>Hook, as ProgramSolution's: a universal value may hold any reference. Never set without universal code.</summary>
     static partial void UniversalStructNodeHook(TypeDesc st, ref bool anyReference);
     static bool UniversalAnyReference(TypeDesc st) { bool any = false; UniversalStructNodeHook(st, ref any); return any; }
     readonly Dictionary<TypeDesc, int> _scc = new();

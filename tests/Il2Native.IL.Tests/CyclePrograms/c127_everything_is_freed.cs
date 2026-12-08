@@ -107,7 +107,7 @@ static class P
     {
         // (the four continuations add to one list from pool threads at once, with no lock, as the test always did;
         // .NET frees everything all the same. Here the tree is still left for good in about one loaded run of a
-        // hundred: open, the fixes are on claude/load-flakes-1)
+        // hundred: open)
         static async Task<Node> MakeAsync(Node parent) { await Task.Yield(); var n = new Node("async") { Parent = parent }; await Task.Delay(1); parent.Children.Add(n); return n; }
         var root = new Node("async");
         var all = Task.WhenAll(Enumerable.Range(0, 4).Select(_ => MakeAsync(root))).GetAwaiter().GetResult();

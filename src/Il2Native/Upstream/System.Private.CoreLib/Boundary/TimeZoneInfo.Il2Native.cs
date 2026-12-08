@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace System
 {
-    // il2native: in place of TimeZoneInfo.Unix.NonAndroid.cs (SPEC 7.4): no time zone database is shipped, and the
+    // il2native: in place of TimeZoneInfo.Unix.NonAndroid.cs (SPEC 10): no time zone database is shipped, and the
     // local zone takes its UTC offset from the engine's clock import. TimeZoneInfo.Unix.cs (the TZif and POSIX rule
     // parsing) is upstream's.
     public sealed partial class TimeZoneInfo

@@ -1,5 +1,5 @@
 // live: 1
-// The compiler-shaped pattern behind piece roots: a long-lived context holds a delegate (a Func field, as IlContext's preinit
+// A compiler-shaped pattern: a long-lived context holds a delegate (a Func field, as IlContext's preinit
 // manager holds its implementation) and a sort key given as a method group (`OrderBy(Key)`, as StableKey.Of is given), and work
 // objects of each phase are made, sorted, linked to each other and to the context, and let go. The method made only into
 // delegates gets its parameter's exact types (Memory/TypeRoots.cs, rule 3) instead of object's cone, and every phase's work

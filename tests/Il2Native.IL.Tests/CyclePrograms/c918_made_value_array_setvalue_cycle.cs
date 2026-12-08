@@ -1,5 +1,5 @@
 // live: 0
-// A cycle built only with Array.SetValue into a made value array (the universal array, shift 4 piece C step 2; lead 230647: SetValue's struct
+// A cycle built only with Array.SetValue into a made value array (the universal array; SetValue's struct
 // store is a linked store, here by the element's descriptor, DynTypes.UnivAssign): each node holds its array and the array's element holds the
 // node, through structs of one reference and of two between numbers; SetValue(null) clears an element and SetValue overwrites one. Nothing else
 // touches the arrays (no Array.Copy, Clear or Clone, whose linked moves would join the group). Every node's finalizer runs, as in .NET.

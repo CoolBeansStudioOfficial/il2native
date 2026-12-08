@@ -1,6 +1,6 @@
 // live: 1
 // (the hub a static holds: the rest is freed)
-// B10 with threads (Plan.cs Kinds' Next borrows): the runtime's Retain(Borrow<object>(p)) and Release(Borrow<object>(p))
+// With threads (Plan.cs Kinds' Next borrows): the runtime's Retain(Borrow<object>(p)) and Release(Borrow<object>(p))
 // on the paths two threads race through. Members of one cycle group that only other members refer to (no outside
 // reference: a read that counts takes Rt.LoadRetainSlow under the group's lock) are read by both threads while each
 // rewires the ring; Interlocked.Exchange and CompareExchange on members' fields take the arena slot's region (the

@@ -6,7 +6,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower;
 
-// The program's roots beyond Main (SPEC 6.1, 8): a project's assemblies and its packages' carry exports
+// The program's roots beyond Main (SPEC 11.1.1, 9): a project's assemblies and its packages' carry exports
 // ([UnmanagedCallersOnly(EntryPoint = ...)]), and a project with no Main (a library: an engine's scripts, a page's
 // code) is compiled from its exports alone. Each round of the whole-program loop gets the same roots (CarryOver).
 public sealed partial class IlCompiler

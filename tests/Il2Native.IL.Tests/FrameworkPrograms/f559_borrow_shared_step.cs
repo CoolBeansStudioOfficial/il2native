@@ -1,4 +1,4 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.2, 2.3): a step whose key is Shared ends the suffix test. One node is in two lists at once
+// A step whose key is Shared ends the suffix test. One node is in two lists at once
 // (its element key is then Shared), so a borrow of `xs[i].Name` must flip at a store to `ys[j].Name` when the two elements
 // are the same node, and a borrow of `xs[i]` itself at a store to `ys[j]` only when the arrays alias. A node reachable from
 // two parents (`p.Left` and `q.Right` hold one node) shares the field key too. IL2NATIVE_PATH_ALIAS_BREAK=1: reused memory.

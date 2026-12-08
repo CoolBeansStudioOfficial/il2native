@@ -1,5 +1,5 @@
 // il2native: zlib-ng's deflate, ported to C#, so that il2native's libSystem.IO.Compression.Native compresses to the same
-// bytes as the browser-wasm runtime's (SPEC 7: determinism; docs/CORELIB.md section 7).
+// bytes as the browser-wasm runtime's (SPEC 8: determinism).
 //
 // Ported from zlib-ng 2.2.5 as dotnet/runtime v11.0.0 vendors it (src/native/external/zlib-ng; zlib-ng commit
 // d54e3769be0c522015b784eca2af258b1c026107): deflate.c, deflate.h, deflate_p.h, deflate_stored.c, deflate_fast.c,

@@ -1,5 +1,5 @@
 // keep-metadata: Plugins.Hidden
-// The project setting that keeps a type's metadata whole (SPEC 6.6, Il2NativeKeepMetadata): Plugins.Hidden is found by a name the
+// The project setting that keeps a type's metadata whole (SPEC 4.3, Il2NativeKeepMetadata): Plugins.Hidden is found by a name the
 // program reads at run time (nothing names it), and every member of it is there, with its attributes: fields, properties,
 // methods, constructors; Type.GetType with a constant name finds Plugins.Named without the setting.
 using System;

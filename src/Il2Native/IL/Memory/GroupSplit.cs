@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>The split check (docs/design/SHIFT-5.md 3.4): do the type system's types (side A) and the compile's working types
+/// <summary>The split check: do the type system's types (side A) and the compile's working types
 /// (side B) sit in different cycle-capable components? Only then can the working objects be freed as a group of their own when
 /// the compiler lets them go: a store from side B into side A is then a counted reference (Plain, no arena merge), and side B's
 /// own cycles are a component whose last outside reference is the holder's.
@@ -26,7 +26,7 @@ public static class GroupSplit
     static readonly string? s_mode = Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_SPLIT") is { Length: > 0 } m ? m : null;
     static int s_solves;
 
-    /// <summary>The type-system side and the work side of SHIFT-5.md 2.6.</summary>
+    /// <summary>The type-system side and the work side of the split.</summary>
     public const string DefaultSides =
         "]Internal.TypeSystem.Ecma.EcmaModule,]Internal.TypeSystem.Ecma.EcmaType,]Internal.TypeSystem.Ecma.EcmaMethod,]Internal.TypeSystem.Ecma.EcmaField,"
         + "]Il2Native.IL.Types.IlContext,]System.Reflection.Metadata.MetadataReader,]System.Reflection.PortableExecutable.PEReader"
@@ -95,7 +95,7 @@ public static class GroupSplit
                     if (closing.Count > ListCap) sb.Append($"    ... {closing.Count - ListCap} more\n");
                 }
                 // (the delegate types in it: hook E unions every capable component that holds a delegate type's node or one of its
-                // pseudo nodes, so a delegate whose targets are on both sides joins them; SHIFT-5.md 8)
+                // pseudo nodes, so a delegate whose targets are on both sides joins them)
                 var pseudo = s.DelegatePseudoTypes;
                 var delegates = members.Where(i => all[i].IsDelegate).ToList();
                 if (delegates.Count > 0)
@@ -227,8 +227,8 @@ public static class GroupSplit
 
         Dictionary<TypeDesc, int>? _index;
 
-        /// <summary>A set's id as a type of the graph: a delegate pseudo-type (D, target) is read as D (SHIFT-5.md 8: every instance
-        /// of D is in D's one component, hook E's union).</summary>
+        /// <summary>A set's id as a type of the graph: a delegate pseudo-type (D, target) is read as D (every instance
+        /// of D is in D's one component).</summary>
         int Project(int id)
         {
             if (id < all.Length) return id;

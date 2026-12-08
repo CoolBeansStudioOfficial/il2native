@@ -6,10 +6,9 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Cache;
 
-// PIECE 5'S FILE until impl-1-lowered starts (design-lead-1, shift-1-parallel 20261205-221110), then piece 3's.
-// docs/design/SHIFT-1.md 4.3: every request lowering makes of the whole-program compiler that makes a symbol or records a
-// note whose order reaches the module, from the inventory docs/design/shift-1-parallel/lowering-inventory.md (90
-// members: 62 makers, 10 notes, 9 memos, direct Module writes, the shared _compiling). Shift 6's `needs` routes
+// Every request lowering makes of the whole-program compiler that makes a symbol or records a
+// note whose order reaches the module (90
+// members: 62 makers, 10 notes, 9 memos, direct Module writes, the shared _compiling). The dataflow engine's `needs` routes
 // IlCompiler's makers through it; FunctionLowering and its partials call nothing else that makes or notes.
 //
 // One ISymbols object serves one method's lowering: IlCompiler.SymbolsFor(MethodDesc at) binds the requesting method
@@ -23,7 +22,7 @@ namespace Il2Native.IL.Cache;
 // Kept as piece 1 wrote them (LoweredCodec calls them): Function, Dispatch, Generated, TypeId, Constructed, Literal,
 // StaticAddress, Warn, and SymbolKind's first ten numbers.
 
-/// <summary>Lowering's symbol requests and notes (docs/design/SHIFT-1.md 4.3). Every member is abstract (but At), so the
+/// <summary>Lowering's symbol requests and notes. Every member is abstract (but At), so the
 /// compiler checks that IlCompiler's implementation and SymbolLog cover all of them.
 /// <para>Stand-in numbers (buffered waves) never reach a body as a bare constant: a type id is emitted with Emitter.Tid
 /// (Instr.Ref a TypeIdRef); a table slot with Emitter.I32Fn (Instr.Ref the function itself, the marker the back end
@@ -126,10 +125,10 @@ internal enum NoteKind : byte
     StableStatic,
     /// <summary>a: the RcStats record (IlCompiler.RcStats, measuring mode only).</summary>
     RcStats,
-    /// <summary>shift 4's canon sets (CanonicalSpecs.NoteCanon, work/shift-4-dict 79ed69f): a: the key, i: the set (0 Known,
+    /// <summary>The canon sets (CanonicalSpecs.NoteCanon): a: the key, i: the set (0 Known,
     /// 1 FatSigs, 2 RdOwners, 3 StaticOwners); replayed through IlCompiler.ApplyCanonNote.</summary>
     CanonSpec,
-    /// <summary>A recorded side effect (SHIFT-1.md 4.2): an ldstr text the intern table emits (impl-3-tokens' IlLiteral,
+    /// <summary>A recorded side effect: an ldstr text the intern table emits (IlLiteral,
     /// Lower/InternTable.cs). a: the string. A plain set addition, replayed in queue order.</summary>
     IlLiteral,
     /// <summary>F2 (Lower/ParallelLowering.cs): a core method looked up for the generated code (IlCompiler.CoreIndirect, from

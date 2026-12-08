@@ -1,4 +1,4 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.6): a reference read out of a field of a struct that a `ref` argument names (`this` of a
+// A reference read out of a field of a struct that a `ref` argument names (`this` of a
 // struct enumerator's MoveNext: `_list._items`), the case main's strict groups borrow only over a stretch with no call,
 // store or release. The struct may be overwritten whole, or an array of such structs cleared, through aliases the field's
 // key does not name: each such write must end the borrow.

@@ -1,5 +1,5 @@
 // The Invisible API's first slice as an il2native plugin against interface version 8 (the IL front
-// end's: docs/PLUGINS.md). It reads a game written in plain C# (../Game/Arena.cs), compiled to IL, and turns it into a
+// end's; SPEC 12.1). It reads a game written in plain C# (../Game/Arena.cs), compiled to IL, and turns it into a
 // server's view of it without changing the game:
 //
 //  1. Classifies each write of the game's state: by the paths of calls that reach it (PathConditions), whether it

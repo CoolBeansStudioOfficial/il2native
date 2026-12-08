@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern (c730) in a program that reaches FieldInfo.SetValue (docs/design/SHIFT-5.md 2.1): the context's options are set by
+// The work pattern (c730) in a program that reaches FieldInfo.SetValue: the context's options are set by
 // reflection, by name, once at startup. Only the options' fields can have a FieldInfo, so reflection cannot store into any field of
 // the work side or of the rest of the type system: the sides stay apart and every phase's objects are freed before the next.
 using System;

@@ -1,4 +1,4 @@
-// Reflection over the framework's own types (SPEC 6.6), the shapes packages use on them: string and StringBuilder constructors,
+// Reflection over the framework's own types (SPEC 4.3), the shapes packages use on them: string and StringBuilder constructors,
 // static methods with overloads (Math.Max), instance methods with out parameters (Dictionary.TryGetValue), generic instances
 // (List<int>.Add, Dictionary<string,int>), properties of structs (DateTime.Year), enum parsing, and a type's members by flags.
 using System;

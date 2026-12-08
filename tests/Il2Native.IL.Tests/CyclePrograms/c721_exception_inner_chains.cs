@@ -1,5 +1,5 @@
 // live: 0
-// Holder keys (docs/design/SHIFT-5.md 2.3): Exception._innerException of a library exception holds only what it was given. A program
+// Holder keys: Exception._innerException of a library exception holds only what it was given. A program
 // exception type whose objects are on a cycle with the work that threw them (Failure.Owner -> Job -> Failure), wrapped in library
 // exceptions kept by a log that lives on, and library exceptions wrapping only library exceptions: each wrapped chain is kept as long as
 // the log keeps it, every job and failure the log does not keep is freed, and the messages and inner chains read back as .NET's.

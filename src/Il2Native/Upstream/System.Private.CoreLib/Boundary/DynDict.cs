@@ -1,4 +1,4 @@
-// The generic dictionaries of shared canonical code (docs/design/SHIFT-4.md 2.1), after NativeAOT's generic dictionaries (dotnet/runtime
+// The generic dictionaries of shared canonical code, after NativeAOT's generic dictionaries (dotnet/runtime
 // src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/DependencyAnalysis/GenericDictionaryNode.cs, DictionaryLayoutNode.cs; the lazy slot
 // fill of System.Private.TypeLoader's GenericDictionaryCell; MIT, (c) .NET Foundation and Contributors): each canonical owner has a layout
 // fixed at compile time (Lower/Dictionaries.cs: its slots, each a type expression of the spec language), and each instance the shared code

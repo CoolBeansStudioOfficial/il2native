@@ -1,5 +1,5 @@
 // live: 0
-// Cycles through multi-dimensional arrays of a struct made at run time (STATUS 13, work/shift-4-md-values): each node holds its Pt[,] and
+// Cycles through multi-dimensional arrays of a struct made at run time: each node holds its Pt[,] and
 // the array's struct element holds the node, a cycle built only by SetValue; others moved by Array.Copy into a second array, cut by
 // Array.Clear, and copied by Clone. Every node's finalizer runs once the arrays go, as in .NET. Then a freed md value array's space is
 // reused by one of another element type and rank.

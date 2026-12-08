@@ -139,7 +139,7 @@ static class ShareConstants
     static readonly int MaxSlots = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_MAX"), out var sm) ? sm : 6;
     /// <summary>A generic family's hidden parameters (its dictionary, as .NET's shared code has one): more than other groups may have.</summary>
     /// (128: a generic method of the program over a dozen collections, p3's Use<T>, takes 39, f687's 88; the hidden
-    /// parameters cost only at the calls, which Pays counts. IL2NATIVE_NO_SHARE_INSTANCES=1: 24, as before piece D.)
+    /// parameters cost only at the calls, which Pays counts. IL2NATIVE_NO_SHARE_INSTANCES=1: 24.)
     static readonly int MaxFamilySlots = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_MAX_FAMILY"), out var smf) ? smf
         : Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_INSTANCES") == "1" ? 24 : 128;
     static int Max(Plan pl) => pl.Members[0].Family != null && s_indirect ? MaxFamilySlots : MaxSlots;

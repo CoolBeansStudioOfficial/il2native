@@ -1,5 +1,5 @@
 // live: 0
-// Loop-free atomic counts (shift 3 piece counts, SHIFT-3.md 2.4.2): strings and arrays of ints are never a cycle group's
+// Loop-free atomic counts: strings and arrays of ints are never a cycle group's
 // member or a part, so their shared counts are one atomic add or sub. Four threads take and drop references to the same
 // shared strings and arrays a hundred thousand times each, through a shared array of slots (loads and stores under the
 // place locks) and through locals; every object is freed exactly once at the end (the leak and heap checks; checked

@@ -1,5 +1,5 @@
 // live: 0
-// Combined delegates copy their first delegate's target (Delegate.WithList, docs/design/SHIFT-5.md 2.2a): a Pipeline holds a
+// Combined delegates copy their first delegate's target (Delegate.WithList): a Pipeline holds a
 // combined Action<int> made of steps over short-lived Stage objects, each pointing at the pipeline that holds it (a cycle through
 // the combined delegate's list and target). The pipelines and their stages are freed when let go; a long-lived Monitor holds a
 // combined Action<int> of its own, of the same type, over itself and a static method.

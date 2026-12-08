@@ -1,5 +1,5 @@
-// PENDING (not run by the suite): Dictionary<string, Point> made at run time over a struct holding a reference (docs/design/SHIFT-4.md
-// piece B's tests). It needs a two-parameter template Dictionary<__Canon,__UniversalCanon>, universal values of generic structs over
+// PENDING (not run by the suite): Dictionary<string, Point> made at run time over a struct holding a reference
+// It needs a two-parameter template Dictionary<__Canon,__UniversalCanon>, universal values of generic structs over
 // __UniversalCanon (Entry<TKey,TValue>, KeyValuePair) and made arrays of them. Today: PlatformNotSupportedException at MakeGenericType.
 // The universal Dictionary code stores, finds, overwrites and removes values whose string field is counted; enumeration copies each pair out.
 using System;

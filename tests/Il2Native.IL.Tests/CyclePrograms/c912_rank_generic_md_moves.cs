@@ -1,5 +1,5 @@
 // live: 0
-// Made md arrays of collapsed ranks without cycles (lead 2026-12-06 203901): references counted through Clone (a whole object's copy), Array.Copy
+// Made md arrays of collapsed ranks without cycles: references counted through Clone (a whole object's copy), Array.Copy
 // within one array both ways (overlapping ranges), Array.Clear of a middle range, Array.Copy between two arrays of the rank, and the reverse; each
 // element's finalizer runs once the arrays go, and every count is right at exit.
 using System;

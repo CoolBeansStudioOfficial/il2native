@@ -1,4 +1,4 @@
-// Cycles through references inside structs (docs/MEMORY-IR.md 5.1's struct-in-slot hubs): a struct field of a class,
+// Cycles through references inside structs (struct-in-slot hubs): a struct field of a class,
 // an array of structs, a dictionary's entries (an array of structs that grows and is cleared), a struct copied over
 // another, and default(T) over one. Each group is let go and its finalizers must all have run once a collection has.
 using System;

@@ -1,5 +1,5 @@
 // split: ]TS.;]Rounds.
-// A compiler-shaped program, driver form (docs/design/SHIFT-5.md 2.5, 2.6), as il2native's own driver is built: a holder keeps one
+// A compiler-shaped program, driver form, as il2native's own driver is built: a holder keeps one
 // compiler at a time and replaces it each round until the facts are stable; each compiler imports bodies, keeps per-round facts and
 // parks a per-round evaluation state in the context's `object` slot while it runs (as IlContext.PreinitState holds the
 // PreinitManager), cleared when the round ends. The context also caches, per method, what the rounds learned, in a Dictionary and a

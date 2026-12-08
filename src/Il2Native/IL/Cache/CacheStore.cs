@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 
 namespace Il2Native.IL.Cache;
 
-/// <summary>The cached queries (docs/design/SHIFT-1.md 3.2): a method's import (piece 2) and its lowered body (piece 3).</summary>
+/// <summary>The cached queries: a method's import (piece 2) and its lowered body (piece 3).</summary>
 public enum QueryKind : byte { Import = 1, Lowered = 3 }
 
 /// <summary>What a store did in one compile (IL2NATIVE_CACHE_STATS=1 prints it).</summary>
@@ -23,7 +23,7 @@ public sealed class CacheStats
         $"cache: {Hits} hits, {Misses} misses, {Puts} puts ({Duplicates} already there), {Uncacheable} uncacheable; read {BytesRead} bytes from {SegmentsLoaded} segments ({BaseSegmentsLoaded} of a read-only base, {SegmentsIgnored} ignored, {DamagedValues} damaged values), wrote {BytesWritten} bytes in {SegmentsWritten} segments, dropped {SegmentsDropped} old segments";
 }
 
-/// <summary>The persistent store (docs/design/SHIFT-1.md 3.3, 4.5): byte keys to byte values, per query kind and tier.
+/// <summary>The persistent store: byte keys to byte values, per query kind and tier.
 ///
 /// Layout: <c>&lt;root&gt;/&lt;ConfigKey.ConfigDirName&gt;/&lt;fw|prog&gt;-&lt;tier hash&gt;/*.seg</c>. A compile reads every
 /// segment's key index of a tier's directory the first time it asks that tier (lazily); a value is read from its file
@@ -104,7 +104,7 @@ public sealed class CacheStore : IDisposable
     public static CacheStore? OpenDefault(string? frameworkDir, ConfigKey config, CacheSettings settings) =>
         Open(CacheSettings.DefaultBases(frameworkDir), settings.Dir, config, settings);
 
-    /// <summary>A store over read-only bases (design-lead-1, shift-1-store 222710): a lookup tries the writable root
+    /// <summary>A store over read-only bases: a lookup tries the writable root
     /// (the overlay) first, then each base in order; Put and the size cap touch only the overlay. A base that does not
     /// exist or cannot be read is skipped silently. <paramref name="writableRoot"/> null: IL2NATIVE_CACHE_DIR, else
     /// <see cref="CacheSettings.DefaultOverlay"/>.</summary>

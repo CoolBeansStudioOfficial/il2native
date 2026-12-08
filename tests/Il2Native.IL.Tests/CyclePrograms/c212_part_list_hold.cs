@@ -1,5 +1,5 @@
 // live: 0
-// A list of parts held from outside holds its owner (MEMORY-IR 5.2, parts held by a List<P>): the owner is let go while a
+// A list of parts held from outside holds its owner (parts held by a List<P>): the owner is let go while a
 // local, an enumerator, a second owner's field or a kept element refers to its list or to what is in it, and the parents of
 // what is kept stay, as under .NET. Nothing is stranded afterwards: owner, list and elements go when the holder does (the live
 // count is checked). Every case also holds an empty list, adds to it and takes from it while held.

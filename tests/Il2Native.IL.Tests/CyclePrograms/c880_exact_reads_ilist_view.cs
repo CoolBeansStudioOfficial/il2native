@@ -1,5 +1,5 @@
 // live: 0
-// B9a (SHIFT-5.md 2.9): an element read through a receiver whose exact type is object[] reads what such an array's elements
+// An element read through a receiver whose exact type is object[] reads what such an array's elements
 // can be, not the covariant join with every narrower array type. The array is filled only through an IList<object> view
 // (set_Item through SZArrayHelper, shared generic code), and that read closes the cycle Holder -> Node -> Holder: the write
 // path must reach the exact read. A narrower Leaf[] beside it gives the covariant join something to drop.

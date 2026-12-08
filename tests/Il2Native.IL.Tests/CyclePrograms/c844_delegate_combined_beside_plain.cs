@@ -1,5 +1,5 @@
 // live: 0
-// B8 (SHIFT-5.md 2.9, C4): two delegate types side by side, one combined (Action<int>: its lists are WithList's) and one never
+// Two delegate types side by side, one combined (Action<int>: its lists are WithList's) and one never
 // combined (Func<int, int>: no list). A Node holds both, each over itself, and a ring of nodes points round; a Hub combines
 // every node's Action<int> and removes some again. The combined one's cycle and the plain one's are both freed with their
 // group; the results, the invocation order and the list lengths are as .NET's.

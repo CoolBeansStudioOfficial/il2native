@@ -12,13 +12,12 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// How lowering reads the method's plan (docs/MEMORY-IR.md 1.2, 2.1, 2.3, 2.7, 4.3, 4.4; the contract agreed for S1
-// row f). Every table left unset reads as the naive lowering, so MethodPlan.Naive lowers byte for byte as before:
+// How lowering reads the method's plan (the contract between the planner and lowering). Every table left unset reads as the naive lowering, so MethodPlan.Naive lowers byte for byte as before:
 // - Own[v] Guaranteed or Trivial: v's local holds no count. Its load (and a cast, a catch value, a phi copy into it)
 //   takes none, and the unwind cleanup does not release it. Counts[load] Elided also means the load takes none.
 // - Counts[Retain/Release] Elided: nothing. Atomic (and Loads' LoadRetain): plain, and only in a program the solution
 //   says is single-threaded (S3 brings the atomic forms); in a threaded one it is an internal error.
-// - Loads[load] Take (shift 2's moves, docs/design/SHIFT-2.md 2.4): an Owned load that takes no count, the slot's moves
+// - Loads[load] Take: an Owned load that takes no count, the slot's moves
 //   into it; Stores[st] InitAfterTake, the take's overwrite: lowered like Init.
 // - an Owned value whose count is held at no operation that can throw (FindUnwindFree): no unwind release, no zeroing.
 // - Stores[st] Init, or Counts[st] Elided: the old value is neither read nor released. Every other store kind is Plain

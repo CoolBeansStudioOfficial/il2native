@@ -1,4 +1,4 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.2, R3): proof 2 is unchanged by the path alias test. Uniqueness is about heap in-degree,
+// Proof 2 is unchanged by the path alias test. Uniqueness is about heap in-degree,
 // not about threads: a borrow of `s_shared.Tag` while a worker overwrites `s_shared.Tag` keeps its count, and a borrow of a
 // field of an object only this thread can reach holds. The worker and the main thread exchange objects under a lock; the
 // sums check that nothing read was freed under the reader.

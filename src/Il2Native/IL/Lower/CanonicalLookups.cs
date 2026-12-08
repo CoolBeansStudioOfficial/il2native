@@ -11,7 +11,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// The lookups of shared canonical code (docs/SPEC.md 6.6), after NativeAOT's generic dictionary lookups (ILCompiler.Compiler GenericDictionaryLookup.cs,
+// The lookups of shared canonical code (SPEC 4.3), after NativeAOT's generic dictionary lookups (ILCompiler.Compiler GenericDictionaryLookup.cs,
 // GenericLookupResult.cs: a type handle, a cast, an allocator, a type's array, each from the generic context): a node of a template's instance method
 // that names a type argument (typeof(T), `o is T`, (T)o, new List<T>(), new T[n]) is lowered to the exact type's id, found from `this` (the object's
 // exact type, seen as an instance of the method's own definition) by evaluating the node's type expression over that instance's arguments

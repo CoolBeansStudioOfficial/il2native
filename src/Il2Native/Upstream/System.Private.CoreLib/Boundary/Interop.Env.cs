@@ -1,4 +1,4 @@
-// il2native: System.Native's environment and command line (SPEC section 8: every module gets the platform .NET's browser
+// il2native: System.Native's environment and command line (SPEC section 10: every module gets the platform .NET's browser
 // target gets: environment variables, as the host gives them). The host writes the block ("name=value", each ended by a
 // zero byte, UTF-8) and the arguments (a string block); Environment reads the block once, as upstream's Unix code does
 // with environ.

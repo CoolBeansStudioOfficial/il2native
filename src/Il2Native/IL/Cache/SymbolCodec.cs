@@ -12,12 +12,12 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Cache;
 
-/// <summary>The invalidation tier of a cached computation (docs/design/SHIFT-1.md 2): keyed by the framework's content
+/// <summary>The invalidation tier of a cached computation: keyed by the framework's content
 /// hash, or by the program's.</summary>
 public enum Tier : byte { Framework, Program }
 
-/// <summary>A type-system entity as bytes that mean the same in another compile of the same inputs
-/// (docs/design/SHIFT-1.md 4.1): module MVID + metadata row for definitions; the definition plus encoded instantiation
+/// <summary>A type-system entity as bytes that mean the same in another compile of the same inputs:
+/// module MVID + metadata row for definitions; the definition plus encoded instantiation
 /// for instances; a tag plus stable parts for compiler-made methods (ArrayMethod, reflection thunks). An entity with no
 /// stable form throws <see cref="CacheUnsupportedException"/> when written; bytes that name nothing in this compile
 /// throw <see cref="CacheFormatException"/> when read. Thread-safe (parallel lowering writes from several threads).</summary>

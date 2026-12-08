@@ -19,7 +19,7 @@ namespace Il2Native.Runtime
         [Intrinsic] internal static extern void ClearElements(Array a, int index, int length, int size);
         /// <summary>Stores the struct at `src` (its bytes, the element type's) into the element at `addr` when the array's elements are
         /// slots a cycle can close through (a groups build, Lower/Groups.cs CopyAssignFn): each reference counted, linked as the store it is
-        /// and the old one unlinked (MEMORY-IR 5.3), then the other bytes. False, nothing done, for any other array: a plain copy is right.</summary>
+        /// and the old one unlinked, then the other bytes. False, nothing done, for any other array: a plain copy is right.</summary>
         [Intrinsic] internal static extern bool AssignElement(Array a, int addr, int src);
         /// <summary>Tells the compiler that elements are read as objects: every array's element type is boxed somewhere.</summary>
         [Intrinsic] internal static extern void BoxesElements();

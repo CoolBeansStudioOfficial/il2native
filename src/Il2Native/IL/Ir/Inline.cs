@@ -9,7 +9,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Ir;
 
-/// <summary>The IR inliner (docs/MEMORY-IR.md 3.7), after the solve, on planned bodies. S1 agent d's file (with
+/// <summary>The IR inliner, after the solve, on planned bodies (with
 /// Memory/Canon.cs).
 ///
 /// How a step works:
@@ -26,7 +26,7 @@ namespace Il2Native.IL.Ir;
 /// inlined into itself.
 ///
 /// What keeps behaviour identical:
-///   - Stack traces (SPEC 6.3). They are frames from the PDB (Lower/DebugInfo.cs), and lowering has no per-node
+///   - Stack traces (SPEC 4.2). They are frames from the PDB (Lower/DebugInfo.cs), and lowering has no per-node
 ///     inline scope yet. So a callee is inlined only when a trace can never show its frame, or when no exception can
 ///     leave it and nothing in it can take a trace. The first case is a hidden frame: [StackTraceHidden] on it or a
 ///     type around it, or a type of Il2Native.Runtime. The second case means it makes no call that may throw, and has
@@ -73,7 +73,7 @@ namespace Il2Native.IL.Ir;
 ///   - IL2NATIVE_INLINE_NULL_BREAK=1: ignores callvirt's null rule (a call on null runs the callee's first effects).</summary>
 public static class Inline
 {
-    /// <summary>The size budget in IR nodes (the old front end's figure: FINISH.md stream K); a target.</summary>
+    /// <summary>The size budget in IR nodes (the old front end's figure); a target.</summary>
     public const int Budget = 24;
 
     const int MinGrowth = 64;

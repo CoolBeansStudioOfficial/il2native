@@ -9,10 +9,10 @@ using Il2Native.Wasm;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Shift 1 piece 5b (docs/design/SHIFT-1.md 3.4, 4.3), group `parallel`, tests 545-547: SymbolLog's buffering
+/// <summary>Group `parallel`, tests 545-547: SymbolLog's buffering
 /// (stand-ins, ApplyTo in request order, Patch failing loudly) and LoweringWaves (a wave's module state and bodies equal
 /// the serial loop's; growth of a guarded set is reported and counted), on a fake compiler (Book) and a fake lowering that
-/// makes every kind of request. Nothing here touches IlCompiler: the waves have no caller until shift 6's one lowering.</summary>
+/// makes every kind of request. Nothing here touches IlCompiler: the waves have no caller until one lowering.</summary>
 static class WaveChecks
 {
     public static void Run(Checks c, string fw)

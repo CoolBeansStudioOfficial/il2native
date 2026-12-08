@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- il2native compiled by NativeAOT-LLVM to WebAssembly (browser-wasm, linked by Emscripten 3.1.56): the build SPEC 13's
-       proof 3 compares the self-hosted compiler with (docs/SELFHOST-IL.md, tools/selfhost-naot.mjs). The sources are
+  <!-- il2native compiled by NativeAOT-LLVM to WebAssembly (browser-wasm, linked by Emscripten 3.1.56): the build SPEC 16's
+       proof 3 compares the self-hosted compiler with (tools/selfhost-naot.mjs). The sources are
        src/Il2Native.Cli's, src/Il2Native/IL's and src/Il2Native/Wasm's, compiled for net10.0: NativeAOT-LLVM's packages
        (dotnet-experimental) exist for 10.0 only. The module reads and writes the host's files directly (NODERAWFS). -->
   <PropertyGroup>

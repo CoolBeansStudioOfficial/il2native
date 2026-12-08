@@ -1,5 +1,5 @@
 // live: 0
-// FieldInfo.SetValue of a struct field that holds a reference (lead 230647: every runtime path that writes a struct with references into a slot
+// FieldInfo.SetValue of a struct field that holds a reference (every runtime path that writes a struct with references into a slot
 // that may be a group's member links each reference): a holder's struct field set by reflection to a value whose node holds the holder, a cycle
 // built only through FieldInfo.SetValue; then a class field and a struct field of a boxed struct set the same way. Every finalizer runs, as in .NET.
 using System;

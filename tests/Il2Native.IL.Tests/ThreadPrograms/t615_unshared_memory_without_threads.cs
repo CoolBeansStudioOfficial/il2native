@@ -1,6 +1,6 @@
 // live: 1
 // A program that starts no thread: compiled once, as the build without threads, whose memory is unshared under
-// IL2NATIVE_UNSHARED_MEMORY=1 (lead DECISION, shift 3 piece counts). Everything that waits or synchronizes still works
+// IL2NATIVE_UNSHARED_MEMORY=1. Everything that waits or synchronizes still works
 // and executes no memory.atomic.wait (which traps on unshared memory): Interlocked, Volatile, a lock, Monitor.Wait with
 // a timeout (nobody pulses: it times out), Thread.Sleep, SpinWait, a ManualResetEventSlim already set, Lazy<T>. (The one live
 // object at the end is the lambda's cached closure class, which a static holds.)

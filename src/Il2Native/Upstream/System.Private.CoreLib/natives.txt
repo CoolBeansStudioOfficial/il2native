@@ -1,9 +1,9 @@
-# il2native: the native libraries and internal calls that CoreLib's runtime serves (docs/CORELIB.md section 7).
+# il2native: the native libraries and internal calls that CoreLib's runtime serves.
 # Tab-separated. Types are metadata names (Namespace.Type, nested after '/'); every target is a static method of
 # System.Private.CoreLib.
 #   library<TAB><module name>                        a library the runtime provides (a P/Invoke into it with no row
 #                                                    below throws EntryPointNotFoundException; one into a library
-#                                                    named nowhere throws DllNotFoundException: SPEC 8)
+#                                                    named nowhere throws DllNotFoundException: SPEC 9)
 #   pinvoke<TAB><module name><TAB><entry point><TAB><target type><TAB><target method>
 #   internalcall<TAB><assembly><TAB><declaring type><TAB><method><TAB><target type><TAB><target method>
 library	libSystem.Native

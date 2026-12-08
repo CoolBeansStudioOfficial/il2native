@@ -1,4 +1,4 @@
-// Arm counts (docs/design/SHIFT-2.md 2.4, piece moves): a borrowed phi with a null arm whose one use is a store that
+// Arm counts: a borrowed phi with a null arm whose one use is a store that
 // takes a count, `Label = c ? words[i] : null` (frames bigdrop's Item), is Owned instead: the borrowed arm is counted on
 // its edge and the null arm counts nothing, where the store counted on every pass. The words are made at run time (not
 // literals), the items outlive the array they were read from, and are read after it is dropped. A literal arm and a

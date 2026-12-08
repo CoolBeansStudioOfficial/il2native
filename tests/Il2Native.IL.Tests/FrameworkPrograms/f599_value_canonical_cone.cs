@@ -1,7 +1,7 @@
-// f599: shared code over value types (shift 2, the canonical cone; case __UniversalCanon). __UniversalCanon is a value type to the
+// f599: shared code over value types (the canonical cone; case __UniversalCanon). __UniversalCanon is a value type to the
 // type system (base System.ValueType), so its cone was empty too. Universal sharing is off on main (IlContext.SupportsUniversalCanon),
 // and value instances cannot be made by reflection, so these instantiations
-// are named and stay exact here; the program pins the shapes that become Work<__UniversalCanon> once shift 4 shares them:
+// are named and stay exact here; the program pins the shapes that become Work<__UniversalCanon> once instances share code:
 // `o is T`, `(T)o`, a constrained call on a T whose target writes a static the caller reads again, and List<T>/T[] of the values.
 using System;
 using System.Collections.Generic;

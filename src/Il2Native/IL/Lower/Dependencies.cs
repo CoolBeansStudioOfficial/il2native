@@ -8,7 +8,7 @@ using Il2Native.IL.Reach.Dataflow;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
-// What lowering needs, declared to the whole-program fixed point (docs/design/SHIFT-6.md 2.4, 2.5, 3.3, 6.2), after
+// What lowering needs, declared to the whole-program fixed point, after
 // NativeAOT's scanner/codegen split (dotnet/runtime src/coreclr/tools/aot/ILCompiler: ILScanner declares every dependency
 // codegen will have, and codegen's requests are checked against the scanner's result; MIT, (c) .NET Foundation and
 // Contributors). il2native's code, written to that design:
@@ -48,7 +48,7 @@ sealed class FinalView(Result r) : IFactView
     public bool IsMarked(DepNode n) => r.IsMarked(n);
 }
 
-/// <summary>What each node's lowering will ask for that the IR's summaries do not show (docs/design/SHIFT-6.md 2.4), beside
+/// <summary>What each node's lowering will ask for that the IR's summaries do not show, beside
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
@@ -56,7 +56,7 @@ sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
-/// <summary>The runtime helpers an import's IR shape makes lowering call (the facet of docs/design/SHIFT-6.md 3.1 for needs):
+/// <summary>The runtime helpers an import's IR shape makes lowering call:
 /// the union over every import of the method, so the method's processing stays monotone when a later import's shape (under
 /// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
 sealed class ShapeFacet(IlCompiler c) : IImportFacet
@@ -97,7 +97,7 @@ public sealed partial class IlCompiler
     static readonly string? s_flowCheck = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_CHECK");
     static readonly string? s_requireLog = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_REQUIRE_LOG") is { Length: > 0 } rl ? rl : null;
 
-    /// <summary>Lowering's check (docs/design/SHIFT-6.md 2.4, 3.3): the node a request maps to must be marked.</summary>
+    /// <summary>Lowering's check: the node a request maps to must be marked.</summary>
     internal void Require(DepNode n, string what)
     {
         if (_flow == null || _flow.IsMarked(n) || !_flowMissed.Add(n)) return;
@@ -124,7 +124,7 @@ public sealed partial class IlCompiler
         return "(gen " + string.Join(" < ", names) + ")";
     }
 
-    /// <summary>What lowering of a node will ask for that the IR does not show (docs/design/SHIFT-6.md 2.4). The node's
+    /// <summary>What lowering of a node will ask for that the IR does not show. The node's
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
     internal void LoweringNeeds(DepNode n, IFactView facts, IDepSink sink)
     {
@@ -197,8 +197,8 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A marked instance method whose receiver is Top at the fixed point: no way in passes a value for `this`
-    /// (a call on null passes Null, a callvirt on null throws in its caller), so its body cannot run (DECISION 20261206-004830,
-    /// with core's half: MethodSource imports it only once `this` descends).</summary>
+    /// (a call on null passes Null, a callvirt on null throws in its caller), so its body cannot run
+    /// (with core's half: MethodSource imports it only once `this` descends).</summary>
     bool NoReceiver(MethodDesc m) => s_noReceiverTrap && _flow != null && !m.Signature.IsStatic && _flow.IsMarked(new MethodNode(m))
         && _flow.Value(new Cell('a', m, 0)).State == Val.S.Top;
     /// <summary>Off until core's half is in (every way in contributes `this`, Result.NoReceiver): read from the cell alone it is
@@ -241,7 +241,7 @@ public sealed partial class IlCompiler
         "ArenaArrayCopy", "ArenaArrayClear", "ArenaLink", "ArenaUnlink", "ArenaLinkAt", "ArenaUnlinkAt", "ArenaPin", "ArenaPinElements", "ArenaLinkFresh",
         "ArenaUnlinkFresh", "ArenaMove", "ArenaLinkDependent", "ArenaUnlinkDependent", "ArenaRetainSlow", "ArenaReleaseSlow", "LinkSite"];
 
-    /// <summary>The plan's helper families the solve picked (docs/design/SHIFT-6.md 2.5): roots of the engine after the solve.</summary>
+    /// <summary>The plan's helper families the solve picked: roots of the engine after the solve.</summary>
     IEnumerable<DepNode> PlanKeys()
     {
         if (Groups.Any) yield return new KeyNode(PlanGroups);
@@ -278,7 +278,7 @@ public sealed partial class IlCompiler
         return null;
     });
 
-    /// <summary>What an import's IR shape makes lowering ask for (the facet of docs/design/SHIFT-6.md 3.1 for needs): the runtime
+    /// <summary>What an import's IR shape makes lowering ask for: the runtime
     /// helpers FunctionLowering and the rt.* parts call for its operations. Conservative where lowering's choice depends on a
     /// fact it reads later (a null or bounds check lowering may drop): declaring more costs size, never soundness.</summary>
     internal List<(DepNode, string)> ShapeNeeds(Il2Native.IL.Ir.Body b)
@@ -361,7 +361,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>IL2NATIVE_DATAFLOW=1: the program reached by the dataflow engine (Reach/Dataflow), lowered once over its final
-    /// facts; the memory solve's late needs resume the engine (docs/design/SHIFT-6.md 2.5).</summary>
+    /// facts; the memory solve's late needs resume the engine.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     byte[] CompileDataflow(MethodDesc? entry)
     {
@@ -385,7 +385,7 @@ public sealed partial class IlCompiler
         if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
         src.Facets.Add(new ShapeFacet(x));
         var sources = new List<IDependencySource> { src, new LoweringNeedsSource(x) };
-        // (reflection's sources and facet, SHIFT-6.md 6.5: what reflection asks of a type is part of the fixed point lowering reads;
+        // (reflection's sources and facet: what reflection asks of a type is part of the fixed point lowering reads;
         // IL2NATIVE_NO_DATAFLOW_REFLECTION=1: not)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATAFLOW_REFLECTION") != "1")
         {
@@ -428,7 +428,7 @@ public sealed partial class IlCompiler
                 else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
             // (the seeds with a caller the solver's reach doesn't see: a live edge into them that isn't one the reach makes too (a root,
             // lowering's late imports and plan keys, reflection, lowering's needs, a replacement: MethodSource.ReachFinds). They stay
-            // external roots of lowering's solve, unknown arguments, even when the reach finds them; design-lead-5 005930)
+            // external roots of lowering's solve, unknown arguments, even when the reach finds them)
             c._externalSeeds = [];
             foreach (var (_, to, why) in r.LiveEdges)
                 if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
@@ -468,7 +468,7 @@ public sealed partial class IlCompiler
                 // nothing constructed are constructed, and are roots below)
                 c.BoxFromIdRound();
                 c._solver!.Report();
-                // (B11d (lead 005148): the types lowering constructed for boxes from type ids are roots the engine resumes from, so
+                // (B11d: the types lowering constructed for boxes from type ids are roots the engine resumes from, so
                 // that the next lowering reaches, solves and dispatches them as constructed; Solver.RequestRound asked for it)
                 // (the old compiler's RequestRound is satisfied by this resume: the next lowering is a fresh compiler)
                 // (a type lowering constructed that the fixed point did not mark is a root of the same resume, so that the engine
@@ -551,7 +551,7 @@ public sealed partial class IlCompiler
         }
     }
 
-    /// <summary>The engine's resumes after the memory solve (docs/design/SHIFT-6.md 2.5: zero or one expected).</summary>
+    /// <summary>The engine's resumes after the memory solve.</summary>
     const int MaxResumes = 4;
     static readonly bool s_noHelperMissResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HELPER_MISS_RESUME") == "1";
 
@@ -573,7 +573,7 @@ public sealed partial class IlCompiler
                     string.Join(" | ", shown) + $"\t{c.DataflowTraps}"]);
         if (all.Count == 0) return;
         var text = string.Join("\n", listed);
-        if (DataflowCheck == "1") throw new InvalidOperationException($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark ({misses.Count} by marked code or generated parts; docs/design/SHIFT-6.md 2.4):\n{text}");
+        if (DataflowCheck == "1") throw new InvalidOperationException($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark ({misses.Count} by marked code or generated parts):\n{text}");
         Console.Error.WriteLine($"dataflow: lowering asked for {all.Count} nodes the fixed point did not mark, {misses.Count} by marked code or generated parts{(DataflowCheck == "log" ? ":\n" + text : "")}");
     }
 

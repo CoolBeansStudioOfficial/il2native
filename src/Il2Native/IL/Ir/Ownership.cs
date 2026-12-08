@@ -111,7 +111,7 @@ public static class Ownership
     /// Phis of addresses are not followed: an address carried around a loop does not keep its object; phis of byref-like
     /// values (spans) are.</summary>
     /// <summary>Bases a call's result has besides its operands: the replaceable object its callee's address points into, read
-    /// again after the call by the plan (Memory/Plan.cs's reloads, docs/MEMORY-IR.md 7.4).</summary>
+    /// again after the call by the plan (Memory/Plan.cs's reloads).</summary>
     internal static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, List<Node>> ExtraBases = new();
 
     internal static void FindBases(Body body, Info info)

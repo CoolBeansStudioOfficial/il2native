@@ -1,4 +1,4 @@
-// A thread of a module run in a browser (SPEC section 9: the toolchain in a Web Worker; section 4.5: threads are
+// A thread of a module run in a browser (SPEC section 14: the toolchain in a Web Worker; section 6: threads are
 // instances on one shared memory). The page (host/web/run-module.mjs) starts one worker in the role "main", which
 // runs the module's entry and blocks as a thread may, and a pool in the role "thread": a browser starts a worker
 // only from an event loop that is free, and a module's thread that asks for another is not, so the pool is made by

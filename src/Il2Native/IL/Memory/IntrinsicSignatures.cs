@@ -6,7 +6,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>What an intrinsic may write (its contribution to a caller's Mods, docs/MEMORY-IR.md 2.8, 4.1).</summary>
+/// <summary>What an intrinsic may write (its contribution to a caller's Mods).</summary>
 public enum IntrinsicWrites : byte
 {
     /// <summary>Nothing a program key names: a pure value, a constant, a table lookup, a count word or another
@@ -25,7 +25,7 @@ public enum IntrinsicWrites : byte
     /// <summary>A raw clear of memory that holds no counted reference (SpanHelpers.ClearWithoutReferences: its callers
     /// call it only when RuntimeHelpers.IsReferenceOrContainsReferences, which lowering answers with Kinds.Counted, or
     /// ObjectHasReferences says so): it writes no key a borrow, a persistent static or a type set reads, since those
-    /// are all of counted references. The trust boundary: docs/TRUST-BOUNDARY.md. IL2NATIVE_NO_CLEAR_NO_REFS=1: Wild.</summary>
+    /// are all of counted references. IL2NATIVE_NO_CLEAR_NO_REFS=1: Wild.</summary>
     NoReferences,
 }
 
@@ -34,8 +34,8 @@ public enum IntrinsicWrites : byte
 /// result is owned as the lowering case leaves it.</summary>
 /// <param name="Writes">The keys it may write itself.</param>
 /// <param name="Releases">It may release a reference (rt.release, a range release, an unlink): a destroy can run,
-/// so its Mods include the program's release effects (3.6).</param>
-/// <param name="Cheap">Not a further call for the call rule (4.3, Q8): it runs no program code and does not wait.
+/// so its Mods include the program's release effects.</param>
+/// <param name="Cheap">Not a further call for the call rule (Q8): it runs no program code and does not wait.
 /// A releasing intrinsic is cheap only when no release can run program code (no finalizer, no weak-handle
 /// table).</param>
 /// <param name="Returns">It can return (false: Rt.Unreachable, Rt.Rethrow: a dead end or a throw).</param>
@@ -45,7 +45,7 @@ public readonly record struct IntrinsicSignature(IntrinsicWrites Writes, bool Re
     public static readonly IntrinsicSignature Unknown = new(IntrinsicWrites.Wild, true, false);
 }
 
-/// <summary>The hand table of the compiler's intrinsics (docs/CORELIB-INTRINSICS.md): the methods marked
+/// <summary>The hand table of the compiler's intrinsics: the methods marked
 /// <c>[Il2Native.Runtime.Intrinsic]</c>, keyed as <c>IlCompiler.TryIntrinsic</c> dispatches them ("Type.Method"), the
 /// upstream methods <c>IlCompiler.TryUpstreamIntrinsic</c> replaces by name (Runtime2.cs's list, keyed by full type
 /// name), and Activation.cs's RuntimeType cases. Each entry states what the lowering case at IlCompiler.cs:660-904
@@ -74,7 +74,7 @@ public static class IntrinsicSignatures
         return d;
     }
 
-    /// <summary>The [Il2Native.Runtime.Intrinsic] methods (CORELIB-INTRINSICS.md 1A), plus Rt.TypeNameById
+    /// <summary>The [Il2Native.Runtime.Intrinsic] methods, plus Rt.TypeNameById
     /// (IlCompiler.cs:892), keyed "Type.Method" (all overloads of a name share one case, as in TryIntrinsic).</summary>
     static readonly Dictionary<string, IntrinsicSignature> s_il2native = Table(
         // ---- Mem (19): loads, size and grow are pure; stores, copy and fill write raw memory
@@ -186,7 +186,7 @@ public static class IntrinsicSignatures
     public static bool IsRawBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t && t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset";
 
     /// <summary>The block copies and fills whose first argument is the destination (Unsafe.CopyBlock, InitBlock, Copy;
-    /// SpanHelpers.Memmove, memset): SHIFT-2 wiring (1) places them by that address (MethodSummary.RawTargetOf).</summary>
+    /// SpanHelpers.Memmove, memset): they are placed by that address (MethodSummary.RawTargetOf).</summary>
     public static bool IsBlockWrite(MethodDesc m) => m.OwningType is MetadataType { } t
         && (t.GetNamespace() == "System.Runtime.CompilerServices" && t.GetName() == "Unsafe" && m.GetName() is "Copy" or "CopyBlock" or "CopyBlockUnaligned" or "InitBlock" or "InitBlockUnaligned"
             || t.GetNamespace() == "System" && t.GetName() == "SpanHelpers" && m.GetName() is "Memmove" or "memmove" or "memset");
@@ -206,7 +206,7 @@ public static class IntrinsicSignatures
         return (own ? s_il2native : s_upstream).ContainsKey(key);
     }
 
-    /// <summary>An intrinsic call is not a further call for the call rule (4.3): cheap, and its releases cannot run
+    /// <summary>An intrinsic call is not a further call for the call rule: cheap, and its releases cannot run
     /// program code.</summary>
     public static bool IsCheap(MethodDesc m, bool releasesRunCode)
     {
@@ -259,7 +259,7 @@ public static class IntrinsicSignatures
         if (s.Writes == IntrinsicWrites.Wild && !s.Releases && m.OwningType is MetadataType { } mt && mt.GetName() == "Mem" && PrivateKey(caller) is { } pk)
             return new KeySet(solution.Pool.Of(solution.Keys.Intern(pk)), false);
         // (Rt.Release(o) and Rt.ReleaseElements<T>: the solve's release nodes already count what they release, by the
-        // operand's static type and by T (Solver.ReleasedTypes, MEMORY-IR 3.6), so their own effects add nothing.
+        // operand's static type and by T (Solver.ReleasedTypes), so their own effects add nothing.
         // That holds while every such operand is a counted value of a released type, not an object made from an address
         // with a narrower type: ProgramSolution.ReleaseViolations checks it in every solve with IL2NATIVE_VERIFY=1, and
         // SolverChecks on every body of its programs. IL2NATIVE_NO_RELEASE_NODES_FOR_INTRINSICS=1: All, as before)

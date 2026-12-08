@@ -1,4 +1,4 @@
-// The side table of made value arrays (shift 4 piece C step 2; lead 2026-12-06 215441): an empty array, one element, a large array (20,000
+// The side table of made value arrays: an empty array, one element, a large array (20,000
 // elements of 12 bytes); hundreds of arrays alive at once over several element types (the table grows), freed in an order unlike their
 // making (entries removed from the middle of runs); then each freed array's space taken again by an array of another element type, whose
 // GetType() and elements are its own; growth by doubling through `new T[n]` in universal code; a clone of a clone.

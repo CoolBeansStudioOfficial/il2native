@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern (c730) with delegates on both sides (docs/design/SHIFT-5.md 2.4): the type system resolves its base types lazily
+// The work pattern (c730) with delegates on both sides: the type system resolves its base types lazily
 // through delegates that capture type-system objects; the work side keeps callbacks and closures that capture the context, the
 // type system and the work objects themselves (a node's closure that refers to its node: a cycle through a delegate).
 using System;

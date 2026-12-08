@@ -1,5 +1,5 @@
 // live: 0
-// Address sites (shift 2, Memory/AddressSites.cs): a generic struct's method (Cell<T>.Set, not inlined) for two reference type
+// Address sites (Memory/AddressSites.cs): a generic struct's method (Cell<T>.Set, not inlined) for two reference type
 // arguments, each called on a local (a frame) and on a heap field of a different holder, where the stored value refers back
 // to its holder (a cycle each). The calls are keyed by the method they name, as the type sets' address parameters are, so a
 // shared body's callers are the calls that name it. IL2NATIVE_ADDRESS_SITES_BREAK=1: the cycles leak.

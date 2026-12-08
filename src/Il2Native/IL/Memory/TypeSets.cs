@@ -7,11 +7,11 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Per-key TypeSets (docs/MEMORY-IR.md 2.6): the exact constructed types a value, a parameter, a method's
+/// <summary>Per-key TypeSets: the exact constructed types a value, a parameter, a method's
 /// result, an instance field, a static, an array element or a ref slot can hold, as a flow-insensitive,
 /// context-insensitive least fixed point over the bodies the reach phase holds. A set past <see cref="Cap"/> types, or
 /// one the solve cannot see all the sources of, is Top: unknown, read as today's cone of the static type. Every set only
-/// grows, so the result does not depend on the order methods are visited in (3.1, 3.5).
+/// grows, so the result does not depend on the order methods are visited in.
 /// <para>Open (Top) by rule, because stores the IR does not show may write them:</para>
 /// <list type="bullet">
 /// <item>the parameters of a method something outside the IR can call: a root of the reach phase (the entry, the
@@ -129,7 +129,7 @@ public sealed partial class ProgramSolution
     /// - stelem and stelem.ref through any such view (an Elem key of a type e casts to);
     /// - ldelema then a store through the ref (ref locals, `ref a[i]`), Span&lt;T&gt;/Memory&lt;T&gt; and MemoryMarshal over the array,
     ///   IList&lt;T&gt;.set_Item through SZArrayHelper and CopyTo: their stores are Slot or Elem keys of a type e casts to
-    ///   (a Slot key in either cast direction once work/shift-5-slot-views is in: ViewOfExactElements);
+    ///   (a Slot key in either cast direction: ViewOfExactElements);
     /// - Array.Copy, Array.SetValue: the array model writes the element key of each array type the target can be, or
     ///   Elem(object) when its set is unknown (ModelSetBoxed, the copy model), both kept; Unsafe.As and other reinterpretations:
     ///   ReinterpretAliases; raw stores: RawRefStore and the escaped keys make the read the key's (ReadElemsExact joins
@@ -277,7 +277,7 @@ public sealed partial class ProgramSolution
         return l;
     }
 
-    // The delegates (MEMORY-IR 5.5, tracked as NativeAOT tracks ldftn targets): per exact delegate type, the methods its creation sites
+    // The delegates (tracked as NativeAOT tracks ldftn targets): per exact delegate type, the methods its creation sites
     // name. A delegate's Invoke returns what those methods return (Value, below), over the receiver's exact types. A type with a
     // creation the sites do not show (a newobj of a pointer that is no ldftn or ldvirtftn), or any delegate made by reflection
     // (CreateDelegate, a function pointer's delegate, the object-array thunks), is unknown: its Invoke's result is Top, as before.
@@ -490,7 +490,7 @@ public sealed partial class ProgramSolution
         return init;
     }
 
-    // ---- the frozen read view (docs/design/SHIFT-5.md 8: a request of shift 1's parallel lowering). After FreezeReads, the reads of
+    // ---- the frozen read view (a request of the parallel lowering). After FreezeReads, the reads of
     // what a key holds (HoldsSet, ElementsHoldExactSet, and FieldHolds, ElementsHold, ElementsHoldExact, Holds through them) make no
     // variable, no alias list and no slot-like key: an existing variable is looked up, a key that is none gets InitOf, and the slot-like
     // keys that may alias it are those of the frozen state. Each answer is memoised per key; the first computation of a key is under a
@@ -748,7 +748,7 @@ public sealed partial class ProgramSolution
     /// through references the solve cannot place, the Slot keys. From now on its reads see the Slots' stores and the
     /// Slot reads see its stores. IL2NATIVE_NO_FIELD_ESCAPES=1: every field and static is taken as escaped (the rule
     /// before: a field's read saw every Slot's stores of a type it can hold).
-    /// B9 rule 1 (SHIFT-5.md, design-lead-5 005251): element keys escape the same way (IL2NATIVE_NO_ELEM_ESCAPES=1: not). Every way an
+    /// B9 rule 1 (design-lead-5 005251): element keys escape the same way (IL2NATIVE_NO_ELEM_ESCAPES=1: not). Every way an
     /// element address is made or moves, followed (the address set keeps Elem(e)) or escaping Elem(e) at the operand:
     ///   followed: ldelema and stelem/ldelem (AddrOf's element case); MemoryMarshal.GetArrayDataReference and the array-model
     ///     intrinsics (Elem keys); Unsafe.As/AsRef over an element ref (a forward); a ref stored into a ref field (Span's and
@@ -1043,7 +1043,7 @@ public sealed partial class ProgramSolution
         _ => null,
     };
 
-    // ---- holder keys (docs/design/SHIFT-5.md 2.3, 3.3). A reference field of a class that more than one constructed type holds is
+    // ---- holder keys. A reference field of a class that more than one constructed type holds is
     // split by the holder's exact type: a store x.f = v writes the key (f, h) for each exact type h x may be (the wild key when x's set
     // is unknown), and a read x.f reads those of x's set joined with the wild key, so the groups' hub of (f, h) holds only what was
     // stored into the f of an h. A method's own-parameter stores (this.f = p: a constructor, a setter, an Init method) are applied at
@@ -1515,8 +1515,7 @@ public sealed partial class ProgramSolution
     static readonly bool s_noRawStores = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RAW_STORES") == "1";
     readonly Dictionary<MethodDesc, string?> _rawStores = new();
 
-    /// <summary>A method's [Il2Native.Runtime.RawStores] contract ("elements", "frame"), or null (docs/TRUST-BOUNDARY.md: the
-    /// methods that carry one).</summary>
+    /// <summary>A method's [Il2Native.Runtime.RawStores] contract ("elements", "frame"), or null..</summary>
     string? RawStoresOf(MethodDesc m)
     {
         if (_rawStores.TryGetValue(m, out var r)) return r;
@@ -1875,7 +1874,7 @@ public sealed partial class ProgramSolution
     /// <summary>The parameters a method may return as they came in (the leaves of its Ret operands that are Arg nodes, through phis),
     /// or null: none, or the method is not analyzed (a call's result is then the method's return set). The rest of what it returns is
     /// its RetOther variable (Ret, index 1). A call's result is the actual arguments' sets for these parameters (this call's, not every
-    /// caller's) and what the method returns of its own: the one-call-site context of docs/MEMORY-IR.md 6.3 where the result is a
+    /// caller's) and what the method returns of its own: the one-call-site context where the result is a
     /// parameter. IL2NATIVE_NO_PASS_THROUGH=1: off.</summary>
     int[]? PassThrough(MethodDesc m)
     {

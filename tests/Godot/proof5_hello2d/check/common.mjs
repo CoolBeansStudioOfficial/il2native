@@ -34,7 +34,7 @@ export function run(cmd, args, opts = {}) {
   return r.status;
 }
 
-/** The self-hosted compiler (SPEC section 9): IL2NATIVE_SELF, or the toolchain `node tools/proof5.mjs toolchain` makes
+/** The self-hosted compiler (SPEC 14): IL2NATIVE_SELF, or the toolchain `node tools/proof5.mjs toolchain` makes
  * (tests/out/proof5/toolchain.wasm, Godot's source generators compiled in), or tests/out/self2/il2native.wasm here or,
  * from a git worktree, in the main checkout (without the generators: the game does not build with it). */
 export function selfHosted() {

@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 // The implementation parts of a library's `[LibraryImport]` partial methods that il2native's boundary
-// (<upstream-dir>/<Library>/Boundary) does not implement. The module has no native libraries (SPEC section 8), so each
+// (<upstream-dir>/<Library>/Boundary) does not implement. The module has no native libraries (SPEC section 9), so each
 // is marked with the capability it needs: reaching one is a build error naming it, never a silent stub. Written to
 // <upstream-dir>/<Library>/Generated/Interop.Unavailable.g.cs.
 static class Externs

@@ -1,4 +1,4 @@
-// The frames of shared exact instances (docs/design/SHIFT-4.md 2.4, piece D): instances of a generic class and of a generic method
+// The frames of shared exact instances: instances of a generic class and of a generic method
 // over several reference types share one body, and an exception thrown inside it, and Environment.StackTrace taken there, name the
 // frames as .NET does (a generic type's method without its arguments, a generic method with its parameters: Run[T]), with the
 // lines of the shared body. Only the program's frames are printed (the library's below Main differ between hosts).

@@ -1,4 +1,4 @@
-// Values (docs/design/SHIFT-6.md 6.3, tests 770-771): a return through a chain of nine calls, each with an effect (so no
+// Values: a return through a chain of nine calls, each with an effect (so no
 // call is pure and folded on its own). The whole-program engine carries the constant through the return cells, so the
 // error path behind the check (FailA) is never reached. Its twin, B, has a return that depends on the input, so FailB is
 // kept and taken, as in .NET.

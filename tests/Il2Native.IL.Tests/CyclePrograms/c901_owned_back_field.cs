@@ -1,5 +1,5 @@
 // live: 0
-// A back field that is no part (the Owned store's negative, docs/design/SHIFT-2.md 2.5): each node has two children and
+// A back field that is no part (the Owned store's negative): each node has two children and
 // two counted fields that point up (Owner and Prev, so no part pair), set before the node is stored into its parent.
 // The node is detached at the store and the container is reached by owning steps, but the node already refers to the
 // container: a cycle through a counted back field, which no Owned case may take as acyclic. The tree is dropped and

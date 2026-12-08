@@ -3,10 +3,10 @@ using Il2Native.IL.Reach.Dataflow;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>The whole-program fixed point's engine (Reach/Dataflow/Engine.cs, docs/design/SHIFT-6.md 2) on small graphs
+/// <summary>The whole-program fixed point's engine (Reach/Dataflow/Engine.cs) on small graphs
 /// made of text nodes, with no program: the shapes that the rounds could not handle and the engine's own guarantees.
 /// <list type="bullet">
-/// <item>a web entered only through a fact its own code produces is never marked (SIZE-HELLO.md 9's formatting web);</item>
+/// <item>a web entered only through a fact its own code produces is never marked;</item>
 /// <item>a chain of twelve facts, one per callee, settles in one run (the rounds needed one round per link);</item>
 /// <item>a conditional dependency (a slot used and a type constructed) is marked whichever comes first, and not at all
 /// when the type is never constructed;</item>
@@ -321,7 +321,7 @@ static class DataflowChecks
             }
             return true;
         });
-        // (the check accepts the fold: Folder read Callee's return and it is no longer Top; SHIFT-6.md 2.2, ruling C)
+        // (the check accepts the fold: Folder read Callee's return and it is no longer Top)
         var e8 = new Engine([reads], Checked);
         e8.Root(K("Main"), "entry");
         var r8 = e8.Run();
@@ -367,7 +367,7 @@ static class DataflowChecks
         c.True("759 the check accepts losing a fact-guarded replacement once a cell the node read changed", r11.IsMarked(K("H")) && !r11.IsLive(K("H")) && r11.IsLive(K("C")) && e11.Violations == 0);
         c.True("759 every source that handles a node runs for it", r11.IsLive(K("FromExtra")));
         // (the same with two questions of one cell: only the second answer changes, and that is a changed read: the reads of
-        // a cell are compared in order, not the first alone. DECISION shift-6-core 01:16.)
+        // a cell are compared in order, not the first alone.)
         var asked = new Cell('c', "S");
         var twice = new Fn((k, f, s) =>
         {

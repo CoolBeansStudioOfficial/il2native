@@ -5,7 +5,7 @@ using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Internal.TypeSystem;
 
-// Values through dispatch, inside the whole-program fixed point (docs/design/SHIFT-6.md 2.2, 2.7, piece values). NativeAOT's
+// Values through dispatch, inside the whole-program fixed point (piece values). NativeAOT's
 // scanner and ILLink pass a virtual call's arguments on to every implementation the call can reach; il2native's rounds did not
 // (a dispatched method's arguments were unknown), which kept every value a virtual call carries out of the facts: the 42 of
 // Console.WriteLine(42) reaches TextWriter.Write(int) through TextWriter.WriteLine(int)'s dispatch, and int.ToString then
@@ -101,7 +101,7 @@ public static class DispatchFacts
     }
 
     /// <summary>A value as a parameter of this declared type holds it: a canonical form, or a type over one, filters as
-    /// object (design-lead-6 DECISION 00:20/00:22: never exact, never narrower); a known object becomes "not null".</summary>
+    /// object (never exact, never narrower); a known object becomes "not null".</summary>
     public static Val Declared(Val v, TypeDesc declared)
     {
         if (v.Type == null || !IsCanonical(declared)) return v;

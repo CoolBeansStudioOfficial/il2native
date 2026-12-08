@@ -1,4 +1,4 @@
-// The call rule's owned variants (docs/MEMORY-IR.md 4.3, 4.4) at the two places a count cannot be handed over:
+// The call rule's owned variants at the two places a count cannot be handed over:
 // - a constructor's this at a NewObj: the new object is the caller's, passed by no operand. A medium constructor has
 //   one owned variant, for every HandOver parameter; called with its argument handed over, that variant also owned
 //   this and released the caller's object at the constructor's end (the result read freed memory);

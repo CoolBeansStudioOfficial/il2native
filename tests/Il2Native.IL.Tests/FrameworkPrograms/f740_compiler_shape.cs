@@ -1,5 +1,5 @@
 // split: ]TS.;]Work.
-// A compiler-shaped program (docs/design/SHIFT-5.md 2.6, shift 5's split): a type system (modules, types, methods, fields, held by a
+// A compiler-shaped program: a type system (modules, types, methods, fields, held by a
 // context, referring to each other both ways), a work side (bodies of IR nodes whose operands are `object`s: methods, fields, types,
 // strings, boxed constants; a lowering that makes per-function state), options set through FieldInfo.SetValue, and a driver that
 // compiles method by method and lets each function's work go. SplitChecks checks that the two sides share no cycle-capable component.

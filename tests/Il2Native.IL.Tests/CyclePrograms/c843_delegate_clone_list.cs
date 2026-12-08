@@ -1,5 +1,5 @@
 // live: 0
-// B8 (SHIFT-5.md 2.9, C4): a delegate's copy (Delegate.Clone, a MemberwiseClone) keeps its own invocation list: null for a
+// A delegate's copy (Delegate.Clone, a MemberwiseClone) keeps its own invocation list: null for a
 // delegate never combined, the same list for a combined one. A Job holds a Func<string> over itself and a clone of it, and a
 // Pipeline holds a combined Action<int> over its stages and that delegate's clone; the stages point back at the pipeline.
 // Everything is freed with its group, and the clones run as .NET's (the same targets, the same order).

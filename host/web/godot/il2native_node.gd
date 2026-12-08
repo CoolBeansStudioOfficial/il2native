@@ -1,4 +1,4 @@
-# A node whose script is C# in the il2native module beside the engine (SPEC section 10, proof 5): in the web variant of
+# A node whose script is C# in the il2native module beside the engine (SPEC section 16, proof 5): in the web variant of
 # a project this script stands where the C# script stood, with the C# script's path in the node's metadata
 # (il2native_script, and the scene's values of the script's properties in il2native_properties). It makes the script's instance in the module, hands it the scene's values of the script's
 # properties, and passes the engine's callbacks on. The bridge is the autoload Il2Native (il2native_bridge.gd).

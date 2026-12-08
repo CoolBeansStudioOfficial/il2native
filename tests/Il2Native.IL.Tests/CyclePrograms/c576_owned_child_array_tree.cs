@@ -1,5 +1,5 @@
 // live: 0
-// A child-array tree (the Owned store, docs/design/SHIFT-2.md 2.5): nodes holding an array of children, built by a
+// A child-array tree (the Owned store): nodes holding an array of children, built by a
 // recursive builder, subtrees replaced in place, and subtrees moved between parents by a take (`x = p.Kids[i];
 // p.Kids[i] = null; q.Kids[j] = x`) where q is not below x. No node is ever below itself, every replaced subtree is
 // freed at once (the heap check), and the output is .NET's.

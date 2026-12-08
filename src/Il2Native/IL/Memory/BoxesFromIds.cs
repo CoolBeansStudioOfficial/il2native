@@ -6,7 +6,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// B11d (coord/shift-5 225254, 225512, 225635): the runtime makes objects of a type it is given as a type object, a box from a
+// The runtime makes objects of a type it is given as a type object, a box from a
 // type id: RuntimeHelpers.InternalBox's value branch (RuntimeHelpers.Box, Enum.ToObject, RuntimeType.AllocateValueType),
 // RuntimeType.CreateInstanceInternal (Activator.CreateInstance of a value type) and RuntimeHelpers.GetUninitializedObjectInternal.
 // No IR names the type, so the reach never constructed it, and a virtual call on such a box had no case for it: a trap
@@ -18,14 +18,14 @@ namespace Il2Native.IL.Memory;
 // signatures and locals and of the constructed types' fields, the types lowering gives ids to. It grows with the reach (new
 // type objects, new constructed types) and is run to a fixed point in Reach's loop; a pass seeds in a stable order.
 // Lowering makes more types reflectable than the reach sees (attribute data, member records, canonical lookups, ...): those are
-// not mirrored here (coord/shift-5 233910: twins of lowering-time decisions would drift). At the end of each round's lowering
+// not mirrored here (twins of lowering-time decisions would drift). At the end of each round's lowering
 // (IlCompiler.BoxFromIdRound) the boxable types of lowering's own reflectable closure that are not constructed are constructed
 // by lowering and seed the next round, which is asked for; with no round after it, lowering's construction alone covers them.
 // The end of lowering checks the rest (IlCompiler.CheckBoxesFromIds): a reflectable value type a lowered site can make that
 // is not constructed (one only GenerateLate made reflectable) is a compile error, not a trap. No switch: off, the trap comes
 // back. IL2NATIVE_BOXFROMID_TRACE=1: the types the round step constructs.
 // IL2NATIVE_BOXFROMID_DROP=<name>: (a test of that check) types whose name holds it are never seeded, by the reach or the round step.
-// IL2NATIVE_BOXFROMID_CHECK=warn (a diagnostic setting, coord/shift-5 003725): the check's error, and the round step's when no
+// IL2NATIVE_BOXFROMID_CHECK=warn (a diagnostic setting): the check's error, and the round step's when no
 // round is left, are printed to stderr once each and the compile goes on, so that a whole suite can be run past a gap.
 public sealed partial class Solver
 {

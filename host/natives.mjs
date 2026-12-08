@@ -1,4 +1,4 @@
-// The native libraries a module links (SPEC 8; src/Il2Native/IL/Lower/NativeLibraries.cs): each is a WebAssembly side
+// The native libraries a module links (SPEC 9; src/Il2Native/IL/Lower/NativeLibraries.cs): each is a WebAssembly side
 // module (dylink.0) on the module's own memory, at the place the compiler reserved for it. The module's
 // `il2native.natives` custom section has one line per library: name, file, memory base, stack low, stack high, table
 // size. linkNatives instantiates each one before the module and gives the import object entries for them.

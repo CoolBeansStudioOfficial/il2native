@@ -1,5 +1,5 @@
 // live: 0
-// Cycles through boxed structs (docs/MEMORY-IR.md 5.1's box hubs): a struct with a reference, boxed into an object
+// Cycles through boxed structs (box hubs): a struct with a reference, boxed into an object
 // field, an object[] and a List<object>, whose reference leads back to the object holding the box; a box changed in
 // place through an interface. Each group is let go and its finalizers must all have run once a collection has.
 using System;

@@ -1,4 +1,4 @@
-// Universal code over a struct named only by a string (STATUS 13, c909's shapes, method-level universal code work/shift-4-univ): List<T>'s
+// Universal code over a struct named only by a string (c909's shapes): List<T>'s
 // IList.Add of a made List<Pt>, string interpolation of a T, Array.Empty<T>().Length, a nested M<T> of an exact owner calling M2<T>, each as .NET gives it.
 // The refused shapes (a generic method of the template over its own argument, a method instantiation of two arguments, one built over T, a generic virtual call over T from universal code) give
 // PlatformNotSupportedException, where .NET's own output is the value: hence the expected text.

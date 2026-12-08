@@ -1,5 +1,5 @@
 # The engine's end of the bridge between an il2native module (C# scripts compiled to WASM, running beside the engine in
-# the page) and stock Godot's web export (SPEC section 10, proof 5). An autoload named Il2Native in the exported project.
+# the page) and stock Godot's web export (SPEC section 16, proof 5). An autoload named Il2Native in the exported project.
 # The page's glue (host/web/godot-web.mjs) is window.il2nativeEngine:
 #   the module calls the engine: the glue calls the callback given to attach() with
 #     ("call", object, method, argument codes, result code, values...)  a method of an object, by ptrcall's types

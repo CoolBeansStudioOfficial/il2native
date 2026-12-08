@@ -5,7 +5,7 @@ using Il2Native.Runtime;
 namespace System
 {
     /// <summary>
-    /// The console's runtime boundary (SPEC 7.4: Console output goes to the engine's log import). Console.Out and
+    /// The console's runtime boundary (SPEC 10: Console output goes to the engine's log import). Console.Out and
     /// Console.Error are synchronized writers that hand their UTF-16 text to the engine as it is written, with
     /// nothing to encode, buffer or flush; Console.OpenStandardOutput/OpenStandardError are byte streams whose UTF-8
     /// the engine receives as text. (Manifest substitutions of Console.CreateOutputWriter and ConsolePal's

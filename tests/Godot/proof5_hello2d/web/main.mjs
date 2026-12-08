@@ -1,4 +1,4 @@
-// Proof 5's page (SPEC section 10): builds the game's C# sources in the browser with the self-hosted compiler (in Web
+// Proof 5's page (SPEC 16): builds the game's C# sources in the browser with the self-hosted compiler (in Web
 // Workers), instantiates the module beside stock Godot's web export, and plays it in the engine through the bridge.
 // The page's address chooses:
 //   ?module=<url>    a module built elsewhere, in place of the build in the browser (to try the engine's part alone)

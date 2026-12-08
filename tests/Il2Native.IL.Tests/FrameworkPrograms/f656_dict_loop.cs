@@ -1,5 +1,5 @@
 // Generic dictionaries in a loop: a shared method with several lookups called many times for one made instance and then
-// for another (the speed case piece A was measured on); the sums show every call answered for its own instance.
+// for another (the speed case); the sums show every call answered for its own instance.
 using System;
 using System.Collections.Generic;
 

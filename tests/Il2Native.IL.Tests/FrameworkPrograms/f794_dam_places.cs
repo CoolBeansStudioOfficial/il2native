@@ -1,4 +1,4 @@
-// DynamicallyAccessedMembers on a parameter, a field and a generic parameter (SPEC 6.6; docs/design/SHIFT-6.md 6.5): the Type
+// DynamicallyAccessedMembers on a parameter, a field and a generic parameter (SPEC 4.3): the Type
 // values that reach each annotated place keep the members it names, and a field reflection writes is not a constant. As .NET.
 using System;
 using System.Diagnostics.CodeAnalysis;

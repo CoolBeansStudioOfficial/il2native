@@ -1,5 +1,5 @@
 // live: 0
-// Stores through addresses (B9, shift 5's address stores; STATUS's B9 cases). Rule 1 (IL2NATIVE_NO_ELEM_ESCAPES): an object[] element cycle beside
+// Stores through addresses. Rule 1 (IL2NATIVE_NO_ELEM_ESCAPES): an object[] element cycle beside
 // an unrelated `ref object` store closes only its own hub. Rule 2 (IL2NATIVE_NO_SOLVED_PLACEMENT): a store through an address whose solved set is
 // unescaped fields and elements is placed on their hubs. A Span over the array; CollectionsMarshal.GetValueRefOrAddDefault storing null, a fresh
 // isolated object, and the container's back-reference; a self-store x.f = x through a ref a call returned; and a detached x stored through a

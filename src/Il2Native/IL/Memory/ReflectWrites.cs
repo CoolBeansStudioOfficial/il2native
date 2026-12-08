@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// Reflection's writes to fields (docs/design/SHIFT-5.md 2.1, 3.1): which fields FieldInfo.SetValue can reach, and what it
+// Reflection's writes to fields: which fields FieldInfo.SetValue can reach, and what it
 // writes there.
 //
 // Every FieldInfo il2native's CoreLib can make is a record's (Lower/MemberRecords.cs) or writes nothing:

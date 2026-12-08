@@ -1,4 +1,4 @@
-// S3 piece tokens (docs/design/SHIFT-3.md 2.2): Wrap returns what Make returns, and Make an array Inner made and Make
+// Wrap returns what Make returns, and Make an array Inner made and Make
 // filled: a chain of fresh-result calls, each with a clone of its own, carries the caller's tokens down to the stores.
 // The worker's call keeps its Items; the main thread's hands them over: of the Item's four tokens (Make's allocation,
 // Make's clone in Wrap, one clone per call of Wrap) one is shared.

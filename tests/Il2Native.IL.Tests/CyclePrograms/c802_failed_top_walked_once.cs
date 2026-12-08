@@ -5,7 +5,7 @@
 // times a cell's spare slot gets a new cell and its old one dies, inside the top's tree, with a reference to a cell of
 // the ring. Each of those destructions queued the top again (76518ef1, DyingNote), and the queue walked the whole ring
 // each time: 4,000 walks of 2,000 cells, 8 million members, and the self-hosted compiler's hello never ended, its whole
-// live state walked at every ordinary release (selfhost.yml since batch b2). A top whose check failed is walked again
+// live state walked at every ordinary release. A top whose check failed is walked again
 // only once its number has changed (Runtime.cs, NoteChecked): here the number never changes, so it's walked once.
 using System;
 

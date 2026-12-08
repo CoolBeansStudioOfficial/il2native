@@ -1,5 +1,5 @@
 // live: 0
-// The rank-generic template case's error paths are each template's (lead 2026-12-06 203901): made md arrays of a computed rank and of fixed ranks,
+// The rank-generic template case's error paths are each template's: made md arrays of a computed rank and of fixed ranks,
 // a store of the wrong type (InvalidCastException from SetValue, ArrayTypeMismatchException through a covariant view), an index out of range, a
 // copy between ranks (RankException), a copy into a made array of another element (ArrayTypeMismatchException), a copy past the end
 // (ArgumentException), Clear past the end (IndexOutOfRangeException); each exception's type and message as in .NET. The arrays hold nodes in cycles.

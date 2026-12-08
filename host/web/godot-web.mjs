@@ -1,4 +1,4 @@
-// The page's end of the bridge between an il2native module and stock Godot's web export (SPEC section 10, proof 5): the
+// The page's end of the bridge between an il2native module and stock Godot's web export (SPEC section 16, proof 5): the
 // backend of host/godot-bridge.mjs on the real engine. The engine's functions the module is handed (stock GodotSharp's
 // NativeFuncs table, host/godot-bridge.mjs) reach the engine through the callback the exported project's autoload hands over (host/web/godot/il2native_bridge.gd, by JavaScriptBridge); the
 // engine's callbacks reach the module through window.il2nativeEngine. Everything is synchronous on the page's thread

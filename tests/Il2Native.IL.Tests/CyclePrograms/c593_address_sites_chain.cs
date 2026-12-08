@@ -1,5 +1,5 @@
 // live: 0
-// Address sites (shift 2, Memory/AddressSites.cs): a ref parameter passed down a chain of calls (Outer -> Mid -> Put, none
+// Address sites (Memory/AddressSites.cs): a ref parameter passed down a chain of calls (Outer -> Mid -> Put, none
 // inlined) is placed at the chain's top callers: on a local (a frame) and on a class's field, where the stored node refers back
 // to its holder (a cycle). The rule follows 3 callers' levels above the store (Outer, Mid, Put's callers); Deep5 is a fifth level of a
 // chain of its own (Deep5 -> Deep4 -> OuterD -> MidD -> PutD), which it does not follow: those stores stay unplaced, and the

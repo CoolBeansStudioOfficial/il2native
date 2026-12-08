@@ -1,4 +1,4 @@
-// Copies, clones and casts of arrays made at run time (shift 4 piece C, docs/design/SHIFT-4.md 2.3): Array.Copy between made arrays and program
+// Copies, clones and casts of arrays made at run time: Array.Copy between made arrays and program
 // arrays (vectors and md), the errors .NET gives (rank mismatch, element types that do not fit, a store that does not fit in a covariant array),
 // Array.IndexOf / Reverse / Clear on made vectors, Type.IsAssignableFrom between array types, and the integral castability (int[] as uint[],
 // bool[] as byte[], char[] as ushort[], an enum's array as its underlying type's).

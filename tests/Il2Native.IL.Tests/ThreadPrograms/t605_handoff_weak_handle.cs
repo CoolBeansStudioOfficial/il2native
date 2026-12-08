@@ -1,6 +1,6 @@
 // live: 2
 // thread-class: shared Job
-// Shift 3, piece handoff (the trust boundary's contract, docs/TRUST-BOUNDARY.md): a worker makes each job, keeps a weak handle
+// A worker makes each job, keeps a weak handle
 // to it and hands the job over a queue; the main thread takes the job and then reads the worker's weak handle back. The queue
 // alone would make Job Sendable, but the weak handle lets a second thread count the job while its taker holds it, so the
 // handle's store (the boundary's own store of the job's address) makes the job no unique value: Job stays Shared.

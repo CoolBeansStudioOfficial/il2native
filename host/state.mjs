@@ -1,5 +1,5 @@
-// Saving and restoring an il2native instance completely, and re-running from a restored state (SPEC 11.2, docs/SNAPSHOT.md).
-// A module's whole state is its linear memory and its mutable globals (SPEC 4.6). The host keeps both:
+// Saving and restoring an il2native instance completely, and re-running from a restored state (SPEC 12.2).
+// A module's whole state is its linear memory and its mutable globals (SPEC 11.1.3). The host keeps both:
 //
 //   const inst = makeInstance(bytes, out);    // instantiated, init not yet run (inst.exports.init())
 //   const s = captureState(inst);             // the memory in use and every mutable global

@@ -1,4 +1,4 @@
-// MethodBase.Invoke, ConstructorInfo.Invoke, FieldInfo and PropertyInfo access (SPEC 6.6) with boxing and unboxing as .NET does,
+// MethodBase.Invoke, ConstructorInfo.Invoke, FieldInfo and PropertyInfo access (SPEC 4.3) with boxing and unboxing as .NET does,
 // the exceptions .NET throws (a wrong argument count or type, a null or wrong target, an exception of the callee wrapped in
 // TargetInvocationException), ref and out arguments written back, virtual dispatch, nullable and enum arguments, and results.
 using System;

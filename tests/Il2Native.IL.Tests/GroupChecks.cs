@@ -6,7 +6,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Memory/Groups.cs (docs/MEMORY-IR.md 5.1-5.3): which types are cycle-capable and which kind each store
+/// <summary>Memory/Groups.cs: which types are cycle-capable and which kind each store
 /// site gets, on a program reached and solved twice by the real reach phase (the second solve is the first with type
 /// sets, which the groups are built from). Each rule's check fails when the rule is switched off
 /// (IL2NATIVE_NO_FRESH_STORES, IL2NATIVE_NO_ISO_STORES, IL2NATIVE_NO_DOWN_STORES, IL2NATIVE_NO_CONSTRUCTION_EDGES,
@@ -116,7 +116,7 @@ static class GroupChecks
 
     public static void Run(Checks c)
     {
-        c.Section("groups: the type graph, cycle capability and store kinds (MEMORY-IR 5.1-5.3)");
+        c.Section("groups: the type graph, cycle capability and store kinds");
         if (Groups.Off) { c.Info("IL2NATIVE_NO_GROUPS=1: skipped"); return; }
         var lib = Build.CoreLib();
         var prog = Build.Program("groups", Source);

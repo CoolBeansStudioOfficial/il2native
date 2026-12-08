@@ -1,4 +1,4 @@
-// Returned spans and byrefs over objects only the callee held (docs/MEMORY-IR.md 7.4): the callee hands the object
+// Returned spans and byrefs over objects only the callee held: the callee hands the object
 // to its caller (Rt.ReturnKeepers), which lets it go at the returned value's last use. Without the keeper the object
 // is never freed (the weak reference stays alive); freed too early, the read through the byref sees poison. The
 // naive plan keeps such objects (a leak, its baseline), so this runs with the planner only (skipped under IL2NATIVE_MEM_NAIVE=1).

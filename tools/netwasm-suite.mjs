@@ -1,4 +1,4 @@
-// NetWasm's test suite run against il2native, with .NET as the oracle (SPEC 13).
+// NetWasm's test suite run against il2native, with .NET as the oracle (SPEC 16).
 //
 // NetWasm's main compiler suite (tests/NetWasm.Compiler.Tests) is under the NetWasm Community License, so none of it is
 // ever copied into this repository: this harness fetches a pinned NetWasm commit into a cache outside the repository,
@@ -380,7 +380,7 @@ async function oracle(cases) {
 async function runIl2native(cases) {
   if (!compileCmd) { console.log('run: no compiler given (--compile or IL2NATIVE_COMPILE); skipped'); return; }
   // (a command without {stress} builds the collects-at-every-allocation cases without --gc-stress, and every one of them
-  // then fails its GC.CollectionCount probe with 1: netwasm.yml did so until work/nw-gcroots)
+  // then fails its GC.CollectionCount probe with 1)
   if (compileCmd !== 'dotnet-standin' && !compileCmd.includes('{stress}')) { console.error('run: the compile command has no {stress} (the collects-at-every-allocation cases need --gc-stress)'); process.exit(2); }
   const standin = compileCmd === 'dotnet-standin';
   const results = readJson(join(work, 'results.json'), {});

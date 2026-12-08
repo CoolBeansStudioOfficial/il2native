@@ -1,4 +1,4 @@
-// The trimming analysis's dataflow (SPEC 6.6): the Type a reflection call asks of is followed through parameters, returns,
+// The trimming analysis's dataflow (SPEC 4.3): the Type a reflection call asks of is followed through parameters, returns,
 // fields, locals and phis, GetType() on objects, generic arguments (typeof(T)) and DynamicallyAccessedMembers; where it
 // cannot be followed (an array element, a virtual call) the members of the types the program constructs are kept. All
 // of it as .NET answers.

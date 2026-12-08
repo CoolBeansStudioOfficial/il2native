@@ -5,14 +5,14 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 
-// The whole-program fixed point (docs/design/SHIFT-6.md 2): NativeAOT's DependencyAnalyzer marking loop (static and
+// The whole-program fixed point: NativeAOT's DependencyAnalyzer marking loop (static and
 // conditional dependencies, a mark stack, the reason of every edge; dotnet/runtime
 // src/coreclr/tools/aot/ILCompiler.DependencyAnalysisFramework/DependencyAnalyzer.cs, MIT, (c) .NET Foundation and
 // Contributors) with the program's facts as lattice cells in the same loop, each read recorded so that a node is processed
 // again, and only that node, when a fact it read descends (or, for a coarse read, when its answer changes). il2native's
 // code, written to that design.
 //
-// The order (SHIFT-6.md 3.7, shift 1's audit): the queue is taken whole as a batch. Each node of the batch runs its source
+// The order (shift 1's audit): the queue is taken whole as a batch. Each node of the batch runs its source
 // with a buffering context: its reads are answered from the cells as they stand at the batch's start and logged, its sink
 // calls recorded, not applied. Then, serially, every batch node's reads are registered (ascending id) and every node's sink
 // calls replayed (ascending id). Node ids are interned only in the replay. So the result, including where widening falls,
@@ -38,7 +38,7 @@ public sealed class EngineOptions
     /// <summary>Who runs a batch's MethodNodes (shift 1 piece 5 supplies a parallel one); null: one after the other.</summary>
     public IImportExecutor? Executor;
     /// <summary>Every switch an import depends on that is not a fact (feature switches, substitutions, threads, checked, the
-    /// plugins' paths and content hashes): the persisted import cache's key names it (SHIFT-6.md 3.7).</summary>
+    /// plugins' paths and content hashes): the persisted import cache's key names it.</summary>
     public string ImportConfig = "";
     /// <summary>(tests) Each batch's nodes run their sources in reverse order: what an executor's order may be. The result
     /// must not change (the sink calls are replayed in id order whatever the order they were made in).</summary>
@@ -54,7 +54,7 @@ public sealed class EngineOptions
     public bool FreshFirst = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH_FIRST") != "1";
 }
 
-/// <summary>Runs a batch's imports (SHIFT-6.md 3.7). The batch is the whole queue's MethodNodes at that point, never sized
+/// <summary>Runs a batch's imports. The batch is the whole queue's MethodNodes at that point, never sized
 /// by the thread count; importOne may run on any thread, in any order: its results are applied in node-id order after.</summary>
 public interface IImportExecutor
 {
@@ -118,8 +118,7 @@ public sealed class Engine
     readonly SortedSet<int> _queue = new();
     public int Processed, Redone, Batches, Resumes, Cutoffs, Violations;
     long _importsDone;
-    /// <summary>The value or type contributions that rose downstream of a lost replacement, accepted (DECISION shift-6-core
-    /// 01:22, SHIFT-6.md 2.2 "value rises"): counted, and listed under CheckLog.</summary>
+    /// <summary>The value or type contributions that rose downstream of a lost replacement, accepted: counted, and listed under CheckLog.</summary>
     public int ValueRises;
     /// <summary>The nodes the check found not monotone (CheckLog), each once, in the order found.</summary>
     public readonly List<string> ViolationsOf = [];
@@ -220,7 +219,7 @@ public sealed class Engine
     }
 
     /// <summary>Every source that handles the node, in source order, run against the cells as they stand with one context
-    /// (SHIFT-6.md 3.1: one processing per node; its reads and sink calls recorded).</summary>
+    /// (one processing per node; its reads and sink calls recorded).</summary>
     Ctx Buffered(int id)
     {
         var n = _nodes[id];
@@ -344,7 +343,7 @@ public sealed class Engine
         _depsOf[id] = deps;
         // (a value rise downstream of a lost replacement: in a processing that lost a replacement after a changed read, a
         // value or type contribution may rise; a cell is the meet of all its contributions, so it cannot. Never a lost
-        // dependency. DECISION shift-6-core 01:22.)
+        // dependency.)
         bool lostOne = false;
         if (replacedBefore != null) foreach (var d in replacedBefore) if (!deps.Contains(d)) { lostOne = true; break; }
         bool lostReplacement = lostOne && ReadChanged(id);
@@ -371,7 +370,7 @@ public sealed class Engine
         }
     }
 
-    /// <summary>The one allowed loss (SHIFT-6.md 2.2, ruling C): a call folded once its callee's return is known. Losing
+    /// <summary>The one allowed loss (ruling C): a call folded once its callee's return is known. Losing
     /// MethodNode(c) (or KeyNode(c)) is accepted only when the node, in this processing, read c's return cell (or its has-return cell) and
     /// the answer was no longer Top; every other loss stays an error.</summary>
     bool Folded(int id, object lost)
@@ -384,7 +383,7 @@ public sealed class Engine
         return false;
     }
 
-    /// <summary>The second allowed loss (SHIFT-6.md 2.2, ruled in shift-6-idioms): a target the processing before declared as
+    /// <summary>The second allowed loss (ruled in shift-6-idioms): a target the processing before declared as
     /// a Replacement (a fact-guarded rule's helper), lost only when this processing read a cell whose answer changed.</summary>
     bool ReadChanged(int id)
     {

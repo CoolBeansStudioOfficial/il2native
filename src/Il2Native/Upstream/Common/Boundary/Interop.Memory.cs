@@ -1,4 +1,4 @@
-// il2native: System.Native's memory mapping (SPEC section 8: the platform .NET's browser target gets). As there
+// il2native: System.Native's memory mapping (SPEC section 10: the platform .NET's browser target gets). As there
 // (Emscripten's mmap over its file system), a mapping is memory of the module's holding the file's bytes, read when it
 // is made; a shared, writable mapping writes them back on msync and munmap. Pages are 4 KiB; there is no shared memory
 // object (shm_open) or memfd, as on the browser target. Shared into every library that declares these functions

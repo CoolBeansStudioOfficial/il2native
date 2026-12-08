@@ -1,6 +1,6 @@
 // GC.CollectionCount after GC.Collect: a collection counts for its own generation and every younger one (GC.Collect(n)
 // raises CollectionCount(g) for every g <= n, and a plain GC.Collect() for all of them). il2native has no collector, but
-// the count keeps .NET's meaning (SPEC 4.4). .NET may also collect on its own (a background GC), so every check is a
+// the count keeps .NET's meaning (SPEC 5.4). .NET may also collect on its own (a background GC), so every check is a
 // delta of at least 1 or an ordering, never an exact count.
 using System;
 

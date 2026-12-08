@@ -1,5 +1,5 @@
 // decoder idiom: on (only UTF-8 encodings, none throwing, no DecoderFallback set)
-// The UTF-8 decoder idiom (Lower/ConsoleIdiom.cs, docs/SIZE-HELLO.md section 8): UTF8Encoding's GetCharCountCommon and
+// The UTF-8 decoder idiom (Lower/ConsoleIdiom.cs): UTF8Encoding's GetCharCountCommon and
 // GetCharsCommon become Il2Native.Runtime.Utf8Decoder's. The chars are .NET's: valid text of 1 to 4 byte sequences, each
 // invalid subsequence one U+FFFD (lone continuation bytes, overlongs, surrogates, out of range, truncated sequences in the
 // middle and at the end), through GetString, GetCharCount, GetChars of arrays, spans and pointers, TryGetChars, a

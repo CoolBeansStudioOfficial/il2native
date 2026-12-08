@@ -17,7 +17,7 @@ readonly record struct DataAt(int Const, int Local = -1)
     public void Push(Emitter e) { if (Local >= 0) e.Get(Local); else e.I32(Const); }
 }
 
-// Arrays of any element and rank (shift 4 piece C, docs/design/SHIFT-4.md 2.3), the compiler's half; the run time's is Boundary/DynArrays.cs.
+// Arrays of any element and rank, the compiler's half; the run time's is Boundary/DynArrays.cs.
 // - An array that is not a vector (T[*], T[,], ...) has its exact type id in its header (Lower/MdArrays.cs), so a made one (Array.CreateInstance of
 //   an element the program makes no such array of, `new T[n, m]` in shared code) is an object of the program's array of __Canon of its rank (the
 //   template: its destroy, copies and casts are the template's) whose exact id rt.exact_tid reads from that word.
@@ -32,7 +32,7 @@ public sealed partial class IlCompiler
     // ---- the hooks of CanonicalSpecs.cs (piece A's file)
     /// <summary>Whether the program makes arrays of an element the flow does not follow (Array.CreateInstance(Type.GetType(name), ...), MakeArrayType of
     /// such a Type): the made-type machinery (made arrays over the templates __Canon[], __Canon[,], ...) is on for it, as for canonical code
-    /// (CanonicalSpecs.cs MadeArraysWantedHook: CanonActive, RequestDynTypes). design-lead-4's ruling, coord shift-4-arrays 2026-12-05.</summary>
+    /// (CanonicalSpecs.cs MadeArraysWantedHook: CanonActive, RequestDynTypes).</summary>
     partial void MadeArraysWantedHook(ref bool wanted) => wanted = IlContext.CanonEnabled && !s_noMdTemplates && Facts.ArrayElementUnknown;
 
     /// <summary>rt.exact_tid's cases for made arrays (CanonicalSpecs.cs EmitExactTid's hook): a made vector's exact id is the word after its elements
@@ -62,7 +62,7 @@ public sealed partial class IlCompiler
             if (t is ArrayType { IsSzArray: false, ElementType: CanonBaseType } a && _typeIds.ContainsKey(a)) into.Add(a);
     }
 
-    // ---- rank-generic templates (design-lead-4's ruling, coord shift-4-arrays 2026-12-06 025349; lead 203901)
+    // ---- rank-generic templates
     // The templates of made md arrays (__Canon[*], __Canon[,], ...) differ only in what the rank gives: the offset of element 0, the layout
     // code, the offset of the exact id. With two or more, each run-time dispatcher's cases for them are one case: its body reads the rank of
     // the array from a byte table by its header's id (the template's) and computes those at run time. Per rank only data is left: the
@@ -167,7 +167,7 @@ public sealed partial class IlCompiler
 
     static readonly bool s_noMdTemplates = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MD_TEMPLATES") == "1";
 
-    /// <summary>The ranks of the arrays that are not vectors reflection can make (design-lead-4's rule, coord shift-4-arrays 2026-12-06 020500):
+    /// <summary>The ranks of the arrays that are not vectors reflection can make:
     /// a rank-taking creator (Array.CreateInstance with lengths, Type.MakeArrayType(int)) called from code outside CoreLib, or reachable by
     /// reflection (a MethodInfo.Invoke thunk of it) or as a function pointer (a ldftn outside CoreLib): the call's constant rank when the IL gives it, else every rank.
     /// CoreLib's own calls add nothing by themselves: their ranks come from what the program passes in (a SignatureArrayType the program made
@@ -211,7 +211,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Type.GetType(string, ...), any overload: an array name ("Pear[,]") makes its array (TypeInfo.GetTypeByName), so it is a rank-taking
-    /// creator (design-lead-4's rule (a), coord shift-4-arrays 2026-12-06 025349): a constant name gives its own ranks, any other every rank.</summary>
+    /// creator: a constant name gives its own ranks, any other every rank.</summary>
     static bool IsTypeGetType(MethodDesc m) => m.GetName() == "GetType" && !m.HasInstantiation && m.OwningType is MetadataType mt && mt.GetName() == "Type"
         && mt.GetNamespace() == "System" && m.Signature.IsStatic && m.Signature.Length >= 1 && m.Signature[0].IsString;
 
@@ -385,7 +385,7 @@ public sealed partial class IlCompiler
     }
 }
 
-// (FunctionLowering.NewObj's MdNew hook is shift 1's, b817e3b)
+// (FunctionLowering.NewObj's MdNew hook)
 sealed partial class FunctionLowering
 {
     /// <summary>FunctionLowering.NewObj's md-array hook: in shared code (the array type depends on a type argument: a lookup gives its exact id) the

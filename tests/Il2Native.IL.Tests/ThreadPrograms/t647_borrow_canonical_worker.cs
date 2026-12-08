@@ -1,5 +1,5 @@
 // live: 0
-// Shift 3, Borrows' token proof in shared canonical code (Memory/Borrows.cs, Analyzer.ContainersLocal): a generic worker
+// A generic worker
 // made at run time (MakeGenericType over two reference types), so its code is the shared __Canon form, run on two threads
 // by reflection. Each run reads the elements of an array of its own, but the canonical method's node sets are not shown to
 // cover every instantiation it runs for, so the proof keeps today's type-level answer there. The sums do not depend on the

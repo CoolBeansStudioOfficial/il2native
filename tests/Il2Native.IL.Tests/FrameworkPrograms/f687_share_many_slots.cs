@@ -1,4 +1,4 @@
-// A generic method whose instances differ in many places (docs/design/SHIFT-4.md 2.4, piece D): the type ids, statics and siblings of
+// A generic method whose instances differ in many places: the type ids, statics and siblings of
 // a dozen generic types over T, more than ShareConstants' old limit of 24 hidden parameters, shared over five reference types; an
 // exception from inside the shared body names its frame and line as .NET does.
 using System;

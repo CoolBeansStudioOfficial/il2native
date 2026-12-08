@@ -10,7 +10,7 @@ namespace Il2Native.IL
 {
     public enum DiagnosticSeverity { Info, Warning, Error }
 
-    /// <summary>A compiler diagnostic (SPEC 6.4), reported as MSBuild and Roslyn report theirs: severity, a stable id, the
+    /// <summary>A compiler diagnostic (SPEC 4.1), reported as MSBuild and Roslyn report theirs: severity, a stable id, the
     /// message, and the source position (from the PDB) or the assembly and member.</summary>
     public sealed record Diagnostic(DiagnosticSeverity Severity, string Id, string Message)
     {
@@ -35,25 +35,25 @@ namespace Il2Native.IL
         // build set-up
         public const string KeepMetadataUnknown = "IL2N0001";
         public const string ReservedSection = "IL2N0002";
-        // native libraries and P/Invoke (SPEC 8)
+        // native libraries and P/Invoke (SPEC 9)
         public const string LibraryWithoutWasm = "IL2N1001";
         public const string LibraryUnresolvedImports = "IL2N1002";
         public const string EntryPointMissing = "IL2N1003";
         public const string EntryPointSignature = "IL2N1004";
         public const string MarshallingUnsupported = "IL2N1005";
         public const string WebBindingUnsupported = "IL2N1006";
-        // reflection and metadata (SPEC 6.6)
+        // reflection and metadata (SPEC 4.3)
         public const string ReflectionUnfollowed = "IL2N2001";
         public const string AttributeNotKept = "IL2N2002";
-        // code the module cannot run (SPEC 9)
+        // code the module cannot run (SPEC 10)
         public const string NeedsCapability = "IL2N3001";
         public const string NoBody = "IL2N3002";
         public const string NotCompiled = "IL2N3003";
         public const string MissingIntrinsic = "IL2N3004";
         public const string RoundsBound = "IL2N3005";
-        // threads (SPEC 4.5)
+        // threads (SPEC 6)
         public const string MainThreadBlockingWait = "IL2N4001";
-        // plugins (SPEC 11.1): a plugin's own ids are kept as it gives them
+        // plugins (SPEC 12.1): a plugin's own ids are kept as it gives them
     }
 }
 
@@ -139,7 +139,7 @@ namespace Il2Native.IL.Lower
             "System.Threading.Barrier.SignalAndWait",
         };
 
-        /// <summary>SPEC 4.5: a blocking wait the compiler can see on the main thread is allowed and reported as a notice
+        /// <summary>SPEC 6: a blocking wait the compiler can see on the main thread is allowed and reported as a notice
         /// (the browser's main thread never blocks: Boundary/EventLoop.cs). Seen: a call to one of .NET's blocking waits
         /// from the program's own code outside compiler-made methods (lambdas, async and iterator bodies, which run where
         /// they are scheduled).</summary>
@@ -151,7 +151,7 @@ namespace Il2Native.IL.Lower
             for (var o = caller.OwningType as MetadataType; o != null; o = o.ContainingType)
                 if (o.GetName().Contains('<')) return;
             Report(DiagnosticSeverity.Info, DiagnosticIds.MainThreadBlockingWait,
-                $"{t.GetName()}.{callee.GetName()} blocks; a browser page's main thread may not block: there a module with one thread throws PlatformNotSupportedException for it or holds the page for its time, as .NET's single-threaded browser build (host/README.md), and one with threads spins until the wait ends", caller, ilOffset);
+                $"{t.GetName()}.{callee.GetName()} blocks; a browser page's main thread may not block: there a module with one thread throws PlatformNotSupportedException for it or holds the page for its time, as .NET's single-threaded browser build, and one with threads spins until the wait ends", caller, ilOffset);
         }
     }
 }

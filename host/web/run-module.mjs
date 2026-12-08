@@ -1,4 +1,4 @@
-// Runs a module with a `main` in a browser page, in Web Workers (SPEC section 9: the compiler in the browser): the
+// Runs a module with a `main` in a browser page, in Web Workers (SPEC section 14: the compiler in the browser): the
 // page's part. It downloads the module and its files (packs: vfs.mjs), makes the shared memory, starts the pool of
 // thread workers and the worker that runs the entry (module-worker.mjs), and, for a module that uses the network
 // (HttpClient, ClientWebSocket), the I/O worker that holds its fetches and sockets (io-worker.mjs, over the page's

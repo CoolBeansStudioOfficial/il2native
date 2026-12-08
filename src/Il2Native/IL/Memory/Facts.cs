@@ -9,23 +9,21 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// The memory model's fact lattice (docs/MEMORY-IR.md section 2), as side tables beside the IR: the IR (Ir/Ir.cs) keeps
+// The memory model's fact lattice, as side tables beside the IR: the IR (Ir/Ir.cs) keeps
 // its shape, and every fact of a value or a site lives in a table indexed by Node.Id, every fact of a method, field,
 // element type, static, type or abstract object in a table indexed by a dense id.
 //
-// Orientation (section 3.1): every fact is a may-set or a may-state that starts at its bottom (empty, Local, Lend,
+// Orientation: every fact is a may-set or a may-state that starts at its bottom (empty, Local, Lend,
 // Trivial...) and only grows by its Join. A must-fact (a borrow holds, a proof holds, a method returns fresh, a site
 // is thread-local) is never stored as such: it is the emptiness test of the may-set of its counter-evidence, read off
 // the final solution. So every join here is monotone, commutative, associative and idempotent, and the least fixed
-// point is unique: nothing depends on the order in which methods, nodes or sites are processed (section 3.5).
-//
-// This file is the frozen interface of step 1 (MEMORY-IR.md 11.4): changes go through the coordinator.
+// point is unique: nothing depends on the order in which methods, nodes or sites are processed.
 
 // ======================================================================================================== dense ids
 
 /// <summary>Dense ids for the objects of one kind (methods, keys, types, sites). Interning gives ids in arrival order;
 /// <see cref="StableOrder"/> is the order output is made in, decided by a key of the object alone (its metadata
-/// identity), never by arrival (section 3.5). Tables over the ids are plain arrays.</summary>
+/// identity), never by arrival. Tables over the ids are plain arrays.</summary>
 public sealed class IdTable<T> where T : notnull
 {
     readonly Dictionary<T, int> _ids;
@@ -75,7 +73,7 @@ public static class StableKey
     };
 }
 
-/// <summary>The kinds of memory location a store or a borrow path names (section 2.2, RefStores' rules): an instance
+/// <summary>The kinds of memory location a store or a borrow path names (RefStores' rules): an instance
 /// field by its typical definition (FieldLoads' key), the elements of arrays of an element type, a static field,
 /// any slot of a type written through a <c>ref T</c> (an address of unknown target), a frame variable, and a runtime
 /// type's private memory (its own tables in memory no object holds: no program load reads it, so no borrow path names
@@ -197,7 +195,7 @@ public sealed class SetPool
 }
 
 /// <summary>A may-set of memory keys a method or a release may write (Mods, ReleaseEffects, FilterMods, a borrow's
-/// path writes), with the Wild bit for a store through a raw pointer or an effect not known (section 2.8).</summary>
+/// path writes), with the Wild bit for a store through a raw pointer or an effect not known.</summary>
 public readonly record struct KeySet(IdSet Keys, bool Wild)
 {
     public static readonly KeySet Empty = default;
@@ -212,13 +210,13 @@ public readonly record struct KeySet(IdSet Keys, bool Wild)
 
 // ======================================================================================================== 2.1 ownership
 
-/// <summary>How a counted value holds its object (section 2.1, OSSA): Trivial holds no count (null, a constant, a
+/// <summary>How a counted value holds its object (OSSA): Trivial holds no count (null, a constant, a
 /// literal string, a Persistent object); Guaranteed is a borrow whose base outlives it; Owned holds +1, consumed
 /// exactly once on every path. The order Trivial &lt; Guaranteed &lt; Owned is the join's: a borrow that cannot be
-/// kept flips to Owned (4.6).</summary>
+/// kept flips to Owned.</summary>
 public enum OwnKind : byte { Trivial, Guaranteed, Owned }
 
-/// <summary>A value's ownership fact: its kind, and for a Guaranteed value its borrow path (2.2).</summary>
+/// <summary>A value's ownership fact: its kind, and for a Guaranteed value its borrow path.</summary>
 public readonly record struct OwnFact(OwnKind Kind, BorrowPath? Path)
 {
     public static readonly OwnFact Trivial = new(OwnKind.Trivial, null);
@@ -237,7 +235,7 @@ public readonly record struct OwnFact(OwnKind Kind, BorrowPath? Path)
 
 // ======================================================================================================== 2.2 borrow paths
 
-/// <summary>Where a borrow path starts (2.2): a parameter (the caller's convention guarantees it), an Owned SSA value
+/// <summary>Where a borrow path starts: a parameter (the caller's convention guarantees it), an Owned SSA value
 /// of this body, a static (key id), a frame variable (Body.Vars index), or the next operation (Node.Id), which uses the
 /// borrow once while the code holds it across that one operation (B10: Plan.cs Kinds' one-operation borrows).</summary>
 public enum RootKind : byte { Arg, Val, Static, Var, Next }
@@ -245,7 +243,7 @@ public enum RootKind : byte { Arg, Val, Static, Var, Next }
 /// <summary>One step of a path: a field key or an element key (dense key ids).</summary>
 public readonly record struct PathStep(int Key, bool Elem);
 
-/// <summary>A borrow source path (2.2): a root and at most <see cref="MaxSteps"/> field or element steps (Lobster's
+/// <summary>A borrow source path: a root and at most <see cref="MaxSteps"/> field or element steps (Lobster's
 /// prefix rule). A longer path, or a value that comes from no path, is generic: null here, always Owned.</summary>
 public sealed class BorrowPath : IEquatable<BorrowPath>
 {
@@ -264,7 +262,7 @@ public sealed class BorrowPath : IEquatable<BorrowPath>
     /// <summary>The path one step further, or null (generic) past the cap.</summary>
     public BorrowPath? Then(PathStep s) => Steps.Length >= MaxSteps ? null : new BorrowPath(Root, Index, [.. Steps, s]);
 
-    /// <summary>The keys a write to which invalidates the path (2.2); the root's own key for a static root.</summary>
+    /// <summary>The keys a write to which invalidates the path; the root's own key for a static root.</summary>
     /// <summary>The key ids the path reads (a Static root's key; an Arg, Val, Var or Next root names no key).</summary>
     public IEnumerable<int> Keys() { if (Root == RootKind.Static) yield return Index; foreach (var s in Steps) yield return s.Key; }
 
@@ -275,7 +273,7 @@ public sealed class BorrowPath : IEquatable<BorrowPath>
     public override string ToString() => Root + "(" + Index + ")" + string.Concat(Steps.Select(s => (s.Elem ? "[" : ".") + s.Key + (s.Elem ? "]" : "")));
 }
 
-/// <summary>The counter-evidence of a speculative borrow (4.6): the keys written during its interval (proof 1), and
+/// <summary>The counter-evidence of a speculative borrow: the keys written during its interval (proof 1), and
 /// whether its root may die or be written, or another thread may write the path (proof 2). The borrow holds when all
 /// of it is empty; otherwise it flips to Owned.</summary>
 public readonly record struct BorrowEvidence(KeySet Writes, bool RootMayDie, bool OtherThread)
@@ -287,7 +285,7 @@ public readonly record struct BorrowEvidence(KeySet Writes, bool RootMayDie, boo
 
 // ======================================================================================================== 2.3 allocation
 
-/// <summary>Where an allocation site's objects live (2.3, Graal's PEA): scalar-replaced, in the frame, or on the
+/// <summary>Where an allocation site's objects live (Graal's PEA): scalar-replaced, in the frame, or on the
 /// heap. The join is the maximum: a site that escapes anywhere is Heap.</summary>
 public enum AllocKind : byte { Virtual, FrameOwned, Heap }
 
@@ -318,11 +316,11 @@ public static class Lattice
 
 // ======================================================================================================== 2.4 thread escape
 
-/// <summary>An abstract object's (or a static's, or a field key's) thread fact (2.4): reachable by its maker's thread
+/// <summary>An abstract object's (or a static's, or a field key's) thread fact: reachable by its maker's thread
 /// only, handed to exactly one other thread by a moving hand-off, or shared. Join is the maximum.</summary>
 public enum ThreadEsc : byte { Local, Published, Shared }
 
-/// <summary>An abstract object (2.4, 6.3): an allocation site (method id, IL offset), cloned by a calling context
+/// <summary>An abstract object: an allocation site (method id, IL offset), cloned by a calling context
 /// (the call site's method id and IL offset, or -1 for none) where the context policy says so (depth at most 1).</summary>
 public readonly record struct AbstractObject(int Method, int ILOffset, int ContextMethod = -1, int ContextOffset = -1);
 
@@ -338,7 +336,7 @@ public sealed class SiteTable
 
 // ======================================================================================================== 2.5 groups and owner chains
 
-/// <summary>A field key's edge kind in the type graph (2.5, 5.1, 5.2): an owning reference down a structure, a proven
+/// <summary>A field key's edge kind in the type graph: an owning reference down a structure, a proven
 /// back reference k owners up (Up, with its level beside it), an exclusive part, an unproven edge that may close a
 /// cycle, or one that cannot. It is a decision read off the proofs' evidence, not a lattice of its own.</summary>
 public enum EdgeKind : byte { Outside, Down, Up, Part, Inside }
@@ -355,7 +353,7 @@ public readonly record struct ProofEvidence(IdSet Violations)
     public ProofEvidence Join(ProofEvidence o, SetPool pool) => new(pool.Join(Violations, o.Violations));
 }
 
-/// <summary>A value's chain position (2.5, ChainStores' fact on SSA): read out of the value Base (a Node.Id) by Depth
+/// <summary>A value's chain position (ChainStores' fact on SSA): read out of the value Base (a Node.Id) by Depth
 /// owning field reads. None: not read out of anything known; Unknown: two different positions met (the top).</summary>
 public readonly record struct ChainPos(int Base, int Depth)
 {
@@ -366,7 +364,7 @@ public readonly record struct ChainPos(int Base, int Depth)
     public static ChainPos Join(ChainPos a, ChainPos b) => a == b || b == None ? a : a == None ? b : Unknown;
 }
 
-/// <summary>A type's cycle capability (5.1): the id of its strongly connected component in the type graph after the
+/// <summary>A type's cycle capability: the id of its strongly connected component in the type graph after the
 /// proofs removed edges, or -1 when the type is on no cycle.</summary>
 public readonly record struct CycleFact(int Scc)
 {
@@ -376,9 +374,9 @@ public readonly record struct CycleFact(int Scc)
 
 // ======================================================================================================== 2.6 types and constants
 
-/// <summary>The exact types a value can have (2.6), as dense type ids, capped at <see cref="Cap"/>; past the cap it
+/// <summary>The exact types a value can have, as dense type ids, capped at <see cref="Cap"/>; past the cap it
 /// saturates to Cone(declared type): every constructed subtype. Empty is Top (nothing seen yet). Saturating on
-/// arrival equals saturating on the final size, because sets only grow (3.1).</summary>
+/// arrival equals saturating on the final size, because sets only grow.</summary>
 public readonly record struct TypeSet(IdSet Types, int Cone)
 {
     public const int Cap = 64;
@@ -399,37 +397,35 @@ public readonly record struct TypeSet(IdSet Types, int Cone)
 
 // ======================================================================================================== 2.7 per site
 
-/// <summary>A count operation's kind (2.7, 6.5): elided, a plain count, a seq_cst atomic count.</summary>
+/// <summary>A count operation's kind: elided, a plain count, a seq_cst atomic count.</summary>
 public enum CountKind : byte { Elided, Plain, Atomic }
 
-/// <summary>A store's lowering (5.3).</summary>
-/// <summary>(shift 2) InitAfterTake: the overwrite of a slot whose old value a take moved out (docs/design/SHIFT-2.md 2.4,
-/// 3.2): lowered like Init, no release of the old value.</summary>
+/// <summary>A store's lowering.</summary>
+/// <summary>InitAfterTake: the overwrite of a slot whose old value a take moved out: lowered like Init, no release of the old value.</summary>
 public enum StoreKind : byte { Plain, Init, Down, Fresh, Iso, PartAttach, PartDetach, UpStore, Link, LinkAt, Move, LastContainer, InitAfterTake }
 
-/// <summary>A counted load's kind (2.7, 6.5): a plain load, or rt.load_retain at a shared slot. (shift 2) Take: the load
-/// takes the slot's count, no retain; the slot's overwrite is <see cref="StoreKind.InitAfterTake"/> (docs/design/SHIFT-2.md
-/// 2.4, 3.2).</summary>
+/// <summary>A counted load's kind: a plain load, or rt.load_retain at a shared slot. Take: the load
+/// takes the slot's count, no retain; the slot's overwrite is <see cref="StoreKind.InitAfterTake"/>.</summary>
 public enum LoadKind : byte { Plain, LoadRetain, Take }
 
-/// <summary>An Interlocked/Volatile/volatile. access's kind (6.6).</summary>
+/// <summary>An Interlocked/Volatile/volatile. access's kind.</summary>
 public enum AccessKind : byte { Plain, Atomic }
 
-/// <summary>How a call site passes a counted argument (4.3): the caller lends it (and releases after the call if it
+/// <summary>How a call site passes a counted argument: the caller lends it (and releases after the call if it
 /// was the last use), hands its count over (a move), or retains before the call because the value lives on and the
-/// parameter is HandOver, or a borrowed argument's path is written by the callee (KeepAlive, 4.6).</summary>
+/// parameter is HandOver, or a borrowed argument's path is written by the callee (KeepAlive).</summary>
 public enum ArgConv : byte { Lend, HandOver, KeepAlive }
 
-/// <summary>A parameter's convention in a signature (4.1): the callee borrows it or wants it owned. Join: HandOver
+/// <summary>A parameter's convention in a signature: the callee borrows it or wants it owned. Join: HandOver
 /// wins (an override that needs it adds the demand).</summary>
 public enum ParamConv : byte { Lend, HandOver }
 
-/// <summary>Why a parameter is HandOver (4.3, 4.4): it is stored, the callee keeps running after its last use, a
+/// <summary>Why a parameter is HandOver: it is stored, the callee keeps running after its last use, a
 /// dispatch group's join, or the method is reached indirectly. A may-set.</summary>
 [Flags]
 public enum HandOverReason : byte { None = 0, Stores = 1, KeepsRunning = 2, Group = 4, Indirect = 8, Large = 16 }
 
-/// <summary>A method entry (4.4, 3.5): the method's own function, an owned entry for a mask of HandOver parameters
+/// <summary>A method entry: the method's own function, an owned entry for a mask of HandOver parameters
 /// (<c>|own&lt;mask&gt;</c>), a lend entry (<c>|lend</c>), or a borrowed-return entry (<c>|retborrow</c>). The
 /// name suffix is the stable key of a variant function.</summary>
 public enum VariantKind : byte { Entry, Owned, Lend, BorrowReturn }
@@ -446,19 +442,19 @@ public readonly record struct Variant(VariantKind Kind, uint Mask = 0)
     };
 }
 
-/// <summary>The category of a planned count operation (section 9.1), for the executed-count statistics.</summary>
+/// <summary>The category of a planned count operation, for the executed-count statistics.</summary>
 public enum RcCategory : byte
 {
     None, ArgKeepAlive, ArgAfterCall, HandOverRelease, OwnedConvention, FlipField, FlipElem, FlipStatic, FlipVar, Generic,
     StoreOld, StoreRetain, Phi, Unwind, Result, Destroy, Group, Part, Runtime, Naive,
-    /// <summary>(shift 2) The counts a take or a move still leaves (docs/design/SHIFT-2.md 3.1), so they show in 9.1.</summary>
+    /// <summary>(shift 2) The counts a take or a move still leaves, so they show in 9.1.</summary>
     Take, Move,
 }
 
 // ======================================================================================================== 2.8 per method
 
-/// <summary>A method's ownership signature (section 4.1): each parameter's convention (this is parameter 0) with
-/// its reasons, and whether its result is owned or borrowed from a parameter's path (the borrowed-return entry, 4.4).
+/// <summary>A method's ownership signature: each parameter's convention (this is parameter 0) with
+/// its reasons, and whether its result is owned or borrowed from a parameter's path (the borrowed-return entry).
 /// The bottom is every parameter Lend and the result Owned.</summary>
 public sealed class OwnershipSignature
 {
@@ -494,7 +490,7 @@ public sealed class MethodFacts
 {
     /// <summary>The keys the method may write, transitively (Gel's mutation summary, FieldBorrows.StoreSummary).</summary>
     public KeySet Mods;
-    /// <summary>The Mods of every destroy and finalizer this method's releases can run (3.6).</summary>
+    /// <summary>The Mods of every destroy and finalizer this method's releases can run.</summary>
     public KeySet ReleaseEffects;
     public ParamEscape[] ParamEscapes = [];
     public OwnershipSignature? Signature;
@@ -562,9 +558,9 @@ public sealed class MethodPlan
     /// <summary>Per call node: each argument's convention (null: as today, every argument lent with the callee's
     /// naive entry retain).</summary>
     public readonly NodeTable<ArgConv[]?> Args = new(null);
-    /// <summary>Per call node: the callee entry chosen (4.4).</summary>
+    /// <summary>Per call node: the callee entry chosen.</summary>
     public readonly NodeTable<Variant> Callees = new(Variant.Entry);
-    /// <summary>Per count node: its category (9.1) for Lower/RcStats.cs.</summary>
+    /// <summary>Per count node: its category for Lower/RcStats.cs.</summary>
     public readonly NodeTable<RcCategory> Categories = new(RcCategory.None);
     /// <summary>The method's own entry this plan is for.</summary>
     public Variant Entry = Variant.Entry;

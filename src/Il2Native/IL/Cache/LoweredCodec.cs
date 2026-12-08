@@ -35,7 +35,7 @@ internal interface ISymbolObjects
     int TableSlot(WasmFunction fn);
 }
 
-/// <summary>Symbolic lowered bodies (docs/design/SHIFT-1.md 4.2): a WasmFunction's signature, locals, body and every
+/// <summary>Symbolic lowered bodies: a WasmFunction's signature, locals, body and every
 /// attribute lowering sets, with each reference by its symbol key, read back through the ISymbols of another compile.
 /// Not written: what the module assigns later (Index, Order, TableIndex: a table slot in an i32.const is re-asked
 /// through <see cref="ISymbolObjects.TableSlot"/>). Internal (not public as 4.2 writes it) because WasmFunction is

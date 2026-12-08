@@ -13,7 +13,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Plugins;
 
-/// <summary>Every IR operation back to IL and source (SPEC 11.1): its IL offset (Node.ILOffset), its method, the
+/// <summary>Every IR operation back to IL and source (SPEC 12.1): its IL offset (Node.ILOffset), its method, the
 /// sequence point at or before the offset in the portable PDB beside the assembly, the names of parameters (metadata)
 /// and locals (the PDB's scopes), and an expression's text in C#'s terms.</summary>
 sealed class Sources : IDisposable

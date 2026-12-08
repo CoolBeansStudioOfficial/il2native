@@ -13,7 +13,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>The reflection records of assemblies (SPEC 6.6), read by the runtime's RuntimeAssembly and CustomAttribute
+/// <summary>The reflection records of assemblies (SPEC 4.3), read by the runtime's RuntimeAssembly and CustomAttribute
 /// (TypeInfo.AssemblyNames, ManifestResources): each assembly's full name, its custom attributes the program can ask
 /// for, and the manifest resources (a stock library's SR messages come from its .resources, as .NET reads them when
 /// UseSystemResourceKeys is off).

@@ -1,4 +1,4 @@
-# Proof 4, self-hosting as a product (SPEC 10, 13; docs/SELFHOST-PROJECT.md): Roslyn and il2native compiled to
+# Proof 4, self-hosting as a product (SPEC 14, 16): Roslyn and il2native compiled to
 # WebAssembly build samples/selfhost-project (a .csproj with NuGet packages, restored from nuget.org by host/nuget.mjs)
 # in Node with no .NET in the build, and the lock file, DLL, PDB and module must equal the build by the tools' .NET
 # builds byte for byte; the module's output must equal what `dotnet run` printed (expected.txt). Heavy: the two

@@ -28,15 +28,15 @@ public sealed class CompileOptions
     public bool Checked { get; init; }
     /// <summary>The module's largest memory in 64 KiB pages (0: the default, 1 GiB).</summary>
     public int MaxPages { get; init; }
-    /// <summary>Export what a host needs to save and restore an instance (docs/SNAPSHOT.md).</summary>
+    /// <summary>Export what a host needs to save and restore an instance.</summary>
     public bool StateExports { get; init; }
-    /// <summary>Assemblies (simple names) or types (full names) whose metadata is kept whole (SPEC 6.6).</summary>
+    /// <summary>Assemblies (simple names) or types (full names) whose metadata is kept whole (SPEC 4.3).</summary>
     public IReadOnlyList<string> KeepMetadata { get; init; } = [];
-    /// <summary>Plugin libraries (docs/PLUGINS.md), loaded in-process.</summary>
+    /// <summary>Plugin libraries, loaded in-process.</summary>
     public IReadOnlyList<string> Plugins { get; init; } = [];
-    /// <summary>When set, the module's sourceMappingURL section names the source map there (SPEC 6.3).</summary>
+    /// <summary>When set, the module's sourceMappingURL section names the source map there (SPEC 4.2).</summary>
     public string? SourceMapUrl { get; init; }
-    /// <summary>The Web API binding backend (docs/WEB-BINDINGS.md): "js" (the default).</summary>
+    /// <summary>The Web API binding backend: "js" (the default).</summary>
     public string WebBinding { get; init; } = "js";
 }
 

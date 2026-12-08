@@ -3,7 +3,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Memory/Signatures.cs (docs/MEMORY-IR.md 4.1-4.4) on a small program over the stub CoreLib: a stored
+/// <summary>Memory/Signatures.cs on a small program over the stub CoreLib: a stored
 /// parameter and one passed on to a store are HandOver (Stores); one dead before a loop is HandOver (KeepsRunning);
 /// one used after the further call, or only before a throw helper, is Lend; getters and `return this` are borrowed
 /// returns; the owned variants follow the size caps. The call rule: a tree walk's root, an Owned value at its last

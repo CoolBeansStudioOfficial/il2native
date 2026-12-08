@@ -1,5 +1,4 @@
-// The removal shares of reference counting per benchmark kernel and frames scene (docs/design/SHIFT-2.md 1.1, 1.2 and
-// 5.5; docs/MEMORY-IR.md 9.1): each kernel of tools/bench/Programs.cs built alone (a Main that runs that one kernel
+// The removal shares of reference counting per benchmark kernel and frames scene: each kernel of tools/bench/Programs.cs built alone (a Main that runs that one kernel
 // once), and the frames scenes (tools/frames/Frames.cs with 200 warm-up and 1,000 measured frames, one module whose
 // argument picks the scene, as tools/frames.mjs builds it), each built twice: as configured ("plan") and with
 // IL2NATIVE_MEM_NAIVE=1, both with IL2NATIVE_COUNT_RC=1 (Lower/RcStats.cs), run under host/run.mjs, and compared by
@@ -15,12 +14,12 @@
 //
 // <kernel>: a bench kernel or frames scene by name (dictionary, churn, ...), or bench:<name> / frames:<name>.
 // --switch: one more plan build per switch (repeatable; "=v" defaults to 1), printed as one column each (executed /
-//   static share), against the same naive build: SHIFT-2.md 1.3's table.
+//   static share), against the same naive build.
 // --baseline: a --json of an earlier run (main's): each share's difference from it, in points.
 // --json: every number, per kernel and configuration, with the categories.
 // The naive builds are cached by the compiler's commit (and a hash of any uncommitted change under src/ and of the
 // IL tests' driver, the framework's CoreLib, the kernel's source and the IL2NATIVE_ settings that are not switches), in
-// <dir>/naive (default tests/out/rc-share): they do not change while a shift works on the plan. --fresh rebuilds them.
+// <dir>/naive (default tests/out/rc-share): they do not change while the plan changes. --fresh rebuilds them.
 // The switches of the environment (IL2NATIVE_NO_..., IL2NATIVE_..._BREAK) go to the plan builds only.
 // Each process gets DOTNET_GCHeapHardLimit (3 GB unless set) so --jobs builds fit; --jobs defaults to the cores.
 import { createHash } from 'node:crypto';

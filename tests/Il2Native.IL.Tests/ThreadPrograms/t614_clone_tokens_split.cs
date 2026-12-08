@@ -1,4 +1,4 @@
-// S3 piece tokens (docs/design/SHIFT-3.md 2.2, the pchurn1 case): a worker splits a string of its own once and reads the
+// A worker splits a string of its own once and reads the
 // words in a loop (the words reach no other thread: their counts are plain); the main thread splits another and hands
 // the array to the worker. The words are the same and so is the output whichever counts they get.
 using System;

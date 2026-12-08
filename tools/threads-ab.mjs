@@ -2,7 +2,7 @@
 // with and without switches), run in turn as tools/bench-ab.mjs does for the benchmarks: per scene and build the median,
 // worst frame and wall time, each the lowest over the rounds, the ratio to the first build, the ratio to the same
 // build's program without threads (the owner's "threads faster than no threads"), and every round's median and worst.
-// Beside every scene, the build's spinN and shift 3's frame target "worst <= spinN worst + 1 ms" (SHIFT-3.md 5).
+// Beside every scene, the build's spinN and the frame target "worst <= spinN worst + 1 ms" (SPEC 6).
 //   node tools/threads-ab.mjs [--rounds N] [--oversubscribe] [--no-build] [--js-young MB] [--json file] <name>=<source>[,SWITCH=1,...] ... [scene|group...]
 //   node tools/threads-ab.mjs --rounds 5 main=origin/main branch=.
 //   node tools/threads-ab.mjs on=. off=.,IL2NATIVE_NO_RC_FAST_PLAIN=1 shared lock4

@@ -8,7 +8,7 @@ using System.Runtime.Loader;
 
 namespace Il2Native.IL.Plugins;
 
-/// <summary>Plugins are .NET libraries loaded in-process (SPEC 11.1): the compiler loads the assembly into its own load
+/// <summary>Plugins are .NET libraries loaded in-process (SPEC 12.1): the compiler loads the assembly into its own load
 /// context, so the plugin binds to the compiler's own Il2Native.IL (and the type system it exposes), and makes one
 /// instance of each public class that implements <see cref="IPlugin"/> and has a parameterless constructor.</summary>
 public static class PluginLoader

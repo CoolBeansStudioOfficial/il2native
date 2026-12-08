@@ -1,4 +1,4 @@
-// Arrays of rank above one and with lower bounds made by reflection (shift 4 piece C, docs/design/SHIFT-4.md 2.3): Array.CreateInstance of a class
+// Arrays of rank above one and with lower bounds made by reflection: Array.CreateInstance of a class
 // the program never writes an array of, ranks 2 and 3, Type.MakeArrayType(n), T[*] with a lower bound, lengths, bounds, GetValue / SetValue through
 // the bounds, out-of-range indices and dimensions, and .NET's errors for bad arguments. The program also makes a generic instance at run time
 // (shared code is active); f676 is the same without. (A TypeLoadException's message names the element's assembly, whose name the oracle's build

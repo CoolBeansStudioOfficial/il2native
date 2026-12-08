@@ -1,9 +1,9 @@
 // live: 1
-// Racy takes (shift 3, piece counts' take and put lowering): a shared array of slots that two threads take from with no
+// Racy takes: a shared array of slots that two threads take from with no
 // lock (each load of a slot followed by a store of null, the take shape) while a third puts fresh boxes into the slots it
 // finds empty, also with no lock. .NET lets two takers see the same box (both load before either clears) or a put land
 // between a load and its clear; with the exchange lowering only one taker gets a box. Either way il2native must stay
-// memory-safe (SPEC 4.5): no box is freed twice, used after it is freed (checked mode poisons freed memory) or leaked.
+// memory-safe (SPEC 6): no box is freed twice, used after it is freed (checked mode poisons freed memory) or leaked.
 // The output is only what every interleaving shares. (The one live object at the end is the lambdas' cached closure class.)
 using System;
 using System.Threading;

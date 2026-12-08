@@ -1,5 +1,5 @@
 // live: 0
-// Holder keys in canonical code (docs/design/SHIFT-5.md 2.4): two ConditionalWeakTable instantiations, analysed in one canonical form.
+// Holder keys in canonical code: two ConditionalWeakTable instantiations, analysed in one canonical form.
 // The work table's values point back at their keys (a cycle .NET collects: a dependent handle does not keep its key), the context's table
 // lives on with values that never point at the work. Every work key and value is freed when the work is let go; the context's entries
 // stay and read back. (No lambda: a static lambda's cached instance is an object of the program's types that the statics keep.)

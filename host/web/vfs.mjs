@@ -1,4 +1,4 @@
-// A module's file system in a browser (SPEC section 8: every module gets files over its host's file system; here the
+// A module's file system in a browser (SPEC section 10: every module gets files over its host's file system; here the
 // host has none, so it is memory): the il2native.fs_* imports (host/fs.mjs has their Node form), over
 //   - a pack: one SharedArrayBuffer of read-only files with an index of paths, the same bytes for every thread of the
 //     module (the toolchain's inputs: library sources, reference assemblies, the program's sources);

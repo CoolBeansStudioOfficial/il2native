@@ -1,5 +1,5 @@
 // live: 0
-// Made md arrays of several ranks through the rank-generic template case (shift 4 piece C, lead 2026-12-06 203901): the program asks for a rank it
+// Made md arrays of several ranks through the rank-generic template case: the program asks for a rank it
 // computes, so every rank's __Canon template exists and their run-time cases are one. Each array is in a cycle with its elements (a node holds the
 // array, the array holds the nodes), copied into another array of its rank (Array.Copy), partly cleared (Array.Clear) and cloned; then dropped:
 // the groups free them, and every node's finalizer runs, as in .NET.

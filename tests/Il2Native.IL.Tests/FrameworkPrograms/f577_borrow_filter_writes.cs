@@ -1,4 +1,4 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.2, MEMORY-IR 7.2): an exception filter runs in the first pass, before the handler of any
+// An exception filter runs in the first pass, before the handler of any
 // frame below it. A borrow of `h.Tag` live into a handler must keep its count when a filter up the stack overwrites
 // `h.Tag`: the filter's writes (FilterMods) are not a call's of this body and have no path the alias test could compare.
 using System;

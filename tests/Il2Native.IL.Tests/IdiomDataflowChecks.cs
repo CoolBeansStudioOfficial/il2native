@@ -4,8 +4,8 @@ using Il2Native.IL.Reach.Dataflow;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>The fact-guarded rules inside the whole-program fixed point (docs/design/SHIFT-6.md 6.4, docs/IDIOMS.md "Inside
-/// the fixed point"), tests 780-789: each rule on and off in the engine, on small programs against the framework, the
+/// <summary>The fact-guarded rules inside the whole-program fixed point,
+/// tests 780-789: each rule on and off in the engine, on small programs against the framework, the
 /// engine's check on (IL2NATIVE_DATAFLOW_CHECK's, in log mode so that every violation is seen). What each asserts:
 /// <list type="bullet">
 /// <item>with the rule on, its helper is marked and live and the call it replaces is not marked; with it off, the reverse;</item>

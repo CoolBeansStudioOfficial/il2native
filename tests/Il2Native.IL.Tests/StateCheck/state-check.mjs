@@ -1,4 +1,4 @@
-// SPEC 11.2 against a module with state exports: the Arena game (samples/invisible-api/Game) built with
+// SPEC 12.2 against a module with state exports: the Arena game (samples/invisible-api/Game) built with
 // IL2NATIVE_STATE_EXPORTS, kept and restored with host/state.mjs.
 //   node state-check.mjs arena.wasm
 // Prints one "ok ..." or "FAIL ..." line per check; exits 1 when one failed.

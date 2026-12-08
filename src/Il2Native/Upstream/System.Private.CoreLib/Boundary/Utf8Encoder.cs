@@ -1,6 +1,6 @@
 // il2native: Encoder.GetBytes(ReadOnlySpan<char>, Span<byte>, bool) for an EncoderNLS over the stock UTF-8 encoding (its
 // replacement fallback). The compiler's console idiom (IL/Lower/ConsoleIdiom.cs) calls this in place of the encoder's own
-// when the whole program's facts prove that is the only encoder there is; nothing else calls it. docs/SIZE-HELLO.md section 8.
+// when the whole program's facts prove that is the only encoder there is; nothing else calls it.
 
 using System;
 using System.Text;

@@ -22,7 +22,7 @@ public sealed partial class PluginContext
         return Accesses.Where(a => a.Member.GetTypicalFieldDefinition() == t);
     }
 
-    /// <summary>The spots the analyses cannot be sure about (SPEC 11.1's "unsure sites"): unknown delegates,
+    /// <summary>The spots the analyses cannot be sure about (SPEC 12.1's "unsure sites"): unknown delegates,
     /// reflection, members' addresses handed on, collections that leave, reinterpreted memory.</summary>
     public IReadOnlyList<UnsureSite> UnsureSites => _unsure ??= BuildUnsure();
     List<UnsureSite>? _unsure;

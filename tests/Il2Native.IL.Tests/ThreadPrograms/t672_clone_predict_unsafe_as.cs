@@ -1,4 +1,4 @@
-// S3 piece tokens, the prediction: the root goes through Unsafe.As (the object form, a direct flow) and then
+// The root goes through Unsafe.As (the object form, a direct flow) and then
 // MemoryMarshal.GetArrayDataReference (an intrinsic that gives an address). A second call of Make in the same worker,
 // whose array only is read, keeps its clone. Behaviour is .NET's.
 // escape: local Item

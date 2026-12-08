@@ -1,7 +1,7 @@
 // il2native: UTF8Encoding's byte-to-char workhorses (GetCharCountCommon, GetCharsCommon) for a UTF8Encoding whose decoder
 // fallback is the replacement "�" its constructor gives it. The compiler's UTF-8 decoder idiom (IL/Lower/ConsoleIdiom.cs)
 // calls these in place of the encoding's own when the whole program's facts prove every UTF8Encoding has that fallback;
-// nothing else calls them. docs/SIZE-HELLO.md section 8.
+// nothing else calls them.
 
 using System;
 using System.Buffers;

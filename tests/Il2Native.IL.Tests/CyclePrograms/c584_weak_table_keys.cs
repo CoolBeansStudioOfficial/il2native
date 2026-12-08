@@ -1,7 +1,7 @@
 // live: 1
 // Keys of a ConditionalWeakTable whose values point back at them (Layout -> TypeRec, Layout.Base -> Layout) and at a context
 // held by a static (TypeRec.Ctx). When the context drops its type array, its Dictionary cache and the table, .NET frees the keys
-// and values; only the context stays. Found by impl-5-split (shift 5) while writing c738; a dependent handle's value must not keep
+// and values; only the context stays; a dependent handle's value must not keep
 // its key or anything else alive once the table is gone.
 using System;
 using System.Collections.Generic;

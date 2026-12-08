@@ -1,6 +1,6 @@
 // il2native: zlib-ng's inflate, ported to C#, so that il2native's libSystem.IO.Compression.Native decompresses as the
 // browser-wasm runtime's does, call for call: the same output, return codes, stream positions and error messages
-// (SPEC 7; docs/CORELIB.md section 7.1).
+// (SPEC 8).
 //
 // Ported from zlib-ng 2.2.5 as dotnet/runtime v11.0.0 vendors it (src/native/external/zlib-ng; zlib-ng commit
 // d54e3769be0c522015b784eca2af258b1c026107): inflate.c, inflate.h, inflate_p.h, inftrees.c, inftrees.h,

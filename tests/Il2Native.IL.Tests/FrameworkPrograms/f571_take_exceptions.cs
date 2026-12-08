@@ -1,4 +1,4 @@
-// Takes and exceptions (docs/design/SHIFT-2.md 2.4, piece moves): a take's window may hold nothing that can throw, so
+// Takes and exceptions: a take's window may hold nothing that can throw, so
 // a push-front whose fields are computed by a call that throws keeps the list in its static; a take inside a try with
 // a finally, a take in a handler, a pop whose popped value is then lost to a throw, and a filter. Every path must free
 // each object once. IL2NATIVE_TAKES_BREAK=1: the window rule off and the load's count kept: a double free or a leak.

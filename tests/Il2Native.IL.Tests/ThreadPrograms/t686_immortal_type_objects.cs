@@ -9,7 +9,7 @@
 // nonPublic, and with an argument) throws as .NET does; RuntimeHelpers.GetUninitializedObject and MemberwiseClone through
 // MethodInfo.Invoke give a new object in .NET, which is only compared (what any member of it does is undefined in .NET). The workers also
 // ask each type object what it is (IsValueType, IsEnum: RuntimeType's own cache, made by the first asker and read by every thread): a
-// type object's counts are never shared, but its fields are, so the slot of its cache is always the shared one (design-lead-5 183613).
+// type object's counts are never shared, but its fields are, so the slot of its cache is always the shared one.
 // And the constructors reflection lists for RuntimeType are .NET's: only the parameterless one.
 using System;
 using System.Reflection;

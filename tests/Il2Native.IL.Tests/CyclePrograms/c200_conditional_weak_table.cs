@@ -1,4 +1,4 @@
-// A ConditionalWeakTable's entries as key-to-value edges (docs/MEMORY-IR.md 5.5): a value that holds its own key does
+// A ConditionalWeakTable's entries as key-to-value edges: a value that holds its own key does
 // not keep the key alive, and a value that holds another key keeps only that key (the .NET page's example: A's value
 // V1, B's value P2, P2 refers to A). Finalizers, weak references and the table's lookups must say what .NET's do once
 // a collection has run.

@@ -1,6 +1,6 @@
 // live: 0
 // thread-class: shared Parcel
-// Shift 3, piece handoff: a Stack<T> under a lock passes parcels from producers to a consumer. Stack.Pop loads the top slot
+// A Stack<T> under a lock passes parcels from producers to a consumer. Stack.Pop loads the top slot
 // and clears it (a take) and Push stores a fresh parcel, but Stack<T> also reaches its array's slots by address
 // (MemoryMarshal.GetArrayDataReference, an address of a slot): what the proof cannot follow, so the stack's array is no
 // handoff key and Parcel stays Shared (a limit of the proof this test pins; a queue's array is a key, t600). The sums do not

@@ -1,4 +1,4 @@
-// Executed count operations per site for the IL front end (docs/MEMORY-IR.md 9.1, Lobster's --rcstats), the removal
+// Executed count operations per site for the IL front end (as Lobster's --rcstats), the removal
 // share against naive counting, and live objects per type at exit (9.2).
 //
 // A module built with IL2NATIVE_COUNT_RC=1 (Lower/RcStats.cs) has a counter at every call of rt.retain and rt.release,
@@ -161,7 +161,7 @@ export function staticSites(a) {
   return { all, program };
 }
 
-/// The removal shares of a plan build against the naive build of the same program (docs/design/SHIFT-2.md 1.1):
+/// The removal shares of a plan build against the naive build of the same program:
 /// executed (1 - executed count operations / naive's), avoidable (the same with the frees taken out of both sides),
 /// static (1 - count call sites in the module / naive's; all, and without runtime and generated code).
 export function share(plan, naive) {

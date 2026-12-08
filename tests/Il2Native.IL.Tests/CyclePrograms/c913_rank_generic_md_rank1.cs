@@ -1,5 +1,5 @@
 // live: 0
-// A rank-1 array that is not a vector (T[*], lower bounds) in the rank-generic template case (lead 2026-12-06 203901): with other ranks made, the
+// A rank-1 array that is not a vector (T[*], lower bounds) in the rank-generic template case: with other ranks made, the
 // template of rank 1 shares the one case. Made with a lower bound and by MakeArrayType(1); its name, bounds, element access, errors outside the
 // bounds, a copy into a vector and back (Array.Copy between a vector and a T[*]: positions from each one's lower bound), Clear, Clone; the elements close a cycle.
 using System;

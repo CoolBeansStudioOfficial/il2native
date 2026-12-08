@@ -409,10 +409,10 @@ public sealed partial class Importer
         return c;
     }
 
-    /// <summary>Shift 4 piece B (universal shared code, docs/design/SHIFT-4.md): whether t is a universal template, whose bodies get
+    /// <summary>Universal shared code: whether t is a universal template, whose bodies get
     /// runtime-determined lookups as a __Canon template's do. No implementation without piece B: never set.</summary>
     partial void UniversalTemplateHook(TypeDesc t, ref bool yes);
-    /// <summary>Shift 4 piece B: in universal code, the callee with each argument canonicalized on its own, keeping __UniversalCanon
+    /// <summary>In universal code, the callee with each argument canonicalized on its own, keeping __UniversalCanon
     /// (KeyValuePair&lt;__UniversalCanon,int&gt;); set only when m holds __UniversalCanon. No implementation without piece B: never set.</summary>
     partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee);
 
@@ -1238,7 +1238,7 @@ public sealed partial class Importer
                 case ILOpcode.sizeof_:
                 {
                     var t = (TypeDesc)I._il.GetObject(rd.ReadILToken());
-                    // (shift 4 piece B: a universal T's size is its descriptor's, known at run time; the lowering answers Opc.SizeOf from it)
+                    // (a universal T's size is its descriptor's, known at run time; the lowering answers Opc.SizeOf from it)
                     if (Kinds.IsUniversal(t)) { Push(Add(Opc.SizeOf, VK.I32, StackType.Int32, null).WithX(t)); return true; }
                     Push(Const(VK.I32, Kinds.Of(t) == VK.Struct ? ((DefType)t).InstanceFieldSize.AsInt : Kinds.SizeOf(t)));
                     return true;
@@ -1445,8 +1445,7 @@ public sealed partial class Importer
         /// <summary>A branch the engine's constant propagation left undecided (ImportFacts.NoWay): neither way yet, the block ends
         /// in a trap. At the fixed point a condition is Top only behind code that never completes, so the trap is never reached;
         /// under IL2NATIVE_DATAFLOW_CHECK=1 it reports itself first (Environment.FailFast with the method), so a contribution a
-        /// source failed to make shows by name in the dataflow-mode suites (design-lead-6's safeguard, shift-6-idioms DECISION
-        /// 00:03). The report is the rule's replacement: the import loses it once the branch is decided. One message per method,
+        /// source failed to make shows by name in the dataflow-mode suites. The report is the rule's replacement: the import loses it once the branch is decided. One message per method,
         /// not per branch: the message is the call's argument, a contribution, and a literal that changed as the method's
         /// branches are decided one by one would not be monotone (it would go from one literal to another).</summary>
         void NoWay()
@@ -1461,7 +1460,7 @@ public sealed partial class Importer
             Terminate(Opc.Unreachable);
         }
 
-        /// <summary>Format lowering (docs/SIZE-HELLO.md, cause 4; the old front end's FormatLowering.cs):
+        /// <summary>Format lowering:
         /// <c>string.Format(fmt, a[, b[, c]])</c>, and a library SR's <c>SR.Format</c> whose resource keys are off for good
         /// (ResourceStrings.KeysOff), with a constant format of plain holes (<c>{n}</c>, <c>{{</c>, <c>}}</c>: no alignment, no
         /// format string) and every argument a string (or null): string.Concat8 of the pieces. Exact: a string argument
@@ -1479,7 +1478,7 @@ public sealed partial class Importer
             var typed = new TypeDesc?[argc];
             Il2Native.IL.Reach.Val[]? known = null;
             I._facts?.FormatArgs.TryGetValue(_at, out known);
-            // (inside the dataflow engine (docs/IDIOMS.md, "Inside the fixed point") the argument values are cells still
+            // (inside the dataflow engine the argument values are cells still
             // descending, read optimistically: Top (no value yet) and null are a null hole, which formats as nothing, so the
             // lowering only gains code as a value goes Top, null, a boxed T, and is given up only at Bottom. The rounds read
             // settled facts, as before)

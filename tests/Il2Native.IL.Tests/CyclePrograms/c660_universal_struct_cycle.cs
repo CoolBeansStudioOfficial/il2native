@@ -1,5 +1,5 @@
 // live: 0
-// A cycle through universal shared code (docs/design/SHIFT-4.md 2.2): Holder<Pair> is made at run time over a struct, so its T
+// A cycle through universal shared code: Holder<Pair> is made at run time over a struct, so its T
 // field is universal storage laid out from the struct's descriptor. The struct's reference field holds the node that holds the
 // holder back. The plan made for __UniversalCanon must count the reference inside the struct: the cycle is found and freed.
 using System;

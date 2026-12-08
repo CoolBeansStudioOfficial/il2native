@@ -10,12 +10,12 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>The UTF-8 encoder idiom (docs/SIZE-HELLO.md section 8, docs/IDIOMS.md): a pattern rule over the shape "a
+/// <summary>The UTF-8 encoder idiom: a pattern rule over the shape "a
 /// buffer of chars is turned into UTF-8 bytes by an encoder whose encoding is proven to be the stock UTF-8 with its
 /// replacement fallback". Console.Out and Console.Error are writers of that shape (StreamWriter's flush encodes its
 /// buffer with its encoder, and writes the bytes to its stream); so is any writer, of any language, that encodes with
 /// the same <c>Encoder.GetBytes(ReadOnlySpan&lt;char&gt;, Span&lt;byte&gt;, bool)</c>. The stock libraries' IL stays as it is
-/// (SPEC 9); the rule rewrites, in a body as the program is reached, a call of that signature on an encoder.
+/// (SPEC 10); the rule rewrites, in a body as the program is reached, a call of that signature on an encoder.
 ///
 /// <para>The shape, from the round before's facts (RoundFacts), each only removing code as the rounds go on:</para>
 /// <list type="bullet">
@@ -185,7 +185,7 @@ public static class ConsoleIdiom
             ? t.GetMethods().FirstOrDefault(x => x.GetName() == "GetBytes" && x.Signature.IsStatic && x.Signature.Length == 4) : null;
 
     /// <summary>The shape's facts, each read through the view (recorded for the import cache, and in the engine for the redo).
-    /// Each answer only goes from proven to not proven as the facts descend (docs/IDIOMS.md, "Inside the fixed point").</summary>
+    /// Each answer only goes from proven to not proven as the facts descend.</summary>
     static bool Proven(TypeSystemContext ctx, RoundFactsView facts)
     {
         var sys = ctx.SystemModule;
@@ -226,7 +226,7 @@ public static class ConsoleIdiom
     }
 }
 
-/// <summary>The facts a fact-guarded rule reads, as an <see cref="IFactView"/> (docs/design/SHIFT-6.md 3.1, 6.4): each read is a
+/// <summary>The facts a fact-guarded rule reads, as an <see cref="IFactView"/>: each read is a
 /// cell of the node being processed, so the import is made again when the answer descends, and a coarse read (<see cref="Ask"/>)
 /// records only its answer. Only what the rules read is offered.</summary>
 sealed class RoundFactsView(RoundFacts facts) : IFactView

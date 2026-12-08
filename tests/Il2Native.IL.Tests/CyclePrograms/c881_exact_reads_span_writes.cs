@@ -1,5 +1,5 @@
 // live: 0
-// B9a: an exact object[] filled only through Span<object> and MemoryMarshal's ref over its data, then read by ldelem with
+// An exact object[] filled only through Span<object> and MemoryMarshal's ref over its data, then read by ldelem with
 // the exact array as the receiver; the read closes the cycle Holder -> Node -> Holder. The span's stores are element-slot
 // stores of the array, which the exact read keeps.
 using System;

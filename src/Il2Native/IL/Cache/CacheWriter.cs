@@ -10,7 +10,7 @@ using System.Text;
 
 namespace Il2Native.IL.Cache;
 
-/// <summary>Appends the bytes of one cache entry (docs/design/SHIFT-1.md 4.1): unsigned and signed LEB128, fixed-width
+/// <summary>Appends the bytes of one cache entry: unsigned and signed LEB128, fixed-width
 /// little-endian words, UTF-8 strings and raw spans. Every encoding has exactly one form, so equal values give equal
 /// bytes (verify mode compares serialized forms). Passed by ref; the buffer grows by doubling.</summary>
 public ref struct CacheWriter

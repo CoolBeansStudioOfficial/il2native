@@ -1,4 +1,4 @@
-// A tiny hand-written System.Private.CoreLib for the IL front end's tests, until the IL CoreLib (claude/il-corelib)
+// A tiny hand-written System.Private.CoreLib for the IL front end's tests, until the IL CoreLib
 // lands. It is compiled by Roslyn to IL and then by il2native, like any program's code. Its runtime part (Il2Native.Runtime)
 // keeps the names and signatures of today's runtime (Boundary/Runtime.cs) where it has the same function, so tests move
 // to the real CoreLib unchanged.

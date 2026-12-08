@@ -1,4 +1,4 @@
-// Static constructors the compile-time run must leave lazy (docs/PREINIT.md), each with what .NET does: one that throws
+// Static constructors the compile-time run must leave lazy, each with what .NET does: one that throws
 // (a TypeInitializationException at every access, the same object), one with an effect that is seen in order, one that
 // reads state that changes before it would run, one that needs another type's constructor to finish first, one with a
 // loop longer than the interpreter allows, and a static of a class with a finalizer.

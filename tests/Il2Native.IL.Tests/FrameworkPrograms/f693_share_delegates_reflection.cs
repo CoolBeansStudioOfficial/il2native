@@ -1,4 +1,4 @@
-// Shared instances reached indirectly (docs/design/SHIFT-4.md 2.4, piece D): delegates to instance and static methods of several
+// Shared instances reached indirectly: delegates to instance and static methods of several
 // instances (each its own stub, so Method.Name, Target and equality are the instance's), virtual and interface calls, and calls
 // by reflection (MethodInfo.Invoke, MakeGenericMethod to an instance the program makes) all run the shared body for their instance.
 using System;

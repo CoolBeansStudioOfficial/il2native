@@ -1,4 +1,4 @@
-// Takes in the collections (docs/design/SHIFT-2.md 2.4, piece moves): Stack<T>.Pop, Queue<T>.Dequeue and a hand-written
+// Takes in the collections: Stack<T>.Pop, Queue<T>.Dequeue and a hand-written
 // pop read the element and clear its slot (`T item = array[size]; array[size] = default;`): the element's count moves
 // out of the array into the popped value, and the clearing store releases nothing. Each popped object is checked, kept
 // in another collection or dropped; the collections are drained, refilled and dropped.

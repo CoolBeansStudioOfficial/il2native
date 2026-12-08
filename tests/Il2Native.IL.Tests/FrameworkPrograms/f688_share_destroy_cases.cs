@@ -1,4 +1,4 @@
-// rt.destroy has one case per class of identical bodies (docs/design/SHIFT-4.md 2.4, piece D): the exact instances of one generic
+// rt.destroy has one case per class of identical bodies: the exact instances of one generic
 // type over reference types release and free alike, so their type ids branch to one case. Objects of many such instances, chains,
 // arrays and boxes are let go in every order; what each release reaches is released once (checked builds count every object).
 using System;

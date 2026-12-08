@@ -217,7 +217,7 @@ namespace Il2Native.Runtime
         }
     }
 
-    /// <summary>A runtime contract for the compiler's solve (Memory/Solver.cs, MEMORY-IR 3.6): the objects this method
+    /// <summary>A runtime contract for the compiler's solve (Memory/Solver.cs): the objects this method
     /// releases through Rt.Borrow are dependent handles' dependents, which exist only once WeakSlots.LinkDependent or
     /// WeakSlots.ExchangeDependent can run. While neither is reached, the solve counts no such release.</summary>
     [System.AttributeUsage(System.AttributeTargets.Method)]

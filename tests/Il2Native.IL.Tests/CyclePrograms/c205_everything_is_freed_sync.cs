@@ -1,4 +1,4 @@
-// c127 without its tasks (they need threads): the same shapes, run alone (docs/MEMORY-IR.md section 5).
+// c127 without its tasks (they need threads): the same shapes, run alone.
 // Objects held every ordinary way, then let go: each kind must be gone afterwards (counted by finalizers, as .NET's
 // collector leaves none). Cycles of every shape among them: parent links, events, closures, collections that hold
 // their owner, structs with references, tasks and their continuations.

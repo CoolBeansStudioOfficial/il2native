@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Shift 2's moves (docs/design/SHIFT-2.md 2.4, 3.2, 5.3): takes, planned by Plan.cs, lowered by
+/// <summary>Shift 2's moves: takes, planned by Plan.cs, lowered by
 /// FunctionLowering.Plan.cs, checked by Verify.cs (check 10).
 ///
 /// A take is a counted load L of a slot (a static, a field of a container value, an element at an index value) whose
@@ -30,7 +30,7 @@ namespace Il2Native.IL.Memory;
 ///
 /// The shape's detection is the core's (BodyOwners.TakeOverwrite); while the core answers Top (its stub, or
 /// IL2NATIVE_NO_OWNERS=1), <see cref="Find"/> detects it locally with the window rule alone. Takes on a slot another
-/// thread may reach are not planned (R3, 5.7).
+/// thread may reach are not planned (R3).
 ///
 /// Switches: IL2NATIVE_NO_TAKES=1: no take and no rewrite (the plan as before). IL2NATIVE_TAKES_BREAK=1, the negative tests'
 /// switch: no rewrite and no window rule (a load overwritten later on its line is a take whatever is between: a throw

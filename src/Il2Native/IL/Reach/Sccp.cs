@@ -31,10 +31,10 @@ public readonly struct Val : IEquatable<Val>
     public static Val Exact(Internal.TypeSystem.TypeDesc t) => new(S.NonNull, 0, t);
     /// <summary>An integer from lo to hi (a constant when they are one). Off by default, IL2NATIVE_RANGES=1 to turn on (with
     /// branch refinement and variable values): at six rounds they save under 50 B of hello world and cost compile time
-    /// (docs/SIZE-HELLO.md 7.7); IL2NATIVE_NO_RANGES=1 keeps them off.</summary>
+    ///; IL2NATIVE_NO_RANGES=1 keeps them off.</summary>
     public static Val Between(long lo, long hi) => lo == hi ? Of(lo) : NoRanges ? Bottom : new(S.Range, lo, null, hi);
     /// <summary>Ranges are off for the rounds unless IL2NATIVE_RANGES=1; inside the dataflow engine they are on
-    /// (docs/design/SHIFT-6.md 2.2, 4.4: their cost was rounds, not the analysis): on a thread processing a node
+    /// (4.4: their cost was rounds, not the analysis): on a thread processing a node
     /// (RoundFacts.Current) or marked as the engine's (<see cref="EngineThread"/>, its replay). IL2NATIVE_NO_RANGES=1: off
     /// everywhere.</summary>
     public static bool NoRanges => s_noRanges || s_roundsNoRanges && !t_engine && RoundFacts.Current == null;
@@ -270,7 +270,7 @@ public sealed class Sccp
                     var vals = new Val[n.A.Length - 1];
                     bool any = false;
                     // (in the engine also a value that is Top (no contribution yet) or null: the format lowering takes it as a null
-                    // hole, so it only gains code as the value descends; docs/design/SHIFT-6.md 2.2, shift-6-idioms DECISION 23:36)
+                    // hole, so it only gains code as the value descends)
                     for (int k = 1; k < n.A.Length; k++)
                     {
                         vals[k - 1] = s.Operand(n, k);
@@ -305,7 +305,7 @@ public sealed class Sccp
     /// <summary>An instance method of a primitive (int, char, bool, ...: readonly structs, whose methods never write their
     /// value through this): its receiver is an address, and the value behind it is a fact of its own, the cell ('a', m, -1)
     /// (the dataflow engine only; DispatchFacts contributes it). `value.ToString(provider)` in TextWriter.Write(int) is
-    /// one: the 42 of Console.WriteLine(42) reaches Number.FormatInt32 through it (docs/design/SHIFT-6.md 1.2).</summary>
+    /// one: the 42 of Console.WriteLine(42) reaches Number.FormatInt32 through it.</summary>
     internal static bool IsPrimitiveMethod(MethodDesc m) => !m.Signature.IsStatic && m.OwningType is MetadataType { IsPrimitive: true, IsEnum: false } o
         && o.HasCustomAttribute("System.Runtime.CompilerServices", "IsReadOnlyAttribute");
 

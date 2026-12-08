@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern (c730) with class hierarchies on both sides (docs/design/SHIFT-5.md 2.3, holder keys): the type system's members
+// The work pattern (c730) with class hierarchies on both sides: the type system's members
 // share a base class whose fields every kind stores; the work side's nodes share an abstract base with virtual methods, and its
 // derived kinds store their own fields and the base's. A base field of the work side holds work objects only; a base field of the
 // type system holds type-system objects only.

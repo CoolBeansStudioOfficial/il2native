@@ -1,4 +1,4 @@
-// Address sites (shift 2, coord shift-2-hubs 02:54): a store through a ref parameter or a struct method's `this` is placed
+// Address sites: a store through a ref parameter or a struct method's `this` is placed
 // at the method's calls, where the address comes from.
 //
 // A parameter p of m (struct `this` included) is placed when

@@ -1,4 +1,4 @@
-// Shift 2 piece 2 (SHIFT-2.md 2.2): a borrow of `a.Tag` across a store to the same field of another object holds once the
+// A borrow of `a.Tag` across a store to the same field of another object holds once the
 // path alias test separates the two containers; across a store to the same field of the same object, reached through an
 // alias (a parameter, an element, a value loaded twice), it flips: the store frees the old object, and the borrow, had it
 // held, would read freed memory (the `new Box` after the store reuses it). Each borrowed value is printed after the store

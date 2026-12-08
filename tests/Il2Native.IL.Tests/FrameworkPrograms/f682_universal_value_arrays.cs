@@ -1,4 +1,4 @@
-// Made vectors of value types in universal code (shift 4 piece C step 2, docs/design/SHIFT-4.md 2.3; lead 2026-12-06 215441): a program generic
+// Made vectors of value types in universal code: a program generic
 // class over T[] made by MakeGenericType over three of the program's value types named only by strings (one holding a reference, one of 12 bytes
 // with a long, one primitive), and over an enum and a nested struct: `new T[n]` grows the store (Array.Copy into the new array), elements are
 // read, stored and taken by reference, a removal moves the tail within one array (Array.Copy onto itself) and clears the last, Array.Clear;

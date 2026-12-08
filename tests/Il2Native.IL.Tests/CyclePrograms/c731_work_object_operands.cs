@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern (c730) with object-typed operands on both sides (docs/design/SHIFT-5.md 2.2): a work node's operand is an `object`
+// The work pattern (c730) with object-typed operands on both sides: a work node's operand is an `object`
 // that holds a method, a type, a string or a boxed number of the type system; the type system's own `object` slots (an attribute's
 // value, a constant) hold only type-system objects, strings and boxes. No object slot of the type system ever holds a work object, so
 // the sides stay apart and every phase's objects are freed before the next.

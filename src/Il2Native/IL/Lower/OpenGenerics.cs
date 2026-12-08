@@ -59,7 +59,7 @@ public sealed partial class IlCompiler
                 }
                 catch (TypeSystemException) { }
                 // (and the universal template, Cell<__UniversalCanon>, for an instance over arguments the program compiles no code for, value types
-                // included (docs/design/SHIFT-4.md 2.2, decision 1: every unconstrained definition the flow names); a parameter constrained to
+                // included; a parameter constrained to
                 // reference types is served by __Canon alone)
                 if (IlContext.UniversalActive && UniversalParametersOk(md))
                 {

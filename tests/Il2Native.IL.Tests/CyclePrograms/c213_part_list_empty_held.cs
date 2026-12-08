@@ -1,5 +1,5 @@
 // live: 0
-// A list of parts held from outside while it is empty (MEMORY-IR 5.2): it holds no owner, so when its owner is let go the
+// A list of parts held from outside while it is empty: it holds no owner, so when its owner is let go the
 // list lives on as a plain counted object and goes exactly when its holder does (weak references say when: nothing early,
 // nothing late). The same list given elements while held holds the owner from the first one to the last, whichever way the
 // elements go.

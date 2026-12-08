@@ -1,6 +1,6 @@
-// f596: the cone of a canonical form (shift 2, Solver.ConeOf): shared code over many instantiations made by reflection runs as
+// f596: the cone of a canonical form (Solver.ConeOf): shared code over many instantiations made by reflection runs as
 // Ask<__Canon>, where `o is T` is IsInst __Canon and `new List<T>()` makes a List<__Canon>. No constructed type is
-// canonical, so the solve's cast filter gave those values an empty set of types (the shift-3 token solve lost the
+// canonical, so the solve's cast filter gave those values an empty set of types (the token solve lost the
 // shared body's answers, t649). A canonical form admits every type, as object does; this program covers the shared body.
 using System;
 using System.Collections.Generic;

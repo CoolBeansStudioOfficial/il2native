@@ -1,4 +1,4 @@
-// Results the plan borrows instead of counting (docs/MEMORY-IR.md 2.1, 2.3, 2.5, 7.4; Memory/Plan.cs):
+// Results the plan borrows instead of counting (Memory/Plan.cs):
 // - a persistent static's object, read or returned by its getter, is borrowed: stored elsewhere it is counted, so
 //   dropping those copies never frees it (a missing count would free it: its field then reads poison);
 // - Unsafe.As (MemoryMarshal.GetArrayDataReference's) is its operand, borrowed: the array lives while the byref is used;

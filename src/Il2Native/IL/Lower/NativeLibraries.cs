@@ -13,7 +13,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// P/Invoke into a native library shipped as WASM (SPEC 8). A package carries the library's WASM build next to its
+// P/Invoke into a native library shipped as WASM (SPEC 9). A package carries the library's WASM build next to its
 // assemblies (`<name>.wasm` or `lib<name>.wasm`, beside the assembly or under runtimes/browser-wasm/native/), built as
 // a WebAssembly side module (the tool-conventions dynamic linking ABI: a dylink.0 section, the memory imported, data
 // placed at an imported __memory_base): `emcc -sSIDE_MODULE=2` or `clang --target=wasm32 -fPIC -shared`, with atomics
@@ -40,7 +40,7 @@ namespace Il2Native.IL.Lower;
 // exports } (exports: a function giving the instance's exports once it exists) and returns the module's functions.
 // The compiler copies the file of each module the program imports next to the output and lists them in the custom
 // section `il2native.hostimports` (one line per module: module, file); hosts load them (host/natives.mjs). A host that
-// wants a module to have less gives other functions for the same imports (SPEC 9).
+// wants a module to have less gives other functions for the same imports (SPEC 10).
 public sealed partial class IlCompiler
 {
     /// <summary>A native library's WASM build, as the compiler reads it.</summary>

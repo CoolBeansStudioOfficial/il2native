@@ -12,7 +12,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower;
 
-// Stack traces (SPEC 6.3) as the operation-tree front end made them (Compiler/Frames.cs, RuntimeGen.Emit), from IL
+// Stack traces (SPEC 4.2) as the operation-tree front end made them (Compiler/Frames.cs, RuntimeGen.Emit), from IL
 // metadata and the portable PDB:
 //   - each compiled method is a frame named in .NET's StackTrace format ("NS.Type`1.Method[T](Int32 x, String& s)"),
 //     except those .NET leaves out ([StackTraceHidden] on it or a type around it, a delegate's Invoke) and the
@@ -293,7 +293,7 @@ public sealed partial class IlCompiler
         return seen;
     }
 
-    /// <summary>The module's source map (SPEC 6.3): Source Map v3 as browsers read it for WebAssembly, one line whose
+    /// <summary>The module's source map (SPEC 4.2): Source Map v3 as browsers read it for WebAssembly, one line whose
     /// columns are byte offsets in the module, each instruction with a line mapped to its source file and line (column 0:
     /// the PDB's sequence points start lines). Set by the compile; null before it. A host or a page names it with the
     /// sourceMappingURL section (CompileOptions.SourceMapUrl).</summary>

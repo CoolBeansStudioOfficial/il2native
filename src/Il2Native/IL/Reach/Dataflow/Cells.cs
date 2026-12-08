@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Internal.TypeSystem;
 
-// The facts of the whole-program fixed point (docs/design/SHIFT-6.md 2.2, 3.2): lattice cells that start at Top (no
+// The facts of the whole-program fixed point: lattice cells that start at Top (no
 // contribution yet: the optimistic end) and only descend as reached code contributes.
 namespace Il2Native.IL.Reach.Dataflow;
 
@@ -20,7 +20,7 @@ public readonly record struct Cell(char Kind, object Key, int Index = 0)
     public override string ToString() => Kind + " " + Key + (Index != 0 ? " " + Index : "");
 }
 
-/// <summary>One read an import made, with its answer as text (docs/design/SHIFT-6.md 3.7, agreed with shift 1): a value's
+/// <summary>One read an import made, with its answer as text (agreed with shift 1): a value's
 /// and a type set's text, a set's members' stable names sorted, a coarse read's derived answer ("one X", "none", "many",
 /// "yes", "no"). The import cache keys a kept import by its reads in order.</summary>
 public readonly record struct FactRead(Cell Cell, string Answer)
@@ -75,7 +75,7 @@ public readonly struct TypeSet : IEquatable<TypeSet>
 }
 
 /// <summary>What a dependency source reads of the facts while the program is still being reached. Every read is recorded
-/// against the node being processed: when the fact descends, the node is processed again (docs/design/SHIFT-6.md 2.2).
+/// against the node being processed: when the fact descends, the node is processed again.
 /// After the fixed point the same view answers lowering, read-only (Result.Facts).</summary>
 public interface IFactView
 {
@@ -85,7 +85,7 @@ public interface IFactView
     IReadOnlyCollection<object> Set(Cell c);
     bool IsMarked(DepNode n);
 
-    /// <summary>A coarse read (docs/design/SHIFT-6.md 3.1, asked by shift 1): the question a reader asks of a set cell, of
+    /// <summary>A coarse read (asked by shift 1): the question a reader asks of a set cell, of
     /// which only the answer is recorded; the reader is processed again only when the answer changes (an early cutoff).
     /// The question must be a function of the set's members alone, and its answer compared by Equals.</summary>
     T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question) => question(Set(c));
@@ -123,19 +123,19 @@ public interface IDepSink
     /// <summary>A member added to a grow-only set cell.</summary>
     void Add(Cell c, object member);
     /// <summary>The node needs target as a fact-guarded replacement (a helper put in place of a call while a guard on the
-    /// facts holds): Static, and the check accepts losing it once a cell the node read has changed (SHIFT-6.md 2.2, the
+    /// facts holds): Static, and the check accepts losing it once a cell the node read has changed (the
     /// second allowed loss). The guard must be monotone: true at Top, never true again once false.</summary>
     void Replacement(DepNode target, string reason) => Static(target, reason);
 }
 
-/// <summary>What another piece adds to a method's processing, from its import (SHIFT-6.md 3.1): called by MethodSource after
+/// <summary>What another piece adds to a method's processing, from its import: called by MethodSource after
 /// the import, on the import's thread, before the body is dropped; its sink is the method node's.</summary>
 public interface IImportFacet
 {
     void Imported(MethodDesc m, Il2Native.IL.Memory.ImportedMethod u, Il2Native.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink);
 }
 
-/// <summary>The helpers the fact-guarded rules of one import put in place of calls (SHIFT-6.md 2.2; the idioms fill it):
+/// <summary>The helpers the fact-guarded rules of one import put in place of calls (the idioms fill it):
 /// per thread, collected only between Begin and End, so the rounds collect nothing. MethodSource declares each through
 /// IDepSink.Replacement.</summary>
 public static class FactGuarded

@@ -1,4 +1,4 @@
-// A universal T holding a reference with a finalizer (design-lead-4, 00:21): __UniversalCanon is an empty struct to the type system, so a
+// A universal T holding a reference with a finalizer: __UniversalCanon is an empty struct to the type system, so a
 // type test or a destroy must never take it for "no references". A made Cell<S> (S holds a Res, whose finalizer writes) is filled from a
 // box, its value boxed back and cast through object (`o is T`, `(T)o` in the shared body), then dropped: the finalizer runs once, when the
 // last reference goes (in .NET at the collection the program asks for, before "after"). Also `o is T` over a boxed enum and int, and a

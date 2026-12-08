@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>The cases of a dispatch stub (docs/design/SHIFT-4.md 3.1, item 3): shift 6's dispatch writer asks for them
+/// <summary>The cases of a dispatch stub: the dispatch writer asks for them
 /// with the slot and its candidates (each constructed type that implements the slot, and its implementation), and
 /// writes one type test and one call per case. box: the implementation is a value type's, so the writer passes the
 /// box's value (this + ObjectHeader), as it does today.</summary>
@@ -16,7 +16,7 @@ interface IDispatchCases
     IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates);
 }
 
-/// <summary>Shift 4's cases (piece D, phase 1): one case per class of identical implementations. Candidates whose
+/// <summary>The cases: one case per class of identical implementations. Candidates whose
 /// implementations are one function are one case, as the writer had them (grouped by implementation); and so are
 /// candidates whose implementations have the same body, frame and signature (the exact instances of a generic type over
 /// reference types, List&lt;A&gt;.GetEnumerator and List&lt;B&gt;.GetEnumerator when their code names no type of its own):

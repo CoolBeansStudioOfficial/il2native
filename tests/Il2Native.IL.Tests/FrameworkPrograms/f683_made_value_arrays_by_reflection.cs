@@ -1,4 +1,4 @@
-// Array.CreateInstance of the program's value types it makes no array of (shift 4 piece C step 2; lead 2026-12-06 215441), with no generic code
+// Array.CreateInstance of the program's value types it makes no array of, with no generic code
 // of its own over them: made vectors over the universal array. GetValue / SetValue (a box of the element type, null clears, the wrong type and
 // an index outside the bounds throw as .NET's), Clone, Array.Copy between two made arrays of a type and within one, Array.Clear, Array.IndexOf,
 // the non-generic IList over the array, the array's name, element type and assignability, a made array of a made array type (Pt[][]), and

@@ -11,7 +11,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>Part pairs in lowering (docs/MEMORY-IR.md 5.2; the analysis is Memory/Groups.cs DetectParts, the run-time
+/// <summary>Part pairs in lowering (the analysis is Memory/Groups.cs DetectParts, the run-time
 /// protocol Runtime.cs Rt.PartAttach and its kin). A part slot is a field that holds a part, and the part's Up field
 /// is its back reference to its owner. Lowering treats them by field:
 /// <list type="bullet">

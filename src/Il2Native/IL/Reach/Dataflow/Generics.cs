@@ -6,20 +6,19 @@ using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Internal.TypeSystem;
 
-// Generic instantiation inside the whole-program fixed point (docs/design/SHIFT-6.md 2.8, 3.5, 6.5), the engine side only:
+// Generic instantiation inside the whole-program fixed point, the engine side only:
 // - GvmUseNode(slot, inst): a generic virtual method called with an instantiation; its dynamic dependencies are the
 //   instantiated implementations over the types constructed so far (NativeAOT's GVMDependenciesNode, dotnet/runtime
 //   src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/DependencyAnalysis/GVMDependenciesNode.cs; MIT, (c) .NET Foundation
 //   and Contributors), found again as the constructed set grows;
 // - an exact or canonical method's generic dictionary dependencies (NativeAOT's GenericLookupResult dependencies) and the
 //   open definitions a MakeGenericType/MakeGenericMethod that cannot be followed makes: both asked of shift 4's
-//   IInstantiationSource, which has one implementation (shift 4 piece A, Reach/Dataflow/Instantiation.cs; lead DECISION
-//   2026-12-05). This file writes no default of it: without shift 4's, no dictionary dependency is declared.
+//   IInstantiationSource, which has one implementation (Reach/Dataflow/Instantiation.cs). This file writes no default of it: without shift 4's, no dictionary dependency is declared.
 // il2native's code, written to that design.
 namespace Il2Native.IL.Reach.Dataflow
 {
 
-/// <summary>Shift 4's generic code as dependencies (docs/design/SHIFT-6.md 3.5). One implementation: shift 4 piece A's.</summary>
+/// <summary>Shift 4's generic code as dependencies. One implementation: shift 4 piece A's.</summary>
 public interface IInstantiationSource
 {
     /// <summary>The dependencies of an exact or canonical method's generic code: its dictionary slots and lookups.</summary>
@@ -78,7 +77,7 @@ public sealed class GenericsSource : IDependencySource
         if (st.UpTo < all.Count)
         {
             var owner = slot.OwningType;
-            // (a canonical owner filters as object, design-lead-6 DECISION 2026-12-06 00:21: no narrowing by CanCastTo; Resolve decides)
+            // (a canonical owner filters as object: no narrowing by CanCastTo; Resolve decides)
             bool canon = Canonical(owner);
             int k = 0;
             foreach (var x in all)
@@ -99,7 +98,7 @@ public sealed class GenericsSource : IDependencySource
     }
 
     /// <summary>A canonical form (__Canon, __UniversalCanon) or a type over one: it stands for types made at run time too, so no
-    /// compile-time set is complete for it and a filter by it is identity (design-lead-6 DECISION 2026-12-06 00:21/00:22).</summary>
+    /// compile-time set is complete for it and a filter by it is identity.</summary>
     public static bool Canonical(TypeDesc t) => t is CanonBaseType || t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
     /// <summary>The generic part of an import: the dictionary dependencies of generic code, through shift 4's source (MethodSource

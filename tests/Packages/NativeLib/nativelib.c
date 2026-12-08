@@ -1,4 +1,4 @@
-/* A small native library for proof 2 (SPEC 13): shipped in a package as WASM (a side module, shared memory) and,
+/* A small native library for proof 2 (SPEC 16): shipped in a package as WASM (a side module, shared memory) and,
  * for the .NET oracle, as a native DLL. Freestanding: no C library, so both builds need nothing but the compiler.
  * tools/packages.mjs builds it. */
 #ifdef _WIN32

@@ -1,6 +1,6 @@
 // live: 0
-// Array.SetValue into an array of structs that hold references (lead 230647: Il2NativeArrays.SetBoxed's struct store is a linked store, per
-// MEMORY-IR 5.3): each node holds its array and the array's struct element holds the node, a cycle built only through SetValue. Structs of one
+// Array.SetValue into an array of structs that hold references (Il2NativeArrays.SetBoxed's struct store is a linked store):
+// each node holds its array and the array's struct element holds the node, a cycle built only through SetValue. Structs of one
 // reference, of references between numbers, a Nullable of such a struct, SetValue(null) clearing an element (the cycle broken in the middle of a
 // round) and an element overwritten by SetValue; every node's finalizer runs once the arrays go, as in .NET.
 using System;

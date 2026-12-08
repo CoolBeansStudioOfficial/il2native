@@ -1,6 +1,6 @@
 // live: 3
 // thread-class: shared Note, Task2
-// Shift 3, piece handoff: two ways a queue's items stay Shared.
+// Two ways a queue's items stay Shared.
 // - The putter keeps using what it put (reads a field after the put): two threads may hold the Note at once, it is no unique
 //   value at the put.
 // - A reader looks at the head of a queue without taking it (Queue.Peek: a load that is no take): that queue's array is no

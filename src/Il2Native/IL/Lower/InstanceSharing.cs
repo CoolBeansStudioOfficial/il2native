@@ -6,7 +6,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-// Exact instances share code (docs/design/SHIFT-4.md 2.4, piece D).
+// Exact instances share code.
 //
 // Phase 1: the instance families. Wasm/ShareConstants.cs merges the instantiations of one generic definition whose
 // bodies differ only in constants and in which function of one signature they call (through the table, the callee's
@@ -48,7 +48,7 @@ public sealed partial class IlCompiler
         f.RefFamily = allRef;
     }
 
-    // ------------------------------------------------------------------ shift 6's hooks (declared in IlCompiler.cs)
+    // ------------------------------------------------------------------ the dataflow engine's hooks (declared in IlCompiler.cs)
 
     /// <summary>SetFamilyHook, called after SetFrame where a method's function is made (FunctionFor, VariantFor).</summary>
     static partial void SetFamilyHook(WasmFunction f, MethodDesc m, string suffix) => SetFamily(f, m, suffix);

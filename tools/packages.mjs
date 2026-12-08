@@ -1,4 +1,4 @@
-// Proof 2 (SPEC 13): a .NET project with NuGet packages and a P/Invoke into a native library shipped in a package
+// Proof 2 (SPEC 16): a .NET project with NuGet packages and a P/Invoke into a native library shipped in a package
 // as WASM, compiled by il2native from the project file; its output must equal .NET's, checked and as shipped.
 //   node tools/packages.mjs [native|managed] [--checked-only]
 // Probes: stj (SysJsonProbe: System.Text.Json with its source generator), native (PInvokeProbe: the native library), managed (PackagesProbe: System.Collections.Immutable), json (JsonProbe: Newtonsoft.Json; opt-in, its compile needs over 8 GB today).

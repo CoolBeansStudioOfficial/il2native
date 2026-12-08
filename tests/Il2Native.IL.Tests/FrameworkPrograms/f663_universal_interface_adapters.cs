@@ -1,4 +1,4 @@
-// Universal shared code's dispatch adapters (docs/design/SHIFT-4.md 2.2.3): an interface over T called with exact signatures on templates
+// Universal shared code's dispatch adapters: an interface over T called with exact signatures on templates
 // made at run time, for a struct (its convention agrees: by address) and for int (stored to a slot, its result read back from a buffer).
 using System;
 public struct Point { public int X, Y; public string? Tag; public override string ToString() => $"({X},{Y},{Tag})"; }

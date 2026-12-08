@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>The whole-program fixed point (docs/MEMORY-IR.md sections 1.2 and 3), step 1's skeleton.
+/// <summary>The whole-program fixed point, step 1's skeleton.
 /// <para>Phase 1, reach: from the roots, every method reached is imported (its body kept for lowering) and summarized
 /// (Summary.cs); its edges reach more: direct calls, constructors, function pointers, the static constructors a use
 /// may start, and dispatch: each called slot over each constructed type (rapid type analysis, the dispatch today's
@@ -15,7 +15,7 @@ namespace Il2Native.IL.Memory;
 /// <para>Phase 2, solve (<see cref="Solve"/>): the program's solution over what was reached: method ids in a stable
 /// order, dispatch targets, receiver types, and the may-facts (Mods, release effects, escape, signatures), each solved
 /// when first asked for. Every fact only grows and the solution is the least fixed point, so it does not depend on the
-/// order of the worklist (3.1, 3.5).</para>
+/// order of the worklist.</para>
 /// <para>Lowering then plans and lowers each method in the order it is reached from main, as before (IlCompiler's
 /// lowering phase), taking the body imported here. What lowering reaches that the IR does not show (the runtime's
 /// helpers the generated code calls, string's constructors, a type's activation) is imported then: a late import,
@@ -270,8 +270,8 @@ public sealed partial class Solver
     /// happen (ObjectMarks' [ReleasesDependents]). The round loop goes on (IlCompiler.Compile).</summary>
     public bool NeedsAnotherRound => _lateRound || _roundWhy != null;
 
-    /// <summary>The two reasons for another round, kept apart (coord/shift-5 004101): a late import the solve did not cover
-    /// (Late), and B11d's types lowering constructed (RequestRound, its reason). CheckEncodable raises each one's own error, so
+    /// <summary>The two reasons for another round, kept apart: a late import the solve did not cover
+    /// (Late), and the types lowering constructed (RequestRound, its reason). CheckEncodable raises each one's own error, so
     /// IL2NATIVE_BOXFROMID_CHECK=warn can never turn off the release-effects error.</summary>
     bool _lateRound;
     string? _roundWhy;
@@ -400,13 +400,13 @@ public sealed partial class Solver
 }
 
 /// <summary>The program's solution (section 3; the successor of RoundFacts as the facts a plan reads). Method ids are
-/// dense and in a stable order (by the method's printed identity, 3.5); the may-facts are solved when first asked for
+/// dense and in a stable order (by the method's printed identity); the may-facts are solved when first asked for
 /// (Mods and release effects over the call graph's strongly connected components, callees first), so a build that
 /// asks for none pays nothing. Facts for a method outside the solution (a late import) are the top: unknown.</summary>
 public sealed partial class ProgramSolution
 {
-    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ): the objects of an exact type t made at run time are universal templates' (Holder&lt;__UniversalCanon&gt;
-    /// for IGet&lt;Pair&gt;), which no CanCastTo finds; they join t's cone. Without shift 4 there is no implementation: the cone is unchanged.</summary>
+    /// <summary>Hook: the objects of an exact type t made at run time are universal templates' (Holder&lt;__UniversalCanon&gt;
+    /// for IGet&lt;Pair&gt;), which no CanCastTo finds; they join t's cone. Without universal code there is no implementation: the cone is unchanged.</summary>
     partial void UniversalConeHook(TypeDesc t, ref int[] cone);
 
     readonly IReachHost _host;
@@ -471,7 +471,7 @@ public sealed partial class ProgramSolution
     /// <summary>Array.Clear(Array), Array.Clear(Array, int, int) and Il2NativeArrays.ClearCounted: on the runs that
     /// return, each writes only the elements of the array it is given, zeros over them, and releases their old values
     /// (Array.Mono.cs, Boundary/Arrays.cs: ClearCounted's ClearElements when the elements hold counts, else the raw
-    /// clears). By name, a contract of this repository's files (docs/TRUST-BOUNDARY.md).</summary>
+    /// clears). By name, a contract of this repository's files.</summary>
     static bool ClearsElements(MethodDesc c) => c.Signature.Length is 1 or 3 && c.OwningType is MetadataType t && t.Module == t.Context.SystemModule
         && (c.GetName() == "Clear" && t.GetName() == "Array" && t.GetNamespace() == "System" || c.GetName() == "ClearCounted" && t.GetName() == "Il2NativeArrays" && t.GetNamespace() == "Il2Native.Runtime");
 
@@ -547,7 +547,7 @@ public sealed partial class ProgramSolution
         return _returnMods![id];
     }
 
-    /// <summary>The static types of the counted values a method's body may release (3.6): its counted values, and the
+    /// <summary>The static types of the counted values a method's body may release: its counted values, and the
     /// old values of the counted slots it stores. Null: not known (any type).</summary>
     readonly Dictionary<MethodDesc, TypeDesc[]?> _released = new();
 
@@ -743,8 +743,8 @@ public sealed partial class ProgramSolution
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _persistent = new();
 
-    /// <summary>A static readonly field that, once set, holds its object for the program's life (MEMORY-IR 2.5's
-    /// Persistent, for one static): only its type's static constructor stores it, at one store outside any loop; no code
+    /// <summary>A static readonly field that, once set, holds its object for the program's life (a persistent
+    /// static): only its type's static constructor stores it, at one store outside any loop; no code
     /// takes its address; reflection cannot set it (no FieldInfo.SetValue reached). A release of a value read from it
     /// then frees nothing. Needs the constant propagation's record of statics written (off with IL2NATIVE_NO_SCCP).</summary>
     public bool Persistent(FieldDesc f)
@@ -1034,7 +1034,7 @@ public sealed partial class ProgramSolution
     /// <summary>The reach phase ended: no method or type is added after this, and the ids may be made.</summary>
     internal void EndReach() => _frozen = true;
 
-    /// <summary>The freeze, last in the solve (SHIFT-2.md, shift 2's thread rule): the whole-program answers that were
+    /// <summary>The freeze, last in the solve (shift 2's thread rule): the whole-program answers that were
     /// computed on first use are computed here, so lowering, which runs in parallel, only reads the solution. The per-key
     /// memos (Persistent, WrittenOnlyByOwnCctor, PersistentGetter, Targets by receiver, cones, DestroyTargets) are
     /// ConcurrentDictionary GetOrAdd of a pure function of the key. The
@@ -1068,7 +1068,7 @@ public sealed partial class ProgramSolution
 
     bool _ids;
 
-    /// <summary>Dense ids by the objects' identity, not by arrival (3.5); made when first asked for, so a build that
+    /// <summary>Dense ids by the objects' identity, not by arrival; made when first asked for, so a build that
     /// reads no fact does not pay for the sort.</summary>
     void EnsureIds()
     {
@@ -1088,7 +1088,7 @@ public sealed partial class ProgramSolution
     /// <summary>The number of constructed types (type ids below it are constructed).</summary>
     public int ConstructedCount { get { EnsureIds(); return _constructedCount; } }
 
-    /// <summary>The program can start a thread: Rt.SpawnCore is reached (6.1, 6.2). Without it every abstract object is
+    /// <summary>The program can start a thread: Rt.SpawnCore is reached. Without it every abstract object is
     /// Local and no atomic is emitted.</summary>
     /// (Threads.SpawnCore in the runtime; IL2NATIVE_NO_THREADS=1, a module for an engine without threads, starts none:
     /// SpawnCore throws there, Rt.NoThreads)
@@ -1174,7 +1174,7 @@ public sealed partial class ProgramSolution
     /// <summary>The method a call of `slot` on an object of exactly type `t` runs (Ir/GuardedDevirt.cs's second call on the same receiver).</summary>
     public MethodDesc? GuardImpl(TypeDesc t, MethodDesc slot) => _host.Resolve(t, slot);
 
-    /// <summary>A virtual or interface call's receiver types (2.6): the one type of an object made right there, else
+    /// <summary>A virtual or interface call's receiver types: the one type of an object made right there, else
     /// the constructed types the receiver's static type admits, saturated to Cone(declared) past the cap.</summary>
     public TypeSet ReceiverTypes(Node call)
     {
@@ -1196,7 +1196,7 @@ public sealed partial class ProgramSolution
         return new TypeSet(Pool.Of(ids), -1);
     }
 
-    /// <summary>The solved facts of a method (2.8). For a method outside the solution: the top (it may write anything,
+    /// <summary>The solved facts of a method. For a method outside the solution: the top (it may write anything,
     /// throw, return, observe lifetimes; no signature).</summary>
     public MethodFacts Facts(MethodDesc m)
     {
@@ -1216,7 +1216,7 @@ public sealed partial class ProgramSolution
     public static Func<ProgramSolution, MethodDesc, KeySet?> DeclaredEffects = (_, _) => null;
 
     /// <summary>Mods, release effects, throw/return and lifetime observation over the call graph: Tarjan's strongly
-    /// connected components, callees first, each component joined to its fixed point (3.3).</summary>
+    /// connected components, callees first, each component joined to its fixed point.</summary>
     void SolveFacts()
     {
         if (_facts != null) return;
@@ -1419,7 +1419,7 @@ public sealed partial class ProgramSolution
     int[] _finThread = [];
     internal string DestroyReport => $"{_carriers?.Count} constructed types can run a finalizer at their destroy; weak marks {(_onDestroy == -2 ? "not reached" : _onDestroy < 0 || _onFinalize < 0 ? "reached, their hooks outside the solution (anything)" : "reached")}";
 
-    /// <summary>What a release of a value of a static type can write (3.6): the Mods and release effects of the
+    /// <summary>What a release of a value of a static type can write: the Mods and release effects of the
     /// finalizers its destroy can run (the value's own types' and those below them through counted fields and
     /// elements, over the constructed types) and, once a weak mark can be set (ObjectMarks.SetAt reached), of
     /// ObjectMarks.OnDestroy (every destroy) and OnFinalize (a finalizable one). Freeing writes no live object's field,
@@ -1495,7 +1495,7 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>Whether a value of static type t can be an object whose own type has a finalizer (a constructed type
-    /// t admits that has one): its last release runs that finalizer inline (SPEC 4.4).</summary>
+    /// t admits that has one): its last release runs that finalizer inline (SPEC 5.4).</summary>
     public bool MayBeFinalizable(TypeDesc t)
     {
         if (t.IsValueType || t.IsPointer || t.IsByRef) return false;
@@ -1547,7 +1547,7 @@ public sealed partial class ProgramSolution
         // (a canonical form stands for every instantiation its shared code runs for, and no constructed type is canonical, so
         // the filters below would give it an empty cone: __Canon, __UniversalCanon (a value type to the type system) and any
         // type whose instantiation holds one, List<__Canon> or IEnumerable<__UniversalCanon>, admit every type, as object
-        // does; t649, coord shift-3-tokens 20261206-001111)
+        // does)
         if (t.IsObject || t.IsCanonicalSubtype(CanonicalFormKind.Any)) r = Enumerable.Range(0, _all!.Length).ToArray();
         // (a generic delegate type can be variant: CanCastTo below)
         else if (t is DefType { IsInterface: false } && !t.IsArray && !(t.IsDelegate && t.HasInstantiation)) r = _byBase!.TryGetValue(t, out var l) ? [.. l] : [];

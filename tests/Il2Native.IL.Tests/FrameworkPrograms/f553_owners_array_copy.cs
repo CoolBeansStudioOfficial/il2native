@@ -1,4 +1,4 @@
-// Shift 2's uniqueness (2.3 rule 3): Array.Copy between two live arrays leaves every copied element in both, so the
+// Uniqueness: Array.Copy between two live arrays leaves every copied element in both, so the
 // elements' key is Shared; a write through the destination's element shows through the source's.
 // owners: shared Cell[]
 using System;

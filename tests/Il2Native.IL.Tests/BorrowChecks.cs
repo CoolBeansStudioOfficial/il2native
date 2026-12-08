@@ -6,7 +6,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>Memory/Borrows.cs (docs/MEMORY-IR.md 4.6): which loads stay Guaranteed and which flip, on a program
+/// <summary>Memory/Borrows.cs: which loads stay Guaranteed and which flip, on a program
 /// reached and solved by the real reach phase (Solver over IlCompiler), each body analysed twice: with the naive
 /// plan's Retain and Release nodes in it, and with them taken out again (the planner's view: releases implied by last
 /// uses). Each rule's check fails when the rule is broken on purpose: IL2NATIVE_SPEC_BORROWS_BREAK (proof 1 ignores
@@ -52,7 +52,7 @@ static class BorrowChecks
             public static object RootDies() { var v = Make().Val; Use(v); return v; }
             public static object RootLives() { var m = Make(); var v = m.Val; Use(v); Use(m); return m; }
             public static object Cast(Node n) { var v = (string)n.Val; Use(v); return v; }
-            // (raw stores into the body's stackalloc buffer and into an array's elements, between a borrowed load and its use: SHIFT-2 wiring (1))
+            // (raw stores into the body's stackalloc buffer and into an array's elements, between a borrowed load and its use)
             public static int Stack(Node n, int x)
             {
                 var v = n.Val; char* p = stackalloc char[16]; int i = 16;
@@ -200,7 +200,7 @@ static class BorrowChecks
             else c.True("a field of a call's result that dies at once: borrowed, the root kept alive to its last use", AllBorrowed("RootDies"));
             c.True("a field of a value live over the borrow: borrowed", AllBorrowed("RootLives"));
             c.True("a cast of a borrowed field: borrowed with it", AllBorrowed("Cast"));
-            // (SHIFT-2 wiring (1): a raw store places by MethodSummary.RawTargetOf; IL2NATIVE_NO_RAW_FRAME_WRITES=1: each is Wild and flips)
+            // (a raw store places by MethodSummary.RawTargetOf; IL2NATIVE_NO_RAW_FRAME_WRITES=1: each is Wild and flips)
             bool frame = !MethodSummary.NoRawFrameWrites;
             c.True("raw stores into a stackalloc buffer while a field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("Stack") : AnyFlipped("Stack"));
             c.True("Unsafe.InitBlock of a stackalloc buffer while a field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("StackBytes") : AnyFlipped("StackBytes"));

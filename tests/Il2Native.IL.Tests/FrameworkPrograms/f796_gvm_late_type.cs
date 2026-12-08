@@ -1,5 +1,5 @@
-// A generic virtual method called on a type the program constructs only later, through a chain of calls (docs/design/SHIFT-6.md
-// 2.3, 6.5: GvmUseNode's implementations over the types constructed so far, found again as the set grows). As .NET.
+// A generic virtual method called on a type the program constructs only later, through a chain of calls
+// (GvmUseNode's implementations over the types constructed so far, found again as the set grows). As .NET.
 using System;
 
 abstract class Visitor

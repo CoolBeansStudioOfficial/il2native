@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using Il2Native.Runtime;
 
-// il2native: Console output goes to the engine's log import (SPEC 7.4). Standard output and error are file
+// il2native: Console output goes to the engine's log import (SPEC 10). Standard output and error are file
 // descriptors 1 and 2 of the browser console pal; their UTF-8 bytes are decoded to the UTF-16 the import takes.
 internal static partial class Interop
 {

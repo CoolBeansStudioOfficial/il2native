@@ -1,5 +1,5 @@
 // live: 1
-// Shift 3, piece handoff, a racy program (SPEC 4.5): a ring of slots that producers fill with Interlocked.CompareExchange
+// A racy program (SPEC 6): a ring of slots that producers fill with Interlocked.CompareExchange
 // (a put only into an empty slot) and consumers drain with Interlocked.Exchange (a take), with no lock. Every item is
 // consumed exactly once and freed exactly once whatever the interleaving (checked mode; tools/stress.mjs runs it at once
 // many times).

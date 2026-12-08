@@ -1,5 +1,5 @@
 // il2native: the scans over text that .NET runs sixteen bytes at a time (Vector128), written with the 128-bit
-// instructions every WASM engine has (SPEC section 5). Upstream's own vectorized paths are written against
+// instructions every WASM engine has (SPEC section 7). Upstream's own vectorized paths are written against
 // Vector128<T>, which this compiler does not turn into those instructions; these few loops are where the time is: a
 // character looked for, the separators of a Split, the case of ASCII text. Each has the same result as the scalar
 // loop it stands in for, which still does the last few characters.

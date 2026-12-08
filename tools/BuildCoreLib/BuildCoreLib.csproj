@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- tools/BuildCoreLib: il2native's System.Private.CoreLib as an IL assembly, built ahead of time from dotnet/runtime's
        sources with src/Il2Native/Upstream/System.Private.CoreLib/manifest.txt, and the framework directory the IL front
-       end loads (that CoreLib plus the stock IL of the browser-wasm runtime pack). See docs/CORELIB.md. -->
+       end loads (that CoreLib plus the stock IL of the browser-wasm runtime pack). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>

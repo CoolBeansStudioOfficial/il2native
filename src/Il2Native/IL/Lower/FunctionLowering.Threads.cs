@@ -8,7 +8,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// The threaded build's loads and stores of references in memory (Threads.cs; docs/MEMORY-IR.md 6.5): a load that
+// The threaded build's loads and stores of references in memory (Threads.cs): a load that
 // takes a count reads and counts under the place's lock (rt.load_retain), a store that releases the old value
 // exchanges it under the lock (rt.store_ref), so a load racing with a store sees the old value still counted or the
 // new one. A frame's own variables, thread statics and initializing stores stay plain. A single-threaded build is as
@@ -34,11 +34,11 @@ sealed partial class FunctionLowering
 
     bool Shares(Node v, bool valueCount = false) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v, valueCount)));
 
-    /// <summary>SHIFT-3.md 2.4 (design-lead-3's split): a Sendable value's counts, and the loads and stores of the slots of a
-    /// Sendable container, are plain: no two threads ever hold a Sendable object (SPEC 4.5), and the put and the take that move
+    /// <summary>A Sendable value's counts, and the loads and stores of the slots of a
+    /// Sendable container, are plain: no two threads ever hold a Sendable object (SPEC 6), and the put and the take that move
     /// it (an exchange, or the place lock) order every plain count the two threads make. IL2NATIVE_SENDABLE_PLAIN=1 turns it on:
     /// off by default until piece handoff's classes are right for a capture every thread holds (t649).</summary>
-    // (rule 2 of design-lead-3's MERGED 00:34: a Sendable object that may be a cycle group's member, or a part, keeps the
+    // (a Sendable object that may be a cycle group's member, or a part, keeps the
     // atomic counts: group membership wins. The same type test as the loop-free counts', Threads.cs CountWithoutLoopAt)
     bool SharedOrSendableMember(ProgramSolution sol, Node v) => sol.ThreadEscape.OfNode(_body.Method, v) switch
     {
@@ -87,13 +87,13 @@ sealed partial class FunctionLowering
         // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
         // (the count of the value itself: an immortal instance's is no reason to share, Memory/Threads.cs ImmortalInstanceToken)
         if (InPartProtocol || !Shares(v, valueCount: true)) { if (s_tracePlainCounts) System.Console.Error.WriteLine("PLAINCOUNT " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type); NotePlainCount(); return retain ? C.RetainPlain : C.ReleasePlain; }
-        // (an object no type of which can be a group's member or a part: one atomic add or sub, no loop, SHIFT-3.md 2.4.2)
+        // (an object no type of which can be a group's member or a part: one atomic add or sub, no loop)
         if (CountWithoutLoop(v)) return retain ? C.RetainAdd : C.ReleaseSub;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: atomic " + what + " in " + _body.Method + " of " + v.Op + " " + v.Type + " " + (v.X?.ToString() ?? "") + " (" + (C.Solution is { } so2 ? so2.ThreadEscape.DescribeShared(_body.Method, v) : "") + "; exact " + (C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, v)?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-") + ")");
         return retain ? C.Rt.Retain : C.Rt.Release;
     }
-    /// <summary>The objects a shared count at this site can be of are never a cycle group's member, a part or a part list
-    /// (SHIFT-3.md 2.4.2, asked of the round's compiler, C.CountWithoutLoopAt): their count word is only ever a
+    /// <summary>The objects a shared count at this site can be of are never a cycle group's member, a part or a part list:
+    /// their count word is only ever a
     /// positive count, 0 (being destroyed by the thread that took the last reference) or -1 (immortal), so the count is one
     /// atomic add or sub after a read of the word (rt.retain_add, rt.release_sub, Threads.cs). The value's exact types when
     /// the type sets know them, else every cycle-capable and part type its static type admits. IL2NATIVE_NO_LOOPFREE_COUNTS=1:
@@ -258,7 +258,7 @@ sealed partial class FunctionLowering
         return true;
     }
 
-    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 23:18 item 6): the locked copy of a struct of a universal type, whose
+    /// <summary>The hook: the locked copy of a struct of a universal type, whose
     /// size is its run-time descriptor's (the per-type helpers above copy only __UniversalCanon's compile-time bytes). The
     /// destination and the source are on the stack; kind 0 a store, 1 a moved store, 2 a load. Sets done when it emitted the
     /// copy; piece B's implementation tests the type itself (Kinds.IsUniversal). Without piece B's file it compiles away.</summary>

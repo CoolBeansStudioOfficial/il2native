@@ -1,6 +1,6 @@
 // live: 0
 // thread-class: sendable Item
-// Shift 3, piece handoff, a racy program (SPEC 4.5: memory-safe whatever the races): the main thread fills an array with
+// A racy program (SPEC 6: memory-safe whatever the races): the main thread fills an array with
 // items, then two threads race over every slot taking what is there (a load, then a store of null: a take) with no lock.
 // .NET lets both threads see an item (the load of one between the other's load and store); il2native's take is one atomic
 // exchange, one of the interleavings .NET allows, so exactly one does. Either way every item is seen by someone, and every

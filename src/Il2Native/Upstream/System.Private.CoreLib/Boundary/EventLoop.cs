@@ -26,7 +26,7 @@
 //    No wait blocks: RuntimeFeature.IsMultithreadingSupported is false, so .NET 11's own single-threaded paths apply (a wait
 //    that would block throws PlatformNotSupportedException: Task.Wait, ManualResetEventSlim.Wait, SemaphoreSlim.Wait,
 //    Monitor.Wait, Thread.Start...), and what still waits (Thread.Sleep, a WaitHandle) holds the page for its time, running
-//    nothing meanwhile, as the browser's does. The program ends when its host ends the instance (host/README.md).
+//    nothing meanwhile, as the browser's does. The program ends when its host ends the instance.
 using System;
 using System.Threading;
 

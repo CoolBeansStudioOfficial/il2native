@@ -1,5 +1,5 @@
 // live: 0
-// Shift 2, arena 4b step 4: the main thread makes and drops parent-linked trees (a node's children in an array, each child's
+// The main thread makes and drops parent-linked trees (a node's children in an array, each child's
 // Parent back to it) while three workers run on chains of another class handed through a static. Node's objects are the main
 // thread's alone, so its stores are lowered as local (Lower/LocalGroups.cs: no lock, Rt.ArenaLinkLocal): new nodes stored into
 // new ones (Fresh), into the root the code owns (Owned), into an older node (Link), children overwritten (the old one's inside

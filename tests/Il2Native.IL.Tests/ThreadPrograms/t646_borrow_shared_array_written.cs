@@ -1,5 +1,5 @@
 // live: 1
-// Shift 3, the soundness side of Borrows' token proof (Memory/Borrows.cs, Analyzer.ContainersLocal): the same reading code
+// The same reading code
 // as t645, but its array is published to a second thread that keeps storing into it while the first reads. The array's token
 // is Shared, so the element loads keep today's answer (no borrow: a store by the other thread could release the string the
 // reader holds). The writer stores strings of the same text, so the sums do not depend on the interleaving.

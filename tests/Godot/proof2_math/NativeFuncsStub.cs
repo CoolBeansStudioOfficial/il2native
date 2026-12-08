@@ -1,5 +1,5 @@
 // The few engine calls the math types make (OK HSL colour conversions) go through NativeInterop, which Bazoodle
-// replaces with the boundary table (SPEC 7.4). Proof 2 needs no engine, so they are plain C# here, in both runs.
+// replaces with the boundary table (SPEC 10). Proof 2 needs no engine, so they are plain C# here, in both runs.
 namespace Godot.NativeInterop
 {
     internal static class NativeFuncs

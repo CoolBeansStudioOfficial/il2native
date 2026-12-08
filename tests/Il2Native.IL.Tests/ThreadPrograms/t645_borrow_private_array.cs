@@ -1,5 +1,5 @@
 // live: 0
-// Shift 3, Borrows' thread proof by the container's tokens (Memory/Borrows.cs, Analyzer.ContainersLocal): each worker
+// Each worker
 // fills a string[] of its own and reads its elements in a loop. The element type, string, is shared type-wide (CoreLib's
 // number formatting keeps a static string[]), so the type-level proof made every element load count; the worker's array
 // has a Local token, so its element loads may borrow (no other thread writes its slots). The sums do not depend on the

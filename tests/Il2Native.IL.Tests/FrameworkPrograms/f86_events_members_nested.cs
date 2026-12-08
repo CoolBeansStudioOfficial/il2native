@@ -1,4 +1,4 @@
-// Events, GetMember and GetMembers, InvokeMember, nested types and generic instances (SPEC 6.6): GetEvent and GetEvents with
+// Events, GetMember and GetMembers, InvokeMember, nested types and generic instances (SPEC 4.3): GetEvent and GetEvents with
 // AddEventHandler and RemoveEventHandler, member kinds and order, InvokeMember for a method, a property and a field,
 // GetNestedType(s) with their members, GetGenericTypeDefinition and generic arguments of the types reflection reaches.
 using System;

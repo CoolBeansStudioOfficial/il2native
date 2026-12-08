@@ -1,5 +1,5 @@
 // live: 0
-// SHIFT-5.md 2.9 C2: an insertion through a delegate made at run time (Delegate.CreateDelegate over a method found by name):
+// An insertion through a delegate made at run time (Delegate.CreateDelegate over a method found by name):
 // the analysis does not see which method the factory runs, so the table's values stay object's cone. The value (Back) points
 // at its key through an object field, a cycle the hub must see; and a value of another type (Holder) goes in by AddOrUpdate.
 // Every object is freed when let go.

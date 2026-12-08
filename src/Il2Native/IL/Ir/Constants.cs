@@ -68,7 +68,7 @@ public static class Constants
 
     /// <summary>The members the target fixes (as Folding.cs's KnownBool): no SIMD instructions are emitted yet, so the
     /// scalar paths are taken; no event tracing, no code generation at run time, no debugger, no startup hooks;
-    /// invariant globalization (SPEC 9).</summary>
+    /// invariant globalization (SPEC 10).</summary>
     public static long? Known(MethodDesc m)
     {
         if (m.OwningType is not MetadataType t) return null;
@@ -98,7 +98,7 @@ public static class Constants
         if (name == "NoThreads") return Il2Native.IL.Lower.IlCompiler.NoThreads ? 1 : 0;
         if (name == "NoPlainParts")
             return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
-        // (the owner's rulings on the group fallback, docs/MEMORY-IR.md section 11, Q1-Q3: the drop check stays, the run-time
+        // (the group fallback: the drop check stays, the run-time
         // owner-chain search (at most 8 steps) stays, and a subtree cut from a living structure is destroyed at the store that
         // cuts it. All on; IL2NATIVE_NO_DROP_CHECK=1, IL2NATIVE_NO_OWNED_CHAIN=1, IL2NATIVE_NO_CHAIN_WALK=1 and IL2NATIVE_NO_NODE_PATH=1
         // turn each off, to measure)
@@ -112,7 +112,7 @@ public static class Constants
         // (a build that counts its objects frees a group's members through Rt.FreeObjectArena, which counts)
         if (name == "NoFreeList" && ObjectsCounted) return 1;
         if (name == "NoDropCheck") return Env("NO_DROP_CHECK") == "1" ? 1 : 0;
-        // (the threaded build's Monitor as before shift 3: Monitor.Mono.cs)
+        // (the threaded build's Monitor: Monitor.Mono.cs)
         if (name == "OldMonitor") return Env("OLD_MONITOR") == "1" ? 1 : 0;
         if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
         if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress")

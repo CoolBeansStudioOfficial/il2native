@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using Godot;
 
-// Proof 5 (SPEC section 10): Bazoodle's hello2d sample (samples/hello2d/src/character.rs) in C# against Godot's own
+// Proof 5 (SPEC 16): Bazoodle's hello2d sample (samples/hello2d/src/character.rs) in C# against Godot's own
 // C# API. The player's character: runs and jumps with the input actions of the project.
 public partial class Character : CharacterBody2D
 {

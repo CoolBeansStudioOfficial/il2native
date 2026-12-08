@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern (c730) through the library's collections on both sides (docs/design/SHIFT-5.md 2.4, canonical code): the type
+// The work pattern (c730) through the library's collections on both sides: the type
 // system keeps its types in a List and a Dictionary by name; the work side keeps its nodes in Lists, its bodies in a Dictionary keyed
 // by type-system methods, and the types it saw in a HashSet. The collections are the same canonical code on both sides; what a
 // work collection holds must not be read as what a type-system collection can hold.

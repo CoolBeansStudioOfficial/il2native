@@ -1,4 +1,4 @@
-// S3 piece tokens (docs/design/SHIFT-3.md 2.2, clone tokens at fresh-result calls): Make returns a new array of new Items,
+// Make returns a new array of new Items,
 // a fresh result. The worker's own call keeps its Items to itself; the main thread's call hands its array to the worker
 // through a static. Each call of Make gets tokens of its own for the array and the Items stored in it, so only the handed
 // call's Items may be shared: of the Item's three tokens (Make's allocation, one clone per call) one is shared.

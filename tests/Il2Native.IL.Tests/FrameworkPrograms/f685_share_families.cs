@@ -1,4 +1,4 @@
-// Exact instances share code (docs/design/SHIFT-4.md 2.4, piece D): seven reference instantiations of the collections, sorting and LINQ
+// Exact instances share code: seven reference instantiations of the collections, sorting and LINQ
 // (the probe p3 of the design) print what .NET prints with their bodies shared: ShareConstants groups the instances of one generic
 // definition (WasmFunction.Family), whose inlined siblings now carry one inline scope per frame name.
 using System;

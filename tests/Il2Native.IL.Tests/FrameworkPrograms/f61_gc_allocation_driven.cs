@@ -1,4 +1,4 @@
-// What allocation does to the GC's counts (SPEC 4.4): GC.GetAllocatedBytesForCurrentThread and GetTotalAllocatedBytes
+// What allocation does to the GC's counts (SPEC 5.4): GC.GetAllocatedBytesForCurrentThread and GetTotalAllocatedBytes
 // grow by what the program allocates, whether the objects live or not; and allocating, without GC.Collect, makes
 // generation 0 collections (CollectionCount(0), GCMemoryInfo.Index), as .NET's gen0 budget does. .NET's exact counts and
 // sizes are its own (its budget, its object sizes, a background GC), so every check is a lower bound, a delta or an

@@ -1,5 +1,5 @@
 // live: 0
-// SHIFT-5.md 2.9 C2: a table's values from its insertion sites, where the only site is a factory (GetValue's callback and
+// A table's values from its insertion sites, where the only site is a factory (GetValue's callback and
 // GetOrCreateValue's Activator): the values are what the factory's call in the table returns. Cache is made only by the
 // callback and points back at its key (a cycle through the dependent handle); Slot only by GetOrCreateValue, filled with a
 // back reference after. A type the factory gives that the hub missed would keep its key: here every object is freed.

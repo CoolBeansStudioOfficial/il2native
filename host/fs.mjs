@@ -1,4 +1,4 @@
-// The host's file system for a module (SPEC section 8: every module gets files over its host's file system): the
+// The host's file system for a module (SPEC section 10: every module gets files over its host's file system): the
 // il2native.fs_* imports System.Native's file functions call (src/Il2Native/Upstream/System.Private.CoreLib/Boundary/
 // Interop.Files.cs), with POSIX meaning. The module sees a directory of this machine as "/" (IL2NATIVE_FS_ROOT, else
 // the current directory); its working directory starts at "/", as in .NET's browser target. Failures are negative

@@ -13,13 +13,12 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Cache;
 
-/// <summary>Shift 1 piece 5's proof that import is thread-safe before shift 6's engine calls it on several threads
-/// (docs/design/SHIFT-1.md 3.4, 4.6): after a compile, every method the solution holds is imported again through the
+/// <summary>The proof that import is thread-safe before the dataflow engine calls it on several threads: after a compile, every method the solution holds is imported again through the
 /// compiler's own reach entry (IReachHost.Import: the IL, the importer, the constant propagation, the import with its
 /// facts, the summary and its edges), once serially and then in batches through <see cref="ParallelImportExecutor"/>,
 /// and each method's result is compared as text (the body's dump, the summary and the import facts by reflection over
 /// every field). The compile's own import cache is set aside while it runs (its read log is one field shared by every
-/// import: a per-import log is shift 6's, SHIFT-6.md 3.7).</summary>
+/// import).</summary>
 public static class ImportHarness
 {
     public sealed record Result(int Methods, int Workers, double SerialMs, double ParallelMs, IReadOnlyList<string> Differences)
@@ -77,7 +76,7 @@ public static class ImportHarness
 
     /// <summary>The cold pass: the methods mapped into two fresh compilers of the same inputs (fresh type systems, so nothing
     /// is loaded, resolved, substituted or evaluated yet), imported with no facts (a first round's imports), in one
-    /// through the executor first and in the other serially; the two results compared. This is the state shift 6's
+    /// through the executor first and in the other serially; the two results compared. This is the state the dataflow
     /// engine starts its first batch in, and the one in which lazy loading (IlContext.Load, Substitutions.Load) and
     /// the PureCalls memo are filled by whichever thread comes first. Methods the mapper cannot name in another context
     /// (compiler-made methods) are skipped and counted.</summary>

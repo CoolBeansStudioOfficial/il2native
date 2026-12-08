@@ -1,5 +1,5 @@
 // live: 1
-// Delegates over static methods (no target: the pseudo-type (D, none), docs/design/SHIFT-5.md 2.2a) beside delegates of the same
+// Delegates over static methods (no target: the pseudo-type (D, none)) beside delegates of the same
 // type over instance methods and lambdas that capture: a Table keeps a Func<Item, int> per column, some static, some over a
 // long-lived Rules object, and short-lived Items make their own Func<Item, int> over themselves (an Item points at its group).
 using System;

@@ -32,7 +32,7 @@ public sealed class RoundFacts
     /// subtype is Top. Only the engine's own view is optimistic: lowering's, from the fixed point, is not.</summary>
     public bool Optimistic;
 
-    /// <summary>The view of the node the engine is processing on this thread (docs/design/SHIFT-6.md 3.2). The answers are the live
+    /// <summary>The view of the node the engine is processing on this thread. The answers are the live
     /// view's (Optimistic: Top is the optimistic end). Nothing is written on read: no memo, no shared log (the import cache's log is
     /// per thread), so imports can run on several threads at once.</summary>
     [ThreadStatic] internal static IFactView? Current;
@@ -269,7 +269,7 @@ public sealed class RoundFacts
 
     bool HasReturnCore(MethodDesc m) => View.Value(new Cell('h', m)).State != Val.S.Top;
 
-    /// <summary>The slot has this implementation (the coarse read, docs/design/SHIFT-6.md 3.1: only the answer is recorded, so a
+    /// <summary>The slot has this implementation (the coarse read: only the answer is recorded, so a
     /// slot's growing set does not redo the import unless the answer changes).</summary>
     public bool Implements(MethodDesc slot, MethodDesc impl)
     {

@@ -1,5 +1,5 @@
 // live: 0
-// A doubly linked list (the Owned store's negative, docs/design/SHIFT-2.md 2.5): Prev and Next are both counted, so
+// A doubly linked list (the Owned store's negative): Prev and Next are both counted, so
 // every link closes a real cycle; inserts at both ends and in the middle, removals, a splice of one list into another,
 // and the lists let go. No Owned case may take the links as acyclic; every node is freed (the heap check), and the
 // output is .NET's.

@@ -10,12 +10,12 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Threads in the IL front end (docs/MEMORY-IR.md 6.1; slice S3), ported from the operation-tree front end
+// Threads in the IL front end, ported from the operation-tree front end
 // (RuntimeGen.FinishExports, RuntimeFns2.EmitThreadSupport and EmitCctorSupport, SharedCounts.EmitSharing):
 //   - the threaded build: a program whose reach finds Threads.SpawnCore is compiled again with the runtime's thread
 //     code in (Ir.Constants.Threads: Rt.ThreadMode 1, Rt.SingleThreaded 0), the restart below. A program that starts no
 //     thread is compiled once, as before, byte for byte;
-//   - __thread_entry(stack top, thread-local block, id, thread): a worker instance's start (SPEC 6.1, host/worker.mjs);
+//   - __thread_entry(stack top, thread-local block, id, thread): a worker instance's start (SPEC 6, host/worker.mjs);
 //   - [ThreadStatic] statics live in a block per thread (the main thread's in the statics, a worker's made by
 //     Threads.TakeBlocks), at __tls_base; rt.release_thread_statics lets go of a thread's references when it ends;
 //   - the runtime lock (reentrant, by thread id), the places' locks (rt.ref_lock, rt.load_retain, rt.store_ref) and
@@ -31,7 +31,7 @@ public sealed partial class IlCompiler
 {
     public static bool NoThreads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADS") == "1";
     /// <summary>A module that runs no thread declares unshared memory (IL2NATIVE_UNSHARED_MEMORY=1; off by default until the hosts read
-    /// the module's memory flag, lead DECISION coord/shift-3-counts 21:45).</summary>
+    /// the module's memory flag).</summary>
     internal static bool UnsharedMemory = Environment.GetEnvironmentVariable("IL2NATIVE_UNSHARED_MEMORY") == "1";
     static readonly bool s_traceThreads = Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREADS_TRACE") == "1";
     /// <summary>This compile is the threaded build.</summary>
@@ -424,7 +424,7 @@ public sealed partial class IlCompiler
     IAddress LockOwner => NamedStatic("rt.lock.owner", 4, 4);
     IAddress LockDepth => NamedStatic("rt.lock.depth", 4, 4);
     IAddress LockWaiters => NamedStatic("rt.lock.waiters", 4, 4);
-    /// <summary>The places' locks (SHIFT-3.md 2.4.4): a table of lines (1024; IL2NATIVE_PLACE_LOCKS=n, a power of two, for
+    /// <summary>The places' locks: a table of lines (1024; IL2NATIVE_PLACE_LOCKS=n, a power of two, for
     /// measurement: 64 is the old table), a lock word on each line of its own, found by a multiplicative hash of the place's
     /// address (the top bits of addr * 0x9E3779B1), so an object's neighbouring fields and addresses 256 bytes apart do not
     /// share one. A word is 0 free, 1 held, 2 held with a thread asleep on it (the holder notifies one at its unlock).</summary>
@@ -432,7 +432,7 @@ public sealed partial class IlCompiler
     static readonly int s_placeBits = System.Numerics.BitOperations.Log2((uint)s_placeLines);
     static readonly int RefLockBytes = s_placeLines * 64;
     IAddress RefLocks => NamedStatic("rt.ref.locks", RefLockBytes, 64);
-    /// <summary>A place lock's spins before it sleeps on the word (SHIFT-3.md 2.4.4: 128).</summary>
+    /// <summary>A place lock's spins before it sleeps on the word.</summary>
     const int PlaceSpins = 128;
 
     WasmFunction? _lockEnter, _lockExit, _refLock, _refUnlock, _bulkEnter, _bulkExit, _loadRetain, _storeRef;
@@ -832,13 +832,13 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the generated parts
 
-    /// <summary>Finish's end, the threaded build: the worker's start and the parking exports (SPEC 7.2).</summary>
+    /// <summary>Finish's end, the threaded build: the worker's start and the parking exports (SPEC 12.2).</summary>
     void EmitThreadEntry()
     {
         // (a module that runs no thread, IL2NATIVE_NO_THREADS or the build without threads: unshared memory, so a host
         // needs no cross-origin isolation and Web APIs take views instead of copies. Its Atomic.Wait32 is lowered to
         // "timed out" (IlCompiler.TryIntrinsic) and EventLoop.Wait32 sleeps through the host, so no memory.atomic.wait,
-        // which traps on unshared memory, runs; the other atomic instructions are valid on it. Lead DECISION 21:45: behind
+        // which traps on unshared memory, runs; the other atomic instructions are valid on it. Behind
         // IL2NATIVE_UNSHARED_MEMORY=1 until every host reads the module's memory flag, then on by default)
         if (!ThreadBuild) { if (UnsharedMemory) Module.MemoryShared = false; return; }
         void Export(string name, string method)
@@ -1138,13 +1138,13 @@ public sealed partial class IlCompiler
     }
 
     WasmFunction? _retainAdd, _releaseSub;
-    /// <summary>The loop-free atomic counts (SHIFT-3.md 2.4.2) of objects that are never a group's member or a part
+    /// <summary>The loop-free atomic counts of objects that are never a group's member or a part
     /// (FunctionLowering.CountWithoutLoop): named as counts (Rc.IsRetain/IsRelease read "count Retain "/"count Release ") so
     /// the module's count passes treat them as rt.retain and rt.release.</summary>
     internal WasmFunction RetainAdd => _retainAdd ??= Module.AddFunction("count Retain loop-free", new FuncType([ValType.I32], [ValType.I32]));
     internal WasmFunction ReleaseSub => _releaseSub ??= Module.AddFunction("count Release loop-free", new FuncType([ValType.I32], []));
 
-    /// <summary>Piece counts' fact (SHIFT-3.md 2.4.2), which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
+    /// <summary>Piece counts' fact, which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
     /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
     /// them, else its static type's cone, hold no cycle-capable, part or part-list type.</summary>
     internal bool CountWithoutLoopAt(MethodDesc m, Il2Native.IL.Ir.Node v)

@@ -1,4 +1,4 @@
-// Arrays that are not vectors in the program's own code (shift 4 piece C, docs/design/SHIFT-4.md 2.3; the layout with lower bounds and an exact
+// Arrays that are not vectors in the program's own code (the layout with lower bounds and an exact
 // id word, Lower/MdArrays.cs): md arrays of primitives and of the program's structs (with references inside), ranks 2 and 3, Array.CreateInstance
 // of them with lower bounds (Array.CreateInstance(typeof(int), lengths, bounds) and through the int[] overload), GetValue / SetValue, Clone,
 // Array.Copy, enumeration, and the errors.

@@ -1,5 +1,5 @@
 // live: 0
-// Delegate targets by creation (docs/design/SHIFT-5.md 2.2a): two delegates of one type, Func<int, int>, made at different sites.
+// Delegate targets by creation: two delegates of one type, Func<int, int>, made at different sites.
 // The context is given one over a long-lived Manager; each Job holds one over itself, points at its partner (a cycle of Jobs) and,
 // once attached, at the context. Nothing of the context leads back to a Job: only the delegate type is shared. Each round's Jobs
 // are freed when the round lets go of them, while the context lives on (Tracked.Live is 0 after each round, as in .NET).

@@ -1,4 +1,4 @@
-// Generic dictionaries (docs/design/SHIFT-4.md 2.1): one shared method run for several made instances in turn, so each call
+// Generic dictionaries: one shared method run for several made instances in turn, so each call
 // finds another instance's dictionary than the last (the layout's one-entry cache misses), and every lookup kind of an
 // instance method (typeof, a type test, a cast that fails, an array, a made instance inside made code) answers for the
 // exact instance each time.

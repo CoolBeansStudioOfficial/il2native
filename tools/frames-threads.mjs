@@ -1,4 +1,4 @@
-// Frame times of programs with threads (SPEC sections 1 and 4.5; tools/frames.mjs measures programs without): the
+// Frame times of programs with threads (SPEC sections 1 and 6; tools/frames.mjs measures programs without): the
 // scenes of tools/frames-threads compiled by il2native as a program with threads, against the same work in a program
 // without threads compiled by il2native and by NativeAOT-LLVM for WebAssembly, each run in its own Node (V8) process.
 //   idle     tools/frames's five scenes on the main thread while one worker waits on a monitor (what a program pays
@@ -15,7 +15,7 @@
 //            (lockN), against one such thread in the programs without threads
 //   parts    the churn's and the tree's parts each timed by itself, on a worker and without threads
 // Beside every scene with threads: spinN (N threads of arithmetic alone, N the scene's busy threads: what the machine
-// itself gives N threads) and shift 3's target "worst <= spinN worst + 1 ms" (docs/design/SHIFT-3.md section 5). N is
+// itself gives N threads) and the target "worst <= spinN worst + 1 ms" (SPEC 6). N is
 // capped at the machine's cores unless --oversubscribe: above them, frames measure the OS's time slice.
 // NativeAOT-LLVM's WebAssembly with threads does not link with the packages on this machine (its runtime libraries
 // are built without atomics: wasm-ld refuses --shared-memory), so that side is its program without threads; say

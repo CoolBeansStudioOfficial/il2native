@@ -1,4 +1,4 @@
-// f597: calls on a __Canon receiver in shared code (shift 2, the canonical cone; case __Canon). Work<T> over 20 types made by
+// f597: calls on a __Canon receiver in shared code (the canonical cone; case __Canon). Work<T> over 20 types made by
 // MakeGenericType runs as Work<__Canon>: `t.Reset()` (T : class) and `t.Bump()` (a constrained call) are calls on a receiver
 // of type __Canon. Its cone was empty, so the solve gave these calls no targets and so no effects: on main the second read of
 // Program.Log was folded into the first and the delta printed 0. A canonical form admits every type, as object does.

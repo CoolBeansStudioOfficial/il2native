@@ -1,4 +1,4 @@
-// Pinned locals (SPEC 6.5): `fixed` keeps the object alive (and in place) for its block, even when nothing else holds
+// Pinned locals (SPEC 11.1.4): `fixed` keeps the object alive (and in place) for its block, even when nothing else holds
 // it; the pointer is used after the array's last use as a reference and after other allocations that would take its
 // memory. An array, a string, a span's storage, a field of a new object.
 using System;

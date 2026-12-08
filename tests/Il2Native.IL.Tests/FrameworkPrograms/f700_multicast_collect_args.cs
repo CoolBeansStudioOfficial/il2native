@@ -1,7 +1,7 @@
 // A multicast delegate whose first target collects, and a delegate to a method whose type initializer collects: the
 // arguments the caller passed are still whole when the later target reads them (NetWasm's
 // DelegateInvocationGcTests.InvokerKeepsArgumentsAcrossMulticastTargetsAndTypeInitializers, its values only: when the
-// witness's finalizer runs after the call is timing the CLR leaves open, SPEC 4.4).
+// witness's finalizer runs after the call is timing the CLR leaves open, SPEC 5.4).
 using System;
 using System.Runtime.CompilerServices;
 

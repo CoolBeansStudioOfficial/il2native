@@ -1,5 +1,5 @@
 // live: 1
-// The work pattern (c730) with errors (docs/design/SHIFT-5.md 2.3, Exception._innerException): a phase reports what it cannot compile
+// The work pattern (c730) with errors: a phase reports what it cannot compile
 // by throwing an exception that carries the work node and the type-system method, wrapped by an outer exception at the phase's
 // boundary and caught there. The type system keeps only the messages. The exceptions and what they carry are freed with the phase.
 using System;

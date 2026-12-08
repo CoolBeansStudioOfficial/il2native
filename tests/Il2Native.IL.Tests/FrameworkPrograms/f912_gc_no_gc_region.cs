@@ -1,4 +1,4 @@
-// GC.TryStartNoGCRegion and EndNoGCRegion as .NET's (SPEC 4.4): a region starts once, ends once; a collection induced
+// GC.TryStartNoGCRegion and EndNoGCRegion as .NET's (SPEC 5.4): a region starts once, ends once; a collection induced
 // in it, allocating past its size, or asking for another ends it, and EndNoGCRegion then finds none in progress. The
 // full GC notification: argument checks, NotApplicable before it is registered, a timed wait with none coming.
 // GCSettings as .NET reports them. (The oracle runs in the test process: no size its GC would commit memory for.)

@@ -9,7 +9,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Cycle groups on the IR (docs/MEMORY-IR.md 5.1-5.3): the type graph over the solved per-key type sets, its
+/// <summary>Cycle groups on the IR: the type graph over the solved per-key type sets, its
 /// strongly connected components and their cycle capability, the owner-chain proofs that take edges out of it, and a
 /// <see cref="StoreKind"/> for every store site that lowering reads. The old front end's Arenas.cs, ChainStores.cs,
 /// FreshStores.cs and OwnedArrays.cs carried these rules over Roslyn's trees; here they are over SSA.
@@ -17,7 +17,7 @@ namespace Il2Native.IL.Memory;
 /// array type's elements, a boxed struct's contents, a dependent handle's value), and pass-through nodes for the sets
 /// a hub holds (a solved key set, a static type's cone, a struct's references). The edges go from a container type
 /// through its hubs to the types its slots can hold. A component is cycle-capable when it has a hub that can close a
-/// cycle: one with a store that no rule shows cannot (5.1).</para>
+/// cycle: one with a store that no rule shows cannot.</para>
 /// <para><b>Why a proven store cannot close a cycle</b> (ChainStores.cs's argument, kept): order the objects so that
 /// every reference goes from a higher object to a lower one. A store into an object nothing refers to yet (a fresh
 /// container, (d); <c>this</c> in a constructor that has not let it out, the construction-only edge) moves that object
@@ -33,7 +33,7 @@ namespace Il2Native.IL.Memory;
 /// unproven. Lowering's own stores are delegate creation (a fresh delegate) and MemberwiseClone (a fresh copy). A store
 /// in a method the solution does not cover (a late import) is not seen: <see cref="GroupFacts.Late"/> counts the
 /// queries for one, and their kind is the conservative Link or LinkAt.</para>
-/// <para>Switches (SPEC 5: each rule has one and a test, IL tests' GroupChecks): IL2NATIVE_NO_GROUPS (no analysis:
+/// <para>Switches (SPEC 7: each rule has one and a test, IL tests' GroupChecks): IL2NATIVE_NO_GROUPS (no analysis:
 /// lowering's default), IL2NATIVE_NO_CHAIN_PROOFS (all of (c) and (d) and the construction-only edges),
 /// IL2NATIVE_NO_DOWN_STORES (c), IL2NATIVE_NO_FRESH_STORES and IL2NATIVE_NO_ISO_STORES (d),
 /// IL2NATIVE_NO_CONSTRUCTION_EDGES (<c>this</c> in its constructor), IL2NATIVE_NO_OWNED_ARRAYS, IL2NATIVE_NO_TYPESET_HUBS
@@ -91,7 +91,7 @@ public enum StoreReason : byte
 {
     /// <summary>No hub of the site is in a cycle-capable component.</summary>
     Acyclic,
-    /// <summary>No path leads from the value back to the container (docs/design/SHIFT-2.md 2.5): the container is
+    /// <summary>No path leads from the value back to the container: the container is
     /// detached (fresh, a constructor's own <c>this</c>, a parameter every caller passes fresh), or the value is (an
     /// object that refers to nothing, a builder's isolated result, or a detached value stored into a container reached
     /// from a root it cannot be above, by Unique steps), or the container is shallower than the value under one root.
@@ -105,15 +105,15 @@ public enum StoreReason : byte
     Reversal,
     /// <summary>A store of null: it closes no cycle.</summary>
     Null,
-    /// <summary>The value is a persistent static's object (2.5): a cycle through it frees nothing .NET would free.</summary>
+    /// <summary>The value is a persistent static's object: a cycle through it frees nothing .NET would free.</summary>
     Persistent,
     /// <summary>The run-time fallback: nothing proves the store.</summary>
     Fallback,
 }
 
-/// <summary>Which case proved an <see cref="StoreReason.Owned"/> store (docs/design/SHIFT-2.md 2.5; Memory/OwnedStores.cs).
+/// <summary>Which case proved an <see cref="StoreReason.Owned"/> store (Memory/OwnedStores.cs).
 /// Container, Construction and Parameter: the container is detached (no heap slot refers to it), so nothing the value
-/// reaches is it (MEMORY-IR 5.2 (d): the old Fresh, Construction and FreshParameter). Isolated: the value is detached and
+/// reaches is it: the old Fresh, Construction and FreshParameter). Isolated: the value is detached and
 /// refers to nothing (the old Iso). Tree: the value is a call's detached result whose structure holds only what the call
 /// made, used by this store alone (speed-tree's tree stores). Root: the value is detached and the container is reached
 /// from a root that is not below it by Unique, owning steps (the detached-root rule). Depth: value and container have
@@ -123,7 +123,7 @@ public enum OwnedBy : byte { None, Container, Construction, Parameter, Isolated,
 /// <summary>The List&lt;T&gt; methods whose calls a part list wraps (they add or remove an element where the owner is known).</summary>
 internal static class PartListNames { public static readonly HashSet<string> Wrapped = ["Add", "Insert", "set_Item", "RemoveAt", "Remove", "Clear"]; }
 
-/// <summary>The groups' result: per type its component, per store site its kind (5.3).</summary>
+/// <summary>The groups' result: per type its component, per store site its kind.</summary>
 public sealed class GroupFacts
 {
     readonly ProgramSolution _sol;
@@ -203,8 +203,8 @@ public sealed class GroupFacts
 
 public sealed partial class ProgramSolution
 {
-    /// <summary>Shift 4 piece B's hook (coord/shift-4-univ 01:47): the struct's references are known at run time only (a universal value), so it may hold any
-    /// reference. Without shift 4 there is no implementation: never set.</summary>
+    /// <summary>Hook: the struct's references are known at run time only (a universal value), so it may hold any
+    /// reference. Without universal code there is no implementation: never set.</summary>
     static partial void UniversalStructNodeHook(TypeDesc st, ref bool anyReference);
     static bool UniversalStruct(TypeDesc st) { bool any = false; UniversalStructNodeHook(st, ref any); return any; }
 
@@ -397,7 +397,7 @@ public sealed partial class ProgramSolution
             return ConeNode(declared);
         }
 
-        // ---- shift 5's hook E (docs/design/SHIFT-5.md 2.2a, Memory/DelegateSites.cs): a delegate value's set may hold
+        // ---- shift 5's hook E (Memory/DelegateSites.cs): a delegate value's set may hold
         // pseudo-type ids (a delegate type D with one target type), after the constructed types' ids. Each gets a node of its
         // own that has D's slots but its own target hub, whose edges go to that target type only; a set's pseudo id points
         // at that node. Off unless ProgramSolution.DelegatePseudoOn (and the delegate model) is on; with no pseudo-types
@@ -623,7 +623,7 @@ public sealed partial class ProgramSolution
         HashSet<TypeDesc>? _listReceivers;
         bool _listReceiversDone;
 
-        /// <summary>A delegate of type d never has an invocation list (B8, SHIFT-5.md 2.9): Delegate._list is stored only by
+        /// <summary>A delegate of type d never has an invocation list (B8): Delegate._list is stored only by
         /// Delegate.WithList, as `d._list = list` into a delegate it has just made of its receiver's exact type (Delegate.Mono.cs),
         /// and d is not among the exact types of WithList's receiver. False (the list hub as before) when the delegate model is
         /// off, a store through an address or a raw reference store may have written the field (KeyWrittenThrough), reflection
@@ -726,11 +726,11 @@ public sealed partial class ProgramSolution
             public bool Unknown;
             public TypeDesc? ValueType;
             public StoreReason Reason = StoreReason.Fallback;
-            /// <summary>The case of an Owned store (SHIFT-2.md 2.5).</summary>
+            /// <summary>The case of an Owned store.</summary>
             public OwnedBy Owned;
             public StoreKind Kind = StoreKind.Plain;
             /// <summary>The container object and the value (SSA), and whether the value was fresh at the store: what the
-            /// part and up-reference proofs pair (5.2 a, b).</summary>
+            /// part and up-reference proofs pair.</summary>
             public Node? Base, Value;
             public bool ValueFresh;
             /// <summary>The container (the object whose field is stored) was fresh at the store.</summary>
@@ -990,7 +990,7 @@ public sealed partial class ProgramSolution
         internal readonly HashSet<MethodDesc> S_Analyzed = new();
         readonly Dictionary<MethodDesc, int> _nodeCounts = new();
 
-        // ---- owned arrays (5.1): the array fields whose arrays are filled while only their maker knows them, then never
+        // ---- owned arrays: the array fields whose arrays are filled while only their maker knows them, then never
         // written. The evidence is gathered per body (BodyScan.OwnedArrays); the fields that lean on each other stand
         // or fall together (connected components of the dependencies: a greatest fixed point in one pass)
 
@@ -1197,7 +1197,7 @@ public sealed partial class ProgramSolution
             return _fullFlows[m] = f;
         }
 
-        /// <summary>Every return of the method gives an object nothing else refers to (FreshReturn, 2.8): one it made, or
+        /// <summary>Every return of the method gives an object nothing else refers to (FreshReturn): one it made, or
         /// one a fresh-returning call gave it, still fresh at the return; or null.</summary>
         internal bool FreshReturn(MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
         {
@@ -1427,7 +1427,7 @@ public sealed partial class ProgramSolution
 
             Dictionary<(Node, Node), (bool Fresh, bool Empty)>? _atSite;
 
-            /// <summary>Owned arrays (5.1; OwnedArrays.cs): the evidence against an array field being sealed, from this
+            /// <summary>Owned arrays (OwnedArrays.cs): the evidence against an array field being sealed, from this
             /// body. A store into the field must be of null, of an array this body made, filled while it was fresh and let
             /// out to nothing but this store, or of what another candidate field holds (then the two stand or fall
             /// together); every read of the field must only read the array (elements, the length, a copy's source) or
@@ -1880,7 +1880,7 @@ public sealed partial class ProgramSolution
 
             /// <summary>The value is an object a persistent static holds (ProgramSolution.Persistent: only its type's static
             /// constructor stores it, once; nothing takes its address): it lives as long as the program, under .NET too, so
-            /// a cycle through it frees nothing that .NET would free (2.5, 5.1's Persistent objects). Through casts and
+            /// a cycle through it frees nothing that .NET would free (5.1's Persistent objects). Through casts and
             /// phis of such values.</summary>
             bool PersistentValue(Node v, int depth)
             {
@@ -2355,7 +2355,7 @@ public sealed partial class ProgramSolution
         /// Container's handles are made with (AddDependentPairs as before).</summary>
         static readonly bool s_noCwtSites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CWT_SITES") == "1";
 
-        /// <summary>A ConditionalWeakTable's dependents by key type (SHIFT-5.md 2.9 C2): a value enters the table only through
+        /// <summary>A ConditionalWeakTable's dependents by key type: a value enters the table only through
         /// its insertion methods (Add, TryAdd, AddOrUpdate, GetOrAdd with a value: the value argument; GetOrAdd with a factory,
         /// GetValue, GetOrCreateValue: what the factory's call in the table's own method returns); Resize moves the handles it
         /// has. Each insertion site outside the table pairs its key argument's types with those values, and a key reaches the
@@ -2594,7 +2594,7 @@ public sealed partial class ProgramSolution
 
         bool HubCapable(Hub h) => _comp[h.Node] >= 0 && _capable[_comp[h.Node]];
 
-        // ---- the exclusive-part and up-reference proofs (5.2 a, b), measured: lowering has no part kinds yet (the
+        // ---- the exclusive-part and up-reference proofs, measured: lowering has no part kinds yet (the
         // part protocol's calls are in Runtime.cs; PartAttach, PartDetach and UpStore are not lowered), so the proven
         // up edges are not taken out of the graph; the report says what taking them out would change
 
@@ -2638,7 +2638,7 @@ public sealed partial class ProgramSolution
             }
         }
 
-        // ---- part pairs (5.2 a, b), applied: a field that holds a part (the slot, D) and the part's back reference to its
+        // ---- part pairs, applied: a field that holds a part (the slot, D) and the part's back reference to its
         // owner (U). The run-time protocol (Runtime.cs Rt.PartAttach and its kin, Lower/Parts.cs) keeps U uncounted while
         // the part is in its owner's slot and nothing else holds it; it checks at each attach that U is the owner (so no
         // static pairing of the stores is needed) and falls back to a counted U where it is not. What this proves is only
@@ -2719,7 +2719,7 @@ public sealed partial class ProgramSolution
             }
         }
 
-        // ---- part lists (5.2 b, the exclusive-part list): the part slot is a field of the owner holding a List<P> (P the
+        // ---- part lists (the exclusive-part list): the part slot is a field of the owner holding a List<P> (P the
         // part's class), the Up field is the part's back reference to the owner. Static side, what makes the protocol
         // (Runtime.cs PartListAttach and its kin) sound and leak free:
         //  - the owner's field is the only slot of the program that holds a List<P>, and is stored only a new List<P> or null;
@@ -2778,7 +2778,7 @@ public sealed partial class ProgramSolution
                 foreach (var (cmM, n, cm) in _listCalls)
                     if (cm.OwningType == listType && cmM.OwningType != listType && WrappedListMethods.Contains(cm.GetName()) && !(n.A.Length > 0 && n.A[0].Op == Opc.LdFld && n.A[0].X == slot)) { callsOk = false; Why("a wrapped call whose receiver is not the load of the slot: " + cm.GetName() + " in " + StableKey.Of(cmM) + ", receiver " + (n.A.Length > 0 ? n.A[0].Op.ToString() : "none")); break; }
                 if (!callsOk) continue;
-                // the proofs of the exclusive part (5.2 a, b): every element that enters the list has the owner for its Up field, and
+                // the proofs of the exclusive part: every element that enters the list has the owner for its Up field, and
                 // the Up field is stored only so (the run time attaches a part whose Up field is the owner and counts the slot's
                 // reference of any other; this is what makes the second case none)
                 var upField = u.Field;
@@ -3037,7 +3037,7 @@ public sealed partial class ProgramSolution
                 else if (h.Kind == HubKind.Box) facts.CyclicBoxSet.Add(h.Type!);
                 if (h.AddressEscaped) facts.AnyAddressCyclic = true;
             }
-            // the kinds (5.3)
+            // the kinds
             foreach (var s in _sites)
             {
                 if (s.Call) continue;
@@ -3467,7 +3467,7 @@ public sealed partial class ProgramSolution
         /// <summary>The capable components as groups: one group for the components that hold one type, which only a delegate
         /// type D does (its own node and its pseudo-types' nodes, hook E, may be in different components). At run time every
         /// delegate of D carries D's id, so one D can have one group only: CanLink must find the group of every cycle a
-        /// delegate of D is on (SHIFT-5.md 8). Numbered by their smallest type id: the numbers do not depend on the order the
+        /// delegate of D is on. Numbered by their smallest type id: the numbers do not depend on the order the
         /// search met them.</summary>
         List<(List<int> comps, List<int> types)> UnionByType(List<(int c, List<int> types)> comps)
         {
@@ -3671,7 +3671,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
 
     /// <summary>A store into an Inside slot through its object: Fresh where the analysis proved the container fresh
     /// there (Rt.ArenaLinkFresh, a plain store while the container is plain), else Link (an isolated value's store
-    /// too: the general link at a cyclic site, 5.3). IL2NATIVE_NO_FRESH_LINKS=1: always Link.</summary>
+    /// too: the general link at a cyclic site). IL2NATIVE_NO_FRESH_LINKS=1: always Link.</summary>
     StoreKind Linked(MethodDesc m, Node n, StoreKind k) => k == StoreKind.Fresh && !s_noFreshLinks && _g.Knows(m, n) ? StoreKind.Fresh : StoreKind.Link;
     static readonly bool s_noFreshLinks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH_LINKS") == "1";
 

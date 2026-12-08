@@ -1,4 +1,4 @@
-// A static server for the browser host (SPEC section 9: the toolchain in the browser): the headers a page needs for
+// A static server for the browser host (SPEC section 14: the toolchain in the browser): the headers a page needs for
 // shared memory (cross-origin isolation), a file "x" served from "x.br" when the browser takes Brotli and that file
 // is there, and a count of what was sent.
 // usage: node host/web/server.mjs <directory> [port=8085]      (or: import { serve } from this file)

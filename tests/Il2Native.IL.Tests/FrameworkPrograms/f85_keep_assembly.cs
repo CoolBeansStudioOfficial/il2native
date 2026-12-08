@@ -1,5 +1,5 @@
 // keep-metadata: f85_keep_assembly
-// An assembly kept whole (SPEC 6.6): every type of it is found by Assembly.GetTypes, GetType and GetTypes sees their members,
+// An assembly kept whole (SPEC 4.3): every type of it is found by Assembly.GetTypes, GetType and GetTypes sees their members,
 // the types never named by the program too.
 using System;
 using System.Linq;

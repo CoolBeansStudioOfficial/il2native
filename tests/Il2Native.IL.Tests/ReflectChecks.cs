@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 namespace Il2Native.IL.Tests;
 
 /// <summary>Reflection, DynamicallyAccessedMembers and generic instantiation inside the whole-program fixed point
-/// (Reach/Dataflow/Reflection.cs and Generics.cs, docs/design/SHIFT-6.md 2.8, 6.5): the engine run on FrameworkPrograms
+/// (Reach/Dataflow/Reflection.cs and Generics.cs): the engine run on FrameworkPrograms
 /// f794-f797 (whose output the fw group compares with .NET), and what it marks and does not mark.
 /// <list type="bullet">
 /// <item>794: DAM on a parameter, a field and a generic parameter keeps the members each names, no others; a field only
@@ -16,7 +16,7 @@ namespace Il2Native.IL.Tests;
 /// <item>796: a generic virtual method called on a type constructed later reaches that type's instantiated override, and
 /// not the override of a type never constructed;</item>
 /// <item>797: MakeGenericType over followed Type values makes those instances; over an argument it cannot follow, the open
-/// definition (shift 4's seam);</item>
+/// definition;</item>
 /// <item>798: no node of the reflect piece's kinds is processed again with fewer dependencies (the check);</item>
 /// <item>799: the same program gives the same graph twice.</item>
 /// </list></summary>

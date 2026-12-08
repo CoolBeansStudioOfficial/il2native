@@ -1,4 +1,4 @@
-// Host functions as function pointers of a module (docs/PACKAGES.md, "A host's function table"). A module with no Main
+// Host functions as function pointers of a module. A module with no Main
 // exports its function table (`__indirect_function_table`, with no greatest size): a function pointer of the program is
 // an index into it, and a call through one is a call_indirect of the pointer's type. A host that hands the program its
 // own functions as function pointers (an engine's callback table) puts them into the table at new indices. A table

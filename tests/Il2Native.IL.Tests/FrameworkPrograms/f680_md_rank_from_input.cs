@@ -1,4 +1,4 @@
-// An array rank the compiler cannot know (shift 4 piece C, design-lead-4's ruling on md templates): the program computes the rank at run time and
+// An array rank the compiler cannot know: the program computes the rank at run time and
 // calls Type.MakeArrayType(rank), Array.CreateInstance(Type, int[]) with a lengths array of that size and Array.CreateInstanceFromArrayType, of a
 // class it names only by a string, with shared code active; then rank 5 of it: its name, rank, lengths, bounds, element access, castability and
 // .NET's errors for ranks 0 and 33 reached the same way. (A TypeLoadException's message names the element's assembly, whose name the oracle's

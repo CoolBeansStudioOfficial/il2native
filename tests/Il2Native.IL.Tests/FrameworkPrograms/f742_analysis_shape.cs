@@ -1,5 +1,5 @@
 // split: ]TS.;]Ana.
-// A compiler-shaped program, analysis form (docs/design/SHIFT-5.md 2.6): the type system (types, methods, a call graph between methods)
+// A compiler-shaped program, analysis form: the type system (types, methods, a call graph between methods)
 // is queried by work passes written with LINQ and iterators: closures that capture the pass's own state, lazy sequences over the
 // pass's nodes, per-method summaries kept in a Dictionary keyed by type-system methods, and a fixed point over them. Each pass's
 // objects are let go when it ends; the type system keeps only numbers it is given back. SplitChecks checks the split.

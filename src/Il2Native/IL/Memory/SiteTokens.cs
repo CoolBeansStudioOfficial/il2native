@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Allocation-site objects in the type sets (docs/MEMORY-IR.md 6.3), for the thread escape analysis of a threaded build.
+/// <summary>Allocation-site objects in the type sets, for the thread escape analysis of a threaded build.
 /// The ordinary solve's sets hold constructed types; this solve runs the same flow with sets of tokens: a constructed type's
 /// own index stands for the objects of that type the IR makes no site of (what a runtime function allocates, what generated
 /// code allocates, what the solve cannot place: the "unknown token" of the type), and every allocation site of the IR
@@ -23,9 +23,9 @@ namespace Il2Native.IL.Memory;
 /// and what it does not follow is Top.</para>
 /// <para>Bounded: more than IL2NATIVE_SITE_TOKEN_MAX sites (default 60000) and the solve is not made (the type-level analysis
 /// answers; one stderr line says so). IL2NATIVE_NO_SITE_TOKENS=1: not made. IL2NATIVE_SITE_TOKENS_TRACE=1 reports it. The cap is
-/// not raised for the self-compile (about 100k sites on work/shift-3): there the solve costs about twice the ordinary type
+/// not raised for the self-compile (about 100k sites): there the solve costs about twice the ordinary type
 /// sets per round (20.7 s against 9.7 s in round 1, 3.5 GB allocated, about 1 GB held through lowering), far past the 3%
-/// compile-time budget (coord/shift-3-counts, the site-token cap).</para></summary>
+/// compile-time budget (the site-token cap).</para></summary>
 public sealed partial class ProgramSolution
 {
     static readonly bool s_noSiteTokens = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1";

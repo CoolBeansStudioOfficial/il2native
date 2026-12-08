@@ -3,7 +3,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
 
-// il-runtime: pinned locals (SPEC 6.5: a pointer into an object, `fixed`, keeps the object alive and in place for its
+// il-runtime: pinned locals (SPEC 11.1.4: a pointer into an object, `fixed`, keeps the object alive and in place for its
 // scope). A store to a pinned local of an address also stores the object the address points into (Ownership.RootOf,
 // the bases the address tracking follows) into a hidden reference variable, which holds a count on it until the
 // pinned local is stored again (C#'s end of a fixed block stores 0 or null) or the method returns. A pinned local of

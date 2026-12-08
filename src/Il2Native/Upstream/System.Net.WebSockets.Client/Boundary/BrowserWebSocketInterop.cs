@@ -1,5 +1,5 @@
 // il2native: the boundary of .NET's browser WebSocket (upstream BrowserWebSocket, unchanged, calls this), over the host's
-// WebSocket (SPEC section 8) instead of the browser runtime's JavaScript interop: each JSImport into INTERNAL.ws_* is an
+// WebSocket (SPEC section 10) instead of the browser runtime's JavaScript interop: each JSImport into INTERNAL.ws_* is an
 // import of module il2native (ws_*), which the host implements as the browser runtime's web-socket.ts does. A promise is
 // a host operation (Il2Native.Runtime.HostOps): an import that starts one answers 1 when it is already resolved (the
 // browser runtime's null promise, "finished synchronously") and 0 when the operation's completion will settle it; a

@@ -1,5 +1,5 @@
 // live: 0
-// Parameter-store summaries and callers the solve cannot see (docs/design/SHIFT-5.md 3.3): a setter called directly on one holder type
+// Parameter-store summaries and callers the solve cannot see: a setter called directly on one holder type
 // and, for another, only through delegates (its address taken: the solve sees no call, so its own store writes the wild key) and an
 // interface. A cycle closed only through the delegate's store must still be found and freed, and what each read sees is .NET's.
 using System;

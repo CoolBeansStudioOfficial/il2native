@@ -1,4 +1,4 @@
-// The re-load-and-sink rewrite of takes (docs/design/SHIFT-2.md 2.4, piece moves; design-lead-2's conditions): a
+// The re-load-and-sink rewrite of takes: a
 // push-front `it = new Item { Next = s_head }; ...; s_head = it` whose store into the new item is moved to just before
 // the overwrite must not be seen by a handler of a try around the window: the handler here reads the item's Next after
 // a throw between the two places, and must see the old head (.NET stored it first). Also: a push-front whose window holds

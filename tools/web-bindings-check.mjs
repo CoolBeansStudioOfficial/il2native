@@ -1,4 +1,4 @@
-// Web API bindings (docs/WEB-BINDINGS.md): tests/Packages/WebBindingProbe uses WebBindingLib, whose [WebMember] and
+// Web API bindings: tests/Packages/WebBindingProbe uses WebBindingLib, whose [WebMember] and
 // [JSBody] P/Invokes the JavaScript binding backend binds through a generated web.glue.mjs. Node has no DOM, so the
 // probe runs on host/run.mjs with a small fake web installed on globalThis first (WebBindingProbe/fake-web.mjs). The
 // probe is compiled from its project file, as shipped and checked, and its output compared with the output the fake
@@ -115,7 +115,7 @@ for (const checked of [false, true]) {
   if (glue.includes('neverCalled') || imported.some((f) => f.includes('neverCalled'))) fail(`${mode}: a member never called was bound`);
   const r = spawnSync(process.execPath, ['--import', pathToFileURL(join(probe, 'fake-web.mjs')).href, join(root, 'host', 'run.mjs'), out], { encoding: 'utf8' });
   const got = r.stdout.replace(/\r\n/g, '\n');
-  // (the exception that escapes the callback is reported, as an export's is: SPEC 6.2; the host's exit code says so)
+  // (the exception that escapes the callback is reported, as an export's is: SPEC 11.1.2; the host's exit code says so)
   const reported = /^Unhandled exception\. System\.InvalidOperationException: from the callback\n/.test(r.stderr.replace(/\r\n/g, '\n'));
   if (!reported) fail(`${mode}: the callback's exception was not reported:\n${r.stderr}`);
   const ok = (r.status >>> 0) === (UnhandledExitCode >>> 0) && got === expected && reported;
@@ -136,7 +136,7 @@ for (const checked of [false, true]) {
   console.log(`${mode}: ${ok ? 'pass' : 'FAIL'}`);
   if (!ok) { bad++; console.log(`exit ${r.status}\n${got}\n${r.stderr}`); }
 }
-// determinism (SPEC 7): a second compile gives the same module and glue
+// determinism (SPEC 8): a second compile gives the same module and glue
 {
   const a = join(root, 'tests', 'out', 'web-bindings', 'shipped', 'probe.wasm');
   const b = join(root, 'tests', 'out', 'web-bindings', 'again', 'probe.wasm');

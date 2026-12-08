@@ -1,4 +1,4 @@
-// il2native: per-waiter waits (docs/design/SHIFT-3.md 2.4.1). A thread that has to wait sleeps on a word of its own and
+// il2native: per-waiter waits. A thread that has to wait sleeps on a word of its own and
 // is woken by the one thread that hands it what it waits for, never by a broadcast: Monitor's waiters (System.Threading.
 // Monitor, Monitor.Mono.cs) use these in place of Threads.WaitGeneration/WakeAll. Timers and joins keep theirs.
 
@@ -9,7 +9,7 @@ namespace Il2Native.Runtime
     public static partial class Rt
     {
         /// <summary>IL2NATIVE_OLD_MONITOR=1 (at compile time): the threaded build's Monitor is the table under the runtime lock
-        /// with a wake of every waiter at each exit and pulse, as before shift 3 (Monitor.Mono.cs).</summary>
+        /// with a wake of every waiter at each exit and pulse, as the older Monitor did (Monitor.Mono.cs).</summary>
         [Intrinsic] internal static extern bool OldMonitor();
         /// <summary>Whether the object a Monitor call is given is one only the calling thread ever reaches (the thread
         /// escape's class Local at this site, Lower/MonitorElision.cs): folded per call site by lowering, so the lock
@@ -20,7 +20,7 @@ namespace Il2Native.Runtime
     public static class Waits
     {
         /// <summary>How long one sleep lasts at most: a thread that sleeps longer passes a safe point between sleeps, so a
-        /// snapshot's park (docs/SNAPSHOT.md, Rt.ParkHere) and Threads.ParkAll reach it; 1 ms where the module has state
+        /// snapshot's park (Rt.ParkHere) and Threads.ParkAll reach it; 1 ms where the module has state
         /// exports, as the generation waits had, else 100 ms (an idle waiter wakes ten times a second).</summary>
         static long Slice => Rt.StateWanted() ? 1000000L : 100000000L;
 

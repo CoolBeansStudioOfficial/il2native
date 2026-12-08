@@ -9,7 +9,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Cache;
 
-// PIECE 5'S FILE (impl-1-parallel) until piece 3 starts, like Symbols.cs. docs/design/SHIFT-1.md 3.4 and 4.3.
+// Like Symbols.cs, part of the parallel lowering.
 
 /// <summary>A method's requests in order, for the lowering cache (replayed on a hit) and for parallel lowering (applied at
 /// the wave's end in queue order). The contract piece 5's waves rely on:

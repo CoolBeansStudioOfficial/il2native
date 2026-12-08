@@ -3,7 +3,7 @@
 // and in brackets, assembly-qualified arguments, vectors, by-refs, assembly names with properties), and its errors: null for a name that does not parse or names nothing, and with throwOnError the exception and
 // position .NET gives (ArgumentException "typeName@n", TypeLoadException, FileNotFoundException, MakeGenericType's own).
 // Arrays the program never makes other than vectors of its types (T[*], T[,], jagged, of a made instance) are made arrays,
-// shift 4 piece C's; their names are its tests'.
+// the made arrays'; their names are its tests'.
 using System;
 using System.Collections.Generic;
 

@@ -1,5 +1,5 @@
 // live: 0
-// B9a: variance in the element type. An exact IEnumerable<Node>[] is filled through its view as IEnumerable<object>[]
+// Variance in the element type. An exact IEnumerable<Node>[] is filled through its view as IEnumerable<object>[]
 // (covariant IEnumerable<out T>) and read through the exact array; the read closes the cycle Holder -> Bag -> Holder. The
 // view is a type the element casts to (the cast test knows variance), so its stores reach the exact read.
 using System;

@@ -1,12 +1,12 @@
-// Values (docs/design/SHIFT-6.md 2.7, test 779): the value behind a primitive's receiver, in a block that runs only once a
+// Values: the value behind a primitive's receiver, in a block that runs only once a
 // condition is known. G8's true comes back through nine calls, each with an effect, so in the engine the branch is Top at
 // first and its block runs neither way (ImportFacts.NoWay). The calls in it record no receiver until it runs. Unknown
 // would then be a contribution that rises (Bottom, then 7) when the block starts to run, so a call with no receiver
-// recorded contributes nothing, and only a call the final body makes in code that runs gets Bottom
-// (design-lead-6, shift-6 025437). The twin, H8, is false, so its block never runs.
+// recorded contributes nothing, and only a call the final body makes in code that runs gets Bottom.
+// The twin, H8, is false, so its block never runs.
 // Then Sccp.Bin's folds (E2): an absorbing operand decides the result whatever the other one is (Never() & dead is 0, as
 // Roslyn compiles a compile-time switch's &&; AllOnes() | x is -1; Zero() * x is 0), and an and of a range [5, 1000] with a
-// mask above it (0x40000000) is 0 (design-lead-6 shift-6 023812). Each error path behind them (Fail1..Fail4) is never
+// mask above it (0x40000000) is 0. Each error path behind them (Fail1..Fail4) is never
 // reached; each twin (Fail5..Fail8: an operand that is not absorbing, a mask inside the range) keeps it, and 8's runs. The
 // output is .NET's.
 using System;

@@ -1,4 +1,4 @@
-// The runtime's side of Web API bindings (docs/WEB-BINDINGS.md; the compiler's side is src/Il2Native/IL/Lower/WebBindings.cs):
+// The runtime's side of Web API bindings (the compiler's side is src/Il2Native/IL/Lower/WebBindings.cs):
 // what the stubs and the exports the binding backend makes call. Strings the host gives the module, and the promises a
 // bound member returns, each tracked as a task until the host settles it.
 using System;

@@ -11,7 +11,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Cycle groups, the run-time fallback (docs/MEMORY-IR.md 5.3, 5.4; ported from the operation-tree front end's
+// Cycle groups, the run-time fallback (ported from the operation-tree front end's
 // RuntimeGen.EmitArenaSupport and Arenas.Resolve). Lowering reads the round's IGroupFacts (Memory/StoreKinds.cs): a
 // store into an Inside slot is Rt.ArenaLink(value, container, slot), the store, then Rt.ArenaUnlink(old, container,
 // slot); a store through an address that can land in one goes through "arena.link at"/"arena.unlink at" (the runtime
@@ -317,8 +317,8 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The offsets of a class's Inside slots, in field order.</summary>
-    // ---- shift 4 piece B's hooks (coord/shift-4-univ 01:47): a universal template's object (Cell<__UniversalCanon>) has a layout made at run
-    // time, so its arena functions are written from it (Lower/UniversalLowering.cs). Without shift 4 there is no implementation: never done.
+    // ---- the universal template hooks: a universal template's object (Cell<__UniversalCanon>) has a layout made at run
+    // time, so its arena functions are written from it (Lower/UniversalLowering.cs). Without Lower/Universal*.cs there is no implementation: never done.
     /// <summary>kind 0 clear, 1 visit, 2 is_slot, 3 object size: done when piece B wrote the function's body for x.</summary>
     partial void UniversalArenaHook(int kind, Emitter e, TypeDesc x, IGroupFacts g, ref bool done);
     /// <summary>x is a universal template: its Inside slots are known at run time only, so none are listed here.</summary>

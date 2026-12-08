@@ -9,7 +9,7 @@ using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
-// Adapters between exact and universal calling conventions (docs/design/SHIFT-4.md 2.2.3; CoreRT's CallingConventionConverter, made at
+// Adapters between exact and universal calling conventions (CoreRT's CallingConventionConverter, made at
 // compile time because wasm cannot make code at run time). A universal method takes each value of universal type by address (borrowed, as a
 // struct argument is) and returns one through a buffer, the last parameter, as a struct result is. So a struct's position needs nothing; a
 // position whose exact type is a primitive or an enum (a wasm value) is stored into a shadow-stack slot whose address is passed, and a
@@ -23,7 +23,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The dispatch cases a slot of an exact owner over value types (IGet&lt;Point&gt;.Get, IList&lt;int&gt;.get_Item) gets for the universal
     /// templates whose universal form implements it: the template and the function to call with the slot's own parameters (the implementation
-    /// itself when the conventions agree, else its adapter). Shift 6's dispatch writer adds them through piece D's IDispatchCases.</summary>
+    /// itself when the conventions agree, else its adapter). The dispatch writer adds them through IDispatchCases.</summary>
     internal IReadOnlyList<(TypeDesc Template, WasmFunction Fn)> UniversalCases(MethodDesc slot)
     {
         var cases = new List<(TypeDesc Template, WasmFunction Fn)>();

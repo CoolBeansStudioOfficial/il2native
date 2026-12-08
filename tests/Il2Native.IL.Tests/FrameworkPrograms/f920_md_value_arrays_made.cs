@@ -1,4 +1,4 @@
-// Multi-dimensional arrays of value types made at run time (work/shift-4-md-values: made over the universal md templates; STATUS 13's
+// Multi-dimensional arrays of value types made at run time (made over the universal md templates;
 // cases for testing): Array.CreateInstance, MakeArrayType(rank), Array.CreateInstanceFromArrayType and Type.GetType("Pt[,]") of a struct
 // with references, a numbers-only struct, an enum and double, at ranks 1 (lower bounds), 2, 3 and a computed rank; names, bounds,
 // GetValue/SetValue and .NET's errors; Copy within and between arrays, a T[*] into a vector and back, Clear and Clone.

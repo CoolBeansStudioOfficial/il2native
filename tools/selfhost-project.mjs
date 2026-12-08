@@ -1,4 +1,4 @@
-// Proof 4 (SPEC 10, 13; docs/SELFHOST-PROJECT.md): a project with NuGet packages built end to end with no .NET install,
+// Proof 4 (SPEC 14, 16): a project with NuGet packages built end to end with no .NET install,
 // against the same build by the .NET builds of the tools. Each project is copied twice; one copy is built by
 // `host/build.mjs --native` (the restore in JavaScript, Roslyn and il2native on .NET), the other by `host/build.mjs --csc
 // <csc.wasm> --il2native <il2native.wasm>` (Roslyn and il2native as WebAssembly, in Node). The lock files, the DLLs, the PDBs

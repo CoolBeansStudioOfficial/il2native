@@ -1,5 +1,5 @@
 // live: 0
-// The made-instance guard (STATUS 13, lead 003125, and the canonical struct templates IlContext.CanonShape): H<C> made over a class named by a
+// The made-instance guard (the canonical struct templates IlContext.CanonShape): H<C> made over a class named by a
 // string, whose methods make Thr2<T>, Thr2<List<T>>, Thr2<KeyValuePair<T,int>> and List<KeyValuePair<T,int>> and read a field or Count. Each gives
 // .NET's answer (or PlatformNotSupportedException where no template serves the made instance), and nothing is left unreachable at exit
 // (before the guard: a 0-byte block written past, the made id's byte in the object's count, "Thr2`1[T] count 4" at exit).

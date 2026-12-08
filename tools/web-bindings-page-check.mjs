@@ -1,4 +1,4 @@
-// Web API bindings in a real browser (docs/WEB-BINDINGS.md): tests/Packages/WebBindingPage, whose [WebMember] and [JSBody]
+// Web API bindings in a real browser: tests/Packages/WebBindingPage, whose [WebMember] and [JSBody]
 // P/Invokes name real members of the DOM, fetch and TextEncoder, is built with --no-threads and runs in Chromium on the page's
 // main thread (host/web/run-page.mjs: the page's event loop drives it), its generated web.glue.mjs loaded from beside the
 // module through il2native.hostimports. Its output must be the expected one (shipped and checked), and the DOM must show what

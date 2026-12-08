@@ -9,13 +9,13 @@ using System.Text;
 
 namespace Il2Native.IL.Cache;
 
-/// <summary>What every cached computation of one compile is a function of besides its own key and its recorded reads
-/// (docs/design/SHIFT-1.md 3.1, 4.5): the compiler build, the two tiers' content hashes, and the switches.</summary>
+/// <summary>What every cached computation of one compile is a function of besides its own key and its recorded reads:
+/// the compiler build, the two tiers' content hashes, and the switches.</summary>
 /// <param name="CompilerMvid">The compiler's build (<see cref="CompilerBuild"/>): a rebuilt compiler starts cold.</param>
 /// <param name="FrameworkHash">The framework tier's content hash (<see cref="HashFiles"/> of framework.txt's assemblies).</param>
 /// <param name="ProgramHash">The program tier's content hash (its assemblies' hashes, in order).</param>
 /// <param name="Switches">Every input that is no fact and no assembly (<see cref="SwitchesFromEnvironment"/> plus the
-/// compile's own options: shift 6's ImportConfig, CountObjects, MaxPages).</param>
+/// compile's own options: ImportConfig, CountObjects, MaxPages).</param>
 public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string ProgramHash, string Switches)
 {
     /// <summary>The store's directory for this configuration: the compiler and the switches (the tiers' hashes name the
@@ -103,7 +103,7 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
 /// <summary>IL2NATIVE_CACHE: off (no store), on, or verify (every hit is recomputed and compared).</summary>
 public enum CacheMode : byte { Off, On, Verify }
 
-/// <summary>Shift 1's per-compile switches (docs/design/SHIFT-1.md 4.5): IL2NATIVE_CACHE=off|on|verify, IL2NATIVE_CACHE_DIR,
+/// <summary>The per-compile switches: IL2NATIVE_CACHE=off|on|verify, IL2NATIVE_CACHE_DIR,
 /// IL2NATIVE_CACHE_STATS=1, IL2NATIVE_CACHE_CAP_MB (default 2048), and IL2NATIVE_PARALLEL.</summary>
 public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long CapBytes)
 {
@@ -122,9 +122,8 @@ public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long
         _ => int.TryParse(v, out int n) && n > 1 ? n : 0,
     };
 
-    /// <summary>The switches as they are now. Call once at the start of a compile and pass the value down (shift 1's
-    /// RULE: never kept in a static, since piece 4's runner changes them between compiles in one process). Off until
-    /// piece 4 shows every suite byte-identical (then the default becomes on).</summary>
+    /// <summary>The switches as they are now. Call once at the start of a compile and pass the value down (
+    /// RULE: never kept in a static, since the suite runner changes them between compiles in one process). Off by default.</summary>
     public static CacheSettings FromEnvironment()
     {
         var mode = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE") switch
@@ -151,7 +150,7 @@ public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long
     }
 
     /// <summary>The read-only bases for a framework: the cache shipped inside it (<c>&lt;framework&gt;/il2native-cache</c>),
-    /// when there is one (shift 7's package).</summary>
+    /// when there is one (the package's).</summary>
     public static IReadOnlyList<string> DefaultBases(string? frameworkDir) =>
         frameworkDir != null && Directory.Exists(Path.Combine(frameworkDir, "il2native-cache")) ? [Path.Combine(frameworkDir, "il2native-cache")] : [];
 

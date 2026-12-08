@@ -1,4 +1,4 @@
-// Stores whose old value is known null (docs/MEMORY-IR.md 5.3's Init, Memory/InitStores.cs): a store into an object
+// Stores whose old value is known null (Memory/InitStores.cs): a store into an object
 // only this code knows, whose field nothing has written yet, needs no release of the old value. In every case below the
 // old value is NOT null at the last store: a rule that took it for null would keep the old object (its weak reference
 // stays alive). The fresh objects' first stores are Init, and their values are freed with their holders.

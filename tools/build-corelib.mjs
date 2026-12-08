@@ -1,8 +1,8 @@
 // node tools/build-corelib.mjs [--out DIR] [--check] [--warm]
-// Builds tools/BuildCoreLib, then il2native's framework directory (docs/CORELIB.md): System.Private.CoreLib.dll + .pdb
+// Builds tools/BuildCoreLib, then il2native's framework directory: System.Private.CoreLib.dll + .pdb
 // built from dotnet/runtime v11.0.0 with the manifest, and the stock browser-wasm IL beside it.
 // --check: builds a second time into a fresh directory and requires every file to be byte-identical.
-// --warm: then fills the compiler's cache (shift 1, docs/design/SHIFT-1.md 3.3) by compiling hello and the benchmarks
+// --warm: then fills the compiler's cache by compiling hello and the benchmarks
 //         against the new framework with IL2NATIVE_CACHE=on (unless IL2NATIVE_CACHE says otherwise), so the first real
 //         compile finds the framework's methods imported and lowered. The cache directory is the compiler's default
 //         (beside the framework) or $IL2NATIVE_CACHE_DIR; IL2NATIVE_IL_CHECKED=1 warms the checked configuration instead.

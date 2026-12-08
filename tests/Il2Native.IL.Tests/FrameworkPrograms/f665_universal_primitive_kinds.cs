@@ -1,4 +1,4 @@
-// Universal shared code over made value types of every primitive kind (docs/design/SHIFT-4.md 2.2.3): narrow, signed, 64-bit and
+// Universal shared code over made value types of every primitive kind: narrow, signed, 64-bit and
 // floating results read back from the adapter's buffer, an enum through its underlying type, and a Nullable<T> as a struct value, whose
 // box is null without a value (the folds that take a box for not null ask Kinds.BoxMayBeNull).
 using System;

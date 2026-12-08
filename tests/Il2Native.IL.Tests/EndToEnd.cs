@@ -215,15 +215,15 @@ static class EndToEnd
     public static void RunFramework(Checks c) =>
         RunPrograms(c, "FrameworkPrograms", "end to end on the IL CoreLib: FrameworkPrograms against .NET", all: false);
 
-    /// <summary>The old suite's cycle tests (CyclePrograms/*.cs, docs/MEMORY-IR.md section 5), run like FrameworkPrograms. Only
+    /// <summary>The old suite's cycle tests (CyclePrograms/*.cs), run like FrameworkPrograms. Only
     /// with the filter "cycles", so the default run is unchanged. "// live: n" counts the objects of the program's own
-    /// types left at exit (the owner's ruling of 2026-11-28, MEMORY-IR's S1 bar: types defined in the test program, not
+    /// types left at exit (types defined in the test program, not
     /// the library's, whose statics differ from .NET's by design): 0, but for what the program's statics hold; and the
     /// output must equal .NET's.</summary>
     public static void RunCycles(Checks c) =>
         RunPrograms(c, "CyclePrograms", "cycle groups: CyclePrograms (the old suite's cycle tests) against .NET", all: true, programTypes: true);
 
-    /// <summary>The old suite's thread tests (ThreadPrograms/*.cs, docs/MEMORY-IR.md section 6), run like FrameworkPrograms, by
+    /// <summary>The old suite's thread tests (ThreadPrograms/*.cs), run like FrameworkPrograms, by
     /// the filter "threads" (all) or a program's name.</summary>
     public static void RunThreads(Checks c, string only) =>
         RunPrograms(c, "ThreadPrograms", "threads: ThreadPrograms (the old suite's thread tests) against .NET", all: only.Length == 0, only, programTypes: true);
@@ -249,7 +249,7 @@ static class EndToEnd
             if (lines.Contains("// plan: only") && !Il2Native.IL.Memory.Pipeline.Planned) { c.Info($"{name}: naive mode (IL2NATIVE_MEM_NAIVE=1): skipped"); continue; }
             int expectLive = lines.FirstOrDefault(l => l.StartsWith("// live: ")) is { } ll ? int.Parse(ll[9..].Trim()) : -1;
             // ("// live-uncounted: A, B": the program's types whose objects live at exit are reported but not counted in "// live: n",
-            // because their number is not the same on every run (a merge timed by threads, SHIFT-5.md 2.9 C3); the test that expects
+            // because their number is not the same on every run (a merge timed by threads); the test that expects
             // them is the open item's own done-condition)
             var uncounted = lines.Where(l => l.StartsWith("// live-uncounted: ")).SelectMany(l => l[19..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToList();
             string expected, actual;
@@ -270,7 +270,7 @@ static class EndToEnd
             try
             {
                 Il2Native.IL.Lower.ConsoleIdiom.Reset(); Il2Native.IL.Ir.Importer.ProgramTypedHole = false;
-                // ("// owners: shared A.f, B[]" and "// owners: unique C.g": shift 2's uniqueness for keys by name, Memory/Owners.cs)
+                // ("// owners: shared A.f, B[]" and "// owners: unique C.g": uniqueness for keys by name, Memory/Owners.cs)
                 Il2Native.IL.Memory.OwnerFacts.KeepLast = lines.Any(l => l.StartsWith("// owners: "));
                 Il2Native.IL.Memory.OwnerFacts.Last = null;
                 var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
@@ -327,12 +327,12 @@ static class EndToEnd
                     }
                 }
                 // ("// thread-class: sendable Job, Result" (or local, shared): the class of the program's class by its allocation sites, the
-                // join over them (docs/design/SHIFT-3.md 2.1: Sendable objects move between threads only through a proven handoff slot);
+                // join over them (Sendable objects move between threads only through a proven handoff slot);
                 // IL2NATIVE_NO_HANDOFF=1 or IL2NATIVE_NO_SITE_TOKENS=1: sendable reads as shared)
                 foreach (var cl in lines.Where(l => l.StartsWith("// thread-class: ")))
                 {
                     var words = cl[17..].Split(' ', 2);
-                    // (and while the escape is built after lowering took bodies, HandoffBlind: until shift 2's ProgramSolution.Freeze builds it first)
+                    // (and while the escape is built after lowering took bodies, HandoffBlind: until ProgramSolution.Freeze builds it first)
                     bool noHandoff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HANDOFF") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1"
                         || info.Escape is { HandoffBlind: true };
                     if (info.Escape is { HandoffBlind: true } && words[0] == "sendable") c.Info($"{name}: the handoff proof is blind (the escape was built after lowering took bodies): sendable reads as shared");
@@ -367,7 +367,7 @@ static class EndToEnd
                     c.True($"{name}: the group of {words[1].Trim()} is {(wantLocal ? "local" : "shared")} to threads (lowering says {(said == true ? "local" : "shared")})", t != null && (said == true) == wantLocal);
                 }
                 // ("// tokens: Counter 1/3": the allocation-site tokens of the program's class that may be shared, and how many it has,
-                // by the site-token solve: the sites of a type are told apart, MEMORY-IR.md 6.3; IL2NATIVE_NO_SITE_TOKENS=1: all of them)
+                // by the site-token solve: the sites of a type are told apart; IL2NATIVE_NO_SITE_TOKENS=1: all of them)
                 foreach (var tl in lines.Where(l => l.StartsWith("// tokens: ")))
                 {
                     var words = tl[11..].Split(' ', StringSplitOptions.RemoveEmptyEntries);

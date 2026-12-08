@@ -8,13 +8,13 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Reach;
 
-/// <summary>Compile-time SR folding (docs/SIZE-HELLO.md, cause 1). A stock library's <c>SR.GetResourceString(key)</c>
+/// <summary>Compile-time SR folding (cause 1). A stock library's <c>SR.GetResourceString(key)</c>
 /// with a constant key is the string its neutral <c>FxResources.&lt;Assembly&gt;.SR.resources</c> holds for the key:
 /// what CoreLib's Generated/SR.g.cs is at build time, done for the IL of the libraries above it. Exact because:
 /// <list type="bullet">
 /// <item>the library's ILLink substitution fixes <c>SR.UsingResourceKeys()</c> to false (System.Resources.UseSystemResourceKeys
 /// is false: Features); with the switch true, or the substitution absent, nothing is folded;</item>
-/// <item>globalization is invariant (SPEC 9), so CurrentUICulture is the invariant culture and ResourceManager reads the
+/// <item>globalization is invariant (SPEC 10), so CurrentUICulture is the invariant culture and ResourceManager reads the
 /// neutral resources of the assembly itself; there are no satellite assemblies;</item>
 /// <item>only a key the .resources has, with a string value, is folded: a missing key (GetResourceString's null) and a
 /// non-constant key keep the call.</item>

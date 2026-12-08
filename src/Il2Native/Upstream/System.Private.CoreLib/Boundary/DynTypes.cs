@@ -4,7 +4,7 @@
 // hidden word with the id of their exact type; here a new id above the program's own (DynTypes.Base) is made for each instance, interned so that
 // equal instances share one id, and it records the instance's definition, template and arguments. What a table says of a type (size, flags,
 // destroy, casts) is the template's; its name, arguments, base and interfaces come from the record and the definition's supertype expressions
-// (the compiler's spec blob: Lower/CanonicalSpecs.cs), evaluated over the arguments. docs/SPEC.md 6.6.
+// (the compiler's spec blob: Lower/CanonicalSpecs.cs), evaluated over the arguments. SPEC 4.3.
 using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -48,7 +48,7 @@ namespace Il2Native.Runtime
         static void Unlock() { Atomic.Store32(ref s_lock, 0); }
 
         /// <summary>The template an instance of the definition over these arguments is made from: the canonical form whose concrete arguments are equal and whose __Canon
-        /// positions are reference types; failing one, a universal form (docs/design/SHIFT-4.md 2.2), whose __UniversalCanon positions take any argument that is not
+        /// positions are reference types; failing one, a universal form, whose __UniversalCanon positions take any argument that is not
         /// byref-like (-1: none).</summary>
         public static int TemplateFor(int def, int[] args)
         {
@@ -204,7 +204,7 @@ namespace Il2Native.Runtime
                 case 3:
                 {
                     int e = Eval(ref p, args, margs);
-                    // (the program's vector of the element, or a made one: DynArrays.ArrayFor, shift 4 piece C step 2)
+                    // (the program's vector of the element, or a made one: DynArrays.ArrayFor)
                     return e < 0 ? -1 : ArrayFor(e);
                 }
                 case 6: { int rank = Mem.LoadI32(p); p += 4; int e = Eval(ref p, args, margs); return e < 0 ? -1 : ArrayForRank(e, rank); }

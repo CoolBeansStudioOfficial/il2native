@@ -1,7 +1,7 @@
 #nullable enable
 using Internal.TypeSystem;
 
-// The node kinds of the whole-program dependency graph (docs/design/SHIFT-6.md 2.3, 3.1), after NativeAOT's
+// The node kinds of the whole-program dependency graph, after NativeAOT's
 // DependencyAnalysisFramework (dotnet/runtime src/coreclr/tools/aot/ILCompiler.DependencyAnalysisFramework; MIT,
 // (c) .NET Foundation and Contributors): a node is reached only when a reached node depends on it, statically or under a
 // condition. il2native's code, written to that design. Nodes are records: two nodes with the same key are the same node.
@@ -38,12 +38,12 @@ public sealed record InitNode(TypeDesc Type) : DepNode { public override string 
 /// <summary>The members of a type that reflection can reach (ILLink's ReflectionMarker: DAM, GetMethod("name"), Activator).</summary>
 public sealed record ReflectedNode(TypeDesc Type, int Members, string? Name = null) : DepNode { public override string ToString() => $"reflected {Type} {Members:x}{(Name != null ? " " + Name : "")}"; }
 
-/// <summary>The kinds of code lowering generates (docs/design/SHIFT-6.md 2.4).</summary>
+/// <summary>The kinds of code lowering generates.</summary>
 public enum GenKind : byte
 {
     Dispatch, Destroy, Retain, Release, Copy, DelegateInvoke, ReverseThunk, ReflectionRecord, Attribute, Marshal,
     Statics, Export, UnsafeAccessor, FrameMethod,
-    // (shift 4's generic code: an exact instantiation's dictionary, a universal-canonical descriptor and adapter; lead DECISION 2026-12-05)
+    // (shift 4's generic code: an exact instantiation's dictionary, a universal-canonical descriptor and adapter)
     Dictionary, UnivDescriptor, UnivAdapter,
 }
 
