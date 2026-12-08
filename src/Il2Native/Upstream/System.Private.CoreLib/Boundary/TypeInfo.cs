@@ -8,6 +8,9 @@ namespace Il2Native.Runtime
     internal static unsafe class TypeInfo
     {
         [Intrinsic] public static extern string FullName(int id);
+        /// <summary>o.GetType().ToString() without the Type object (the compiler's IL/Lower/TypeNameIdiom.cs): the name of the object's
+        /// exact type; a null o throws NullReferenceException, as GetType does.</summary>
+        public static string ObjectTypeName(object o) => FullName(Rt.TypeId(o));
         [Intrinsic] public static extern string Name(int id);
         [Intrinsic] public static extern string Namespace(int id);
         /// <summary>1 value type, 2 enum, 4 array, 8 interface, 16 generic, 32 primitive.</summary>

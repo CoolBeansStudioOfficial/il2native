@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Proof 4 (SPEC 16): a program that drives a page through host imports (il2native's Web API bindings: Interop.cs, the
+       attributes, is added beside Program.cs when the page or tools/proof4.mjs builds it), built in the browser by the
+       self-hosted toolchain and run on the page with no runtime. tools/proof4.mjs makes the site and checks it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+</Project>

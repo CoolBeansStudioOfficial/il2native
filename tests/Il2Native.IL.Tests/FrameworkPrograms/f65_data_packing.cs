@@ -1,6 +1,7 @@
 // The data segment travels LZ-packed and is expanded into place by init (IlCompiler.Layout, IL2NATIVE_NO_DATA_PACKING=1
 // to keep it plain): literals (repeated and unique), static array data, type names and the first allocations (on the
 // memory the packed bytes passed through, which must be zero again) read back as .NET has them.
+// IL2NATIVE_DATA_PACKING_BREAK=1 (that memory not zeroed again) leaves packed bytes in the first allocations.
 using System;
 using System.Collections.Generic;
 

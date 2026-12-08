@@ -83,6 +83,11 @@ public static class Borrows
     internal static readonly bool NoRefLocal = Env("IL2NATIVE_NO_REF_LOCAL_BORROWS");
     /// <summary>IL2NATIVE_NO_RESULT_PATHS=1: a getter's borrowed result with steps is counted at the call, as before.</summary>
     internal static readonly bool NoResultPaths = Env("IL2NATIVE_NO_RESULT_PATHS");
+    /// <summary>IL2NATIVE_STRUCT_FIELD_BORROWS_BREAK / _REF_LOCAL_BORROWS_BREAK / _RESULT_PATHS_BREAK=1 (SPEC 7 twins, the rule
+    /// broken): such a borrow names no key, so no store ends it (f72_foreach_borrow, f579_paths_for_generic fail).</summary>
+    internal static readonly bool BreakStructField = Env("IL2NATIVE_STRUCT_FIELD_BORROWS_BREAK");
+    internal static readonly bool BreakRefLocal = Env("IL2NATIVE_REF_LOCAL_BORROWS_BREAK");
+    internal static readonly bool BreakResultPaths = Env("IL2NATIVE_RESULT_PATHS_BREAK");
     internal static readonly bool BreakSpec = Env("IL2NATIVE_SPEC_BORROWS_BREAK");
     internal static readonly bool BreakInitOnly = Env("IL2NATIVE_INIT_ONLY_BREAK");
     internal static readonly bool BreakSelfStores = Env("IL2NATIVE_SELF_STORES_BREAK");
@@ -465,11 +470,11 @@ sealed class Analyzer
                 // variable or the field is written; a call that takes the variable's address writes the field's key)
                 int slot = (int)n.A[0].I;
                 if (_filterWrittenVars.Contains(slot) || slot >= _body.Vars.Count || _body.Vars[slot].ArgIndex >= 0) return RootOf(n);
-                if (!IsolatedVar(slot)) return RootOf(n);
+                if (!Borrows.BreakStructField && !IsolatedVar(slot)) return RootOf(n);
                 var key = MemKey.Field(sf2);
                 var path = new BorrowPath(RootKind.Var, slot, [new PathStep(_pb.Id(key), false)]);
-                var fg = NewGroup(n, path, [MemKey.Var(slot)], null);
-                fg.FieldVar = slot;
+                var fg = NewGroup(n, path, Borrows.BreakStructField ? [] : [MemKey.Var(slot)], null);
+                if (!Borrows.BreakStructField) fg.FieldVar = slot;
                 return Member(fg);
             }
             case Opc.LdFld when n.X is FieldDesc pf && !pf.IsStatic && n.A.Length > 0 && n.A[0] is { Op: Opc.Arg, Kind: VK.Ptr, Type: ByRefType { ParameterType.IsValueType: true } } pa
@@ -493,12 +498,12 @@ sealed class Analyzer
                 && fa.A.Length == 1 && fa.A[0].Kind == VK.Ref && !af.FieldType.IsValueType && !af.FieldType.IsPointer && !af.FieldType.IsByRef:
                 if (Borrows.NoField) return RootOf(n);
                 Borrows.Count(Borrows.Stat.RefLocal);
-                return Step(n, fa.A[0], MemKey.Field(af), false);
+                return Steps(n, fa.A[0], [(MemKey.Field(af), false)], Borrows.BreakRefLocal);
             case Opc.LdInd when !Borrows.NoRefLocal && n.A.Length == 1 && n.A[0] is { Op: Opc.LdElemA } ea && ea.A.Length >= 1 && ea.A[0].Kind == VK.Ref
                 && ea.A[0].Type is ArrayType { IsSzArray: true } eat && !eat.ElementType.IsValueType && !eat.ElementType.IsPointer:
                 if (Borrows.NoElem) return RootOf(n);
                 Borrows.Count(Borrows.Stat.RefLocal);
-                return Step(n, ea.A[0], MemKey.Elem(eat.ElementType), true);
+                return Steps(n, ea.A[0], [(MemKey.Elem(eat.ElementType), true)], Borrows.BreakRefLocal);
             case Opc.Phi:
                 return Phi(n);
         }
@@ -544,7 +549,7 @@ sealed class Analyzer
     /// <summary>A value read out of <paramref name="baseNode"/> through one or more field or element steps: a load (one step), a load
     /// through a field's or an element's address, or a getter's borrowed result (its callee's path with the argument's path in front:
     /// ResultPath forwarding).</summary>
-    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps)
+    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps, bool keyless = false)
     {
         var b = Info(baseNode);
         BorrowPath? Extend(BorrowPath? p)
@@ -574,7 +579,7 @@ sealed class Analyzer
                 }
                 var gk = new List<MemKey>(pg.Keys.Count + keys.Count);
                 gk.AddRange(pg.Keys); gk.AddRange(keys);
-                var g = NewGroup(n, p, gk, pg);
+                var g = NewGroup(n, p, keyless ? [] : gk, pg);
                 g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 if (pg.Path.Root == RootKind.Val) g.RootNode = pg.RootNode;
                 return Member(g);
@@ -583,7 +588,7 @@ sealed class Analyzer
             {
                 var p = Extend(b.Path);
                 if (p == null) return RootOf(n);
-                var g = NewGroup(n, p, keys, null);
+                var g = NewGroup(n, p, keyless ? [] : keys, null);
                 g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 g.RootNode = baseNode;
                 return Member(g);
@@ -613,7 +618,7 @@ sealed class Analyzer
             if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return null;
             steps.Add((key, s.Elem));
         }
-        var r = Steps(n, n.A[k], steps);
+        var r = Steps(n, n.A[k], steps, Borrows.BreakResultPaths);
         if (r.Kind == PK.Member) Borrows.Count(Borrows.Stat.ResultPath);
         return r;
     }

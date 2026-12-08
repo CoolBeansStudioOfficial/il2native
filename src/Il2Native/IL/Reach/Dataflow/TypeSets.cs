@@ -29,6 +29,7 @@ public static class DispatchFacts
     /// <summary>IL2NATIVE_DISPATCH_FACTS_BREAK=1 (test switch, the rule broken): a ldvirtftn of a slot does not make its
     /// arguments unknown, so its implementations get the recorded calls' arguments alone.</summary>
     static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_DISPATCH_FACTS_BREAK") == "1";
+    public static bool NoImplReceivers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMPL_RECEIVERS") == "1";
 
     /// <summary>Set by MethodSource when it contributes the dispatch facts (core-dispatch.patch): until then no source
     /// contributes the receiver cells ('a', m, -1), so Sccp does not read them.</summary>
@@ -91,13 +92,20 @@ public static class DispatchFacts
     /// <summary>The arguments an implementation of a dispatched slot gets (MethodSource.Slot calls it for each one): the
     /// slot's cells while every dispatch of it is a recorded call, else unknown. The receiver is an object (a value type's
     /// method on its box: the box's data, not known). Returns false when the arguments are unknown (the caller then
-    /// contributes them as for any method reached other than by a call it saw).</summary>
-    public static bool Arguments(MethodDesc slot, MethodDesc impl, IFactView facts, IDepSink sink)
+    /// contributes them as for any method reached other than by a call it saw).
+    /// <para>The receiver is an object of the constructed type <paramref name="on"/> the slot resolved to the implementation on: each
+    /// such type contributes itself exactly, so an implementation that one constructed type alone inherits (TextWriter.WriteLine(int),
+    /// which the console's writer inherits and the synchronized and null writers override) knows its receiver's exact type,
+    /// and its own dispatches on 'this' devirtualize (ProgramFacts.Devirtualize). Two types meet to "not null". Monotone: the
+    /// constructed types only grow, so the receiver only descends. Not for a canonical type or shared code (its exact type is
+    /// the instantiation's, which the shared body does not know). IL2NATIVE_NO_IMPL_RECEIVERS=1: "not null", as before.</para></summary>
+    public static bool Arguments(MethodDesc slot, MethodDesc impl, TypeDesc on, IFactView facts, IDepSink sink)
     {
         if (Off || slot.HasInstantiation || facts.Value(Unknown(slot)).State == Val.S.Bottom) return false;
         int n = impl.Signature.Length;
         if (n != slot.Signature.Length || impl.Signature.IsStatic) return false;
-        sink.Contribute(new Cell('a', impl, 0), impl.OwningType.IsValueType ? Val.Bottom : Val.NonNull);
+        sink.Contribute(new Cell('a', impl, 0), impl.OwningType.IsValueType ? Val.Bottom
+            : !NoImplReceivers && on is DefType { IsValueType: false } && !IsCanonical(on) && !IsCanonical(impl.OwningType) && !on.ContainsSignatureVariables() ? Val.Exact(on) : Val.NonNull);
         if (impl.OwningType.IsValueType) sink.Contribute(new Cell('a', impl, -1), Val.Bottom);   // (a box's data)
         for (int i = 1; i <= n; i++) sink.Contribute(new Cell('a', impl, i), Declared(facts.Value(Arg(slot, i)), impl.Signature[i - 1]));
         if (Il2Native.IL.Reach.Sccp.Trace) Console.Error.WriteLine($"values: {impl} gets {slot}'s dispatch arguments");

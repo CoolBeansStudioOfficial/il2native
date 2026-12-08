@@ -90,6 +90,17 @@ namespace Il2Native.Runtime
         /// record's owner; Lock: its owning managed id, which is the thread id). A finalizer waiting for the thread
         /// whose code it interrupted, or any wait where no other thread can ever run, would wait forever: reported to
         /// the host, and the instance ends.</summary>
+        /// <summary>A Monitor.Wait without a timeout in a build with one thread, with no timer set and no work queued: no pulse can
+        /// ever come (nothing else runs), so it would wait forever, inside a finalizer or not: reported to the host, and the instance ends.</summary>
+        public static void WaitNeverEnds()
+        {
+            var ex = new InvalidOperationException(Running()
+                ? "A finalizer would wait for a pulse that nothing can give (the finalizer runs inline, at the release that freed its object)."
+                : "A wait for a pulse that nothing can give: the program has no other thread, no timer and no queued work.");
+            Rt.ReportUnhandled(ex);
+            Rt.Unreachable();
+        }
+
         public static void CheckBlock(int owner)
         {
             if (owner == 0) return;

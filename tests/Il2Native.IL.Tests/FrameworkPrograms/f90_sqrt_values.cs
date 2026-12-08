@@ -3,6 +3,7 @@
 // its result: zeros of both signs, negatives, infinities, NaN of both signs with payloads (quiet and signalling), subnormals,
 // the largest value, and a loop that sums roots; the roots are also stored (an array: every store canonicalises a NaN, so
 // its bits are the same with and without the instruction). IL2NATIVE_NO_SQRT_BREAK=1: the plain instruction.
+// IL2NATIVE_SQRT_BREAK_BREAK=1 (max(x, 0) instead: not the same value) gives a negative input's root as 0.
 using System;
 
 static class Program

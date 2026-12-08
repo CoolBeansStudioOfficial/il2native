@@ -51,6 +51,10 @@ public sealed partial class IlCompiler
         && (t.IsGenericDefinition || !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) && RtLayout() != null;
 
     static readonly bool s_noPreinitTypeof = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_TYPEOF") == "1";
+    /// <summary>IL2NATIVE_PREINIT_TYPEOF_BREAK=1 (SPEC 7 twin, the rule broken): the static is left holding another type's
+    /// preallocated object (string's) instead of typeof(T)'s, so identity and name differ from typeof (f923 fails).</summary>
+    static readonly bool s_preinitTypeofBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_TYPEOF_BREAK") == "1";
+    static TypeDesc BrokenTypeOf(TypeDesc t) => t.Context.GetWellKnownType(WellKnownType.String);
 
     /// <summary>a Type object a static constructor leaves in the data (a typeof constant, Preinit's PTypeObj) is accepted when
     /// typeof(T) is a preallocated object: the static holds that object, so it is the one typeof, GetType and FromId give. The

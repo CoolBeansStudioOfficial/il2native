@@ -437,6 +437,20 @@ static class EndToEnd
                     bool? shared = f != null && info.Escape != null ? info.Escape.FieldSlotShared(f) : null;
                     c.True($"{name}: the slot of {fn} is always shared (lowering says {(f == null ? "no such field" : shared == null ? "never reached" : shared == true ? "shared" : "plain at least once")})", shared == true);
                 }
+            // ("// shared-addresses: System.Collections.Concurrent.PaddedHeadAndTail.Head, ...": instance fields of CoreLib's types, by namespace,
+            // type and field name, whose address the thread escape takes for memory another thread can reach (KeyMayBeShared), so an
+            // Interlocked or Volatile operation through it stays atomic: a struct's field counts when the struct is laid out inside a shared
+            // object, references or not (t601: ConcurrentQueueSegment's PaddedHeadAndTail.Head))
+            foreach (var al in lines.Where(l => l.StartsWith("// shared-addresses: ")))
+                foreach (var fn in al[21..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int dot = fn.LastIndexOf('.'), tdot = fn.LastIndexOf('.', dot - 1);
+                    var any = info.Types.Values.FirstOrDefault();
+                    var t = any?.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(fn[..tdot]), System.Text.Encoding.UTF8.GetBytes(fn[(tdot + 1)..dot]), throwIfNotFound: false) as Internal.TypeSystem.MetadataType;
+                    var f = t?.GetFields().FirstOrDefault(x => !x.IsStatic && x.GetName() == fn[(dot + 1)..]);
+                    bool shared = f != null && info.Escape != null && info.Escape.KeyMayBeShared(Il2Native.IL.Memory.MemKey.Field(f));
+                    c.True($"{name}: the address of {fn} is memory another thread can reach (the analysis says {(f == null ? "no such field" : shared ? "shared" : "one thread's")})", shared);
+                }
             // ("// immortal-instances: System.RuntimeType, ...": classes of any module, by namespace and name, that the compiler proves
             // immortal-instance ones (Memory/ImmortalInstances.cs); with every consumer off (IL2NATIVE_NO_IMMORTAL_COUNTS, _GROUPS and
             // _THREADS =1) none is)

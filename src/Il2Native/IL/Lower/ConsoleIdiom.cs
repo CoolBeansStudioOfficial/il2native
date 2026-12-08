@@ -56,6 +56,7 @@ public static class ConsoleIdiom
     /// <summary>Rewrites the encoder calls of the shape in the body, when the facts prove the encoder is the UTF-8 one.</summary>
     public static void Apply(Body body, RoundFacts? facts)
     {
+        TypeNameIdiom.Apply(body);
         if (facts == null) return;
         var view = new RoundFactsView(facts);
         if (!DecoderOff) ApplyDecoder(body, view);

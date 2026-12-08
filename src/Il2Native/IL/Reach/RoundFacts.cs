@@ -135,6 +135,13 @@ public sealed class RoundFacts
         if (i == 0 && !NoExactThis && !m.Signature.IsStatic && m.OwningType is MetadataType owner && !owner.IsValueType && !owner.IsInterface && !owner.IsCanonicalSubtype(CanonicalFormKind.Any)
             && !(owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String"))
         {
+            // (the receiver's own cell, the meet of every way in (a direct call's receiver, the constructed types a slot resolves to this
+            // implementation on: DispatchFacts.Arguments), when it holds one exact class under the owner (null-or-that-class is that
+            // class: a receiver is never null): TextWriter.WriteLine(int), which only the console's writer inherits, then calls
+            // Write(int) on it directly. Its types are the objects' own, so Unsafe.As's views (the aliased types, which make the
+            // reading from the constructed classes below unsound) do not weaken it. IL2NATIVE_NO_IMPL_RECEIVERS=1: not)
+            if (!DispatchFacts.NoImplReceivers && v.Arg(m, 0) is { State: Val.S.NonNull or Val.S.Typed, Type: MetadataType { IsValueType: false, IsDelegate: false } x } && !x.IsString
+                && x.CanCastTo(owner)) return Val.Exact(x);
             if (v.Ask(AliasedCell, s => Coarse.Contains(s, owner), AskHint.Contains(owner))) return Val.NonNull;
             var one = v.Ask(new Cell('c', owner), static s =>
             {

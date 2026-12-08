@@ -1033,6 +1033,8 @@ namespace Il2Native.Runtime
         /// <summary>The module is built with --no-determinism (IL2NATIVE_NO_DETERMINISM=1, SPEC 8): the run-time rules that cost
         /// speed for bit-identical results across machines are off. Folded.</summary>
         [Intrinsic] public static extern bool NoDeterminism();
+        /// <summary>IL2NATIVE_NO_ENDLESS_WAIT_REPORT=1: a Monitor.Wait that nothing can end spins, unreported (Monitor.Mono.cs Wait).</summary>
+        [Intrinsic] public static extern bool NoEndlessWaitReport();
         /// <summary>string.GetHashCode's seed (Marvin.DefaultSeed, the manifest's substitution of Marvin.GenerateSeed). SPEC 8: a
         /// fixed seed, so a string's hash is the same on every machine and in every run, whatever the program drew from the
         /// platform's randomness before its first hash; with --no-determinism, from the platform's randomness, as .NET's.</summary>
@@ -8073,7 +8075,9 @@ namespace Il2Native.Runtime
         public static void InvalidCast(object o, string target)
         {
             // (the exception is made without passing a safe point: the code that failed keeps what it borrowed)
-            Rt.HoldEpoch(); var e = new InvalidCastException("Unable to cast object of type '" + (Rt.TypeId(o) is int tid && tid != Mem.LoadI32(Rt.AddressOf(o) + 4) ? TypeInfo.FullName(tid) : Rt.TypeName(o)) + "' to type '" + target + "'."); // (a made object, its exact id not its header's: shift 4 piece C) Rt.ReleaseEpoch();
+            Rt.HoldEpoch(); var e = new InvalidCastException(string.Concat8("Unable to cast object of type '", Rt.TypeId(o) is int tid && tid != Mem.LoadI32(Rt.AddressOf(o) + 4) ? TypeInfo.FullName(tid) : Rt.TypeName(o), "' to type '", target, "'.", null!, null!, null!)); // (a made object, its exact id not its header's: shift 4 piece C) Rt.ReleaseEpoch();
+            // (Concat8, which the importer's string.Format rule uses too, rather than the five-part string.Concat(ReadOnlySpan<string>):
+            // the span overload is ~1.1 KB of code a small program keeps only for this message)
             throw e;
         }
         public static void ArgumentOutOfRange(string name)

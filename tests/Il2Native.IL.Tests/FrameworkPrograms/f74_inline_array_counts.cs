@@ -2,6 +2,7 @@
 // (rt.release_struct) went through the one declared field, so the other elements' objects were never freed. System.Linq's
 // Where(...).ToList() and ToArray() keep their items in such a scratch buffer: one item leaked each. The live counts are
 // .NET's (0 at the end). IL2NATIVE_NO_INLINE_ARRAY_COUNTS=1: as before.
+// IL2NATIVE_INLINE_ARRAY_COUNTS_BREAK=1 is the same as the NO_ switch (off is unsound): items leak.
 using System;
 using System.Collections.Generic;
 using System.Linq;

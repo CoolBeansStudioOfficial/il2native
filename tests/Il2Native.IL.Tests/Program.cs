@@ -127,6 +127,7 @@ static class Worker
         G("lowbackend", LowBackEndChecks.Run), G("lowpasses", LowPassesChecks.Run), G("lowmem", LowMemChecks.Run), G("lowchecks", LowChecksChecks.Run), G("lowfold", LowFoldChecks.Run),
         Late("determinism", DeterminismChecks.Run),   // (SPEC 8: against the real CoreLib)
         Late("platform", PlatformChecks.Run),   // (SPEC 2: against the real framework)
+        Late("size", SizeChecks.Run),   // (SPEC 11.1.5: hello world under NetWasm's, against the real framework)
         Late("speedswitches", SpeedSwitchChecks.Run),   // (the speed rules: the same module with each off)
         Late("plugins", c => { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }),
     ];

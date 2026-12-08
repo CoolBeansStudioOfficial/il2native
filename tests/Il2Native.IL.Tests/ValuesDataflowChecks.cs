@@ -22,6 +22,9 @@ namespace Il2Native.IL.Tests;
 /// <item>766: Type's == of two known type objects folds through an argument; its twin, called with two types, keeps both paths;</item>
 /// <item>767: a virtual call on a receiver of one exact class is that class's implementation, called directly: an override only
 /// such calls would reach is not marked; its twin (a receiver of two classes) keeps both; GetType() is a RuntimeType;</item>
+/// <item>768: the receiver of an implementation reached through a slot is one of the constructed types the slot resolves to it
+/// on: an implementation one class alone inherits calls on it directly, its twin (inherited by two) keeps both;</item>
+/// <item>769: o.GetType().ToString() is the name of the object's type, without the RuntimeType (TypeNameIdiom);</item>
 /// <item>778: a type test against a canonical form in shared code is never proved (it filters as object);</item>
 /// <item>779: a primitive's method called in a block that runs only once a late condition is known: its receiver is
 /// contributed once the block runs, never Bottom before (no contribution rises), and its twin, never run, contributes none.</item>
@@ -59,6 +62,22 @@ static class ValuesDataflowChecks
         Sccp.NoTypeEqualityFold = true;
         try { return f(); }
         finally { Sccp.NoTypeEqualityFold = old; }
+    }
+
+    static T WithNoTypeNameIdiom<T>(Func<T> f)
+    {
+        bool old = TypeNameIdiom.Off;
+        TypeNameIdiom.Off = true;
+        try { return f(); }
+        finally { TypeNameIdiom.Off = old; }
+    }
+
+    static T WithNoImplReceivers<T>(Func<T> f)
+    {
+        bool old = DispatchFacts.NoImplReceivers;
+        DispatchFacts.NoImplReceivers = true;
+        try { return f(); }
+        finally { DispatchFacts.NoImplReceivers = old; }
     }
 
     static T WithNoExactDevirt<T>(Func<T> f)
@@ -179,7 +198,23 @@ static class ValuesDataflowChecks
         Clean(c, "767", dvt);
         c.True("767 Speak on an exact Dog: Dog.Speak live, Cat.Speak not marked", dvt.Live("Dog.Speak(") && !dvt.Marked("Cat.Speak(") && dvt.Live("Cat..ctor("));
         c.True("767 twin: Eat on a Dog or a Cat keeps both", dvt.Live("Dog.Eat(") && dvt.Live("Cat.Eat("));
-        c.True("767 GetType() is a RuntimeType: Noisy.ToString is not marked, RuntimeType.ToString is live", !dvt.Marked("Noisy.ToString(") && dvt.Live("RuntimeType.ToString("));
+        // (with the type name idiom the RuntimeType's ToString becomes TypeInfo.ObjectTypeName: the devirtualization is seen without it)
+        var dvtNames = WithNoTypeNameIdiom(() => Reach(fw, "v767t", Program("f767_values_exact_devirt.cs")));
+        c.True("767 GetType() is a RuntimeType: Noisy.ToString is not marked, RuntimeType.ToString is live", !dvtNames.Marked("Noisy.ToString(") && dvtNames.Live("RuntimeType.ToString("));
+        c.True("769 GetType().ToString() is the type's name: Noisy.ToString and RuntimeType.ToString are not marked, TypeInfo.ObjectTypeName is live",
+            !dvt.Marked("Noisy.ToString(") && !dvt.Marked("RuntimeType.ToString(") && dvt.Live("TypeInfo.ObjectTypeName("));
+        var names = Reach(fw, "v769", Program("f769_type_name_idiom.cs"));
+        Clean(c, "769", names);
+        c.True("769 every GetType().ToString() goes by the name table: RuntimeType.ToString is not marked", !names.Marked("RuntimeType.ToString(") && names.Live("TypeInfo.ObjectTypeName("));
+        var namesOff = WithNoTypeNameIdiom(() => Reach(fw, "v769n", Program("f769_type_name_idiom.cs")));
+        c.True("769 IL2NATIVE_NO_TYPE_NAME_IDIOM: RuntimeType.ToString is live", namesOff.Live("RuntimeType.ToString("));
+        // 768: an implementation's receiver from the constructed types the slot resolves to it on (DispatchFacts.Arguments)
+        var recvImpl = Reach(fw, "v768", Program("f768_values_impl_receivers.cs"));
+        Clean(c, "768", recvImpl);
+        c.True("768 Shape.Describe, which only Square inherits, calls Square.Name directly: Circle.Name is not marked", recvImpl.Live("Square.Name(") && !recvImpl.Marked("Circle.Name("));
+        c.True("768 twin: Animal.Greet is inherited by Dog and Cow, both sounds live", recvImpl.Live("Dog.Sound(") && recvImpl.Live("Cow.Sound("));
+        var recvOff = WithNoImplReceivers(() => Reach(fw, "v768n", Program("f768_values_impl_receivers.cs")));
+        c.True("768 IL2NATIVE_NO_IMPL_RECEIVERS: Circle.Name is marked", recvOff.Marked("Circle.Name("));
         c.True("767 an interface call on an exact sealed class: Named.Name live", dvt.Live("Named.Name("));
         var dvtOff = WithNoExactDevirt(() => Reach(fw, "v767n", Program("f767_values_exact_devirt.cs")));
         c.True("767 IL2NATIVE_NO_EXACT_DEVIRT: Cat.Speak is marked", dvtOff.Marked("Cat.Speak("));

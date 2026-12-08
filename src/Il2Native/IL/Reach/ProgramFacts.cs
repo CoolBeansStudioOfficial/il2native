@@ -202,6 +202,11 @@ public sealed class ProgramFacts : ISccpOracle
     public static bool NoExactDevirt = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_DEVIRT") == "1";
     /// <summary>IL2NATIVE_NO_GETTYPE_EXACT=1: GetType() of an object of no known type is any reference, not a RuntimeType.</summary>
     public static readonly bool NoGetTypeExact = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GETTYPE_EXACT") == "1";
+    /// <summary>IL2NATIVE_EXACT_DEVIRT_BREAK=1 (SPEC 7 twin, the rule broken): a call whose receiver's exact class is known
+    /// goes to the method as declared, not to that class's implementation (f767 fails). IL2NATIVE_GETTYPE_EXACT_BREAK=1:
+    /// GetType()'s value is taken as a string, not a RuntimeType (f767 fails).</summary>
+    static readonly bool s_exactDevirtBreak = Environment.GetEnvironmentVariable("IL2NATIVE_EXACT_DEVIRT_BREAK") == "1";
+    static readonly bool s_getTypeExactBreak = Environment.GetEnvironmentVariable("IL2NATIVE_GETTYPE_EXACT_BREAK") == "1";
 
     /// <summary>Devirtualization by exact type (NativeAOT's devirtualization of a call whose receiver's exact type is known, inside
     /// the engine): a virtual or interface call whose receiver the values know to be an object of one exact class (a new
@@ -217,7 +222,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (ExactClass(args[0], m.Context) is not { } t) return null;
         if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any)
             || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
-        if (Resolve(t, m) is not { } one || one.IsAbstract || one.OwningType.IsValueType || one.HasInstantiation
+        if ((s_exactDevirtBreak ? m : Resolve(t, m)) is not { } one || one.IsAbstract || one.OwningType.IsValueType || one.HasInstantiation
             || one.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) || one.Signature.Length != m.Signature.Length) return null;
         return one;
     }
@@ -313,7 +318,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         // (GetType() of any object: its Type object, always a RuntimeType, never null; the call stays (a null receiver throws))
-        if (!NoGetTypeExact && !Sccp.s_noTypeObjects && RoundFacts.Current != null && IsObjectGetType(m) && RuntimeTypeOf(m.Context) is { } rtt) return Val.Exact(rtt);
+        if (!NoGetTypeExact && !Sccp.s_noTypeObjects && RoundFacts.Current != null && IsObjectGetType(m) && RuntimeTypeOf(m.Context) is { } rtt) return Val.Exact(s_getTypeExactBreak ? m.Context.GetWellKnownType(WellKnownType.String) : rtt);
         if ((CallKind)call.Sub == CallKind.Direct)
         {
             if (Previous != null && Opaque(m) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);

@@ -250,6 +250,8 @@ internal static partial class Interop
                 if (Atomic.Load32(ref seq) != s) { signaled = true; break; }
                 long left = end - Platform.MonotonicNs();
                 if (left <= 0) break;
+                // (as Monitor.Wait: one thread and nothing that can run means no signal can ever come; reported, not spun)
+                if (timeoutMilliseconds < 0 && Rt.SingleThreaded() && !Rt.NoEndlessWaitReport() && Il2Native.Runtime.EventLoop.NothingCanRun()) Il2Native.Runtime.FinalizerThread.WaitNeverEnds();
                 Threads.SafePoint();
                 Threads.Block(ref seq, s, left > 10000000 ? 10000000 : left);
             }

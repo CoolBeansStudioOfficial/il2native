@@ -262,7 +262,7 @@ public sealed class ThreadEscape : IThreadFacts
             case KeyKind.Field:
             {
                 var def = ((FieldDesc)k.Target!).OwningType.GetTypeDefinition();
-                if (def.IsValueType) return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def);
+                if (def.IsValueType) return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def) || (!s_noEmbeddedStructs && EmbeddedShared().Contains(def));
                 foreach (var t in _shared)
                     for (var c = t; c != null; c = c.BaseType)
                         if (c.GetTypeDefinition() == def) return true;
@@ -278,6 +278,34 @@ public sealed class ThreadEscape : IThreadFacts
             default: return true;
         }
     }
+
+    /// <summary>The structs laid out inside memory another thread can reach, references or not: the value-type instance fields of a
+    /// shared class, of a shared array's struct elements, of a shared struct, and so on down (ConcurrentQueueSegment's
+    /// PaddedHeadAndTail: ints only, so never a shared struct for the counts, but its Head is the word every dequeuer's
+    /// Interlocked.CompareExchange races on: a plain compare-exchange there took items twice, t601). For KeyMayBeShared, the
+    /// address of a field. IL2NATIVE_NO_EMBEDDED_SHARED_STRUCTS=1: the shared structs alone, as before.</summary>
+    HashSet<TypeDesc> EmbeddedShared()
+    {
+        if (_embeddedShared is { } done) return done;
+        var r = new HashSet<TypeDesc>();
+        void Walk(TypeDesc st)
+        {
+            if (!st.IsValueType || st.IsPrimitive || st.IsEnum || !r.Add(st.GetTypeDefinition())) return;
+            foreach (var f in st.GetFields()) if (!f.IsStatic && f.FieldType.IsValueType) Walk(f.FieldType);
+        }
+        foreach (var d in _sharedStructs) foreach (var f in d.GetFields()) if (!f.IsStatic && f.FieldType.IsValueType) Walk(f.FieldType);
+        foreach (var t in _shared)
+        {
+            if (t is ArrayType at) { Walk(at.ElementType); continue; }
+            if (t.IsValueType) { Walk(t); continue; }
+            for (var c = t; c != null; c = c.BaseType)
+                foreach (var f in c.GetFields()) if (!f.IsStatic && f.FieldType.IsValueType) Walk(f.FieldType);
+        }
+        foreach (var f in _workerStatics) if (f.FieldType.IsValueType) Walk(f.FieldType);
+        return _embeddedShared = r;
+    }
+    HashSet<TypeDesc>? _embeddedShared;
+    static readonly bool s_noEmbeddedStructs = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_EMBEDDED_SHARED_STRUCTS") == "1";
 
     /// <summary>The static may be read or stored by a worker thread.</summary>
     public bool WorkerStatic(FieldDesc f) => _sol.Threaded && (All || Il2Native.IL.Types.IlContext.CanonEnabled && f.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || _workerStatics.Contains(f)); // (the statics of shared canonical code are those of every instance a worker may reach: always shared)
@@ -397,7 +425,7 @@ public sealed class ThreadEscape : IThreadFacts
                     foreach (var f in s.StaticsRead) if (!IsThreadLocalStatic(f)) _workerStatics.Add(f);
 
             // the shared types: the roots, then what their slots hold
-            _shared.Clear(); _open.Clear(); _sharedStructs.Clear(); _workerStaticDefs = null;
+            _shared.Clear(); _open.Clear(); _sharedStructs.Clear(); _workerStaticDefs = null; _embeddedShared = null;
             saturated = false;
             var work = new Queue<TypeDesc>();
             string via = "root";
@@ -697,6 +725,7 @@ public sealed class ThreadEscape : IThreadFacts
         foreach (var t in types) _shared.Add(t);
         _sharedStructs.Clear();
         foreach (var d in sharedStructs) _sharedStructs.Add(d);
+        _embeddedShared = null;
         Trace($"site tokens: {shared.Count} shared of {_sol.SiteTokenTime.Tokens} sites and {_constructed.Length} types; shared types {before} -> {_shared.Count}");
     }
 

@@ -233,6 +233,9 @@ namespace System.Threading
                 if (!signaled && done) Unqueue(Find(key, false), node);
                 Rt.RuntimeUnlock();
                 if (done) break;
+                // (one thread, no timer due and no work queued: no pulse can ever come, so the wait would never end; reported,
+                // as a finalizer's block on a lock is, FinalizerThread.WaitNeverEnds. IL2NATIVE_NO_ENDLESS_WAIT_REPORT=1: it spins)
+                if (millisecondsTimeout < 0 && Rt.SingleThreaded() && !Rt.NoEndlessWaitReport() && Il2Native.Runtime.EventLoop.NothingCanRun()) FinalizerThread.WaitNeverEnds();
                 Threads.WaitGeneration(g);
             }
             Rt.Free(node, 8);
