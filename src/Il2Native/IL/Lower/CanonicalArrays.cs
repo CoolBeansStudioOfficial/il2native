@@ -67,6 +67,9 @@ public sealed partial class IlCompiler
     // type's record, its cast rows, a byte of the table. IL2NATIVE_NO_RANK_GENERIC=1: one case per template, its constants compiled in.
 
     static readonly bool s_noRankGeneric = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RANK_GENERIC") == "1";
+    /// <summary>IL2NATIVE_RANK_GENERIC_BREAK=1 (SPEC 7 twin, the rule broken): the rank table gives every template the first
+    /// template's rank (c911, f675 fail).</summary>
+    static readonly bool s_rankGenericBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RANK_GENERIC_BREAK") == "1";
     HashSet<TypeDesc>? _rankGeneric;
     Blob? _mdRankTable;
     int _mdRankMin;
@@ -100,7 +103,7 @@ public sealed partial class IlCompiler
                 if (id > max) max = id;
             }
             var bytes = new byte[max - _mdRankMin + 1];
-            foreach (var (id, rank) in ids) bytes[id - _mdRankMin] = (byte)rank;
+            foreach (var (id, rank) in ids) bytes[id - _mdRankMin] = (byte)(s_rankGenericBreak ? ids[0].rank : rank);
             _mdRankTable = DataBlob(bytes, 1);
         }
         e.I32(_mdRankMin); e.Op(LOp.I32Sub); e.I32Addr(_mdRankTable); e.Op(LOp.I32Add); e.Load(LOp.I32Load8U);
@@ -164,6 +167,9 @@ public sealed partial class IlCompiler
     internal const int MaxArrayRank = 32;
 
     static readonly bool s_noMdTemplates = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MD_TEMPLATES") == "1";
+    /// <summary>IL2NATIVE_MD_TEMPLATES_BREAK=1 (SPEC 7 twin, the rule broken): of the ranks reflection can make, only the
+    /// lowest gets its template (f675 fails).</summary>
+    static readonly bool s_mdTemplatesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_MD_TEMPLATES_BREAK") == "1";
 
     /// <summary>The ranks of the arrays that are not vectors reflection can make:
     /// a rank-taking creator (Array.CreateInstance with lengths, Type.MakeArrayType(int)) called from code outside CoreLib, or reachable by
@@ -355,8 +361,8 @@ public sealed partial class IlCompiler
         // (a made array of a reference element: every rank the program can ask for)
         if (canon)
         {
-            if (any) for (int r = 1; r <= MaxArrayRank; r++) Make(_ctx.CanonType.MakeArrayType(r));
-            else foreach (int r in ranks) Make(_ctx.CanonType.MakeArrayType(r));
+            if (any) for (int r = 1; r <= (s_mdTemplatesBreak ? 1 : MaxArrayRank); r++) Make(_ctx.CanonType.MakeArrayType(r));
+            else foreach (int r in ranks) { Make(_ctx.CanonType.MakeArrayType(r)); if (s_mdTemplatesBreak) break; }
             // (a made md array of a value type: the universal md templates of those ranks, Lower/UniversalArrays.cs)
             var ur = new List<int>();
             if (any) for (int r = 1; r <= MaxArrayRank; r++) ur.Add(r); else ur.AddRange(ranks);

@@ -3,6 +3,7 @@
 // a store of the wrong type (InvalidCastException from SetValue, ArrayTypeMismatchException through a covariant view), an index out of range, a
 // copy between ranks (RankException), a copy into a made array of another element (ArrayTypeMismatchException), a copy past the end
 // (ArgumentException), Clear past the end (IndexOutOfRangeException); each exception's type and message as in .NET. The arrays hold nodes in cycles.
+// IL2NATIVE_RANK_GENERIC_BREAK=1 (every template given the first template's rank) breaks them.
 using System;
 
 public class Fruit { public object? Back; public override string ToString() => GetType().Name; }

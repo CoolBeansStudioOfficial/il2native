@@ -2,7 +2,8 @@
 // the program never writes an array of, ranks 2 and 3, Type.MakeArrayType(n), T[*] with a lower bound, lengths, bounds, GetValue / SetValue through
 // the bounds, out-of-range indices and dimensions, and .NET's errors for bad arguments. The program also makes a generic instance at run time
 // (shared code is active); f676 is the same without. (A TypeLoadException's message names the element's assembly, whose name the oracle's build
-// changes: the message is printed up to it.)
+// changes: the message is printed up to it.) IL2NATIVE_MD_TEMPLATES_BREAK=1 (only the lowest rank's template made) and
+// IL2NATIVE_RANK_GENERIC_BREAK=1 (every template given the first one's rank) break the higher ranks.
 using System;
 
 public sealed class Apple { public int N; public override string ToString() => "apple" + N; }
