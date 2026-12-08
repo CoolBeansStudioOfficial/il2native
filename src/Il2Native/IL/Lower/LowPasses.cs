@@ -116,6 +116,12 @@ static class LowPasses
         // the calls that never come back end their blocks (on the final bodies: what inlining and the checks left)
         NoReturn.Run(m);
         step("no return");
+        // the counts of immortal objects and of null, and the constants the passes since made, computed
+        foreach (var f in Bodies(m)) CountConstants.Run(f.Body!);
+        step("count constants");
+        // a conditional step without a branch
+        foreach (var f in Bodies(m)) IfConvert.Run(f.Body!);
+        step("if convert");
     }
 
     static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)

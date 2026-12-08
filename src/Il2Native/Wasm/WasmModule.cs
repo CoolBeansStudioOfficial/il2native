@@ -299,7 +299,7 @@ internal sealed class WasmModule
                 // (the null checks once more, and those left written out where they run often, are the middle end's:
                 // IL/Opt/NullChecks.cs)
             }
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_IF_CONVERT") != "1") EachFunction(f => IfConvert.Run(f));
+            // (a conditional step without a branch is the middle end's: IL/Opt/IfConvert.cs)
             Step("if convert");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_COPIES") != "1") SmallBlocks.Variable(this);
             Step("small copies");
