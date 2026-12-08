@@ -91,7 +91,6 @@ internal sealed class WasmModule
     static readonly List<string>? s_sizesFile = Environment.GetEnvironmentVariable("IL2NATIVE_SIZES_FILE") is { Length: > 0 } ? [] : null;
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_DUMP") is { Length: > 0 } d ? d : null;
     /// <summary>The fields each loop and each call can store (Wasm/FieldLoads.cs); null: that pass is off.</summary>
-    public FieldHoist? FieldHoist;
     /// <summary>The module's number for each internal type id (Driver.AssignTypeIds).</summary>
     public Func<int, int>? TypeIdMap;
     readonly HashSet<int> _deadTable = [];
@@ -293,37 +292,13 @@ internal sealed class WasmModule
                 Step("locals, const locals, loops");
                 // (the inliner's later rounds, the releases written out, the stores into fresh objects and the frames'
                 // second round are the middle end's, IL/Opt: what they put into a function had the passes above)
-                var mayThrow = ComputeMayThrow();
                 Step("locals again");
                 // (the copies and fills of constant size are loads and stores in the middle end: IL/Opt/SmallBlocks.cs)
                 // (the loads a loop repeats and a static's reference read once before a loop are the middle end's:
                 // IL/Opt/LoopLoads.cs, StaticLoads.cs)
-                // (a field read once before a loop that nothing in it can store, an array's length: FieldLoads.cs.
-                // Again while it finds more: the array a hoisted field holds, its length)
-                if (FieldHoist != null)
-                {
-                    Locals.MayThrow = mayThrow;
-                    var fnn = Functions.FirstOrDefault(f => f.Name == "rt.nonnull");
-                    try
-                    {
-                        foreach (var f in Functions)
-                        {
-                            if (f.IsImport) continue;
-                            for (int round = 0; round < 3 && FieldLoads.Run(f, FieldHoist, fnn); round++) { Peephole.Run(f); Locals.Run(f); }
-                            // (and a field read a second time with nothing between that can store it)
-                            if (FieldLoads.Reuse(f, FieldHoist, fnn)) { Peephole.Run(f); Locals.Run(f); }
-                        }
-                    }
-                    finally { Locals.MayThrow = null; }
-                    if (Environment.GetEnvironmentVariable("IL2NATIVE_FIELD_HOIST_STATS") == "1") Console.Error.WriteLine($"field hoist: {FieldLoads.Hoisted} fields and {FieldLoads.HoistedLengths} lengths read before a loop ({FieldLoads.Guarded} loops with reads behind a copy of their test), {FieldLoads.Reused} loads a second time, {FieldHoist.Count} fields with a number");
-                }
-                Step("field loads");
                 // (the null checks once more, and those left written out where they run often, are the middle end's:
                 // IL/Opt/NullChecks.cs)
             }
-            // (the loads' field tags and the loops' sets have done their work: bodies that differ only there are the same)
-            if (FieldHoist != null) { foreach (var f in Functions) if (!f.IsImport) FieldLoads.Strip(f); FieldHoist = null; }
-            Step("field loads strip");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_IF_CONVERT") != "1") EachFunction(f => IfConvert.Run(f));
             Step("if convert");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_COPIES") != "1") SmallBlocks.Variable(this);
