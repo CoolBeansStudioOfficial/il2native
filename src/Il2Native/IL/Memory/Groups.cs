@@ -55,6 +55,8 @@ public static class Groups
     /// <summary>IL2NATIVE_OWNED_ARRAYS_BREAK=1 seals every candidate field, evidence against it ignored (f978 leaks).</summary>
     public static readonly bool OwnedArraysBreak = Flag("IL2NATIVE_OWNED_ARRAYS_BREAK");
     public static readonly bool NoTypeSetHubs = Flag("IL2NATIVE_NO_TYPESET_HUBS");
+    /// <summary>IL2NATIVE_TYPESET_HUBS_BREAK=1 takes every solved slot as holding nothing (f980 leaks).</summary>
+    public static readonly bool TypeSetHubsBreak = Flag("IL2NATIVE_TYPESET_HUBS_BREAK");
     /// <summary>site hubs per holder (GroupFacts.FieldHubs): IL2NATIVE_NO_SITE_HOLDERS=1 off, IL2NATIVE_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSiteHolders = Flag("IL2NATIVE_NO_SITE_HOLDERS"), SiteHoldersBreak = Flag("IL2NATIVE_SITE_HOLDERS_BREAK");
     /// <summary>setter sites (GroupFacts.SetterStores): IL2NATIVE_NO_SETTER_SITES=1 off, IL2NATIVE_SETTER_SITES_BREAK=1 the negative twin.</summary>
@@ -397,6 +399,7 @@ public sealed partial class ProgramSolution
             // its type admits, as the reads' filter has it; IL2NATIVE_NO_DECLARED_FILTER=1: the set as it is)
             if (!Groups.NoTypeSetHubs && S.HoldsIds(k) is { } ids)
             {
+                if (Groups.TypeSetHubsBreak) return SetNode(S.Pool.Of(Array.Empty<int>()));
                 if (s_noDeclaredFilter) return SetNode(ids);
                 var cone = new HashSet<int>(ConeIds(declared));
                 return SetNode(S.Pool.Of(ids.Items.ToArray().Where(x => InCone(cone, x))));
