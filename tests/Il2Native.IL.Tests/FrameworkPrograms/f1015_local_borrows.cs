@@ -1,7 +1,6 @@
 // Borrows over a loop's phi (Memory/Borrows.cs Phi, LocalBorrows): `n = n.Next` walks a list without counting each node,
 // as long as nothing stores into Next while the walk's values are live. Here the walk cuts the list behind the node it
 // stands on, then reads the node it cut off after an object of the same size is made.
-// IL2NATIVE_NO_LOCAL_BORROWS=1: the same output.
 // IL2NATIVE_LOCAL_BORROWS_BREAK=1 (the group without the Next key) lets the cut node go at the store: the read sees a
 // freed node.
 using System;
