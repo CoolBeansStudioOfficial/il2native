@@ -7,7 +7,7 @@ namespace Il2Native.Wasm;
 /// </summary>
 internal static class Validator
 {
-    const ValType V128 = (ValType)0x7B;
+    const ValType V128 = ValType.V128;
 
     sealed class Frame
     {
@@ -226,7 +226,7 @@ internal static class Validator
                     case Op.I32AtomicRmwCmpxchg or Op.I32AtomicRmw8CmpxchgU or Op.I32AtomicRmw16CmpxchgU: Pop(ValType.I32); Pop(ValType.I32); Pop(ValType.I32); Push(ValType.I32); break;
                     case Op.I32AtomicRmw8XchgU or Op.I32AtomicRmw16XchgU: Binop(ValType.I32, ValType.I32); break;
                     case Op.I64AtomicRmwCmpxchg: Pop(ValType.I64); Pop(ValType.I64); Pop(ValType.I32); Push(ValType.I64); break;
-                    // 128-bit instructions: their values are on the stack only (V128 below is the validator's own mark)
+                    // 128-bit instructions
                     case Op.V128Load: Pop(ValType.I32); Push(V128); break;
                     case Op.V128Store: Pop(V128); Pop(ValType.I32); break;
                     case Op.I16x8Splat: Pop(ValType.I32); Push(V128); break;
