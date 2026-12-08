@@ -217,7 +217,7 @@ public sealed partial class IlCompiler
         var index = new int[n];
         for (int i = 0; i < n; i++)
         {
-            logs[i] = new SymbolLog(new CompilerSymbols(this, wave[i].M), buffer: true) { PeekFunction = PeekFunction, PeekVariant = PeekVariant };
+            logs[i] = new SymbolLog(new CompilerSymbols(this, wave[i].M), buffer: true) { PeekFunction = PeekFunction, PeekVariant = PeekVariant, SigOf = StandInSig };
             snaps[i] = FunctionSnapshot.Of(wave[i].F);
             index[i] = i;
         }
@@ -326,6 +326,12 @@ public sealed partial class IlCompiler
         }
         finally { _compiling = null; }
     }
+
+    /// <summary>The type of the function a wave's function request will be answered with (SymbolLog.SigOf): the method's, as
+    /// FunctionFor, VariantFor, DispatchFor and GuardFallback make it; null for those made another way (a multi-dimensional array's
+    /// method, a delegate's generated Invoke), which a wave leaves to the serial loop.</summary>
+    static LowSig? StandInSig(MethodDesc m) =>
+        m is ArrayMethod || IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is EcmaMethod { IsRuntimeImplemented: true } ? null : Sig(m);
 
     /// <summary>The function a Function request is answered with, when it exists (read only: no thread writes the table while a
     /// wave lowers).</summary>

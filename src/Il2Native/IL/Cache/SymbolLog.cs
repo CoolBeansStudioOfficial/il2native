@@ -97,6 +97,12 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
     public Func<MethodDesc, LowFunction?>? PeekFunction { get; init; }
     /// <summary>As <see cref="PeekFunction"/>, for Variant requests.</summary>
     public Func<MethodDesc, Il2Native.IL.Memory.Variant, LowFunction?>? PeekVariant { get; init; }
+    /// <summary>Buffering only: the type a function request's stand-in is given, from the method it names (Function, Variant,
+    /// Dispatch, GuardFallback): the low IR's call takes its operands and result by the callee's type, so a stand-in with an
+    /// empty one lowered a call with none (the cache job's parallel mode: GetArrayDataReference called with no array). Null from
+    /// it: not known before the replay, and the method is lowered serially (WaveSerialOnlyException). Unset: an empty type.
+    /// ApplyTo checks that the replay's function has the type the stand-in had.</summary>
+    public Func<MethodDesc, LowSig?>? SigOf { get; init; }
     public LowFunction Dispatch(MethodDesc slot) => (LowFunction)Ask(R.Dispatch, [slot], () => _inner.Dispatch(slot))!;
     public LowFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => (LowFunction)Ask(R.GuardFallback, [slot, tested.Clone()], () => _inner.GuardFallback(slot, tested))!;
     public LowFunction Generated(SymbolKey key) => (LowFunction)Ask(R.Generated, [key], () => _inner.Generated(key))!;
@@ -152,7 +158,8 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
         if (known != null) { _reqs[i].StandIn = known; _reqs[i].Known = true; return known; }
         object? standIn = kind switch
         {
-            R.Function or R.Variant or R.Dispatch or R.GuardFallback or R.Generated => NewFunctionStandIn(i),
+            R.Function or R.Variant or R.Dispatch or R.GuardFallback => NewFunctionStandIn(i, StandInSig(kind, (MethodDesc)args[0]!)),
+            R.Generated => NewFunctionStandIn(i, new LowSig([], [])),
             R.Literal or R.StaticAddress or R.StaticField or R.LinkSite or R.EhSite => new StandInAddress(this, i),
             R.Global => NewGlobalStandIn(i),
             R.TypeId => NewNumber(i, _typeIdStandIns, -(1 << 24)),
@@ -171,10 +178,16 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
         return _reqs.Count - 1;
     }
 
-    LowFunction NewFunctionStandIn(int i)
+    LowSig StandInSig(R kind, MethodDesc m)
     {
-        // (its type is unknown until ApplyTo: an empty one, so a reader fails visibly rather than with a plausible value)
-        var f = new LowFunction("\u2039stand-in #" + i + "\u203a", new LowSig([], []));
+        if (SigOf == null) return new LowSig([], []);
+        return SigOf(m) ?? throw new WaveSerialOnlyException("the type of a " + kind + " request's function (" + m + ")");
+    }
+
+    LowFunction NewFunctionStandIn(int i, LowSig sig)
+    {
+        // (its type is the method's when SigOf knows it; otherwise unknown until ApplyTo: an empty one, so a reader fails visibly rather than with a plausible value)
+        var f = new LowFunction("\u2039stand-in #" + i + "\u203a", sig);
         _fnStandIns[f] = i;
         return f;
     }
@@ -214,6 +227,8 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
             q.Answered = true;
             if (q.Known && !ReferenceEquals(q.Answer, q.StandIn))
                 throw new InvalidOperationException($"request {i} ({q.Kind}) was answered with {q.StandIn} during the wave and with {q.Answer} in the replay");
+            if (SigOf != null && !q.Known && q.StandIn is LowFunction sf && q.Kind != R.Generated && q.Answer is LowFunction rf && !sf.Sig.Equals(rf.Sig))
+                throw new InvalidOperationException($"request {i} ({q.Kind}): the stand-in's type ({sf.Sig}) is not the replay's function's, {rf.Name} ({rf.Sig})");
         }
     }
 

@@ -21,12 +21,14 @@ public static class BodyCopy
         var rmap = new Dictionary<Region, Region>(ReferenceEqualityComparer.Instance);
         var bmap = new Dictionary<Block, Block>(ReferenceEqualityComparer.Instance);
         var nmap = new Dictionary<Node, Node>(ReferenceEqualityComparer.Instance);
-        var dst = new Body { Method = src.Method, UsesLocAlloc = src.UsesLocAlloc, FiltersOnePass = src.FiltersOnePass };
+        // (a low body's function is its own: the copy is of a high body, as the reach phase holds it)
+        if (src.Stage != Stage.High) throw new InvalidOperationException("BodyCopy: a low-stage body (" + src.Method + ")");
+        var dst = new Body { Method = src.Method, Stage = src.Stage, Function = src.Function, UsesLocAlloc = src.UsesLocAlloc, FiltersOnePass = src.FiltersOnePass };
         foreach (var v in src.Vars) { var c = new Var { Kind = v.Kind, Type = v.Type, InFrame = v.InFrame, ArgIndex = v.ArgIndex, Offset = v.Offset }; vmap[v] = c; dst.Vars.Add(c); }
         Region R(Region r)
         {
             if (rmap.TryGetValue(r, out var c)) return c;
-            rmap[r] = c = new Region { Kind = r.Kind, CatchType = r.CatchType, Start = r.Start, End = r.End };
+            rmap[r] = c = new Region { Kind = r.Kind, CatchType = r.CatchType, Start = r.Start, End = r.End, Tag = r.Tag, CatchRef = r.CatchRef };
             return c;
         }
         Region? RN(Region? r) => r == null ? null : R(r);
@@ -97,14 +99,15 @@ public static class BodyCopy
     {
         Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Ovf = n.Ovf, Unsigned = n.Unsigned,
         Small = n.Small, Volatile = n.Volatile, NonNullThis = n.NonNullThis, Id = n.Id, ILOffset = n.ILOffset, Inl = n.Inl, Moves = n.Moves,
+        L = n.L, Pos = n.Pos, Scope = n.Scope, Cause = n.Cause, Probes = n.Probes,
     };
 
     /// <summary>The IR's classes have the fields this copy names (with the hash and, for Body, the id counter).</summary>
     static void Check()
     {
         static int Count(Type t) => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length;
-        // (Node: 19 named + the hash; Block: 8 + the hash; Region: 11; Var: 5; Body: 8 + the id counter)
-        if (Count(typeof(Node)) != 20 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 11 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 9)
+        // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 10 + the id counter)
+        if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 11)
             throw new InvalidOperationException($"BodyCopy: the IR's fields changed (Node {Count(typeof(Node))}, Block {Count(typeof(Block))}, Region {Count(typeof(Region))}, Var {Count(typeof(Var))}, Body {Count(typeof(Body))}): copy the new ones");
     }
 }
