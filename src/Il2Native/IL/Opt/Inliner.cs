@@ -165,7 +165,7 @@ public static class Inliner
             // needless and writes out in place those left in code that runs often; inlined here first, it would find none)
             if (g.Name == "rt.nonnull") continue;
             // (the free of a known size written where an object dies: at each of its calls, which are only those)
-            if (tiny && g.Name.StartsWith("Il2Native.Runtime.Rt.FreeFixed(", StringComparison.Ordinal) && Inlinable(g, mayThrow)) { candidates.Add(g); continue; }
+            if (tiny && g.Name.StartsWith("Il2Native.Runtime.Rt.FreeFixed(", StringComparison.Ordinal) && InlinableHinted(g)) { candidates.Add(g); continue; }
             // (a function that does nothing, a lock's in a program without threads: its calls go)
             if (Empty(g) && g.Exports.Count == 0) { candidates.Add(g); continue; }
             if (mayThrow.Contains(g) || !Inlinable(g, mayThrow))
@@ -276,7 +276,9 @@ public static class Inliner
         for (int i = at; i < b.Code.Count; i++) after.Add(b.Code[i]);
         foreach (var x in body.Blocks)
         {
-            if (!x.Region.IsHandler && x.Region.Kind != RegionKind.Catch) continue;
+            bool handler = false;
+            for (var r = x.Region; r != null && !handler; r = r.Parent) handler = r.IsHandler;
+            if (!handler) continue;
             foreach (var n in x.Phis.Concat(x.Code)) foreach (var a in n.A) if (after.Contains(a)) return true;
         }
         return false;
