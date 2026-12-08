@@ -94,5 +94,74 @@ static class TrimWarningChecks
         Environment.SetEnvironmentVariable("IL2NATIVE_NO_REQUIRES_WARNINGS", "1");
         try { c.Eq("rule broken (IL2NATIVE_NO_REQUIRES_WARNINGS=1): no warning", Warnings().Count, 0); }
         finally { Environment.SetEnvironmentVariable("IL2NATIVE_NO_REQUIRES_WARNINGS", old); }
+        LibraryMembers(c, fw, refs);
+    }
+
+    const string WidgetLib = """
+        namespace Lib;
+        public class Widget
+        {
+            public int N;
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            public void Used() => N++;
+            public void Unused() => N--;
+        }
+        """;
+    const string MembersProgram = """
+        using System;
+        using System.Collections.Generic;
+        using System.Linq;
+        using System.Reflection;
+        public class Mine
+        {
+            public void A() { }
+            public void B() { }
+        }
+        static class P
+        {
+            static void Main(string[] args)
+            {
+                var w = new Lib.Widget();
+                w.Used();
+                new Mine();
+                // (Types through a list of objects: a Type the flow cannot follow, as GodotSharp's script map)
+                var boxes = new List<object> { typeof(Lib.Widget), typeof(Mine) };
+                for (int i = 0; i < boxes.Count; i++)
+                {
+                    var t = (Type)boxes[i];
+                    var names = t.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly).Select(m => m.Name).OrderBy(x => x, StringComparer.Ordinal);
+                    Console.WriteLine(t.Name + ": " + string.Join(",", names));
+                }
+                Console.WriteLine(w.N);
+            }
+        }
+        """;
+
+    /// <summary>A query whose Type the flow cannot follow keeps a library type's live methods only, as NativeAOT's metadata has
+    /// the methods it compiles; the program's own types keep every member (MemberRecords.LiveOnlyTarget).</summary>
+    static void LibraryMembers(Checks c, string fw, string[] refs)
+    {
+        c.Section("an unfollowed GetMethods (SPEC 4.3): a library type's live methods, the program's types' all");
+        var core = refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray();
+        var lib = Build.Compile("Lib", [WidgetLib], core, library: true);
+        var dll = Build.Compile("libmembers", [MembersProgram], core.Append(lib).ToArray());
+        string RunIt()
+        {
+            var ctx = new IlContext();
+            ctx.AddAssemblies(refs.Append(lib).Append(dll));
+            ctx.SetCoreLib();
+            var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
+            comp.ExportModules.Add(ctx.Load("Lib"));
+            if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
+            return EndToEnd.Run(comp.Compile(ctx.Load("libmembers").EntryPoint!), "libmembers", live: false).Trim();
+        }
+        var output = RunIt();
+        c.Info(output.Replace("\n", " | "));
+        c.True("the library type lists its live method only", output.Contains("Widget: Used\n"));
+        c.True("the program's type lists every method", output.Contains("Mine: A,B\n"));
+        var old = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS");
+        Environment.SetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS", "1");
+        try { c.True("rule broken (IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS=1): the library type lists the dead one too", RunIt().Contains("Widget: Unused,Used\n")); }
+        finally { Environment.SetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS", old); }
     }
 }

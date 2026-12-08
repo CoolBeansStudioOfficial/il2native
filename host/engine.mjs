@@ -24,6 +24,18 @@ const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 //   main_async(), main_finished(code)      an async Main returned at once / its task has ended with this exit code
 //                                          (out.loop: the host's event loop, host/run.mjs --no-block; Boundary/EventLoop.cs)
 
+/** Writes all of s to the file descriptor. writeSync on a pipe the reader has not drained (a test runner reading a long
+ * heap report) writes only part and returns how much, or throws EAGAIN: the rest is written after a short wait, never
+ * dropped (a dropped part glued two lines of the program's output together). */
+const waitCell = new Int32Array(new SharedArrayBuffer(4));
+export function writeAll(fd, s) {
+  const b = Buffer.from(s, 'utf8');
+  for (let off = 0; off < b.length;) {
+    try { off += writeSync(fd, b, off, b.length - off); }
+    catch (e) { if (e.code !== 'EAGAIN') throw e; Atomics.wait(waitCell, 0, 0, 1); }
+  }
+}
+
 function readU32(bytes, pos) {
   let r = 0, shift = 0, b;
   do { b = bytes[pos.i++]; r |= (b & 0x7f) << shift; shift += 7; } while (b & 0x80);
@@ -61,18 +73,6 @@ function readName(bytes, pos) {
 /** Reads il2native's custom sections: frame names per function index, and the code-offset line table. What a stack
  * needs is found when it is asked for: a name is decoded when a frame with it is shown (a large module has a hundred
  * thousand, a stack some tens), and the tables are numbers in typed arrays. A program's first throw pays for this. */
-/** Writes all of s to the file descriptor. writeSync on a pipe the reader has not drained (a test runner reading a long
- * heap report) writes only part and returns how much, or throws EAGAIN: the rest is written after a short wait, never
- * dropped (a dropped part glued two lines of the program's output together). */
-const waitCell = new Int32Array(new SharedArrayBuffer(4));
-export function writeAll(fd, s) {
-  const b = Buffer.from(s, 'utf8');
-  for (let off = 0; off < b.length;) {
-    try { off += writeSync(fd, b, off, b.length - off); }
-    catch (e) { if (e.code !== 'EAGAIN') throw e; Atomics.wait(waitCell, 0, 0, 1); }
-  }
-}
-
 export function debugInfo(module) {
   const decoder = new TextDecoder();
   const skipName = (b, p) => { const n = readU32(b, p); p.i += n; };

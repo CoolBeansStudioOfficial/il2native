@@ -271,6 +271,7 @@ public sealed partial class IlCompiler
             if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) continue;
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
+            HashSet<MemberQuery>? liveOnly = null;
             foreach (var q in queries)
             {
                 if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
@@ -281,14 +282,19 @@ public sealed partial class IlCompiler
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
+                if (q.Target == null && q.Name == null && q.Kind != QKind.Ctor && LiveOnlyTarget(mt)) { liveOnly ??= []; liveOnly.Add(q); }
                 if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}:{q.Arity}")) list.Add(q);
             }
             if (list.Count == 0) continue;
             string key = string.Join("|", clauses);
+            // (a library type an unfollowed query reaches: its record grows as its methods become live)
+            if (liveOnly != null) key += "|live:" + LiveMethodCount(mt);
+            _liveOnly = liveOnly;
             if (_extraMethods.TryGetValue(t, out var extra)) key += "|x:" + string.Join(",", extra.Select(x => x.ToString()));
             if (_typeMembersKey.TryGetValue(t, out var old) && old == key) continue;
             _typeMembersKey[t] = key;
             var members = MembersOf(t, list);
+            _liveOnly = null;
             // (nested types: the table of a type lists those a query can find; they get names and Type objects)
             if (NestedOf(t, list) is { Count: > 0 } nested) { _nested[t] = nested; any = true; } else _nested.Remove(t);
             if (!members.Any) { _typeMembers.Remove(t); continue; }
@@ -473,8 +479,54 @@ public sealed partial class IlCompiler
 
     /// <summary>Whether a query whose Type is not known reaches a type: a named member of any type the program
     /// constructs; the constructors of every one; the members of the program's and its packages' own types, not the
-    /// framework's.</summary>
+    /// framework's (a library's: only its live methods, LiveOnlyTarget).</summary>
     static bool UnknownReaches(MetadataType t, MemberQuery q) => q.Name != null || q.Kind == QKind.Ctor || !IsFrameworkModule(t);
+
+    /// <summary>The queries of the type being recorded that keep only its live methods (LiveOnlyTarget), or null.</summary>
+    HashSet<MemberQuery>? _liveOnly;
+    // (read per compile, not once per process: the check group sets it between two compiles)
+    readonly bool s_noLiveLibraryMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS") == "1";
+
+    /// <summary>Whether a query whose Type and member name are not known keeps only the methods of the type the program
+    /// compiles anyway, as NativeAOT's metadata has the methods it compiles (SPEC 4.3): a library's type, not the program's
+    /// own assembly's nor one whose metadata the project keeps whole (Il2NativeKeepMetadata, as NativeAOT's TrimmerRootAssembly).
+    /// GodotSharp's thousand engine classes, which its Constructors table makes, each list a thousand inherited methods: with a
+    /// thunk each, a game's compile did not end. IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS=1: every member, as for the program's types.</summary>
+    bool LiveOnlyTarget(MetadataType t)
+    {
+        if (s_noLiveLibraryMembers || KeptWhole(t)) return false;
+        if (t.Module is not EcmaModule em || IsFrameworkModule(t)) return false;
+        return em != _programModule && em != ProgramModule && !ProgramModules.Contains(em);
+    }
+
+    /// <summary>Whether the program has a function for the method anyway (one only ever inlined has none, and NativeAOT keeps no
+    /// metadata for a method it compiles no body of; the round before's reach is not used: GodotSharp's engine classes reach
+    /// fifty thousand methods, listed again in each class that inherits them).</summary>
+    bool Live(MethodDesc m)
+    {
+        if (_functions.ContainsKey(m)) return true;
+        if (m.HasInstantiation || !m.OwningType.HasInstantiation) return false;
+        var canon = m.GetCanonMethodTarget(CanonicalFormKind.Specific);
+        return canon != m && _functions.ContainsKey(canon);
+    }
+
+    int LiveMethodCount(MetadataType t)
+    {
+        int n = 0;
+        for (TypeDesc? b = t; b != null; b = b.BaseType)
+            foreach (var m in b.GetMethods()) if (Live(m)) n++;
+        return n;
+    }
+
+    /// <summary>Wanted, where a live-only query (LiveOnlyTarget) counts only for a live method.</summary>
+    bool WantedMethod(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, MethodDesc m, int paramCount = -1)
+    {
+        if (_liveOnly == null) return Wanted(qs, kind, name, isStatic, isPublic, paramCount);
+        var strong = new List<MemberQuery>(qs.Count);
+        foreach (var q in qs) if (!_liveOnly.Contains(q)) strong.Add(q);
+        if (Wanted(strong, kind, name, isStatic, isPublic, paramCount)) return true;
+        return Live(m) && Wanted(qs, kind, name, isStatic, isPublic, paramCount);
+    }
 
     // ------------------------------------------------------------------------------------------------ what a type keeps
 
@@ -541,7 +593,8 @@ public sealed partial class IlCompiler
                     string pkey = name + "(" + string.Join(",", indexTypes) + ")";
                     bool virt = get != null && get.IsVirtual || set != null && set.IsVirtual;
                     if (inherited && virt && seenProps.Contains(pkey)) continue;
-                    if (!Wanted(qs, QKind.Property, name, isStatic, isPublic)) continue;
+                    if (!(_liveOnly == null ? Wanted(qs, QKind.Property, name, isStatic, isPublic)
+                        : get != null && WantedMethod(qs, QKind.Property, name, isStatic, isPublic, get) || set != null && WantedMethod(qs, QKind.Property, name, isStatic, isPublic, set))) continue;
                     declaredProps.Add(pkey);
                     var ptype = get != null ? get.Signature.ReturnType : set!.Signature[set.Signature.Length - 1];
                     int pflags = (isStatic ? 1 : 0) | AccessBits((EcmaMethod)(get ?? set!).GetTypicalMethodDefinition()) | (get != null && IsPublic(get) ? 256 : 0) | (set != null && IsPublic(set) ? 512 : 0);
@@ -586,7 +639,7 @@ public sealed partial class IlCompiler
                 // (an override takes its slot from the base's method: declared in the derived type, virtual and not a new slot)
                 if (m.IsVirtual && !m.IsNewSlot) declaredVirtual.Add(sigKey);
                 if (inherited && m.IsVirtual && overriddenMethods.Contains(sigKey)) continue;
-                bool wanted = Wanted(qs, QKind.Method, m.GetName(), m.Signature.IsStatic, isPublic) || propMethods.Contains(m);
+                bool wanted = WantedMethod(qs, QKind.Method, m.GetName(), m.Signature.IsStatic, isPublic, m) || propMethods.Contains(m);
                 if (!wanted) continue;
                 if (!Listable(m)) continue;
                 r.Methods.Add(MakeMethod(m, em));
