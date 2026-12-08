@@ -5,7 +5,7 @@
 // runners built); this module writes oracle/, modules/, results.json, report.json, triage.md and triage.json there.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { readJson, writeJson, run, pool, template, runSegments, mainSegment, signature } from './lib.mjs';
+import { readJson, writeJson, run, pool, template, runSegments, mainSegment, signature, normExit } from './lib.mjs';
 
 /**
  * ctx: { label, work, root, par, runs, timeoutMs, compileTimeoutMs, filter (RegExp|null), shard "i/n", modes, force,
@@ -79,7 +79,7 @@ export function harness(ctx) {
         g.tests.forEach((id, i) => {
           const exp = o.tests[i];
           const actual = got.segs[i];
-          const pass = actual === exp.expected || exp.others.includes(actual);
+          const pass = normExit(actual) === normExit(exp.expected) || exp.others.some((x) => normExit(x) === normExit(actual));
           if (oracleTimedOut(exp.expected)) { results[`${id}|${mode}`] = { status: 'oracle-timeout', group: g.name, compileMs: c.ms, actual: actual?.slice(-500) }; return; }
           results[`${id}|${mode}`] = pass
             ? { status: 'pass', group: g.name, stable: exp.stable, compileMs: c.ms }
@@ -176,6 +176,21 @@ export function harness(ctx) {
     console.log(`(triage.md in ${work})`);
   }
 
+  /** Compares recorded failures again (after a change to how outputs compare), from the oracle records. */
+  function recompare() {
+    const results = readJson(join(work, 'results.json'), {});
+    const groups = Object.fromEntries(readJson(join(work, 'groups.json'), []).map((g) => [g.name, g]));
+    let changed = 0;
+    for (const [k, r] of Object.entries(results)) {
+      if (r.status !== 'fail' || r.actual == null) continue;
+      const o = readJson(join(work, 'oracle', r.group.replaceAll('/', '_') + '.json'), null);
+      const exp = o?.tests.find((t) => t.id === k.slice(0, k.lastIndexOf('|')));
+      if (exp && r.actual.length < 2000 && (normExit(r.actual) === normExit(exp.expected) || exp.others.some((x) => normExit(x) === normExit(r.actual)))) { results[k] = { status: 'pass', group: r.group, stable: exp.stable, compileMs: r.compileMs }; changed++; }
+    }
+    writeJson(join(work, 'results.json'), results);
+    console.log(`${ctx.label}: ${changed} recorded failures pass when compared again`);
+  }
+
   /** Merges results files (from CI shards) into the work directory's results.json. */
   function merge(files) {
     const results = readJson(join(work, 'results.json'), {});
@@ -184,5 +199,5 @@ export function harness(ctx) {
     console.log(`${ctx.label}: merged ${files.length} results files, ${Object.keys(results).length} results`);
   }
 
-  return { oracle, run: runModules, report, triage, outcomes, merge };
+  return { oracle, run: runModules, report, triage, outcomes, merge, recompare };
 }

@@ -1,0 +1,7 @@
+# dotnet/runtime src/tests: exclusions beyond those upstream's own project conditions and attributes make
+# (tools/conformance/Conformance/RuntimeExtract.cs). SPEC 16: a case is excluded only when .NET itself cannot run it on
+# the target's platform, and each exclusion says why. One per line: a project id pattern (src/tests-relative, without
+# the extension; * within a directory name, ** across directories), whitespace, then the reason.
+FunctionalTests/Android/**   Android application tests: upstream builds and runs them only as an Android app on a device or emulator
+FunctionalTests/iOS/**       iOS application tests: upstream builds and runs them only as an iOS app on a device or simulator
+FunctionalTests/tvOS/**      tvOS application tests: upstream builds and runs them only as a tvOS app on a device or simulator

@@ -72,8 +72,20 @@ static class RuntimeExtract
         };
     }
 
-    public static int Run(string checkout, string work)
+    public static int Run(string checkout, string work, string? exclusionsFile = null)
     {
+        // the harness's own exclusions (tools/conformance/runtime-exclusions.txt): pattern, then the reason
+        var extra = new List<(System.Text.RegularExpressions.Regex Rx, string Reason)>();
+        if (exclusionsFile != null)
+            foreach (var raw in File.ReadAllLines(exclusionsFile))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith('#')) continue;
+                var sp = line.IndexOfAny(new[] { ' ', '\t' });
+                var pat = sp < 0 ? line : line[..sp];
+                var rx = "^" + System.Text.RegularExpressions.Regex.Escape(pat).Replace("\\*\\*", "\u0001").Replace("\\*", "[^/]*").Replace("\u0001", ".*") + "$";
+                extra.Add((new System.Text.RegularExpressions.Regex(rx), sp < 0 ? "" : line[sp..].Trim()));
+            }
         checkout = Path.GetFullPath(checkout).TrimEnd('/');
         var testsDir = Path.Combine(checkout, "src", "tests");
         var projects = Directory.EnumerateFiles(testsDir, "*.*proj", SearchOption.AllDirectories)
@@ -148,6 +160,7 @@ static class RuntimeExtract
                 reasons.Add($"{name}: {string.Join("+", why)}");
             }
             if (everyConfig) c.Excluded = "upstream marks it unsupported on the browser for every .NET runtime (" + string.Join("; ", reasons) + ")";
+            foreach (var (rx, reason) in extra) if (c.Excluded == null && rx.IsMatch(c.Id)) c.Excluded = reason + " (tools/conformance/runtime-exclusions.txt)";
             cases[c.Id] = c;
         }
 

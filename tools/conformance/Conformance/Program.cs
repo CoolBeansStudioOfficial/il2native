@@ -19,7 +19,7 @@ switch (args.FirstOrDefault())
         var work = Path.GetFullPath(Opt("--work"));
         var checkout = Path.GetFullPath(Opt("--checkout"));
         Shared.Write(checkout, Path.GetFullPath(Opt("--xunitext")), work);
-        return RuntimeExtract.Run(checkout, work);
+        return RuntimeExtract.Run(checkout, work, args.Contains("--exclusions") ? Path.GetFullPath(Opt("--exclusions")) : null);
     }
     case "runtime-runners":
         return RuntimeRunners.Run(Path.GetFullPath(Opt("--work")), int.Parse(Opt("--group-size", "24")));

@@ -106,7 +106,7 @@ async function buildTool() { await sh('dotnet', ['build', tool, '-c', 'Release',
 
 async function extract() {
   await buildTool();
-  const r = await sh('dotnet', [toolDll, 'runtime-extract', '--checkout', checkout, '--xunitext', join(vmr, 'src', 'arcade', 'src'), '--work', work]);
+  const r = await sh('dotnet', [toolDll, 'runtime-extract', '--checkout', checkout, '--xunitext', join(vmr, 'src', 'arcade', 'src'), '--work', work, '--exclusions', join(root, 'tools', 'conformance', 'runtime-exclusions.txt')]);
   process.stdout.write(r.stdout);
 }
 
@@ -159,7 +159,7 @@ const h = harness({
   },
 });
 
-const steps = { fetch, extract, build, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
+const steps = { fetch, extract, build, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
 if (command === 'all') { for (const s of ['fetch', 'extract', 'build', 'runners', 'oracle', 'run', 'report', 'triage']) await steps[s](); }
 else if (steps[command]) await steps[command]();
 else { console.error(`unknown command ${command}`); process.exit(2); }

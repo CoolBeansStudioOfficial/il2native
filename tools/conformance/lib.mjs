@@ -2,6 +2,7 @@
 // group program that a test ended early (continued after it), per-test segments of a run's output, comparisons and the
 // triage of failures by root cause.
 import { spawn, execFileSync } from 'node:child_process';
+import { constants } from 'node:os';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -22,7 +23,8 @@ export function run(cmd, args, { cwd, env, timeout = 300_000, input, maxOutput =
     p.stdin.on('error', () => { });
     if (input !== undefined) p.stdin.end(input); else p.stdin.end();
     p.on('error', (x) => { clearTimeout(timer); done({ code: -1, stdout: '', stderr: String(x), ms: Date.now() - t0, timedOut }); });
-    p.on('close', (code, signal) => { clearTimeout(timer); done({ code: code ?? (signal ? `signal ${signal}` : -1), stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), ms: Date.now() - t0, timedOut }); });
+    // (a process a signal ended reports 128 + the signal's number, as a shell does: .NET's abort on Linux is 134, the module's too)
+    p.on('close', (code, signal) => { clearTimeout(timer); done({ code: code ?? (signal ? 128 + (constants.signals[signal] ?? 0) : -1), stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), ms: Date.now() - t0, timedOut }); });
   });
 }
 
@@ -58,6 +60,9 @@ export function template(cmd, vars) {
 }
 
 export const lf = (t) => t.replaceAll('\r\n', '\n');
+
+/** A recorded segment with `exit signal SIGxxx` (recorded before signals were numbered) as `exit 128+n`. */
+export const normExit = (s) => s == null ? s : s.replace(/exit signal (SIG\w+)/g, (_, n) => `exit ${128 + (constants.signals[n] ?? 0)}`);
 
 /**
  * Runs a group program (a runner of `count` tests, whose first argument is the test to start at) to the end: when the

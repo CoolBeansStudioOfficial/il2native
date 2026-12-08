@@ -134,6 +134,6 @@ const h = harness({
   compileCmd: opt('--compile', process.env.IL2NATIVE_COMPILE ?? `dotnet ${cli} {dll} -o {out} --framework ${join(root, 'artifacts', 'framework')} {checked}`),
 });
 
-const steps = { fetch, corpus: corpusStep, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
+const steps = { fetch, corpus: corpusStep, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
 if (steps[command]) await steps[command]();
 else { console.error(`unknown command ${command}`); process.exit(2); }
