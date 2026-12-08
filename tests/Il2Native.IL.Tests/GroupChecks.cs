@@ -114,10 +114,30 @@ static class GroupChecks
         }
         """;
 
+    /// <summary>IL2NATIVE_NO_ALLOC_REDIRECT=1: AllocObject asks rt.scc_of at each call, so a cycle-capable type's allocation must stay
+    /// AllocObject's; the size-class functions (AllocClasses) took it over without the arena prefix and the arena code read past the
+    /// object (f1001, f1011, f1013: memory access out of bounds in Rt.ArenaLink).</summary>
+    static void NoAllocRedirect(Checks c)
+    {
+        var fw = EndToEnd.FrameworkDir();
+        if (fw == null) { c.Info("no framework: the IL2NATIVE_NO_ALLOC_REDIRECT run skipped"); return; }
+        // (f1001's shapes: chains of a class and its subclass held by weak references, ring cells, pairs and trios)
+        var src = File.ReadAllText(Build.Here("FrameworkPrograms/f1001_destroy_shapes.cs"));
+        var plain = EndToEnd.Run(EndToEnd.CompileOnFramework(fw, "groups_alloc_redirect", src), "groups_alloc_redirect", live: false);
+        bool old = IlCompiler.s_noAllocRedirect;
+        IlCompiler.s_noAllocRedirect = true;
+        byte[] wasm;
+        try { wasm = EndToEnd.CompileOnFramework(fw, "groups_no_alloc_redirect", src); }
+        finally { IlCompiler.s_noAllocRedirect = old; }
+        var output = EndToEnd.Run(wasm, "groups_no_alloc_redirect", live: false);
+        c.True($"IL2NATIVE_NO_ALLOC_REDIRECT: f1001's cycle-capable shapes run as with the redirect ({output.Trim().Split('\n')[0]})", output == plain && !output.Contains("RuntimeError"));
+    }
+
     public static void Run(Checks c)
     {
         c.Section("groups: the type graph, cycle capability and store kinds");
         if (Groups.Off) { c.Info("IL2NATIVE_NO_GROUPS=1: skipped"); return; }
+        NoAllocRedirect(c);
         var lib = Build.CoreLib();
         var prog = Build.Program("groups", Source);
         var ctx = new IlContext();

@@ -39,6 +39,7 @@ public sealed partial class IlCompiler
         var m = CoreMethod("Il2Native.Runtime", "Rt", "AllocObject");
         var alloc = FunctionFor(m);
         var target = _plainAlloc ?? alloc;
+        bool questioned = _plainAlloc == null && _groups is { Any: true };
         var rt = (MetadataType)m.OwningType;
         FieldDesc? Field(string n) => rt.GetFields().FirstOrDefault(f => f.IsStatic && f.GetName() == n);
         if (Field("s_hot") is not { } hotField || Field("s_allocated") is not { } allocatedField || Field("s_hotBytes") is not { } hotBytesField) return;
@@ -52,7 +53,11 @@ public sealed partial class IlCompiler
             foreach (var n in f.Body.Nodes())
             {
                 if (n.Op != Opc.Call || !ReferenceEquals(n.X, target) || n.A.Length < 2) continue;
-                if (n.A[1].Op != Opc.Const || n.A[1].X is not TypeIdRef || n.A[0].Op != Opc.Const || n.A[0].X != null) continue;
+                if (n.A[1].Op != Opc.Const || n.A[1].X is not TypeIdRef tid || n.A[0].Op != Opc.Const || n.A[0].X != null) continue;
+                // (AllocObject still asks rt.scc_of when PrefixAlloc did not send the calls to the plain allocation, IL2NATIVE_NO_ALLOC_REDIRECT=1:
+                // a cycle-capable type's call stays AllocObject's, which makes it with the arena prefix; the class function has none,
+                // and the arena code read past the object, f1001/f1011/f1013 out of bounds)
+                if (questioned && (tid.Id >= _types.Count || _groups!.SccOf(_types[tid.Id]) != 0)) continue;
                 int size = (int)n.A[0].I;
                 if (size <= 0 || ((size + 3) & ~3) > AllocClassMax) continue;
                 if (!_allocClass.TryGetValue(size, out var fn)) fn = _allocClass[size] = AllocClassFunction(size, target, hotAt, allocatedAt);

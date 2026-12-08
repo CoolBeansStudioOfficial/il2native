@@ -736,7 +736,8 @@ public sealed partial class IlCompiler
                     n.X = g.SccOf(_types[t.Id]) != 0 ? arena : plain;
         }
     }
-    static readonly bool s_noAllocRedirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_REDIRECT") == "1";
+    /// <summary>Not readonly: GroupChecks turns it on for one compile (the switch must stay correct).</summary>
+    internal static bool s_noAllocRedirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_REDIRECT") == "1";
 
     readonly Dictionary<MethodDesc, LowFunction> _countInner = new();
 }
