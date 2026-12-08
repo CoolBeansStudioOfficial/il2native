@@ -176,9 +176,7 @@ internal sealed class WasmModule
     public WasmGlobal? StackPointer;
     /// <summary>The lowest address of the running thread's stack (Frames.cs).</summary>
     public WasmGlobal? StackLo;
-    /// <summary>IL2NATIVE_NO_MERGE=1: identical bodies stay apart (measurement: each site keeps its own name).</summary>
     static readonly bool s_noLoops = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOPS") == "1";
-    static readonly bool s_noMerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGE") == "1";
 
     /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (Inliner): the scope the call
     /// was in (0: the function's own code), the method, and the call's source position. An instruction's Inl names
@@ -268,19 +266,13 @@ internal sealed class WasmModule
     public Encoded Encode(bool optimize)
     {
         _encClock.Restart();
-        foreach (var f in Functions) ResolveForwards(f);
         bool validate = ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
         if (validate) Validate("before optimization");
         if (optimize)
         {
-            ForwardPureForwarders();
-            // (identical bodies first: a merged function's call sites count as its callers)
-            if (!s_noMerge) MergeIdenticalBodies();
-            Step("forwarders, merge");
-            foreach (var f in Functions) ResolveForwards(f);
-            Inliner.Module = this;
-            Inliner.Run(Functions, ComputeMayThrow());
-            Step("inline");
+            // (the forwarders, the merge of identical bodies and the inlining are the middle end's: IL/Opt, before the
+            // module is translated; the frame promotion still copies callees given a frame's address, FrameInline.cs)
+            FrameInline.Module = this;
             EachFunction(f => { ConstBranches.Run(f); Peephole.Run(f); });
             Step("const branches, peephole");
             if (!s_noInitChecks) EachFunction(f => InitChecks.Run(f));
@@ -312,28 +304,10 @@ internal sealed class WasmModule
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH") != "1")
                     Fresh.Run(Functions, Functions.FirstOrDefault(f => f.Name.StartsWith("Il2Native.Runtime.Rt.AllocObject(")));
                 Step("fresh");
-                // Once more: a getter is a load and a return only after the passes above took its local traffic out, and
-                // small enough to inline only then. The functions it went into are cleaned again.
+                // (the inliner's later rounds are the middle end's, IL/Opt/Inliner.cs: what they put into a function had
+                // the passes above; the releases written out here are tidied again below)
                 var mayThrow = ComputeMayThrow();
-                var leafExpanded = ExpandLeafReleases();
-                var again = Inliner.Run(Functions, mayThrow, tiny: true, fastPaths: true);
-                // (twice: what went into a function the first time may itself call one small enough now, a getter that
-                // forwards to a helper whose body folded to a constant once what it called went in: Unsafe.SizeOf<T>,
-                // merged with another function that returns the same constant, is inlined only in this round, and
-                // a switch on it then folds, ConstLocals; the helper may throw no more)
-                for (int round = 0, n = again.Count; round < 2 && n > 0; round++)
-                {
-                    if (!s_noConstLocals)
-                    {
-                        bool folded = false;
-                        foreach (var f in again) if (ConstBranches.ConstLocals(f)) { Peephole.Run(f); ConstBranches.Run(f); Peephole.Run(f); folded = true; }
-                        if (folded) mayThrow = ComputeMayThrow();
-                    }
-                    var more = Inliner.Run(Functions, mayThrow, tiny: true);
-                    n = more.Count;
-                    again.UnionWith(more);
-                }
-                again.UnionWith(leafExpanded);
+                var again = ExpandLeafReleases();
                 Step("leaf releases, inline again");
                 {
                     var nn = Functions.FirstOrDefault(f => f.Name == "rt.nonnull");
@@ -423,9 +397,6 @@ internal sealed class WasmModule
             // (the loads' field tags and the loops' sets have done their work: bodies that differ only there are the same)
             if (FieldHoist != null) { foreach (var f in Functions) if (!f.IsImport) FieldLoads.Strip(f); FieldHoist = null; }
             Step("null checks again");
-            // (the counts' common case written out in code that runs often: RcFastPaths.cs)
-            if (CountFastPaths) RcFastPaths.Run(this, UsesThreads);
-            Step("count fast paths");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_IF_CONVERT") != "1") EachFunction(f => IfConvert.Run(f));
             Step("if convert");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_COPIES") != "1") SmallBlocks.Variable(this);
@@ -437,8 +408,6 @@ internal sealed class WasmModule
             // (the calls of a count's other path, outside the loop that counts: ColdExits.cs)
             EachFunction(f => ColdExits.Run(f));
             Step("float stores, no return");
-            if (!s_noMerge) MergeIdenticalBodies();
-            foreach (var f in Functions) ResolveForwards(f);
             if (Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_STATS") == "1") ShareConstants.Stats(Functions, ComputeMayThrow(), PosShown, Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_LEND") == "1");
             // (bodies that differ only in constants and in which of such bodies they call: one, the constants its last
             // parameters, ShareConstants.cs)
@@ -687,83 +656,6 @@ internal sealed class WasmModule
         return result;
     }
 
-    static void ResolveForwards(WasmFunction f)
-    {
-        var body = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(f.Body);
-        for (int i = 0; i < body.Length; i++)
-            if (body[i].Op == Op.Call && body[i].Ref is WasmFunction g)
-            {
-                int guard = 0;
-                long hint = body[i].Imm2;
-                while (g.ForwardTo != null && guard++ < 64)
-                {
-                    // (a forwarder whose own call names the class of the object it releases, RuntimeGen.ReleaseOfField:
-                    // the call that takes its place names it too)
-                    int np = g.Type.Params.Length;
-                    if (hint == 0 && g.Body.Count > np && g.Body[np].Op == Op.Call && ReferenceEquals(g.Body[np].Ref, g.ForwardTo)) hint = g.Body[np].Imm2;
-                    g = g.ForwardTo;
-                }
-                body[i].Ref = g;
-                body[i].Imm2 = hint;
-            }
-    }
-
-    void MergeIdenticalBodies()
-    {
-        for (int round = 0; round < 4; round++)
-        {
-            // Two functions merge when their keys (MergeKey: BodyKey, with the frame's name and lines for a frame) are
-            // equal. The keys of every function were made as text each round (hundreds of megabytes): now each key's
-            // characters are hashed as they would be written, and the text is made only for functions whose hash
-            // another's matches, to compare them; the first function with a key is the one the others forward to.
-            var seen = new Dictionary<(ulong, ulong), List<(WasmFunction fn, string? key)>>();
-            bool changed = false;
-            // (a function that is a frame of a trace, and can be on the stack when one is taken, keeps its own name
-            // and lines: two methods with the same code are two frames in .NET)
-            var may = ComputeMayThrow();
-            var hasher = new KeyHash();
-            foreach (var f in Functions)
-            {
-                if (f.IsImport || f.ForwardTo != null || f.Exports.Count > 0 || f.InTable) continue;
-                hasher.Reset();
-                MergeKey(f, may, hasher);
-                var h = hasher.Value;
-                if (!seen.TryGetValue(h, out var bucket)) { seen[h] = [(f, null)]; continue; }
-                var key = MergeKeyText(f, may);
-                WasmFunction? other = null;
-                for (int i = 0; i < bucket.Count; i++)
-                {
-                    var (cf, ck) = bucket[i];
-                    if (ck == null) bucket[i] = (cf, ck = MergeKeyText(cf, may));
-                    if (ck == key) { other = cf; break; }
-                }
-                if (other != null) { FieldHoist?.Merged(other, f); f.ForwardTo = other; changed = true; }
-                else bucket.Add((f, key));
-            }
-            Step($"  merge round {round}{(changed ? "" : ", nothing merged")}");
-            if (!changed) break;
-            foreach (var f in Functions) ResolveForwards(f);
-        }
-    }
-
-    /// <summary>A function that only passes its own arguments, in order, to another of the same type and returns what
-    /// that returns, and is no frame of a trace: every call of it is a call of the other.</summary>
-    void ForwardPureForwarders()
-    {
-        foreach (var f in Functions)
-        {
-            if (f.IsImport || f.ForwardTo != null || f.FrameName != null || f.Exports.Count > 0 || f.InTable || f.TableRoot) continue;
-            int np = f.Type.Params.Length;
-            var b = f.Body;
-            if (b.Count != np + 1 && !(b.Count == np + 2 && b[^1].Op == Op.Return)) continue;
-            if (b[np].Op != Op.Call || b[np].Ref is not WasmFunction g || g == f || g.ForwardTo == f) continue;
-            if (!g.Type.Params.AsSpan().SequenceEqual(f.Type.Params) || !g.Type.Results.AsSpan().SequenceEqual(f.Type.Results)) continue;
-            bool inOrder = true;
-            for (int i = 0; i < np && inOrder; i++) inOrder = b[i].Op == Op.LocalGet && b[i].Imm == i;
-            if (inOrder) f.ForwardTo = g;
-        }
-    }
-
     /// <summary>The release function, and for a type's id the destruction of its objects when that only frees them
     /// (null otherwise): set by the compiler for programs without threads.</summary>
     public WasmFunction? ReleaseFn;
@@ -957,108 +849,6 @@ internal sealed class WasmModule
                 if (b[i].Op == Op.Call && b[i].Imm2 != 0 && ReferenceEquals(b[i].Ref, ReleaseFn)) b[i].Imm2 = 0;
         }
         return changed;
-    }
-
-    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, string> s_ids = new();
-    static int s_next;
-    static string Id(object o) => s_ids.GetValue(o, _ => Interlocked.Increment(ref s_next).ToString());
-
-    /// <summary>Where a key's characters go: text (StringBuilder's own way of writing each value), or a hash of the
-    /// same characters (KeyHash).</summary>
-    internal abstract class KeyOut
-    {
-        public abstract KeyOut Append(char c);
-        public abstract KeyOut Append(string? s);
-        public abstract KeyOut Append(long v);
-        public KeyOut Append(int v) => Append((long)v);
-    }
-
-    sealed class KeyText : KeyOut
-    {
-        public readonly StringBuilder Sb = new();
-        public override KeyOut Append(char c) { Sb.Append(c); return this; }
-        public override KeyOut Append(string? s) { Sb.Append(s); return this; }
-        public override KeyOut Append(long v) { Sb.Append(v); return this; }
-    }
-
-    /// <summary>Two 64-bit hashes of the characters a key's text would have.</summary>
-    sealed class KeyHash : KeyOut
-    {
-        ulong _a, _b;
-        public void Reset() { _a = 14695981039346656037UL; _b = 0x9E3779B97F4A7C15UL; }
-        public (ulong, ulong) Value => (_a, _b);
-        public override KeyOut Append(char c)
-        {
-            _a = (_a ^ c) * 1099511628211UL;
-            _b = (_b + c) * 0xC2B2AE3D27D4EB4FUL; _b ^= _b >> 29;
-            return this;
-        }
-        public override KeyOut Append(string? s) { if (s != null) foreach (var c in s) Append(c); return this; }
-        public override KeyOut Append(long v)
-        {
-            // (the characters StringBuilder.Append(long) writes: the value's own formatting, no culture asked for)
-            Span<char> buf = stackalloc char[24];
-            v.TryFormat(buf, out int n, default, null);
-            for (int i = 0; i < n; i++) Append(buf[i]);
-            return this;
-        }
-    }
-
-    /// <summary>MergeIdenticalBodies' key: BodyKey, and for a function that is a frame of a trace (it may throw) its
-    /// frame name and lines.</summary>
-    static void MergeKey(WasmFunction f, HashSet<WasmFunction> may, KeyOut sb)
-    {
-        BodyKey(f, sb);
-        if (f.FrameName != null && may.Contains(f))
-        {
-            sb.Append('#').Append(f.FrameName);
-            foreach (var ins in f.Body) if (ins.Pos >= 0) sb.Append('@').Append(ins.Pos);
-        }
-    }
-
-    static string MergeKeyText(WasmFunction f, HashSet<WasmFunction> may)
-    {
-        var t = new KeyText();
-        MergeKey(f, may, t);
-        return t.Sb.ToString();
-    }
-
-    internal static string BodyKey(WasmFunction f)
-    {
-        var t = new KeyText();
-        BodyKey(f, t);
-        return t.Sb.ToString();
-    }
-
-    static void BodyKey(WasmFunction f, KeyOut sb)
-    {
-        foreach (var p in f.Type.Params) sb.Append((char)p);
-        sb.Append('\u0001'); foreach (var r in f.Type.Results) sb.Append((char)r);
-        sb.Append('\u0002'); foreach (var l in f.Locals) sb.Append((char)l);
-        foreach (var ins in f.Body)
-        {
-            // (a loop's Imm2 is the set of fields stored in it, a load's FieldTag the field it reads: FieldLoads.cs.
-            // Neither is code: two bodies that differ only there are made one, FieldHoist.Merged)
-            sb.Append(';').Append((int)ins.Op).Append(',').Append(ins.Imm).Append(',').Append(ins.Op == Op.Loop ? 0 : ins.Imm2);
-            // (two bodies that differ in what was inlined where show different frames in a trace)
-            if (ins.Inl != 0) sb.Append('@').Append(ins.Inl);
-            switch (ins.Ref)
-            {
-                case null: case FieldTag: break;
-                // (a function not in the module has no order of its own: a placeholder for a type's counts,
-                // TypedCounts.cs, which becomes the atomic or the plain function later, by its type)
-                case WasmFunction g: sb.Append(",f").Append(g.Order); if (g.Order == 0) sb.Append(':').Append(g.Name); break;
-                case ValType vt: sb.Append(",v").Append((int)vt); break;
-                case FuncType ft: sb.Append(",t").Append(string.Join(".", ft.Params)).Append('>').Append(string.Join(".", ft.Results)); break;
-                case int[] arr: sb.Append(",b").Append(string.Join(".", arr)); break;
-                case TryTableInfo tti:
-                    sb.Append(",tt").Append(tti.BlockType?.ToString());
-                    foreach (var c in tti.Catches) sb.Append(':').Append(c.Kind).Append(c.Tag?.Name).Append(c.Label);
-                    break;
-                case IAddress a: sb.Append(",a").Append(Id(a)); break;
-                default: sb.Append(",o").Append(Id(ins.Ref)); break;
-            }
-        }
     }
 
     void EncodeInstr(Writer b, Instr ins, Func<FuncType, int> typeOf)

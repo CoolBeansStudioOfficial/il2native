@@ -70,16 +70,17 @@ public static class Graph
     {
         int before = body.Blocks.Count;
         LowBuilder.Prune(body);
-        bool merged = false;
-        for (bool again = true; again;)
+        // (each block takes in the chain of blocks it falls into, one pass over the list: a block taken in is not
+        // visited again)
+        var gone = new HashSet<Block>();
+        foreach (var b in body.Blocks)
         {
-            again = false;
-            foreach (var b in body.Blocks)
+            if (gone.Contains(b)) continue;
+            while (b.Succs.Count == 1 && b.Term is { Op: Opc.Br })
             {
-                if (b.Succs.Count != 1 || b.Term is not { Op: Opc.Br }) continue;
                 var s = b.Succs[0];
-                if (s == b || s.Preds.Count != 1 || s.Region != b.Region || s.Phis.Count > 0 || s == body.Blocks[0]) continue;
-                if (s.Region.Entry == s && s.Region.Kind != RegionKind.Root) continue;
+                if (s == b || s.Preds.Count != 1 || s.Region != b.Region || s.Phis.Count > 0 || s == body.Blocks[0]) break;
+                if (s.Region.Entry == s && s.Region.Kind != RegionKind.Root) break;
                 b.Code.RemoveAt(b.Code.Count - 1);
                 foreach (var n in s.Code) { n.Block = b; b.Code.Add(n); }
                 s.Code.Clear();
@@ -90,14 +91,34 @@ public static class Graph
                     for (int k = 0; k < x.Preds.Count; k++) if (x.Preds[k] == s) { x.Preds[k] = b; break; }
                 }
                 s.Succs.Clear(); s.Preds.Clear();
-                body.Blocks.Remove(s);
-                s.Region.Blocks.Remove(s);
-                again = merged = true;
-                break;
+                gone.Add(s);
             }
         }
+        if (gone.Count > 0)
+        {
+            body.Blocks.RemoveAll(gone.Contains);
+            foreach (var r in body.Regions) r.Blocks.RemoveAll(gone.Contains);
+        }
         for (int i = 0; i < body.Blocks.Count; i++) body.Blocks[i].Id = i;
-        return merged || body.Blocks.Count != before;
+        return gone.Count > 0 || body.Blocks.Count != before;
+    }
+
+    /// <summary>The variables no node names taken out (not the parameters'), the others renumbered in order. Returns
+    /// whether anything changed.</summary>
+    public static bool CompactVars(Body body)
+    {
+        int np = body.Args.Length;
+        var used = new bool[body.Vars.Count];
+        for (int i = 0; i < np && i < used.Length; i++) used[i] = true;
+        foreach (var n in body.Nodes()) if (n.Op is Opc.VarLd or Opc.VarSt) used[n.I] = true;
+        if (used.All(u => u)) return false;
+        var map = new int[used.Length];
+        var kept = new List<Var>();
+        for (int i = 0; i < used.Length; i++) { map[i] = used[i] ? kept.Count : -1; if (used[i]) kept.Add(body.Vars[i]); }
+        body.Vars.Clear();
+        body.Vars.AddRange(kept);
+        foreach (var n in body.Nodes()) if (n.Op is Opc.VarLd or Opc.VarSt) n.I = map[n.I];
+        return true;
     }
 
     // ------------------------------------------------------------------ values
@@ -209,6 +230,146 @@ public static class Graph
             for (int j = i - 1; j >= 0; j--)
                 if (loops[j].Blocks.Contains(loops[i].Header) && loops[j].Blocks.Count > loops[i].Blocks.Count) { loops[i].Parent = loops[j]; break; }
         return loops;
+    }
+
+    /// <summary>Whether node a's definition comes before node b on every path to b: an earlier node of b's block, or a
+    /// node of a block that dominates b's.</summary>
+    public static bool NodeDominates(Dictionary<Block, Block> idom, Node a, Node b)
+    {
+        if (a.Block == b.Block) return a.Block.Code.IndexOf(a) < b.Block.Code.IndexOf(b);
+        return Dominates(idom, a.Block, b.Block);
+    }
+
+    /// <summary>The blocks reached from the block by one edge or more (exception edges included).</summary>
+    public static HashSet<Block> ReachedFrom(Block from)
+    {
+        var seen = new HashSet<Block>();
+        var work = new Stack<Block>();
+        void Push(Block s) { if (seen.Add(s)) work.Push(s); }
+        void Next(Block b)
+        {
+            foreach (var s in b.Succs) Push(s);
+            for (var r = b.Region; r != null; r = r.Parent)
+                if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) Push(h.Entry);
+        }
+        Next(from);
+        while (work.Count > 0) Next(work.Pop());
+        return seen;
+    }
+
+    // ------------------------------------------------------------------ constants
+
+    /// <summary>A constant of the kind (no symbol), or null for a kind no constant has (v128, an exception's handle).</summary>
+    public static Node? Zero(Body body, VK kind, Block block, int pos = -1, int scope = 0) => kind switch
+    {
+        VK.I32 or VK.I64 or VK.F32 or VK.F64 => new Node { Op = Opc.Const, Kind = kind, Block = block, Id = body.NextId(), Pos = pos, Scope = scope },
+        _ => null,
+    };
+
+    /// <summary>A two-way branch or a switch on a constant (no symbol) made a branch to the one block it takes. Returns
+    /// whether anything changed (the blocks no path reaches are left for Simplify).</summary>
+    public static bool FoldConstBranches(Body body)
+    {
+        bool any = false;
+        foreach (var b in body.Blocks)
+        {
+            var t = b.Term;
+            if (t is not { Op: Opc.BrIf or Opc.Switch } || t.A[0] is not { Op: Opc.Const, X: null } c) continue;
+            int take = t.Op == Opc.BrIf ? (c.I != 0 ? 0 : 1) : (c.I >= 0 && c.I < b.Succs.Count - 1 ? (int)c.I : b.Succs.Count - 1);
+            var target = b.Succs[take];
+            SetTerminator(b, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = t.Pos, Scope = t.Scope }, target);
+            any = true;
+        }
+        return any;
+    }
+
+    /// <summary>Variables (not parameters) that hold one constant wherever they are read: every store of one is a
+    /// constant without a symbol, one store comes before every load (it dominates them) and no other store can follow it
+    /// (none is reached from it, so it is not in a loop with another), and the loads read that store's constant. The
+    /// constants a generic method's locals hold once its type arguments are known, and the zero an inlined callee's
+    /// variables start with before the value it is given (ConstBranches.ConstLocals' idea). Returns whether anything
+    /// changed.</summary>
+    public static bool ConstLocals(Body body)
+    {
+        int np = body.Args.Length;
+        var stores = new Dictionary<long, List<Node>>();
+        var loads = new Dictionary<long, List<Node>>();
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.VarSt && n.I >= np) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
+                else if (n.Op == Opc.VarLd && n.I >= np) { if (!loads.TryGetValue(n.I, out var l)) loads[n.I] = l = []; l.Add(n); }
+        Dictionary<Block, Block>? idom = null;
+        bool any = false;
+        foreach (var (v, ls) in loads)
+        {
+            if (!stores.TryGetValue(v, out var ss) || ss.Any(s => s.A[0] is not { Op: Opc.Const, X: null })) continue;
+            idom ??= Dominators(body);
+            Node? last = null;
+            foreach (var s in ss)
+            {
+                if (!idom.ContainsKey(s.Block) || !ls.All(l => NodeDominates(idom, s, l))) continue;
+                var reach = ReachedFrom(s.Block);
+                int at = s.Block.Code.IndexOf(s);
+                if (ss.All(o => o == s || !reach.Contains(o.Block) && (o.Block != s.Block || o.Block.Code.IndexOf(o) < at))) { last = s; break; }
+            }
+            if (last == null) continue;
+            var k = last.A[0];
+            foreach (var l in ls)
+            {
+                var c = new Node { Op = Opc.Const, Kind = k.Kind, I = k.I, D = k.D, Block = l.Block, Id = body.NextId(), Pos = l.Pos, Scope = l.Scope };
+                l.Block.Code[l.Block.Code.IndexOf(l)] = c;
+                ReplaceUses(body, l, c);
+            }
+            any = true;
+        }
+        return any;
+    }
+
+    // ------------------------------------------------------------------ the module
+
+    /// <summary>The functions an exception can leave: those that throw (or rethrow), call indirectly, are imports (the
+    /// host may throw), or call one that can (a forwarder: its target).</summary>
+    public static HashSet<LowFunction> MayThrow(LowModule m)
+    {
+        var may = new HashSet<LowFunction>();
+        var callers = new Dictionary<LowFunction, List<LowFunction>>();
+        var work = new Stack<LowFunction>();
+        void Edge(LowFunction callee, LowFunction caller) { if (!callers.TryGetValue(callee, out var l)) callers[callee] = l = []; l.Add(caller); }
+        foreach (var f in m.Functions)
+        {
+            bool t = f.IsImport;
+            if (f.Body != null)
+                foreach (var b in f.Body.Blocks)
+                    foreach (var n in b.Code)
+                        if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) t = true;
+                        else if (n.Op == Opc.Call && n.X is LowFunction g) Edge(g, f);
+            if (f.ForwardTo != null) Edge(f.ForwardTo, f);
+            if (t && may.Add(f)) work.Push(f);
+        }
+        while (work.Count > 0)
+            if (callers.TryGetValue(work.Pop(), out var cs))
+                foreach (var c in cs) if (may.Add(c)) work.Push(c);
+        return may;
+    }
+
+    /// <summary>How many calls name each function.</summary>
+    public static Dictionary<LowFunction, int> CallCounts(LowModule m)
+    {
+        var calls = new Dictionary<LowFunction, int>();
+        foreach (var f in m.Functions)
+            if (f.Body != null)
+                foreach (var b in f.Body.Blocks)
+                    foreach (var n in b.Code)
+                        if (n.Op == Opc.Call && n.X is LowFunction g) calls[g] = calls.GetValueOrDefault(g) + 1;
+        return calls;
+    }
+
+    /// <summary>The blocks inside a loop (a natural loop's).</summary>
+    public static HashSet<Block> LoopBlocks(Body body)
+    {
+        var r = new HashSet<Block>();
+        foreach (var l in Loops(body)) r.UnionWith(l.Blocks);
+        return r;
     }
 
     /// <summary>The innermost loop each block is in.</summary>
