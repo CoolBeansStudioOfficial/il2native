@@ -44,6 +44,10 @@ public static class ConsoleIdiom
 
     /// <summary>IL2NATIVE_NO_CONSOLE_TEXT=1 (settable, as Off): the console's writers stay the stock StreamWriter.</summary>
     public static bool TextOff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONSOLE_TEXT") == "1";
+    /// <summary>SPEC 7 twins (f105), the rules broken: IL2NATIVE_CONSOLE_IDIOM_BREAK=1 and IL2NATIVE_CONSOLE_TEXT_BREAK=1 skip
+    /// the proof that no UTF-8 encoding throws on invalid input (the idiom's and the console text rule's).</summary>
+    static readonly bool s_idiomBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CONSOLE_IDIOM_BREAK") == "1";
+    static readonly bool s_textBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CONSOLE_TEXT_BREAK") == "1";
 
     /// <summary>Whether a compilation has used the idiom since <see cref="Reset"/> (the tests ask).</summary>
     public static bool Applied { get; private set; }
@@ -157,7 +161,7 @@ public static class ConsoleIdiom
         var sys = ctx.SystemModule;
         if (sys.GetType("System.Text"u8, "Encoding"u8, throwIfNotFound: false) is not MetadataType encoding) return Skip("text: the types are not as expected");
         if (!OnlyUtf8Encodings(facts, encoding, out var other)) return Skip("text: an encoding other than UTF-8's is constructed: " + other);
-        if (!NoThrowingUtf8(sys, facts, out _)) return Skip("text: a UTF-8 encoding that throws on a lone surrogate");
+        if (!s_textBreak && !NoThrowingUtf8(sys, facts, out _)) return Skip("text: a UTF-8 encoding that throws on a lone surrogate");
         foreach (var x in encoding.GetMethods()) if (x.GetName() == "set_EncoderFallback" && facts.IsMarked(new MethodNode(x))) return Skip("text: an encoding's EncoderFallback is set");
         if (s_log) Console.Error.WriteLine("console text: applied");
         return true;
@@ -264,7 +268,7 @@ public static class ConsoleIdiom
         var tv = Val.Bottom;
         if (sys.GetType("System.Text"u8, "UTF8Encoding"u8, throwIfNotFound: false) is not MetadataType { } || !NoThrowingUtf8(sys, facts, out tv)
             // (IL2NATIVE_CONSOLE_IDIOM_FORCE=1, a test aid that is not sound: skips this fact, to run the helper where the proof does not hold yet)
-            && Environment.GetEnvironmentVariable("IL2NATIVE_CONSOLE_IDIOM_FORCE") != "1")
+            && Environment.GetEnvironmentVariable("IL2NATIVE_CONSOLE_IDIOM_FORCE") != "1" && !s_idiomBreak)
         {
             if (s_log && sys.GetType("System.IO"u8, "StreamWriter"u8, throwIfNotFound: false) is MetadataType sw && facts.Rounds is { } rf)
                 foreach (var c in sw.GetMethods()) if (c.IsConstructor && c.Signature.Length == 4) Console.Error.WriteLine("console idiom: StreamWriter ctor encoding argument: " + rf.Arg(c, 2) + ", stream " + rf.Arg(c, 1));
