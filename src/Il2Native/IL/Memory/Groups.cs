@@ -66,6 +66,10 @@ public static class Groups
     /// <summary>IL2NATIVE_DELEGATE_FIELD_TARGETS_BREAK=1 (SPEC 7 twin): an init-only delegate field's targets are none
     /// (f1011 leaks).</summary>
     public static readonly bool DelegateFieldTargetsBreak = Flag("IL2NATIVE_DELEGATE_FIELD_TARGETS_BREAK");
+    /// <summary>IL2NATIVE_DEPENDENT_PAIRS_BREAK=1, IL2NATIVE_CWT_SITES_BREAK=1, IL2NATIVE_DEPENDENT_TARGETS_BREAK=1 (SPEC 7
+    /// twins, the rules broken): no key type leads to its dependent hub, in every table's hubs, in the hubs by insertion
+    /// site, in the program's one hub (c200, f622 leak).</summary>
+    public static readonly bool DependentPairsBreak = Flag("IL2NATIVE_DEPENDENT_PAIRS_BREAK"), CwtSitesBreak = Flag("IL2NATIVE_CWT_SITES_BREAK"), DependentTargetsBreak = Flag("IL2NATIVE_DEPENDENT_TARGETS_BREAK");
     /// <summary>IL2NATIVE_DECLARED_FILTER_BREAK=1 (SPEC 7 twin): a slot's set keeps the types its declared type does not
     /// admit, not those it does (f980 leaks).</summary>
     public static readonly bool DeclaredFilterBreak = Flag("IL2NATIVE_DECLARED_FILTER_BREAK");
@@ -2305,6 +2309,7 @@ public sealed partial class ProgramSolution
             Close(h, "a dependent handle's value (held for its target)");
             // (each object can be a target: an edge from each type to the hub. An edge from the cone node, which points
             // to the types and from which no type points, left the hub unreached: a value that held its key, c200)
+            if (Groups.DependentTargetsBreak) return;
             if (targets is { } tgs && Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEPENDENT_TARGETS") != "1") foreach (int x in tgs.Items) Edge(x, h.Node);
             else foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
         }
@@ -2365,6 +2370,7 @@ public sealed partial class ProgramSolution
                         var hp = NewHub(HubKind.Dependent, "dependent handles' values of " + StableKey.Of(owner) + " for keys " + (pk is { } pks ? string.Join(",", pks.Items.ToArray().Take(3).Select(i => StableKey.Of(_all[i]))) + (pks.Count > 3 ? ",+" + (pks.Count - 3) : "") : "of any type"),
                             pv is { } pvs ? SetNode(pvs) : ConeNode(obj0));
                         Close(hp, "a dependent handle's value (held for its target)");
+                        if (Groups.CwtSitesBreak || Groups.DependentPairsBreak) continue;
                         if (pk is { } pks2) foreach (int x in pks2.Items) Edge(x, hp.Node);
                         else foreach (int x in ConeIds(obj0)) Edge(x, hp.Node);
                     }
@@ -2374,6 +2380,7 @@ public sealed partial class ProgramSolution
                 }
                 var h = NewHub(HubKind.Dependent, "dependent handles' values of " + StableKey.Of(owner), values is { } vs ? SetNode(vs) : ConeNode(obj0));
                 Close(h, "a dependent handle's value (held for its target)");
+                if (Groups.DependentPairsBreak) continue;
                 if (keys is { } ks) foreach (int x in ks.Items) Edge(x, h.Node);
                 else foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
             }

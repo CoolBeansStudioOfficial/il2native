@@ -2,6 +2,8 @@
 // not keep the key alive, and a value that holds another key keeps only that key (the .NET page's example: A's value
 // V1, B's value P2, P2 refers to A). Finalizers, weak references and the table's lookups must say what .NET's do once
 // a collection has run.
+// IL2NATIVE_DEPENDENT_PAIRS_BREAK=1, IL2NATIVE_CWT_SITES_BREAK=1 (no key type leads to
+// its dependent hub) leave the cycle through the value never collected.
 using System;
 using System.Runtime.CompilerServices;
 
