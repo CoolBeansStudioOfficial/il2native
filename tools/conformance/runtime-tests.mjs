@@ -31,6 +31,7 @@
 //   --timeout <s>        per test process (default 300); --compile-timeout <s> (default 900)
 //   --force              redo oracle runs and compiles that have results
 //   --heap <bytes>       DOTNET_GCHeapHardLimit for each compile (default 0x100000000)
+//   --oracle-heap <bytes> DOTNET_GCHeapHardLimit for .NET as the oracle (default 0xC0000000, 3 GB; 0 for none)
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { cpus, homedir } from 'node:os';
@@ -58,6 +59,7 @@ const filter = opt('--filter') ? new RegExp(opt('--filter')) : null;
 const modes = opt('--modes', 'shipped').split(',');
 const force = flag('--force');
 const heap = opt('--heap', '0x100000000');
+const oracleHeap = opt('--oracle-heap', '0xC0000000');
 const cli = join(root, 'src', 'Il2Native.Cli', 'bin', 'Release', 'net11.0', 'il2native.dll');
 const compileCmd = opt('--compile', process.env.IL2NATIVE_COMPILE ?? `dotnet ${cli} {dll} -o {out} --framework ${join(root, 'artifacts', 'framework')} {checked}`);
 const tool = join(root, 'tools', 'conformance', 'Conformance');
@@ -153,7 +155,7 @@ async function runners() {
 
 const h = harness({
   label: `dotnet/runtime ${TAG} src/tests`, work, root, par, runs, timeoutMs, compileTimeoutMs, filter, shard: opt('--shard', '0/1'),
-  modes, force, heap, compileCmd,
+  modes, force, heap, oracleHeap: oracleHeap === '0' ? '' : oracleHeap, compileCmd,
   // the projects that never reached a runner: excluded, no tests, not built
   preOutcomes: (mode, discovered) => {
     const built = readJson(join(work, 'build.json'), {});

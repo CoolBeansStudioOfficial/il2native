@@ -133,7 +133,7 @@ jobs:
       fail-fast: false
       matrix:
         suite: [runtime, roslyn]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v4
         if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
@@ -144,7 +144,7 @@ jobs:
         with:
           name: ${{ matrix.suite }}-work
           path: ${{ runner.temp }}
-      - name: ${{ matrix.suite }} shard ${{ matrix.shard }}/8
+      - name: ${{ matrix.suite }} shard ${{ matrix.shard }}/10
         if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
         env:
           FILTER: ${{ inputs.filter }}
@@ -155,8 +155,8 @@ jobs:
           F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
           T=tools/conformance/${{ matrix.suite }}-tests.mjs
           # (the oracle runs here, per shard: the long GC scenario tests under .NET would take one runner hours and its memory)
-          node $T oracle --shard ${{ matrix.shard }}/8 --par 2 --timeout 120 "${F[@]}" || true
-          node $T run --shard ${{ matrix.shard }}/8 --par 3 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
+          node $T oracle --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 "${F[@]}" || true
+          node $T run --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
           W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
           tar -czf "$RUNNER_TEMP/oracle-${{ matrix.suite }}-${{ matrix.shard }}.tgz" -C "$W" oracle || true
           cp "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*/results.json "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json" || echo '{}' > "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json"
