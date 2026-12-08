@@ -178,7 +178,7 @@ internal sealed class WasmModule
     public WasmGlobal? StackLo;
     static readonly bool s_noLoops = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOPS") == "1";
 
-    /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (IL/Opt/Inliner.cs, FrameInline.cs): the scope the call
+    /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (IL/Opt/Inliner.cs): the scope the call
     /// was in (0: the function's own code), the method, and the call's source position. An instruction's Inl names
     /// the innermost; the engine rebuilds the frames from the table Encode makes of them (il2native.inline).
     /// A scope is what a trace shows of it, the frame name (taken when the scope is made, on a holder of its own: a
@@ -222,7 +222,7 @@ internal sealed class WasmModule
     /// and writes the one function it is given (its body and locals), and of the others no more than what no pass
     /// changes (their names, types, whether they are imports): then each function ends the same whatever order the
     /// functions are done in, and the module is the one a loop over them in order makes. Locals' per-thread settings
-    /// (Locals.MayThrow, Threads, StackPointer) are this thread's on each. An exception is the one the loop in order
+    /// (Locals.MayThrow, Threads) are this thread's on each. An exception is the one the loop in order
     /// would have met first.</summary>
     internal void EachFunction(Action<WasmFunction> pass)
     {
@@ -234,15 +234,15 @@ internal sealed class WasmModule
             foreach (var f in fns) if (!f.IsImport) pass(f);
             return;
         }
-        var mayThrow = Locals.MayThrow; bool threads = Locals.Threads; var sp = Locals.StackPointer;
+        var mayThrow = Locals.MayThrow; bool threads = Locals.Threads;
         const int Chunk = 512;
         int next = 0;
         var failures = new System.Collections.Concurrent.ConcurrentDictionary<int, Exception>();
         int workers = Math.Min(Environment.ProcessorCount, 16);
         Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, _ =>
         {
-            var (m0, t0, s0) = (Locals.MayThrow, Locals.Threads, Locals.StackPointer);
-            Locals.MayThrow = mayThrow; Locals.Threads = threads; Locals.StackPointer = sp;
+            var (m0, t0) = (Locals.MayThrow, Locals.Threads);
+            Locals.MayThrow = mayThrow; Locals.Threads = threads;
             try
             {
                 while (true)
@@ -258,7 +258,7 @@ internal sealed class WasmModule
                     }
                 }
             }
-            finally { Locals.MayThrow = m0; Locals.Threads = t0; Locals.StackPointer = s0; }
+            finally { Locals.MayThrow = m0; Locals.Threads = t0; }
         });
         if (!failures.IsEmpty) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[failures.Keys.Min()]).Throw();
     }
@@ -270,9 +270,8 @@ internal sealed class WasmModule
         if (validate) Validate("before optimization");
         if (optimize)
         {
-            // (the forwarders, the merge of identical bodies and the inlining are the middle end's: IL/Opt, before the
-            // module is translated; the frame promotion still copies callees given a frame's address, FrameInline.cs)
-            FrameInline.Module = this;
+            // (the forwarders, the merge of identical bodies, the inlining and the frame promotion are the middle end's:
+            // IL/Opt, before the module is translated)
             EachFunction(f => { ConstBranches.Run(f); Peephole.Run(f); });
             Step("const branches, peephole");
             if (!s_noInitChecks) EachFunction(f => InitChecks.Run(f));
@@ -283,14 +282,13 @@ internal sealed class WasmModule
             {
                 Locals.MayThrow = ComputeMayThrow();
                 Locals.Threads = UsesThreads;
-                Locals.StackPointer = StackPointer;
                 var loopNonNull = Functions.FirstOrDefault(f => f.Name == "rt.nonnull");
                 try
                 {
                     foreach (var f in Functions)
                     {
                         if (f.IsImport) continue;
-                        try { if (Locals.PromoteFrame(f)) Peephole.Run(f); Locals.Run(f); }
+                        try { Locals.Run(f); }
                         catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
                         // (the constants a generic method's locals hold once its type arguments are known and
                         // Unsafe.SizeOf<T> went in: the compares on them fold, and the second round can inline what is left)
@@ -300,33 +298,14 @@ internal sealed class WasmModule
                     }
                 }
                 finally { Locals.MayThrow = null; }
-                Step("locals, frames, const locals, loops");
+                Step("locals, const locals, loops");
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH") != "1")
                     Fresh.Run(Functions, Functions.FirstOrDefault(f => f.Name.StartsWith("Il2Native.Runtime.Rt.AllocObject(")));
                 Step("fresh");
-                // (the inliner's later rounds and the releases written out are the middle end's, IL/Opt: what they put
-                // into a function had the passes above)
+                // (the inliner's later rounds, the releases written out and the frames' second round are the middle end's,
+                // IL/Opt: what they put into a function had the passes above)
                 var mayThrow = ComputeMayThrow();
-                {
-                    var nn = Functions.FirstOrDefault(f => f.Name == "rt.nonnull");
-                    Locals.MayThrow = mayThrow;
-                    try
-                    {
-                        // (and the frames once more: a function whose own frame went in the first round can go into
-                        // its callers now, and their struct values stay in locals in turn)
-                        foreach (var f in Functions)
-                        {
-                            if (f.IsImport) continue;
-                            bool promoted = Locals.PromoteFrame(f);
-                            if (!promoted) continue;
-                            Peephole.Run(f);
-                            if (nn != null) NullChecks.Run(f, nn);
-                            Locals.Run(f);
-                        }
-                    }
-                    finally { Locals.MayThrow = null; }
-                }
-                Step("frames, locals again");
+                Step("locals again");
                 // (the checks of a type's initialization that the inlined bodies brought next to the caller's own)
                 if (!s_noInitChecks) foreach (var f in Functions) if (!f.IsImport && InitChecks.Run(f)) Peephole.Run(f);
                 Step("init checks again");

@@ -197,6 +197,42 @@ public static class Graph
         return repl.Count > 0;
     }
 
+    /// <summary>A variable stored once, where that store comes before every read of it (it dominates them): each read is
+    /// the value stored (the value's node dominates the store, so it dominates the read too, and no other store can
+    /// come between). A read in a catch that the store is not in keeps the variable: the exception may have left the
+    /// try between the value and its store, where the variable still held what it held before. The passes that follow
+    /// an address or an object through the variables lowering writes (FrameSlots, Fresh, the loops' loads) see the
+    /// value itself. Returns whether anything changed; the stores no read is left for are RemoveDead's.</summary>
+    public static bool SingleStores(Body body, Dictionary<Block, Block>? idom = null)
+    {
+        var store = new Dictionary<long, Node?>();
+        var at = new Dictionary<Node, int>();
+        foreach (var b in body.Blocks)
+            for (int i = 0; i < b.Code.Count; i++)
+                if (b.Code[i] is { Op: Opc.VarSt } n) { store[n.I] = store.ContainsKey(n.I) ? null : n; at[n] = i; }
+        if (!store.Values.Any(s => s != null)) return false;
+        idom ??= Dominators(body);
+        var repl = new Dictionary<Node, Node>();
+        foreach (var b in body.Blocks)
+        {
+            if (!idom.ContainsKey(b)) continue;
+            for (int i = 0; i < b.Code.Count; i++)
+            {
+                var n = b.Code[i];
+                if (n.Op != Opc.VarLd || store.GetValueOrDefault(n.I) is not { } s || !idom.ContainsKey(s.Block)) continue;
+                if (s.Block == b ? at[s] > i : !Dominates(idom, s.Block, b)) continue;
+                bool caught = false;
+                for (var r = b.Region; r != null && !caught; r = r.Parent) caught = r.Kind == RegionKind.Catch && !r.Contains(s.Block.Region);
+                if (caught) continue;
+                repl[n] = s.A[0];
+            }
+        }
+        if (repl.Count == 0) return false;
+        foreach (var b in body.Blocks) b.Code.RemoveAll(repl.ContainsKey);
+        ReplaceUses(body, repl);
+        return true;
+    }
+
     /// <summary>Every operand that names from names to instead.</summary>
     public static void ReplaceUses(Body body, Node from, Node to)
     {

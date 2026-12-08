@@ -74,6 +74,22 @@ static class LowPasses
         }
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
         Step("share constants");
+        MemoryAndLoops(m, Step);
+    }
+
+    /// <summary>The passes over memory and loops, on the bodies the interprocedural passes left (in the order the back end
+    /// ran them on its instructions before they moved here): the frames' slots in variables, then once more (what went
+    /// into a function in the first round may now go into its callers, and their struct values stay in variables in turn).</summary>
+    static void MemoryAndLoops(LowModule m, Action<string> step)
+    {
+        var promoted = FrameSlots.Run(m, Graph.MayThrow(m));
+        // (the constants a struct's fields hold once they are variables: the compares on them fold)
+        if (!s_noConstLocals)
+            foreach (var f in promoted)
+                if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); }
+        step("frame slots");
+        FrameSlots.Run(m, Graph.MayThrow(m));
+        step("frame slots again");
     }
 
     static void Verify(LowModule m, string when)
