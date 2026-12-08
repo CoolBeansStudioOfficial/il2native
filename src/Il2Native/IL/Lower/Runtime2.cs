@@ -1081,7 +1081,12 @@ public sealed partial class IlCompiler
     static readonly bool s_noSameArrayMove = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SAME_ARRAY_MOVE") == "1";
     readonly Dictionary<string, LowFunction> _arrayFns = new();
     /// <summary>IL2NATIVE_NO_CLEAR_IN_ORDER=1: Array.Clear of references releases them all before the zeros (as before).</summary>
-    static readonly bool s_noClearInOrder = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLEAR_IN_ORDER") == "1";
+    /// (IL2NATIVE_CLEAR_IN_ORDER_BREAK=1, the SPEC 7 twin, is the same: that order is the rule broken; f1005)
+    static readonly bool s_noClearInOrder = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLEAR_IN_ORDER") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_CLEAR_IN_ORDER_BREAK") == "1";
+    /// <summary>IL2NATIVE_SAME_ARRAY_MOVE_BREAK=1 (SPEC 7 twin, the rule broken): a move to the left within one array counts the
+    /// ends the other way round (the overwritten slots retained, the vacated ones released; f1005 fails).</summary>
+    static readonly bool s_sameArrayMoveBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SAME_ARRAY_MOVE_BREAK") == "1";
 
     /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear, assign.</summary>
     internal LowFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, kind switch
@@ -1172,8 +1177,8 @@ public sealed partial class IlCompiler
                                     {
                                         // (to the left: [d, d + k) overwritten, [d + n, s + n) vacated)
                                         e.Get(3); e.Get(4); e.Op(LOp.I32Add); e.Set(ix);
-                                        Elem(e, 0, ix, es, d); e.Get(ab); e.Call(Rt.Range(et, true));
-                                        Elem(e, 2, 3, es, d); e.Get(ab); e.Call(Rt.Range(et, false));
+                                        Elem(e, 0, ix, es, d); e.Get(ab); e.Call(Rt.Range(et, !s_sameArrayMoveBreak));
+                                        Elem(e, 2, 3, es, d); e.Get(ab); e.Call(Rt.Range(et, s_sameArrayMoveBreak));
                                     }
                                     e.Else();
                                     {

@@ -17,6 +17,9 @@ public static class Forwards
     public static readonly bool NoMerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGE") == "1";
     /// <summary>IL2NATIVE_NO_FORWARD_PURE=1: a function that only passes its arguments on stays a function of its own.</summary>
     public static readonly bool NoForwardPure = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_PURE") == "1";
+    /// <summary>IL2NATIVE_MERGE_BREAK=1 (SPEC 7 twin, f1004, the rule broken): a body's key leaves its constants out, so
+    /// bodies that differ only in a constant merge.</summary>
+    public static readonly bool MergeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_MERGE_BREAK") == "1";
 
     /// <summary>Every call of a forwarder names the function at the end of its chain of forwarders.</summary>
     public static void ResolveForwards(LowModule m)
@@ -260,7 +263,7 @@ public static class BodyKey
         void Node(Node n)
         {
             o(-8); o((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
-            o(n.I); o(BitConverter.DoubleToInt64Bits(n.D));
+            if (!(Forwards.MergeBreak && n.Op == Opc.Const)) { o(n.I); o(BitConverter.DoubleToInt64Bits(n.D)); }
             o(n.X == null ? 0 : symbols.Of(n.X));
             if (n.Scope != 0) { o(-9); o(n.Scope); }
             if (framed && n.Pos >= 0) { o(-10); o(n.Pos); }
