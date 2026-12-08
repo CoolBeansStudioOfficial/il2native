@@ -338,8 +338,12 @@ public static class Plan
     }
 
     /// <summary>IL2NATIVE_NO_REPLACEABLE_KEEP=1: a returned address into an object read from a field, an element or a static
-    /// gets no keeper (the caller keeps only the holder, which may replace the object while the address lives).</summary>
-    static readonly bool s_noReplaceableKeep = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REPLACEABLE_KEEP") == "1";
+    /// gets no keeper (the caller keeps only the holder, which may replace the object while the address lives).
+    /// IL2NATIVE_REPLACEABLE_KEEP_BREAK=1, the break twin, is the same: no read is replaceable, neither for the callee's keeper
+    /// nor for the caller's reload, and f981's span reads the array its list let go. (Unlike most NO_ switches, the "off" here
+    /// is not sound: it is the rule before the fix.)</summary>
+    static readonly bool s_noReplaceableKeep = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REPLACEABLE_KEEP") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_REPLACEABLE_KEEP_BREAK") == "1";
 
     /// <summary>A reference read from a place its holder may write again: a field that is not init-only (or one
     /// of an object read so itself), an array element, a byref's target, a static that is not Persistent. An address
