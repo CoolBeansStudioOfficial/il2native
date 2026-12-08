@@ -1428,7 +1428,7 @@ public static class Plan
                         // not in it, and a release of it here would release a value never made, BigInteger's span ctor)
                         // (an out parameter's take is not a base of a read before it in its own block: the call's own
                         // operand, the address it is taken with)
-                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = vb.Where(x => (x.Block == null || Reaches(x.Block, b)) && !(x.Block == b && IsOutTake(x) && b.Code.IndexOf(x) > b.Code.IndexOf(n))).OrderBy(x => x.Id).ToList(); }
+                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = vb.Where(x => (x.Block == null || Reaches(x.Block, b)) && !(x.Block == b && (IsOutTake(x) || !InCycle(b)) && b.Code.IndexOf(x) > b.Code.IndexOf(n))).OrderBy(x => x.Id).ToList(); }
                         else if (Ownership.Derives(n) && !IsInserted(n))
                             foreach (var a in n.A)
                             {
@@ -1470,6 +1470,14 @@ public static class Plan
                 _reachedFrom[to] = set;
             }
             return set.Contains(from);
+        }
+
+        /// <summary>b reaches itself again (a loop): a value made later in b can be in a variable read earlier in b.</summary>
+        bool InCycle(Block b)
+        {
+            if (_flowPreds == null && _body.Blocks.Count > 1) Reaches(_body.Blocks[0] == b ? _body.Blocks[1] : _body.Blocks[0], b);
+            foreach (var p in _flowPreds?.GetValueOrDefault(b) ?? []) if (Reaches(b, p)) return true;
+            return false;
         }
 
         bool SetBases(Node n, List<Node> l)
