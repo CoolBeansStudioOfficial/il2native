@@ -121,7 +121,8 @@ static partial class NoDialogs
 ///   prog Programs|FrameworkPrograms|CyclePrograms|ThreadPrograms name   one program, as the serial run runs it
 ///   group name                                                            one group of checks that are no program
 ///   rt name                                                               one of RuntimePrograms (both builds), or r00 (the exports)
-/// Its output (stderr too) ends with "\u0001end passed failed ms peak-MB" (the process's peak working set so far). The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
+/// Its output (stderr too) ends with "\u0001end passed failed ms peak-MB" (the process's peak working set so far); every 2 s
+/// a line "\u0001mem MB" (its working set) comes between. The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
 static class Worker
 {
     static readonly Dictionary<string, Action<Checks>> s_groups = new()
@@ -140,6 +141,8 @@ static class Worker
     public static int Loop(TextReader jobs)
     {
         Console.SetError(Console.Out);
+        // (the process's working set every 2 s, "\u0001mem MB", so that the runner knows what a running job has taken already)
+        using var memTimer = new System.Threading.Timer(_ => Console.WriteLine($"\u0001mem {Environment.WorkingSet >> 20}"), null, 2000, 2000);
         string? line;
         while ((line = jobs.ReadLine()) != null)
         {
