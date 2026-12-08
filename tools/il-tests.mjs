@@ -285,7 +285,7 @@ function end() {
   mkdirSync(dirname(timesFile), { recursive: true });
   writeFileSync(timesFile, JSON.stringify(newTimes, null, 0));
   for (const r of all) if (r.job.heavy && r.peak) peaks[r.job.key] = r.peak;
-  if (workerPeak) peaks.worker = workerPeak;
+  if (workerPeak && all.length >= 200) peaks.worker = workerPeak;   // (a small run's workers say little of a full run's)
   writeFileSync(peaksFile, JSON.stringify(peaks, null, 0));
   const heavies = all.filter((r) => r.job.heavy).map((r) => `${r.job.key} ${(r.ms / 1000).toFixed(0)} s ${r.peak ?? '?'} MB`);
   if (heavies.length) console.log('heavy jobs: ' + heavies.join(', '));
