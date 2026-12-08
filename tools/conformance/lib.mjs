@@ -139,7 +139,7 @@ async function warmIlSdk(work) {
   if (r.code !== 0) console.log(`  (restoring the IL SDK alone failed: ${(r.stdout + r.stderr).trim().split('\n').slice(-2).join(' ')})`);
 }
 
-export async function msbuildAll(work, par, name, paths, relOf, batch = 400) {
+export async function msbuildAll(work, par, name, paths, relOf, batch = 400, extra = []) {
   // (in batches: one msbuild over thousands of projects grows past the memory of a small machine and dies quietly)
   await warmIlSdk(work);
   const errors = {};
@@ -148,7 +148,7 @@ export async function msbuildAll(work, par, name, paths, relOf, batch = 400) {
     const part = paths.slice(at, at + batch);
     const proj = join(work, name);
     writeFileSync(proj, `<Project>\n  <ItemGroup>\n${part.map((p) => `    <P Include="${p}" />`).join('\n')}\n  </ItemGroup>\n  <Target Name="Restore"><MSBuild Projects="@(P)" Targets="Restore" BuildInParallel="true" ContinueOnError="true" /></Target>\n  <Target Name="Build"><MSBuild Projects="@(P)" Targets="Build" BuildInParallel="true" ContinueOnError="true" Properties="Configuration=Release" /></Target>\n</Project>\n`);
-    const r = await run('dotnet', ['msbuild', proj, '-restore', '-t:Build', '-p:Configuration=Release', `-m:${Math.max(par, 2)}`, '-v:q', '-nologo', '-clp:NoSummary', '-nodeReuse:false'], { cwd: work, timeout: 2 * 3_600_000, maxOutput: 64 << 20 });
+    const r = await run('dotnet', ['msbuild', proj, '-restore', '-t:Build', '-p:Configuration=Release', `-m:${Math.max(par, 2)}`, '-v:q', '-nologo', '-clp:NoSummary', '-nodeReuse:false', ...extra], { cwd: work, timeout: 2 * 3_600_000, maxOutput: 64 << 20 });
     log.push(`== batch ${at}..${at + part.length} exit ${r.code}${r.timedOut ? ' (timed out)' : ''}\n` + r.stdout + r.stderr);
     for (const line of (r.stdout + r.stderr).split(/\r?\n/)) {
       const m = / error [^:]*:.*\[([^\]]+\.(?:cs|il)proj)[^\]]*\]$/.exec(line) ?? /: error [^[]*\[([^\]]+\.(?:cs|il)proj)/.exec(line);
