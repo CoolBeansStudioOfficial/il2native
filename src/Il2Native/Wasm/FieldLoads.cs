@@ -183,6 +183,8 @@ internal sealed class FieldHoist(int count)
 /// </summary>
 static class FieldLoads
 {
+    /// <summary>The Ref of a load that reads the length of an array or a string (an array's length never changes).</summary>
+    public static readonly object Length = new();
     static readonly bool s_debug = Environment.GetEnvironmentVariable("IL2NATIVE_FIELD_HOIST_DEBUG") == "1";
     static readonly bool s_noLength = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LENGTH_HOIST") == "1";
     internal static int Hoisted, HoistedLengths, Guarded;
@@ -260,7 +262,7 @@ static class FieldLoads
         {
             var x = b[i];
             if (x.Op == Op.Loop) anyLoop = true;
-            else if (x.Ref != null && IsLoad(x.Op) && (x.Ref is FieldTag || ReferenceEquals(x.Ref, Loops.Length))) anyLoad = true;
+            else if (x.Ref != null && IsLoad(x.Op) && (x.Ref is FieldTag || ReferenceEquals(x.Ref, FieldLoads.Length))) anyLoad = true;
         }
         if (!anyLoop || !anyLoad) return false;
         // end: of the block that opens at an index; opener: of the block an `end` or an `else` belongs to
@@ -389,7 +391,7 @@ static class FieldLoads
                 if (x.Op == Op.End) { if (b[opener[i]].Op == Op.If) ifs--; continue; }
                 if (i < l + 2 || x.Ref == null || !IsLoad(x.Op)) continue;
                 var tag = x.Ref as FieldTag;
-                bool length = tag == null && ReferenceEquals(x.Ref, Loops.Length);
+                bool length = tag == null && ReferenceEquals(x.Ref, FieldLoads.Length);
                 if (tag == null && !(length && !s_noLength)) continue;
                 if (replace != null && replace.ContainsKey(i)) continue;
                 // the address: a local read as it is, or with its null check's call between
@@ -518,7 +520,7 @@ static class FieldLoads
         var b = f.Body;
         int n = b.Count;
         int cands = 0;
-        for (int i = 0; i < n && cands < 2; i++) if (b[i].Ref != null && IsLoad(b[i].Op) && (b[i].Ref is FieldTag || ReferenceEquals(b[i].Ref, Loops.Length))) cands++;
+        for (int i = 0; i < n && cands < 2; i++) if (b[i].Ref != null && IsLoad(b[i].Op) && (b[i].Ref is FieldTag || ReferenceEquals(b[i].Ref, FieldLoads.Length))) cands++;
         if (cands < 2) return false;
         var avail = new List<Avail>();
         var copies = new List<(int local, int root, int seq)>();
@@ -591,7 +593,7 @@ static class FieldLoads
             }
             if (x.Ref == null || !IsLoad(x.Op)) continue;
             var tag = x.Ref as FieldTag;
-            if (tag == null && !ReferenceEquals(x.Ref, Loops.Length)) continue;
+            if (tag == null && !ReferenceEquals(x.Ref, FieldLoads.Length)) continue;
             if (tag == null && s_noLength) continue;
             int t, form;
             if (i >= 1 && b[i - 1].Op == Op.LocalGet) { t = (int)b[i - 1].Imm; form = 1; }

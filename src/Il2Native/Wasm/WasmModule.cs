@@ -176,7 +176,6 @@ internal sealed class WasmModule
     public WasmGlobal? StackPointer;
     /// <summary>The lowest address of the running thread's stack (Frames.cs).</summary>
     public WasmGlobal? StackLo;
-    static readonly bool s_noLoops = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOPS") == "1";
 
     /// <summary>The calls the compiler inlined whose method is a frame of a stack trace (IL/Opt/Inliner.cs): the scope the call
     /// was in (0: the function's own code), the method, and the call's source position. An instruction's Inl names
@@ -282,7 +281,6 @@ internal sealed class WasmModule
             {
                 Locals.MayThrow = ComputeMayThrow();
                 Locals.Threads = UsesThreads;
-                var loopNonNull = Functions.FirstOrDefault(f => f.Name == "rt.nonnull");
                 try
                 {
                     foreach (var f in Functions)
@@ -293,8 +291,8 @@ internal sealed class WasmModule
                         // (the constants a generic method's locals hold once its type arguments are known and
                         // Unsafe.SizeOf<T> went in: the compares on them fold, and the second round can inline what is left)
                         if (!s_noConstLocals && ConstBranches.ConstLocals(f)) { Peephole.Run(f); ConstBranches.Run(f); Peephole.Run(f); Locals.Run(f); }
-                        // (the index checks a loop's own condition has made: on the tidied body, where they are told)
-                        if (!s_noLoops && Loops.Run(f, loopNonNull)) { Peephole.Run(f); Locals.Run(f); }
+                        // (the index checks a loop's own condition has made are the middle end's: IL/Ir/BoundsFacts.cs, on
+                        // the high stage, which proves an access in range before lowering writes its check)
                     }
                 }
                 finally { Locals.MayThrow = null; }
