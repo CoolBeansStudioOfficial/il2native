@@ -72,6 +72,7 @@ public static class LoweringCalls
         ("Il2Native.Runtime", "DynLayout", "CtxLayout"),
         ("Il2Native.Runtime", "DynLayout", "FieldAddress"),
         ("Il2Native.Runtime", "DynLayout", "InstanceSize"),
+        ("Il2Native.Runtime", "DynLayout", "MadeInstanceFor"),
         ("Il2Native.Runtime", "DynLayout", "ReleaseFields"),
         ("Il2Native.Runtime", "DynLayout", "RetainFields"),
         ("Il2Native.Runtime", "DynLayout", "StaticAddress"),
