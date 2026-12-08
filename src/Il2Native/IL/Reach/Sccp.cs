@@ -91,6 +91,7 @@ public interface ISccpOracle
 /// and each static call that is pure under its constant arguments.</summary>
 public sealed class Sccp
 {
+    static readonly bool s_phiBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SCCP_PHI_BREAK") == "1";
     readonly Body _body;
     readonly ISccpOracle _oracle;
     readonly Dictionary<Node, Val> _val;
@@ -490,7 +491,13 @@ public sealed class Sccp
                 var b = _blockOf[n];
                 var v = Val.Top;
                 for (int i = 0; i < n.A.Length; i++)
-                    if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b))) v = Val.Meet(v, Operand(n, i));
+                    if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b)))
+                    {
+                        v = Val.Meet(v, Operand(n, i));
+                        // (the rule's break twin, IL2NATIVE_SCCP_PHI_BREAK=1: the first executable edge's value is the phi's, the others
+                        // not met, SPEC 7; f930)
+                        if (s_phiBreak && v.State != Val.S.Top) break;
+                    }
                 return v;
             }
             case Opc.Bin: return Bin(n, A(0), A(1));

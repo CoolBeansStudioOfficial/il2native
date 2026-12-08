@@ -20,12 +20,15 @@ namespace Il2Native.IL.Ir;
 /// loop, as NativeAOT's do, in place of two calls (the stub, then the implementation). Only calls of a number or nothing
 /// are rewritten (the join's phi of a number needs no counts), whose arguments are numbers and objects (no struct), outside
 /// filters, where every implementation is a method with a body small enough that the inliner will take it (a call that
-/// stays a call gains the stub's call, but grows the code). IL2NATIVE_NO_GUARDED_DEVIRT=1: none.
+/// stays a call gains the stub's call, but grows the code). IL2NATIVE_NO_GUARDED_DEVIRT=1: none. IL2NATIVE_GUARDED_DEVIRT_BREAK=1
+/// (the rule's break twin, SPEC 7): each arm calls the first class's implementation whatever class its test showed, so the
+/// objects of the other classes run the wrong method (f928).
 /// </summary>
 static class GuardedDevirt
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GUARDED_DEVIRT") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_TRACE") == "1";
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_BREAK") == "1";
     public const int MaxTargets = 4;
     const int MaxSitesPerBody = 16;
 
@@ -239,7 +242,7 @@ static class GuardedDevirt
                 if (recv2 != null && ReferenceEquals(x, recv2) && !ReferenceEquals(recv2, recv)) { map[x] = recv; armValues[x].Add(recv); continue; }
                 var c = Copy(body, x, d);
                 for (int j = 0; j < c.A.Length; j++) if (map.TryGetValue(c.A[j], out var m)) c.A[j] = m;
-                if (ReferenceEquals(x, call)) { c.X = targets[i].Impl; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
+                if (ReferenceEquals(x, call)) { c.X = targets[s_break ? 0 : i].Impl; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
                 else if (second != null && ReferenceEquals(x, second)) { c.X = sol.GuardImpl(targets[i].Type, (MethodDesc)second.X!)!; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
                 map[x] = c;
                 d.Code.Add(c);
