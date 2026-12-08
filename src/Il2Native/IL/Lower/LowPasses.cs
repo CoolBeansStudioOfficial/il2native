@@ -75,6 +75,34 @@ static class LowPasses
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
         Step("share constants");
         MemoryAndLoops(m, Step);
+        Checks(m, Step);
+    }
+
+    /// <summary>The checks the code has already made, taken out (in the order the back end ran them on its instructions
+    /// before they moved here): a type's initialization and a null check that follow another on every path, then once
+    /// more on the final bodies, the null checks left written out where they run often, and a load repeated across
+    /// stores to other bytes.</summary>
+    static void Checks(LowModule m, Action<string> step)
+    {
+        foreach (var f in Bodies(m)) InitChecks.Run(f);
+        foreach (var f in Bodies(m)) NullChecks.Run(f);
+        step("init checks, null checks");
+        // (the checks of a type's initialization that the passes since brought next to each other)
+        foreach (var f in Bodies(m)) InitChecks.Run(f);
+        step("init checks again");
+        foreach (var f in Bodies(m)) NullChecks.Run(f);
+        // the checks left, written out where they run often (IL2NATIVE_NO_NONNULL_INLINE=1: as calls, for measuring)
+        NullChecks.ExpandAll(m);
+        step("null checks again");
+        // (a load repeated across stores to other bytes of the same object: after the float stores. FloatStores still
+        // runs in the back end, after this: until it comes before, floats are left alone, SameBaseLoads.cs)
+        foreach (var f in Bodies(m)) SameBaseLoads.Run(f, floats: false);
+        step("same base loads");
+    }
+
+    static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)
+    {
+        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && !f.IsImport) yield return f;
     }
 
     /// <summary>The passes over memory and loops, on the bodies the interprocedural passes left (in the order the back end

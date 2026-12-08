@@ -206,7 +206,6 @@ internal sealed class WasmModule
     }
 
     static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_LOCALS") == "1";
-    static readonly bool s_noInitChecks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INIT_CHECKS") == "1";
 
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
     readonly System.Diagnostics.Stopwatch _encClock = new();
@@ -273,10 +272,8 @@ internal sealed class WasmModule
             // IL/Opt, before the module is translated)
             EachFunction(f => { ConstBranches.Run(f); Peephole.Run(f); });
             Step("const branches, peephole");
-            if (!s_noInitChecks) EachFunction(f => InitChecks.Run(f));
-            if (Functions.FirstOrDefault(f => f.Name == "rt.nonnull") is { } nonNull && Environment.GetEnvironmentVariable("IL2NATIVE_NO_NULL_CHECKS") != "1")
-                foreach (var f in Functions) if (!f.IsImport) NullChecks.Run(f, nonNull);
-            Step("init checks, null checks");
+            // (the checks of a type's initialization and the null checks that follow another are the middle end's:
+            // IL/Opt/InitChecks.cs, NullChecks.cs)
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCALS") != "1")
             {
                 Locals.MayThrow = ComputeMayThrow();
@@ -301,9 +298,6 @@ internal sealed class WasmModule
                 // second round are the middle end's, IL/Opt: what they put into a function had the passes above)
                 var mayThrow = ComputeMayThrow();
                 Step("locals again");
-                // (the checks of a type's initialization that the inlined bodies brought next to the caller's own)
-                if (!s_noInitChecks) foreach (var f in Functions) if (!f.IsImport && InitChecks.Run(f)) Peephole.Run(f);
-                Step("init checks again");
                 // the copies and fills of constant size that are left become loads and stores
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_BLOCKS") != "1")
                 {
@@ -334,35 +328,20 @@ internal sealed class WasmModule
                     if (Environment.GetEnvironmentVariable("IL2NATIVE_FIELD_HOIST_STATS") == "1") Console.Error.WriteLine($"field hoist: {FieldLoads.Hoisted} fields and {FieldLoads.HoistedLengths} lengths read before a loop ({FieldLoads.Guarded} loops with reads behind a copy of their test), {FieldLoads.Reused} loads a second time, {FieldHoist.Count} fields with a number");
                 }
                 Step("field loads");
-                // (and the null checks once more, on the final bodies: the passes since the first round made the shapes it
-                // knows of checks it did not see then, a loop's second and third check of a local that does not change)
-                if (Functions.FirstOrDefault(f => f.Name == "rt.nonnull") is { } nn2 && Environment.GetEnvironmentVariable("IL2NATIVE_NO_NULL_CHECKS") != "1")
-                {
-                    foreach (var f in Functions) if (!f.IsImport) { int before = f.Body.Count; NullChecks.Run(f, nn2); if (f.Body.Count != before) Peephole.Run(f); }
-                    // the checks left, written out where they are (IL2NATIVE_NO_NONNULL_INLINE=1: as calls, for measuring)
-                    if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_NONNULL_INLINE") != "1" && Functions.FirstOrDefault(f => f.Name == "Il2Native.Runtime.ThrowHelpers.NullReference()") is { } thr)
-                    {
-                        // (in loops, and in what loops call, to two calls deep: IL2NATIVE_NONNULL_DEPTH)
-                        var hot = NullChecks.CalledFromLoops(Functions, int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_NONNULL_DEPTH"), out var dd) ? dd : 2);
-                        // (a generic family's members alike: one hot, all, so that they stay one body: ShareConstants)
-                        var hotFamilies = hot.Where(f => f.Family != null).Select(f => f.Family!).ToHashSet();
-                        if (hotFamilies.Count > 0) foreach (var f in Functions) if (f.Family != null && hotFamilies.Contains(f.Family)) hot.Add(f);
-                        foreach (var f in Functions) if (!f.IsImport && f != nn2) NullChecks.Expand(f, nn2, thr, hot.Contains(f));
-                    }
-                }
+                // (the null checks once more, and those left written out where they run often, are the middle end's:
+                // IL/Opt/NullChecks.cs)
             }
             else if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_BLOCKS") != "1")
                 foreach (var f in Functions) if (!f.IsImport && SmallBlocks.Run(f)) Peephole.Run(f);
             // (the loads' field tags and the loops' sets have done their work: bodies that differ only there are the same)
             if (FieldHoist != null) { foreach (var f in Functions) if (!f.IsImport) FieldLoads.Strip(f); FieldHoist = null; }
-            Step("null checks again");
+            Step("field loads strip");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_IF_CONVERT") != "1") EachFunction(f => IfConvert.Run(f));
             Step("if convert");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_COPIES") != "1") SmallBlocks.Variable(this);
             Step("small copies");
             if (Canon != null) FloatStores.Run(Functions, Canon);
-            // (a load repeated across stores to other bytes of the same object: after the NaN tests are in)
-            EachFunction(f => SameBaseLoads.Run(f));
+            // (a load repeated across stores to other bytes of the same object is the middle end's: IL/Opt/SameBaseLoads.cs)
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_NORETURN") != "1") NoReturn.Run(Functions);
             // (the calls of a count's other path, outside the loop that counts: ColdExits.cs)
             EachFunction(f => ColdExits.Run(f));
