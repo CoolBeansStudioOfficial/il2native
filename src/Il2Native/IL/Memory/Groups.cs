@@ -102,9 +102,12 @@ public static class Groups
     public static readonly bool NoStaticKeeps = Flag("IL2NATIVE_NO_STATIC_KEEPS");
     /// <summary>IL2NATIVE_STATIC_KEEPS_BREAK=1 takes every static method as keeping its first object argument in, body unread (f977 leaks).</summary>
     public static readonly bool StaticKeepsBreak = Flag("IL2NATIVE_STATIC_KEEPS_BREAK");
-    public static readonly bool DownBreak = Flag("IL2NATIVE_DOWN_BREAK");
-    public static readonly bool FreshBreak = Flag("IL2NATIVE_FRESH_BREAK");
-    public static readonly bool IsoBreak = Flag("IL2NATIVE_ISO_BREAK");
+    /// <summary>IL2NATIVE_CHAIN_PROOFS_BREAK=1 (SPEC 7 twin of IL2NATIVE_NO_CHAIN_PROOFS): the down, fresh and iso proofs all
+    /// broken at once.</summary>
+    public static readonly bool ChainProofsBreak = Flag("IL2NATIVE_CHAIN_PROOFS_BREAK");
+    public static readonly bool DownBreak = ChainProofsBreak || Flag("IL2NATIVE_DOWN_BREAK");
+    public static readonly bool FreshBreak = ChainProofsBreak || Flag("IL2NATIVE_FRESH_BREAK");
+    public static readonly bool IsoBreak = ChainProofsBreak || Flag("IL2NATIVE_ISO_BREAK");
 
     /// <summary>The program's groups (null: not computed: the type sets were not solved this round, or switched off).</summary>
     public static GroupFacts? Of(ProgramSolution sol) => sol.GroupFacts;
