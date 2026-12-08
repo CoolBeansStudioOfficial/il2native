@@ -703,7 +703,7 @@ public sealed partial class IlCompiler
         foreach (var a in m.Instantiation) Reflectable(a);
         if (m.IsGenericMethodDefinition) foreach (var gp in m.Instantiation) if (gp is GenericParameterDesc gpd) _gpMethod[gpd] = m;
         LowFunction? thunk = null;
-        if (!s_noMethodThunks && RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic))
+        if (MethodThunkable(m))
         {
             if (!_methodThunks.TryGetValue(m, out thunk) && InvokerReached("RuntimeMethodInfo", "InternalInvoke")) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
         }
@@ -712,14 +712,22 @@ public sealed partial class IlCompiler
         return new MethodRecord(m, m.GetName(), pi, ret, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
     }
 
+    static bool CtorThunkable(MethodDesc c) => !c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+            && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate;
+    static bool MethodThunkable(MethodDesc m) => !s_noMethodThunks && RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic);
+
+    // (the scanner's rule for the thunks: IL2NATIVE_NO_SCAN_THUNKS=1, none, and lowering's thunks are misses the engine resumes for)
+    static readonly bool s_noScanThunks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_THUNKS") == "1";
+    MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(MethodDesc m)
+        => s_noScanThunks || m.IsStaticConstructor ? null : m.IsConstructor ? (CtorThunkable(m) ? ReflectionThunk.ForCtor(m) : null) : MethodThunkable(m) ? ReflectionThunk.ForMethod(m) : null;
+
     CtorRecord MakeCtor(MethodDesc c, EcmaMethod em)
     {
         Reflectable(c.OwningType);
         var pi = ParamInfoOf(c);
         foreach (var p in pi.Types) Reflectable(p);
         LowFunction? thunk = null;
-        if (!c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
-            && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate)
+        if (CtorThunkable(c))
         {
             if (!_ctorThunks.TryGetValue(c, out thunk) && InvokerReached("RuntimeConstructorInfo", "InternalInvoke"))
             {

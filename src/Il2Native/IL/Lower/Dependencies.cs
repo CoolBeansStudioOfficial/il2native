@@ -510,6 +510,9 @@ public sealed partial class IlCompiler
                 foreach (var (mn0, _, _, _) in c.FlowMisses)
                     if (mn0 is ConstructedNode { Type: var ut } && (!s_noLoweredConstructed || Il2Native.IL.Types.IlContext.IsUniversalTemplate(ut)) && univSeen.Add(ut)) univMade.Add(ut);
                 univMade.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
+                // (IL2NATIVE_DATAFLOW_MISSES=file: each lowered construction with the request that made it, for the scanner work)
+                if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } missFile)
+                    System.IO.File.AppendAllLines(missFile, c.FlowMisses.Select(x => $"{resume}\t{x.Node.GetType().Name}\t{x.Primary}\t{x.What}\t{x.By}\t{x.Node}".Replace('\n', ' ')));
                 // (a core method the generated code calls with arguments no seen call gives (IlCompiler.CoreCalled: a dynamic argument
                 // thunk's typeCode into Delegate.DynamicValueArgument) is a root of the same resume, so that the engine takes its
                 // arguments for any (f138: WidenedPrimitive's return folded to null from the seen calls' arguments, and the

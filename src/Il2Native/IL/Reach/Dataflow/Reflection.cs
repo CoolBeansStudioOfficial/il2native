@@ -569,6 +569,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         var invoker = why == "Activator" ? null : InvokerOf(m.IsConstructor);
         void Need(DepNode target) { if (invoker != null) sink.Conditional(invoker, target, why); else sink.Static(target, why); }
         if (!m.IsAbstract) Need(new MethodNode(m));
+        // (the record's invoke thunk, which lowering makes once the invoker is reached: marked with it, so lowering asks for nothing new)
+        if (invoker != null && _host.ReflectionThunkOf(m) is { } thunk) sink.Conditional(invoker, new MethodNode(thunk), why + " (its invoke thunk)");
         // (MethodHandle.GetFunctionPointer gives the method's own function, for a calli: the body is needed once it is marked too, Lower/MethodPointers.cs)
         if (!m.IsAbstract && invoker != null) foreach (var p in PointerGetters()) sink.Conditional(p, new MethodNode(m), why + " (its function pointer)");
         if (m.IsVirtual && !m.IsFinal && !m.OwningType.IsSealed()) Need(new SlotUseNode(m));

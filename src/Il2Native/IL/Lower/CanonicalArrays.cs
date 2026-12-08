@@ -197,13 +197,16 @@ public sealed partial class IlCompiler
 
     /// <summary>A creator whose rank is an argument: Array.CreateInstance with lengths as arrays or as two or three ints, Type.MakeArrayType(int)
     /// (any override); CreateInstance(Type, int) makes a vector and CreateInstanceFromArrayType's rank is its array type's (made by one of these).</summary>
+    static readonly bool s_anyMakeArrayType = Environment.GetEnvironmentVariable("IL2NATIVE_ANY_MAKE_ARRAY_TYPE") == "1";
     static bool RankTaking(MethodDesc m)
     {
         string name = m.GetName();
         if (name is not ("MakeArrayType" or "CreateInstance" or "GetType") || m.HasInstantiation) return false;
         var sig = m.Signature;
         if (name == "GetType") return IsTypeGetType(m);
-        if (name == "MakeArrayType") return sig.Length == 1;
+        // (Type.MakeArrayType(int) and its overrides: an instance method taking the rank, not a helper of the same name that takes a type
+        // (the compiler's own TypeSystemHelpers.MakeArrayType(TypeDesc) made every program that holds it make arrays of every rank))
+        if (name == "MakeArrayType") return sig.Length == 1 && (s_anyMakeArrayType || !sig.IsStatic && sig[0].IsWellKnownType(WellKnownType.Int32));
         if ( m.OwningType is not MetadataType mt || mt.GetName() != "Array" || mt.GetNamespace() != "System") return false;
         return sig.Length >= 2 && (sig[1] is ArrayType || sig.Length >= 3 && sig[1].IsWellKnownType(WellKnownType.Int32));
     }
