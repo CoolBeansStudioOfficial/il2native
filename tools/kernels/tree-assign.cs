@@ -5,7 +5,7 @@
 // `e.Kids.Add(Tree(e, ..))`: P.Tree counts it for the length of the call, so the list waits for its owner as the
 // node does when the first child joins, and Rt.LinkWaiting took (child, node) before (node, list): the child became
 // the node's owner and the list the top of the structure (Rt.WaitingTop; test 199).
-//   il2wasm tools/tree-assign.cs -o ta.wasm   then   node host/run.mjs ta.wasm
+//   il2wasm tools/kernels/tree-assign.cs -o ta.wasm   then   node host/run.mjs ta.wasm
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;

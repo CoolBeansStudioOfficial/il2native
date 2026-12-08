@@ -6,7 +6,7 @@
 // left over instead ("0 1": never finalized). With IL2WASM_DEADLOCK_DUMP=1 the hung runs say nothing (not a wait
 // for the runtime lock). Not looked into further: the read
 // that counts, the last release and the finalizer's hold are the runtime's (Limbo, rt.load_retain, rt.store_ref).
-//   il2wasm tools/thread-notes-hang.cs -o hang.wasm; node tools/stress.mjs hang.wasm --runs 400 --par 8 --timeout 20000
+//   il2wasm tools/kernels/thread-notes-hang.cs -o hang.wasm; node tools/stress.mjs hang.wasm --runs 400 --par 8 --timeout 20000
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;

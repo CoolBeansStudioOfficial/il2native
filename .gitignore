@@ -7,7 +7,4 @@ tests/out/
 !.claude/settings.json
 artifacts/
 emsdk-cache/
-
-.cgbin/
-/exp/
-/exp2/
+.local/
