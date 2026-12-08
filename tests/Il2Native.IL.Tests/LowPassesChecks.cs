@@ -27,6 +27,9 @@ static class LowPassesChecks
         c.Section("low passes: the counts' common case written out in loops");
         CountFastPaths(c);
         LowBackEndChecks.RunModule(c, () => { var (m, calls) = CountModule(); RcFastPaths.Run(m, threads: false); return (m, calls); });
+        c.Section("low passes: the releases that name their object's class");
+        LeafRelease(c);
+        LowBackEndChecks.RunModule(c, () => { var (m, calls) = LeafModule(); LeafReleases.Run(m); return (m, calls); });
     }
 
     static LowFunction Fn(LowModule m, string text, bool export = false)
@@ -562,5 +565,122 @@ static class LowPassesChecks
         c.True("the release of the last reference destroys in place", Calls(f, "rt.destroy").Count() == 1);
         c.True("the calls stay for the other cases, and the release after the loop is a call", Calls(f, "rt.retain").Count() == 1 && Calls(f, "rt.release").Count() == 2);
         c.True("rt.retain itself is left alone", !Calls(Get(m, "rt.retain"), "rt.retain").Any());
+    }
+
+    // ------------------------------------------------------------------ leaf releases
+
+    static (LowModule, List<(string, double[], string)>) LeafModule()
+    {
+        var m = new LowModule { UsesThreads = false };
+        Fn(m, """
+            func $rt.release (i32) -> ()
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = const 999
+              lo I32Store v0 v1 +4 align 2
+              ret
+            """);
+        Fn(m, """
+            func $Il2Native.Runtime.Rt.FreeObject (i32 i32) -> ()
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = arg 1
+              v2:i32 = const 55
+              lo I32Store v0 v2 +8 align 2
+              ret
+            """);
+        Fn(m, """
+            func $Il2Native.Runtime.Rt.FreeFixed (i32 i32) -> ()
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = arg 1
+              lo I32Store v0 v1 +8 align 2
+              ret
+            """);
+        // (the destruction of a leaf's object: it only frees it, a size of 10 bytes rounded to 12 for the fixed free)
+        var destroy = Fn(m, """
+            func $destroyLeaf (i32) -> ()
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = lo I32Load v0 +4 align 2
+              v2:i32 = const 10
+              call $Il2Native.Runtime.Rt.FreeObject v0 v2
+              ret
+            """);
+        destroy.Name = "destroy Leaf";
+        Fn(m, """
+            func $init (i32 i32) -> (i32)
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = arg 1
+              lo I32Store v0 v1 +0 align 2
+              v2:i32 = const 0
+              lo I32Store v0 v2 +4 align 2
+              lo I32Store v0 v2 +8 align 2
+              ret v2
+            """, export: true);
+        Fn(m, """
+            func $kill (i32 i32) -> (i32)
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = arg 1
+              v2:i32 = const 0
+              br b1
+            b1 in r0 preds(b0,b2):
+              v3:i32 = phi v2 v6
+              v4:i32 = lo I32LtS v3 v1
+              brif v4 b2 b3
+            b2 in r0 preds(b1):
+              call $rt.release v0
+              v7:i32 = const 1
+              v6:i32 = lo I32Add v3 v7
+              br b1
+            b3 in r0 preds(b1):
+              v8:i32 = lo I32Load v0 +4 align 2
+              v9:i32 = const 1000
+              v10:i32 = lo I32Mul v8 v9
+              v11:i32 = lo I32Load v0 +8 align 2
+              v12:i32 = lo I32Add v10 v11
+              v13:i32 = lo I32Load v0 +0 align 2
+              v14:i32 = const 1000000
+              v15:i32 = lo I32Mul v13 v14
+              v16:i32 = lo I32Add v12 v15
+              ret v16
+            """, export: true);
+        Fn(m, """
+            func $once (i32) -> (i32)
+            b0 in r0:
+              v0:i32 = arg 0
+              call $rt.release v0
+              v8:i32 = lo I32Load v0 +4 align 2
+              v9:i32 = const 1000
+              v10:i32 = lo I32Mul v8 v9
+              v11:i32 = lo I32Load v0 +8 align 2
+              v12:i32 = lo I32Add v10 v11
+              ret v12
+            """, export: true);
+        // (the releases name the class of type id 5: the call's I is the id plus one)
+        foreach (var f in m.Functions) if (f.Body != null) foreach (var n in f.Body.Nodes()) if (n.Op == Opc.Call && n.X is LowFunction { Name: "rt.release" }) n.I = 6;
+        m.ReleaseFn = Get(m, "rt.release");
+        m.FreeFn = Get(m, "Il2Native.Runtime.Rt.FreeObject");
+        m.FreeFixedFn = Get(m, "Il2Native.Runtime.Rt.FreeFixed");
+        m.LeafDestroy = id => id == 5 ? destroy : null;
+        // (a count of 3 released twice in the loop: 1 left; of 2: destroyed in place, the free of the fixed size; once,
+        // outside a loop: the class's release function, which calls the destruction)
+        return (m, [("init", [1024, 3], "0"), ("kill", [1024, 2], "1000000"), ("init", [2048, 2], "0"), ("kill", [2048, 2], "12"),
+            ("init", [4096, 1], "0"), ("once", [4096], "55"), ("init", [8192, -1], "0"), ("kill", [8192, 3], "-1000000"), ("kill", [0, 2], "0")]);
+    }
+
+    static void LeafRelease(Checks c)
+    {
+        var (m, _) = LeafModule();
+        var changed = LeafReleases.Run(m);
+        Valid(c, m, "leaf releases");
+        var kill = Get(m, "kill");
+        c.True("in a loop: the count's test and the destruction written out, its free of a known size the fixed one",
+            !Calls(kill, "rt.release").Any() && Calls(kill, "Il2Native.Runtime.Rt.FreeFixed").Count() == 1 && !Calls(kill, "destroy Leaf").Any());
+        c.True("outside a loop: the class's release function", Calls(Get(m, "once"), "rt.release of destroy Leaf").Count() == 1);
+        c.True("that function calls the destruction", Calls(Get(m, "rt.release of destroy Leaf"), "destroy Leaf").Count() == 1);
+        c.True("the changed functions", changed.SetEquals([kill, Get(m, "once")]));
     }
 }

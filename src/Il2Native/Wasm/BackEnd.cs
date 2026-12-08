@@ -90,8 +90,6 @@ internal sealed class LowTranslation
     public WasmFunction Fn(LowFunction f) =>
         Functions.TryGetValue(f, out var w) ? w : throw new InvalidOperationException($"function {f.Name} is not the module's");
 
-    WasmFunction? FnOrNull(LowFunction? f) => f == null ? null : Fn(f);
-
     public WasmGlobal Global(LowGlobal g) =>
         Globals.TryGetValue(g, out var w) ? w : throw new InvalidOperationException($"global {g.Name} is not the module's");
 
@@ -169,11 +167,6 @@ internal sealed class LowTranslation
         }
         if (m.StackPointer != null) w.StackPointer = t.Global(m.StackPointer);
         if (m.StackLo != null) w.StackLo = t.Global(m.StackLo);
-        w.ReleaseFn = t.FnOrNull(m.ReleaseFn);
-        w.FreeFn = t.FnOrNull(m.FreeFn);
-        w.FreeFixedFn = t.FnOrNull(m.FreeFixedFn);
-        if (m.LeafDestroy is { } leaf) w.LeafDestroy = id => t.FnOrNull(leaf(id));
-        if (m.FlatDestroy is { } flat) w.FlatDestroy = id => t.FnOrNull(flat(id));
         if (m.Canon is { } canon) w.Canon = d => t.Fn(canon(d));
         if (m.AfterOptimize is { } after) w.AfterOptimize = fns => after(fns.Where(t._back.ContainsKey).Select(f => t._back[f]));
 

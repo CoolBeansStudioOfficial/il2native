@@ -46,6 +46,9 @@ static class LowPasses
             foreach (var f in m.Functions)
                 if (f.Body != null && f.ForwardTo == null && Inliner.Size(f.Body) <= 64 && Graph.ForwardStores(f.Body)) { Graph.RemoveDead(f.Body); Graph.CompactVars(f.Body); }
         Step("variables");
+        // (the releases that name their object's class: the count's test and the class's destruction, LeafReleases.cs)
+        LeafReleases.Run(m);
+        Step("leaf releases");
         var mayThrow = Graph.MayThrow(m);
         var again = Inliner.Run(m, mayThrow, tiny: true, fastPaths: true);
         for (int round = 0, n = again.Count; round < 2 && n > 0; round++)
