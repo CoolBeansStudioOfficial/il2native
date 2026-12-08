@@ -15,7 +15,6 @@ static partial class Locals
         if (f.IsImport || f.Body.Count == 0) return;
         for (int round = 0; round < 3; round++)
             if (!Round(f)) break;
-        if (Counts(f)) for (int round = 0; round < 2; round++) if (!Round(f)) break;
         Renumber(f);
     }
 

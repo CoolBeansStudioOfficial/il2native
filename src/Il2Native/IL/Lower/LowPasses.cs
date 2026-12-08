@@ -88,6 +88,10 @@ static class LowPasses
             foreach (var f in promoted)
                 if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); }
         step("frame slots");
+        // (the count pairs that cancel, the releases of variables still zero, the cleanup left with nothing to do: once the
+        // frames are gone, a handler that only put the stack pointer back may be such)
+        CountPairsAll(m);
+        step("count pairs");
         Fresh.Run(m);
         step("fresh");
         FrameSlots.Run(m, Graph.MayThrow(m));
@@ -98,6 +102,13 @@ static class LowPasses
         step("loop loads");
         foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) StaticLoads.Run(f);
         step("static loads");
+        CountPairsAll(m);
+        step("count pairs again");
+    }
+
+    static void CountPairsAll(LowModule m)
+    {
+        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) CountPairs.Run(f, m.UsesThreads);
     }
 
     static void Verify(LowModule m, string when)

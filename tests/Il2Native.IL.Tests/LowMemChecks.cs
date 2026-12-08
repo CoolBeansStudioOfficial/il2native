@@ -21,6 +21,9 @@ static class LowMemChecks
         c.Section("low passes: the stores into a fresh object");
         FreshCheck(c);
         LowBackEndChecks.RunModule(c, () => { var (m, calls) = FreshModule(); Fresh.Run(m); return (m, calls); });
+        c.Section("low passes: the count calls that cancel, an empty cleanup");
+        CountPairsCheck(c);
+        LowBackEndChecks.RunModule(c, () => { var (m, calls) = CountModule(); foreach (var f in m.Functions) CountPairs.Run(f, threads: false); return (m, calls); });
     }
 
     internal static LowFunction Fn(LowModule m, string text, bool export = false)
@@ -396,5 +399,130 @@ static class LowMemChecks
         c.True("the pass changed the function that allocates", changed.Contains(mk));
         c.True("the stores into fields not written since the allocation release nothing; the one a call wrote still does", Calls(mk, "rt.release").Count() == 1);
         c.True("the old values' loads went with their releases", mk.Body!.Nodes().Count(n => n.Op == Opc.Lo && n.L == LOp.I32Load) == 2);
+    }
+
+    // ------------------------------------------------------------------ count pairs
+
+    static (LowModule, List<(string, double[], string)>) CountModule()
+    {
+        var m = new LowModule { UsesThreads = false };
+        // (counts at the object's word 0; a retain and a release each also count their calls at 4004)
+        Fn(m, """
+            func $rt.retain (i32) -> (i32)
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = const 4004
+              v2:i32 = lo I32Load v1 +0 align 2
+              v3:i32 = const 1
+              v4:i32 = lo I32Add v2 v3
+              lo I32Store v1 v4 +0 align 2
+              brif v0 b1 b2
+            b1 in r0 preds(b0):
+              v5:i32 = lo I32Load v0 +0 align 2
+              v6:i32 = lo I32Add v5 v3
+              lo I32Store v0 v6 +0 align 2
+              br b2
+            b2 in r0 preds(b0,b1):
+              ret v0
+            """);
+        Fn(m, """
+            func $rt.release (i32) -> ()
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = const 4004
+              v2:i32 = lo I32Load v1 +0 align 2
+              v3:i32 = const 1
+              v4:i32 = lo I32Add v2 v3
+              lo I32Store v1 v4 +0 align 2
+              brif v0 b1 b2
+            b1 in r0 preds(b0):
+              v5:i32 = lo I32Load v0 +0 align 2
+              v6:i32 = lo I32Sub v5 v3
+              lo I32Store v0 v6 +0 align 2
+              br b2
+            b2 in r0 preds(b0,b1):
+              ret
+            """);
+        // an owned variable returned (retained, then released); a variable released before its first assignment; a
+        // borrow; a cleanup that only throws again once its release of a variable the try never sets is gone
+        var own = Fn(m, """
+            func $own (i32) -> (i32)
+              var i32
+              var i32
+              var i32
+              var exn
+              var i32
+              region r1 try in r0
+              region r2 catch of r1 ref in r0
+            b0 in r0:
+              v0:i32 = arg 0
+              varst 0 v0
+              br b1
+            b1 in r1 preds(b0):
+              v1:i32 = varld 1
+              call $rt.release v1
+              v2:i32 = varld 0
+              varst 1 v2
+              v3:i32 = varld 0
+              v4:i32 = call $rt.retain v3
+              varst 2 v4
+              v5:i32 = varld 2
+              v6:i32 = lo I32Load v5 +4 align 2
+              v7:i32 = varld 2
+              call $rt.release v7
+              v15:i32 = const 0
+              varst 2 v15
+              v8:i32 = varld 1
+              v9:i32 = call $rt.retain v8
+              v10:i32 = varld 1
+              call $rt.release v10
+              v11:i32 = lo I32Add v9 v6
+              ret v11
+            b2 in r2:
+              v12:exn = catch -1
+              varst 3 v12
+              br b3
+            b3 in r0 preds(b2):
+              v13:i32 = varld 4
+              call $rt.release v13
+              v14:exn = varld 3
+              rethrow v14
+            """, export: true);
+        Fn(m, """
+            func $calls () -> (i32)
+            b0 in r0:
+              v0:i32 = const 4004
+              v1:i32 = lo I32Load v0 +0 align 2
+              ret v1
+            """, export: true);
+        Fn(m, """
+            func $init () -> (i32)
+            b0 in r0:
+              v0:i32 = const 4096
+              v1:i32 = const 1
+              lo I32Store v0 v1 +0 align 2
+              v2:i32 = const 30
+              lo I32Store v0 v2 +4 align 2
+              v3:i32 = const 0
+              v4:i32 = const 4004
+              lo I32Store v4 v3 +0 align 2
+              ret v3
+            """, export: true);
+        // (with the pass no count call is left: their counter stays 0; the object's count stays 1)
+        return (m, [("init", [], "0"), ("own", [4096], "4126"), ("calls", [], "0")]);
+    }
+
+    static void CountPairsCheck(Checks c)
+    {
+        var (m, _) = CountModule();
+        var own = Get(m, "own");
+        c.True("the count calls change", CountPairs.Run(own, threads: false));
+        Valid(c, m, "count pairs");
+        c.True("no retain or release is left" + (Calls(own, "rt.retain").Any() || Calls(own, "rt.release").Any() ? "\n" + LowText.Print(own) : ""), !Calls(own, "rt.retain").Any() && !Calls(own, "rt.release").Any());
+        c.True("the cleanup that only throws again went with its try", own.Body!.Regions.Count == 1 && !own.Body.Nodes().Any(n => n.Op is Opc.CatchVal or Opc.Rethrow));
+        var (m2, _) = CountModule();
+        var own2 = Get(m2, "own");
+        CountPairs.Run(own2, threads: true);
+        c.True("with threads the borrow keeps its counts", Calls(own2, "rt.retain").Count() == 1 && Calls(own2, "rt.release").Count() == 1);
     }
 }
