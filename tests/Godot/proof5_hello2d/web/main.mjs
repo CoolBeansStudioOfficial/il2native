@@ -6,7 +6,7 @@
 //   ?build=only      build, and do not start the engine
 //   ?game=hello      the sources to build: a directory of the site with a sources.json (default: game)
 // What happened is left in window.proof5 ({ state, build, log, error }) for tests/Godot/proof5_hello2d/check/browser.mjs.
-import { runModule } from './host/web/run-module.mjs';
+import { buildInPage } from './host/web/build-in-page.mjs';
 import { webImports, memoryLimits } from './host/web/il2native-web.mjs';
 import { attachGame } from './host/web/godot-web.mjs';
 import { comparable } from './host/godot-bridge.mjs';
@@ -20,21 +20,20 @@ async function build() {
   status('downloading the game\'s sources');
   const manifest = await (await fetch((params.get('game') ?? 'game') + '/sources.json')).json();
   const files = await Promise.all(manifest.sources.map(async (s) => ({ path: s.path, bytes: new Uint8Array(await (await fetch(s.url)).arrayBuffer()) })));
-  files.push({ path: '/out/.keep', bytes: new Uint8Array(0) });
-  status('building in the browser (downloading the toolchain, then compiling)');
-  const r = await runModule({
-    module: 'toolchain/il2native.wasm', packs: ['toolchain/library.pack'], files,
-    args: [...manifest.sources.map((s) => s.path), ...manifest.args, '-o', '/out/game.wasm'],
-    env: { IL2NATIVE_CACHE: '/cache', IL2NATIVE_REFERENCE_DIR: '/ref', ...(params.has('times') ? { IL2NATIVE_TIMES: '1' } : {}) },
-    // (one core unless the address says more: with several, the toolchain's builds of a program with GodotSharp did
-    // not end under Node; ?times=1: the compiler's phase times in the output)
+  // the project built as host/build.mjs builds it (host/web/build-in-page.mjs): Roslyn compiled to WebAssembly with Godot's
+  // source generators, then il2native compiled by itself, each in Web Workers over the toolchain's packs
+  const r = await buildInPage({
+    toolchain: manifest.toolchain, project: manifest.project, files, properties: manifest.properties, il2nativeArgs: manifest.il2nativeArgs,
+    // (one core unless the address says more)
     processors: params.has('processors') ? +params.get('processors') : 1,
     onOutput: (text) => print(text),
+    onStep: (name) => status(`building in the browser: ${name}`),
   });
-  const wasm = r.files.get('/out/game.wasm');
-  result.build = { exit: r.exit, bytes: wasm?.length ?? 0, downloads: r.downloads, ms: r.ms, pages: r.pages, sources: files.reduce((s, f) => s + f.bytes.length, 0) };
+  const wasm = r.module;
+  result.build = { exit: r.exit, bytes: wasm?.length ?? 0, ms: r.ms, sources: files.reduce((s, f) => s + f.bytes.length, 0),
+    steps: r.steps.map((x) => ({ name: x.name, exit: x.exit, ms: x.ms, pages: x.pages, downloads: x.downloads })) };
   if (r.exit !== 0 || !wasm) throw new Error(`the build failed (exit ${r.exit})`);
-  print(`built game.wasm: ${wasm.length} bytes in ${(r.ms.total / 1000).toFixed(1)} s (download ${(r.ms.download / 1000).toFixed(1)} s, compiling the toolchain's module ${(r.ms.compile / 1000).toFixed(1)} s, the build ${(r.ms.run / 1000).toFixed(1)} s)\n`);
+  print(`built game.wasm: ${wasm.length} bytes in ${(r.ms.total / 1000).toFixed(1)} s (csc ${(r.ms.csc / 1000).toFixed(1)} s, il2native ${(r.ms.il2native / 1000).toFixed(1)} s)\n`);
   result.wasm = wasm;
   // a console program (its sources.json names its entry): run here, in the page, and its output kept
   if (manifest.run) {

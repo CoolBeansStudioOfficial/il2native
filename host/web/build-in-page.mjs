@@ -37,7 +37,8 @@ function memoryIo(packBytes, files) {
  * options: {
  *   toolchain: { csc, il2native, framework (a pack of il2native's framework under /fw), packages (a pack of the restored
  *     packages folder under /packages) }: URLs,
- *   project: the .csproj's path (absolute, with '/'), files: [{ path, bytes }] (the project's own files),
+ *   project: the .csproj's path (absolute, with '/'), files: [{ path, bytes }] (the project's own files), properties: { name:
+ *   value } (global properties, as -p:),
  *   il2nativeArgs: [string] (after the input and -o, such as --no-threads), processors (default 1: the self-hosted tools
  *   run their passes in order), onOutput(text, isError), onStep(name) }.
  * Resolves with { exit, module (Uint8Array, or null), files: Map(name -> Uint8Array) (what il2native wrote beside the
@@ -53,7 +54,7 @@ export async function buildInPage(options) {
   const io = memoryIo(packagesBytes, options.files);
   const offline = async (url) => { throw new Error(`build: the page restores no package from a feed (${url}): the packages pack lacks one`); };
   const plan = await planBuild(options.project, {
-    io, fetch: offline, packagesRoot: PACKAGES, writeLock: false, log: (s) => say(s + '\n', false),
+    io, fetch: offline, packagesRoot: PACKAGES, writeLock: false, properties: options.properties, log: (s) => say(s + '\n', false),
   });
   const t1 = performance.now();
   const steps = [];
@@ -76,7 +77,7 @@ export async function buildInPage(options) {
   for (const f of plan.runtimeFiles) inputs.push({ path: `${plan.binDir}/${f.name}`, bytes: await io.readFile(f.from) });
   const i = await runModule({
     module: tc.il2native, packs: [tc.framework], files: inputs,
-    args: [plan.dll, '-o', out, '--framework', FRAMEWORK, ...(options.il2nativeArgs ?? [])], env, processors, onOutput: say,
+    args: [plan.dll, '-o', out, '--framework', FRAMEWORK, ...(plan.il2nativeArgs ?? []), ...(options.il2nativeArgs ?? [])], env, processors, onOutput: say,
   });
   steps.push({ name: 'il2native', exit: i.exit, ms: i.ms, downloads: i.downloads, pages: i.pages });
   const t3 = performance.now();

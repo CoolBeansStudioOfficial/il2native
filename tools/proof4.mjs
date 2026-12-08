@@ -15,8 +15,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { planBuild } from '../host/project.mjs';
-import { makePack } from '../host/web/vfs.mjs';
+import { makeToolchainPacks } from './site-packs.mjs';
 import { serve } from '../host/web/server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,17 +38,6 @@ function projectFiles() {
   return files;
 }
 
-/** Every file under a directory: [{ rel, full }]. */
-function walk(dir, skip = () => false) {
-  const r = [];
-  for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!e.isFile()) continue;
-    const full = join(e.parentPath ?? e.path, e.name), rel = relative(dir, full).replaceAll('\\', '/');
-    if (!skip(rel)) r.push({ rel, full });
-  }
-  return r;
-}
-
 async function makeSite() {
   rmSync(site, { recursive: true, force: true });
   mkdirSync(join(site, 'toolchain'), { recursive: true });
@@ -62,30 +50,9 @@ async function makeSite() {
   mkdirSync(join(site, 'src'), { recursive: true });
   for (const f of files) writeFileSync(join(site, 'src', f.name), f.bytes);
 
-  // the restore, in Node (as the page will plan it, over a packages folder): the reference pack from nuget.org
-  const packages = join(out, 'packages');
-  const vpath = (p) => (process.platform === 'win32' ? '/' + resolve(p).slice(3).replaceAll('\\', '/') : resolve(p));
-  const real = (v) => (process.platform === 'win32' ? resolve('/').slice(0, 3) + v.slice(1) : v);
-  const io = {
-    exists: async (p) => existsSync(real(p)),
-    readFile: async (p) => new Uint8Array(readFileSync(real(p))),
-    writeFile: async (p, b) => { mkdirSync(dirname(real(p)), { recursive: true }); writeFileSync(real(p), b); },
-    mkdir: async (p) => mkdirSync(real(p), { recursive: true }),
-    list: async (d) => walk(real(d)).map((f) => f.rel),
-  };
-  const t0 = performance.now();
-  const plan = await planBuild(vpath(join(project, `${name}.csproj`)), { io, packagesRoot: vpath(packages), writeLock: false, log: (s) => console.log(`site: ${s}`) });
-  console.log(`site: restored in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
-  // the packages pack: the folders the plan uses (the reference pack, and each package's), without the XML docs
-  const used = [plan.references[0].replace(/\/ref\/[^/]+$/, ''), ...plan.packages.map((g) => g.dir)];
-  const packed = [];
-  for (const d of used)
-    for (const f of walk(real(d), (rel) => rel.endsWith('.xml') && !rel.endsWith('.nuspec')))
-      packed.push({ path: '/packages/' + relative(packages, f.full).replaceAll('\\', '/'), bytes: readFileSync(f.full) });
-  writeFileSync(join(site, 'toolchain', 'packages.pack'), makePack(packed));
-  // il2native's framework, as the self-hosted il2native reads it (--framework /fw)
-  const fw = join(root, 'artifacts', 'framework');
-  writeFileSync(join(site, 'toolchain', 'framework.pack'), makePack(walk(fw).map((f) => ({ path: '/fw/' + f.rel, bytes: readFileSync(f.full) }))));
+  // the restore, in Node (as the page will plan it, over a packages folder): the reference pack from nuget.org; the packs
+  await makeToolchainPacks({ projectFile: join(project, `${name}.csproj`), packagesDir: join(out, 'packages'), frameworkDir: join(root, 'artifacts', 'framework'),
+    outDir: join(site, 'toolchain'), log: (s) => console.log(`site: ${s}`) });
   for (const p of ['packages.pack', 'framework.pack']) console.log(`site: toolchain/${p} ${kb(statSync(join(site, 'toolchain', p)).size)}`);
   // the toolchain's modules, when given
   for (const [flagName, file] of [['--csc', 'csc.wasm'], ['--il2native', 'il2native.wasm']]) {

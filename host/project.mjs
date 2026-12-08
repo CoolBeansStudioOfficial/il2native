@@ -211,10 +211,11 @@ export async function planBuild(projectFile, opts) {
     for (const f of a.runtime) runtimeFiles.push({ from: `${g.dir}/${f}`, name: f.slice(f.lastIndexOf('/') + 1) });
   }
 
-  // the sources: **/*.cs outside bin/ and obj/, less Compile Remove, in ordinal order; then the generated files
+  // the sources: **/*.cs outside bin/, obj/ and dot folders, less Compile Remove, in ordinal order; then the generated files
   const obj = `${dir}/obj/${configuration}/${tfm}`;
   const removes = project.compileRemove.flatMap((r) => r.split(';')).map(globToRegex);
-  const own = (await io.list(dir)).filter((f) => f.endsWith('.cs') && !/^(bin|obj)\//i.test(f) && !removes.some((r) => r.test(f)))
+  // (the SDK's DefaultItemExcludes: bin/, obj/ and every folder whose name starts with a dot, such as Godot's .godot/)
+  const own = (await io.list(dir)).filter((f) => f.endsWith('.cs') && !/^(bin|obj)\//i.test(f) && !/(^|\/)\.[^/]*\//.test(f) && !removes.some((r) => r.test(f)))
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((f) => `${dir}/${f}`);
   await io.mkdir(obj);
   const generated = [];

@@ -14,9 +14,11 @@ import { inflateRawSync } from 'node:zlib';
 import { root, project, outDir, version, api, editor, run } from './common.mjs';
 import { compileGame, gameModule, abiFile, writeAbi } from './stub.mjs';
 import { parseScene } from '../../host/godot-replay.mjs';
+import { makeToolchainPacks } from '../../../../tools/site-packs.mjs';
 import { signatures } from '../../host/godot-bridge.mjs';
 
 export const site = join(outDir, 'site');
+const vpathOf = (p) => (process.platform === 'win32' ? '/' + p.slice(3).replaceAll('\\', '/') : p);
 const kb = (n) => `${n.toLocaleString('en-US')} bytes`;
 
 /** The stock export templates' directory (IL2NATIVE_GODOT_TEMPLATES, or the editor's own place for them). */
@@ -173,6 +175,29 @@ export async function web(args) {
     console.log(`web: godot/: the web variant (${proxied} scripted nodes), the pack by the stock editor, the engine from ${archive}: index.wasm ${kb(statSync(join(godot, 'index.wasm')).size)}, index.pck ${kb(statSync(join(godot, 'index.pck')).size)}`);
   }
 
+  // 3. the toolchain for the build in the page, when its two modules are given (--csc, --il2native): their packs
+  // (tools/site-packs.mjs) and the project's own files as the page's build sees them (game/sources.json)
+  const ci = args.indexOf('--csc'), ii = args.indexOf('--il2native');
+  if (ci >= 0 && ii >= 0) {
+    const vdir = '/src/Proof5', properties = { Il2NativeGame: 'true' };
+    const plan = await makeToolchainPacks({ projectFile: join(project, 'Proof5.csproj'), packagesDir: join(outDir, 'packages'), frameworkDir: join(root, 'artifacts', 'framework'),
+      outDir: toolchain, properties, log: (s) => console.log(`web: ${s}`) });
+    cpSync(args[ci + 1], join(toolchain, 'csc.wasm'));
+    cpSync(args[ii + 1], join(toolchain, 'il2native.wasm'));
+    const game = join(site, 'game');
+    rmSync(game, { recursive: true, force: true });
+    const own = ['Proof5.csproj', ...plan.sources.filter((f) => f.startsWith(vpathOf(project) + '/') && f.endsWith('.cs')).map((f) => f.slice(vpathOf(project).length + 1)).filter((f) => !f.startsWith('obj/'))]; // (obj/: what the plan writes, written again in the page)
+    for (const f of own) { mkdirSync(join(game, 'src', f, '..'), { recursive: true }); cpSync(join(project, f), join(game, 'src', f)); }
+    writeFileSync(join(game, 'sources.json'), JSON.stringify({
+      project: `${vdir}/Proof5.csproj`, properties,
+      sources: own.map((f) => ({ path: `${vdir}/${f}`, url: `game/src/${f}` })),
+      toolchain: { csc: 'toolchain/csc.wasm', il2native: 'toolchain/il2native.wasm', framework: 'toolchain/framework.pack', packages: 'toolchain/packages.pack' },
+      il2nativeArgs: [],
+    }, null, 2));
+    for (const f of ['packages.pack', 'framework.pack', 'csc.wasm', 'il2native.wasm']) console.log(`web: toolchain/${f} ${kb(statSync(join(toolchain, f)).size)}`);
+    console.log(`web: game/: ${own.length} files of the project for the build in the page`);
+  } else console.log('web: no toolchain modules given (--csc, --il2native): the page can play only the module built here (?module=game.wasm)');
+
   // 4. the page and the browser host
   for (const f of ['index.html', 'main.mjs']) cpSync(join(project, 'web', f), join(site, f));
   for (const f of ['oracle-calls.txt', 'oracle-calls-panic.txt']) cpSync(join(project, f), join(site, f)); // (the page compares with them too)
@@ -181,6 +206,8 @@ export async function web(args) {
   cpSync(join(root, 'tests', 'Godot', 'host', 'godot-bridge.mjs'), join(site, 'host', 'godot-bridge.mjs'));
   cpSync(join(root, 'host', 'table.mjs'), join(site, 'host', 'table.mjs'));
   for (const f of readdirSync(join(root, 'host', 'web'))) if (f.endsWith('.mjs') && f !== 'server.mjs') cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
+  // (host/web/build-in-page.mjs plans the build with host/project.mjs, which reads packages with host/nuget.mjs)
+  for (const f of ['project.mjs', 'nuget.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
   cpSync(join(root, 'tests', 'Godot', 'host', 'web', 'godot-web.mjs'), join(site, 'host', 'web', 'godot-web.mjs'));
   console.log(`web: the site is at ${site}; serve it with: node host/web/server.mjs ${relative(root, site)}`);
   return 0;
