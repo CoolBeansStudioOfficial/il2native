@@ -234,6 +234,8 @@ public sealed class Engine
         // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
         for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k] ?? throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}"));
         for (int k = 0; k < ids.Length; k++) Replay(ids[k], ctxs[k]);
+        // (the contexts' lists back to the pool: registered and replayed, nothing reads them again)
+        if (!s_noCtxPool) foreach (var c in ctxs) c.Recycle(_ctxLists);
         _importsDone += methods.Count;
         if (_o.Trace && Batches % EngineOptions.TraceEvery == 0) Console.Error.WriteLine($"dataflow: batch {Batches} at {Il2Native.IL.Lower.PhaseLog.Stamp} s: {ids.Length} nodes ({methods.Count} imports, {_importsDone} in all), {_nodes.Count} marked, {_queue.Count} queued");
     }
@@ -243,7 +245,7 @@ public sealed class Engine
     Ctx Buffered(int id)
     {
         var n = _nodes[id];
-        var ctx = new Ctx(this, id);
+        var ctx = new Ctx(this, id, _ctxLists);
         Interlocked.Increment(ref Processed);
         foreach (var s in _sources)
             if (s.Handles(n)) s.Dependencies(n, ctx, ctx);
@@ -600,11 +602,34 @@ public sealed class Engine
 
     /// <summary>One node's processing: the view it reads through (each read answered from the cells as they stand and
     /// logged) and the sink it adds through (each call recorded, applied after the batch).</summary>
-    sealed class Ctx(Engine e, int id) : IFactView, IDepSink
+    /// <summary>The processings' read and op lists, used again from batch to batch (as Roslyn pools its builders): a new pair
+    /// per processing, grown by doubling, was a gigabyte of garbage on a large program (f449).</summary>
+    readonly System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> _ctxLists = [];
+    /// <summary>IL2NATIVE_NO_CTX_POOL=1: new lists for each processing.</summary>
+    static readonly bool s_noCtxPool = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CTX_POOL") == "1";
+
+    sealed class Ctx : IFactView, IDepSink
     {
-        public readonly List<Read> Reads = [];
-        public readonly List<Op> Ops = [];
+        readonly Engine e;
+        readonly int id;
+        public readonly List<Read> Reads;
+        public readonly List<Op> Ops;
         public int Id => id;
+
+        public Ctx(Engine e, int id, System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> pool)
+        {
+            this.e = e; this.id = id;
+            if (!s_noCtxPool && pool.TryTake(out var l)) (Reads, Ops) = l;
+            else { Reads = []; Ops = []; }
+        }
+
+        /// <summary>The lists cleared and given back (one grown far past the usual is let go).</summary>
+        public void Recycle(System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> pool)
+        {
+            if (Reads.Capacity > 4096 || Ops.Capacity > 4096) return;
+            Reads.Clear(); Ops.Clear();
+            pool.Add((Reads, Ops));
+        }
 
         public Val Value(Cell c) { var v = e.ValueOf(c); Reads.Add(new(c, ReadKind.Value, v)); return v; }
         public TypeSet Types(Cell c) { var t = e.TypesOf(c); Reads.Add(new(c, ReadKind.Types, t)); return t; }

@@ -688,9 +688,30 @@ public sealed partial class OwnerFacts
     /// <summary>Writes: the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
     /// cap, one Any entry per key: today's Mods); then every key of its Mods no entry names, as an Any entry, so that the
     /// projection on keys always holds Mods.</summary>
+    /// <summary>IL2NATIVE_NO_FAST_WRITES=1: FinishWrites builds the whole set of entries before the cap (the same list).</summary>
+    static readonly bool s_noFastWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FAST_WRITES") == "1";
+
     IReadOnlyList<SlotRef> FinishWrites(MethodDesc m, IReadOnlyList<SlotRef> writes)
     {
         var facts = _sol.Facts(m);
+        // (the keys alone first: past 64 of them the set is past the cap whatever its containers, and the answer is one
+        // wild entry per key, made with no set of entries (f449: 1.7 GB of sets for methods with hundreds of Mods))
+        if (!s_noFastWrites && writes.Count + facts.Mods.Keys.Count > 64)
+        {
+            var keys = new HashSet<int>();
+            foreach (var w in writes) keys.Add(w.Key);
+            if (facts.Mods.Wild) keys.Add(-1);
+            foreach (int k in facts.Mods.Keys.Items) keys.Add(k);
+            if (keys.Count > 64)
+            {
+                var sorted = new int[keys.Count];
+                keys.CopyTo(sorted);
+                Array.Sort(sorted);
+                var r = new List<SlotRef>(sorted.Length);
+                foreach (int k in sorted) r.Add(new SlotRef(AccessPath.AnyRoot, k));
+                return r;
+            }
+        }
         var set = new HashSet<SlotRef>(writes);
         if (facts.Mods.Wild) set.Add(new SlotRef(AccessPath.AnyRoot, -1));
         var named = new HashSet<int>();

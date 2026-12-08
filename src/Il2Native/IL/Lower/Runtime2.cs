@@ -204,7 +204,11 @@ public sealed partial class IlCompiler
     ];
 
     public static bool IsUpstreamIntrinsic(MethodDesc m) => m.OwningType is MetadataType ot
+        && s_upstreamIntrinsicNames.Contains(m.GetName())
         && s_upstreamIntrinsics.Contains((ot.GetNamespace().Length > 0 ? ot.GetNamespace() + "." : "") + ot.GetName() + "." + m.GetName());
+
+    /// <summary>The methods' own names among s_upstreamIntrinsics: most calls are of none, and are answered with no name built.</summary>
+    static readonly HashSet<string> s_upstreamIntrinsicNames = new(s_upstreamIntrinsics.Select(x => x[(x.LastIndexOf('.') + 1)..]), StringComparer.Ordinal);
 
     internal bool TryUpstreamIntrinsic(LowBuilder e, MethodDesc m, Node n, FunctionLowering fl)
     {
