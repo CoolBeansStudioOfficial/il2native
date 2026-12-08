@@ -12,6 +12,9 @@ namespace Il2Native.IL.Lower;
 sealed partial class FunctionLowering
 {
     static readonly bool s_noMagicDiv = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MAGIC_DIV") == "1";
+    /// <summary>IL2NATIVE_MAGIC_DIV_BREAK=1 (SPEC 7 twin): the signed quotient misses its round-toward-zero fix-up, so a
+    /// negative dividend's quotient is one too small (f73_const_div fails).</summary>
+    static readonly bool s_magicDivBreak = Environment.GetEnvironmentVariable("IL2NATIVE_MAGIC_DIV_BREAK") == "1";
 
     /// <summary>Unsigned magic number of d (2 <= d, not a power of two): the multiplier, whether the product needs the add fix-up, the shift.</summary>
     internal static (uint M, bool Add, int S) MagicU(uint d)
@@ -114,6 +117,7 @@ sealed partial class FunctionLowering
         if (d > 0 && sm < 0) { E.Get(x); E.Op(LOp.I32Add); }
         else if (d < 0 && sm > 0) { E.Get(x); E.Op(LOp.I32Sub); }
         if (ss > 0) { E.I32(ss); E.Op(LOp.I32ShrS); }
+        if (!s_magicDivBreak)
         {
             int q = E.AddLocal(VK.I32);
             E.Tee(q); E.Get(q); E.I32(31); E.Op(LOp.I32ShrU); E.Op(LOp.I32Add);

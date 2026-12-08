@@ -83,6 +83,9 @@ public sealed partial class IlCompiler
     IAddress? _liveTypes;
     const int LiveTypeSlots = 16384;
     static readonly bool s_noSqrtBreak = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SQRT_BREAK") == "1";
+    /// <summary>IL2NATIVE_SQRT_BREAK_BREAK=1 (SPEC 7 twin): the square root's input raised to max(x, 0), not the same value:
+    /// a negative input's root is 0, not NaN (f90_sqrt_values fails).</summary>
+    static readonly bool s_sqrtBreakBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SQRT_BREAK_BREAK") == "1";
 
     /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
@@ -365,6 +368,9 @@ public sealed partial class IlCompiler
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE") == "2";
     static readonly bool s_noPremerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREMERGE") == "1";
     static readonly bool s_noDataPacking = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATA_PACKING") == "1";
+    /// <summary>IL2NATIVE_DATA_PACKING_BREAK=1 (SPEC 7 twin): the memory the packed bytes passed through is not zeroed again,
+    /// so the first allocations find the packed bytes in it (f65_data_packing fails).</summary>
+    static readonly bool s_dataPackingBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DATA_PACKING_BREAK") == "1";
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Native.IL.Memory.ProgramSolution? Solution;
 
@@ -1135,6 +1141,9 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<FieldDesc, IAddress> _staticAddrs = new();
     static readonly bool s_noStaticHoist = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_HOIST") == "1";
+    /// <summary>IL2NATIVE_STATIC_HOIST_BREAK=1 (SPEC 7 twin): every reference static taken as written only by its own
+    /// constructor, so a static the loop's callees replace is read once before the loop (f70_static_hoist fails).</summary>
+    static readonly bool s_staticHoistBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_HOIST_BREAK") == "1";
     static readonly bool s_staticHoistDebug = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_HOIST_DEBUG") == "1";
 
     /// <summary>A plain load of a reference static (FunctionLowering's LdSFld): the function may read the slot once
@@ -1148,7 +1157,7 @@ public sealed partial class IlCompiler
         if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.StableStatic, (fn, f, slot)); return; }
         if (s_noStaticHoist || Solution is not { } sol || f.IsThreadStatic || f.HasRva || sol.Threaded) return;
         if (fn.StableStatics != null && fn.StableStatics.ContainsKey(slot)) return;
-        bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
+        bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && (s_staticHoistBreak || sol.WrittenOnlyByOwnCctor(f));
         if (s_staticHoistDebug) Console.Error.WriteLine($"static hoist {m} {f}: {(ok ? "yes" : "no")}");
         if (!ok) return;
         // (a preinitialized type has no flag: its constructor ran at compile time)
@@ -1293,7 +1302,7 @@ public sealed partial class IlCompiler
         switch (key)
         {
             // (x is raised to max(x, -inf), the same value: a square root whose input is a value of its own is not made to wait for the register's last writer, which the engine's sqrtsd merges into, a chain from one iteration of a loop to the next: nbody 2.8 ms to 1.8; IL2NATIVE_NO_SQRT_BREAK=1: plain)
-            case "Rt.Sqrt": if (!s_noSqrtBreak) { e.F64(double.NegativeInfinity); e.Op(LOp.F64Max); } e.Op(LOp.F64Sqrt); break;
+            case "Rt.Sqrt": if (!s_noSqrtBreak) { e.F64(s_sqrtBreakBreak ? 0.0 : double.NegativeInfinity); e.Op(LOp.F64Max); } e.Op(LOp.F64Sqrt); break;
             case "Rt.Floor": e.Op(LOp.F64Floor); break;
             case "Rt.Ceiling": e.Op(LOp.F64Ceil); break;
             case "Rt.Truncate": e.Op(LOp.F64Trunc); break;
@@ -2079,7 +2088,7 @@ public sealed partial class IlCompiler
             e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryInit, 0, 0, seg);
             e.Emit(LOp.DataDrop, 0, 0, seg);
             e.I32(_heapBase); e.I32(dataBase); e.I32(dataBase + raw.Length); e.Call(unpack);
-            e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryFill);
+            if (!s_dataPackingBreak) { e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryFill); }
         }
         else if (data.Count > 0)
         {
@@ -2404,7 +2413,9 @@ public sealed partial class IlCompiler
         public LowFunction RetainStruct(TypeDesc t) => StructCounts(t, true);
         public LowFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
-        static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_ARRAY_COUNTS") == "1";
+        // (IL2NATIVE_INLINE_ARRAY_COUNTS_BREAK=1, the SPEC 7 twin, is the same: off is the unsound old behaviour)
+        static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_ARRAY_COUNTS") == "1"
+            || Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_ARRAY_COUNTS_BREAK") == "1";
         static readonly bool s_noPlainStructCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PLAIN_STRUCT_COUNTS") == "1";
 
         /// <summary>What a struct's reference field holds, or the elements of a reference array, can be reached by no other thread

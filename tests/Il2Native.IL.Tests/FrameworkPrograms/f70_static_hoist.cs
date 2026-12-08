@@ -4,6 +4,7 @@
 // reads it. Such a static is also borrowed across calls (Memory/Borrows.cs CctorOnlyStatic): its constructor
 // replaces it between calls of a helper that reads it, and the old objects must be freed then, not kept.
 // IL2NATIVE_NO_STATIC_HOIST=1: every read stays where it is; IL2NATIVE_NO_CCTOR_STATICS=1: such reads are counted.
+// IL2NATIVE_STATIC_HOIST_BREAK=1 (every static taken as written by its constructor only) reads a replaced one once.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -29,6 +30,13 @@ static class Changing
 {
     public static List<int> s_list = new() { 1 };
     [MethodImpl(MethodImplOptions.NoInlining)] public static void Replace(int n) { s_list = new List<int> { n, n }; }
+}
+
+static class Unset
+{
+    // (no constructor, so no initialization check: only the fact that a callee stores it keeps the loop reading it again)
+    public static List<int> s_list;
+    [MethodImpl(MethodImplOptions.NoInlining)] public static void Replace(int n) { s_list = new List<int> { n, n, n }; }
 }
 
 static class Addressed
@@ -87,6 +95,10 @@ static class Program
         long ch = 0;
         for (int i = 0; i < 6; i++) { ch += Changing.s_list[0] + Changing.s_list.Count; if (i % 2 == 0) Changing.Replace(i + 10); }
         Console.WriteLine($"changing {ch}");
+        Unset.s_list = new List<int> { 7 };
+        long un = 0;
+        for (int i = 0; i < 6; i++) { un += Unset.s_list[0] + Unset.s_list.Count; if (i % 2 == 0) Unset.Replace(i + 20); }
+        Console.WriteLine($"unset {un}");
         var names = new List<string>();
         for (int i = 0; i < 3; i++) { names.Add(Addressed.s_name); Addressed.Swap(ref Addressed.s_name, "n" + i); }
         Console.WriteLine("addressed " + string.Join(",", names) + " " + Addressed.s_name);
