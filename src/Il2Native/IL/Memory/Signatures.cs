@@ -37,6 +37,11 @@ public static class Signatures
     static readonly bool s_noBorrowReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BORROW_RETURN") == "1";
     static readonly bool s_noReturnThisThroughCalls = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS") == "1";
     static readonly bool s_noStaticReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_RETBORROW") == "1";
+    /// <summary>IL2NATIVE_STATIC_RETBORROW_BREAK=1: a getter of any static returns it borrowed, persistent or not (f985).</summary>
+    static readonly bool s_staticReturnBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_RETBORROW_BREAK") == "1";
+    /// <summary>IL2NATIVE_RETBORROW_THROWS_BREAK=1: every direct call taken as one that never returns, so none blocks a
+    /// borrowed return (f985).</summary>
+    static readonly bool s_retBorrowThrowsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETBORROW_THROWS_BREAK") == "1";
     /// <summary>IL2NATIVE_HANDOVER_BREAK=1 (the rule's test): the call rule hands a last-use argument over, but the call
     /// goes to the Entry, which lends: the count handed over is never released (a leak the live-object check shows: f986).
     /// The plan hands it over by BreakHandsOver.</summary>
@@ -452,7 +457,7 @@ public static class Signatures
                     case Opc.Throw or Opc.Rethrow when !s_noRetBorrowThrows:
                         break;
                     case Opc.Call when !s_noRetBorrowThrows && (CallKind)x.Sub == CallKind.Direct && x.X is MethodDesc tc
-                        && sol.Covers(tc) && sol.Summary(tc) is { MayReturn: false } && ProgramSolution.DeclaredEffects(sol, tc) == null:
+                        && sol.Covers(tc) && (s_retBorrowThrowsBreak || sol.Summary(tc) is { MayReturn: false } && ProgramSolution.DeclaredEffects(sol, tc) == null):
                         break;
                     case Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.Box or Opc.Throw or Opc.Rethrow or Opc.LocAlloc:
                     case Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitBlk or Opc.InitObj:
@@ -484,7 +489,7 @@ public static class Signatures
                 // (a getter of a persistent static: the object is held for the program's life by a static
                 // nothing writes again, so the caller's borrow needs no proof; its fields can change, so no steps.
                 // IL2NATIVE_NO_STATIC_RETBORROW=1: off)
-                case Opc.LdSFld when !s_noStaticReturn && steps.Count == 0 && v.Kind == VK.Ref && v.X is FieldDesc sf && sol.Persistent(sf):
+                case Opc.LdSFld when !s_noStaticReturn && steps.Count == 0 && v.Kind == VK.Ref && v.X is FieldDesc sf && (s_staticReturnBreak || sol.Persistent(sf)):
                     return new BorrowPath(RootKind.Static, sol.Keys.Intern(MemKey.Static(sf)));
                 case Opc.Arg when v.Kind == VK.Ref:
                     if (steps.Count > BorrowPath.MaxSteps) return null;
