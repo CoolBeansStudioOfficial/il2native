@@ -139,7 +139,7 @@ sealed partial class FunctionLowering
     static readonly bool s_tracePlain = System.Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_PLAIN_ATOMICS") == "1";
     bool TracePlain(Node call) { if (s_tracePlain) System.Console.Error.WriteLine("PLAIN ATOMIC in " + _body.Method + " : " + call.X); return true; }
 
-    bool UnsharedLocationCore(Node call) => IlCompiler.ThreadBuild && !s_noPlainAtomics && call.A.Length > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
+    bool UnsharedLocationCore(Node call) => IlCompiler.ThreadBuild && !s_noPlainAtomics && call.A.Length > 0 && call.A[0].Kind != VK.Ref && (BrokenPlain(call.A[0]) || !AddressShared(call.A[0])) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
 
     /// <summary>A static of the runtime's own classes (Il2Native.Runtime): the runtime functions generated code calls (the part
     /// protocol's slow paths, a table's lock) are imported after the thread escape analysis ran, so the statics they touch are not
@@ -149,6 +149,10 @@ sealed partial class FunctionLowering
     // (a raw pointer made from an integer is no address the analysis knows; only addresses of fields, elements and frame variables count)
     bool LocationIsKnown(Node a) => a.Op is Opc.LdFldA or Opc.LdElemA or Opc.LdSFldA or Opc.LocA or Opc.Arg;
     static readonly bool s_noPlainAtomics = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_PLAIN_ATOMICS") == "1";
+    /// <summary>IL2NATIVE_PLAIN_ATOMICS_BREAK=1 (SPEC 7 twin, the rule broken): Interlocked.Increment(ref int)'s add is plain, the
+    /// location shared or not (not the other atomics: the locks would hang; t906 loses increments).</summary>
+    static readonly bool s_plainAtomicsBreak = System.Environment.GetEnvironmentVariable("IL2NATIVE_PLAIN_ATOMICS_BREAK") == "1";
+    bool BrokenPlain(Node a) => s_plainAtomicsBreak && a.Op == Opc.Arg && _body.Method is { } bm && bm.GetName() == "Increment" && bm.OwningType is MetadataType ibt && ibt.GetName() == "Interlocked" && bm.Signature.ReturnType.IsWellKnownType(WellKnownType.Int32);
 
     /// <summary>A container: an object (its value's sharing) or an address.</summary>
     bool Place(Node c) => c.Kind == VK.Ref ? Shares(c) : AddressShared(c);
