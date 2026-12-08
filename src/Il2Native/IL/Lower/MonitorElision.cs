@@ -38,6 +38,9 @@ namespace Il2Native.IL.Lower;
 static class MonitorElision
 {
     static readonly bool s_experiment = Environment.GetEnvironmentVariable("IL2NATIVE_EXPERIMENT_MONITOR_LOCAL") == "1";
+    /// <summary>IL2NATIVE_MONITOR_LOCAL_BREAK=1 (SPEC 7 twin, the rule broken): every lock is taken as one only its own thread
+    /// sees, the same as the experiment above (t906 loses updates).</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_MONITOR_LOCAL_BREAK") == "1";
 
     /// <summary>Whether the object a Monitor call in the method gets is local to the calling thread at every Monitor site
     /// that may see it (the condition above).</summary>
@@ -45,7 +48,7 @@ static class MonitorElision
     {
         if (!IlCompiler.ThreadBuild) return true; // (no other thread: never asked, the old monitor is compiled)
         if (lateMethod) return false; // (a method the analysis did not see: everything is shared)
-        if (s_experiment) return true;
+        if (s_experiment || s_break) return true;
         return facts?.MonitorLocal(m, arg) ?? false; // (the whole-program condition: Memory/Threads.cs)
     }
 }
