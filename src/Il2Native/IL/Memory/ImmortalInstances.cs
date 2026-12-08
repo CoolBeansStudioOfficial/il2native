@@ -192,6 +192,11 @@ public static class ImmortalInstances
 public sealed partial class ProgramSolution
 {
     HashSet<TypeDesc>? _immortalInstanceTypes;
+    static readonly bool s_arrayRefBreak = Environment.GetEnvironmentVariable("IL2NATIVE_IMMORTAL_ARRAY_REF_BREAK") == "1";
+
+    /// <summary>MemoryMarshal.GetArrayDataReference&lt;T&gt;(T[]) instantiated over the class.</summary>
+    static bool IsArrayDataReference(MethodDesc m, TypeDesc t) => m.GetName() == "GetArrayDataReference" && m.Instantiation.Length == 1 && m.Instantiation[0] == t
+        && m.Signature.Length == 1 && m.Signature[0].IsSzArray && m.OwningType is MetadataType o && o.GetName() == "MemoryMarshal" && o.GetNamespace() == "System.Runtime.InteropServices";
 
     /// <summary>A body as the solve imported it (its node ids are the type sets'), else the method's IL as it is.</summary>
     Body? ProofBody(MethodDesc m) => BodyOf?.Invoke(m) ?? ImportBody(m);
@@ -294,6 +299,11 @@ public sealed partial class ProgramSolution
                             var target = cm.Instantiation[^1];
                             if (!ImmortalInstances.Marked(target)) continue;
                             if (cm.GetName() == "As" && cm.Instantiation.Length == 1 && n.A.Length == 1 && ExactTypes(m, n.A[0]) is { } ex && ex.Any() && ex.All(r.Contains)) continue;
+                            // (MemoryMarshal.GetArrayDataReference<T>(T[]): As<byte, T> of the array's data is a ref to the elements of a T[], and a
+                            // marked class has no subclass (above), so each element is a T or null: the ref reads only objects of the marked class itself,
+                            // each made immortal where it is made. List<RuntimeType>.ToArray and its kin copy through it. IL2NATIVE_IMMORTAL_ARRAY_REF_BREAK=1:
+                            // refused as before)
+                            if (!s_arrayRefBreak && IsArrayDataReference(m, target) && cm.GetName() == "As" && cm.Instantiation.Length == 2 && cm.Instantiation[0].IsWellKnownType(WellKnownType.Byte)) continue;
                             errors.Add("[ImmortalInstances] " + m + " reinterprets a value as " + target + " (" + cm + "): the type sets cannot tell it is an immortal instance");
                         }
                 }

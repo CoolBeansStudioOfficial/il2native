@@ -1680,6 +1680,8 @@ public sealed partial class Importer
             var kind = CallKind.Direct;
             if (virt && m.IsVirtual && !m.IsFinal && !(m.OwningType is MetadataType { IsSealed: true }))
                 kind = m.OwningType.IsInterface ? CallKind.Interface : CallKind.Virtual;
+            // (a receiver of one exact class: its implementation, called directly; the null check stays, Ovf below. Reach/ProgramFacts.cs Devirtualize)
+            if (kind != CallKind.Direct && _constrained == null && I._facts?.Devirt.TryGetValue(_at, out var exactImpl) == true) { m = exactImpl; kind = CallKind.Direct; }
             var rt = sig.ReturnType;
             var c = rt.IsVoid ? Add(Opc.Call, VK.Void, StackType.None, null, args) : AddOfType(Opc.Call, rt, args);
             c.X = m; c.Sub = (byte)kind; c.Ovf = virt && !sig.IsStatic;
