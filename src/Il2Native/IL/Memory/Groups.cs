@@ -52,6 +52,8 @@ public static class Groups
     public static readonly bool NoIso = NoChainProofs || Flag("IL2NATIVE_NO_ISO_STORES");
     public static readonly bool NoConstruction = NoChainProofs || Flag("IL2NATIVE_NO_CONSTRUCTION_EDGES");
     public static readonly bool NoOwnedArrays = Flag("IL2NATIVE_NO_OWNED_ARRAYS");
+    /// <summary>IL2NATIVE_OWNED_ARRAYS_BREAK=1 seals every candidate field, evidence against it ignored (f978 leaks).</summary>
+    public static readonly bool OwnedArraysBreak = Flag("IL2NATIVE_OWNED_ARRAYS_BREAK");
     public static readonly bool NoTypeSetHubs = Flag("IL2NATIVE_NO_TYPESET_HUBS");
     /// <summary>site hubs per holder (GroupFacts.FieldHubs): IL2NATIVE_NO_SITE_HOLDERS=1 off, IL2NATIVE_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSiteHolders = Flag("IL2NATIVE_NO_SITE_HOLDERS"), SiteHoldersBreak = Flag("IL2NATIVE_SITE_HOLDERS_BREAK");
@@ -1093,7 +1095,7 @@ public sealed partial class ProgramSolution
             }
             foreach (var (f, h) in _fieldHubs.OrderBy(e => e.Value.Node))
             {
-                if (!IsOwnedCandidate(f) || _ownedBad.TryGetValue(f, out var why) && why != null) continue;
+                if (!IsOwnedCandidate(f) || !Groups.OwnedArraysBreak && _ownedBad.TryGetValue(f, out var why) && why != null) continue;
                 var at = (ArrayType)f.FieldType;
                 // (hub F -> its own arrays -> their elements, through a hub no store closes)
                 int own = NewNode();
