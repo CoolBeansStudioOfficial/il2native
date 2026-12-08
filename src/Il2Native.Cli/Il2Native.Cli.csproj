@@ -3,7 +3,8 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>il2native</AssemblyName>
-    <PackageId>Il2Native.Cli</PackageId>
+    <!-- (not a package of its own: the compiler ships inside the Il2Native package, src/Il2Native.Package) -->
+    <IsPackable>false</IsPackable>
     <!-- (the compiler holds a heap of several gigabytes on a large program; the server collector marks it on every core) -->
     <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
