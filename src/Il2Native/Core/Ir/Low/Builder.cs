@@ -14,6 +14,8 @@ public sealed class Label
     internal bool IsLoop;
     /// <summary>The variables that carry the construct's results to its end.</summary>
     internal int[] Results = [];
+    /// <summary>A label of the graph itself (LowBuilder.FreeLabel), not of a construct: its block is wherever Place puts it.</summary>
+    internal bool Free, Placed;
     public override string ToString() => Name;
 }
 
@@ -551,6 +553,30 @@ public sealed class LowBuilder
         return l;
     }
 
+    // ---- the graph's own labels ----
+
+    /// <summary>A label of the graph rather than of a construct: a branch to it from anywhere in the function (in its
+    /// region, or a region inside it) goes to the block <see cref="Place"/> starts. Code lowered from a graph uses one
+    /// per block of its own and leaves the structure to the back end.</summary>
+    public Label FreeLabel(string name = "") => new() { Name = name, Target = new Block(), Free = true };
+
+    /// <summary>The label's block starts here, in the current region: the code before falls into it (unless no path
+    /// reaches that code), and the code after is reached as the branches to the label are.</summary>
+    public void Place(Label l)
+    {
+        if (!l.Free) throw new InvalidOperationException("Place of a construct's label: " + l.Name);
+        if (l.Placed) throw new InvalidOperationException("a label placed twice: " + l.Name);
+        l.Placed = true;
+        var f = Top;
+        if (!f.Dead && _stack.Count > f.Height) throw new InvalidOperationException($"{Fn.Name}: values left pushed at label {l.Name}");
+        if (_stack.Count > f.Height) _stack.RemoveRange(f.Height, _stack.Count - f.Height);
+        var b = l.Target;
+        b.Region = _region; b.Id = Body.Blocks.Count; Body.Blocks.Add(b); _region.Blocks.Add(b);
+        if (f.Dead && _cur.Code.Count == 0 && _cur.Preds.Count == 0) { Body.Blocks.Remove(_cur); _cur.Region.Blocks.Remove(_cur); _cur = b; }
+        else ContinueIn(b);
+        f.Dead = _frames.Count > 1 && _frames[^2].Dead;
+    }
+
     Frame FrameOf(Label l)
     {
         for (int i = _frames.Count - 1; i >= 0; i--) if (_frames[i].Label == l) return _frames[i];
@@ -564,10 +590,11 @@ public sealed class LowBuilder
         throw new InvalidOperationException("label not in scope: " + l.Name);
     }
 
-    Block TargetOf(Label l) { var f = FrameOf(l); return l.IsLoop ? l.Target : EndBlock(f); }
+    Block TargetOf(Label l) { if (l.Free) return l.Target; var f = FrameOf(l); return l.IsLoop ? l.Target : EndBlock(f); }
 
     public void Br(Label l)
     {
+        if (l.Free) { Jump(l.Target); return; }
         var f = FrameOf(l);
         if (!l.IsLoop && !Top.Dead)
         {
@@ -580,8 +607,7 @@ public sealed class LowBuilder
     public void BrIf(Label l)
     {
         var c = Pop(VK.I32);
-        var f = FrameOf(l);
-        if (!l.IsLoop && f.ResultKinds.Length > 0)
+        if (!l.Free && FrameOf(l) is var f && !l.IsLoop && f.ResultKinds.Length > 0)
         {
             // (the results stay pushed for the code after; the branch carries them too)
             for (int i = f.ResultKinds.Length - 1, at = _stack.Count - 1; i >= 0; i--, at--)
@@ -597,7 +623,7 @@ public sealed class LowBuilder
     public void BrTable(Label[] targets, Label dflt)
     {
         var c = Pop(VK.I32);
-        foreach (var t in targets.Append(dflt)) if (!t.IsLoop && FrameOf(t).ResultKinds.Length > 0) throw new NotSupportedException("a table branch to a construct with results");
+        foreach (var t in targets.Append(dflt)) if (!t.IsLoop && !t.Free && FrameOf(t).ResultKinds.Length > 0) throw new NotSupportedException("a table branch to a construct with results");
         Terminate(new Node { Op = Opc.Switch, Kind = VK.Void, A = [c] }, [.. targets.Select(TargetOf), TargetOf(dflt)]);
     }
 
@@ -615,6 +641,11 @@ public sealed class LowBuilder
         if (_frames.Count != 1) throw new InvalidOperationException($"{Fn.Name}: {_frames.Count - 1} constructs left open");
         if (!Top.Dead) Return();
         else if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
+        // (a branch to a graph label that was never placed: the body would branch nowhere)
+        var placed = new HashSet<Block>(Body.Blocks);
+        foreach (var blk in Body.Blocks)
+            foreach (var t in blk.Succs)
+                if (!placed.Contains(t)) throw new InvalidOperationException($"{Fn.Name}: a branch to a label never placed");
         _finished = true;
         Fn.Builder = null;
         Prune(Body);

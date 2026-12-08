@@ -9,10 +9,10 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>An IR body to a WASM function of the existing back end: the regions and blocks structured into WASM's
-/// blocks, loops and ifs (Ramsey's "Beyond Relooper" over each region's graph, with a dispatch loop where a region's
-/// flow is irreducible), try regions as try_table, and every operation lowered with naive counting
-/// (Ir/Ownership.cs): each value in a local of its own, zero when it holds no count.</summary>
+/// <summary>An IR body of the high stage to the low stage (SPEC 2): each block of a region a block of the graph, each
+/// branch a branch (the back end finds the target's structure), try regions as low try regions with their catches, and
+/// every operation lowered with naive counting (Ir/Ownership.cs): each value in a variable of its own, zero when it
+/// holds no count.</summary>
 sealed partial class FunctionLowering
 {
     readonly IlCompiler C;
@@ -339,50 +339,24 @@ sealed partial class FunctionLowering
         if (Stats) CountStats();
     }
 
-    // ------------------------------------------------------------------ structuring
+    // ------------------------------------------------------------------ the graph
 
-    /// <summary>What a branch can target while a level is emitted: a loop's header, a block's follower.</summary>
+    /// <summary>What a branch can target while a level is emitted: each node's block, and the way out of the level.</summary>
     sealed class Ctx
     {
-        public readonly Dictionary<SNode, Label> Loops = new(), Follows = new();
+        public readonly Dictionary<SNode, Label> Labels = new();
         public required Level Level;
         /// <summary>A branch out of the level: (leave local, its label, the exits' order), or null at the root.</summary>
         public (int local, Label label, List<Block> exits)? Exit;
-        /// <summary>The dispatch loop of an irreducible level: its label local, its loop, each node's number.</summary>
-        public (int local, Label top, Dictionary<SNode, int> index)? Dispatch;
     }
 
+    /// <summary>A region's code as a graph (SPEC 2: the middle end leaves the structure to the back end): each node of
+    /// the level a block of the low stage in reverse postorder, each branch straight to its target's block.</summary>
     void EmitLevel(Level lv, (int, Label, List<Block>)? exit)
     {
         var ctx = new Ctx { Level = lv, Exit = exit };
-        if (lv.Irreducible) EmitDispatch(lv, ctx);
-        else DoTree(lv.Entry, ctx);
-    }
-
-    void DoTree(SNode x, Ctx ctx)
-    {
-        var merges = x.DomChildren.Where(c => c.Merge).ToList(); // highest reverse postorder first
-        if (x.LoopHeader)
-        {
-            var l = E.Loop();
-            ctx.Loops[x] = l;
-            NodeWithin(x, merges, 0, ctx);
-            ctx.Loops.Remove(x);
-            E.End();
-        }
-        else NodeWithin(x, merges, 0, ctx);
-    }
-
-    void NodeWithin(SNode x, List<SNode> ys, int i, Ctx ctx)
-    {
-        if (i == ys.Count) { EmitNode(x, ctx); return; }
-        var y = ys[i];
-        var b = E.Block();
-        ctx.Follows[y] = b;
-        NodeWithin(x, ys, i + 1, ctx);
-        ctx.Follows.Remove(y);
-        E.End();
-        DoTree(y, ctx);
+        foreach (var x in lv.Nodes) ctx.Labels[x] = E.FreeLabel(x.ToString());
+        foreach (var x in lv.Nodes) { E.Place(ctx.Labels[x]); EmitNode(x, ctx); }
     }
 
     void DoBranch(SNode from, SNode to, Ctx ctx)
@@ -393,32 +367,20 @@ sealed partial class FunctionLowering
             E.I32(exits.IndexOf(x.Target)); E.Set(local); E.Br(label);
             return;
         }
-        if (ctx.Dispatch != null) { E.I32(ctx.Dispatch.Value.index[to]); E.Set(ctx.Dispatch.Value.local); E.Br(ctx.Dispatch.Value.top); return; }
-        if (to.Rpo <= from.Rpo) { E.Br(ctx.Loops[to]); return; }
-        if (to.Merge) { E.Br(ctx.Follows[to]); return; }
-        DoTree(to, ctx);
+        E.Br(ctx.Labels[to]);
     }
 
-    /// <summary>The fallback for irreducible flow: every node of the level in a loop that dispatches on a label local.</summary>
-    void EmitDispatch(Level lv, Ctx ctx)
+    /// <summary>A branch to the target the value pushed last picks (the last: the default); a target out of the level
+    /// through a block of its own that sets the leave.</summary>
+    void DoTable(SNode from, List<SNode> targets, Ctx ctx)
     {
-        int lbl = E.AddLocal(VK.I32);
-        var index = new Dictionary<SNode, int>();
-        for (int i = 0; i < lv.Nodes.Count; i++) index[lv.Nodes[i]] = i;
-        E.I32(0); E.Set(lbl);
-        var top = E.Loop();
-        ctx.Dispatch = (lbl, top, index);
-        var blocks = new Label[lv.Nodes.Count];
-        for (int i = lv.Nodes.Count - 1; i >= 0; i--) blocks[i] = E.Block();
-        E.Get(lbl); E.BrTable(blocks, blocks[^1]);
-        for (int i = 0; i < lv.Nodes.Count; i++)
-        {
-            E.End();
-            EmitNode(lv.Nodes[i], ctx);
-            E.Unreachable();
-        }
-        E.End();
-        ctx.Dispatch = null;
+        var lab = new Dictionary<SNode, Label>();
+        var outs = new List<SNode>();
+        foreach (var t in targets.Distinct())
+            if (t is XNode) { lab[t] = E.FreeLabel(); outs.Add(t); }
+            else lab[t] = ctx.Labels[t];
+        E.BrTable(targets.Take(targets.Count - 1).Select(t => lab[t]).ToArray(), lab[targets[^1]]);
+        foreach (var t in outs) { E.Place(lab[t]); DoBranch(from, t, ctx); }
     }
 
     void EmitNode(SNode x, Ctx ctx)
@@ -445,24 +407,22 @@ sealed partial class FunctionLowering
             case Opc.Br: case Opc.Leave:
                 DoBranch(x, Succ(ctx, b.Succs[0]), ctx); return;
             case Opc.BrIf:
-                Get(n.A[0]);
-                E.If();
-                DoBranch(x, Succ(ctx, b.Succs[0]), ctx);
-                E.Else();
-                DoBranch(x, Succ(ctx, b.Succs[1]), ctx);
-                E.End();
-                return;
-            case Opc.Switch:
             {
-                var targets = b.Succs.Select(s => Succ(ctx, s)).ToList();
-                var distinct = targets.Distinct().ToList();
-                var labels = new Label[distinct.Count];
-                for (int i = distinct.Count - 1; i >= 0; i--) labels[i] = E.Block();
+                var (t, f) = (Succ(ctx, b.Succs[0]), Succ(ctx, b.Succs[1]));
                 Get(n.A[0]);
-                E.BrTable(targets.Take(targets.Count - 1).Select(t => labels[distinct.IndexOf(t)]).ToArray(), labels[distinct.IndexOf(targets[^1])]);
-                for (int i = 0; i < distinct.Count; i++) { E.End(); DoBranch(x, distinct[i], ctx); }
+                if (t is XNode)
+                {
+                    var lt = E.FreeLabel();
+                    E.BrIf(lt); DoBranch(x, f, ctx);
+                    E.Place(lt); DoBranch(x, t, ctx);
+                }
+                else { E.BrIf(ctx.Labels[t]); DoBranch(x, f, ctx); }
                 return;
             }
+            case Opc.Switch:
+                Get(n.A[0]);
+                DoTable(x, b.Succs.Select(s => Succ(ctx, s)).ToList(), ctx);
+                return;
             case Opc.Ret:
             {
                 // (a borrowed-return entry, 4.4: the result is the caller's borrow, it takes no count)
@@ -732,12 +692,8 @@ sealed partial class FunctionLowering
         // where the leaves go
         if (exits.Count == 0) { E.Unreachable(); return; }
         if (exits.Count == 1) { DoBranch(t, Succ(ctx, exits[0]), ctx); return; }
-        var targets = exits.Select(x => Succ(ctx, x)).ToList();
-        var labels = new Label[exits.Count];
-        for (int i = exits.Count - 1; i >= 0; i--) labels[i] = E.Block();
         E.Get(lv);
-        E.BrTable(labels.Take(labels.Length - 1).ToArray(), labels[^1]);
-        for (int i = 0; i < exits.Count; i++) { E.End(); DoBranch(t, targets[i], ctx); }
+        DoTable(t, exits.Select(x => Succ(ctx, x)).ToList(), ctx);
     }
 
     /// <summary>At a catch: the copies of the struct arguments of the calls in the try (and the regions in it) let their counts go and
