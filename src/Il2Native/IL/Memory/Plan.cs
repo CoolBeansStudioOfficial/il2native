@@ -33,6 +33,9 @@ public static class Plan
     /// <summary>IL2NATIVE_NO_RETURN_KEEP=1: no keeper protocol (the naive keep: a returned span's base only this function
     /// held is never let go).</summary>
     static readonly bool s_noKeeper = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_KEEP") == "1";
+    /// <summary>IL2NATIVE_RETURN_KEEP_BREAK=1 (test switch, the rule broken): no method is taken to hand its caller a keeper
+    /// (MayKeep), so a returned address's base only the callee held is let go at its return.</summary>
+    static readonly bool s_returnKeepBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETURN_KEEP_BREAK") == "1";
 
     /// <summary>The nodes a plan inserted besides Retain/Release (the keeper calls), taken out when a body is planned
     /// again.</summary>
@@ -209,7 +212,7 @@ public static class Plan
     /// say yes for those).</summary>
     internal static bool MayKeep(ProgramSolution sol, MethodDesc m, Variant v)
     {
-        if (!ReturnsAddress(m) || sol.Summary(m) is null) return false;
+        if (s_returnKeepBreak || !ReturnsAddress(m) || sol.Summary(m) is null) return false;
         // (a function that holds its out parameters' addresses holds its returned ones too: the caller's takes then match its holds one for one)
         if (OutKeeps(sol, m).Length > 0) return true;
         var memo = KeeperLock(sol);
