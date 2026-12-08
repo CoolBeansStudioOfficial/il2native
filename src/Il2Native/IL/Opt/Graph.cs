@@ -306,6 +306,35 @@ public static class Graph
         return loops;
     }
 
+    /// <summary>The block code goes into to run once before the loop: the one block from outside that enters it, when it
+    /// goes nowhere else, or a new block (in the header's region) that the entries from outside now go through. Null when
+    /// neither can be had: the header has phis, or is the entry of its region or of the body.</summary>
+    public static Block? Preheader(Body body, Loop loop)
+    {
+        var h = loop.Header;
+        var outside = h.Preds.Where(p => !loop.Blocks.Contains(p)).Distinct().ToList();
+        if (outside.Count == 0) return null;
+        if (outside.Count == 1 && outside[0].Succs.Count == 1 && outside[0].Region == h.Region && h.Preds.Count(p => p == outside[0]) == 1) return outside[0];
+        if (h.Phis.Count > 0 || h == body.Blocks[0] || h.Region.Kind != RegionKind.Root && h.Region.Entry == h) return null;
+        var pre = NewBlock(body, h.Region);
+        pre.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = pre, Id = body.NextId() });
+        foreach (var p in outside)
+        {
+            for (int k = 0; k < p.Succs.Count; k++) if (p.Succs[k] == h) { p.Succs[k] = pre; pre.Preds.Add(p); }
+            h.Preds.RemoveAll(x => x == p);
+        }
+        h.Preds.Add(pre);
+        pre.Succs.Add(h);
+        return pre;
+    }
+
+    /// <summary>A node put at the end of a block, before its terminator.</summary>
+    public static void Append(Block b, Node n)
+    {
+        n.Block = b;
+        b.Code.Insert(b.Term != null ? b.Code.Count - 1 : b.Code.Count, n);
+    }
+
     /// <summary>Whether node a's definition comes before node b on every path to b: an earlier node of b's block, or a
     /// node of a block that dominates b's.</summary>
     public static bool NodeDominates(Dictionary<Block, Block> idom, Node a, Node b)

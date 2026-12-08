@@ -299,11 +299,8 @@ internal sealed class WasmModule
                 }
                 finally { Locals.MayThrow = null; }
                 Step("locals, const locals, loops");
-                if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH") != "1")
-                    Fresh.Run(Functions, Functions.FirstOrDefault(f => f.Name.StartsWith("Il2Native.Runtime.Rt.AllocObject(")));
-                Step("fresh");
-                // (the inliner's later rounds, the releases written out and the frames' second round are the middle end's,
-                // IL/Opt: what they put into a function had the passes above)
+                // (the inliner's later rounds, the releases written out, the stores into fresh objects and the frames'
+                // second round are the middle end's, IL/Opt: what they put into a function had the passes above)
                 var mayThrow = ComputeMayThrow();
                 Step("locals again");
                 // (the checks of a type's initialization that the inlined bodies brought next to the caller's own)
@@ -317,21 +314,8 @@ internal sealed class WasmModule
                     finally { Locals.MayThrow = null; }
                 }
                 Step("small blocks");
-                // the loads a loop repeats (on the final bodies: the structs are in locals, the small helpers inlined)
-                if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOP_LOADS") != "1")
-                {
-                    Locals.MayThrow = mayThrow;
-                    try { foreach (var f in Functions) if (!f.IsImport && LoopLoads.Run(f, FieldHoist != null && !FieldLoads.Without("null"))) { Peephole.Run(f); Locals.Run(f); } }
-                    finally { Locals.MayThrow = null; }
-                }
-                Step("loop loads");
-                // (a static's reference read once before a loop that nothing in it can store to: StaticLoads.cs)
-                {
-                    Locals.MayThrow = mayThrow;
-                    try { foreach (var f in Functions) if (!f.IsImport && StaticLoads.Run(f)) { Peephole.Run(f); Locals.Run(f); } }
-                    finally { Locals.MayThrow = null; }
-                }
-                Step("static loads");
+                // (the loads a loop repeats and a static's reference read once before a loop are the middle end's:
+                // IL/Opt/LoopLoads.cs, StaticLoads.cs)
                 // (a field read once before a loop that nothing in it can store, an array's length: FieldLoads.cs.
                 // Again while it finds more: the array a hoisted field holds, its length)
                 if (FieldHoist != null)

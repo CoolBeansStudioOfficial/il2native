@@ -88,8 +88,16 @@ static class LowPasses
             foreach (var f in promoted)
                 if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); }
         step("frame slots");
+        Fresh.Run(m);
+        step("fresh");
         FrameSlots.Run(m, Graph.MayThrow(m));
         step("frame slots again");
+        // the loads a loop repeats (on the final bodies: the structs are in variables, the small helpers inlined), then a
+        // static's reference read once before a loop that nothing in it can store to
+        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) LoopLoads.Run(f);
+        step("loop loads");
+        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) StaticLoads.Run(f);
+        step("static loads");
     }
 
     static void Verify(LowModule m, string when)
