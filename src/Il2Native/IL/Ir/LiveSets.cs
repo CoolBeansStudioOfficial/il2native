@@ -13,6 +13,9 @@ namespace Il2Native.IL.Ir;
 internal static class LiveSets
 {
     internal static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FAST_LIVENESS") == "1";
+    /// <summary>IL2NATIVE_FAST_LIVENESS_BREAK=1 (SPEC 7 twin, the rule broken): a block's exception successors are left out of
+    /// its live-out, so what only a catch uses is let go before the try ends (f1007 fails).</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_FAST_LIVENESS_BREAK") == "1";
 
     /// <summary>Fills liveIn and liveOut for every block of the body. kept(a): the values a use of a keeps live; skip(k, n):
     /// whether the use of k at n does not keep it (null: every use does). ends and exc: each block's finally ends and its
@@ -74,7 +77,7 @@ internal static class LiveSets
                 if (pi >= 0) foreach (var phi in s.Phis) foreach (var k in kept(phi.A[pi])) { int x = idx[k]; phiOut[o + (x >> 6)] |= 1UL << x; }
             }
             if (ends.TryGetValue(b, out var e)) foreach (var s in e) list.Add(bi[s]);
-            foreach (var s in exc[b]) list.Add(bi[s]);
+            if (!s_break) foreach (var s in exc[b]) list.Add(bi[s]);
             succs[i] = list.ToArray();
             // (live-in starts at gen: the solution only grows)
             Array.Copy(gen, o, inS, o, w);
