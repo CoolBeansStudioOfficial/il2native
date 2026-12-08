@@ -30,6 +30,9 @@ static class LowPassesChecks
         c.Section("low passes: the releases that name their object's class");
         LeafRelease(c);
         LowBackEndChecks.RunModule(c, () => { var (m, calls) = LeafModule(); LeafReleases.Run(m); return (m, calls); });
+        c.Section("low passes: bodies that differ only in constants share one");
+        Share(c);
+        LowBackEndChecks.RunModule(c, () => { var (m, calls) = ShareModule(); ShareConstants.Run(m, Graph.MayThrow(m), false); ShareConstants.Run(m, Graph.MayThrow(m), true); return (m, calls); }, debug: false);
     }
 
     static LowFunction Fn(LowModule m, string text, bool export = false)
@@ -682,5 +685,95 @@ static class LowPassesChecks
         c.True("outside a loop: the class's release function", Calls(Get(m, "once"), "rt.release of destroy Leaf").Count() == 1);
         c.True("that function calls the destruction", Calls(Get(m, "rt.release of destroy Leaf"), "destroy Leaf").Count() == 1);
         c.True("the changed functions", changed.SetEquals([kill, Get(m, "once")]));
+    }
+
+    // ------------------------------------------------------------------ share constants
+
+    /// <summary>A body of a few dozen nodes over its parameter, with one constant k in it and a call of callee (or none).</summary>
+    static string Member(string name, int k, string? callee = null, string ret = "(i32)")
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"func ${name} (i32) -> {ret}\nb0 in r0:\n  v0:i32 = arg 0\n  v1:i32 = const {k}\n  v2:i32 = lo I32Add v0 v1\n");
+        int last = 2;
+        for (int i = 0; i < 12; i++)
+        {
+            sb.Append($"  v{100 + i}:i32 = const {i + 3}\n  v{200 + i}:i32 = lo I32Mul v{last} v{100 + i}\n  v{300 + i}:i32 = lo I32Xor v{200 + i} v0\n");
+            last = 300 + i;
+        }
+        if (callee != null) { sb.Append($"  v400:i32 = call ${callee} v{last}\n"); last = 400; }
+        sb.Append($"  ret v{last}\n");
+        return sb.ToString();
+    }
+
+    static int MemberValue(int x, int k, Func<int, int>? callee = null)
+    {
+        int v = x + k;
+        for (int i = 0; i < 12; i++) v = v * (i + 3) ^ x;
+        return callee == null ? v : callee(v);
+    }
+
+    static (LowModule, List<(string, double[], string)>) ShareModule()
+    {
+        var m = new LowModule();
+        Fn(m, """
+            func $twice (i32) -> (i32)
+              import env twice
+            """);
+        // a group of three that differ in one constant
+        foreach (var (n, k) in new[] { ("fa", 100), ("fb", 200), ("fc", 300) }) Fn(m, Member(n, k));
+        // a group whose members call members of the first, each another
+        foreach (var (n, k, callee) in new[] { ("ga", 7, "fa"), ("gb", 7, "fb"), ("gc", 9, "fc") }) Fn(m, Member(n, k, callee));
+        // frames of a trace of different names (they call an import, which may throw): each stays a frame that lends
+        foreach (var (n, k, frame) in new[] { ("ha", 1, "H.A"), ("hb", 2, "H.B"), ("hc", 3, "H.C") }) Fn(m, Member(n, k, "twice")).FrameName = frame;
+        Fn(m, """
+            func $all (i32) -> (i32)
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = call $fa v0
+              v2:i32 = call $fb v0
+              v3:i32 = call $fc v0
+              v4:i32 = call $ga v0
+              v5:i32 = call $gb v0
+              v6:i32 = call $gc v0
+              v7:i32 = call $ha v0
+              v8:i32 = call $hb v0
+              v9:i32 = call $hc v0
+              v10:i32 = lo I32Xor v1 v2
+              v11:i32 = lo I32Xor v10 v3
+              v12:i32 = lo I32Xor v11 v4
+              v13:i32 = lo I32Xor v12 v5
+              v14:i32 = lo I32Xor v13 v6
+              v15:i32 = lo I32Xor v14 v7
+              v16:i32 = lo I32Xor v15 v8
+              v17:i32 = lo I32Xor v16 v9
+              ret v17
+            """, export: true);
+        static int All(int x)
+        {
+            int F(int v, int k) => MemberValue(v, k);
+            int r = F(x, 100) ^ F(x, 200) ^ F(x, 300);
+            r ^= MemberValue(x, 7, v => F(v, 100)) ^ MemberValue(x, 7, v => F(v, 200)) ^ MemberValue(x, 9, v => F(v, 300));
+            r ^= MemberValue(x, 1, v => 2 * v) ^ MemberValue(x, 2, v => 2 * v) ^ MemberValue(x, 3, v => 2 * v);
+            return r;
+        }
+        return (m, [("all", [5], S(All(5))), ("all", [-77], S(All(-77)))]);
+    }
+
+    static void Share(Checks c)
+    {
+        var (m, _) = ShareModule();
+        int n = ShareConstants.Run(m, Graph.MayThrow(m), false);
+        int n2 = ShareConstants.Run(m, Graph.MayThrow(m), true);
+        Valid(c, m, "share constants");
+        c.Eq("members made stubs (two groups of one name, then one that lends)", (n, n2), (6, 3));
+        var sf = m.Functions.FirstOrDefault(f => f.Name == "shared fa");
+        var sg = m.Functions.FirstOrDefault(f => f.Name == "shared ga");
+        var sh = m.Functions.FirstOrDefault(f => f.Name == "shared ha");
+        c.True("the shared bodies, the differing constants their last parameters", sf?.Sig.Params.Length == 2 && sg?.Sig.Params.Length == 3 && sh?.Sig.Params.Length == 2);
+        c.True("a group calling a group calls its shared body with the callee's constant", sg != null && Calls(sg, "shared fa").Count() == 1);
+        c.True("a member is a stub that passes its constant", Get(m, "fb").Body!.Blocks.Count == 1 && Calls(Get(m, "fb"), "shared fa").Count() == 1 && Get(m, "fb").Body!.Nodes().Any(x => x.Op == Opc.Const && x.I == 200));
+        var all = Get(m, "all");
+        c.True("callers of a group of one name call the shared body", Calls(all, "shared fa").Count() == 3 && Calls(all, "shared ga").Count() == 3 && !Calls(all, "fa").Any());
+        c.True("callers of frames that lend call the frames, which keep their names", Calls(all, "ha").Count() == 1 && Get(m, "ha").FrameName == "H.A" && sh is { LendsLines: true, FrameName: null });
     }
 }

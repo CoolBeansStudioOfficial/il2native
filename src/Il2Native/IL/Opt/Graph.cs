@@ -365,6 +365,61 @@ public static class Graph
         return any;
     }
 
+    /// <summary>A copy of a body for another function (its regions, blocks, variables and nodes; the arguments the
+    /// function's own, which may be more than the source's), and the source's nodes and blocks with their copies.</summary>
+    public static Body CloneBody(Body src, LowFunction to, out Dictionary<Node, Node> nodes, out Dictionary<Block, Block> blocks)
+    {
+        var body = new Body { Stage = Stage.Low, Function = to, Method = src.Method };
+        var regions = new Dictionary<Region, Region>();
+        foreach (var r in src.Regions)
+        {
+            var nr = new Region { Kind = r.Kind, CatchType = r.CatchType, Tag = r.Tag, CatchRef = r.CatchRef, Start = r.Start, End = r.End };
+            regions[r] = nr;
+            body.Regions.Add(nr);
+        }
+        body.Root = regions[src.Root];
+        foreach (var r in src.Regions)
+        {
+            var nr = regions[r];
+            if (r.Parent != null) { nr.Parent = regions[r.Parent]; nr.Parent.Children.Add(nr); }
+            if (r.Try != null) nr.Try = regions[r.Try];
+            foreach (var h in r.Handlers) nr.Handlers.Add(regions[h]);
+        }
+        blocks = [];
+        foreach (var b in src.Blocks) blocks[b] = NewBlock(body, regions[b.Region]);
+        foreach (var (r, nr) in regions) if (r.Kind != RegionKind.Root) nr.Entry = blocks[r.Entry];
+        foreach (var v in src.Vars) body.Vars.Add(new Var { Kind = v.Kind, Type = v.Type, ArgIndex = v.ArgIndex, InFrame = v.InFrame, Offset = v.Offset });
+        var map = new Dictionary<Node, Node>();
+        nodes = map;
+        body.Args = new Node[to.Sig.Params.Length];
+        var entry = body.Blocks[0];
+        for (int i = 0; i < body.Args.Length; i++)
+        {
+            body.Args[i] = new Node { Op = Opc.Arg, Kind = to.Sig.Params[i], I = i, Id = body.NextId(), Block = entry };
+            if (i < src.Args.Length) map[src.Args[i]] = body.Args[i];
+        }
+        var made = new List<(Node, Node)>();
+        foreach (var b in src.Blocks)
+        {
+            var nb = blocks[b];
+            foreach (var x in b.Phis.Concat(b.Code))
+            {
+                var c = new Node
+                {
+                    Op = x.Op, Kind = x.Kind, L = x.L, X = x.X, I = x.I, D = x.D, Sub = x.Sub, Small = x.Small, Unsigned = x.Unsigned, Ovf = x.Ovf, Volatile = x.Volatile,
+                    Pos = x.Pos, Scope = x.Scope, Cause = x.Cause, Probes = x.Probes, Moves = x.Moves, Block = nb, Id = body.NextId(),
+                };
+                (x.Op == Opc.Phi ? nb.Phis : nb.Code).Add(c);
+                map[x] = c;
+                made.Add((x, c));
+            }
+            foreach (var t in b.Succs) nb.Succs.Add(blocks[t]);
+            foreach (var p in b.Preds) nb.Preds.Add(blocks[p]);
+        }
+        foreach (var (x, c) in made) c.A = [.. x.A.Select(a => map[a])];
+        return body;
+    }
+
     // ------------------------------------------------------------------ the module
 
     /// <summary>The functions an exception can leave: those that throw (or rethrow), call indirectly, are imports (the

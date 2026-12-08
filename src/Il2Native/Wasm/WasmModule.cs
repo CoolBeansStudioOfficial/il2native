@@ -406,18 +406,7 @@ internal sealed class WasmModule
             // (the calls of a count's other path, outside the loop that counts: ColdExits.cs)
             EachFunction(f => ColdExits.Run(f));
             Step("float stores, no return");
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_STATS") == "1") ShareConstants.Stats(Functions, ComputeMayThrow(), PosShown, Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_LEND") == "1");
-            // (bodies that differ only in constants and in which of such bodies they call: one, the constants its last
-            // parameters, ShareConstants.cs)
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_SHARE") != "0")
-            {
-                // (first the groups of one frame name; then, over what is left, those whose names differ: their members
-                // stay frames, which would keep a group of one name from going to its shared body directly)
-                int n = ShareConstants.Run(Functions, ComputeMayThrow(), PosShown, false, (name, t) => AddFunction(name, t), TableSlot);
-                int n2 = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_LEND") == "0" ? 0 : ShareConstants.Run(Functions, ComputeMayThrow(), PosShown, true, (name, t) => AddFunction(name, t), TableSlot);
-                if (Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_STATS") == "1") Console.Error.WriteLine($"share: {n} functions now call a shared body, then {n2} lend");
-            }
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_WHY") == "1") ShareConstants.Why(Functions);
+            // (the bodies that differ only in constants share one in the middle end: IL/Opt/ShareConstants.cs)
             AfterOptimize?.Invoke(Functions.Where(f => !f.IsImport));
             Step("merge, forwards");
             if (validate) Validate("after optimization");
