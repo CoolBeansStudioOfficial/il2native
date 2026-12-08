@@ -1349,6 +1349,7 @@ sealed class ProgramBorrows
         if (!(f.IsInitOnly || IsListField(f)) || f.IsStatic || f.OwningType.IsValueType || f.IsThreadStatic) return false;
         _initOnlyOff ??= Reach.ProgramFacts.Off || _s.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
         if (_initOnlyOff == true) return false;
+        if (s_initOnlyListsBreak && IsListField(f)) return true;
         var own = f.OwningType.GetTypeDefinition();
         var key = MemKey.Field(f);
         var writers = new List<MethodDesc>();
@@ -1367,6 +1368,9 @@ sealed class ProgramBorrows
 
 
     static readonly bool s_noInitOnlyLists = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INIT_ONLY_LISTS") == "1";
+    /// <summary>IL2NATIVE_INIT_ONLY_LISTS_BREAK=1 (SPEC 7 twin, the rule broken): every List field is init-only, whoever stores
+    /// it (f1016 reads a freed list).</summary>
+    static readonly bool s_initOnlyListsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_INIT_ONLY_LISTS_BREAK") == "1";
     internal static bool IsListField(FieldDesc f) => !s_noInitOnlyLists && f.FieldType is MetadataType { IsInterface: false } lt && lt.GetName() == "List`1" && lt.GetNamespace() == "System.Collections.Generic";
 
     static bool DerivesFrom(TypeDesc? t, string ns, string name)
