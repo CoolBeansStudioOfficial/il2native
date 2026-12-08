@@ -11,8 +11,6 @@ static class LowPasses
 {
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
     static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_LOCALS") == "1";
-    /// <summary>IL2NATIVE_NO_FORWARD_STORES=1: the variables' reads within a block stay reads (Graph.ForwardStores).</summary>
-    static readonly bool s_noForwardStores = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_STORES") == "1";
     static readonly bool s_validate = Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
 
     public static void Run(LowModule m)
@@ -34,18 +32,11 @@ static class LowPasses
         Step("forwarders, merge");
         Inliner.Run(m, Graph.MayThrow(m));
         Step("inline");
-        // (the variable traffic lowering writes taken out within each block of the small functions, as the back end's
-        // locals pass would: a getter is then the load and the return it is, and the later rounds see its size. Only
-        // the functions those rounds could take: over every function the back end's own locals do better, by 0.5%)
-        if (!s_noForwardStores)
-            foreach (var f in m.Functions)
-                if (f.Body != null && f.ForwardTo == null && Inliner.Size(f.Body) <= 64 && Graph.ForwardStores(f.Body)) { Graph.RemoveDead(f.Body); Graph.CompactVars(f.Body); }
-        Step("variables");
         // (the releases that name their object's class: the count's test and the class's destruction, LeafReleases.cs)
         LeafReleases.Run(m);
         Step("leaf releases");
-        // Once more: a getter is a load and a return only once its variable traffic is gone, and small enough to inline
-        // only then; a function into which code went the first time may now call one small enough. Twice more: what
+        // Once more: a getter is a load and a return once its variable traffic is gone (the later rounds measure it so),
+        // and small enough to inline only then; a function into which code went the first time may now call one small enough. Twice more: what
         // went into a function may itself call one small enough now, a getter that forwards to a helper whose body
         // folded to a constant once what it called went in (Unsafe.SizeOf<T>, merged with another function that
         // returns the same constant), and a branch on it then folds (ConstLocals); the helper may throw no more.

@@ -58,6 +58,18 @@ public static class Inliner
         return n;
     }
 
+    /// <summary>A copy of the body with the variable traffic lowering writes taken out within each block (Graph.ForwardStores),
+    /// as the back end's locals pass takes it out: the size the later rounds measure, a getter's load and return. The
+    /// body itself stays as it is: over the functions themselves the back end's own locals do better (the module 1% larger
+    /// with the bodies forwarded, f195).</summary>
+    static Body Cleaned(LowFunction g)
+    {
+        var copy = new LowFunction(g.Name, g.Sig);
+        var b = Graph.CloneBody(g.Body!, copy, out _, out _);
+        if (Graph.ForwardStores(b)) { Graph.RemoveDead(b); Graph.CompactVars(b); }
+        return b;
+    }
+
     /// <summary>The variables of a body beyond its parameters.</summary>
     static int Locals(Body body) => body.Vars.Count - body.Args.Length;
 
@@ -192,7 +204,11 @@ public static class Inliner
             bool leaf = Leaf(g.Body);
             if (tiny)
             {
-                if (leaf && n <= 4 && Locals(g.Body) == 0 && g.Sig.Params.Length <= 2) candidates.Add(g);
+                int locals = Locals(g.Body);
+                // (the size once the variable traffic is out, as the back end's locals pass made it before this round ran
+                // there: a getter is a load and a return, Hash.Combine a few operations)
+                if (n <= 64) { var cb = Cleaned(g); n = Size(cb); locals = Locals(cb); copy = n + g.Sig.Params.Length + 2 * locals + 2; }
+                if (leaf && n <= 4 && locals == 0 && g.Sig.Params.Length <= 2) candidates.Add(g);
                 // (a leaf the first round found too large for the variable traffic it had then: Hash.Combine)
                 else if (leaf && copy <= s_tinyBody && ProgramCode(g)) { candidates.Add(g); if (s_inlineDebug) Console.Error.WriteLine($"tiny inline {copy} {callers.GetValueOrDefault(g)} {g.Name}"); }
                 // (marked AggressiveInlining, and small now that what it called went into it)
