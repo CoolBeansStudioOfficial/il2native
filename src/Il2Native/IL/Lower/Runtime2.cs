@@ -396,7 +396,7 @@ public sealed partial class IlCompiler
         }
         if (name is "NodePathBreak" or "PlainPartsBreak") { value = int.TryParse(Env(Snake(name)), out var v) ? v : 0; return true; }
         if (name is "NoOwnedChain" or "NoDropCheck" or "ChainWalk" or "NoNodePath" or "NoFreeList" or "NoArrayReplace" or "NoHotLists" or "HotListsBreak" or "NoFairLocks") { value = (int)Ir.Constants.Switch(name)!.Value; return true; }
-        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropCheckBreak" or "DestroyByBitsBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
+        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "DropCheckBreak" or "DestroyByBitsBreak" or "FastDestroyBreak" or "DropStats" or "StaleHolds" or "ArenaReport")
         {
             value = Env(Snake(name)) == "1" ? 1 : 0;
             return true;

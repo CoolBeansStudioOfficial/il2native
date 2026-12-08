@@ -7062,7 +7062,7 @@ namespace Il2Native.Runtime
             OpStat(22);
             int ar = ArenaOf(p);
             ArenaTakeOut(ar, p);
-            if (SingleThreaded() && !NoFastDestroy() && !ArenaReport() && Mem.LoadI32(ar + 24) == 0) { ArenaDestroyPlain(p, rest, ar); return; }
+            if (SingleThreaded() && !NoFastDestroy() && !ArenaReport() && (Mem.LoadI32(ar + 24) == 0 || FastDestroyBreak())) { ArenaDestroyPlain(p, rest, ar); return; }
             // (rest: members that die with it whatever their counts, Dropped; marked and off the ring already)
             PS(p, 12, rest);
             PS(p, 24, PL(p, 24) | Dying);
@@ -7122,6 +7122,9 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_NO_FAST_DESTROY=1 (at compile time): a member of a group without finalizers is destroyed
         /// by ArenaDestroyFrom's own passes (ArenaDestroyPlain).</summary>
         [Intrinsic] static extern bool NoFastDestroy();
+        /// <summary>IL2NATIVE_FAST_DESTROY_BREAK=1 (at compile time, SPEC 7 twin, f1021): the fast way is taken in a group
+        /// with finalizers too.</summary>
+        [Intrinsic] static extern bool FastDestroyBreak();
 
         /// <summary>ArenaDestroyFrom in a group no member of which has a finalizer, without threads (p is off the
         /// ring): the same steps (each dying member gives up its references to members, those that lose their
