@@ -267,7 +267,12 @@ public sealed class LowModule
     /// <summary>Every body still open finished (LowBuilder.Finish): what lowering built is complete.</summary>
     public void FinishBodies()
     {
-        foreach (var f in Functions) f.Builder?.Finish();
+        // (a function made and never given code is empty: it returns at once, as a body with no operations does)
+        foreach (var f in Functions)
+        {
+            if (f.Builder == null && f.Body == null && !f.IsImport && f.ForwardTo == null) new LowBuilder(f);
+            f.Builder?.Finish();
+        }
     }
 
     /// <summary>Checks every body against the low stage's rules (Low/Verifier.cs); the problems are the build's errors.</summary>

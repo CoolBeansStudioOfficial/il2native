@@ -7,6 +7,7 @@ using Il2Native.IL.Tests;
 // exits with 70, and the error mode, which child processes inherit, turns off the hard-error and fault boxes)
 AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine($"unhandled: {e.ExceptionObject}"); Environment.Exit(70); };
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
+Il2Native.IL.Lower.IlCompiler.DefaultBackEnd = new Il2Native.Wasm.WasmTarget();
 
 if (args.Length == 3 && args[0] == "compile")
 {

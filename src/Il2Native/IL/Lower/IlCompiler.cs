@@ -492,7 +492,11 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The target's back end (SPEC 2): the only way from the IR's low stage to an output. Set by the driver.</summary>
-    public IBackEnd BackEnd { get; init; } = null!;
+    public IBackEnd BackEnd { get; init; } = DefaultBackEnd!;
+
+    /// <summary>The back end a compiler gets when its creator names none: set once by the host that links one in (the
+    /// driver, a test program). The middle end never names a target itself.</summary>
+    public static IBackEnd? DefaultBackEnd { get; set; }
 
     /// <summary>The output's source map (SPEC 4.2): Source Map v3, as the back end writes it. Set by the compile; null before it.</summary>
     public string? SourceMap { get; private set; }
