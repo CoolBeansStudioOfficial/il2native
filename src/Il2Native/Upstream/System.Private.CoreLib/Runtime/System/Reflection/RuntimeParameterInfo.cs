@@ -114,6 +114,9 @@ namespace System.Reflection
             this.PositionImpl = pinfo.Position;
             this.AttrsImpl = pinfo.Attributes;
             this.DefaultValueImpl = GetDefaultValueImpl(pinfo);
+            // il2native: a property's index parameter is the accessor's, with its custom attributes ([ParamArray] for
+            // the C# binder's params indexers)
+            if (pinfo is RuntimeParameterInfo rp) { attrCount = rp.attrCount; attrList = rp.attrList; marshalAs = rp.marshalAs; }
         }
 
         /* to build a ParameterInfo for the return type of a method */
