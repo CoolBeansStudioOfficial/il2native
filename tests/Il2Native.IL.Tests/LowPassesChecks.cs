@@ -346,6 +346,30 @@ static class LowPassesChecks
         c.True("into a loop, its variable reset on each entry", !Calls(Get(m, "looper"), "pick").Any());
         c.True("the changed functions", changed.SetEquals([user, Get(m, "looper"), Get(m, "guarded")]));
         c.Eq("the size of add3 in nodes", Inliner.Size(Get(m, "add3").Body!), 3);
+
+        // a call in a try whose value a handler reads stays a call (split after it, the handler would no longer be
+        // dominated by the block that makes the value); one whose value no handler reads goes in
+        var (m2, _) = InlineModule();
+        Fn(m2, """
+            func $tryuser (i32) -> (i32)
+              region r1 try in r0
+              region r2 catch of r1 tag $exc in r0
+            b0 in r0:
+              v0:i32 = arg 0
+              br b1
+            b1 in r1 preds(b0):
+              v1:i32 = call $add3 v0
+              v5:i32 = call $absdiff v1 v0
+              v2:i32 = call $thrower v5
+              ret v2
+            b2 in r2:
+              v3:i32 = catch 0
+              v4:i32 = lo I32Add v3 v1
+              ret v4
+            """, export: true);
+        Inliner.Run(m2, Graph.MayThrow(m2));
+        Valid(c, m2, "inlining in a try");
+        c.True("in a try: the call whose value the handler reads stays, the other goes in", Calls(Get(m2, "tryuser"), "add3").Count() == 1 && !Calls(Get(m2, "tryuser"), "absdiff").Any());
     }
 
     static (LowModule, List<(string, double[], string)>) FastPathModule()

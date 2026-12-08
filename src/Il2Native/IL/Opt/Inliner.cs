@@ -154,6 +154,7 @@ public static class Inliner
     {
         var changed = new HashSet<LowFunction>();
         if (Off) return changed;
+        s_handlerUses.Clear();
         var callers = Graph.CallCounts(m);
         // (a generic family's members are counted alike, by the most called of them: the rules that look at the
         // number of callers then decide the same for each)
@@ -264,6 +265,7 @@ public static class Inliner
                 }
                 else if (fast.TryGetValue(g, out var fp) && ExpandFastPath(f, x, g, fp, repl)) any = true;
             }
+            s_handlerUses.Remove(body);
             if (!any) continue;
             Graph.ReplaceUses(body, repl);
             Tidy(body);
@@ -288,17 +290,23 @@ public static class Inliner
         bool inTry = false;
         for (var r = b.Region; r != null; r = r.Parent) if (r.Kind == RegionKind.Try) { inTry = true; break; }
         if (!inTry) return false;
-        var after = new HashSet<Node>();
-        for (int i = at; i < b.Code.Count; i++) after.Add(b.Code[i]);
-        foreach (var x in body.Blocks)
+        // (the values the handlers read, once per body: a copy brings no handler, and the nodes keep their identity)
+        if (!s_handlerUses.TryGetValue(body, out var used))
         {
-            bool handler = false;
-            for (var r = x.Region; r != null && !handler; r = r.Parent) handler = r.IsHandler;
-            if (!handler) continue;
-            foreach (var n in x.Phis.Concat(x.Code)) foreach (var a in n.A) if (after.Contains(a)) return true;
+            used = [];
+            foreach (var x in body.Blocks)
+            {
+                bool handler = false;
+                for (var r = x.Region; r != null && !handler; r = r.Parent) handler = r.IsHandler;
+                if (handler) foreach (var n in x.Phis.Concat(x.Code)) foreach (var a in n.A) used.Add(a);
+            }
+            s_handlerUses[body] = used;
         }
+        for (int i = at; i < b.Code.Count; i++) if (used.Contains(b.Code[i])) return true;
         return false;
     }
+    /// <summary>(Cleared each round: a round's replaced uses may name other values.)</summary>
+    static readonly Dictionary<Body, HashSet<Node>> s_handlerUses = [];
 
     /// <summary>The call site: its block split after the call (the rest, the continuation, gets the call's uses). Returns
     /// the continuation; the call is taken out of its block, which ends with a branch the caller sets.</summary>
