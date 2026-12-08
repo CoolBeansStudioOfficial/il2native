@@ -120,6 +120,13 @@ async function runners() {
   const groups = readJson(join(work, 'groups.json'));
   console.log(`building ${groups.length} runners`);
   const errors = await msbuildAll(work, par, 'runners.proj', groups.map((g) => join(dirname(dirname(dirname(g.dll))), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/(Runner\.csproj|Shims\.ilproj)$/.exec(p.replaceAll('\\', '/')); return m ? 'r/' + m[1] : null; }, 100);
+  // (once more for the runners that did not build: parallel restores of the IL SDK's ilasm package race, and lose)
+  const failed = groups.filter((g) => !existsSync(g.dll) || errors[g.name]);
+  if (failed.length) {
+    console.log(`building ${failed.length} runners again`);
+    const again = await msbuildAll(work, par, 'runners-again.proj', failed.map((g) => join(dirname(dirname(dirname(g.dll))), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/(Runner\.csproj|Shims\.ilproj)$/.exec(p.replaceAll('\\', '/')); return m ? 'r/' + m[1] : null; }, 100);
+    for (const g of failed) errors[g.name] = again[g.name];
+  }
   const status = {};
   for (const g of groups) status[g.name] = existsSync(g.dll) && !errors[g.name] ? { ok: true } : { ok: false, reason: errors[g.name] ? [...errors[g.name]].slice(0, 6).join('\n') : 'no output (see runners.log)' };
   writeJson(join(work, 'runners.json'), status);

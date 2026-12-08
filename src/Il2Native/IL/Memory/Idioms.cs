@@ -78,8 +78,10 @@ public static class Idioms
 
     // ------------------------------------------------------------------ spans over arrays made in a loop
 
-    /// <summary>IL2NATIVE_NO_SPAN_KEEPERS=1: the rule off.</summary>
-    static readonly bool s_noSpanKeepers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SPAN_KEEPERS") == "1";
+    /// <summary>IL2NATIVE_NO_SPAN_KEEPERS=1: the rule off. IL2NATIVE_SPAN_KEEPERS_BREAK=1, its break twin, is the same (the
+    /// off state is the bug the rule fixes: f988 copies out of a freed array).</summary>
+    static readonly bool s_noSpanKeepers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SPAN_KEEPERS") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_SPAN_KEEPERS_BREAK") == "1";
 
     /// <summary><b>A span variable over an array made in a loop.</b> `span = new int[n]` in a loop body (Number.NumberToStringFormat grows its group
     /// buffer so: `Span&lt;int&gt; d = stackalloc int[4]; ... if (full) { var bigger = new int[2 * d.Length]; d.CopyTo(bigger); d = bigger; }`). The span
@@ -117,8 +119,10 @@ public static class Idioms
 
     // ------------------------------------------------------------------ bulk copies
 
-    /// <summary>IL2NATIVE_NO_BULK_IDIOM=1: the bulk-copy rule off.</summary>
-    static readonly bool s_noBulkIdiom = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BULK_IDIOM") == "1";
+    /// <summary>IL2NATIVE_NO_BULK_IDIOM=1: the bulk-copy rule off. IL2NATIVE_BULK_IDIOM_BREAK=1, its break twin, is the same
+    /// (f164 and f163 count freed objects in the checked build).</summary>
+    static readonly bool s_noBulkIdiom = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BULK_IDIOM") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_BULK_IDIOM_BREAK") == "1";
 
     /// <summary><b>Bulk copies.</b> The runtime copies an object whole between Rt.BulkEnter and Rt.BulkExit (MemberwiseClone: the
     /// bytes through Rt.AddressOf(o), then Rt.RetainContents counting the references the copy now holds). Until the count

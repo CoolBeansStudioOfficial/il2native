@@ -216,6 +216,8 @@ jobs:
           W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
           cp "$W"/report.json "$W"/triage.md "$W"/triage.json "$W"/results.json . || true
           { echo '```'; cat report.txt; echo; head -80 triage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # (the clusters with an example each, in the log: artifacts are not reachable from everywhere the log is)
+          head -c 200000 "$W"/triage.md
       - uses: actions/upload-artifact@v4
         if: ${{ steps.work.outcome == 'success' }}
         with:
