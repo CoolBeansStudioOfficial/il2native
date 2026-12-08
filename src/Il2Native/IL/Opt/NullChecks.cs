@@ -120,12 +120,12 @@ public static class NullChecks
             else if (c is { Op: Opc.Lo, L: LOp.I32Ne } && taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : null;
             else if (c is { Op: Opc.Lo, L: LOp.I32Eq } && !taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : null;
             if (known == null) return;
-            e.Values.Add(known);
+            if (known.Op != Opc.VarLd) e.Values.Add(known);
             foreach (var (x, v) in holdsAtEnd[p]) if (v == known) e.Vars.Add(x);
         }
 
         // the block's code over the facts at its start; check: each check met, and whether its value was known
-        Facts Transfer(Block b, Facts facts, Action<Node, bool>? check, out bool noReturn)
+        Facts Transfer(Block b, Facts facts, Action<Node, bool>? check, Action<bool>? written, out bool noReturn)
         {
             noReturn = false;
             var known = facts.Values;
@@ -145,11 +145,20 @@ public static class NullChecks
                     else if (IsThrowNull(g)) noReturn = true;
                 }
             }
+            // (a check written out, `eqz v; brif` to a block that throws NullReferenceException: whether v is known)
+            if (written != null && b.Term is { Op: Opc.BrIf } t && b.Succs.Count == 2 && b.Succs[0] != b.Succs[1]
+                && Canon(t.A[0]) is { Op: Opc.Lo, L: LOp.I32Eqz } z && ThrowsNull(b.Succs[0]))
+            {
+                var v = Canon(z.A[0]);
+                written(known.Contains(v) || v is { Op: Opc.Const, X: null } && v.I != 0);
+            }
             // a variable is known at the end when the value it holds is; one the block does not touch keeps its fact
             var vars = new HashSet<int>();
             var holds = holdsAtEnd[b];
             foreach (int x in facts.Vars) if (!holds.ContainsKey(x)) vars.Add(x);
             foreach (var (x, v) in holds) if (known.Contains(v)) vars.Add(x);
+            // (a variable's read stands for the variable in its own block only: after it, the variable's fact does)
+            known.RemoveWhere(n => n.Op == Opc.VarLd);
             return new Facts { Vars = vars, Values = known };
         }
 
@@ -158,7 +167,7 @@ public static class NullChecks
             changed = false;
             foreach (var b in order)
             {
-                var o = Transfer(b, In(b), null, out bool noReturn);
+                var o = Transfer(b, In(b), null, null, out bool noReturn);
                 if (noReturn) { if (dead.Add(b)) changed = true; }
                 if (!outs.TryGetValue(b, out var old) || old == null || !old.Same(o)) { outs[b] = o; changed = true; }
             }
@@ -168,15 +177,8 @@ public static class NullChecks
         var folds = new List<Block>();
         foreach (var b in order)
         {
-            Transfer(b, In(b), (n, k) => { if (k) remove[n] = n.A[0]; }, out _);
-            // a check written out (`eqz v; brif; call ThrowHelpers.NullReference()`) of a value known here: the branch goes
-            if (b.Term is { Op: Opc.BrIf } t && b.Succs.Count == 2 && Canon(t.A[0]) is { Op: Opc.Lo, L: LOp.I32Eqz } z
-                && b.Succs[0] != b.Succs[1] && ThrowsNull(b.Succs[0]))
-            {
-                var after = Transfer(b, In(b), null, out _);
-                var v = Canon(z.A[0]);
-                if (after.Values.Contains(v) || v is { Op: Opc.Const, X: null } && v.I != 0) folds.Add(b);
-            }
+            // (a check written out of a value known here: the branch goes)
+            Transfer(b, In(b), (n, k) => { if (k) remove[n] = n.A[0]; }, k => { if (k) folds.Add(b); }, out _);
         }
         if (remove.Count == 0 && folds.Count == 0) return false;
         foreach (var b in body.Blocks) b.Code.RemoveAll(remove.ContainsKey);
