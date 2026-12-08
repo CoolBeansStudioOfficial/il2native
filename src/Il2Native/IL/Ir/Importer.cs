@@ -1540,7 +1540,9 @@ public sealed partial class Importer
                 || a.SType is StackType.ByRef or StackType.NativeInt && b.SType is StackType.ByRef or StackType.NativeInt
                 // (an object reference with a native int or an int32, most often a null made as ldc.i4.0/conv.i: CoreCLR's
                 // importer compares them as addresses)
-                || !s_noLenientIl && (a.SType == StackType.ObjRef && b.SType is StackType.NativeInt or StackType.Int32 || b.SType == StackType.ObjRef && a.SType is StackType.NativeInt or StackType.Int32);
+                || !s_noLenientIl && (a.SType == StackType.ObjRef && b.SType is StackType.NativeInt or StackType.Int32 || b.SType == StackType.ObjRef && a.SType is StackType.NativeInt or StackType.Int32)
+                // (a byref with an int32, as Roslyn compares a ref with ldc.i4.0: the int32 is a native int here)
+                || !s_noLenientIl && (a.SType == StackType.ByRef && b.SType == StackType.Int32 || b.SType == StackType.ByRef && a.SType == StackType.Int32);
             if (!ok) throw Invalid($"{op} of {a.SType} and {b.SType}");
             if (a.SType == StackType.ObjRef && b.SType == StackType.ObjRef && op is not (CmpOp.Eq or CmpOp.Ne or CmpOp.GtUn or CmpOp.LtUn)) throw Invalid($"{op} of object references");
             if (a.Kind is VK.F32 or VK.F64 && a.Kind != b.Kind) { a = Conv(a, VK.F64, 0, false, false, false); b = Conv(b, VK.F64, 0, false, false, false); }

@@ -24,10 +24,12 @@ static class ThrowingBodies
         var ctx = m.Context;
         var (ns, name, message) = e switch
         {
+            // (CoreCLR's messages where the type system's arguments give them)
+            TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadGeneral } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{tl.AssemblyName}'."),
             TypeSystemException.TypeLoadException => ("System", "TypeLoadException", e.Message),
             TypeSystemException.MissingMethodException => ("System", "MissingMethodException", e.Message),
             TypeSystemException.MissingFieldException => ("System", "MissingFieldException", e.Message),
-            TypeSystemException.FileNotFoundException => ("System.IO", "FileNotFoundException", e.Message),
+            TypeSystemException.FileNotFoundException fnf => ("System.IO", "FileNotFoundException", $"Could not load file or assembly '{fnf.Arguments[0]}'. The system cannot find the file specified.\n"),
             TypeSystemException.BadImageFormatException or System.BadImageFormatException => ("System", "BadImageFormatException", (string?)null),
             // (a vararg call: CoreCLR's message, SR.NotSupported_CallToVarArg)
             TypeSystemException.InvalidProgramException { StringID: ExceptionStringID.InvalidProgramVararg } => ("System", "InvalidProgramException", "Vararg calling convention not supported."),
@@ -38,14 +40,22 @@ static class ThrowingBodies
         var emit = new ILEmitter();
         var c = emit.NewCodeStream();
         // (the constructor that takes the message, or the parameterless one; a loop, the LINQ budget: LinqChecks)
-        MethodDesc? withMessage = null, plain = null;
+        MethodDesc? withMessage = null, plain = null, withFile = null;
         foreach (var x in ex.GetMethods())
         {
             if (!x.IsConstructor || x.Signature.IsStatic) continue;
             if (x.Signature.Length == 0) plain = x;
             else if (x.Signature.Length == 1 && x.Signature[0].IsString) withMessage = x;
+            else if (x.Signature.Length == 2 && x.Signature[0].IsString && x.Signature[1].IsString) withFile = x;
         }
-        if (message != null && withMessage != null)
+        // (a missing assembly: FileNotFoundException(message, fileName), its FileName the assembly's display name)
+        if (e is TypeSystemException.FileNotFoundException f && message != null && withFile != null)
+        {
+            c.Emit(ILOpcode.ldstr, emit.NewToken(message));
+            c.Emit(ILOpcode.ldstr, emit.NewToken(f.Arguments[0]));
+            c.Emit(ILOpcode.newobj, emit.NewToken(withFile));
+        }
+        else if (message != null && withMessage != null)
         {
             c.Emit(ILOpcode.ldstr, emit.NewToken(message));
             c.Emit(ILOpcode.newobj, emit.NewToken(withMessage));

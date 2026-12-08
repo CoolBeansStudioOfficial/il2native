@@ -720,7 +720,7 @@ namespace Internal.TypeSystem.Ecma
 
             var assembly = _moduleResolver.ResolveAssembly(an, throwIfNotFound: false);
             if (assembly == null)
-                return ResolutionFailure.GetAssemblyResolutionFailure(an.Name);
+                return ResolutionFailure.GetAssemblyResolutionFailure(an.FullName); // (il2native: the display name, as CoreCLR names a missing assembly)
             else
                 return assembly;
         }
