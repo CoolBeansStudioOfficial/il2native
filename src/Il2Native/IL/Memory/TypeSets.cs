@@ -1869,6 +1869,9 @@ public sealed partial class ProgramSolution
     }
 
     static readonly bool s_noPassThrough = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PASS_THROUGH") == "1";
+    /// <summary>IL2NATIVE_PASS_THROUGH_BREAK=1: of the parameters a method may return, only the first is seen (f983 calls the
+    /// wrong override).</summary>
+    static readonly bool s_passThroughBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PASS_THROUGH_BREAK") == "1";
     readonly Dictionary<MethodDesc, int[]?> _passThrough = new();
 
     /// <summary>The parameters a method may return as they came in (the leaves of its Ret operands that are Arg nodes, through phis),
@@ -1892,7 +1895,7 @@ public sealed partial class ProgramSolution
                         refs = true;
                         CollectArgs(n.A[0], ps, new HashSet<Node>());
                     }
-            if (refs && ps.Count > 0) r = [.. ps];
+            if (refs && ps.Count > 0) r = s_passThroughBreak ? [ps.Min] : [.. ps];
         }
         return _passThrough[m] = r;
     }
