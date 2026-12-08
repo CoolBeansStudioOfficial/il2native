@@ -1,0 +1,642 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Native.IL.Ir;
+
+namespace Il2Native.IL.Opt;
+
+/// <summary>
+/// Inlining (section 5) of small functions on the low stage's graph: property getters and setters, field accessors,
+/// small arithmetic helpers, compiler-made thunks, wrappers. A callee is inlined only if no exception can leave it (it
+/// throws nothing and calls only functions that cannot throw), so it is never on the stack at a throw and stack traces
+/// (which come from real frames) are unchanged; a method marked AggressiveInlining is inlined although it can throw
+/// (.NET leaves its frame out too). The call's block is split after the call; a copy of the callee's blocks goes in
+/// between (its regions nested in the call's), its variables appended to the caller's, each read of a parameter the
+/// callee never writes the call's operand itself, the others stored from it, the variables a read may find unwritten
+/// set to zero first (as a call would), and each return a branch to the rest of the call's block, its value the call's.
+/// Sizes are counted in nodes, as the WASM back end's instructions were (a node is about one instruction).
+/// IL2NATIVE_NO_INLINE=1 turns it off.
+/// </summary>
+public static class Inliner
+{
+    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE") == "1";
+    static int Env(string name, int dflt) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : dflt;
+    static readonly int SmallBody = Env("IL2NATIVE_SMALL_BODY", 12);     // nodes of the inlined copy; inlined at every call site (12: a call costs more than that in the baseline tier; hello world 34 bytes smaller than at 7, at 16 it grows by 1.6 KB)
+    static readonly bool s_inlineDebug = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_DEBUG") == "1";
+    static readonly int s_tinyBody = Env("IL2NATIVE_TINY_BODY", 12); // a leaf in the second round, at every call site
+    const int SingleCallerBody = 120; // a function with one call site and no other use is inlined up to this size
+    const int SingleCallerCalling = 100; // the same for one that calls functions
+    static readonly int HintedBody = Env("IL2NATIVE_HINTED_BODY", 24);    // a method marked AggressiveInlining, at every call site (24: the runtime's word reads at every site)
+    static readonly int s_loopBody = Env("IL2NATIVE_LOOP_INLINE", 24);  // a straight-line body that calls nothing, at a call site inside a loop
+    // A callee an exception can leave (it checks an index, calls what may throw): inlined too when asked for, and a
+    // stack trace still shows its frame, from the table of inlined calls (LowModule.InlineScopes). An engine's baseline
+    // tier runs the module as it is written, every call a call: what a short run over a great many functions gets.
+    static readonly int s_throwBody = Env("IL2NATIVE_INLINE_THROWING", 0);         // at every call site (0: off, the default)
+    static readonly int s_throwSingle = Env("IL2NATIVE_INLINE_THROWING_SINGLE", 60); // into its one caller
+    static readonly int s_throwLoop = Env("IL2NATIVE_INLINE_THROWING_LOOP", 24);   // at a call site inside a loop
+    static readonly int s_fastPath = Env("IL2NATIVE_FAST_PATH", 8); // the nodes of a fast path's test and value together (0: none)
+    static readonly int s_fastPathCallers = Env("IL2NATIVE_FAST_PATH_CALLERS", 3);
+    static readonly bool s_familyCallers = Environment.GetEnvironmentVariable("IL2NATIVE_FAMILY_CALLERS") == "1"; // (measured: within 0.1% either way, off)
+
+    /// <summary>The size of a function's code in nodes: what a back end writes for it, about one instruction a node (a
+    /// branch from block to block and the stores of the parameters at the entry are none; a two-way branch is two, a
+    /// switch one per target).</summary>
+    public static int Size(Body body)
+    {
+        int n = 0;
+        foreach (var b in body.Blocks)
+            foreach (var x in b.Code)
+                n += x.Op switch
+                {
+                    Opc.Br => 0,
+                    Opc.VarSt when x.A[0].Op == Opc.Arg && x.A[0].I == x.I => 0,
+                    Opc.BrIf => 2,
+                    Opc.Switch => 1 + b.Succs.Count,
+                    _ => 1,
+                };
+        return n;
+    }
+
+    /// <summary>A copy of the body with the variable traffic lowering writes taken out within each block (Graph.ForwardStores),
+    /// as the back end's locals pass takes it out: the size the later rounds measure, a getter's load and return. The
+    /// body itself stays as it is: over the functions themselves the back end's own locals do better (the module 1% larger
+    /// with the bodies forwarded, f195).</summary>
+    static Body Cleaned(LowFunction g)
+    {
+        var copy = new LowFunction(g.Name, g.Sig);
+        var b = Graph.CloneBody(g.Body!, copy, out _, out _);
+        if (Graph.ForwardStores(b)) { Graph.RemoveDead(b); Graph.CompactVars(b); }
+        return b;
+    }
+
+    /// <summary>The variables of a body beyond its parameters.</summary>
+    static int Locals(Body body) => body.Vars.Count - body.Args.Length;
+
+    /// <summary>What a copy of the callee costs where it goes: its code, the stores of its parameters and the resets of its
+    /// variables, and the end of the copy.</summary>
+    static int Copy(LowFunction g) => Size(g.Body!) + g.Sig.Params.Length + 2 * Locals(g.Body!) + 2;
+
+    static bool Leaf(Body body) => !body.Nodes().Any(x => x.Op is Opc.Call or Opc.CallI);
+
+    /// <summary>A body that does nothing: it stores its parameters and returns no value.</summary>
+    static bool Empty(LowFunction g) => g.Sig.Results.Length == 0 && g.Body is { } b && b.Regions.Count == 1 && Size(b) <= 1
+        && b.Blocks.All(x => x.Code.All(n => n.Op is Opc.Br or Opc.Ret || n.Op == Opc.VarSt && n.A[0].Op == Opc.Arg));
+
+    static bool Atomic(Node n) => n.Op == Opc.Lo && n.L is >= LOp.I32AtomicLoad and <= LOp.AtomicFence;
+    static bool StackPointer(Node n) => n.Op == Opc.Lo && n.L is LOp.GlobalGet or LOp.GlobalSet && n.X is LowGlobal { Export: "__stack_pointer" };
+
+    /// <summary>No calls of functions that can throw, no throws, no exception handling, no frame (stack pointer), no
+    /// atomics, no imports.</summary>
+    public static bool Inlinable(LowFunction g, HashSet<LowFunction> mayThrow)
+    {
+        if (g.IsImport || g.ForwardTo != null || g.Body == null || g.Body.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
+        foreach (var n in g.Body.Nodes())
+        {
+            switch (n.Op)
+            {
+                case Opc.Call when n.X is LowFunction h && !h.IsImport && !mayThrow.Contains(h) && h != g: break;
+                case Opc.Call or Opc.CallI or Opc.Throw or Opc.Rethrow or Opc.CatchVal: return false;
+            }
+            if (StackPointer(n) || Atomic(n)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>A method marked AggressiveInlining (or one an exception can leave): no exception handling of its own, no
+    /// frame, no atomics, not calling itself.</summary>
+    public static bool InlinableHinted(LowFunction g)
+    {
+        if (g.IsImport || g.ForwardTo != null || g.Body == null || g.Body.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
+        foreach (var n in g.Body.Nodes())
+        {
+            if (n.Op == Opc.Call && n.X == g || n.Op == Opc.CatchVal) return false;
+            if (StackPointer(n) || Atomic(n)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>A program's or the library's method that an exception can leave: not one of the runtime's own functions
+    /// (the passes after this one know them by their calls: the counts, the allocations, a type's initialization), nor a
+    /// dispatch stub.</summary>
+    static bool InlinableThrowing(LowFunction g)
+    {
+        if (g.Name.StartsWith("rt.", StringComparison.Ordinal) || g.Name.StartsWith("Il2Native.Runtime.", StringComparison.Ordinal)
+            || g.Name.StartsWith("static init", StringComparison.Ordinal) || g.Name.StartsWith("destroy ", StringComparison.Ordinal)
+            || g.Name.StartsWith("virtual ", StringComparison.Ordinal) || g.Name.StartsWith("interface ", StringComparison.Ordinal)
+            || g.Name.StartsWith("arena.", StringComparison.Ordinal) || g.Name.StartsWith("borrow?", StringComparison.Ordinal) || g.Name.StartsWith("frameobj.", StringComparison.Ordinal)) return false;
+        if (g.Exports.Count > 0) return false;
+        return InlinableHinted(g);
+    }
+
+    /// <summary>A method of the program or the library, not one of the runtime's helpers or a dispatch stub.</summary>
+    static bool ProgramCode(LowFunction g) => !(g.Name.StartsWith("rt.", StringComparison.Ordinal) || g.Name.StartsWith("Il2Native.Runtime.", StringComparison.Ordinal)
+        || g.Name.StartsWith("virtual ", StringComparison.Ordinal) || g.Name.StartsWith("interface ", StringComparison.Ordinal)
+        || g.Name.StartsWith("arena.", StringComparison.Ordinal) || g.Name.StartsWith("destroy ", StringComparison.Ordinal) || g.Name.StartsWith("static init", StringComparison.Ordinal));
+
+    /// <summary>No loop, one return, no switch and no dead end: the copy runs straight from its start to its end.</summary>
+    static bool StraightLine(Body body)
+    {
+        int rets = 0;
+        foreach (var b in body.Blocks)
+        {
+            var t = b.Term;
+            if (t is { Op: Opc.Ret }) rets++;
+            else if (t is not { Op: Opc.Br or Opc.BrIf }) return false;
+        }
+        return rets == 1 && Graph.Loops(body).Count == 0;
+    }
+
+    /// <summary>One round over the module. tiny (the later rounds): only bodies of a few nodes that call nothing and have
+    /// no variables (a getter), and the ones marked AggressiveInlining that are small now; fastPaths (once): the fast paths
+    /// of FastPathIf go in too. Returns the functions it changed.</summary>
+    public static HashSet<LowFunction> Run(LowModule m, HashSet<LowFunction> mayThrow, bool tiny = false, bool fastPaths = false)
+    {
+        var changed = new HashSet<LowFunction>();
+        if (Off) return changed;
+        s_handlerUses.Clear();
+        var callers = Graph.CallCounts(m);
+        // (a generic family's members are counted alike, by the most called of them: the rules that look at the
+        // number of callers then decide the same for each)
+        if (s_familyCallers)
+        {
+            var famMax = new Dictionary<string, int>();
+            foreach (var (g, c) in callers) if (g.Family != null) famMax[g.Family] = Math.Max(famMax.GetValueOrDefault(g.Family), c);
+            foreach (var g in m.Functions) if (g.Family != null && famMax.TryGetValue(g.Family, out var mc)) callers[g] = mc;
+        }
+        var candidates = new HashSet<LowFunction>();
+        // (in a loop the call is paid for every time round: a larger body goes in there, and only there)
+        var inLoops = new HashSet<LowFunction>();
+        // (the callees whose frame a trace shows where they are inlined: those an exception can leave, inlined by the
+        // rule for them. The others never were on the stack at a throw, or are marked AggressiveInlining, whose frames
+        // .NET leaves out too)
+        var framed = new HashSet<LowFunction>();
+        foreach (var g in m.Functions)
+        {
+            if (g.IsImport || g.ForwardTo != null || g.Body == null) continue;
+            // (the null check stays a call here: the back end's NullChecks takes out the ones a dominating check makes
+            // needless and writes out in place those left in code that runs often; inlined here first, it would find none)
+            if (g.Name == "rt.nonnull") continue;
+            // (the free of a known size written where an object dies: at each of its calls, which are only those)
+            if (tiny && g.Name.StartsWith("Il2Native.Runtime.Rt.FreeFixed(", StringComparison.Ordinal) && InlinableHinted(g)) { candidates.Add(g); continue; }
+            // (a function that does nothing, a lock's in a program without threads: its calls go)
+            if (Empty(g) && g.Exports.Count == 0) { candidates.Add(g); continue; }
+            if (mayThrow.Contains(g) || !Inlinable(g, mayThrow))
+            {
+                // (marked AggressiveInlining: in although it can throw, when it is small; larger in a loop)
+                if (g.InlineHint && InlinableHinted(g))
+                {
+                    int hc = Copy(g);
+                    if (hc <= HintedBody) { candidates.Add(g); continue; }
+                    if (hc <= 2 * s_loopBody) { inLoops.Add(g); continue; }
+                }
+                if (tiny || s_throwBody <= 0 || g.NoInline || !InlinableThrowing(g)) continue;
+                int tc = Copy(g);
+                bool one = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable && !g.TableRoot;
+                if (tc <= s_throwBody || one && Size(g.Body) <= s_throwSingle) { candidates.Add(g); framed.Add(g); }
+                else if (tc <= s_throwLoop) { inLoops.Add(g); framed.Add(g); }
+                continue;
+            }
+            int n = Size(g.Body);
+            bool single = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable;
+            // at many sites only when the copy is about as small as the call (parameter moves, local resets)
+            int copy = Copy(g);
+            // (a function that calls others, inlined into its one caller up to a smaller size: measured on the module)
+            bool leaf = Leaf(g.Body);
+            if (tiny)
+            {
+                int locals = Locals(g.Body);
+                // (the size once the variable traffic is out, as the back end's locals pass made it before this round ran
+                // there: a getter is a load and a return, Hash.Combine a few operations)
+                if (n <= 64) { var cb = Cleaned(g); n = Size(cb); locals = Locals(cb); copy = n + g.Sig.Params.Length + 2 * locals + 2; }
+                if (leaf && n <= 4 && locals == 0 && g.Sig.Params.Length <= 2) candidates.Add(g);
+                // (a leaf the first round found too large for the variable traffic it had then: Hash.Combine)
+                else if (leaf && copy <= s_tinyBody && ProgramCode(g)) { candidates.Add(g); if (s_inlineDebug) Console.Error.WriteLine($"tiny inline {copy} {callers.GetValueOrDefault(g)} {g.Name}"); }
+                // (marked AggressiveInlining, and small now that what it called went into it)
+                else if (g.InlineHint && copy <= HintedBody) candidates.Add(g);
+                else if (leaf && copy <= s_loopBody && StraightLine(g.Body)) inLoops.Add(g);
+                continue;
+            }
+            if (copy <= SmallBody || single && n <= (leaf ? SingleCallerBody : SingleCallerCalling)) candidates.Add(g);
+            // (marked AggressiveInlining: as for one that can throw, above)
+            else if (g.InlineHint && copy <= HintedBody) candidates.Add(g);
+            else if (g.InlineHint && copy <= 2 * s_loopBody) inLoops.Add(g);
+            else if (leaf && copy <= s_loopBody && StraightLine(g.Body)) inLoops.Add(g);
+        }
+        // (the second round: a function whose result is ready without a call most of the time, a getter that makes its
+        // value once, `_x ?? Make()`: that test goes in, and the call stays for the other case; where it is called from
+        // more than a couple of places: a getter used once or twice, at a start, is left a call)
+        var fast = new Dictionary<LowFunction, FastPath>();
+        if (tiny && fastPaths && s_fastPath > 0)
+            foreach (var g in m.Functions)
+                if (!candidates.Contains(g) && !inLoops.Contains(g) && callers.GetValueOrDefault(g) >= s_fastPathCallers && FastPathIf(g) is { } fp)
+                {
+                    fast[g] = fp;
+                    if (s_inlineDebug) Console.Error.WriteLine($"fast path {g.Name}");
+                }
+        if (candidates.Count == 0 && inLoops.Count == 0 && fast.Count == 0) return changed;
+        foreach (var f in m.Functions)
+        {
+            if (f.IsImport || f.Body == null || f.ForwardTo != null) continue;
+            var body = f.Body;
+            List<Node>? sites = null;
+            bool anyLoop = false;
+            foreach (var b in body.Blocks)
+                foreach (var x in b.Code)
+                    if (x.Op == Opc.Call && x.X is LowFunction g && g != f && (candidates.Contains(g) || inLoops.Contains(g) || fast.ContainsKey(g)))
+                    {
+                        (sites ??= []).Add(x);
+                        anyLoop |= !candidates.Contains(g) && inLoops.Contains(g);
+                    }
+            if (sites == null) continue;
+            // (which sites are in a loop, before the first copy splits their blocks)
+            var loopBlocks = anyLoop ? Graph.LoopBlocks(body) : null;
+            var inLoop = loopBlocks == null ? null : sites.Where(x => loopBlocks.Contains(x.Block)).ToHashSet();
+            // (each call's uses take its value at the end, in one pass: a call's operand may be an earlier call, copied
+            // as it is into later copies)
+            var repl = new Dictionary<Node, Node>();
+            bool any = false;
+            foreach (var x in sites)
+            {
+                var g = (LowFunction)x.X!;
+                if (candidates.Contains(g) || inLoops.Contains(g) && inLoop!.Contains(x))
+                {
+                    if (Expand(m, f, x, g, framed.Contains(g), repl)) any = true;
+                }
+                else if (fast.TryGetValue(g, out var fp) && ExpandFastPath(f, x, g, fp, repl)) any = true;
+            }
+            s_handlerUses.Remove(body);
+            if (!any) continue;
+            Graph.ReplaceUses(body, repl);
+            Tidy(body);
+            changed.Add(f);
+        }
+        return changed;
+    }
+
+    /// <summary>What inlining leaves to tidy: the copies' branches from block to block merged, what no one reads taken out.</summary>
+    public static void Tidy(Body body)
+    {
+        Graph.Simplify(body);
+        Graph.RemoveDead(body);
+        Graph.CompactVars(body);
+    }
+
+    /// <summary>A call whose block is in a try, where a handler of that try reads a value the block makes after the
+    /// call (or the call's own): split after the call, the handler would no longer be dominated by that value's block
+    /// (an exception edge leaves every block of a try).</summary>
+    static bool HandlerReadsAfter(Body body, Block b, int at)
+    {
+        bool inTry = false;
+        for (var r = b.Region; r != null; r = r.Parent) if (r.Kind == RegionKind.Try) { inTry = true; break; }
+        if (!inTry) return false;
+        // (the values the handlers read, once per body: a copy brings no handler, and the nodes keep their identity)
+        if (!s_handlerUses.TryGetValue(body, out var used))
+        {
+            used = [];
+            foreach (var x in body.Blocks)
+            {
+                bool handler = false;
+                for (var r = x.Region; r != null && !handler; r = r.Parent) handler = r.IsHandler;
+                if (handler) foreach (var n in x.Phis.Concat(x.Code)) foreach (var a in n.A) used.Add(a);
+            }
+            s_handlerUses[body] = used;
+        }
+        for (int i = at; i < b.Code.Count; i++) if (used.Contains(b.Code[i])) return true;
+        return false;
+    }
+    /// <summary>(Cleared each round: a round's replaced uses may name other values.)</summary>
+    static readonly Dictionary<Body, HashSet<Node>> s_handlerUses = [];
+
+    /// <summary>The call site: its block split after the call (the rest, the continuation, gets the call's uses). Returns
+    /// the continuation; the call is taken out of its block, which ends with a branch the caller sets.</summary>
+    static Block SplitAt(Body body, Node call)
+    {
+        var b = call.Block;
+        int at = b.Code.IndexOf(call);
+        var cont = Graph.SplitAfter(body, b, at);
+        b.Code.RemoveAt(at);
+        return cont;
+    }
+
+    /// <summary>Every variable of the callee a read may find unwritten (no store of it comes first on every path): those
+    /// a copy sets to zero before it runs, as a call starts its locals.</summary>
+    static HashSet<long>? ReadUnwritten(Body g)
+    {
+        var stores = new Dictionary<long, List<Node>>();
+        var loads = new List<Node>();
+        foreach (var b in g.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.VarSt) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
+                else if (n.Op == Opc.VarLd && n.I >= g.Args.Length) loads.Add(n);
+        var r = new HashSet<long>();
+        if (loads.Count == 0) return r;
+        var idom = Graph.Dominators(g);
+        foreach (var l in loads)
+        {
+            if (r.Contains(l.I)) continue;
+            if (!idom.ContainsKey(l.Block)) continue;
+            if (!stores.TryGetValue(l.I, out var ss) || !ss.Any(s => Graph.NodeDominates(idom, s, l))) r.Add(l.I);
+        }
+        // (a variable no constant can start: a vector, an exception's handle; such a callee stays a call)
+        foreach (var v in r) if (g.Vars[(int)v].Kind is not (VK.I32 or VK.I64 or VK.F32 or VK.F64)) return null;
+        return r;
+    }
+
+    /// <summary>The parameters the callee stores other than at its entry: those keep a variable of their own in the
+    /// copy; the reads of the others are the call's operands.</summary>
+    static bool[] Written(Body g)
+    {
+        var w = new bool[g.Args.Length];
+        foreach (var n in g.Nodes())
+            if (n.Op == Opc.VarSt && n.I < w.Length && !(n.A[0].Op == Opc.Arg && n.A[0].I == n.I)) w[n.I] = true;
+        return w;
+    }
+
+    /// <summary>The call of g in f becomes a copy of g's body (see the class). Returns false when the call stays.</summary>
+    public static bool Expand(LowModule m, LowFunction f, Node call, LowFunction g, bool framed = false, Dictionary<Node, Node>? repl = null)
+    {
+        var body = f.Body!;
+        var gb = g.Body!;
+        var site = call.Block;
+        // (an entry that is a loop's head: the copy's entry would need the call's block among its predecessors)
+        if (gb.Blocks[0].Preds.Count > 0) return false;
+        if (HandlerReadsAfter(body, site, site.Code.IndexOf(call))) return false;
+        var unwritten = ReadUnwritten(gb);
+        if (unwritten == null) return false;
+        // The scope of the copy: the call's own, and inside it the callee's when the callee is a frame of a trace. What
+        // the callee had inlined in itself keeps its scopes, inside that one.
+        int siteScope = call.Scope, pos = call.Pos;
+        int scope = framed && g.FrameName != null ? m.InlineScope(siteScope, g, pos) : siteScope;
+        Dictionary<int, int>? inner = null;
+        int Scoped(int own)
+        {
+            if (own == 0) return scope;
+            if ((inner ??= []).TryGetValue(own, out int s)) return s;
+            var (parent, fn, at) = m.InlineScopes[own];
+            return inner[own] = m.InlineScope(Scoped(parent), fn, at);
+        }
+        var written = Written(gb);
+        int varBase = body.Vars.Count;
+        foreach (var v in gb.Vars) body.Vars.Add(new Var { Kind = v.Kind, Type = v.Type, ArgIndex = -1 });
+
+        var cont = SplitAt(body, call);
+        // the callee's regions, nested in the call's
+        var regions = new Dictionary<Region, Region> { [gb.Root] = site.Region };
+        foreach (var r in gb.Regions)
+        {
+            if (r.Kind == RegionKind.Root) continue;
+            var nr = new Region { Kind = r.Kind, CatchType = r.CatchType, Tag = r.Tag, CatchRef = r.CatchRef, Start = r.Start, End = r.End };
+            regions[r] = nr;
+            body.Regions.Add(nr);
+        }
+        foreach (var r in gb.Regions)
+        {
+            if (r.Kind == RegionKind.Root) continue;
+            var nr = regions[r];
+            nr.Parent = r.Parent == null ? site.Region : regions[r.Parent];
+            nr.Parent.Children.Add(nr);
+            if (r.Try != null) nr.Try = regions[r.Try];
+            foreach (var h in r.Handlers) nr.Handlers.Add(regions[h]);
+        }
+        // the blocks
+        var blocks = new Dictionary<Block, Block>();
+        foreach (var b in gb.Blocks) blocks[b] = Graph.NewBlock(body, regions[b.Region]);
+        foreach (var (r, nr) in regions) if (r.Kind != RegionKind.Root) nr.Entry = blocks[r.Entry];
+        var nodes = new Dictionary<Node, Node>();
+        for (int i = 0; i < gb.Args.Length; i++) nodes[gb.Args[i]] = call.A[i];
+        Node Clone(Node x, Block into)
+        {
+            var c = new Node
+            {
+                Op = x.Op, Kind = x.Kind, L = x.L, X = x.X, I = x.I, D = x.D, Sub = x.Sub, Small = x.Small, Unsigned = x.Unsigned, Ovf = x.Ovf, Volatile = x.Volatile,
+                Pos = x.Pos, Scope = Scoped(x.Scope), Cause = x.Cause, Probes = x.Probes, Moves = x.Moves, Block = into, Id = body.NextId(),
+            };
+            if (x.Op is Opc.VarLd or Opc.VarSt) c.I = x.I + varBase;
+            CountRc.StampInlined(c, g);
+            nodes[x] = c;
+            return c;
+        }
+        // (a node's operands may come from a block later in the list, a loop's: the operands are mapped once all are made)
+        var made = new List<(Node from, Node to)>();
+        Node? retValue = null;
+        var rets = new List<Block>();
+        foreach (var b in gb.Blocks)
+        {
+            var nb = blocks[b];
+            foreach (var p in b.Phis) { var c = Clone(p, nb); nb.Phis.Add(c); made.Add((p, c)); }
+            foreach (var x in b.Code)
+            {
+                // (a parameter's store at the entry: a parameter written later keeps a variable, stored from the call's operand)
+                if (x.Op == Opc.VarSt && x.I < gb.Args.Length && x.A[0].Op == Opc.Arg && x.A[0].I == x.I && !written[x.I]) continue;
+                if (x.Op == Opc.VarLd && x.I < gb.Args.Length && !written[x.I]) { nodes[x] = call.A[x.I]; continue; }
+                if (x.Op == Opc.Ret)
+                {
+                    rets.Add(nb);
+                    if (x.A.Length == 1) made.Add((x, Clone(x, nb)));
+                    var br = new Node { Op = Opc.Br, Kind = VK.Void, Block = nb, Id = body.NextId(), Pos = x.Pos, Scope = Scoped(x.Scope) };
+                    nb.Code.Add(br);
+                    continue;
+                }
+                var c = Clone(x, nb);
+                nb.Code.Add(c);
+                made.Add((x, c));
+            }
+        }
+        foreach (var (from, to) in made) to.A = [.. from.A.Select(a => nodes[a])];
+        foreach (var b in gb.Blocks)
+        {
+            var nb = blocks[b];
+            foreach (var s in b.Succs) nb.Succs.Add(blocks[s]);
+            foreach (var p in b.Preds) nb.Preds.Add(blocks[p]);
+        }
+        // the returns: branches to the continuation, the value through a variable when there are several
+        int resultVar = -1;
+        if (g.Sig.Results.Length == 1 && rets.Count > 1) { resultVar = body.Vars.Count; body.Vars.Add(new Var { Kind = g.Sig.Result, ArgIndex = -1 }); }
+        foreach (var rb in rets)
+        {
+            var ret = made.FirstOrDefault(p => p.to.Op == Opc.Ret && p.to.Block == rb).to;
+            if (ret != null)
+            {
+                rb.Code.Remove(ret);
+                if (resultVar >= 0) rb.Code.Insert(rb.Code.Count - 1, new Node { Op = Opc.VarSt, Kind = VK.Void, I = resultVar, A = [ret.A[0]], Block = rb, Id = body.NextId(), Pos = ret.Pos, Scope = ret.Scope });
+                else retValue = ret.A[0];
+            }
+            Graph.Link(rb, cont);
+        }
+        if (call.HasValue)
+        {
+            Node result;
+            if (resultVar >= 0)
+            {
+                result = new Node { Op = Opc.VarLd, Kind = call.Kind, I = resultVar, Block = cont, Id = body.NextId(), Pos = pos, Scope = siteScope };
+                cont.Code.Insert(0, result);
+            }
+            else if (retValue != null) result = retValue;
+            else
+            {
+                // (no return reached: the call's value is never used where the copy goes on)
+                result = Graph.Zero(body, call.Kind, cont, pos, siteScope) ?? throw new InvalidOperationException($"inlining {g.Name}: a value of kind {call.Kind} and no return");
+                cont.Code.Insert(0, result);
+            }
+            if (repl != null) repl[call] = result; else Graph.ReplaceUses(body, call, result);
+        }
+        // the call's block: the zeros the callee's variables start with, then the copy's entry
+        foreach (var v in unwritten.OrderBy(v => v))
+        {
+            var z = Graph.Zero(body, gb.Vars[(int)v].Kind, site, pos, siteScope)!;
+            site.Code.Insert(site.Code.Count - 1, z);
+            site.Code.Insert(site.Code.Count - 1, new Node { Op = Opc.VarSt, Kind = VK.Void, I = v + varBase, A = [z], Block = site, Id = body.NextId(), Pos = pos, Scope = siteScope });
+        }
+        Graph.SetTerminator(site, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = pos, Scope = siteScope }, blocks[gb.Blocks[0]]);
+        return true;
+    }
+
+    /// <summary>A function's fast path: its entry block, whose test is whether a value read from memory is made yet,
+    /// and the block that returns the value when it is.</summary>
+    public sealed record FastPath(Block Entry, Block Value);
+
+    /// <summary>A function of the shape `test; if (made yet is false) { anything } value; return`, where the test and the
+    /// value are pure and short (no call, no store to memory, no division), and the test is whether a value read from
+    /// memory is made yet: a field that is null (`_x ?? Make()`), or a type's initializer that has not run (a test of
+    /// anything else may well hold most of the time, Append's `value != null`, and then the copy is only more work before
+    /// the same call). At a call site the test and the value go in, and the other way calls the function itself (which
+    /// runs its test again, as nothing was changed meanwhile): what is left out of the caller runs in the function's own
+    /// frame, so a trace is the same. Program and library methods only, not marked NoInlining.</summary>
+    public static FastPath? FastPathIf(LowFunction g)
+    {
+        if (g.IsImport || g.ForwardTo != null || g.Body == null || g.NoInline || g.Sig.Results.Length != 1 || !ProgramCode(g) || g.Name.StartsWith("borrow?", StringComparison.Ordinal)) return null;
+        var body = g.Body;
+        if (body.Regions.Count != 1) return null;
+        var e = body.Blocks[0];
+        if (e.Term is not { Op: Opc.BrIf } t || e.Succs[0] == e.Succs[1]) return null;
+        var v = e.Succs[1];
+        if (v == e || v.Phis.Count > 0 || v.Term is not { Op: Opc.Ret }) return null;
+        int n = 0;
+        foreach (var x in e.Code) { if (x == t) break; if (!Pure(x)) return null; if (!(x.Op == Opc.VarSt && x.A[0].Op == Opc.Arg)) n++; }
+        foreach (var x in v.Code) { if (x.IsTerminator) break; if (!Pure(x)) return null; n++; }
+        // (the value is made in the block: at least one node, as a fast path of nothing but the test is no path)
+        if (n > s_fastPath || v.Code.Count < 2) return null;
+        foreach (var x in v.Code) foreach (var a in x.A) if (a.Block != v && a.Block != e && a.Op != Opc.Arg) return null;
+        // the test: a load that is zero, or a load that is not -1
+        var c = Through(t.A[0]);
+        static bool IsLoadNode(Node x) => x.Op == Opc.Lo && x.L is >= LOp.I32Load and <= LOp.I64Load32U;
+        bool lazy = c.Op == Opc.Lo && (c.L == LOp.I32Eqz && IsLoadNode(Through(c.A[0]))
+            || c.L == LOp.I32Ne && (c.A[1] is { Op: Opc.Const, I: -1, X: null } && IsLoadNode(Through(c.A[0])) || c.A[0] is { Op: Opc.Const, I: -1, X: null } && IsLoadNode(Through(c.A[1]))));
+        return lazy ? new FastPath(e, v) : null;
+    }
+
+    /// <summary>A value read from a variable: the value the last store before it in its block put there (else itself).</summary>
+    static Node Through(Node x)
+    {
+        if (x.Op != Opc.VarLd) return x;
+        var code = x.Block.Code;
+        for (int i = code.IndexOf(x) - 1; i >= 0; i--)
+            if (code[i].Op == Opc.VarSt && code[i].I == x.I) return code[i].A[0];
+        return x;
+    }
+
+    /// <summary>A node that computes without an effect but on variables (and cannot trap but by a load): a variable's
+    /// read or write, a load, a constant, a global's read, arithmetic but division and the conversions that trap.</summary>
+    static bool Pure(Node x) => x.Op switch
+    {
+        Opc.Const or Opc.VarLd or Opc.VarSt or Opc.Select => true,
+        Opc.Lo => x.L == LOp.GlobalGet || x.L is >= LOp.I32Load and <= LOp.I64Load32U || LOps.Info(x.L).Effect == LOpEffect.None,
+        _ => false,
+    };
+
+    /// <summary>The call of a function with a fast path becomes the path: its test (the parameters' reads the call's
+    /// operands); when the value is not made yet, the call itself, its result the value; else the value as the function
+    /// returns it.</summary>
+    static bool ExpandFastPath(LowFunction f, Node call, LowFunction g, FastPath fp, Dictionary<Node, Node> repl)
+    {
+        var body = f.Body!;
+        var gb = g.Body!;
+        var site = call.Block;
+        if (HandlerReadsAfter(body, site, site.Code.IndexOf(call))) return false;
+        var unwritten = ReadUnwritten(gb);
+        if (unwritten == null) return false;
+        int pos = call.Pos, scope = call.Scope;
+        int varBase = body.Vars.Count;
+        foreach (var v in gb.Vars) body.Vars.Add(new Var { Kind = v.Kind, Type = v.Type, ArgIndex = -1 });
+        var written = Written(gb);
+        var cont = SplitAt(body, call);
+        var nodes = new Dictionary<Node, Node>();
+        for (int i = 0; i < gb.Args.Length; i++) nodes[gb.Args[i]] = call.A[i];
+        var at = site.Code.Count - 1; // (before the branch SplitAt left)
+        void Put(Block into, Node n) { n.Block = into; if (into == site) site.Code.Insert(at++, n); else into.Code.Add(n); }
+        foreach (var v in unwritten.OrderBy(v => v))
+        {
+            var z = Graph.Zero(body, gb.Vars[(int)v].Kind, site, pos, scope)!;
+            Put(site, z);
+            Put(site, new Node { Op = Opc.VarSt, Kind = VK.Void, I = v + varBase, A = [z], Id = body.NextId(), Pos = pos, Scope = scope });
+        }
+        void CopyCode(Block from, Block into)
+        {
+            foreach (var x in from.Code)
+            {
+                if (x.IsTerminator) break;
+                if (x.Op == Opc.VarSt && x.I < gb.Args.Length && x.A[0].Op == Opc.Arg && x.A[0].I == x.I && !written[x.I]) continue;
+                if (x.Op == Opc.VarLd && x.I < gb.Args.Length && !written[x.I]) { nodes[x] = call.A[x.I]; continue; }
+                var c = new Node { Op = x.Op, Kind = x.Kind, L = x.L, X = x.X, I = x.Op is Opc.VarLd or Opc.VarSt ? x.I + varBase : x.I, D = x.D, Sub = x.Sub, Pos = pos, Scope = scope, Id = body.NextId(), A = [.. x.A.Select(a => nodes[a])] };
+                nodes[x] = c;
+                Put(into, c);
+            }
+        }
+        CopyCode(fp.Entry, site);
+        var test = nodes[fp.Entry.Term!.A[0]];
+        // the way where the value is not made: the call; the other: the value
+        var slow = Graph.NewBlock(body, site.Region);
+        var made = Graph.NewBlock(body, site.Region);
+        int resultVar = body.Vars.Count;
+        body.Vars.Add(new Var { Kind = call.Kind, ArgIndex = -1 });
+        call.Block = slow;
+        slow.Code.Add(call);
+        slow.Code.Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = resultVar, A = [call], Block = slow, Id = body.NextId(), Pos = pos, Scope = scope });
+        slow.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = slow, Id = body.NextId(), Pos = pos, Scope = scope });
+        Graph.Link(slow, cont);
+        CopyCode(fp.Value, made);
+        made.Code.Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = resultVar, A = [nodes[fp.Value.Term!.A[0]]], Block = made, Id = body.NextId(), Pos = pos, Scope = scope });
+        made.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = made, Id = body.NextId(), Pos = pos, Scope = scope });
+        Graph.Link(made, cont);
+        var result = new Node { Op = Opc.VarLd, Kind = call.Kind, I = resultVar, Block = cont, Id = body.NextId(), Pos = pos, Scope = scope };
+        cont.Code.Insert(0, result);
+        // (the call's uses read the variable; the store of the call's value keeps the call, as a new node in its place)
+        var keep = new Node { Op = Opc.Call, Kind = call.Kind, X = call.X, A = call.A, Block = slow, Id = body.NextId(), Pos = call.Pos, Scope = call.Scope, Cause = call.Cause, Probes = call.Probes };
+        slow.Code[0] = keep;
+        slow.Code[1].A[0] = keep;
+        repl[call] = result;
+        Graph.SetTerminator(site, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [test], Id = body.NextId(), Pos = pos, Scope = scope }, slow, made);
+        return true;
+    }
+
+    /// <summary>The functions called from loops: those called in a loop's blocks, and those they call, to the depth
+    /// given (1: only the first).</summary>
+    public static HashSet<LowFunction> CalledFromLoops(LowModule m, int depth)
+    {
+        var hot = new HashSet<LowFunction>();
+        var frontier = new List<LowFunction>();
+        foreach (var f in m.Functions)
+        {
+            if (f.Body == null) continue;
+            HashSet<Block>? loops = null;
+            foreach (var b in f.Body.Blocks)
+                foreach (var n in b.Code)
+                    if (n.Op == Opc.Call && n.X is LowFunction g && !g.IsImport)
+                    {
+                        loops ??= Graph.LoopBlocks(f.Body);
+                        if (loops.Contains(b) && hot.Add(g)) frontier.Add(g);
+                    }
+        }
+        for (int d = 1; d < depth && frontier.Count > 0; d++)
+        {
+            var next = new List<LowFunction>();
+            foreach (var f in frontier)
+                if (f.Body != null)
+                    foreach (var n in f.Body.Nodes())
+                        if (n.Op == Opc.Call && n.X is LowFunction g && !g.IsImport && hot.Add(g)) next.Add(g);
+            frontier = next;
+        }
+        return hot;
+    }
+}

@@ -23,7 +23,7 @@ static class LowBackEndChecks
         RunModule(c, () => RandomTryModule(1208, 120));
     }
 
-    static void RunModule(Checks c, Func<(LowModule, List<(string fn, double[] args, string expected)>)> build, bool debug = false)
+    internal static void RunModule(Checks c, Func<(LowModule, List<(string fn, double[] args, string expected)>)> build, bool debug = false)
     {
         foreach (bool optimize in new[] { false, true })
         {
