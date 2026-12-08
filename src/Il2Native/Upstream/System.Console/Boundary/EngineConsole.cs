@@ -24,11 +24,11 @@ namespace System
 
         /// <summary>Console.Out's writer (Console.cs: CreateOutputWriter(ConsolePal.OpenStandardOutput())).</summary>
         public static TextWriter CreateOut() =>
-            PlainUtf8() ? TextWriter.Synchronized(new EngineTextWriter(Console.OutputEncoding.RemovePreamble())) : CreateOutputWriter(ConsolePal.OpenStandardOutput());
+            PlainUtf8() ? TextWriter.Synchronized(new EngineTextWriter(Console.OutputEncoding)) : CreateOutputWriter(ConsolePal.OpenStandardOutput());
 
         /// <summary>Console.Error's writer (Console.cs: CreateOutputWriter(ConsolePal.OpenStandardError())).</summary>
         public static TextWriter CreateError() =>
-            PlainUtf8() ? TextWriter.Synchronized(new EngineTextWriter(Console.OutputEncoding.RemovePreamble())) : CreateOutputWriter(ConsolePal.OpenStandardError());
+            PlainUtf8() ? TextWriter.Synchronized(new EngineTextWriter(Console.OutputEncoding)) : CreateOutputWriter(ConsolePal.OpenStandardError());
 
         /// <summary>Console.cs's CreateOutputWriter, as it is.</summary>
         private static TextWriter CreateOutputWriter(Stream outputStream) =>
@@ -61,12 +61,16 @@ namespace System
     /// flushes and it writes on after it.</summary>
     internal sealed unsafe class EngineTextWriter : TextWriter
     {
-        private readonly Encoding _encoding;
+        private readonly Encoding _outputEncoding;
+        private Encoding? _encoding;
         private char _high;
 
-        public EngineTextWriter(Encoding encoding) : base(null) => _encoding = encoding;
+        /// <summary>The console's output encoding when the writer is made; its Encoding is that encoding without its
+        /// preamble, as the console's StreamWriter is given, made the first time it is read (a program that never reads it
+        /// keeps no preamble code).</summary>
+        public EngineTextWriter(Encoding outputEncoding) : base(null) => _outputEncoding = outputEncoding;
 
-        public override Encoding Encoding => _encoding;
+        public override Encoding Encoding => _encoding ??= _outputEncoding.RemovePreamble();
 
         /// <summary>The chars, as the UTF-8 encoder with the replacement fallback turns them into bytes and the platform's
         /// decoder turns those back: a pair stays, a lone surrogate is U+FFFD, a high surrogate at the end is held unless

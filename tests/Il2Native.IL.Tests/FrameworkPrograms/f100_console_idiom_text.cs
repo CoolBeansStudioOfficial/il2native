@@ -38,5 +38,8 @@ static class Program
         Console.Out.WriteLine(new ReadOnlySpan<char>(new[] { 's', 'p', 'a', 'n' }));
         Console.Out.Write("a\nb\r\nc");
         Console.Out.WriteLine();
+        // (the writer's encoding, made the first time it is read: UTF-8 without a preamble, the same object each time)
+        var enc = Console.Out.Encoding;
+        Console.WriteLine(enc.WebName + " " + enc.GetPreamble().Length + " " + ReferenceEquals(enc, Console.Out.Encoding) + " " + ReferenceEquals(Console.Error.Encoding, Console.Error.Encoding));
     }
 }

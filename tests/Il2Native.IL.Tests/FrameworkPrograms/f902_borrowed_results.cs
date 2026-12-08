@@ -5,7 +5,7 @@
 // - a returned byref's keeper moved into the hold (HoldFrom): the callee's array is freed at the caller's last use;
 // - an object used only through its fields lives in the frame: its children are released at its last use.
 // plan: only
-// live: 27
+// live: 24
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
