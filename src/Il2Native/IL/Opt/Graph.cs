@@ -453,6 +453,10 @@ public static class Graph
     /// constants a generic method's locals hold once its type arguments are known, and the zero an inlined callee's
     /// variables start with before the value it is given (ConstBranches.ConstLocals' idea). Returns whether anything
     /// changed.</summary>
+    /// <summary>IL2NATIVE_CONST_LOCALS_BREAK=1 (SPEC 7 twin, the rule broken): a variable all of whose stores are constants is
+    /// its first store's constant everywhere, whether or not that store reaches every read alone (f993 fails).</summary>
+    static readonly bool s_constLocalsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CONST_LOCALS_BREAK") == "1";
+
     public static bool ConstLocals(Body body)
     {
         int np = body.Args.Length;
@@ -469,8 +473,8 @@ public static class Graph
         {
             if (!stores.TryGetValue(v, out var ss) || ss.Any(s => s.A[0] is not { Op: Opc.Const, X: null })) continue;
             idom ??= Dominators(body);
-            Node? last = null;
-            foreach (var s in ss)
+            Node? last = s_constLocalsBreak ? ss[0] : null;
+            if (last == null) foreach (var s in ss)
             {
                 if (!idom.ContainsKey(s.Block) || !ls.All(l => NodeDominates(idom, s, l))) continue;
                 var reach = ReachedFrom(s.Block);

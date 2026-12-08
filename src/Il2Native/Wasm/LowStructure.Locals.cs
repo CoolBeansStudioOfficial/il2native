@@ -15,6 +15,9 @@ namespace Il2Native.Wasm;
 internal sealed partial class LowStructure
 {
     static readonly bool s_noShareLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_LOCALS") == "1";
+    /// <summary>IL2NATIVE_SHARE_LOCALS_BREAK=1 (SPEC 7 twin, the rule broken): no two slots interfere, so slots live at once
+    /// share a local (f1003 fails).</summary>
+    static readonly bool s_shareLocalsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_LOCALS_BREAK") == "1";
 
     readonly List<VK> _slotKind = [];
     readonly Dictionary<Node, int> _nodeSlot = [];
@@ -101,7 +104,7 @@ internal sealed partial class LowStructure
         var inter = new HashSet<int>?[ns];
         void Edge(int a, int c)
         {
-            if (a == c) return;
+            if (a == c || s_shareLocalsBreak) return;
             (inter[a] ??= []).Add(c);
             (inter[c] ??= []).Add(a);
         }

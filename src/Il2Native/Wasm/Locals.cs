@@ -29,6 +29,11 @@ static partial class Locals
 
     static readonly bool s_noCoalesce = Environment.GetEnvironmentVariable("IL2NATIVE_NO_COALESCE") == "1";
     static readonly bool s_noParamReuse = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARAM_REUSE") == "1";
+    /// <summary>SPEC 7 twins (f1003), the rules broken: IL2NATIVE_COALESCE_BREAK=1, two locals interfere only when both are
+    /// live at the entry; IL2NATIVE_LOCALS_BREAK=1, a local's value goes straight to its next read on the stack even when it is
+    /// read again later.</summary>
+    static readonly bool s_coalesceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_COALESCE_BREAK") == "1";
+    static readonly bool s_localsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOCALS_BREAK") == "1";
 
     /// <summary>Locals of one type whose values are never live at once share one local: x and y interfere when one is
     /// written where the other is live after the write, and every local live at the function's entry (it holds its
@@ -60,7 +65,7 @@ static partial class Locals
             }
         }
         for (int i = 0; i < b.Count; i++)
-            if (b[i].Op is Op.LocalSet or Op.LocalTee && b[i].Imm < nl) Edge((int)b[i].Imm, fl.LiveOut[i]);
+            if (b[i].Op is Op.LocalSet or Op.LocalTee && b[i].Imm < nl && !s_coalesceBreak) Edge((int)b[i].Imm, fl.LiveOut[i]);
         var entry = fl.LiveIn[0];
         for (int x = 0; x < nl; x++) if (Has(entry, x)) Edge(x, entry);
         // (a parameter is written at the entry, with its argument: against every local live there)
@@ -290,7 +295,7 @@ static partial class Locals
                 var y = b[j];
                 if (y.Op is Op.LocalGet or Op.LocalSet or Op.LocalTee && (int)y.Imm == x)
                 {
-                    if (y.Op == Op.LocalGet && h == 0 && !Has(fl.LiveOut[j], x))
+                    if (y.Op == Op.LocalGet && h == 0 && (s_localsBreak || !Has(fl.LiveOut[j], x)))
                     {
                         // value flows straight to its one use
                         b[i] = nop with { Pos = ins.Pos };

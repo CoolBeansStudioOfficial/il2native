@@ -2,7 +2,8 @@
 // method's Unsafe.SizeOf<T>, an inlined callee's argument) takes its one side. Pick's condition is a constant in each
 // instantiation once it is inlined, and the branch or select made of it goes the way the condition says.
 // IL2NATIVE_CONST_BRANCHES_BREAK=1 (the rule broken: a select or a branch on a constant takes the other side) goes the
-// other way: each line prints the other sides.
+// other way: each line prints the other sides. IL2NATIVE_CONST_LOCALS_BREAK=1 (a variable whose stores are all constants
+// taken as its first store's constant everywhere) reads the wrong constant.
 using System;
 using System.Runtime.CompilerServices;
 
