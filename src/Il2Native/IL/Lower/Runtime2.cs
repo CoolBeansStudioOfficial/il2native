@@ -516,8 +516,26 @@ public sealed partial class IlCompiler
         var list = all ? types : refl;
         void Add(TypeDesc t) { Id(t); if (!all) Refl(t); }
         Func<string, bool> table = k => _typeTables.ContainsKey(k) && (k is not ("array_of" or "pointer_of") || !all);
+        // (the arrays and pointers of a type among `types`, as of each call, in their order there: an index by element that
+        // follows the list as it grows (it only grows), rather than a copy of the whole list per type, which made the
+        // closure quadratic (f449: 2.7 GB of copies))
+        var byElement = new Dictionary<TypeDesc, List<TypeDesc>>();
+        int indexed = 0;
+        IEnumerable<TypeDesc> Known(TypeDesc t)
+        {
+            for (; indexed < types.Count; indexed++)
+                if (types[indexed] is ParameterizedType pt)
+                {
+                    if (!byElement.TryGetValue(pt.ParameterType, out var l)) byElement[pt.ParameterType] = l = [];
+                    l.Add(pt);
+                }
+            return byElement.TryGetValue(t, out var of) ? of.ToArray() : [];
+        }
         for (int i = 0; i < list.Count; i++)
-            TypeObjectRelations(list[i], table, _instances != null, () => new List<TypeDesc>(types), Add);
+        {
+            var t = list[i];
+            TypeObjectRelations(t, table, _instances != null, s_noKnownIndex ? () => new List<TypeDesc>(types) : () => Known(t), Add);
+        }
         return list;
     }
 
@@ -526,6 +544,10 @@ public sealed partial class IlCompiler
     /// arrays and the pointer types of it among `known()` (each by its table: `table(name)`). One relation, two users: CloseTypeIds (lowering's
     /// reflectable types, by the tables the program reads) and the reach's "a type object of T can exist" (Memory/Solver.cs,
     /// BoxesFromIds: every relation, a superset).</summary>
+    /// <summary>IL2NATIVE_NO_KNOWN_INDEX=1: ReflectableClosure copies the whole type list for each type's arrays and pointers
+    /// (for measuring; the module is the same).</summary>
+    static readonly bool s_noKnownIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KNOWN_INDEX") == "1";
+
     internal static void TypeObjectRelations(TypeDesc t, Func<string, bool> table, bool definitions, Func<IEnumerable<TypeDesc>> known, Action<TypeDesc> add)
     {
         if (table("base") && t.BaseType is { } b) add(b);

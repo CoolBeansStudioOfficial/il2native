@@ -181,6 +181,22 @@ public static class BodyKey
         }
     }
 
+    [ThreadStatic] static Dictionary<Node, int>? t_places;
+
+    /// <summary>A key's table of node places, one per thread and cleared for each key (as Roslyn pools its builders): a new
+    /// table per body per round was most of the merge's and the sharing's garbage (f449: 2.7 GB). A table grown far past
+    /// what this body needs is made again, so that clearing it stays cheap.</summary>
+    public static Dictionary<Node, int> RentPlaces(int n)
+    {
+        var d = t_places;
+        if (d == null || NoPool || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_places = new Dictionary<Node, int>(n);
+        d.Clear();
+        return d;
+    }
+
+    /// <summary>IL2NATIVE_NO_KEY_POOL=1: a new table per key.</summary>
+    public static readonly bool NoPool = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KEY_POOL") == "1";
+
     /// <summary>IL2NATIVE_NO_PARALLEL_KEYS=1: the bodies' keys made on one thread (for measuring; the module is the same).</summary>
     public static readonly bool NoParallel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_KEYS") == "1";
 
@@ -228,7 +244,7 @@ public static class BodyKey
             o(r.Tag == null ? -1 : symbols.Of(r.Tag)); o(r.CatchRef ? 1 : 0);
             o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        var ni = new Dictionary<Node, int>();
+        var ni = RentPlaces(body.Args.Length + body.Blocks.Sum(b => b.Phis.Count + b.Code.Count));
         foreach (var a in body.Args) ni[a] = ni.Count;
         foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni[n] = ni.Count; foreach (var n in b.Code) ni[n] = ni.Count; }
         foreach (var b in body.Blocks)

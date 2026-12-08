@@ -165,8 +165,9 @@ public static class ShareConstants
             o(r.Tag == null ? -1 : symbols.Of(r.Tag)); o(r.CatchRef ? 1 : 0);
             o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        var ni = new Dictionary<Node, int>();
-        foreach (var n in Order(f)) ni[n] = ni.Count;
+        var order = Order(f);
+        var ni = BodyKey.RentPlaces(order.Count);
+        foreach (var n in order) ni[n] = ni.Count;
         foreach (var b in body.Blocks)
         {
             o(-8); o(ri[b.Region]);
