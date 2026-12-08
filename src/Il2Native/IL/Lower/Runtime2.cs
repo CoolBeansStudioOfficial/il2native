@@ -458,6 +458,9 @@ public sealed partial class IlCompiler
     internal Blob MemberTokensBlob => _memberTokens ??= DataBlob(new byte[4], 4);
     /// <summary>IL2NATIVE_NO_MEMBER_TOKENS=1: the table stays empty (Module.ResolveMethod and ResolveField throw).</summary>
     static readonly bool s_noMemberTokens = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MEMBER_TOKENS") == "1";
+    /// <summary>IL2NATIVE_MEMBER_TOKENS_BREAK=1 (SPEC 7 twin, the rule broken): each entry of the table names the next entry's token,
+    /// so a token resolves to the member before its own (fil07_resolve_token fails).</summary>
+    static readonly bool s_memberTokensBreak = Environment.GetEnvironmentVariable("IL2NATIVE_MEMBER_TOKENS_BREAK") == "1";
     readonly List<(int Token, object Member)> _tokenTable = new();
     /// <summary>The static constructors the token table lists: their records are made (a type's records leave them out otherwise,
     /// MemberRecords.cs), as .cctor with no invoke thunk.</summary>
@@ -502,7 +505,7 @@ public sealed partial class IlCompiler
         for (int i = 0; i < _tokenTable.Count; i++)
         {
             var (token, member) = _tokenTable[i];
-            BitConverter.GetBytes(token).CopyTo(bytes, 4 + 8 * i);
+            BitConverter.GetBytes(s_memberTokensBreak && i + 1 < _tokenTable.Count ? _tokenTable[i + 1].Token : token).CopyTo(bytes, 4 + 8 * i);
             relocs.Add((8 + 8 * i, new LateAddr(() => TokenAddress(member))));
         }
         _memberTokens.Bytes = bytes;

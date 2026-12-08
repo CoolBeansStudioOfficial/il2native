@@ -3,6 +3,7 @@
 // program resolves a token, every method, constructor and field of its assembly is listed by token; IL2NATIVE_NO_MEMBER_TOKENS
 // leaves the table empty and every resolve throws). A token of another table and a row that is not there throw as in .NET.
 // Nothing here asks a type for its members (no GetMethod), as in Roslyn's tests: the table alone makes the records.
+// IL2NATIVE_MEMBER_TOKENS_BREAK=1 (each entry names the next one's token) resolves to the wrong members.
 using System;
 using System.Linq;
 using System.Reflection;
