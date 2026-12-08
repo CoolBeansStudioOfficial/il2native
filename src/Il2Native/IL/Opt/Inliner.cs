@@ -121,7 +121,7 @@ public static class Inliner
     /// dispatch stub.</summary>
     static bool InlinableThrowing(LowFunction g)
     {
-        if (g.Name.StartsWith("rt.", StringComparison.Ordinal) || g.Name.StartsWith("Il2Native.Runtime.", StringComparison.Ordinal)
+        if (g.Name.StartsWith("rt.", StringComparison.Ordinal) || RuntimeNamed(g.Name, "Il2Native.Runtime.")
             || g.Name.StartsWith("static init", StringComparison.Ordinal) || g.Name.StartsWith("destroy ", StringComparison.Ordinal)
             || g.Name.StartsWith("virtual ", StringComparison.Ordinal) || g.Name.StartsWith("interface ", StringComparison.Ordinal)
             || g.Name.StartsWith("arena.", StringComparison.Ordinal) || g.Name.StartsWith("borrow?", StringComparison.Ordinal) || g.Name.StartsWith("frameobj.", StringComparison.Ordinal)) return false;
@@ -129,8 +129,16 @@ public static class Inliner
         return InlinableHinted(g);
     }
 
+    /// <summary>A function's name, past the assembly tag a method's name starts with ("[S.P.CoreLib]"), starts with prefix
+    /// (names gained the tag in the SPEC 2 restructure; tests of the bare name had silently stopped matching).</summary>
+    internal static bool RuntimeNamed(string name, string prefix)
+    {
+        int at = name.Length > 0 && name[0] == '[' ? name.IndexOf(']') + 1 : 0;
+        return string.CompareOrdinal(name, at, prefix, 0, prefix.Length) == 0;
+    }
+
     /// <summary>A method of the program or the library, not one of the runtime's helpers or a dispatch stub.</summary>
-    static bool ProgramCode(LowFunction g) => !(g.Name.StartsWith("rt.", StringComparison.Ordinal) || g.Name.StartsWith("Il2Native.Runtime.", StringComparison.Ordinal)
+    static bool ProgramCode(LowFunction g) => !(g.Name.StartsWith("rt.", StringComparison.Ordinal) || RuntimeNamed(g.Name, "Il2Native.Runtime.")
         || g.Name.StartsWith("virtual ", StringComparison.Ordinal) || g.Name.StartsWith("interface ", StringComparison.Ordinal)
         || g.Name.StartsWith("arena.", StringComparison.Ordinal) || g.Name.StartsWith("destroy ", StringComparison.Ordinal) || g.Name.StartsWith("static init", StringComparison.Ordinal));
 
@@ -178,7 +186,7 @@ public static class Inliner
             // needless and writes out in place those left in code that runs often; inlined here first, it would find none)
             if (g.Name == "rt.nonnull") continue;
             // (the free of a known size written where an object dies: at each of its calls, which are only those)
-            if (tiny && g.Name.StartsWith("Il2Native.Runtime.Rt.FreeFixed(", StringComparison.Ordinal) && InlinableHinted(g)) { candidates.Add(g); continue; }
+            if (tiny && RuntimeNamed(g.Name, "Il2Native.Runtime.Rt.FreeFixed(") && InlinableHinted(g)) { candidates.Add(g); continue; }
             // (a function that does nothing, a lock's in a program without threads: its calls go)
             if (Empty(g) && g.Exports.Count == 0) { candidates.Add(g); continue; }
             if (mayThrow.Contains(g) || !Inlinable(g, mayThrow))
