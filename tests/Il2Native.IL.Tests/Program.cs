@@ -51,33 +51,11 @@ var c = new Checks(filter);
 try
 {
     // (IL2NATIVE_SHARD=i/n: the programs whose name falls in shard i of n; the checks that are no program run in shard 0 only)
-    if (Checks.FirstShard)
-    {
-        if (c.Wants("types")) TypeSystemChecks.Run(c);
-        if (c.Wants("import")) ImporterChecks.Run(c);
-        if (c.Wants("solver")) SolverChecks.Run(c);
-        if (c.Wants("borrows")) BorrowChecks.Run(c);
-        if (c.Wants("sigs")) SignatureChecks.Run(c);
-        if (c.Wants("groups")) GroupChecks.Run(c);
-        if (c.Wants("dataflow")) DataflowChecks.Run(c);
-        if (c.Wants("groups")) LocalGroupChecks.Run(c);
-        if (c.Wants("split")) SplitChecks.Run(c);
-        if (c.Wants("holder")) HolderChecks.Run(c);
-        if (c.Wants("solver") || c.Wants("idswitch")) IdSwitchChecks.Run(c);   // (with the solver checks: shard 0)
-        if (c.Wants("dataflow-values")) ValuesDataflowChecks.Run(c);
-        if (c.Wants("dataflow-idioms")) IdiomDataflowChecks.Run(c);
-        if (c.Wants("linq")) LinqChecks.Run(c);
-        if (c.Wants("needs")) NeedsChecks.Run(c);
-        if (c.Wants("reflect")) ReflectChecks.Run(c);
-        if (c.Wants("trimming")) TrimWarningChecks.Run(c);
-        if (c.Wants("sections")) ModuleSectionChecks.Run(c);
-        if (c.Wants("importcache") && Checks.FirstShard) ImportCacheChecks.Run(c);
-        if (c.Wants("cachechecks")) CacheChecks.Run(c);
-    }
+    // (the checks that are no program, in Worker.Groups' order: those before the programs, then the programs, then the rest)
+    if (Checks.FirstShard) foreach (var g in Worker.Groups) if (!g.AfterPrograms && g.Filters.Any(c.Wants)) g.Run(c);
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
-    if (c.Wants("determinism") && Checks.FirstShard) DeterminismChecks.Run(c);   // (SPEC 8: against the real CoreLib)
-    if (c.Wants("plugins") && Checks.FirstShard) { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }
+    if (Checks.FirstShard) foreach (var g in Worker.Groups) if (g.AfterPrograms && g.Filters.Any(c.Wants)) g.Run(c);
     if (filter == "parallel" && Checks.FirstShard) ParallelChecks.Run(c);   // (only by name: tests 540-549)
     if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name; CI runs it in its own job)
     // (only by name, "threads" or a program's "tNNN"; CI runs it in its own job)
@@ -128,29 +106,40 @@ static partial class NoDialogs
 /// a line "\u0001mem MB" (its working set) comes between. The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
 static class Worker
 {
-    static readonly Dictionary<string, Action<Checks>> s_groups = new()
-    {
-        ["types"] = TypeSystemChecks.Run, ["import"] = ImporterChecks.Run, ["solver"] = SolverChecks.Run, ["borrows"] = BorrowChecks.Run,
-        ["sigs"] = SignatureChecks.Run, ["groups"] = GroupChecks.Run, ["dataflow"] = DataflowChecks.Run, ["localgroups"] = LocalGroupChecks.Run,
-        ["split"] = SplitChecks.Run, ["holder"] = HolderChecks.Run, ["idswitch"] = IdSwitchChecks.Run, ["dataflow-values"] = ValuesDataflowChecks.Run,
-        ["dataflow-idioms"] = IdiomDataflowChecks.Run, ["linq"] = LinqChecks.Run, ["needs"] = NeedsChecks.Run, ["reflect"] = ReflectChecks.Run,
-        ["importcache"] = ImportCacheChecks.Run, ["cachechecks"] = CacheChecks.Run,
-        ["plugins"] = c => { PluginChecks.Run(c); PluginFeatureChecks.Run(c); },
-    };
+    /// <summary>A group of checks that are no program: its name (the worker's "group name"), the filters that ask for it in the
+    /// serial run (Checks.Wants), whether the serial run runs it after the programs, and what it runs.</summary>
+    public sealed record Group(string Name, string[] Filters, bool AfterPrograms, Action<Checks> Run);
+    static Group G(string name, Action<Checks> run, params string[] filters) => new(name, filters.Length > 0 ? filters : [name], false, run);
+    static Group Late(string name, Action<Checks> run) => new(name, [name], true, run);
 
-    /// <summary>The groups the serial run's default (no filter) runs, in its order: the runner's list.</summary>
-    public static IEnumerable<string> Groups => s_groups.Keys;
+    /// <summary>Every group of checks that are no program, as the serial run's default (no filter) runs them, in its order: the
+    /// serial run and the parallel runner's list alike (a new group added here is run by both).</summary>
+    public static readonly Group[] Groups =
+    [
+        G("types", TypeSystemChecks.Run), G("import", ImporterChecks.Run), G("solver", SolverChecks.Run), G("borrows", BorrowChecks.Run),
+        G("sigs", SignatureChecks.Run), G("groups", GroupChecks.Run), G("dataflow", DataflowChecks.Run), G("localgroups", LocalGroupChecks.Run, "groups"),
+        G("split", SplitChecks.Run), G("holder", HolderChecks.Run),
+        G("idswitch", IdSwitchChecks.Run, "solver", "idswitch"),   // (with the solver checks: shard 0)
+        G("dataflow-values", ValuesDataflowChecks.Run), G("dataflow-idioms", IdiomDataflowChecks.Run), G("linq", LinqChecks.Run),
+        G("needs", NeedsChecks.Run), G("reflect", ReflectChecks.Run), G("trimming", TrimWarningChecks.Run), G("sections", ModuleSectionChecks.Run),
+        G("importcache", ImportCacheChecks.Run), G("cachechecks", CacheChecks.Run),
+        Late("determinism", DeterminismChecks.Run),   // (SPEC 8: against the real CoreLib)
+        Late("plugins", c => { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }),
+    ];
+    static readonly Dictionary<string, Action<Checks>> s_groups = Groups.ToDictionary(g => g.Name, g => g.Run);
 
     public static int Loop(TextReader jobs)
     {
         Console.SetError(Console.Out);
         // (the process's working set every 2 s, "\u0001mem MB", so that the runner knows what a running job has taken already)
-        using var memTimer = new System.Threading.Timer(_ => Console.WriteLine($"\u0001mem {Environment.WorkingSet >> 20}"), null, 2000, 2000);
+        // (to the process's own stdout, never to Console.Out: the in-process oracle redirects that while .NET runs a program)
+        var stdout = Console.Out;
+        using var memTimer = new System.Threading.Timer(_ => stdout.WriteLine($"\u0001mem {Environment.WorkingSet >> 20}"), null, 2000, 2000);
         string? line;
         while ((line = jobs.ReadLine()) != null)
         {
             if (line.Length == 0) continue;
-            if (line == "list-groups") { Console.WriteLine(string.Join(" ", s_groups.Keys) + "\u0001end 0 0 0"); continue; }
+            if (line == "list-groups") { Console.WriteLine(string.Join(" ", Groups.Select(g => g.Name)) + "\u0001end 0 0 0"); continue; }
             var w = line.Split(' ');
             var c = new Checks("");
             var clock = System.Diagnostics.Stopwatch.StartNew();

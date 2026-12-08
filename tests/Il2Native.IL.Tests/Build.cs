@@ -8,7 +8,8 @@ namespace Il2Native.IL.Tests;
 /// against it or against the running .NET's assemblies (the oracle).</summary>
 static class Build
 {
-    public static readonly string Dir = Path.Combine(Path.GetTempPath(), "il2native-il-tests", Environment.ProcessId.ToString());
+    // (the process id and its start: a reused id (Windows reuses them soon) never meets a directory an earlier process left)
+    public static readonly string Dir = Path.Combine(Path.GetTempPath(), "il2native-il-tests", Environment.ProcessId + "-" + DateTime.UtcNow.Ticks.ToString("x"));
     static string? s_coreLib;
 
     static readonly CSharpParseOptions s_parse = new(LanguageVersion.Preview);
@@ -36,14 +37,25 @@ static class Build
         var c = CSharpCompilation.Create(name, trees, refs, opts);
         var dll = Path.Combine(dir, name + ".dll");
         var pdb = Path.Combine(dir, name + ".pdb");
-        using (var ds = File.Create(dll))
-        using (var ps = File.Create(pdb))
+        using (var ds = CreateFile(dll))
+        using (var ps = CreateFile(pdb))
         {
             var r = c.Emit(ds, ps, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb));
             var errors = r.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
             if (errors.Count > 0) throw new Exception($"{name} does not compile:\n" + string.Join("\n", errors.Take(20)));
         }
         return dll;
+    }
+
+    /// <summary>File.Create, tried again for a while when another process holds the file (on Windows a virus scanner opens each
+    /// assembly just written, and a test that writes one again soon after meets it).</summary>
+    static FileStream CreateFile(string path)
+    {
+        for (int i = 0; ; i++)
+        {
+            try { return File.Create(path); }
+            catch (IOException) when (i < 20 && File.Exists(path)) { Thread.Sleep(250); }
+        }
     }
 
     /// <summary>A program against the stub CoreLib.</summary>
@@ -63,9 +75,10 @@ static class Build
     /// by a hash of its name, its sources and the running .NET's version, so that the shipped and the checked build (and the next
     /// run) ask .NET once. A program whose .NET output changed from run to run would be a broken test either way.</summary>
     static readonly string? s_oracleCache = Environment.GetEnvironmentVariable("IL2NATIVE_ORACLE_CACHE") is { Length: > 0 } oc ? oc : null;
+    // ("2": the keys of the first version are dropped: some of its entries took the worker's memory lines in)
     static string OracleKey(string kind, string name, string[] sources)
     {
-        var text = kind + "\0" + name + "\0" + Environment.Version + "\0" + string.Join("\0", sources);
+        var text = "2\0" + kind + "\0" + name + "\0" + Environment.Version + "\0" + string.Join("\0", sources);
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..32];
     }
     static string? OracleCached(string kind, string name, string[] sources)
