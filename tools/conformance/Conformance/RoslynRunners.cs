@@ -51,10 +51,22 @@ static class RoslynRunners
             }
             cur.Add(c); foreach (var f in full) names[OutName(f)] = f;
         }
+        // cases in isolate.json (whose group il2native did not compile) are placed as if they were not, then taken out to
+        // runners of their own: the other groups keep their names and contents, so their oracle records and results hold
+        var isolate = File.Exists(Path.Combine(work, "isolate.json"))
+            ? new HashSet<string>(JsonSerializer.Deserialize<List<string>>(File.ReadAllText(Path.Combine(work, "isolate.json")))!) : new HashSet<string>();
+        var named = new List<(string Name, string? From, List<CaseInfo> Cases)>();
         int gi = 0;
         foreach (var g in all)
         {
             var name = $"{gi++:D5}";
+            var keep = g.Count > 1 ? g.Where(c => !isolate.Contains(c.Id)).ToList() : g;
+            if (keep.Count > 0) named.Add((name, null, keep));
+            foreach (var c in g.Except(keep))
+                named.Add(("s" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(c.Id)))[..10].ToLowerInvariant(), "r/" + name, new List<CaseInfo> { c }));
+        }
+        foreach (var (name, from, g) in named)
+        {
             var dir = Path.Combine(work, "runners", name);
             Directory.CreateDirectory(dir);
             var lib = Path.Combine(dir, "cases");
@@ -86,7 +98,7 @@ static class RoslynRunners
             traversal.Append($"    <P Include=\"{Path.Combine(dir, "Runner.csproj")}\" />\n");
             groups.Add(new JsonObject
             {
-                ["name"] = "r/" + name, ["kind"] = "runner", ["cases"] = new JsonArray(g.Select(c => (JsonNode)c.Id).ToArray()),
+                ["name"] = (from == null ? "r/" : "s/") + name, ["from"] = from, ["kind"] = "runner", ["cases"] = new JsonArray(g.Select(c => (JsonNode)c.Id).ToArray()),
                 ["tests"] = new JsonArray(g.Select(c => (JsonNode)c.Id).ToArray()), ["arguments"] = "", ["environment"] = new JsonObject(),
                 ["dll"] = Path.Combine(dir, "bin", "Release", "Runner.dll"), ["caseArgs"] = g.Count == 1 && g[0].Args.Length > 0 ? new JsonArray(g[0].Args.Select(a => (JsonNode)a).ToArray()) : null,
             });

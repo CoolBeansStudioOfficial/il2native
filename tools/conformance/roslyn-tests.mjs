@@ -25,7 +25,7 @@ import { cpus, homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { topReasons, readJson, writeJson, run, msbuildAll } from './lib.mjs';
-import { harness } from './harness.mjs';
+import { harness, shardOf } from './harness.mjs';
 
 // the Roslyn of the .NET SDK 11.0.100 (dotnet/dotnet v11.0.100, 297acf930f: src/source-manifest.json's roslyn entry)
 const ROSLYN = 'e0bd2197e4b99450c257606527b04d451ae92293';
@@ -117,20 +117,22 @@ async function runners() {
   writeFileSync(join(work, 'Directory.Build.props'), '<Project />\n');
   writeFileSync(join(work, 'Directory.Build.targets'), '<Project />\n');
   writeFileSync(join(work, 'Directory.Packages.props'), '<Project />\n');
-  const groups = readJson(join(work, 'groups.json'));
+  // (with --shard, only that shard's runners: a CI shard building the runners its isolate step changed)
+  const [si, sn] = opt('--shard', '0/1').split('/').map(Number);
+  const groups = readJson(join(work, 'groups.json')).filter((g) => shardOf(g, sn) === si);
   console.log(`building ${groups.length} runners`);
-  const errors = await msbuildAll(work, par, 'runners.proj', groups.map((g) => join(dirname(dirname(dirname(g.dll))), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/(Runner\.csproj|Shims\.ilproj)$/.exec(p.replaceAll('\\', '/')); return m ? 'r/' + m[1] : null; }, 100);
+  const errors = await msbuildAll(work, par, 'runners.proj', groups.map((g) => join(dirname(dirname(dirname(g.dll))), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/(Runner\.csproj|Shims\.ilproj)$/.exec(p.replaceAll('\\', '/')); return m ? (/^\d+$/.test(m[1]) ? 'r/' : 's/') + m[1] : null; }, 100);
   // (once more for the runners that did not build: parallel restores of the IL SDK's ilasm package race, and lose)
   const failed = groups.filter((g) => !existsSync(g.dll) || errors[g.name]);
   if (failed.length) {
     console.log(`building ${failed.length} runners again`);
-    const again = await msbuildAll(work, par, 'runners-again.proj', failed.map((g) => join(dirname(dirname(dirname(g.dll))), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/(Runner\.csproj|Shims\.ilproj)$/.exec(p.replaceAll('\\', '/')); return m ? 'r/' + m[1] : null; }, 100);
+    const again = await msbuildAll(work, par, 'runners-again.proj', failed.map((g) => join(dirname(dirname(dirname(g.dll))), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/(Runner\.csproj|Shims\.ilproj)$/.exec(p.replaceAll('\\', '/')); return m ? (/^\d+$/.test(m[1]) ? 'r/' : 's/') + m[1] : null; }, 100);
     for (const g of failed) errors[g.name] = again[g.name];
   }
-  const status = {};
+  const status = sn > 1 ? readJson(join(work, 'runners.json'), {}) : {};
   for (const g of groups) status[g.name] = existsSync(g.dll) && !errors[g.name] ? { ok: true } : { ok: false, reason: errors[g.name] ? [...errors[g.name]].slice(0, 6).join('\n') : 'no output (see runners.log)' };
   writeJson(join(work, 'runners.json'), status);
-  console.log(`built ${Object.values(status).filter((s) => s.ok).length} of ${groups.length} runners`);
+  console.log(`built ${groups.filter((g) => status[g.name].ok).length} of ${groups.length} runners`);
   topReasons(status);
 }
 
@@ -142,6 +144,17 @@ const h = harness({
   compileCmd: opt('--compile', process.env.IL2NATIVE_COMPILE ?? `dotnet ${cli} {dll} -o {out} --framework ${join(root, 'artifacts', 'framework')} {checked}`),
 });
 
-const steps = { fetch, corpus: corpusStep, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
+/** Each Roslyn case's main assembly name (what il2native's errors name), from the corpus. */
+function caseAssemblies() {
+  const out = {};
+  for (const g of readJson(join(work, 'groups.json'), [])) for (const c of g.cases) {
+    const j = readJson(join(corpus, c, 'case.json'), null);
+    const main = j?.files?.find((f) => f.main)?.file ?? '';
+    out[c] = main.split('/').pop().replace(/\.(dll|exe)$/i, '');
+  }
+  return out;
+}
+
+const steps = { isolate: async () => h.isolate(caseAssemblies()), fetch, corpus: corpusStep, runners, oracle: h.oracle, run: h.run, report: async () => h.report(+opt('--show', 0)), recompare: async () => h.recompare(), merge: async () => h.merge(argv.slice(1).filter((a) => a.endsWith('.json'))), triage: async () => h.triage(+opt('--top', 40)) };
 if (steps[command]) await steps[command]();
 else { console.error(`unknown command ${command}`); process.exit(2); }
