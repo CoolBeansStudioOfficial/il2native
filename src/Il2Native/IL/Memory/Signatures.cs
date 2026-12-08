@@ -36,6 +36,9 @@ public static class Signatures
     /// <summary>IL2NATIVE_NO_BORROW_RETURN=1: no borrowed-return variant.</summary>
     static readonly bool s_noBorrowReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BORROW_RETURN") == "1";
     static readonly bool s_noReturnThisThroughCalls = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS") == "1";
+    /// <summary>IL2NATIVE_RETURN_THIS_THROUGH_CALLS_BREAK=1: a path with steps returned borrowed through calls and stores too, not
+    /// only a whole parameter or static (f985).</summary>
+    static readonly bool s_returnThisBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETURN_THIS_THROUGH_CALLS_BREAK") == "1";
     static readonly bool s_noStaticReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_RETBORROW") == "1";
     /// <summary>IL2NATIVE_STATIC_RETBORROW_BREAK=1: a getter of any static returns it borrowed, persistent or not (f985).</summary>
     static readonly bool s_staticReturnBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_RETBORROW_BREAK") == "1";
@@ -474,7 +477,7 @@ public static class Signatures
         // return it as a borrow: the verifier's check of a borrowed-return entry, RuntimeModuleBuilder.GetRuntimeModuleFromModule's `m as RuntimeModule`)
         if (viaCast && !s_noCastBlocksBorrow) return null;
         // (a returned borrow is rooted in an argument or a static only, never Next: a Next borrow's one use is an intrinsic with no result)
-        if (blocked && !(path is { Steps.Length: 0, Root: RootKind.Arg or RootKind.Static } && !viaCast && !s_noReturnThisThroughCalls)) return null;
+        if (blocked && !(path is { Root: RootKind.Arg or RootKind.Static } && (path.Steps.Length == 0 || s_returnThisBreak) && !viaCast && !s_noReturnThisThroughCalls)) return null;
         return path;
     }
 

@@ -39,7 +39,8 @@ for (const [dir, suite] of Object.entries(suites)) {
     const seen = new Set();
     for (const m of text.matchAll(/\b(IL2NATIVE_[A-Z0-9_]*BREAK[A-Z0-9_]*)(?:=([0-9A-Za-z_]+))?/g)) {
       if (m[1].startsWith('IL2NATIVE_NO_')) continue;
-      const value = m[2] && /^\d+$/.test(m[2]) ? m[2] : '1';
+      // (a number, or a lowercase word for a switch that names which rule to break: IL2NATIVE_SAME_BASE_LOADS_BREAK=overlap)
+      const value = m[2] && /^(\d+|[a-z]+)$/.test(m[2]) ? m[2] : '1';
       const key = m[1] + '=' + value;
       if (seen.has(key)) continue;
       seen.add(key);

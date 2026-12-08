@@ -34,7 +34,8 @@ public static class SameBaseLoads
     // end's version had two more, value and address, for a variable assigned inside the stored value's own code and a
     // store whose address was no local: an address here is always a value of its own, and they have nothing to take out.)
     static readonly bool s_noForward = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STORE_FORWARD") == "1";
-    static readonly string s_without = Environment.GetEnvironmentVariable("IL2NATIVE_SAME_BASE_WITHOUT") ?? "";
+    // (IL2NATIVE_SAME_BASE_LOADS_BREAK=<rule>, the break twin's name for the same, f591)
+    static readonly string s_without = Environment.GetEnvironmentVariable("IL2NATIVE_SAME_BASE_WITHOUT") ?? Environment.GetEnvironmentVariable("IL2NATIVE_SAME_BASE_LOADS_BREAK") ?? "";
 
     /// <summary>The load that reads back what a store of the whole place wrote; None: none.</summary>
     static LOp LoadOf(LOp store) => store switch
