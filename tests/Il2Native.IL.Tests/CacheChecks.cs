@@ -205,8 +205,8 @@ static class CacheChecks
             var types = Field<List<TypeDesc>>(comp, "_types");
             _posIndex = Field<Dictionary<(int, int), int>>(comp, "_posIndex");
             _fileIndex = Field<Dictionary<string, int>>(comp, "_fileIndex");
-            var files = Field<List<string>>(comp, "_files");
-            var positions = Field<List<SourcePos>>(comp, "_positions");
+            var files = comp.Module.Files;
+            var positions = comp.Module.Positions;
             var byFn = new Dictionary<LowFunction, MethodDesc>();
             foreach (var (m, f) in _functions) byFn.TryAdd(f, m);
             Map.Position = p => (files[positions[p].File], positions[p].Line);
@@ -439,6 +439,8 @@ static class CacheChecks
     internal static void ChildMode()
     {
         if (Environment.GetEnvironmentVariable("IL2NATIVE_CACHECHECKS_CHILD") is not { } spec) return;
+        // (before Main, which sets the back end for every other run)
+        IlCompiler.DefaultBackEnd ??= new Il2Native.Wasm.WasmTarget();
         var parts = spec.Split('|');
         if (parts[0] == "program")
         {

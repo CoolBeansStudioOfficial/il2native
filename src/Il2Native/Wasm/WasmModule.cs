@@ -298,8 +298,8 @@ internal sealed class WasmModule
                     foreach (var f in Functions)
                     {
                         if (f.IsImport) continue;
-                        if (Locals.PromoteFrame(f)) Peephole.Run(f);
-                        Locals.Run(f);
+                        try { if (Locals.PromoteFrame(f)) Peephole.Run(f); Locals.Run(f); }
+                        catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
                         // (the constants a generic method's locals hold once its type arguments are known and
                         // Unsafe.SizeOf<T> went in: the compares on them fold, and the second round can inline what is left)
                         if (!s_noConstLocals && ConstBranches.ConstLocals(f)) { Peephole.Run(f); ConstBranches.Run(f); Peephole.Run(f); Locals.Run(f); }
