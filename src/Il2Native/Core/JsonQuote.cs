@@ -1,7 +1,7 @@
 #nullable enable
 using System.Text;
 
-namespace Il2Native.IL.Lower;
+namespace Il2Native.IL.Ir;
 
 /// <summary>A string as a JSON string literal (quotes included), escaped as System.Text.Json's JsonSerializer escapes a string by
 /// default, without the reflection-based serializer: the compiler is a program il2native compiles (the self-compile), and a
@@ -10,7 +10,7 @@ namespace Il2Native.IL.Lower;
 /// methods late and ran out of memory). JsonEncodedText uses the same default escaping; the serializer writes a lone surrogate
 /// as U+FFFD where JsonEncodedText throws, so the text goes through UTF-8 first, which replaces it the same way (the same text as
 /// the serializer's on 222,005 strings, lone surrogates included). A compiler source never calls JsonSerializer: use this.</summary>
-internal static class JsonQuote
+public static class JsonQuote
 {
     public static string Of(string s) => "\"" + System.Text.Json.JsonEncodedText.Encode(Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(s))).ToString() + "\"";
 }

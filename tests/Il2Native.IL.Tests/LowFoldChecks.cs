@@ -27,6 +27,9 @@ static class LowFoldChecks
         NoReturnCheck(c);
         LowBackEndChecks.RunModule(c, NoReturnModule);
         LowBackEndChecks.RunModule(c, () => { var (m, calls) = NoReturnModule(); NoReturn.Run(m); return (m, calls); });
+        c.Section("low stage: values carried past a try go through variables");
+        SpillCheck(c);
+        LowBackEndChecks.RunModule(c, () => { var (m, calls) = SpillModule(); foreach (var f in Bodies(m)) Graph.SpillTryExits(f.Body!); return (m, calls); });
     }
 
     static List<LowFunction> Bodies(LowModule m) => m.Functions.Where(f => f.Body != null).ToList();
@@ -265,5 +268,76 @@ static class LowFoldChecks
         Valid(c, m, "no return");
         c.True("a function that only calls one that never returns returns no more", Count(Get(m, "relay"), n => n.Op == Opc.Ret) == 0);
         c.True("a call of a function that never returns ends its block", Count(Get(m, "f"), n => n.Op == Opc.Ret) == 1 && Count(Get(m, "f"), n => n.Op == Opc.Unreachable) == 1);
+    }
+
+    // ------------------------------------------------------------------ values past a try
+
+    /// <summary>The shape the middle end's lowering of a leave makes: a value the try computes, read after the try's
+    /// end on the path where the try ended normally (a flag the catch sets says which), the try's call in a block of
+    /// its own after a split (as a null check's expansion makes one).</summary>
+    static (LowModule, List<(string, double[], string)>) SpillModule()
+    {
+        var m = new LowModule { UsesThreads = false };
+        var tag = new LowTag("exc", new LowSig([VK.I32], []));
+        m.Tags.Add(tag);
+        LowMemChecks.Fn(m, """
+            func $thrower (i32) -> (i32)
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = const 0
+              v2:i32 = lo I32LtS v0 v1
+              brif v2 b1 b2
+            b1 in r0 preds(b0):
+              throw $exc v0
+            b2 in r0 preds(b0):
+              v3:i32 = const 3
+              v4:i32 = lo I32Mul v0 v3
+              ret v4
+            """);
+        LowMemChecks.Fn(m, """
+            func $leave (i32) -> (i32)
+              var i32
+              region r1 try in r0
+              region r2 catch of r1 tag $exc in r0
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = const 0
+              varst 0 v1
+              br b1
+            b1 in r1 preds(b0):
+              v3:i32 = call $thrower v0
+              v4:i32 = const 1
+              v5:i32 = lo I32Add v3 v4
+              br b4
+            b3 in r2:
+              v7:i32 = catch 0
+              v8:i32 = const -1
+              varst 0 v8
+              br b4
+            b4 in r0 preds(b1,b3):
+              v9:i32 = phi v5 v8
+              v10:i32 = varld 0
+              v11:i32 = const -1
+              v12:i32 = lo I32Eq v10 v11
+              brif v12 b6 b7
+            b6 in r0 preds(b4):
+              v13:i32 = lo I32Add v9 v9
+              ret v13
+            b7 in r0 preds(b4):
+              ret v5
+            """, export: true);
+        return (m, [("leave", [4], "13"), ("leave", [-2], "-2"), ("leave", [0], "1")]);
+    }
+
+    static void SpillCheck(Checks c)
+    {
+        var (m, _) = SpillModule();
+        var f = Get(m, "leave");
+        c.True("a value of the try read past it does not dominate that read (an exception may leave first)", LowVerifier.Check(f, m) is { } p && p.Contains("does not dominate"));
+        c.True("a value of the try read past it goes through a variable", Graph.SpillTryExits(f.Body!));
+        Valid(c, m, "the spill");
+        c.True("one variable more, one store and one load of it", f.Body!.Vars.Count == 2 && Count(f, n => n.Op == Opc.VarSt && n.I == 1) == 1 && Count(f, n => n.Op == Opc.VarLd && n.I == 1) == 1);
+        c.True("a phi's operand from the end of a block of the try is left as it is", Count(f, n => n.IsPhi && n.A[0].Op != Opc.VarLd) == 1);
+        c.True("nothing more to spill", !Graph.SpillTryExits(f.Body!));
     }
 }

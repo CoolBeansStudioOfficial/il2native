@@ -13,6 +13,10 @@ public interface IBackEnd
     /// <summary>The bytes a pointer takes on the target: the layouts are computed for it.</summary>
     int PointerSize { get; }
     BackEndOutput Compile(LowModule module, BackEndOptions options);
+    /// <summary>The host glues the target has for host bindings (HostBindings.cs), by name; the first is the default.</summary>
+    IReadOnlyList<string> HostGlues { get; }
+    /// <summary>The host glue of the name, null when the target has none of it.</summary>
+    IHostGlue? HostGlue(string name);
 }
 
 public sealed class BackEndOptions

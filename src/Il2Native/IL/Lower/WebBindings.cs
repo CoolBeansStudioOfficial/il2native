@@ -13,7 +13,7 @@ namespace Il2Native.IL.Lower;
 // Web API bindings. A P/Invoke marked Il2Native.Interop.WebMemberAttribute or JSBodyAttribute
 // (recognized by full name: a package may define them itself) is a binding: when lowering first reaches a call of it,
 // its identity (entry, kind, identity flag, body), C# signature and marshalling plan are collected here, the build's
-// binding backend (IWebBindingBackend: WebBindingJs.cs today) chooses the module import the stub calls, and the stub
+// back end's host glue (IHostGlue, HostBindings.cs: Wasm/HostGlueJs.cs today) chooses the module import the stub calls, and the stub
 // marshals to it. A P/Invoke never reached is never lowered, so it is neither an import nor in the host code. Once
 // lowering is done the backend writes the host side from the final round's bindings (AddWebBindingFiles). No WebIDL, no
 // web knowledge: names are taken at face value.
@@ -26,8 +26,9 @@ namespace Il2Native.IL.Lower;
 // WebBinding.Track until the host settles it (il2native_web_resolve<n>, il2native_web_reject).
 public sealed partial class IlCompiler
 {
-    /// <summary>The build's binding backend (CompileOptions.WebBinding).</summary>
-    internal IWebBindingBackend WebBackend = new WebBindingJs();
+    /// <summary>The build's host glue (CompileOptions.WebBinding): the back end's (IBackEnd.HostGlue), its first unless set.</summary>
+    internal IHostGlue WebBackend { get => _webGlue ??= BackEnd.HostGlue(BackEnd.HostGlues[0])!; set => _webGlue = value; }
+    IHostGlue? _webGlue;
 
     /// <summary>The host files the final round's bindings need, shared by the rounds (each round writes it; the last wins).</summary>
     sealed class WebOutput { public readonly List<(string Name, byte[] Content)> Files = []; public readonly List<(string Module, string File)> Modules = []; }
@@ -96,17 +97,87 @@ public sealed partial class IlCompiler
         };
         if (shape != null) return WebUnsupported(m, shape);
         b.Field = WebField(b);
-        if (!WebBackend.Accepts(b, out var refused))
+        b.Host = HostOf(b);
+        if (!WebBackend.Accepts(b.Host, out var refused))
         {
             Warn(DiagnosticIds.WebBindingUnsupported, $"P/Invoke {m}: the web binding backend '{WebBackend.Name}' does not serve it ({refused}); the call throws NotSupportedException", m);
             return Thrower(m, "System", "NotSupportedException", $"The web binding backend '{WebBackend.Name}' does not serve {m}: {refused}.");
         }
         _webBindings.TryAdd(b.Field, b);
         b = _webBindings[b.Field];
-        WebBackend.Prepare(b, this);
+        PrepareUses(b);
         if (!_webImports.TryGetValue(b.Field, out var import))
             _webImports[b.Field] = import = Module.AddImport(WebBackend.ImportModule, b.Field, $"web {b.Field}", WebImportType(b));
         return EmitWebStub(m, b, import);
+    }
+
+    /// <summary>The module's exports the binding's host code calls (HostBinding.Uses), from its crossing: the same for any glue.</summary>
+    void PrepareUses(WebBinding b)
+    {
+        b.Uses["error"] = WebErrorExport();
+        bool handles = false, strIn = false, strOut = false;
+        void Value(WebType t, bool toHost)
+        {
+            switch (t.Kind)
+            {
+                case WT.Handle: handles = true; break;
+                case WT.String: if (toHost) strIn = true; else strOut = true; break;
+                case WT.Delegate:
+                    {
+                        var cb = t.Callback!;
+                        b.Uses["cb" + cb.Index] = WebCallbackExport(cb);
+                        b.Uses["release_ref"] = WebReleaseRefExport();
+                        foreach (var p in cb.Params) Value(p, false);
+                        Value(cb.Result, true);
+                        if (cb.Result.Kind == WT.String) b.Uses["release_ref"] = WebReleaseRefExport();
+                        break;
+                    }
+                case WT.Task:
+                    b.Uses["resolve:" + t.Inner!.Code] = WebResolveExport(t.Inner);
+                    b.Uses["reject"] = WebRejectExport();
+                    Value(t.Inner, false);
+                    break;
+            }
+        }
+        foreach (var p in b.Params) Value(p, true);
+        Value(b.Result, false);
+        if (handles) b.Uses["thread"] = WebThreadExport();
+        // (an error's message is a string made in the module)
+        strOut = true;
+        if (strOut) b.Uses["string"] = WebStringExport();
+        _ = strIn;
+    }
+
+    readonly Dictionary<WebCallback, HostCallback> _hostCallbacks = new();
+
+    /// <summary>The binding in the IR's terms, for the back end's host glue.</summary>
+    HostBinding HostOf(WebBinding b) => new()
+    {
+        Name = b.Method.ToString()!, Entry = b.Entry, Kind = (HostKind)(int)b.Kind, Identity = b.Identity, AllowShared = b.AllowShared,
+        Body = b.Body, ParamNames = b.ParamNames, Params = HostOf(b.Params), Result = HostOf(b.Result), Field = b.Field,
+    };
+
+    HostType HostOf(WebType t) => new((HostValue)(int)t.Kind, t.Letter)
+    {
+        IsArray = t.IsArray, IsReadOnly = t.IsReadOnly, Inner = t.Inner is { } i ? HostOf(i) : null,
+        Callback = t.Callback is { } cb ? HostOf(cb) : null,
+    };
+
+    HostType[] HostOf(WebType[] ts)
+    {
+        var r = new HostType[ts.Length];
+        for (int i = 0; i < ts.Length; i++) r[i] = HostOf(ts[i]);
+        return r;
+    }
+
+    HostCallback HostOf(WebCallback cb)
+    {
+        if (_hostCallbacks.TryGetValue(cb, out var h)) return h;
+        h = new HostCallback { Name = cb.Delegate.ToString()!, Params = [], Result = null!, Index = cb.Index, Export = cb.Export };
+        _hostCallbacks[cb] = h;
+        h.Params = HostOf(cb.Params);
+        h.Result = HostOf(cb.Result);
+        return h;
     }
 
     LowFunction WebUnsupported(MethodDesc m, string what)
@@ -479,8 +550,8 @@ public sealed partial class IlCompiler
         _webOutput.Files.Clear();
         _webOutput.Modules.Clear();
         if (_webBindings.Count == 0) return;
-        var layout = new WebLayout(StringCharsOffsetWeb, StringLengthOffsetWeb);
-        foreach (var (module, file, content) in WebBackend.HostFiles(_webBindings.Values.OrderBy(b => b.Field, StringComparer.Ordinal).ToList(), layout))
+        var layout = new HostLayout(StringCharsOffsetWeb, StringLengthOffsetWeb);
+        foreach (var (module, file, content) in WebBackend.HostFiles(_webBindings.Values.OrderBy(b => b.Field, StringComparer.Ordinal).Select(b => b.Host).ToList(), layout))
         {
             _webOutput.Files.Add((file, content));
             _webOutput.Modules.Add((module, file));
@@ -551,27 +622,12 @@ internal sealed class WebBinding
     public WebType[] Params = [];
     public WebType Result = null!;
     public string Field = "";
-    /// <summary>The exports the host code of this binding calls (filled by the backend's Prepare).</summary>
-    public readonly SortedDictionary<string, string> Uses = new(StringComparer.Ordinal);
+    /// <summary>The binding in the IR's terms (HostBindings.cs), for the back end's host glue.</summary>
+    public HostBinding Host = null!;
+    /// <summary>The exports the host code of this binding calls (PrepareUses).</summary>
+    public SortedDictionary<string, string> Uses => Host.Uses;
 
     /// <summary>The interface (the entry before its last dot) and the member (after it).</summary>
     public string Interface => Entry.LastIndexOf('.') is int d and >= 0 ? Entry[..d] : Entry;
     public string Member => Entry.LastIndexOf('.') is int d and >= 0 ? Entry[(d + 1)..] : Entry;
-}
-
-/// <summary>Where a string's length and chars are (the host reads them in place).</summary>
-internal sealed record WebLayout(int StringChars, int StringLength);
-
-/// <summary>A binding backend: which bindings it serves, the module the imports are of
-/// (each import's field is the binding's, its type the crossing's), the module parts its host code calls, and the host
-/// files once lowering is done.</summary>
-internal interface IWebBindingBackend
-{
-    string Name { get; }
-    string ImportModule { get; }
-    bool Accepts(WebBinding b, out string? why);
-    /// <summary>Asks the compiler for the exports the binding's host code calls.</summary>
-    void Prepare(WebBinding b, IlCompiler c);
-    /// <summary>The host files: (import module, file name, content), deterministic.</summary>
-    IEnumerable<(string Module, string File, byte[] Content)> HostFiles(IReadOnlyList<WebBinding> bindings, WebLayout layout);
 }

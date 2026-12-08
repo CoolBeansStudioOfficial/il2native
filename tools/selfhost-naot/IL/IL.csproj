@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- src/Il2Native/IL/Il2Native.IL.csproj (the front end) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
+  <!-- src/Il2Native/IL/Il2Native.IL.csproj (the front and middle ends) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>Il2Native.IL</RootNamespace>
@@ -13,8 +13,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../src/Il2Native/IL/**/*.cs" Exclude="../../../src/Il2Native/IL/obj/**;../../../src/Il2Native/IL/bin/**" />
-    <EmbeddedResource Include="../../../src/Il2Native/IL/TypeSystem/TypeSystem/Common/Properties/Resources.resx" LogicalName="Internal.TypeSystem.Strings.resources" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
-    <ProjectReference Include="../Compiler/Compiler.csproj" />
+    <ProjectReference Include="../Core/Core.csproj" />
+    <InternalsVisibleTo Include="Il2Native.Driver" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- src/Il2Native/Driver/Il2Native.Driver.csproj (the in-process API) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Il2Native</RootNamespace>
+    <AssemblyName>Il2Native.Driver</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/Il2Native/Driver/**/*.cs" Exclude="../../../src/Il2Native/Driver/obj/**;../../../src/Il2Native/Driver/bin/**" />
+    <ProjectReference Include="../IL/IL.csproj" />
+    <ProjectReference Include="../Wasm/Wasm.csproj" />
+  </ItemGroup>
+</Project>

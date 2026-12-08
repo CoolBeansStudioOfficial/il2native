@@ -225,18 +225,27 @@ public static class LowVerifier
     }
 
     /// <summary>Immediate dominators of the blocks reachable from the entry (Cooper, Harvey and Kennedy's iteration); the
-    /// entry is its own. A catch's entry is reached from every block of its try (an exception may leave any of them).</summary>
+    /// entry is its own. A catch's entry is reached from every block that leads into a block of its try (an exception may
+    /// leave any of them before its first node), so nothing a try defines dominates its handlers or what they reach.</summary>
     public static Dictionary<Block, Block> Dominators(Body body)
     {
         var entry = body.Blocks[0];
         var rpo = new List<Block>();
         var seen = new HashSet<Block>();
         var preds = new Dictionary<Block, List<Block>>();
+        // (an exception may leave a block of a try before any of its code has run: the handlers' entries are reached
+        // from the end of every block that leads into a block of the try, and from the entry when it is in one)
         IEnumerable<Block> Succs(Block b)
         {
-            foreach (var s in b.Succs) yield return s;
-            for (var r = b.Region; r != null; r = r.Parent)
-                if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) yield return h.Entry;
+            foreach (var s in b.Succs)
+            {
+                yield return s;
+                for (var r = s.Region; r != null; r = r.Parent)
+                    if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) yield return h.Entry;
+            }
+            if (b == entry)
+                for (var r = b.Region; r != null; r = r.Parent)
+                    if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) yield return h.Entry;
         }
         var stack = new Stack<(Block b, IEnumerator<Block> it)>();
         seen.Add(entry); stack.Push((entry, Succs(entry).GetEnumerator()));

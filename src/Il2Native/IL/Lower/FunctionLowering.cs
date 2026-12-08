@@ -363,7 +363,7 @@ sealed partial class FunctionLowering
         foreach (var x in lv.Nodes)
         {
             E.Place(ctx.Labels[x]);
-            if (x.Preds.Any(p => p.Rpo >= x.Rpo) && (_loopSafePoints ??= C.LoopSafePoints(_body.Method))) C.EmitLoopSafePoint(E);
+            if (IsLoopHeader(x) && (_loopSafePoints ??= C.LoopSafePoints(_body.Method))) C.EmitLoopSafePoint(E);
             EmitNode(x, ctx);
         }
     }
@@ -381,14 +381,24 @@ sealed partial class FunctionLowering
 
     /// <summary>A branch to the target the value pushed last picks (the last: the default); a target out of the level
     /// through a block of its own that sets the leave.</summary>
+    /// <summary>A loop's header: a predecessor at or after it in the order (a back edge).</summary>
+    static bool IsLoopHeader(SNode x)
+    {
+        foreach (var p in x.Preds) if (p.Rpo >= x.Rpo) return true;
+        return false;
+    }
+
     void DoTable(SNode from, List<SNode> targets, Ctx ctx)
     {
         var lab = new Dictionary<SNode, Label>();
         var outs = new List<SNode>();
-        foreach (var t in targets.Distinct())
-            if (t is XNode) { lab[t] = E.FreeLabel(); outs.Add(t); }
+        foreach (var t in targets)
+            if (lab.ContainsKey(t)) continue;
+            else if (t is XNode) { lab[t] = E.FreeLabel(); outs.Add(t); }
             else lab[t] = ctx.Labels[t];
-        E.BrTable(targets.Take(targets.Count - 1).Select(t => lab[t]).ToArray(), lab[targets[^1]]);
+        var cases = new Label[targets.Count - 1];
+        for (int i = 0; i < cases.Length; i++) cases[i] = lab[targets[i]];
+        E.BrTable(cases, lab[targets[^1]]);
         foreach (var t in outs) { E.Place(lab[t]); DoBranch(from, t, ctx); }
     }
 

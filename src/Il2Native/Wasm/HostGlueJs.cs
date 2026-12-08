@@ -4,66 +4,24 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-namespace Il2Native.IL.Lower;
+using Il2Native.IL.Ir;
 
-/// <summary>The binding backends a build can choose (CompileOptions.WebBinding, `il2native --web-binding`).</summary>
-internal static class WebBindingBackends
-{
-    public static readonly string[] Names = ["js"];
+namespace Il2Native.Wasm;
 
-    public static IWebBindingBackend? Make(string name) => name switch { "js" => new WebBindingJs(), _ => null };
-}
-
-// The JavaScript backend: every binding is an import of the module "web.glue", and
+// The WASM target's JavaScript host glue (HostBindings.cs; `il2native --web-binding js`): every binding is an import of the module "web.glue", and
 // web.glue.mjs, written beside the module and listed in il2native.hostimports, has one function per reached binding,
 // made from its kind and plan, plus the helpers those functions use (string decoding and encoding over views of the
 // memory, the handle table with its thread check and release, callbacks, promises) and nothing else. Deterministic: the
 // functions in the order of their fields, names written as JSON string literals.
-internal sealed class WebBindingJs : IWebBindingBackend
+public sealed class HostGlueJs : IHostGlue
 {
     public string Name => "js";
     public string ImportModule => "web.glue";
     const string File = "web.glue.mjs";
 
-    public bool Accepts(WebBinding b, out string? why) { why = null; return true; }
+    public bool Accepts(HostBinding b, out string? why) { why = null; return true; }
 
-    public void Prepare(WebBinding b, IlCompiler c)
-    {
-        b.Uses["error"] = c.WebErrorExport();
-        bool handles = false, strIn = false, strOut = false;
-        void Value(WebType t, bool toHost)
-        {
-            switch (t.Kind)
-            {
-                case WT.Handle: handles = true; break;
-                case WT.String: if (toHost) strIn = true; else strOut = true; break;
-                case WT.Delegate:
-                    {
-                        var cb = t.Callback!;
-                        b.Uses["cb" + cb.Index] = c.WebCallbackExport(cb);
-                        b.Uses["release_ref"] = c.WebReleaseRefExport();
-                        foreach (var p in cb.Params) Value(p, false);
-                        Value(cb.Result, true);
-                        if (cb.Result.Kind == WT.String) b.Uses["release_ref"] = c.WebReleaseRefExport();
-                        break;
-                    }
-                case WT.Task:
-                    b.Uses["resolve:" + t.Inner!.Code] = c.WebResolveExport(t.Inner);
-                    b.Uses["reject"] = c.WebRejectExport();
-                    Value(t.Inner, false);
-                    break;
-            }
-        }
-        foreach (var p in b.Params) Value(p, true);
-        Value(b.Result, false);
-        if (handles) b.Uses["thread"] = c.WebThreadExport();
-        // (an error's message is a string made in the module)
-        strOut = true;
-        if (strOut) b.Uses["string"] = c.WebStringExport();
-        _ = strIn;
-    }
-
-    public IEnumerable<(string Module, string File, byte[] Content)> HostFiles(IReadOnlyList<WebBinding> bindings, WebLayout layout)
+    public IEnumerable<(string Module, string File, byte[] Content)> HostFiles(IReadOnlyList<HostBinding> bindings, HostLayout layout)
     {
         yield return (ImportModule, File, Encoding.UTF8.GetBytes(Glue(bindings, layout)));
     }
@@ -97,37 +55,37 @@ internal sealed class WebBindingJs : IWebBindingBackend
     sealed class Needs
     {
         public bool Str, MStr, Handles, Ids, Big, Promise, Span;
-        public readonly SortedDictionary<int, WebCallback> Callbacks = new();
-        public readonly SortedDictionary<string, (WebType Inner, string Export)> Resolvers = new(StringComparer.Ordinal);
-        public readonly List<(string Name, WebBinding B)> Bodies = [];
+        public readonly SortedDictionary<int, HostCallback> Callbacks = new();
+        public readonly SortedDictionary<string, (HostType Inner, string Export)> Resolvers = new(StringComparer.Ordinal);
+        public readonly List<(string Name, HostBinding B)> Bodies = [];
     }
 
     /// <summary>A wasm value v (the import's parameter) as the host value it is.</summary>
-    static string ToHost(WebType t, string v, string? len, Needs n)
+    static string ToHost(HostType t, string v, string? len, Needs n)
     {
         switch (t.Kind)
         {
-            case WT.I32: return t.Letter == 'u' ? $"({v} >>> 0)" : v;
-            case WT.I64: n.Big = true; return t.Letter == 'k' ? $"Number(BigInt.asUintN(64, {v}))" : $"Number({v})";
-            case WT.Bool: return $"({v} !== 0)";
-            case WT.String: n.Str = true; return $"str({v})";
-            case WT.Handle: n.Handles = true; return $"obj({v})";
-            case WT.Span: return $"s{v}";
-            case WT.Delegate: n.Callbacks[t.Callback!.Index] = t.Callback; return $"fn({v}, mk{t.Callback.Index})";
+            case HostValue.I32: return t.Letter == 'u' ? $"({v} >>> 0)" : v;
+            case HostValue.I64: n.Big = true; return t.Letter == 'k' ? $"Number(BigInt.asUintN(64, {v}))" : $"Number({v})";
+            case HostValue.Bool: return $"({v} !== 0)";
+            case HostValue.String: n.Str = true; return $"str({v})";
+            case HostValue.Handle: n.Handles = true; return $"obj({v})";
+            case HostValue.Span: return $"s{v}";
+            case HostValue.Delegate: n.Callbacks[t.Callback!.Index] = t.Callback; return $"fn({v}, mk{t.Callback.Index})";
             default: return v;
         }
     }
 
     /// <summary>A host value r as the wasm value it crosses as (a result to the module).</summary>
-    static string ToModule(WebType t, string r, bool identity, Needs n)
+    static string ToModule(HostType t, string r, bool identity, Needs n)
     {
         switch (t.Kind)
         {
-            case WT.I64: n.Big = true; return $"big({r})";
-            case WT.Bool: return $"({r} ? 1 : 0)";
-            case WT.String: n.MStr = true; return $"mstr({r})";
-            case WT.Handle: n.Handles = true; if (identity) n.Ids = true; return identity ? $"handleId({r})" : $"handle({r})";
-            case WT.Task:
+            case HostValue.I64: n.Big = true; return $"big({r})";
+            case HostValue.Bool: return $"({r} ? 1 : 0)";
+            case HostValue.String: n.MStr = true; return $"mstr({r})";
+            case HostValue.Handle: n.Handles = true; if (identity) n.Ids = true; return identity ? $"handleId({r})" : $"handle({r})";
+            case HostValue.Task:
                 {
                     n.Promise = true;
                     ToModule(t.Inner!, "r", false, n);
@@ -140,7 +98,7 @@ internal sealed class WebBindingJs : IWebBindingBackend
 
     static string Sanitize(string code) => string.Concat(code.Select(ch => char.IsAsciiLetterOrDigit(ch) ? ch.ToString() : "_" + ((int)ch).ToString("x")));
 
-    static string Glue(IReadOnlyList<WebBinding> bindings, WebLayout layout)
+    static string Glue(IReadOnlyList<HostBinding> bindings, HostLayout layout)
     {
         var n = new Needs();
         var fns = new StringBuilder();
@@ -155,20 +113,20 @@ internal sealed class WebBindingJs : IWebBindingBackend
                 var t = b.Params[i];
                 string v = "p" + i, len = "p" + i + "n";
                 ps.Add(v);
-                if (t.Kind == WT.Span) ps.Add(len);
+                if (t.Kind == HostValue.Span) ps.Add(len);
                 args.Add(ToHost(t, v, len, n));
             }
             string call;
             switch (b.Kind)
             {
-                case WebKind.Method: call = $"{args[0]}{Prop(b.Member)}({string.Join(", ", args.Skip(1))})"; break;
-                case WebKind.Getter: call = $"{args[0]}{Prop(b.Member)}"; break;
-                case WebKind.Setter: call = $"{args[0]}{Prop(b.Member)} = {args[1]}"; break;
-                case WebKind.Constructor: call = $"new ({Global(b.Interface)})({string.Join(", ", args)})"; break;
-                case WebKind.StaticMethod: call = $"{Global(b.Interface)}{Prop(b.Member)}({string.Join(", ", args)})"; break;
-                case WebKind.StaticGetter: call = $"{Global(b.Interface)}{Prop(b.Member)}"; break;
-                case WebKind.StaticSetter: call = $"{Global(b.Interface)}{Prop(b.Member)} = {args[0]}"; break;
-                case WebKind.Release: n.Handles = true; call = $"release(p0)"; break;
+                case HostKind.Method: call = $"{args[0]}{Prop(b.Member)}({string.Join(", ", args.Skip(1))})"; break;
+                case HostKind.Getter: call = $"{args[0]}{Prop(b.Member)}"; break;
+                case HostKind.Setter: call = $"{args[0]}{Prop(b.Member)} = {args[1]}"; break;
+                case HostKind.Constructor: call = $"new ({Global(b.Interface)})({string.Join(", ", args)})"; break;
+                case HostKind.StaticMethod: call = $"{Global(b.Interface)}{Prop(b.Member)}({string.Join(", ", args)})"; break;
+                case HostKind.StaticGetter: call = $"{Global(b.Interface)}{Prop(b.Member)}"; break;
+                case HostKind.StaticSetter: call = $"{Global(b.Interface)}{Prop(b.Member)} = {args[0]}"; break;
+                case HostKind.Release: n.Handles = true; call = $"release(p0)"; break;
                 default:
                     {
                         var name = "body" + bodies++;
@@ -183,14 +141,14 @@ internal sealed class WebBindingJs : IWebBindingBackend
             for (int i = 0; i < b.Params.Length; i++)
             {
                 var t = b.Params[i];
-                if (t.Kind != WT.Span) continue;
+                if (t.Kind != HostValue.Span) continue;
                 if (!b.AllowShared) n.Span = true;
                 if (b.AllowShared) { fns.Append($"      const sp{i} = new {TypedArray(t.Letter)}(memory.buffer, p{i}, p{i}n);\n"); continue; } // ([AllowShared]: a view, never a copy)
                 fns.Append($"      const sp{i} = span({TypedArray(t.Letter)}, p{i}, p{i}n);\n");
                 if (!t.IsReadOnly) back.Add($"back({TypedArray(t.Letter)}, p{i}, p{i}n, sp{i});");
             }
             fns.Append("      try {\n");
-            if (b.Result.Kind == WT.Void || b.Kind is WebKind.Setter or WebKind.StaticSetter) fns.Append("        ").Append(call).Append(";\n");
+            if (b.Result.Kind == HostValue.Void || b.Kind is HostKind.Setter or HostKind.StaticSetter) fns.Append("        ").Append(call).Append(";\n");
             else fns.Append("        const r = ").Append(call).Append(";\n        return ").Append(ToModule(b.Result, "r", b.Identity, n)).Append(";\n");
             fns.Append("      } catch (e) { throw failure(e); }");
             if (back.Count > 0) fns.Append(" finally { ").Append(string.Join(" ", back)).Append(" }");
@@ -315,12 +273,12 @@ internal sealed class WebBindingJs : IWebBindingBackend
                 var ps = Enumerable.Range(0, cb.Params.Length).Select(i => "a" + i).ToList();
                 var args = cb.Params.Select((p, i) => ToModule(p, "a" + i, false, n));
                 var callExpr = $"x().{cb.Export}({string.Join(", ", new[] { "p" }.Concat(args))})";
-                g.Append($"  // {cb.Delegate}\n");
+                g.Append($"  // {cb.Name}\n");
                 g.Append($"  const mk{cb.Index} = (p) => function ({string.Join(", ", ps)}) {{\n");
                 switch (cb.Result.Kind)
                 {
-                    case WT.Void: g.Append($"    {callExpr};\n"); break;
-                    case WT.String: g.Append($"    const r = {callExpr};\n    const s = str(r);\n    x().il2native_web_release_ref(r);\n    return s;\n"); break;
+                    case HostValue.Void: g.Append($"    {callExpr};\n"); break;
+                    case HostValue.String: g.Append($"    const r = {callExpr};\n    const s = str(r);\n    x().il2native_web_release_ref(r);\n    return s;\n"); break;
                     default: g.Append($"    return {ToHost(cb.Result, callExpr, null, n)};\n"); break;
                 }
                 g.Append("  };\n");
@@ -337,14 +295,14 @@ internal sealed class WebBindingJs : IWebBindingBackend
             g.Append("  };\n");
             foreach (var (code, (inner, export)) in n.Resolvers)
             {
-                if (inner.Kind == WT.Void) g.Append($"  const settle_{Sanitize(code)} = (id) => x().{export}(id);\n");
+                if (inner.Kind == HostValue.Void) g.Append($"  const settle_{Sanitize(code)} = (id) => x().{export}(id);\n");
                 else g.Append($"  const settle_{Sanitize(code)} = (id, r) => x().{export}(id, {ToModule(inner, "r", false, n)});\n");
             }
         }
         foreach (var (name, b) in n.Bodies)
         {
             var names = b.ParamNames.Select((p, i) => IsIdentifier(p) && !s_reserved.Contains(p) ? p : "$" + i);
-            g.Append($"  // [JSBody] of {b.Method}\n");
+            g.Append($"  // [JSBody] of {b.Name}\n");
             g.Append($"  function {name}({string.Join(", ", names)}) {{\n    {b.Body}\n  }}\n");
         }
         g.Append("  return {\n");
@@ -354,5 +312,5 @@ internal sealed class WebBindingJs : IWebBindingBackend
         return g.ToString();
     }
 
-    static WebType? FindInner(WebType t, string code) => t.Kind == WT.Task && t.Inner!.Code == code ? t.Inner : null;
+    static HostType? FindInner(HostType t, string code) => t.Kind == HostValue.Task && t.Inner!.Code == code ? t.Inner : null;
 }

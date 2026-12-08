@@ -30,12 +30,18 @@ public static class NoReturn
             {
                 if (f.IsImport || f.ForwardTo != null || f.Body == null || never.Contains(f)) continue;
                 if (never.Count > 0 && Cut(f.Body, never)) LowBuilder.Prune(f.Body);
-                if (!f.Body.Blocks.Any(b => b.Term is { Op: Opc.Ret })) { never.Add(f); changed = true; }
+                if (!Returns(f.Body)) { never.Add(f); changed = true; }
             }
         }
         // (the functions found last: their callers that were looked at before them)
         foreach (var f in m.Functions)
             if (!f.IsImport && f.ForwardTo == null && f.Body != null && Cut(f.Body, never)) { LowBuilder.Prune(f.Body); Graph.Simplify(f.Body); }
+    }
+
+    static bool Returns(Body body)
+    {
+        foreach (var b in body.Blocks) if (b.Term is { Op: Opc.Ret }) return true;
+        return false;
     }
 
     /// <summary>Each call of a function that never returns ends its block with `unreachable`, when nothing after it in
@@ -44,7 +50,7 @@ public static class NoReturn
     {
         bool any = false;
         HashSet<Node>? usedOutside = null;
-        foreach (var b in body.Blocks.ToList())
+        foreach (var b in body.Blocks)
         {
             for (int i = 0; i < b.Code.Count - 1; i++)
             {
@@ -55,9 +61,15 @@ public static class NoReturn
                 if (usedOutside == null)
                 {
                     usedOutside = [];
-                    foreach (var o in body.Blocks) foreach (var x in o.Phis.Concat(o.Code)) foreach (var a in x.A) if (a.Block != o) usedOutside.Add(a);
+                    foreach (var o in body.Blocks)
+                    {
+                        foreach (var x in o.Phis) foreach (var a in x.A) if (a.Block != o) usedOutside.Add(a);
+                        foreach (var x in o.Code) foreach (var a in x.A) if (a.Block != o) usedOutside.Add(a);
+                    }
                 }
-                if (b.Code.Skip(i + 1).Any(usedOutside.Contains)) break;
+                bool used = false;
+                for (int k = i + 1; k < b.Code.Count && !used; k++) used = usedOutside.Contains(b.Code[k]);
+                if (used) break;
                 var t = new Node { Op = Opc.Unreachable, Kind = VK.Void, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
                 b.Code.RemoveRange(i + 1, b.Code.Count - i - 2);
                 Graph.SetTerminator(b, t);

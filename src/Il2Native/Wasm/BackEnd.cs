@@ -1,4 +1,5 @@
 #nullable enable
+using System.Collections.Generic;
 using Il2Native.IL.Ir;
 
 namespace Il2Native.Wasm;
@@ -206,6 +207,8 @@ public sealed class WasmTarget : IBackEnd
 {
     public string Target => "wasm32";
     public int PointerSize => 4;
+    public IReadOnlyList<string> HostGlues => ["js"];
+    public IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
     public BackEndOutput Compile(LowModule module, BackEndOptions options)
     {
         var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });

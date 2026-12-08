@@ -12,6 +12,8 @@ static class LowPasses
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
     static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_LOCALS") == "1";
     static readonly bool s_validate = Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
+    /// <summary>IL2NATIVE_DUMP_LOW=text: the low form of each function whose name holds it, after every step, to stderr.</summary>
+    static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_DUMP_LOW") is { Length: > 0 } d ? d : null;
 
     public static void Run(LowModule m)
     {
@@ -19,6 +21,10 @@ static class LowPasses
         void Step(string what)
         {
             if (s_validate) Verify(m, what);
+            if (s_dump != null)
+                foreach (var f in m.Functions)
+                    if (!f.IsImport && f.ForwardTo == null && f.Body != null && f.Name.Contains(s_dump, StringComparison.Ordinal))
+                        Console.Error.WriteLine($"==== after {what}: {f.Name}\n{LowText.Print(f)}");
             if (s_times) { Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}"); clock.Restart(); }
         }
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test

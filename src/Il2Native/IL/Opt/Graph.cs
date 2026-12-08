@@ -22,7 +22,12 @@ public static class Graph
         from.Succs.RemoveAt(i);
         int pi = to.Preds.IndexOf(from);
         to.Preds.RemoveAt(pi);
-        foreach (var p in to.Phis) p.A = [.. p.A.Take(pi), .. p.A.Skip(pi + 1)];
+        foreach (var p in to.Phis)
+        {
+            var a = new Node[p.A.Length - 1];
+            for (int k = 0, j = 0; k < p.A.Length; k++) if (k != pi) a[j++] = p.A[k];
+            p.A = a;
+        }
     }
 
     /// <summary>The block's terminator and its edges replaced.</summary>
@@ -111,7 +116,7 @@ public static class Graph
         var used = new bool[body.Vars.Count];
         for (int i = 0; i < np && i < used.Length; i++) used[i] = true;
         foreach (var n in body.Nodes()) if (n.Op is Opc.VarLd or Opc.VarSt) used[n.I] = true;
-        if (used.All(u => u)) return false;
+        if (Array.IndexOf(used, false) < 0) return false;
         var map = new int[used.Length];
         var kept = new List<Var>();
         for (int i = 0; i < used.Length; i++) { map[i] = used[i] ? kept.Count : -1; if (used[i]) kept.Add(body.Vars[i]); }
@@ -258,6 +263,62 @@ public static class Graph
     // ------------------------------------------------------------------ dominators and loops
 
     /// <summary>The immediate dominators (exception edges included: Low/Verifier.cs); the entry is its own.</summary>
+    /// <summary>Values that leave a try through its handlers or past its end go through variables: a node defined in a
+    /// block of a try and used in a block outside it (a phi's operand: at the end of its predecessor) is stored to a new
+    /// variable right after it and loaded before each such use. An exception may leave the try before the node runs, so
+    /// such a use is never dominated by it (LowVerifier.Dominators: a catch's entry is reached from the start of every
+    /// block of its try); the middle end's lowering of a high stage whose values crossed a leave makes them. Returns
+    /// whether anything changed.</summary>
+    public static bool SpillTryExits(Body body)
+    {
+        // (the uses that leave a try, by their node, in the order found)
+        var leaving = new Dictionary<Node, List<(Node User, int Arg, Block At)>>();
+        void Use(Node user, int a, Block at)
+        {
+            var n = user.A[a];
+            if (n.Block == null || n.Block == at || !InTry(n.Block.Region) || !Leaves(n.Block.Region, at.Region)) return;
+            if (!leaving.TryGetValue(n, out var l)) leaving[n] = l = [];
+            l.Add((user, a, at));
+        }
+        foreach (var u in body.Blocks)
+        {
+            foreach (var x in u.Phis) for (int a = 0; a < x.A.Length; a++) Use(x, a, u.Preds[a]);
+            foreach (var x in u.Code) for (int a = 0; a < x.A.Length; a++) Use(x, a, u);
+        }
+        if (leaving.Count == 0) return false;
+        foreach (var (n, uses) in leaving)
+        {
+            var d = n.Block!;
+            int v = body.Vars.Count;
+            body.Vars.Add(new Var { Kind = n.Kind });
+            var st = new Node { Op = Opc.VarSt, Kind = VK.Void, I = v, A = [n], Id = body.NextId(), Block = d, Pos = n.Pos, Scope = n.Scope };
+            int at = n.IsPhi ? 0 : d.Code.IndexOf(n) + 1;
+            while (at < d.Code.Count && d.Code[at].Op == Opc.CatchVal) at++;
+            d.Code.Insert(at, st);
+            foreach (var (user, a, blk) in uses)
+            {
+                var ld = new Node { Op = Opc.VarLd, Kind = n.Kind, I = v, A = [], Id = body.NextId(), Block = blk, Pos = user.Pos, Scope = user.Scope };
+                int i = user.IsPhi ? blk.Code.Count - (blk.Term != null ? 1 : 0) : blk.Code.IndexOf(user);
+                blk.Code.Insert(i, ld);
+                user.A[a] = ld;
+            }
+        }
+        return true;
+    }
+
+    static bool InTry(Region r)
+    {
+        for (var x = r; x != null; x = x.Parent) if (x.Kind == RegionKind.Try) return true;
+        return false;
+    }
+
+    /// <summary>Whether code in region u is outside one of the tries the region d is in.</summary>
+    static bool Leaves(Region d, Region u)
+    {
+        for (var x = d; x != null; x = x.Parent) if (x.Kind == RegionKind.Try && !x.Contains(u)) return true;
+        return false;
+    }
+
     public static Dictionary<Block, Block> Dominators(Body body) => LowVerifier.Dominators(body);
 
     public static bool Dominates(Dictionary<Block, Block> idom, Block a, Block b)

@@ -475,6 +475,8 @@ public sealed partial class IlCompiler
         Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREAD_PASSES") == "1";
         Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH") is not { Length: > 0 };
         Module.FinishBodies();
+        // (values the high stage carried past a leave go through variables: SSA in the low stage's own terms, Graph.SpillTryExits)
+        foreach (var f in Module.Functions) if (!f.IsImport && f.ForwardTo == null && f.Body != null) Il2Native.IL.Opt.Graph.SpillTryExits(f.Body);
         DisposePdbs();
         bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
         // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end

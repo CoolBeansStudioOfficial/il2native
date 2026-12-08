@@ -347,8 +347,8 @@ static class LowPassesChecks
         c.True("the changed functions", changed.SetEquals([user, Get(m, "looper"), Get(m, "guarded")]));
         c.Eq("the size of add3 in nodes", Inliner.Size(Get(m, "add3").Body!), 3);
 
-        // a call in a try whose value a handler reads stays a call (split after it, the handler would no longer be
-        // dominated by the block that makes the value); one whose value no handler reads goes in
+        // a call in a try whose value a handler reads: the value goes through a variable (the handler is reached
+        // from before any block of the try: LowVerifier.Dominators, Graph.SpillTryExits), and both calls go in
         var (m2, _) = InlineModule();
         Fn(m2, """
             func $tryuser (i32) -> (i32)
@@ -367,9 +367,12 @@ static class LowPassesChecks
               v4:i32 = lo I32Add v3 v1
               ret v4
             """, export: true);
+        c.True("in a try: the handler's read of the try's value is not dominated as it stands", LowVerifier.Check(Get(m2, "tryuser"), m2) is { } tp && tp.Contains("does not dominate"));
+        c.True("in a try: the value the handler reads goes through a variable", Graph.SpillTryExits(Get(m2, "tryuser").Body!));
+        Valid(c, m2, "the spill in a try");
         Inliner.Run(m2, Graph.MayThrow(m2));
         Valid(c, m2, "inlining in a try");
-        c.True("in a try: the call whose value the handler reads stays, the other goes in", Calls(Get(m2, "tryuser"), "add3").Count() == 1 && !Calls(Get(m2, "tryuser"), "absdiff").Any());
+        c.True("in a try: both calls go in, the one whose value the handler reads too", !Calls(Get(m2, "tryuser"), "add3").Any() && !Calls(Get(m2, "tryuser"), "absdiff").Any());
     }
 
     static (LowModule, List<(string, double[], string)>) FastPathModule()
