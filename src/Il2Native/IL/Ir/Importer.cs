@@ -20,6 +20,8 @@ public sealed partial class Importer
     public static bool NoFormatLowering = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORMAT_LOWERING") == "1";
     /// <summary>IL2NATIVE_NO_TYPED_HOLES=1: the format lowering takes only string and null arguments (settable, as NoFormatLowering).</summary>
     public static bool NoTypedHoles = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPED_HOLES") == "1";
+    /// <summary>IL2NATIVE_NO_JMP=1: IL jmp is refused, as before it was imported as a call and a return.</summary>
+    internal static readonly bool NoJmp = Environment.GetEnvironmentVariable("IL2NATIVE_NO_JMP") == "1";
     /// <summary>IL2NATIVE_DATAFLOW_CHECK=1 (or log): a no-way branch reports itself before it traps (NoWay).</summary>
     static readonly bool s_noWayReport = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_CHECK") is "1" or "log";
     /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
@@ -683,6 +685,9 @@ public sealed partial class Importer
     /// <summary>The stack at a block's end, handed to its successors as the stack variables.</summary>
     void EndStack(Block b, List<Node> stack, IEnumerable<Block> succs)
     {
+        // (stack slots that meet a wider kind at a join: int32 with native int, float32 with float64, widened first,
+        // MergeWidening)
+        if (!s_noStackWidening) WidenAtJoins(b, stack, succs);
         for (int i = 0; i < stack.Count; i++) Write(StackVar(i), b, stack[i]);
         foreach (var s in succs)
         {
@@ -698,6 +703,65 @@ public sealed partial class Importer
                 }
             }
             else _entryStack[s] = shape;
+        }
+    }
+
+    /// <summary>IL2NATIVE_NO_STACK_WIDENING=1: stack slots of different kinds at a join are refused, as before.</summary>
+    static readonly bool s_noStackWidening = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STACK_WIDENING") == "1";
+
+    /// <summary>The kind two stack slots merge to at a join (ECMA-335 III.1.8.1.3, and as CoreCLR's importer merges them:
+    /// int32 with native int is native int; F is one stack type, float32 with float64 is float64), or none.</summary>
+    static VK? MergeWidening(VK a, VK b) => (a, b) switch
+    {
+        (VK.I32, VK.Ptr) or (VK.Ptr, VK.I32) => VK.Ptr,
+        (VK.F32, VK.F64) or (VK.F64, VK.F32) => VK.F64,
+        _ => null,
+    };
+
+    static (StackType s, TypeDesc t) WideOf(VK k, TypeSystemContext ctx) => k == VK.Ptr
+        ? (StackType.NativeInt, ctx.GetWellKnownType(WellKnownType.IntPtr))
+        : (StackType.Float, ctx.GetWellKnownType(WellKnownType.Double));
+
+    /// <summary>A conversion of v to the wider kind, in block b (before its terminator when it has one).</summary>
+    Node Widened(Block b, Node v, VK to, bool beforeLast)
+    {
+        var (st, t) = WideOf(to, _ctx);
+        var n = NewNode(Opc.Conv, to, b, v);
+        n.Sub = (byte)to; n.SType = st; n.Type = t; n.ILOffset = v.ILOffset;
+        if (beforeLast && b.Code.Count > 0) b.Code.Insert(b.Code.Count - 1, n); else b.Code.Add(n);
+        return n;
+    }
+
+    /// <summary>Before b hands its stack to its successors: a slot whose kind differs from what another predecessor gave a
+    /// successor, the two merging to a wider kind (MergeWidening), is widened here; where the other predecessors gave the
+    /// narrower one, their values are widened at their ends (the successor not yet filled: nothing has read them).</summary>
+    void WidenAtJoins(Block b, List<Node> stack, IEnumerable<Block> succs)
+    {
+        foreach (var s in succs)
+        {
+            if (!_entryStack.TryGetValue(s, out var have) || have.Count != stack.Count) continue;
+            for (int i = 0; i < stack.Count; i++)
+            {
+                if (have[i].k == stack[i].Kind || MergeWidening(have[i].k, stack[i].Kind) is not VK wide) continue;
+                if (stack[i].Kind != wide) stack[i] = Widened(b, stack[i], wide, beforeLast: false);
+                if (have[i].k == wide) continue;
+                // (the predecessors that gave the narrower slot: filled before b, s not yet; each hands its stack to s alone,
+                // or to successors not yet filled whose slot is the same narrow kind, widened with it)
+                if (_filled.Contains(s)) continue;
+                var writers = s.Preds.Where(p => p != b && _filled.Contains(p) && _cur.TryGetValue(p, out var d) && d.ContainsKey(StackVar(i))).Distinct().ToList();
+                bool ok = true;
+                foreach (var p in writers)
+                    foreach (var o in p.Succs)
+                        if (o != s && (_filled.Contains(o) || !_entryStack.TryGetValue(o, out var oh) || oh.Count <= i || oh[i].k != have[i].k)) ok = false;
+                if (!ok) continue;
+                var (wst, wt) = WideOf(wide, _ctx);
+                foreach (var p in writers)
+                {
+                    _cur[p][StackVar(i)] = Widened(p, _cur[p][StackVar(i)], wide, beforeLast: true);
+                    foreach (var o in p.Succs) { var oh = _entryStack[o]; oh[i] = (wide, wst, wt); }
+                }
+                have[i] = (wide, wst, wt);
+            }
         }
     }
 
@@ -1006,6 +1070,24 @@ public sealed partial class Importer
                     return false;
                 }
                 case ILOpcode.rethrow: Terminate(Opc.Rethrow); return false;
+                case ILOpcode.jmp:
+                {
+                    // (ECMA-335 III.3.37: control goes to the method, with this method's arguments; its value is this
+                    // method's. Imported as a call of it with every argument, then a return of its value, as the JIT
+                    // does where it cannot reuse the frame: IL2NATIVE_NO_JMP refuses it as before)
+                    int jtok = rd.ReadILToken();
+                    if (Importer.NoJmp) throw new NotSupportedException($"{I._method}: IL {op} at IL_{_at:x4} is not imported yet");
+                    var jm = (MethodDesc)I._il.GetObject(jtok);
+                    if (S.Count != 0) throw Invalid("jmp with values on the stack");
+                    if (jm.Signature.Length != I._method.Signature.Length || jm.Signature.IsStatic != I._method.Signature.IsStatic) throw Invalid("jmp to a method of another signature");
+                    for (int i = 0; i < I._nArgs; i++) Push(LoadVar(i));
+                    _rdPending = I.RdIndexOf(jtok);
+                    Call(I.CanonicalCallee(jm), false);
+                    var jrt = I._method.Signature.ReturnType;
+                    if (jrt.IsVoid) { S.Clear(); Terminate(Opc.Ret); }
+                    else { var jv = Coerce(Pop(), jrt); Terminate(Opc.Ret, jv); }
+                    return false;
+                }
                 case ILOpcode.endfinally: S.Clear(); Terminate(Opc.EndFinally); return false;
                 case ILOpcode.endfilter: Terminate(Opc.EndFilter, Pop()); return false;
 

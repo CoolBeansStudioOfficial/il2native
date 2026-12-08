@@ -2264,6 +2264,21 @@ public sealed partial class IlCompiler
             });
         }
 
+        /// <summary>ckfinite (ECMA-335 III.3.20): the value, or for a NaN or an infinity the exception .NET's JIT throws
+        /// (OverflowException, an ArithmeticException; v - v is 0 only for a finite v).</summary>
+        public LowFunction CheckFinite(VK kind)
+        {
+            var ft = kind == VK.F32 ? VK.F32 : VK.F64;
+            return Cached($"rt.ckfinite {ft}", FT([ft], [ft]), e =>
+            {
+                e.Get(0); e.Get(0);
+                if (ft == VK.F32) { e.Op(LOp.F32Sub); e.F32(0); e.Op(LOp.F32Ne); }
+                else { e.Op(LOp.F64Sub); e.F64(0); e.Op(LOp.F64Ne); }
+                e.If(); e.Call(Throw("Overflow")); e.End();
+                e.Get(0);
+            });
+        }
+
         /// <summary>Overflow-checked conversions: the value against the target's range, then converted.</summary>
         public LowFunction ConvOvf(VK from, VK to, byte small, bool unsignedTarget, bool fromUn)
         {

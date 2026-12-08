@@ -1136,6 +1136,7 @@ sealed partial class FunctionLowering
                 return;
             }
             case Opc.LdObj: Get(n.A[0]); LoadStruct(n); return;
+            case Opc.CheckFinite: Get(n.A[0]); E.Call(C.Rt.CheckFinite(n.Kind)); Set(n); return;
             case Opc.InitObj:
             {
                 var t = (TypeDesc)n.X!;

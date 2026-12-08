@@ -154,7 +154,7 @@ static class Worker
                     case "prog" when w[1] == "Programs": EndToEnd.RunStubProgram(c, Build.Here("Programs/" + w[2] + ".cs")); break;
                     case "prog":
                         var fw = EndToEnd.FrameworkDir() ?? throw new Exception("no framework (node tools/build-corelib.mjs, or IL2NATIVE_FRAMEWORK)");
-                        EndToEnd.RunProgram(c, fw, Build.Here(w[1] + "/" + w[2] + ".cs"), programTypes: w[1] != "FrameworkPrograms");
+                        EndToEnd.RunProgram(c, fw, Build.Here(w[1] + "/" + w[2] + (File.Exists(Build.Here(w[1] + "/" + w[2] + ".il")) ? ".il" : ".cs")), programTypes: w[1] != "FrameworkPrograms");
                         break;
                     case "group": s_groups[w[1]](c); break;
                     case "rt": RuntimePrograms.Run(c, w[1]); break;

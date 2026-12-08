@@ -308,6 +308,9 @@ public sealed partial class IlCompiler
                     case Il2Native.IL.Ir.Opc.Conv when n.Ovf:
                         H("Il2Native.Runtime", "ThrowHelpers", "Overflow", "rt.conv_ovf");
                         break;
+                    case Il2Native.IL.Ir.Opc.CheckFinite:
+                        H("Il2Native.Runtime", "ThrowHelpers", "Overflow", "rt.ckfinite");
+                        break;
                     case Il2Native.IL.Ir.Opc.NewArr:
                         H("Il2Native.Runtime", "Rt", "AllocArray", "newarr");
                         break;
