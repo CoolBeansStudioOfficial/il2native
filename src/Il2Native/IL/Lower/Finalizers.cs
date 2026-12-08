@@ -108,8 +108,8 @@ public sealed partial class IlCompiler
     /// runtime's own stay the real thread's: the code the finalizer interrupted is still under way there) with its place
     /// in the finalizer thread's block, a static of its own (so what the finalizer thread's statics hold is reachable
     /// from the statics, as a thread's are). In the threaded build the blocks are the current thread's (at __tls_base);
-    /// without threads a thread static is a static of its own block. A thread static of shared canonical code
-    /// (DynTypes' thread blocks) is not exchanged.</summary>
+    /// without threads a thread static is a static of its own block. The thread statics of instances made at run time (DynTypes'
+    /// thread blocks) are exchanged by their list's head.</summary>
     void EmitFinSwapLate()
     {
         if (_finSwap == null) return;
@@ -174,7 +174,21 @@ public sealed partial class IlCompiler
             e.I32(blocks[k].size);
             e.Call(swap);
         }
+        // (the thread statics of instances made at run time (MakeGenericType over shared code) are blocks DynTypes.ThreadStaticBase
+        // makes per thread, listed from DynTypes.s_threadBlocks, a runtime thread static: the list's head is exchanged with the
+        // finalizer thread's, so the finalizer makes and keeps blocks of its own and the code it interrupted keeps its own (f666).
+        // IL2NATIVE_NO_FIN_SWAP_MADE_TLS=1: not, the finalizer shares the interrupted thread's)
+        if (_releaseDynThread != null && !s_noFinSwapMadeTls
+            && _ctx.SystemModule.GetType("Il2Native.Runtime"u8, "DynTypes"u8, throwIfNotFound: false) is MetadataType dyn && dyn.GetField("s_threadBlocks"u8) is { IsThreadStatic: true } head)
+        {
+            var saveHead = NamedStatic("rt.fin.made_tls", 4, 4);
+            EmitStaticAddr(e, head);
+            e.I32Addr(saveHead, 0);
+            e.I32(4);
+            e.Call(swap);
+        }
     }
+    static readonly bool s_noFinSwapMadeTls = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_FIN_SWAP_MADE_TLS") == "1";
 
     static readonly bool s_noInlineMarksCheck = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_MARKS_CHECK") == "1";
 

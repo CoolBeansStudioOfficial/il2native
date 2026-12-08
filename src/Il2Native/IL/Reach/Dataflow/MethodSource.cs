@@ -423,7 +423,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             sink.Static(new MethodNode(impl), "implementation on " + t);
             sink.Add(new Cell('i', slot), impl);
             // (the calls' arguments while every dispatch of the slot is a call the imports saw: DispatchFacts, values')
-            if (DispatchFacts.Arguments(slot, impl, facts, sink)) sink.Contribute(new Cell('u', impl), Val.Bottom);
+            if (DispatchFacts.Arguments(slot, impl, t, facts, sink)) sink.Contribute(new Cell('u', impl), Val.Bottom);
             else Unknown(impl, sink);
         }
     }
