@@ -43,6 +43,9 @@ if (args.Length == 2 && args[0] == "preinit-scan")
     foreach (var line in Il2Native.IL.Lower.IlCompiler.PreinitScan(fctx, (Internal.TypeSystem.Ecma.EcmaModule)fctx.SystemModule)) Console.WriteLine(line);
     return 0;
 }
+// (the parallel runner's worker, tools/il-tests.mjs: jobs one per line on stdin, each run in this process and its
+// output ended by a line "\u0001end <passed> <failed> <ms>"; Worker below)
+if (args.Length is 1 or 2 && args[0] == "worker") return Worker.Loop(args.Length == 2 ? new StreamReader(args[1]) : Console.In);   // (worker <file>: the jobs from a file, to profile)
 var filter = args.Length > 0 ? args[0] : "";
 var c = new Checks(filter);
 try
@@ -111,3 +114,63 @@ static partial class NoDialogs
 {
     [System.Runtime.InteropServices.LibraryImport("kernel32.dll")] internal static partial uint SetErrorMode(uint mode);
 }
+
+/// <summary>The worker of the parallel runner (tools/il-tests.mjs): one job per line on stdin, run in this process one after
+/// another, as the serial run runs them (the compiler's statics and the environment that a program's comments flip are
+/// restored by the program that flips them). A job:
+///   prog Programs|FrameworkPrograms|CyclePrograms|ThreadPrograms name   one program, as the serial run runs it
+///   group name                                                            one group of checks that are no program
+///   rt name                                                               one of RuntimePrograms (both builds), or r00 (the exports)
+/// Its output (stderr too) ends with "\u0001end passed failed ms". The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
+static class Worker
+{
+    static readonly Dictionary<string, Action<Checks>> s_groups = new()
+    {
+        ["types"] = TypeSystemChecks.Run, ["import"] = ImporterChecks.Run, ["solver"] = SolverChecks.Run, ["borrows"] = BorrowChecks.Run,
+        ["sigs"] = SignatureChecks.Run, ["groups"] = GroupChecks.Run, ["dataflow"] = DataflowChecks.Run, ["localgroups"] = LocalGroupChecks.Run,
+        ["split"] = SplitChecks.Run, ["holder"] = HolderChecks.Run, ["idswitch"] = IdSwitchChecks.Run, ["dataflow-values"] = ValuesDataflowChecks.Run,
+        ["dataflow-idioms"] = IdiomDataflowChecks.Run, ["linq"] = LinqChecks.Run, ["needs"] = NeedsChecks.Run, ["reflect"] = ReflectChecks.Run,
+        ["importcache"] = ImportCacheChecks.Run, ["cachechecks"] = CacheChecks.Run,
+        ["plugins"] = c => { PluginChecks.Run(c); PluginFeatureChecks.Run(c); },
+    };
+
+    /// <summary>The groups the serial run's default (no filter) runs, in its order: the runner's list.</summary>
+    public static IEnumerable<string> Groups => s_groups.Keys;
+
+    public static int Loop(TextReader jobs)
+    {
+        Console.SetError(Console.Out);
+        string? line;
+        while ((line = jobs.ReadLine()) != null)
+        {
+            if (line.Length == 0) continue;
+            if (line == "list-groups") { Console.WriteLine(string.Join(" ", s_groups.Keys) + "\u0001end 0 0 0"); continue; }
+            var w = line.Split(' ');
+            var c = new Checks("");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                switch (w[0])
+                {
+                    case "prog" when w[1] == "Programs": EndToEnd.RunStubProgram(c, Build.Here("Programs/" + w[2] + ".cs")); break;
+                    case "prog":
+                        var fw = EndToEnd.FrameworkDir() ?? throw new Exception("no framework (node tools/build-corelib.mjs, or IL2NATIVE_FRAMEWORK)");
+                        EndToEnd.RunProgram(c, fw, Build.Here(w[1] + "/" + w[2] + ".cs"), programTypes: w[1] != "FrameworkPrograms");
+                        break;
+                    case "group": s_groups[w[1]](c); break;
+                    case "rt": RuntimePrograms.Run(c, w[1]); break;
+                    default: throw new Exception("unknown job: " + line);
+                }
+            }
+            catch (Exception e) { c.True($"{line}: ran without an exception ({e.GetType().Name}: {e.Message})", false); Console.WriteLine(e.StackTrace); }
+            if (EndToEnd.Times != default) Console.WriteLine($"\u0001time {EndToEnd.Times.Oracle} {EndToEnd.Times.Compile} {EndToEnd.Times.Run}");
+            EndToEnd.Times = default;
+            Console.Out.Flush();
+            Console.WriteLine($"\u0001end {c.Passed} {c.Failed} {clock.ElapsedMilliseconds}");
+            Console.Out.Flush();
+        }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_KEEP") != "1") try { Directory.Delete(Build.Dir, true); } catch { }
+        return 0;
+    }
+}
+
