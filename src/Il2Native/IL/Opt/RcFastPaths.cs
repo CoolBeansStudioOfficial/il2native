@@ -78,7 +78,7 @@ public static class RcFastPaths
         foreach (var f in m.Functions)
         {
             if (f.Body == null || f.ForwardTo != null || f == retain || f == release) continue;
-            if (!s_loopsOnly && (!hot!.Contains(f) || Inliner.Size(f.Body) > s_maxBody || f.Name.StartsWith("rt.", StringComparison.Ordinal) || f.Name.StartsWith("Il2Native.Runtime.", StringComparison.Ordinal)
+            if (!s_loopsOnly && (!hot!.Contains(f) || Inliner.Size(f.Body) > s_maxBody || f.Name.StartsWith("rt.", StringComparison.Ordinal) || Inliner.RuntimeNamed(f.Name, "Il2Native.Runtime.")
                 || !s_destroys && f.Name.StartsWith("destroy ", StringComparison.Ordinal))) continue;
             List<Node>? sites = null;
             foreach (var b in f.Body.Blocks)

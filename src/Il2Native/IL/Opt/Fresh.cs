@@ -23,7 +23,7 @@ public static class Fresh
     {
         var changed = new HashSet<LowFunction>();
         if (Off) return changed;
-        var alloc = m.Functions.FirstOrDefault(f => f.Name.StartsWith("Il2Native.Runtime.Rt.AllocObject(", StringComparison.Ordinal));
+        var alloc = m.Functions.FirstOrDefault(f => Inliner.RuntimeNamed(f.Name, "Il2Native.Runtime.Rt.AllocObject("));
         if (alloc == null) return changed;
         // summaries to a fixpoint (optimistic: start from nothing written, grow; null: may write anything)
         var writes = new Dictionary<LowFunction, HashSet<int>?>();
