@@ -22,6 +22,9 @@ namespace Il2Native.IL.Opt;
 public static class NullChecks
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NULL_CHECKS") == "1";
+    /// <summary>IL2NATIVE_NULL_CHECKS_BREAK=1 (the break twin, f989): a tested value is taken as known on both edges of its
+    /// branch, the one where it is null too.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_NULL_CHECKS_BREAK") == "1";
     /// <summary>IL2NATIVE_NO_NONNULL_INLINE=1: the checks left stay calls (measurement).</summary>
     public static readonly bool NoInline = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NONNULL_INLINE") == "1";
     /// <summary>IL2NATIVE_NONNULL_DEPTH: how many calls deep from a loop a function counts as run as often as the loop.</summary>
@@ -113,6 +116,23 @@ public static class NullChecks
         {
             if (p.Term is not { Op: Opc.BrIf } t || p.Succs.Count != 2 || p.Succs[0] == p.Succs[1]) return;
             bool taken = p.Succs[0] == s;
+            if (s_break) { EdgeKnown(p, t, true, e); EdgeKnown(p, t, false, e); BreakKnown(p, t, e); return; }
+            EdgeKnown(p, t, taken, e);
+        }
+
+        // (IL2NATIVE_NULL_CHECKS_BREAK=1: the value a comparison with zero tests, known whichever way it went)
+        void BreakKnown(Block p, Node t, Facts e)
+        {
+            var c = Canon(t.A[0]);
+            Node? known = c is { Op: Opc.Lo, L: LOp.I32Eqz } ? Canon(c.A[0])
+                : c is { Op: Opc.Lo, L: LOp.I32Ne or LOp.I32Eq } ? (Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : null) : null;
+            if (known == null) return;
+            if (known.Op != Opc.VarLd) e.Values.Add(known);
+            foreach (var (x, v) in holdsAtEnd[p]) if (v == known) e.Vars.Add(x);
+        }
+
+        void EdgeKnown(Block p, Node t, bool taken, Facts e)
+        {
             var c = Canon(t.A[0]);
             Node? known = null;
             if (taken) known = c;
