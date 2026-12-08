@@ -127,16 +127,26 @@ async function build() {
 
 async function runners() {
   await buildTool();
-  const r = await sh('dotnet', [toolDll, 'runtime-runners', '--work', work, '--group-size', opt('--group-size', '24')]);
-  process.stdout.write(r.stdout);
-  const groups = readJson(join(work, 'groups.json'));
-  const rg = groups.filter((g) => g.kind === 'runner');
-  console.log(`building ${rg.length} runners`);
-  const errors = await msbuildAll(work, par, 'runners.proj', rg.map((g) => join(work, 'runners', g.name.slice(2), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/Runner\.csproj$/.exec(p.replaceAll('\\', '/')); return m ? 'r/' + m[1] : null; }, 100);
-  const status = {};
-  for (const g of rg) status[g.name] = existsSync(g.dll) && !errors[g.name] ? { ok: true } : { ok: false, reason: errors[g.name] ? [...errors[g.name]].slice(0, 6).join('\n') : 'no output (see runners.log)' };
-  writeJson(join(work, 'runners.json'), status);
-  console.log(`built ${Object.values(status).filter((s) => s.ok).length} of ${rg.length} runners`);
+  // twice at most: the cases of a group whose runner did not build are given runners of their own, so one case that
+  // does not build with the others costs only itself
+  for (let pass = 0; pass < 2; pass++) {
+    const r = await sh('dotnet', [toolDll, 'runtime-runners', '--work', work, '--group-size', opt('--group-size', '24')]);
+    process.stdout.write(r.stdout);
+    const groups = readJson(join(work, 'groups.json'));
+    const rg = groups.filter((g) => g.kind === 'runner');
+    console.log(`building ${rg.length} runners`);
+    const errors = await msbuildAll(work, par, 'runners.proj', rg.map((g) => join(work, 'runners', g.name.slice(2), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/Runner\.csproj$/.exec(p.replaceAll('\\', '/')); return m ? 'r/' + m[1] : null; }, 100);
+    const status = {};
+    for (const g of rg) status[g.name] = existsSync(g.dll) && !errors[g.name] ? { ok: true } : { ok: false, reason: errors[g.name] ? [...errors[g.name]].slice(0, 6).join('\n') : 'no output (see runners.log)' };
+    writeJson(join(work, 'runners.json'), status);
+    const bad = rg.filter((g) => !status[g.name].ok);
+    console.log(`built ${rg.length - bad.length} of ${rg.length} runners`);
+    const isolate = new Set(readJson(join(work, 'isolate.json'), []));
+    const more = bad.filter((g) => g.cases.length > 1).flatMap((g) => g.cases).filter((c) => !isolate.has(c));
+    if (!more.length) break;
+    writeJson(join(work, 'isolate.json'), [...isolate, ...more].sort());
+    console.log(`${more.length} cases of runners that did not build get runners of their own`);
+  }
 }
 
 // ---- oracle, run, report, triage (tools/conformance/harness.mjs) ----

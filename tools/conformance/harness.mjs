@@ -34,9 +34,12 @@ export function harness(ctx) {
   // a test that did not finish under .NET within the time limit has no expected output: never a pass
   const oracleTimedOut = (e) => /=> (process ended[^\n]*: )?timeout$/.test(e ?? '');
 
+  const sameTests = (o, g) => o != null && o.tests.length === g.tests.length && o.tests.every((t, i) => t.id === g.tests[i]);
+
   async function oracle() {
     const groups = loadGroups();
-    const todo = groups.filter((g) => ctx.force || !existsSync(join(work, 'oracle', gfile(g) + '.json')));
+    // (a record is for the group's tests as they are: a regenerated group of the same name is run again)
+    const todo = groups.filter((g) => ctx.force || !sameTests(readJson(join(work, 'oracle', gfile(g) + '.json'), null), g));
     console.log(`${ctx.label} oracle: ${todo.length} groups x ${ctx.runs} runs under .NET (${ctx.par} at once)`);
     await pool(todo, ctx.par, async (g) => {
       const cwd = dirname(g.dll);
@@ -60,8 +63,8 @@ export function harness(ctx) {
     const todo = [];
     for (const g of groups) {
       const o = readJson(join(work, 'oracle', gfile(g) + '.json'), null);
-      if (!o) continue;
-      for (const mode of ctx.modes) if (ctx.force || !g.tests.every((id) => results[`${id}|${mode}`])) todo.push({ g, o, mode });
+      if (!sameTests(o, g)) continue;
+      for (const mode of ctx.modes) if (ctx.force || !g.tests.every((id) => results[`${id}|${mode}`]?.group === g.name)) todo.push({ g, o, mode });
     }
     console.log(`${ctx.label} run: ${todo.length} group-modes, ${ctx.par} at once (${ctx.compileCmd})`);
     let lastWrite = 0;
