@@ -343,6 +343,7 @@ public sealed partial class IlCompiler
     static readonly bool s_noLoweredConstructed = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOWERED_CONSTRUCTED") == "1";
     static readonly bool s_noLateWithBoxes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LATE_WITH_BOXES") == "1";
     static readonly bool s_noRefusedResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFUSED_PREINIT_RESUME") == "1";
+    static readonly bool s_noRefusedWithBoxes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFUSED_WITH_BOXES") == "1";
 
     /// <summary>The static constructors of the types the engine's host answered as preinitialized and the preinit manager
     /// refused since, which the engine has not marked; sorted by name (lowering's refusals may come from parallel waves).</summary>
@@ -458,7 +459,8 @@ public sealed partial class IlCompiler
                 // object, a written reference static) keeps its constructor, which writes its statics: the engine resumes from the
                 // constructors, so that no fact reads them as unwritten defaults (c205: Array.Empty<Node>() lowered as null).
                 // IL2NATIVE_NO_REFUSED_PREINIT_RESUME=1: not)
-                if (!s_noRefusedResume && resume < MaxResumes && RefusedCctors(x, r) is { Count: > 0 } refused)
+                var refused = !s_noRefusedResume && resume < MaxResumes ? RefusedCctors(x, r) : [];
+                if (s_noRefusedWithBoxes && refused.Count > 0)
                 {
                     int marked = e.NodeCount;
                     foreach (var cc in refused) e.Root(new MethodNode(cc), "lowering: preinit refused");
@@ -494,11 +496,15 @@ public sealed partial class IlCompiler
                         if (mn0 is RuntimeHelperNode { Helper: var hm } && helperSeen.Add(hm)) helpers.Add(hm);
                     helpers.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
                 }
-                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && resume < MaxResumes)
+                // (the constructors lowering's preinit checks refused are roots of the same resume, not one of their own: a program
+                // near the resume budget (f123: plan, refused, boxes, boxes, late) ran out of it. IL2NATIVE_NO_REFUSED_WITH_BOXES=1: their own)
+                var refusedHere = s_noRefusedWithBoxes ? [] : refused;
+                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0 || refusedHere.Count > 0) && resume < MaxResumes)
                 {
                     var boxSeeds = c.BoxFromIdSeeds ?? [];
                     int marked = e.NodeCount;
                     bool newLive = false;
+                    foreach (var cc in refusedHere) { var rn = new MethodNode(cc); if (!r.IsMarked(rn)) newLive = true; e.Root(rn, "lowering: preinit refused"); }
                     foreach (var ut in univMade) { var un = new ConstructedNode(ut); if (!r.IsLive(un)) newLive = true; e.Root(un, "lowering: constructed"); }
                     foreach (var hm in helpers) { var hn = new RuntimeHelperNode(hm); if (!r.IsMarked(hn)) newLive = true; e.Root(hn, "lowering: core method of generated code"); }
                     foreach (var t in boxSeeds)
@@ -513,7 +519,7 @@ public sealed partial class IlCompiler
                     if (!s_noLateWithBoxes && c._solver?.NeedsAnotherRound == true)
                         foreach (var m in c._solver.LateMethods) { var mn = new MethodNode(m); if (!r.IsMarked(mn)) newLive = true; e.Root(mn, "lowering: late import"); }
                     r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count})");
+                    if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count}, preinit refused: {refusedHere.Count} types)");
                     if (newLive || e.NodeCount != marked) continue;
                 }
                 // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so

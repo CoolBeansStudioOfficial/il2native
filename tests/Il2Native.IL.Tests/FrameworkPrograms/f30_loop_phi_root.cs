@@ -3,7 +3,7 @@
 // runs and is let go after its last use. Walked again after a reversal, which writes the links (the borrow flips
 // there), and after the head is dropped and rebuilt. With the plan off this is the naive baseline.
 // plan: only
-// live: 35
+// live: 22
 using System;
 using System.Runtime.CompilerServices;
 
