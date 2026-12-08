@@ -48,6 +48,20 @@ static class ThrowingBodies
 
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemException, string> s_assemblyOf = new();
 
+    /// <summary>The display name of the loaded assembly of this simple name, as CoreCLR names it in a load failure's message
+    /// ("System.Runtime, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a"); the name itself when none is.</summary>
+    static string FullName(TypeSystemContext ctx, string simple)
+    {
+        try
+        {
+            if (simple.Contains(',')) return simple;
+            if (ctx.ResolveAssembly(new System.Reflection.Metadata.AssemblyNameInfo(simple), throwIfNotFound: false) is Internal.TypeSystem.Ecma.EcmaModule em)
+                return em.Assembly.GetName().ToAssemblyName().FullName;
+        }
+        catch (System.Exception) { }
+        return simple;
+    }
+
     /// <summary>The body: `newobj Exception(message); throw` of the exception .NET throws (InvalidProgramException's own
     /// message, as CoreCLR's; a load failure's message as the type system formats it, which follows CoreCLR's).</summary>
     public static MethodIL Body(MethodDesc m, System.Exception e)
@@ -56,7 +70,7 @@ static class ThrowingBodies
         var (ns, name, message) = e switch
         {
             // (CoreCLR's messages where the type system's arguments give them)
-            TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadGeneral } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{tl.AssemblyName}'."),
+            TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadGeneral } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{FullName(ctx, tl.AssemblyName)}'."),
             TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadExplicitLayout } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{(s_assemblyOf.TryGetValue(tl, out var full) ? full : tl.AssemblyName)}' because it contains an object field at offset {(tl.Arguments.Count > 2 ? tl.Arguments[2] : "0")} that is incorrectly aligned or overlapped by a non-object field."),
             TypeSystemException.TypeLoadException => ("System", "TypeLoadException", e.Message),
             TypeSystemException.MissingMethodException => ("System", "MissingMethodException", e.Message),

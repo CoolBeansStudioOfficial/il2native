@@ -7,6 +7,15 @@ namespace Il2Native.IL.Ir;
 /// <summary>How the IR holds a value of each type, and its evaluation stack type.</summary>
 public static class Kinds
 {
+    /// <summary>A field's type, or null when it does not load (a type missing from its assembly): .NET loads the field's
+    /// class without it (a reference field needs no layout of its type), and only code that names the field fails, at run
+    /// time (ThrowingBodies). Such a field holds nothing but null.</summary>
+    public static TypeDesc? FieldTypeOrNull(FieldDesc f)
+    {
+        try { return f.FieldType; }
+        catch (TypeSystemException) { return null; }
+    }
+
     public static VK Of(TypeDesc t)
     {
         switch (t.Category)

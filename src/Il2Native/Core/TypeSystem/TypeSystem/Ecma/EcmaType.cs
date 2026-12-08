@@ -435,11 +435,18 @@ namespace Internal.TypeSystem.Ecma
             return null;
         }
 
+        // il2native: a field whose type does not load (missing from its assembly) is left out of the type's fields: .NET loads
+        // a class without its reference fields' types, and only code that names such a field fails, at run time (the field,
+        // found by its token, still fails there: ThrowingBodies). IL2NATIVE_NO_SKIP_UNLOADABLE_FIELDS=1: listed, and the
+        // compile stops at the first use of its type.
+        static readonly bool s_noSkipUnloadable = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_SKIP_UNLOADABLE_FIELDS") == "1";
+
         public override IEnumerable<EcmaField> GetFields()
         {
             foreach (var handle in _typeDefinition.GetFields())
             {
                 var field = _module.GetField(handle, this);
+                if (!s_noSkipUnloadable && !field.TypeLoads()) continue;
                 yield return field;
             }
         }

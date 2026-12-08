@@ -193,7 +193,8 @@ public sealed partial class IlCompiler : IReachHost
     {
         foreach (var m in t.GetMethods())
         {
-            if (m is not EcmaMethod em || !m.Signature.IsStatic || m.HasInstantiation) continue;
+            // (from the method's flags: its signature can name a type that does not load, which only a call of it reports)
+            if (m is not EcmaMethod em || (em.Attributes & System.Reflection.MethodAttributes.Static) == 0 || m.HasInstantiation) continue;
             if (em.GetDecodedCustomAttribute("System.Runtime.InteropServices", "UnmanagedCallersOnlyAttribute") is not { } a) continue;
             if (a.NamedArguments.FirstOrDefault(x => x.Name == "EntryPoint").Value is not string name) continue;
             yield return (name, m);

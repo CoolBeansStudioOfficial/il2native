@@ -112,7 +112,7 @@ public static class RequiresWarnings
     {
         if (m is not EcmaMethod em) return null;
         if (Attribute(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes(), attr) is { } own) return own;
-        if ((m.Signature.IsStatic || m.IsConstructor) && !m.IsStaticConstructor && m.OwningType is EcmaType et) return Attribute(et, attr);
+        if (((em.Attributes & System.Reflection.MethodAttributes.Static) != 0 || m.IsConstructor) && !m.IsStaticConstructor && m.OwningType is EcmaType et) return Attribute(et, attr);
         return null;
     }
 

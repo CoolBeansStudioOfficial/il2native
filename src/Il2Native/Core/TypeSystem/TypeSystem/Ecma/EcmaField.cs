@@ -109,6 +109,19 @@ namespace Internal.TypeSystem.Ecma
             return (_fieldType = fieldType);
         }
 
+        private int _typeLoads; // 0 unknown, 1 loads, 2 does not
+
+        /// <summary>il2native: whether the field's type loads (EcmaType.GetFields leaves out a field whose type does not).</summary>
+        internal bool TypeLoads()
+        {
+            if (_typeLoads == 0)
+            {
+                try { _ = FieldType; _typeLoads = 1; }
+                catch (TypeSystemException) { _typeLoads = 2; }
+            }
+            return _typeLoads == 1;
+        }
+
         public override TypeDesc FieldType
         {
             get
