@@ -868,6 +868,7 @@ public sealed partial class ProgramSolution
 
     static readonly bool s_noAliasPairs = Environment.GetEnvironmentVariable("IL2WASM_NO_ALIAS_PAIRS") == "1";
     static readonly bool s_noArrayModel = Environment.GetEnvironmentVariable("IL2WASM_NO_ARRAY_MODEL") == "1";
+    static readonly bool s_noCopyUnion = Environment.GetEnvironmentVariable("IL2WASM_NO_COPY_UNION") == "1";
     List<(TypeDesc From, TypeDesc To)>? _reinterpretations;
 
     List<(TypeDesc From, TypeDesc To)> Reinterpretations()
@@ -2208,6 +2209,32 @@ public sealed partial class ProgramSolution
             AddWrittenThrough(st, VarId(st, k), false);
         }
         if (Real(from) is not { } src || Real(to) is not { } dst) { Put(obj, null); return; }
+        if (!s_noCopyUnion)
+        {
+            // (each source's elements once, joined, then one write per destination element type: a write is a join and Filter keeps
+            // item by item, so the keys end as the pairs' writes leave them; an unknown source is its own write (Filter's cone).
+            // f449: the pairs were a quarter of the compile. IL2WASM_NO_COPY_UNION=1: each pair)
+            IdSet? union = null; bool any = false, unknown = false;
+            foreach (int i in src.Items)
+            {
+                if (TypeOfId(i) is not ArrayType stt) continue;
+                if (stt.ElementType.IsPointer || stt.ElementType.IsByRef) continue;
+                var v = stt.ElementType.IsValueType ? Exact(stt.ElementType) : ReadElemsExact(st, stt.ElementType, reader);
+                if (v is not { } vs) { unknown = true; continue; }
+                union = any ? Pool.Join(union!.Value, vs) : vs; any = true;
+            }
+            if (!any && !unknown) { foreach (int j in dst.Items) if (TypeOfId(j) is not ArrayType) { Put(obj, null); break; } return; }
+            var done = new HashSet<TypeDesc>();
+            bool objDone = false;
+            foreach (int j in dst.Items)
+            {
+                if (TypeOfId(j) is not ArrayType dt) { if (!objDone) { Put(obj, null); objDone = true; } continue; }
+                if (dt.ElementType.IsValueType || dt.ElementType.IsPointer || dt.ElementType.IsByRef || !done.Add(dt.ElementType)) continue;
+                if (unknown) Put(dt.ElementType, null);
+                if (any) Put(dt.ElementType, union);
+            }
+            return;
+        }
         foreach (int j in dst.Items)
         {
             if (TypeOfId(j) is not ArrayType dt) { Put(obj, null); continue; }
