@@ -479,18 +479,8 @@ public sealed partial class IlCompiler
         bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
         // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end
         if (optimize) LowPasses.Run(Module);
-        // (the helpers a float store's NaN canonicalization calls, SPEC 8: made here, while the middle end owns the
-        // module, for each width some function stores; the back end only places the calls)
-        if (Module.Canon != null)
-        {
-            bool f64 = false, f32 = false;
-            foreach (var f in Module.Functions)
-                if (f.Body != null)
-                    foreach (var n in f.Body.Nodes())
-                        if (n.Op == Opc.Lo) { if (n.L == LOp.F64Store) f64 = true; else if (n.L == LOp.F32Store) f32 = true; }
-            if (f64) Module.Canon(true).Builder?.Finish();
-            if (f32) Module.Canon(false).Builder?.Finish();
-        }
+        // (the stores of floats are .NET's NaN in every build: SPEC 8's meaning, which the optimized passes give too)
+        else Il2Native.IL.Opt.FloatStores.Run(Module);
         Module.AfterOptimize?.Invoke(Module.Functions);
         RcStats?.Instrument(Module.Functions);
         PhaseLog.Mark($"r{_round} low passes");

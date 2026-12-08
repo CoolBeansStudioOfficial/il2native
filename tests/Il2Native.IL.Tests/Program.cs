@@ -124,7 +124,7 @@ static class Worker
         G("dataflow-values", ValuesDataflowChecks.Run), G("dataflow-idioms", IdiomDataflowChecks.Run), G("linq", LinqChecks.Run),
         G("needs", NeedsChecks.Run), G("reflect", ReflectChecks.Run), G("trimming", TrimWarningChecks.Run), G("sections", ModuleSectionChecks.Run),
         G("importcache", ImportCacheChecks.Run), G("cachechecks", CacheChecks.Run),
-        G("lowbackend", LowBackEndChecks.Run), G("lowpasses", LowPassesChecks.Run), G("lowmem", LowMemChecks.Run), G("lowchecks", LowChecksChecks.Run),
+        G("lowbackend", LowBackEndChecks.Run), G("lowpasses", LowPassesChecks.Run), G("lowmem", LowMemChecks.Run), G("lowchecks", LowChecksChecks.Run), G("lowfold", LowFoldChecks.Run),
         Late("determinism", DeterminismChecks.Run),   // (SPEC 8: against the real CoreLib)
         Late("plugins", c => { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }),
     ];

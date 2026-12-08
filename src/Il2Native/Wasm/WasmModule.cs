@@ -171,8 +171,6 @@ internal sealed class WasmModule
 
     /// <summary>Runs on the optimized bodies before they are encoded (measurement: IL2NATIVE_COUNT_RC's site counters).</summary>
     public Action<IEnumerable<WasmFunction>>? AfterOptimize;
-    /// <summary>The helper that gives a float NaN the bits .NET gives it (double: true), for FloatStores.cs.</summary>
-    public Func<bool, WasmFunction>? Canon;
     public WasmGlobal? StackPointer;
     /// <summary>The lowest address of the running thread's stack (Frames.cs).</summary>
     public WasmGlobal? StackLo;
@@ -205,7 +203,6 @@ internal sealed class WasmModule
         return _inlineScopeIds[(parent, key, pos)] = InlineScopes.Count - 1;
     }
 
-    static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_LOCALS") == "1";
 
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
     readonly System.Diagnostics.Stopwatch _encClock = new();
@@ -270,8 +267,9 @@ internal sealed class WasmModule
         {
             // (the forwarders, the merge of identical bodies, the inlining and the frame promotion are the middle end's:
             // IL/Opt, before the module is translated)
-            EachFunction(f => { ConstBranches.Run(f); Peephole.Run(f); });
-            Step("const branches, peephole");
+            // (the branches on constants are the middle end's too: IL/Opt/ConstBranches.cs)
+            EachFunction(f => Peephole.Run(f));
+            Step("peephole");
             // (the checks of a type's initialization and the null checks that follow another are the middle end's:
             // IL/Opt/InitChecks.cs, NullChecks.cs)
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCALS") != "1")
@@ -285,9 +283,8 @@ internal sealed class WasmModule
                         if (f.IsImport) continue;
                         try { Locals.Run(f); }
                         catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
-                        // (the constants a generic method's locals hold once its type arguments are known and
-                        // Unsafe.SizeOf<T> went in: the compares on them fold, and the second round can inline what is left)
-                        if (!s_noConstLocals && ConstBranches.ConstLocals(f)) { Peephole.Run(f); ConstBranches.Run(f); Peephole.Run(f); Locals.Run(f); }
+                        // (the variables that hold one constant, and the branches on them, are the middle end's:
+                        // Graph.ConstLocals, IL/Opt/ConstBranches.cs)
                         // (the index checks a loop's own condition has made are the middle end's: IL/Ir/BoundsFacts.cs, on
                         // the high stage, which proves an access in range before lowering writes its check)
                     }
@@ -298,14 +295,7 @@ internal sealed class WasmModule
                 // second round are the middle end's, IL/Opt: what they put into a function had the passes above)
                 var mayThrow = ComputeMayThrow();
                 Step("locals again");
-                // the copies and fills of constant size that are left become loads and stores
-                if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_BLOCKS") != "1")
-                {
-                    Locals.MayThrow = mayThrow;
-                    try { EachFunction(f => { if (SmallBlocks.Run(f)) { Peephole.Run(f); Locals.Run(f); } }); }
-                    finally { Locals.MayThrow = null; }
-                }
-                Step("small blocks");
+                // (the copies and fills of constant size are loads and stores in the middle end: IL/Opt/SmallBlocks.cs)
                 // (the loads a loop repeats and a static's reference read once before a loop are the middle end's:
                 // IL/Opt/LoopLoads.cs, StaticLoads.cs)
                 // (a field read once before a loop that nothing in it can store, an array's length: FieldLoads.cs.
@@ -331,8 +321,6 @@ internal sealed class WasmModule
                 // (the null checks once more, and those left written out where they run often, are the middle end's:
                 // IL/Opt/NullChecks.cs)
             }
-            else if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_BLOCKS") != "1")
-                foreach (var f in Functions) if (!f.IsImport && SmallBlocks.Run(f)) Peephole.Run(f);
             // (the loads' field tags and the loops' sets have done their work: bodies that differ only there are the same)
             if (FieldHoist != null) { foreach (var f in Functions) if (!f.IsImport) FieldLoads.Strip(f); FieldHoist = null; }
             Step("field loads strip");
@@ -340,9 +328,8 @@ internal sealed class WasmModule
             Step("if convert");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_COPIES") != "1") SmallBlocks.Variable(this);
             Step("small copies");
-            if (Canon != null) FloatStores.Run(Functions, Canon);
-            // (a load repeated across stores to other bytes of the same object is the middle end's: IL/Opt/SameBaseLoads.cs)
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_NORETURN") != "1") NoReturn.Run(Functions);
+            // (the float stores' NaN, a load repeated across stores to other bytes of the same object and the calls that
+            // never come back are the middle end's: IL/Opt/FloatStores.cs, SameBaseLoads.cs, NoReturn.cs)
             // (the calls of a count's other path, outside the loop that counts: ColdExits.cs)
             EachFunction(f => ColdExits.Run(f));
             Step("float stores, no return");
@@ -351,7 +338,6 @@ internal sealed class WasmModule
             Step("merge, forwards");
             if (validate) Validate("after optimization");
         }
-        else if (Canon != null) FloatStores.Run(Functions, Canon);
 
         if (optimize && Environment.GetEnvironmentVariable("IL2NATIVE_NO_FINAL_TIDY") != "1") EachFunction(f => { if (f.ForwardTo == null) Peephole.FinalTidy(f); });
         Step("final tidy");

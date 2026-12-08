@@ -167,7 +167,6 @@ internal sealed class LowTranslation
         }
         if (m.StackPointer != null) w.StackPointer = t.Global(m.StackPointer);
         if (m.StackLo != null) w.StackLo = t.Global(m.StackLo);
-        if (m.Canon is { } canon) w.Canon = d => t.Fn(canon(d));
         if (m.AfterOptimize is { } after) w.AfterOptimize = fns => after(fns.Where(t._back.ContainsKey).Select(f => t._back[f]));
 
         // the bodies (on a thread of a large stack: the structuring recurses along the dominator tree)

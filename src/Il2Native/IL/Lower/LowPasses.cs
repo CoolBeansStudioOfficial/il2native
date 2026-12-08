@@ -75,6 +75,10 @@ static class LowPasses
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
         Step("share constants");
         MemoryAndLoops(m, Step);
+        // (the branches on what the passes above made constants: Rt.SingleThreaded, a size once T is known, a field
+        // promoted to a variable; the code only the other side ran goes before the checks look at what is left)
+        foreach (var f in Bodies(m)) ConstBranches.Run(f.Body!);
+        Step("const branches");
         Checks(m, Step);
     }
 
@@ -90,14 +94,22 @@ static class LowPasses
         // (the checks of a type's initialization that the passes since brought next to each other)
         foreach (var f in Bodies(m)) InitChecks.Run(f);
         step("init checks again");
+        // the copies and fills of constant size that are left become loads and stores
+        foreach (var f in Bodies(m)) SmallBlocks.Run(f.Body!);
+        step("small blocks");
         foreach (var f in Bodies(m)) NullChecks.Run(f);
         // the checks left, written out where they run often (IL2NATIVE_NO_NONNULL_INLINE=1: as calls, for measuring)
         NullChecks.ExpandAll(m);
         step("null checks again");
-        // (a load repeated across stores to other bytes of the same object: after the float stores. FloatStores still
-        // runs in the back end, after this: until it comes before, floats are left alone, SameBaseLoads.cs)
-        foreach (var f in Bodies(m)) SameBaseLoads.Run(f, floats: false);
+        // the stores of floats .NET's NaN (SPEC 8), then a load repeated across stores to other bytes of the same object
+        // (after the NaN tests are in: the float a store stored is what a load there reads back)
+        FloatStores.Run(m);
+        step("float stores");
+        foreach (var f in Bodies(m)) SameBaseLoads.Run(f, floats: true);
         step("same base loads");
+        // the calls that never come back end their blocks (on the final bodies: what inlining and the checks left)
+        NoReturn.Run(m);
+        step("no return");
     }
 
     static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)
