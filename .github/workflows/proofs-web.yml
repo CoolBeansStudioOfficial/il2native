@@ -1,0 +1,86 @@
+# Proofs 4 and 5 (SPEC 16) in a browser: the self-hosted toolchain (Roslyn and il2native compiled to WebAssembly, as
+# proof4.yml's tool job builds them) builds the programs in headless Chromium, and the page checks what they do.
+#   page: tests/Web/proof4_page built in the page and run on it (tools/proof4.mjs check), and the .NET-hosted build of it
+#         run on the same page (check --module)
+# Heavy (the two self-hosted builds take tens of minutes and several GB each). By hand only:
+#   gh workflow run proofs-web.yml --ref <branch> [-f tools_run=<run id of proof4.yml or proofs-web.yml with the two *-wasm artifacts>]
+name: proofs-web
+
+on:
+  workflow_dispatch:
+    inputs:
+      tools_run:
+        description: a run whose csc-wasm and il2native-wasm artifacts to take instead of building them
+        required: false
+        default: ''
+
+concurrency:
+  group: proofs-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tool:
+    if: inputs.tools_run == ''
+    strategy:
+      fail-fast: true
+      matrix:
+        tool: [il2native, csc]
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      MSYS_NO_PATHCONV: '1'
+      DOTNET_GCHeapHardLimit: '0x300000000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Build ${{ matrix.tool }} to WebAssembly
+        shell: bash
+        run: |
+          dotnet build -c Release tools/selfhost-il/Csc --nologo -v q
+          if [ "${{ matrix.tool }}" = il2native ]; then in=src/Il2Native.Cli/bin/Release/net11.0/il2native.dll; else in=tools/selfhost-il/Csc/bin/Release/net11.0/il2native-csc.dll; fi
+          start=$(date +%s)
+          dotnet src/Il2Native.Cli/bin/Release/net11.0/il2native.dll "$in" -o "$RUNNER_TEMP/${{ matrix.tool }}.wasm" --max-pages 65536 --framework artifacts/framework
+          echo "${{ matrix.tool }}.wasm built in $(( $(date +%s) - start )) s, $(stat -c %s "$RUNNER_TEMP/${{ matrix.tool }}.wasm") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.tool }}-wasm
+          path: ${{ runner.temp }}/${{ matrix.tool }}.wasm
+          retention-days: 3
+
+  page:
+    needs: tool
+    if: always() && (needs.tool.result == 'success' || inputs.tools_run != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-wasm'
+          merge-multiple: true
+          path: ${{ runner.temp }}/tools
+          run-id: ${{ inputs.tools_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Playwright's Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+      - name: Proof 4's site
+        run: node tools/proof4.mjs site --csc "$RUNNER_TEMP/tools/csc.wasm" --il2native "$RUNNER_TEMP/tools/il2native.wasm"
+      - name: The .NET-hosted build on the page
+        run: node tools/proof4.mjs check --module
+      - name: Built in the browser and run on the page
+        shell: bash
+        run: |
+          node tools/proof4.mjs check --shot "$RUNNER_TEMP/proof4.png" 2>&1 | tee "$RUNNER_TEMP/proof4.txt"
+          code=${PIPESTATUS[0]}
+          { echo '```'; cat "$RUNNER_TEMP/proof4.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proof4-page
+          path: |
+            ${{ runner.temp }}/proof4.txt
+            ${{ runner.temp }}/proof4.png
