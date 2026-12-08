@@ -17,6 +17,37 @@ static class ThrowingBodies
     /// those are NotSupportedException, and stay compile errors).</summary>
     public static bool Applies(System.Exception e) => !Off && e is System.InvalidProgramException or System.BadImageFormatException or TypeSystemException;
 
+    /// <summary>A type the imported body has a value or an object of whose layout .NET refuses (an explicit layout with an object
+    /// field overlapped by a non-object field, a bad field offset): the exception, which .NET throws when it compiles the method,
+    /// as NativeAOT's scanner does when it computes the layout; null when every layout loads. Locals, and the types of the nodes.</summary>
+    public static TypeSystemException? BadLayout(Il2Native.IL.Ir.Body body)
+    {
+        if (Off) return null;
+        foreach (var v in body.Vars) if (v.Type.IsValueType && Touch(v.Type) is { } e) return e;
+        foreach (var b in body.Blocks)
+        {
+            // (a value of the type, or an object made of it: what needs its layout; a typeof or a cast does not)
+            foreach (var n in b.Phis) if (n.Kind == Il2Native.IL.Ir.VK.Struct && n.Type != null && Touch(n.Type) is { } e) return e;
+            foreach (var n in b.Code) if ((n.Kind == Il2Native.IL.Ir.VK.Struct || n.Op == Il2Native.IL.Ir.Opc.NewObj) && n.Type != null && Touch(n.Type) is { } e) return e;
+        }
+        return null;
+    }
+
+    static TypeSystemException? Touch(TypeDesc t)
+    {
+        if (t is not MetadataType dt || dt.IsInterface || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
+        try { _ = dt.IsValueType ? dt.InstanceFieldSize : dt.InstanceByteCountUnaligned; }
+        catch (TypeSystemException e)
+        {
+            // (CoreCLR names the assembly by its display name in a layout failure's message)
+            if (dt.Module is Internal.TypeSystem.Ecma.EcmaModule em) s_assemblyOf.AddOrUpdate(e, em.Assembly.GetName().ToAssemblyName().FullName);
+            return e;
+        }
+        return null;
+    }
+
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemException, string> s_assemblyOf = new();
+
     /// <summary>The body: `newobj Exception(message); throw` of the exception .NET throws (InvalidProgramException's own
     /// message, as CoreCLR's; a load failure's message as the type system formats it, which follows CoreCLR's).</summary>
     public static MethodIL Body(MethodDesc m, System.Exception e)
@@ -26,6 +57,7 @@ static class ThrowingBodies
         {
             // (CoreCLR's messages where the type system's arguments give them)
             TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadGeneral } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{tl.AssemblyName}'."),
+            TypeSystemException.TypeLoadException { StringID: ExceptionStringID.ClassLoadExplicitLayout } tl => ("System", "TypeLoadException", $"Could not load type '{tl.TypeName}' from assembly '{(s_assemblyOf.TryGetValue(tl, out var full) ? full : tl.AssemblyName)}' because it contains an object field at offset {(tl.Arguments.Count > 2 ? tl.Arguments[2] : "0")} that is incorrectly aligned or overlapped by a non-object field."),
             TypeSystemException.TypeLoadException => ("System", "TypeLoadException", e.Message),
             TypeSystemException.MissingMethodException => ("System", "MissingMethodException", e.Message),
             TypeSystemException.MissingFieldException => ("System", "MissingFieldException", e.Message),

@@ -574,6 +574,10 @@ public sealed partial class IlCompiler
         void Id(TypeDesc t) { if (commit) TypeId(t); else if (typeSet!.Add(t)) types.Add(t); }
         void Refl(TypeDesc t) { if (commit) { Reflectable(t); return; } Id(t); if (reflSet!.Add(t)) refl.Add(t); }
         if (!all) foreach (var t in Facts.TypeObjects) Refl(t);
+        // (the preallocated typeof objects lowering made (RtPrealloc.cs): types the program has a Type object of, even where the
+        // fixed point did not mark the typeof (a node lowering asked for late), as Mono.RuntimeStructs or
+        // PreserveBaseOverridesAttribute in CoreLib's reflection paths were)
+        if (!all) foreach (var t in _rtEntryOrder) Refl(t);
         foreach (var t in _constructedOrder) Refl(t);
         var list = all ? types : refl;
         void Add(TypeDesc t) { Id(t); if (!all) Refl(t); }

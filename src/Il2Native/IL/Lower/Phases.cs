@@ -44,7 +44,12 @@ public sealed partial class IlCompiler : IReachHost
         if (u.Il == null) return u;
         // (an ILLink substitution: the stub is the body, nothing is imported)
         if (Facts.Substitutions.Method(m) is not null) { u.Substituted = true; return u; }
-        try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts); }
+        try
+        {
+            u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts);
+            // (a type whose layout .NET refuses: thrown when the method is compiled, ThrowingBodies.BadLayout)
+            if (u.Throws == null && ThrowingBodies.BadLayout(u.Body) is { } bad) throw bad;
+        }
         catch (System.Exception e) when (u.Throws == null && ThrowingBodies.Applies(e))
         {
             // (IL .NET refuses: the body that throws what .NET throws, ThrowingBodies.cs)
