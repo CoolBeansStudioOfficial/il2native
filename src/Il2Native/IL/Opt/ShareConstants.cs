@@ -318,6 +318,7 @@ public static class ShareConstants
             {
                 Stub(x, pl.Shared!, pl.Columns.Select(col => col[pl.Index[x]]).ToList());
                 if (!pl.Lend) x.FrameName = null;
+                x.FrameSlots = null;
                 stubs++;
             }
         }
@@ -375,6 +376,20 @@ public static class ShareConstants
         int np = r.Sig.Params.Length;
         var sh = pl.Shared!;
         sh.FrameName = pl.Framed && !pl.Lend ? r.FrameName : null; sh.LendsLines = pl.Lend; sh.ProgramCode = r.ProgramCode;
+        // (the facts of the members' code that the back end's passes read: the frame's slots, when every member's frame
+        // is laid out alike, and the statics no member's code can store; the stubs have no frame, and run what the
+        // shared body runs)
+        var members = pl.Members;
+        if (members.All(x => x.FrameSlots != null && x.FrameSlots.SequenceEqual(r.FrameSlots!))) sh.FrameSlots = [.. r.FrameSlots!];
+        sh.NoFramePromotion = members.Any(x => x.NoFramePromotion);
+        if (members.All(x => x.StableStatics != null))
+        {
+            var stable = new Dictionary<object, object?>(r.StableStatics!);
+            foreach (var x in members.Skip(1))
+                foreach (var (k, v) in stable.ToList())
+                    if (!x.StableStatics!.TryGetValue(k, out var xv) || !Equals(xv, v)) stable.Remove(k);
+            sh.StableStatics = stable;
+        }
         var body = Graph.CloneBody(r.Body!, sh, out var nodes, out _);
         sh.Body = body;
         var order = Order(r);
