@@ -691,7 +691,8 @@ public sealed partial class Importer
         for (int i = 0; i < stack.Count; i++) Write(StackVar(i), b, stack[i]);
         foreach (var s in succs)
         {
-            var shape = stack.Select(n => (n.Kind, n.SType, n.Type)).ToList();
+            var shape = new List<(VK Kind, StackType SType, TypeDesc? Type)>(stack.Count);
+            foreach (var n in stack) shape.Add((n.Kind, n.SType, n.Type));
             if (_entryStack.TryGetValue(s, out var have))
             {
                 if (have.Count != shape.Count) throw new InvalidProgramException($"{_method}: stack depths differ at IL_{s.ILStart:x4}");
