@@ -36,6 +36,7 @@ static class RuntimeExtract
         public string DebugType { get; set; } = "";
         public string DefineConstants { get; set; } = "";
         public string NoWarn { get; set; } = "";
+        public string Features { get; set; } = "";
         public string Arguments { get; set; } = "";
         public bool ProcessIsolation { get; set; }
         public Dictionary<string, string> Environment { get; set; } = new();
@@ -117,6 +118,7 @@ static class RuntimeExtract
             c.DebugType = m.Prop("DebugType");
             c.DefineConstants = m.Prop("DefineConstants");
             c.NoWarn = m.Prop("NoWarn");
+            c.Features = m.Prop("Features");
             c.Arguments = m.Prop("CLRTestExecutionArguments");
             c.ProcessIsolation = m.Prop("RequiresProcessIsolation").Equals("true", StringComparison.OrdinalIgnoreCase);
             foreach (var e in m.Items.GetValueOrDefault("CLRTestEnvironmentVariable") ?? new())
@@ -208,12 +210,13 @@ static class RuntimeExtract
             var defines = string.Join(";", c.DefineConstants.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(d => !d.StartsWith("$(")));
             if (defines.Length > 0) sb.AppendLine($"    <DefineConstants>$(DefineConstants);{Xml(defines)}</DefineConstants>");
             if (c.NoWarn.Length > 0) sb.AppendLine($"    <NoWarn>$(NoWarn);{Xml(c.NoWarn)}</NoWarn>");
+            if (c.Features.Trim(';').Length > 0) sb.AppendLine($"    <Features>{Xml(c.Features.Trim(';'))}</Features>");
             sb.AppendLine("  </PropertyGroup>");
             sb.AppendLine("  <ItemGroup>");
             foreach (var s in c.Sources) sb.AppendLine($"    <Compile Include=\"{Xml(s)}\" Link=\"{Xml(Path.GetFileName(s))}\" />");
             if (c.Kind == "cs") sb.AppendLine("    <Compile Include=\"$(ConformanceShared)Ivt.cs\" Link=\"Ivt.cs\" />");
             foreach (var r in c.EmbeddedResources) sb.AppendLine($"    <EmbeddedResource Include=\"{Xml(r)}\" LogicalName=\"{Xml(Path.GetFileName(r))}\" />");
-            if (c.TestLibrary) sb.AppendLine("    <ProjectReference Include=\"$(ConformanceShared)TestLibrary/TestLibrary.csproj\" />");
+            if (c.TestLibrary || c.Kind == "cs") sb.AppendLine("    <ProjectReference Include=\"$(ConformanceShared)TestLibrary/TestLibrary.csproj\" />");
             foreach (var r in c.References) if (byId.TryGetValue(r, out var rc)) sb.AppendLine($"    <ProjectReference Include=\"{Xml(ProjPath(rc))}\" />");
             sb.AppendLine("  </ItemGroup>");
             sb.AppendLine("</Project>");

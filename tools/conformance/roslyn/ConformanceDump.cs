@@ -14,7 +14,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using System.Text.Json;
+using Roslyn.Test.Utilities;
 
 namespace Microsoft.CodeAnalysis.Test.Utilities
 {
@@ -34,7 +34,7 @@ namespace Microsoft.CodeAnalysis.Test.Utilities
                 var n = s_counts.AddOrUpdate(test, 0, (_, v) => v + 1);
                 var dir = Path.Combine(s_root, Sanitize(test) + "#" + n);
                 Directory.CreateDirectory(dir);
-                var files = new List<object>();
+                var files = new List<string>();
                 var framework = new List<string>();
                 foreach (var m in modules)
                 {
@@ -45,15 +45,19 @@ namespace Microsoft.CodeAnalysis.Test.Utilities
                     var file = simple + (m.Kind == OutputKind.NetModule ? "" : m.Kind == OutputKind.ConsoleApplication || m.Kind == OutputKind.WindowsApplication ? ".exe" : ".dll");
                     if (m.Kind != OutputKind.NetModule && !file.EndsWith(".dll") && !file.EndsWith(".exe")) file += ".dll";
                     File.WriteAllBytes(Path.Combine(dir, file), m.Image.ToArray());
-                    files.Add(new { file, identity = m.FullName, kind = m.Kind.ToString(), main = isMain, inMemory = m.InMemoryModule });
+                    files.Add($"{{\"file\": {Str(file)}, \"identity\": {Str(m.FullName)}, \"kind\": {Str(m.Kind.ToString())}, \"main\": {(isMain ? "true" : "false")}, \"inMemory\": {(m.InMemoryModule ? "true" : "false")}}}");
                 }
-                var info = new Dictionary<string, object?>
-                {
-                    ["test"] = test, ["index"] = n, ["assembly"] = Path.GetFileNameWithoutExtension(TestAssembly() ?? ""),
-                    ["files"] = files, ["framework"] = framework, ["args"] = args ?? Array.Empty<string>(),
-                    ["expectedOutput"] = expectedOutput, ["trimOutput"] = trimOutput, ["expectedReturnCode"] = expectedReturnCode,
-                };
-                File.WriteAllText(Path.Combine(dir, "case.json"), JsonSerializer.Serialize(info, new JsonSerializerOptions { WriteIndented = true }));
+                var json = new StringBuilder("{\n");
+                json.Append("  \"test\": ").Append(Str(test)).Append(",\n");
+                json.Append("  \"index\": ").Append(n).Append(",\n");
+                json.Append("  \"assembly\": ").Append(Str(Path.GetFileNameWithoutExtension(TestAssembly() ?? ""))).Append(",\n");
+                json.Append("  \"files\": [").Append(string.Join(", ", files)).Append("],\n");
+                json.Append("  \"framework\": [").Append(string.Join(", ", framework.Select(Str))).Append("],\n");
+                json.Append("  \"args\": [").Append(string.Join(", ", (args ?? Array.Empty<string>()).Select(Str))).Append("],\n");
+                json.Append("  \"expectedOutput\": ").Append(expectedOutput == null ? "null" : Str(expectedOutput)).Append(",\n");
+                json.Append("  \"trimOutput\": ").Append(trimOutput ? "true" : "false").Append(",\n");
+                json.Append("  \"expectedReturnCode\": ").Append(expectedReturnCode?.ToString() ?? "null").Append("\n}\n");
+                File.WriteAllText(Path.Combine(dir, "case.json"), json.ToString());
                 return dir;
             }
             catch (Exception e)
@@ -67,7 +71,7 @@ namespace Microsoft.CodeAnalysis.Test.Utilities
         public static void Observed(string? dir, int exitCode, string output, string errorOutput)
         {
             if (dir == null) return;
-            try { File.WriteAllText(Path.Combine(dir, "observed.json"), JsonSerializer.Serialize(new { exitCode, output, errorOutput })); } catch { }
+            try { File.WriteAllText(Path.Combine(dir, "observed.json"), $"{{\"exitCode\": {exitCode}, \"output\": {Str(output)}, \"errorOutput\": {Str(errorOutput)}}}\n"); } catch { }
         }
 
         static string? TestAssembly() => s_testAssembly;
@@ -93,12 +97,34 @@ namespace Microsoft.CodeAnalysis.Test.Utilities
             return "unknown";
         }
 
+        /// <summary>A JSON string literal.</summary>
+        static string Str(string s)
+        {
+            var sb = new StringBuilder("\"");
+            foreach (var c in s)
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20 || (c >= 0xD800 && c <= 0xDFFF)) sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.Append('"').ToString();
+        }
+
         static string Sanitize(string s)
         {
             var sb = new StringBuilder();
             foreach (var c in s) sb.Append(char.IsLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '_');
             var r = sb.ToString();
-            return r.Length > 150 ? r[..150] : r;
+            return r.Length > 150 ? r.Substring(0, 150) : r;
         }
     }
 }

@@ -31,6 +31,9 @@ export function harness(ctx) {
   }
   const progArgs = (g, from) => g.kind === 'main' ? argWords(g.arguments) : [String(from)];
 
+  // a test that did not finish under .NET within the time limit has no expected output: never a pass
+  const oracleTimedOut = (e) => /=> (process ended[^\n]*: )?timeout$/.test(e ?? '');
+
   async function oracle() {
     const groups = loadGroups();
     const todo = groups.filter((g) => ctx.force || !existsSync(join(work, 'oracle', gfile(g) + '.json')));
@@ -38,8 +41,11 @@ export function harness(ctx) {
     await pool(todo, ctx.par, async (g) => {
       const cwd = dirname(g.dll);
       const all = [];
-      for (let k = 0; k < ctx.runs; k++)
+      for (let k = 0; k < ctx.runs; k++) {
         all.push(await segmentsOf(g, (from) => run('dotnet', [g.dll, ...progArgs(g, from)], { cwd, env: dotnetEnv(g), timeout: ctx.timeoutMs })));
+        // (a group that timed out under .NET is not run again: its timed-out tests have no expected output)
+        if (all[k].runs.some((r) => r.timedOut)) break;
+      }
       const tests = g.tests.map((id, i) => {
         const outs = all.map((a) => a.segs[i]);
         return { id, expected: outs[0], stable: outs.every((o) => o === outs[0]), others: [...new Set(outs.slice(1).filter((o) => o !== outs[0]))] };
@@ -74,6 +80,7 @@ export function harness(ctx) {
           const exp = o.tests[i];
           const actual = got.segs[i];
           const pass = actual === exp.expected || exp.others.includes(actual);
+          if (oracleTimedOut(exp.expected)) { results[`${id}|${mode}`] = { status: 'oracle-timeout', group: g.name, compileMs: c.ms, actual: actual?.slice(-500) }; return; }
           results[`${id}|${mode}`] = pass
             ? { status: 'pass', group: g.name, stable: exp.stable, compileMs: c.ms }
             : { status: /=> (process ended[^\n]*timeout|timeout)$/.test(actual ?? '') ? 'timeout' : 'fail', group: g.name, stable: exp.stable, expected: exp.expected?.slice(-2000), actual: actual?.slice(-2000), stderr: got.runs.at(-1)?.stderr, compileMs: c.ms };

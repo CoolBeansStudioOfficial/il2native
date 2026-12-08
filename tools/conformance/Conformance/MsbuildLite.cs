@@ -44,8 +44,15 @@ sealed class MsbuildLite
             if (File.Exists(f)) chain.Add(f);
         }
         chain.Reverse();
+        Props["Language"] = projectPath.EndsWith(".ilproj", StringComparison.OrdinalIgnoreCase) ? "IL" : "C#";
         foreach (var f in chain) EvaluateFile(f, chainFile: true);
         EvaluateFile(projectPath, chainFile: false);
+        // the Directory.Build.targets chain after the project: upstream puts some of its exclusions there
+        for (var d = dir; d != null && d.Length > _stopDir.Length; d = Path.GetDirectoryName(d))
+        {
+            var t = Path.Combine(d, "Directory.Build.targets");
+            if (File.Exists(t)) EvaluateFile(t, chainFile: true);
+        }
     }
 
     void EvaluateFile(string path, bool chainFile)
