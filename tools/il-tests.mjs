@@ -3,21 +3,22 @@
 // program, Programs, FrameworkPrograms, RuntimePrograms), cycles and threads, in the shipped and the checked build. Each job
 // (one program, or one group of checks) runs in a long-lived worker process (Il2Native.IL.Tests.dll worker, Program.cs), as the
 // serial run runs it; the jobs are handed out longest first by the times of the last run (tests/out/il-times.json).
-// The heavy programs (HEAVY below, up to 8 GB) each run alone in a fresh process of their own with an 8 GB heap, and count
-// their last peak (8 GB before one is known) against the memory budget while they run, so that they start only when there
-// is room; every other worker's heap is capped (DOTNET_GCHeapHardLimit) and counts 1.5 GB.
+// The heavy programs (HEAVY below, and any job whose last run alone peaked past 1.5 GB: tests/out/il-peaks.json) each run
+// alone in a fresh process of their own with an 8 GB heap; every other worker's heap is capped at 2 GB (DOTNET_GCHeapHardLimit).
+// Memory: a job starts on a host only while the host's available memory, less what the jobs started there lately may still
+// take (a normal job its first 20 s, a heavy one its whole run, at its last peak), stays above 2 GB; the heavy jobs together
+// take at most 70% of what the host had free at the start. A remote host's available memory is read every 5 s over ssh.
 // A worker that dies, or a job that runs out of memory, is run again alone in a fresh heavy process, and the runner says so
-// (a program that needs that belongs in HEAVY). Nothing else is retried.
+// (its peak then makes it heavy from the next run on). Nothing else is retried.
 //
 // options:
 //   --modes shipped,checked     the builds (default both; checked = IL2NATIVE_IL_CHECKED=1)
 //   --suites default,cycles,threads   (default all three)
 //   --jobs N                    worker processes at once (default: logical cores)
-//   --mem GB                    memory budget for the workers (default: the memory free at the start less 1.5 GB, at most 85%
-//                               of the machine's); a new worker also waits while less than 1.5 GB is free
+//   --mem GB                    the memory this machine's workers may take (default: what is available at the start)
 //   --worker-heap GB            each normal worker's heap cap (default 2; a job that runs out of it is run again alone)
 //   --timeout S                 one job's limit in seconds (default 1200)
-//   --remote host,dir,jobs,GB   also run up to `jobs` workers on another machine over ssh (repeatable): its checkout at dir
+//   --remote host,dir,jobs,GB   also run up to `jobs` workers, in at most GB, on another machine over ssh (repeatable): its checkout at dir
 //                               must be this commit, built (dotnet build il2native.sln -c Release) with its framework
 //   --list                      print the jobs in their order and exit
 //   --no-build                  do not build the test project first
@@ -48,10 +49,10 @@ const modes = opt('--modes', 'shipped,checked').split(',').filter(Boolean);
 const suites = opt('--suites', 'default,cycles,threads').split(',').filter(Boolean);
 const maxJobs = +opt('--jobs', cpus().length);
 const GB = 1 << 30;
-const memBudget = +opt('--mem', (Math.min(totalmem() * 0.85, freemem() - 1.5 * GB) / GB).toFixed(1)) * GB;
+const memBudget = +opt('--mem', (freemem() / GB).toFixed(1)) * GB;
 const workerHeap = +opt('--worker-heap', 2) * GB;
-// (the machine's own free memory, whatever else runs on it: no new worker below this)
-const freeFloor = 1.5 * GB;
+// (a host's available memory, whatever else runs on it, never planned below this)
+const freeFloor = 2 * GB;
 const heavyHeap = 8 * GB;
 const timeoutMs = +opt('--timeout', 1200) * 1000;
 const listOnly = flag('--list');
@@ -104,13 +105,14 @@ jobs.sort((a, b) => b.cost - a.cost);
 if (listOnly) { for (const j of jobs) console.log(`${(j.cost / 1000).toFixed(1).padStart(7)} s  ${j.heavy ? 'heavy ' : ''}${j.key}`); process.exit(0); }
 
 // ---- the hosts and their workers
-// (what a job is counted for: a heavy one its last peak and a fifth (6 GB before one is known); a normal worker the largest
-// peak a normal worker reached last time and a tenth (1.5 GB before one is known))
-const heavyReserve = (job) => peaks[job.key] ? Math.min(heavyHeap, Math.max(2 * GB, peaks[job.key] * 1.2 * MB)) : 6 * GB;
-const workerReserve = peaks.worker ? Math.min(workerHeap + GB, Math.max(0.5 * GB, peaks.worker * 1.1 * MB)) : 1.5 * GB;
-// (the heavy jobs together take at most this much of a host's budget, so that the others keep running beside them)
+// (what a job may still take once started: a heavy one its last peak and a tenth (6 GB before one is known), a normal one
+// 1.5 GB: the workers hand their memory back between jobs, Program.cs Worker)
+const heavyReserve = (job) => peaks[job.key] ? Math.min(heavyHeap, Math.max(2 * GB, peaks[job.key] * 1.1 * MB)) : 6 * GB;
+const workerReserve = 1.5 * GB;
+const pendingMs = 20_000;
+// (the heavy jobs together take at most this much of what a host had, so that the others keep running beside them)
 const heavyShare = 0.7;
-let workerPeak = 0;
+let workerPeak = 0, ended = false;
 const vars = (mode, heap, oracleDir) => ({
   DOTNET_GCHeapHardLimit: '0x' + heap.toString(16),
   IL2NATIVE_IL_CHECKED: mode === 'checked' ? '1' : '0',
@@ -118,7 +120,7 @@ const vars = (mode, heap, oracleDir) => ({
   // (.NET's output for each program, asked once for both builds and kept for the next run: Build.Oracle)
   IL2NATIVE_ORACLE_CACHE: oracleDir,
 });
-const host = (name, maxJobs, budget, launch, local) => ({ name, maxJobs, budget, launch, local, live: 0, memUsed: 0, heavyUsed: 0, idle: { shipped: [], checked: [] } });
+const host = (name, maxJobs, budget, launch, local) => ({ name, maxJobs, budget, launch, local, live: 0, heavyUsed: 0, workers: new Set(), avail: local ? freemem : null, idle: { shipped: [], checked: [] } });
 const hosts = [host('local', maxJobs, memBudget, (mode, heap) =>
   spawn('dotnet', [dll, 'worker'], { cwd: root, env: { ...process.env, ...vars(mode, heap, process.env.IL2NATIVE_ORACLE_CACHE ?? join(root, 'tests', 'out', 'oracle-cache')) }, stdio: 'pipe' }), true)];
 // (--remote ssh-host,dir,jobs,GB: more workers on another machine, through ssh; its checkout at dir is this commit, built, with
@@ -136,18 +138,28 @@ for (const spec of remotes) {
       : `cd '${dir}' && ${v.map(([k, x]) => `${k}='${x}'`).join(' ')} dotnet '${rdll}' worker`;
     return spawn('ssh', ['-o', 'BatchMode=yes', '-T', sshHost, cmd], { stdio: 'pipe' });
   }, false));
+  // (its available memory every 5 s, in MB, one number a line)
+  const h = hosts.at(-1);
+  const poll = win
+    ? ['powershell', '-NoProfile', '-EncodedCommand', Buffer.from('while (1) { [Console]::WriteLine((Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes); Start-Sleep 5 }', 'utf16le').toString('base64')].join(' ')
+    : `while :; do awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo; sleep 5; done`;
+  const m = spawn('ssh', ['-o', 'BatchMode=yes', '-T', sshHost, poll], { stdio: ['ignore', 'pipe', 'ignore'] });
+  let last = null;
+  m.stdout.setEncoding('utf8');
+  m.stdout.on('data', (d) => { const v = d.trim().split(/\s+/).map(Number).filter((x) => x > 0).at(-1); if (v) last = v * MB; });
+  h.avail = () => last ?? h.budget;
+  h.monitor = m;
 }
-const totalJobs = hosts.reduce((n, h) => n + h.maxJobs, 0);
 
 function startWorker(h, mode, heavy, reserve) {
   const p = h.launch(mode, heavy ? heavyHeap : workerHeap);
   const w = { p, h, mode, heavy, reserve: heavy ? reserve : workerReserve, buf: '', job: null, dead: false };
-  h.memUsed += w.reserve; h.live++; if (heavy) h.heavyUsed += w.reserve;
+  h.live++; h.workers.add(w); if (heavy) h.heavyUsed += w.reserve;
   const onData = (d) => { w.buf += d; drain(w); };
   p.stdout.setEncoding('utf8'); p.stderr.setEncoding('utf8');
   p.stdout.on('data', onData); p.stderr.on('data', onData);
   p.on('exit', (code, sig) => {
-    w.dead = true; h.memUsed -= w.reserve; h.live--; if (heavy) h.heavyUsed -= w.reserve;
+    w.dead = true; h.live--; h.workers.delete(w); if (heavy) h.heavyUsed -= w.reserve;
     const i = h.idle[mode].indexOf(w); if (i >= 0) h.idle[mode].splice(i, 1);
     if (w.job) finish(w, { died: `the worker on ${h.name} ended (${sig ?? 'exit ' + code})` });
     schedule();
@@ -199,15 +211,21 @@ function finish(w, r) {
   else if (!w.dead) w.h.idle[w.mode].push(w);
   schedule();
 }
-// (whether host h has the memory for `need` more: its budget, and on this machine the memory actually free)
-const fits = (h, need) => h.memUsed + need <= h.budget && (!h.local || h.live === 0 || freemem() >= freeFloor + need);
+// (whether host h has the memory for `need` more: its available memory less what its jobs started lately may still take)
+function pending(h) {
+  let p = 0;
+  for (const w of h.workers) if (w.job && (w.heavy || Date.now() - w.job.start < pendingMs)) p += w.reserve;
+  return p;
+}
+const fits = (h, need) => h.live === 0 || h.avail() - pending(h) >= freeFloor + need;
 function placeHeavy(job) {
   const need = heavyReserve(job);
   for (const h of hosts) {
     if (h.heavyUsed > 0 && h.heavyUsed + need > h.budget * heavyShare) continue;
     // (room for it: idle workers of either build give theirs back)
-    while (!fits(h, need) && (h.idle.shipped.length || h.idle.checked.length)) (h.idle.shipped.pop() ?? h.idle.checked.pop()).p.stdin.end();
-    if (fits(h, need) || h.live === 0) { run(startWorker(h, job.mode, true, need), job); return true; }
+    if (fits(h, need)) { run(startWorker(h, job.mode, true, need), job); return true; }
+    // (an idle worker gives its memory back, one a turn)
+    (h.idle.shipped.pop() ?? h.idle.checked.pop())?.p.stdin.end();
   }
   return false;
 }
@@ -220,6 +238,7 @@ function placeNormal(job) {
   return false;
 }
 function schedule() {
+  if (ended) return;
   for (let i = 0; i < queue.length; i++) {
     const job = queue[i];
     if (job.heavy) {
@@ -236,17 +255,17 @@ function schedule() {
 
 let lastShown = 0;
 const progress = setInterval(() => {
+  schedule();
   if (Date.now() - lastShown > 15000) {
     lastShown = Date.now();
     console.log(`  ${((Date.now() - t0) / 1000).toFixed(0)} s: ${done} of ${jobs.length} jobs done, ${[...results.values()].reduce((n, r) => n + r.failed, 0)} checks failed, ${hosts.map((h) => h.live).join('+')} workers`);
   }
 }, 1000);
 
-let ended = false;
 function end() {
   if (ended) return; ended = true;
   clearInterval(progress);
-  for (const h of hosts) for (const m of Object.keys(h.idle)) for (const w of h.idle[m]) w.p.stdin.end();
+  for (const h of hosts) { for (const m of Object.keys(h.idle)) for (const w of h.idle[m]) w.p.stdin.end(); h.monitor?.kill(); }
   const wall = (Date.now() - t0) / 1000;
   mkdirSync(outDir, { recursive: true });
   const all = [...results.values()].sort((a, b) => a.job.key < b.job.key ? -1 : 1);
