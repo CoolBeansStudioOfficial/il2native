@@ -16,6 +16,9 @@ namespace Il2Native.IL.Opt;
 public static class SmallBlocks
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_BLOCKS") == "1";
+    /// <summary>IL2NATIVE_SMALL_BLOCKS_BREAK=1 (SPEC 7 break twin): a copy whose size is not a multiple of 8 loses its
+    /// last 4 bytes.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_SMALL_BLOCKS_BREAK") == "1";
     const int MaxCopy = 64, MaxFill = 128;
 
     static bool Size(Node n, int max, out int size)
@@ -43,7 +46,7 @@ public static class SmallBlocks
                     int words = cn / 8;
                     var vals = new List<(Node v, LOp store, int at)>();
                     for (int k = 0; k < words; k++) vals.Add((Lo(LOp.I64Load, VK.I64, 8 * k, src), LOp.I64Store, 8 * k));
-                    if (cn % 8 != 0) vals.Add((Lo(LOp.I32Load, VK.I32, 8 * words, src), LOp.I32Store, 8 * words));
+                    if (cn % 8 != 0 && !s_break) vals.Add((Lo(LOp.I32Load, VK.I32, 8 * words, src), LOp.I32Store, 8 * words));
                     foreach (var (v, store, at) in vals) Lo(store, VK.Void, at, dst, v);
                 }
                 else if (n.L == LOp.MemoryFill && n.A[1] is { Op: Opc.Const, X: null, I: 0 } && Size(n.A[2], MaxFill, out int fn))
