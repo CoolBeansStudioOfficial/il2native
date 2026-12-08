@@ -91,6 +91,9 @@ public static class Plan
     static readonly bool s_noLoopPhiRoot = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOP_PHI_ROOT") == "1";
     static readonly bool s_noDeadVars = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEAD_VARS") == "1";
     static readonly bool s_noPersistentPhis = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PERSISTENT_PHIS") == "1";
+    /// <summary>IL2NATIVE_PERSISTENT_PHIS_BREAK=1 (test switch, the rule broken): a phi over static borrows is a borrow of the
+    /// first even when another input's static is written again, so a write of that one does not flip it.</summary>
+    static readonly bool s_persistentPhisBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PERSISTENT_PHIS_BREAK") == "1";
     static readonly bool s_noReturnThis = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS") == "1";
     static readonly bool s_loopPhiRootBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOOP_PHI_ROOT_BREAK") == "1";
 
@@ -743,6 +746,9 @@ public static class Plan
     static readonly bool s_noForwardAs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_AS") == "1";
     /// <summary>IL2NATIVE_NO_CAST_FORWARD=1: a cast (castclass, isinst) of a value this body owns takes a count of its own.</summary>
     static readonly bool s_noCastForward = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CAST_FORWARD") == "1";
+    /// <summary>IL2NATIVE_CAST_FORWARD_BREAK=1 (test switch, the rule broken): a cast of a handler's exception value forwards
+    /// too, though the exception in flight's count is the runtime's (r04's throwing filter).</summary>
+    static readonly bool s_castForwardBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CAST_FORWARD_BREAK") == "1";
 
     /// <summary>Unsafe.As&lt;T&gt;(object), the reference forwarding cast (lowering's intrinsic: its operand as it is).</summary>
     internal static bool IsForwardingAs(Node n) => n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct && n.Kind == VK.Ref && n.A.Length == 1 && n.A[0].Kind == VK.Ref
@@ -859,7 +865,7 @@ public static class Plan
                             foreach (var x in v.A)
                             {
                                 if (!IsRef(x) || KindOf(x) == OwnKind.Trivial) continue;
-                                if (KindOf(x) == OwnKind.Guaranteed && _path.TryGetValue(x, out var xp) && xp.Root == RootKind.Static && xp.Steps.Length == 0 && PersistentRoot(x)) first ??= xp;
+                                if (KindOf(x) == OwnKind.Guaranteed && _path.TryGetValue(x, out var xp) && xp.Root == RootKind.Static && xp.Steps.Length == 0 && (PersistentRoot(x) || s_persistentPhisBreak)) first ??= xp;
                                 else { all = false; break; }
                             }
                             if (all && first != null) { _kind[v] = OwnKind.Guaranteed; _path[v] = first; _persistentPhis.Add(v); changed = true; }
@@ -879,7 +885,7 @@ public static class Plan
                         // (not a cast of a handler's value, `catch (Exception) when (...)`: the exception in flight's count
                         // is the runtime's, and a filter that throws re-enters the dispatch while the borrow is out (r04's
                         // ThrowingFilter, checked: a retain of a freed object). Handlers are cold; counted as before)
-                        if (v.Op is Opc.CastClass or Opc.IsInst && v.A[0].Op == Opc.CatchVal) continue;
+                        if (v.Op is Opc.CastClass or Opc.IsInst && v.A[0].Op == Opc.CatchVal && !s_castForwardBreak) continue;
                         var a = v.A[0];
                         var k = KindOf(a);
                         if (k == OwnKind.Trivial) { _kind[v] = OwnKind.Trivial; _path.Remove(v); }
@@ -958,6 +964,9 @@ public static class Plan
         void Flip(Node v) { _kind[v] = OwnKind.Owned; _path.Remove(v); Flips++; }
 
         static readonly bool s_noArmCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARM_COUNTS") == "1";
+        /// <summary>IL2NATIVE_ARM_COUNTS_BREAK=1 (test switch, the rule broken): a borrowed input is taken as trivial too, so the
+        /// phi gets no count for it on its edge.</summary>
+        static readonly bool s_armCountsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ARM_COUNTS_BREAK") == "1";
 
         /// <summary>Arm counts (a move counted as a copy): a borrowed phi with a null or literal
         /// input whose one use is a store that takes a count, `Label = c ? s_words[i] : null`, is Owned instead: its other
@@ -1510,7 +1519,7 @@ public static class Plan
                     var v = phi.A[pi];
                     // (a null or a literal gives the phi a count it never needs: no retain on the edge, arm
                     // counts. IL2NATIVE_NO_ARM_COUNTS=1: retained as before)
-                    if (IsRef(v) && IsTrivial(v) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
+                    if (IsRef(v) && (IsTrivial(v) || s_armCountsBreak && KindOf(v) == OwnKind.Guaranteed) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
                     // (IL2NATIVE_TAKES_BREAK=1: an arm-counted phi's borrowed input is not counted either, so the store holds
                     // a count nobody took: the negative tests' use after free)
                     if (Moves.Break && IsRef(v) && _armPhis.Contains(phi) && KindOf(v) == OwnKind.Guaranteed) { _phiMoves.Add((phi, pi)); continue; }
