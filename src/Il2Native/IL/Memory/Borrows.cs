@@ -76,6 +76,9 @@ public static class Borrows
     internal static readonly bool NoProvenance = Env("IL2NATIVE_NO_PROVENANCE");
     /// <summary>IL2NATIVE_NO_STRICT_BORROWS=1: a reference read out of a field of a struct a ref argument names is counted, as before.</summary>
     internal static readonly bool NoStrictBorrows = Env("IL2NATIVE_NO_STRICT_BORROWS");
+    /// <summary>IL2NATIVE_STRICT_BORROWS_BREAK=1 (SPEC 7 twin, the rule broken): a strict borrow lets calls run between its
+    /// load and its last use (f1014 reads a freed object).</summary>
+    internal static readonly bool BreakStrict = Env("IL2NATIVE_STRICT_BORROWS_BREAK");
     /// <summary>IL2NATIVE_NO_RAW_BLOCK_EFFECTS=1: a byte block move (SpanHelpers.Memmove, memset) is Wild again, whatever it writes over.</summary>
     internal static readonly bool NoRawBlock = Env("IL2NATIVE_NO_RAW_BLOCK_EFFECTS");
     internal static readonly bool NoReturnMods = Env("IL2NATIVE_NO_RETURN_MODS");
@@ -804,6 +807,7 @@ sealed class Analyzer
                 for (int i = Math.Max(sr.From, 0); i <= sr.To && i < b.Code.Count; i++)
                 {
                     var sn = b.Code[i];
+                    if (Borrows.BreakStrict && sn.Op is Opc.Call or Opc.NewObj or Opc.CallI) continue;
                     if (sn.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.CpBlk or Opc.InitBlk or Opc.Intrinsic or Opc.VarSt or Opc.Release or Opc.Retain or Opc.Throw or Opc.Rethrow or Opc.LocAlloc or Opc.InitArray)
                     { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(KeySet.All, false, false)); return; }
                 }
