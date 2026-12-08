@@ -45,7 +45,7 @@ static class Program
             if ((i & 1023) == 0) { row = new Leaf[4]; row[i & 3] = mine[mine.Count - 1]; }
             if (row.Length > 0 && row[i & 3] != null) sum += row[i & 3].V >= 0 ? 1 : 0;
             // the shared notes (under a lock: an unsynchronized read racing a store of an object with a finalizer
-            // hangs about one loaded run in a hundred, with the base's compiler too: tools/thread-notes-hang.cs)
+            // hangs about one loaded run in a hundred, with the base's compiler too: tools/kernels/thread-notes-hang.cs)
             lock (s_notes)
             {
                 var n = s_notes[(i + t) & 7];

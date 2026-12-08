@@ -797,7 +797,7 @@ internal sealed class WasmModule
     /// (a function of a few instructions of its own), as before; a flat class's goes through rt.release.</summary>
     /// <summary>A flat class's destruction is written in place outside loops too in a function of no more than this
     /// many instructions (IL2WASM_IN_PLACE_SMALL=n, 0 for none): an accessor the engine puts into its callers' loops,
-    /// List&lt;T&gt;'s indexer compiled for a sealed class above all (tools/alloc-parts.cs through a List: made over old
+    /// List&lt;T&gt;'s indexer compiled for a sealed class above all (tools/kernels/alloc-parts.cs through a List: made over old
     /// ones 600 ns to 400, let go 700 to 570-600; modules 0.3% larger).</summary>
     static readonly int s_inPlaceSmall = int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_IN_PLACE_SMALL"), out var ips) ? ips : 60;
     static readonly bool s_noDestroyInPlace = Environment.GetEnvironmentVariable("IL2WASM_NO_DESTROY_IN_PLACE") == "1";
@@ -825,8 +825,8 @@ internal sealed class WasmModule
         // loop before the first object died there (no call counted: it inlines nothing), every free is a call of
         // it, and the engine's baseline code runs such a function for its first several hundred thousand calls (its
         // budget for the optimizing tier is counted in the function's size): slower than the shared rt.release and
-        // rt.destroy_now, which every release of the program has made hot (tools/colstr-parts.cs "(100 objects
-        // alone)": 568 ns to 757 with the call, tools/alloc-parts.cs "made over old ones" the same; written out). Written out, what is left to call is Rt.FreeObject, shared and hot as well.
+        // rt.destroy_now, which every release of the program has made hot (tools/kernels/colstr-parts.cs "(100 objects
+        // alone)": 568 ns to 757 with the call, tools/kernels/alloc-parts.cs "made over old ones" the same; written out). Written out, what is left to call is Rt.FreeObject, shared and hot as well.
         var flatOf = new Dictionary<long, WasmFunction?>();
         WasmFunction? FlatOf(long hint)
         {

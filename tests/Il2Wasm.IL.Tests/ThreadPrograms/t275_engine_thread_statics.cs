@@ -62,7 +62,7 @@ static class Program
         for (int i = 0; i < rounds; i++)
         {
             // (under a lock: an unsynchronized read racing a store of an object with a finalizer hangs about one
-            // loaded run in three hundred, with the base's compiler too: tools/thread-notes-hang.cs. Test 139 has
+            // loaded run in three hundred, with the base's compiler too: tools/kernels/thread-notes-hang.cs. Test 139 has
             // the racing stores)
             lock (s_shared)
             {

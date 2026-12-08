@@ -411,10 +411,10 @@ static class ShareConstants
     /// <summary>A family's body shorter than this (instructions), a member of which is called from inside a loop, is
     /// not shared where its members call different functions: the call through the table is then made every turn, and
     /// the engine's optimizing tier inlines neither the body into the loop nor the callee into the body (a
-    /// dictionary's TryGetValue over its FindValue, 28 instructions: 2.2 ns a lookup, tools/colstr-parts.cs), for a
+    /// dictionary's TryGetValue over its FindValue, 28 instructions: 2.2 ns a lookup, tools/kernels/colstr-parts.cs), for a
     /// body's length saved a member. One called from no loop stays shared (a list's Grow over its Capacity's setter,
     /// from AddWithResize: direct, the engine inlines the setter up the chain into whatever adds, and what is hot there
-    /// is left a call: tools/tree-parts.cs, the build 4% slower). IL2WASM_NO_DIRECT_SMALL=1: shared whatever their
+    /// is left a call: tools/kernels/tree-parts.cs, the build 4% slower). IL2WASM_NO_DIRECT_SMALL=1: shared whatever their
     /// length (IL2WASM_SHARE_INDIRECT_MIN=n: the length).</summary>
     static readonly int s_indirectMin = Environment.GetEnvironmentVariable("IL2WASM_NO_DIRECT_SMALL") == "1" ? 0
         : int.TryParse(Environment.GetEnvironmentVariable("IL2WASM_SHARE_INDIRECT_MIN"), out var im) ? im : 32;

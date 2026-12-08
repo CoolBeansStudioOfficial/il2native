@@ -3115,7 +3115,7 @@ namespace Il2Wasm.Runtime
         /// visits. Taken in that order the child, whose chain ends at the list, nothing's yet, became the owner of
         /// the node, and the node's own slot an up-reference to its list: every node of the tree hung below its
         /// first child, the list on top, kept by holds alone; a subtree stored over was then never destroyed
-        /// before its tree went (tools/tree-assign.cs: 121, 161, 201 nodes for .NET's 121, 121, 121).</summary>
+        /// before its tree went (tools/kernels/tree-assign.cs: 121, 161, 201 nodes for .NET's 121, 121, 121).</summary>
         static bool WaitingTop(int q, int o, int v)
         {
             int t = o;

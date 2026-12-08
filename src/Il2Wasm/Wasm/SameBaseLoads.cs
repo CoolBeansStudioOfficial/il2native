@@ -13,7 +13,7 @@ namespace Il2Wasm.Wasm;
 /// writes between the two reads has no promised value there (a volatile field is read with other instructions, and
 /// is never one of these loads). Runs after FloatStores, on the final bodies (a value "just loaded" is stored
 /// without a NaN test there, which this would hide). IL2WASM_NO_SAME_BASE_LOADS=1: off. The churn scene's loop
-/// without its store, tools/churn-raw.cs: 33.0 us a frame to 30.0 with p.Vy read once by hand.
+/// without its store, tools/kernels/churn-raw.cs: 33.0 us a frame to 30.0 with p.Vy read once by hand.
 /// </summary>
 static class SameBaseLoads
 {

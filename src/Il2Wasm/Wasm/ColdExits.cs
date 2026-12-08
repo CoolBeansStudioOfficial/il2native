@@ -7,7 +7,7 @@ namespace Il2Wasm.Wasm;
 /// seldom, but it is a call that comes back, in the loop: the engine (V8's register allocator) then keeps every
 /// value that is alive across it in memory, written where the value is made, on every turn (measured, with the
 /// engine's own listing, `node --print-wasm-code`: the churn loop's array store had five such writes and a read a
-/// turn, tools/churn-count.cs: the same loop with its counts by hand and no call 39 us a frame, the compiler's 43).
+/// turn, tools/kernels/churn-count.cs: the same loop with its counts by hand and no call 39 us a frame, the compiler's 43).
 /// A call that never comes back does not cost that (NoReturn.cs); a call that does cannot be marked.
 /// What the engine does keep in registers: a loop whose body has no such call. So the loop is given an outer loop
 /// and locals P (which other path), C and I0:
@@ -27,7 +27,7 @@ namespace Il2Wasm.Wasm;
 /// in the code's order, so that what L uses and the loop does not change stays in registers through L. A value the
 /// turn has on the operand stack at the count (the address an element is stored at) is also put into a local where
 /// it is made (a branch drops it), and pushed again before the path's code.
-/// L2, the loop as it was: leaving L costs more than the call in it did (tools/drop-range.cs: an array of objects
+/// L2, the loop as it was: leaving L costs more than the call in it did (tools/kernels/drop-range.cs: an array of objects
 /// that all end where they are cleared, 36 us with the call in the loop, 45 when every turn left L). A loop with a
 /// counter (`i += c; br L` its last instructions, nothing else assigning i) remembers the turn of its last other
 /// path in I0: one taken within 8 turns of the last goes on in L2, which is left when 8 turns took none. A loop
@@ -37,10 +37,10 @@ namespace Il2Wasm.Wasm;
 /// in memory anyway, and nothing is done); not a container's own end (a destroy function: its values' last
 /// references are the usual case).
 /// OFF unless IL2WASM_COLD_EXITS=1. What it gives and takes: the
-/// counted store of tools/churn-count.cs 45.7-46.3 us a frame to 40.5-41.1 (the counts by hand without a call
+/// counted store of tools/kernels/churn-count.cs 45.7-46.3 us a frame to 40.5-41.1 (the counts by hand without a call
 /// 40.7-42.3), a range cleared whose objects do not end 14.8 to 10.5; but every turn that leaves L pays for it (the
 /// loop's values through three loop tops, 5 to 7 ns), so a loop whose other path is taken once in 4 to 50 turns is 3
-/// to 17% slower (tools/drop-range.cs), the churn scene, where one particle in 48 ends, the same with and without
+/// to 17% slower (tools/kernels/drop-range.cs), the churn scene, where one particle in 48 ends, the same with and without
 /// (0.0578-0.0585 ms against 0.0582-0.0591), tools/bench's list_sort 3 to 4% slower: not on by default.
 /// IL2WASM_COLD_EXITS_WITHOUT=stack, rest or labels: a rule taken out (test 208, compiled with the pass, then prints
 /// something else or the module is not valid: tools/cold-exits-proof.sh).
