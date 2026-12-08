@@ -79,6 +79,9 @@ public static class Borrows
     /// <summary>IL2NATIVE_NO_RAW_BLOCK_EFFECTS=1: a byte block move (SpanHelpers.Memmove, memset) is Wild again, whatever it writes over.</summary>
     internal static readonly bool NoRawBlock = Env("IL2NATIVE_NO_RAW_BLOCK_EFFECTS");
     internal static readonly bool NoReturnMods = Env("IL2NATIVE_NO_RETURN_MODS");
+    /// <summary>IL2NATIVE_RETURN_MODS_BREAK=1 (SPEC 7 twin, the rule broken): a call's effects are only those on its normal
+    /// return, also where a borrow is live into a handler of the call's exception (f1008 fails).</summary>
+    internal static readonly bool BreakReturnMods = Env("IL2NATIVE_RETURN_MODS_BREAK");
     /// <summary>IL2NATIVE_NO_REF_LOCAL_BORROWS=1: a reference read through a field's or an element's address is generic (counted), as before.</summary>
     internal static readonly bool NoRefLocal = Env("IL2NATIVE_NO_REF_LOCAL_BORROWS");
     /// <summary>IL2NATIVE_NO_RESULT_PATHS=1: a getter's borrowed result with steps is counted at the call, as before.</summary>
@@ -1099,7 +1102,7 @@ sealed class Analyzer
                 return (new KeySet(_ctx.Solution.Pool.Of(tk.Select(k => _pb.Id(k)).Distinct().ToList()), false), true);
             return (ProgramSolution.IntrinsicEffects(_ctx.Solution, _ctx.Method, m), true);
         }
-        bool full = Borrows.NoReturnMods || Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));
+        bool full = Borrows.NoReturnMods || !Borrows.BreakReturnMods && Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));
         return (_pb.CallEffects(n, full, _ctx.Method), false);
     }
 
