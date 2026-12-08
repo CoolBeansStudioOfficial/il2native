@@ -23,7 +23,7 @@ namespace Il2Native.IL.Cache;
 internal sealed class ImportCodec
 {
     /// <summary>The format's version (the first byte of every entry): a change of layout takes a new number.</summary>
-    public const byte Version = 5;
+    public const byte Version = 6;
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;
@@ -46,7 +46,7 @@ internal sealed class ImportCodec
         [
             "Method", "Direct", "ArgMeets", "FieldStores", "Return", "StaticsWritten", "TypeObjects", "FunctionPointers",
             "ArrayElementTypes", "ArrayElementUnknown", "AttributeQueryTargets", "AttributeQueryTypes", "AttributeQueryUnknownTarget",
-            "AttributeQueryUnknownType", "MarshalTargets", "MarshalUnknown", "Flow", "Aliased", "AliasedPairs", "Calls", "CallTargets",
+            "AttributeQueryUnknownType", "MarshalTargets", "MarshalUnknown", "Flow", "Aliased", "AliasedPairs", "RefViews", "Calls", "CallTargets",
             "Slots", "SlotCalls", "Constructs", "Initializes", "Stores", "WildStores", "CallsUnknown", "Intrinsics", "IntrinsicsByAddress",
             "MayThrow", "MayReturn", "ObservesLifetime", "StaticsRead", "Delegates", "DelegateInvokes", "CallsIndirect",
             "_unaddressed", "ReturnsRead", "OutWrites", "ReturnReadPath", "EmitTypes", "ReplacedCalls", "ReplacedSlots",
@@ -211,6 +211,7 @@ internal sealed class ImportCodec
         Mark(ref w, "MethodSummary.AliasedPairs");
         w.Count(s.AliasedPairs.Count);
         foreach (var (from, to) in s.AliasedPairs) { T(ref w, from); T(ref w, to); }
+        Mark(ref w, "MethodSummary.RefViews"); Types(ref w, s.RefViews);
         Mark(ref w, "MethodSummary.Calls"); Methods(ref w, s.Calls);
         Mark(ref w, "MethodSummary.CallTargets"); Methods(ref w, s.CallTargets);
         Mark(ref w, "MethodSummary.Slots"); Methods(ref w, s.Slots);
@@ -285,6 +286,7 @@ internal sealed class ImportCodec
         s.Flow = r.Bool() ? new FlowReader(this).Facts(ref r) : null;
         ReadTypes(ref r, s.Aliased);
         for (int i = 0, n = r.Count(2); i < n; i++) s.AliasedPairs.Add((_s.ReadType(ref r), _s.ReadType(ref r)));
+        ReadTypes(ref r, s.RefViews);
         ReadMethods(ref r, s.Calls);
         ReadMethods(ref r, s.CallTargets);
         ReadMethods(ref r, s.Slots);

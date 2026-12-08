@@ -221,6 +221,9 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_HOT_LISTS_BREAK=1 (at compile time; the rule's break twin, SPEC 7): a block taken from a hot list stays at
         /// its head, so the next allocation of the size gets the same block (r61).</summary>
         [Intrinsic] static extern bool HotListsBreak();
+        /// <summary>IL2NATIVE_NO_FAIR_LOCKS=1 (at compile time): a thread woken to enter a Monitor that another thread took first
+        /// queues again at the end, as any, and the lock is never handed to it (Monitor.TakeContended).</summary>
+        [Intrinsic] internal static extern bool NoFairLocks();
 
         /// <summary>A freed block of size class s (single-threaded; its count word set to zero here) onto its size's hot list.</summary>
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
