@@ -69,6 +69,9 @@ public static class Borrows
     /// <summary>IL2NATIVE_NO_ROOT_EXTEND=1: a borrow whose root value is not live over the borrow's whole interval is counted (as before); otherwise the plan keeps the root alive to the borrow's last use (Plan.Keep) and the borrow holds.</summary>
     internal static readonly bool NoRootExtend = Env("IL2NATIVE_NO_ROOT_EXTEND");
     internal static readonly bool NoLocal = Env("IL2NATIVE_NO_LOCAL_BORROWS");
+    /// <summary>IL2NATIVE_LOCAL_BORROWS_BREAK=1 (SPEC 7 twin, the rule broken): a loop phi's group leaves out the keys of the
+    /// steps that make it, so a store into them does not end the borrow (f1015 reads a freed node).</summary>
+    internal static readonly bool BreakLocal = Env("IL2NATIVE_LOCAL_BORROWS_BREAK");
     internal static readonly bool NoInitOnly = Env("IL2NATIVE_NO_INIT_ONLY");
     internal static readonly bool NoCctorStatics = Env("IL2NATIVE_NO_CCTOR_STATICS");
     internal static readonly bool NoSelfStores = Env("IL2NATIVE_NO_SELF_STORES");
@@ -697,7 +700,7 @@ sealed class Analyzer
         ext.Members.Add(p);
         ext.Loop |= anySelf;
         if (anySelf) ext.Rerootable = false;
-        foreach (var k in selfKeys) if (!ext.Keys.Contains(k)) ext.Keys.Add(k);
+        foreach (var k in selfKeys) if (!Borrows.BreakLocal && !ext.Keys.Contains(k)) ext.Keys.Add(k);
         var mi = Member(ext);
         foreach (var c in chain) { if (!ext.Members.Contains(c)) ext.Members.Add(c); _memo[c] = mi; }
         return mi;
