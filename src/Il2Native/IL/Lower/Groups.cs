@@ -122,7 +122,7 @@ public sealed partial class IlCompiler
         switch (key)
         {
             case "Rt.LinkAt": e.Call(LinkAtFn); return true;
-            case "Rt.UnlinkAt": e.Call(UnlinkAtFn); return true;
+            case "Rt.UnlinkAt": case "Rt.UnlinkKept": e.Call(UnlinkAtFn); return true;
             case "Rt.SccOf": e.Call(LateFn(ref _sccOfFn, "rt.scc_of", s_i_i)); return true;
             case "Rt.GroupLocalType": e.Call(LateFn(ref _localTypeFn, "rt.group_local_type", s_i_i)); return true;
             case "Rt.ArenaFinType": e.Call(LateFn(ref _finTypeFn, "rt.arena_fin_type", s_i_i)); return true;

@@ -26,6 +26,8 @@ public sealed partial class IlCompiler
     readonly Dictionary<int, LowFunction> _allocClass = new();
     /// <summary>The Rt.AllocObject copy that the calls with a type that has no arena prefix go to (PrefixAlloc), if any.</summary>
     LowFunction? _plainAlloc;
+    /// <summary>Rt.s_hotBytes, the bytes on the hot lists (Rt.HotTake); null with IL2NATIVE_NO_HOT_LISTS=1 (one block a size).</summary>
+    IAddress? _hotBytesAt;
 
     void AllocClasses()
     {
@@ -36,9 +38,10 @@ public sealed partial class IlCompiler
         var target = _plainAlloc ?? alloc;
         var rt = (MetadataType)m.OwningType;
         FieldDesc? Field(string n) => rt.GetFields().FirstOrDefault(f => f.IsStatic && f.GetName() == n);
-        if (Field("s_hot") is not { } hotField || Field("s_allocated") is not { } allocatedField) return;
+        if (Field("s_hot") is not { } hotField || Field("s_allocated") is not { } allocatedField || Field("s_hotBytes") is not { } hotBytesField) return;
         var hotAt = StaticAddress(hotField);
         var allocatedAt = StaticAddress(allocatedField);
+        _hotBytesAt = Ir.Constants.Switch("NoHotLists") == 1 ? null : StaticAddress(hotBytesField);
         foreach (var f in Module.Functions.ToList())
         {
             if (f.IsImport || f == alloc || f == target || _allocClass.ContainsValue(f)) continue;
@@ -70,11 +73,18 @@ public sealed partial class IlCompiler
         void Counted() { e.I32Addr(allocatedAt); e.I32Addr(allocatedAt); e.Load(Op.I64Load); e.I64(size); e.Op(Op.I64Add); e.Store(Op.I64Store); }
         e.I32Addr(hotAt); e.Load(Op.I32Load); e.Tee(hot);
         e.If();
-        // the block last freed of the size: taken, cleared (8 bytes at a time from the end, down to the second 8), given its header
+        // the block last freed of the size (the head of its hot list): taken, cleared (8 bytes at a time from the end, down to the second 8), given its header
         e.Get(hot); e.Load(Op.I32Load, slot); e.Tee(head);
         e.If();
         Counted();
-        e.Get(hot); e.I32(0); e.Store(Op.I32Store, slot);
+        if (_hotBytesAt != null && Ir.Constants.Switch("HotListsBreak") == 1) { }   // (the break twin: the block stays on its list, Rt.HotTake)
+        else if (_hotBytesAt is { } hb)
+        {
+            // (the next block of the list, linked at 4, and the list's bytes down by the block's: Rt.HotTake)
+            e.Get(hot); e.Get(head); e.Load(Op.I32Load, 4); e.Store(Op.I32Store, slot);
+            e.I32Addr(hb); e.I32Addr(hb); e.Load(Op.I32Load); e.I32(s); e.Op(Op.I32Sub); e.Store(Op.I32Store);
+        }
+        else { e.Get(hot); e.I32(0); e.Store(Op.I32Store, slot); }
         for (int p = s - 8; p > 0; p -= 8) { e.Get(head); e.I64(0); e.Store(Op.I64Store, p); }
         e.Get(head); e.I32(1); e.Store(Op.I32Store, 0);
         e.Get(head); e.Get(1); e.Store(Op.I32Store, 4);

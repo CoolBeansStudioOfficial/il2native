@@ -145,6 +145,8 @@ internal static partial class Interop
 
         // ---------------- native memory (NativeMemory, Marshal.AllocHGlobal): blocks of the module's heap ----------------
         // header before the block: [-8] bytes taken from the heap, [-4] offset of the block from what was taken
+        // ([DeclaredEffects]: Take and Calloc write only the fresh block's header and bytes)
+        [DeclaredEffects]
         static void* Take(nuint size, nuint alignment)
         {
             if (alignment < 8) alignment = 8;
@@ -161,6 +163,7 @@ internal static partial class Interop
 
         internal static partial void* Malloc(nuint size) => Take(size, 8);
 
+        [DeclaredEffects]
         internal static partial void* Calloc(nuint num, nuint size)
         {
             nuint n = num * size;

@@ -199,7 +199,8 @@ static class RuntimeRunners
                     string args = "";
                     if (data != null)
                     {
-                        args = InlineArgs(data, sig.ParameterTypes, out var ap);
+                        // (an argument of a type the case defines, an enum's cast or a typeof, names it through the case's alias)
+                        args = CaseTypesAliased(md, InlineArgs(data, sig.ParameterTypes, out var ap));
                         if (ap != null) t.Notes.Add(ap);
                     }
                     else if (sig.ParameterTypes.Length > 0) t.Notes.Add("fact with parameters");
@@ -285,16 +286,16 @@ static class RuntimeRunners
         return string.Join(" && ", members.Select(m => $"Cond(global::{type.Replace('+', '.')}.{m})"));
     }
 
-    /// <summary>global::T in a condition becomes the case's alias when the case assembly defines T.</summary>
+    /// <summary>global::T in a condition or an argument becomes the case's alias when the case assembly defines T.</summary>
     static string CaseTypesAliased(MetadataReader md, string expr)
     {
         var defined = new HashSet<string>(md.TypeDefinitions.Select(h => { var t = md.GetTypeDefinition(h); var ns = md.GetString(t.Namespace); var n = md.GetString(t.Name); return ns.Length > 0 ? ns + "." + n : n; }));
-        return System.Text.RegularExpressions.Regex.Replace(expr, @"global::([\w.]+)\.(\w+)\)", m =>
+        return System.Text.RegularExpressions.Regex.Replace(expr, @"global::([A-Za-z_][\w.]*)", m =>
         {
-            var type = m.Groups[1].Value;
-            // (the type's name may be followed by nested names: the longest defined prefix decides)
-            for (var t = type; t.Length > 0; t = t.Contains('.') ? t[..t.LastIndexOf('.')] : "")
-                if (defined.Contains(t)) return $"{Alias}::{type}.{m.Groups[2].Value})";
+            var name = m.Groups[1].Value;
+            // (the type's name may be followed by nested names and a member: the longest defined prefix decides)
+            for (var t = name; t.Length > 0; t = t.Contains('.') ? t[..t.LastIndexOf('.')] : "")
+                if (defined.Contains(t)) return $"{Alias}::{name}";
             return m.Value;
         });
     }

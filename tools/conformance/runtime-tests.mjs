@@ -32,6 +32,7 @@
 //   --timeout <s>        per test process (default 300); --compile-timeout <s> (default 900)
 //   --force              redo oracle runs and compiles that have results
 //   --heap <bytes>       DOTNET_GCHeapHardLimit for each compile (default 0x100000000)
+//   --oracle-arch x86    write .NET's records to oracle-x86/ (a 32-bit .NET, --dotnet <path>: where output depends on pointer size)
 //   --oracle-heap <bytes> DOTNET_GCHeapHardLimit for .NET as the oracle (default 0xC0000000, 3 GB; 0 for none)
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -161,6 +162,7 @@ async function runners() {
 
 const h = harness({
   label: `dotnet/runtime ${TAG} src/tests`, work, root, par, runs, timeoutMs, compileTimeoutMs, filter, shard: opt('--shard', '0/1'),
+  oracleArch: opt('--oracle-arch', ''), dotnet: opt('--dotnet', 'dotnet'),
   modes, force, heap, oracleHeap: oracleHeap === '0' ? '' : oracleHeap, compileCmd,
   // the projects that never reached a runner: excluded, no tests, not built
   preOutcomes: (mode, discovered) => {

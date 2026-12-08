@@ -232,6 +232,10 @@ sealed class Manifest
             sb.AppendLine("substitute	method	System.RuntimeTypeHandle	System.RuntimeType GetTypeByName(System.String,System.Boolean,System.Boolean,System.Threading.StackCrawlMark&)	=>Il2Native.Runtime.TypeInfo.GetTypeByName");
             // C# declares no enums over float, double, char or nint (as for NativeAOT): no code for them
             sb.AppendLine("edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	#define RARE_ENUMS	#undef RARE_ENUMS");
+            sb.AppendLine("# il2native: CompareExchange<T>/Exchange<T> of a reference T go through the boundary's ref T forms (Interlocked.Mono.cs), so the memory");
+            sb.AppendLine("#   model sees a write of a T slot, not of every object slot (behaviour identical)");
+            sb.AppendLine("edit\tsrc/libraries/System.Private.CoreLib/src/System/Threading/Interlocked.cs\tobject? result = CompareExchange(ref Unsafe.As<T, object?>(ref location1), value, comparand);\tobject? result = CompareExchangeRef(ref location1, value, comparand);");
+            sb.AppendLine("edit\tsrc/libraries/System.Private.CoreLib/src/System/Threading/Interlocked.cs\tobject? result = Exchange(ref Unsafe.As<T, object?>(ref location1), value);\tobject? result = ExchangeRef(ref location1, value);");
             // (the two callers that box a value type's data box it as a value type, not through Box's reference branch, which
             // reads through the ref: the type sets cannot see that the branch never runs for them, and their addresses, a box's raw
             // data and a frame variable's, are unknown there. Behaviour identical: RuntimeHelpers.BoxValueType)

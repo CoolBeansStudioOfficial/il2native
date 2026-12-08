@@ -404,7 +404,7 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
+        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestMemberTokens() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             for (; ; )
             {
                 DrainQueue();
@@ -812,6 +812,13 @@ public sealed partial class IlCompiler
             // (this round's facts from the method's constant propagation, recorded where its import used to be)
             if (u.Summary != null) Facts.Merge(u.Summary);
             u.Error?.Throw();
+            if (u.Throws != null)
+            {
+                // (at the method's own line, or its assembly and member: not the line another method's lowering left)
+                int lp = LoweringPos; LoweringPos = -1;
+                Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
+                LoweringPos = lp;
+            }
             var body = u.TakeBody()!;
             Il2Native.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             Il2Native.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
@@ -1276,6 +1283,7 @@ public sealed partial class IlCompiler
             case "TypeInfo.AttributeData": e.I32Addr(AttributeDataTable); fl.SetResult(n); return true;
             case "TypeInfo.NameTable": e.I32Addr(NameTableBlob); fl.SetResult(n); return true;
             case "TypeInfo.ProgramTypes": e.I32Addr(ProgramTypesBlob); fl.SetResult(n); return true;
+            case "TypeInfo.MemberTokens": e.I32Addr(MemberTokensBlob); fl.SetResult(n); return true;
             case "TypeInfo.GenericConstraints": e.Drop(); e.I32Addr(EmptyTable); fl.SetResult(n); return true;
         }
         // (the cycle groups' intrinsics, when some type is cycle-capable: Lower/Groups.cs)
@@ -1377,7 +1385,7 @@ public sealed partial class IlCompiler
                 break;
             // (no groups yet: a store through an address is a plain one)
             case "Rt.LinkAt": e.Drop(); break;
-            case "Rt.UnlinkAt": e.Drop(); e.Call(Rt.Release); break;
+            case "Rt.UnlinkAt": case "Rt.UnlinkKept": e.Drop(); e.Call(Rt.Release); break;
             case "Rt.ArenaIsSlot": e.Drop(); e.Drop(); e.I32(0); break;
             // (no type is cycle-capable yet: no object is ever a group's member, and these are never reached at run time)
             case "Rt.ArenaClearObject": case "Rt.ArenaFinalizeObject": case "Rt.ArenaFreeObject": case "Rt.ArenaVisitObject": e.Drop(); break;
@@ -2261,6 +2269,21 @@ public sealed partial class IlCompiler
                 e.Get(v); e.I32(lo); e.Op(LOp.I32LtS); e.If(); e.I32(lo); e.Set(v); e.End();
                 e.Get(v); e.I32(hi); e.Op(LOp.I32GtS); e.If(); e.I32(hi); e.Set(v); e.End();
                 e.Get(v);
+            });
+        }
+
+        /// <summary>ckfinite (ECMA-335 III.3.20): the value, or for a NaN or an infinity the exception .NET's JIT throws
+        /// (OverflowException, an ArithmeticException; v - v is 0 only for a finite v).</summary>
+        public LowFunction CheckFinite(VK kind)
+        {
+            var ft = kind == VK.F32 ? VK.F32 : VK.F64;
+            return Cached($"rt.ckfinite {ft}", FT([ft], [ft]), e =>
+            {
+                e.Get(0); e.Get(0);
+                if (ft == VK.F32) { e.Op(LOp.F32Sub); e.F32(0); e.Op(LOp.F32Ne); }
+                else { e.Op(LOp.F64Sub); e.F64(0); e.Op(LOp.F64Ne); }
+                e.If(); e.Call(Throw("Overflow")); e.End();
+                e.Get(0);
             });
         }
 

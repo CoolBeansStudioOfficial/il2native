@@ -33,6 +33,11 @@ public sealed partial class ProgramSolution
     static readonly int s_cap = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_CAP"), out int capEnv) ? capEnv : Cap;
     static readonly bool s_noTypeSets = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPESETS") == "1";
     static readonly bool s_typeSetsTrace = Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_TRACE") == "1";
+    /// <summary>IL2NATIVE_NO_PREINIT_SEEDS=1: a key starts empty however static constructors run at compile time filled it, as
+    /// before; that is not sound (a virtual call on such a static has no target, so it is taken to write nothing, and a borrow
+    /// across it reads a freed object: f996), so IL2NATIVE_PREINIT_SEEDS_BREAK=1, its break twin, is the same.</summary>
+    static readonly bool s_noPreinitSeeds = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_SEEDS") == "1"
+        || Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_SEEDS_BREAK") == "1";
 
     /// <summary>The type sets were solved for this round (from round 1 on, and not switched off).</summary>
     public bool TypeSetsSolved { get; private set; }
@@ -487,6 +492,13 @@ public sealed partial class ProgramSolution
         if (v.Kind == VarKind.Ret && !Covers(v.Method!)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } ot && IsDelegateBase(ot)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot && st.RawRefStore) init = null;
+        // (what the compile-time run of static constructors left there: data, no store in the IR)
+        if (init != null && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Static or KeyKind.Field or KeyKind.Elem && !s_noPreinitSeeds)
+        {
+            var pk = v.Key.Index != 0 ? v.Key with { Index = 0 } : v.Key;
+            if (_host.PreinitHolds(pk) is not { } held) init = null;
+            else foreach (var t in held) { if (Exact(t) is not { } x) { init = null; break; } init = Join(init, x); }
+        }
         return init;
     }
 

@@ -95,10 +95,12 @@ namespace Il2Native.Runtime
             if (owner == 0) return;
             bool forever = Rt.SingleThreaded() ? owner != MonitorOwner() : Running() && owner == ManagedId(Rt.ThreadId());
             if (!forever) return;
-            var ex = new InvalidOperationException(Running()
+            string msg = Running()
                 ? "A finalizer would block on a lock that the code it interrupted holds (the finalizer runs inline, at the release that freed its object)."
-                : "A wait for a lock that no other thread can release.");
-            Rt.ReportUnhandled(ex);
+                : "A wait for a lock that no other thread can release.";
+            // (the report of an InvalidOperationException never thrown, so with no stack: not through ReportUnhandled, whose
+            // virtual Message the memory solver cannot see through, which made every lock a call it could not see through)
+            Rt.ReportMessage("System.InvalidOperationException", msg);
             Rt.Unreachable();
         }
     }

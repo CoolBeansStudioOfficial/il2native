@@ -61,7 +61,7 @@ static class GuardedDevirt
                 if (sol.GuardTargets(body.Method, n, MaxTargets) is not { Count: > 0 } targets) continue;
                 if (!targets.All(t => Usable(t.Type, t.Impl))) continue;
                 int kb = s_noMerge ? -1 : FindPartner(body, sol, b, k, n, targets);
-                if (kb < 0 && !inLoop.Contains(b)) continue;
+                if (kb < 0 && !inLoop.Contains(b) && !(targets.Count == 1 && ReadonlyStatic(n.A[0]))) continue;
                 var join = Rewrite(body, sol, b, k, kb, targets);
                 if (inLoop.Contains(b)) inLoop.Add(join);
                 done++;
@@ -112,6 +112,27 @@ static class GuardedDevirt
             }
         }
         return res;
+    }
+
+    /// <summary>IL2NATIVE_NO_STATIC_GUARDS=1: a call on a static readonly field's object is guarded only in a loop, as any.</summary>
+    static readonly bool s_noStaticGuards = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_GUARDS") == "1";
+
+    /// <summary>The receiver is a static readonly field's object (EqualityComparer&lt;T&gt;.Default's comparer, made at compile
+    /// time), or a static readonly auto-property's: a call on it over one class is guarded wherever it is, not only in a loop, since its class's method is as small
+    /// as the call and goes in (RyuJIT devirtualizes such a call outright).</summary>
+    static bool ReadonlyStatic(Node r) => !s_noStaticGuards && (r.Op == Opc.LdSFld && r.X is FieldDesc { IsInitOnly: true, IsThreadStatic: false }
+        // (or a static property's getter of no arguments, which the inliner makes that load: EqualityComparer<T>.Default)
+        || r.Op == Opc.Call && (CallKind)r.Sub == CallKind.Direct && r.A.Length == 0 && r.X is MethodDesc { Signature.IsStatic: true } g && ReadsReadonlyStatic(g));
+
+    /// <summary>A static getter whose whole body is <c>ldsfld</c> of a static readonly field and <c>ret</c> (an auto-property with
+    /// an initializer). Not a lazy getter such as Console.Out's: a guard there costs code outside loops for nothing.</summary>
+    static bool ReadsReadonlyStatic(MethodDesc g)
+    {
+        if (!g.GetName().StartsWith("get_", StringComparison.Ordinal) || g.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em) return false;
+        if (Internal.IL.EcmaMethodIL.Create(em) is not { } il) return false;
+        var b = il.GetILBytes();
+        if (b.Length != 6 || b[0] != 0x7E || b[5] != 0x2A) return false;
+        return il.GetObject(b[1] | b[2] << 8 | b[3] << 16 | b[4] << 24) is FieldDesc { IsInitOnly: true, IsThreadStatic: false };
     }
 
     static bool InFilter(Region? r)

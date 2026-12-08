@@ -50,12 +50,42 @@ public sealed partial class IlCompiler
                     var p = MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.ChangeExtension(path, ".pdb")));
                     _pdbProviders.Add(p);
                     r = p.GetMetadataReader();
+                    // (a PDB of another build of the assembly beside it, as a directory of many tests can hold: its rows are
+                    // not this assembly's methods, and reading them can fault; only the PDB the assembly names is read)
+                    if (!PdbMatches(m, r)) r = null;
                 }
                 catch (BadImageFormatException) { r = null; }
             }
         }
         _pdbs[m] = r;
         return r;
+    }
+
+    /// <summary>The portable PDB is the one the assembly's CodeView debug entry names (its id: the GUID and the stamp), or
+    /// the assembly names none. IL2NATIVE_NO_PDB_MATCH=1: any PDB beside the assembly is read, as before.</summary>
+    static readonly bool s_noPdbMatch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PDB_MATCH") == "1";
+    static bool PdbMatches(EcmaModule m, MetadataReader pdb)
+    {
+        if (s_noPdbMatch) return true;
+        try
+        {
+            if (!pdb.IsAssembly && pdb.DebugMetadataHeader is { } h)
+            {
+                var id = h.Id;
+                foreach (var e in m.PEReader.ReadDebugDirectory())
+                {
+                    if (e.Type != System.Reflection.PortableExecutable.DebugDirectoryEntryType.CodeView) continue;
+                    var cv = m.PEReader.ReadCodeViewDebugDirectoryData(e);
+                    if (id.Length < 20) return false;
+                    var guid = new Guid(id.AsSpan(0, 16));
+                    uint stamp = BitConverter.ToUInt32(id.AsSpan(16, 4));
+                    return cv.Guid == guid && e.Stamp == stamp;
+                }
+                return true;
+            }
+            return false;
+        }
+        catch (BadImageFormatException) { return false; }
     }
 
     /// <summary>Whether a method's module is the program's own (it has a PDB): its frames are named in the name section
