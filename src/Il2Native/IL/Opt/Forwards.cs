@@ -118,11 +118,16 @@ public static class Forwards
             var symbols = new BodyKey.Symbols();
             var seen = new Dictionary<(ulong, ulong), List<(LowFunction fn, List<long>? key)>>();
             int merged = 0;
-            foreach (var f in m.Functions)
+            // (the keys' hashes first, on every core: a merge in this round forwards a function, and names no callee
+            // differently (a callee is named by its creation order), so no later key changes)
+            var cands = m.Functions.Where(f => !(f.IsImport || f.Body == null || f.ForwardTo != null || f.Exports.Count > 0 || f.InTable)).ToList();
+            var hashes = new (ulong, ulong)[cands.Count];
+            BodyKey.Each(cands.Count, i => hashes[i] = BodyKey.Hash(cands[i], cands[i].FrameName != null && may.Contains(cands[i]), symbols));
+            for (int fi = 0; fi < cands.Count; fi++)
             {
-                if (f.IsImport || f.Body == null || f.ForwardTo != null || f.Exports.Count > 0 || f.InTable) continue;
+                var f = cands[fi];
                 bool framed = f.FrameName != null && may.Contains(f);
-                var h = BodyKey.Hash(f, framed, symbols);
+                var h = hashes[fi];
                 if (!seen.TryGetValue(h, out var bucket)) { seen[h] = [(f, null)]; continue; }
                 var key = BodyKey.Stream(f, framed, symbols);
                 LowFunction? other = null;
@@ -151,10 +156,13 @@ public static class Forwards
 public static class BodyKey
 {
     /// <summary>The numbers that stand for symbols, one table for every body compared.</summary>
+    /// <summary>(Safe on several threads, for the keys made in parallel (Each): a symbol's number is only ever compared for
+    /// equality, so which thread numbers it first changes nothing.)</summary>
     public sealed class Symbols
     {
-        readonly Dictionary<object, long> _ids = [];
-        readonly Dictionary<string, long> _names = [];
+        readonly System.Collections.Concurrent.ConcurrentDictionary<object, long> _ids = new();
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _names = new(StringComparer.Ordinal);
+        int _nextId, _nextName;
         public long Of(object x)
         {
             switch (x)
@@ -163,14 +171,25 @@ public static class BodyKey
                 case LowFunction g: return Name(g.Name);
                 case TypeIdRef t: return 2L << 40 | (uint)t.Id;
             }
-            if (!_ids.TryGetValue(x, out long id)) _ids[x] = id = 3L << 40 | (uint)_ids.Count;
-            return id;
+            if (_ids.TryGetValue(x, out long id)) return id;
+            return _ids.GetOrAdd(x, _ => 3L << 40 | (uint)System.Threading.Interlocked.Increment(ref _nextId));
         }
         public long Name(string s)
         {
-            if (!_names.TryGetValue(s, out long id)) _names[s] = id = 4L << 40 | (uint)_names.Count;
-            return id;
+            if (_names.TryGetValue(s, out long id)) return id;
+            return _names.GetOrAdd(s, _ => 4L << 40 | (uint)System.Threading.Interlocked.Increment(ref _nextName));
         }
+    }
+
+    /// <summary>IL2NATIVE_NO_PARALLEL_KEYS=1: the bodies' keys made on one thread (for measuring; the module is the same).</summary>
+    public static readonly bool NoParallel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_KEYS") == "1";
+
+    /// <summary>body(i) for i below n, on every core when n is large (as LLVM's and lld's passes hash functions: ICF's
+    /// parallelForEach). Each i writes only its own result; the callers then read the results in order.</summary>
+    public static void Each(int n, Action<int> body)
+    {
+        if (NoParallel || n < 256 || Environment.ProcessorCount < 2) { for (int i = 0; i < n; i++) body(i); return; }
+        System.Threading.Tasks.Parallel.For(0, n, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, body);
     }
 
     public static List<long> Stream(LowFunction f, bool framed, Symbols symbols)

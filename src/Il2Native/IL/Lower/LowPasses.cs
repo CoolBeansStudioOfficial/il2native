@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Opt;
 
@@ -29,7 +30,7 @@ static class LowPasses
         }
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test
         // ending its entry block, are then where they look)
-        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) Graph.Simplify(f.Body);
+        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => Graph.Simplify(f.Body!));
         Forwards.ResolveForwards(m);
         Forwards.ForwardPureForwarders(m);
         // (identical bodies first: a merged function's call sites count as its callers)
@@ -83,7 +84,7 @@ static class LowPasses
         MemoryAndLoops(m, Step);
         // (the branches on what the passes above made constants: Rt.SingleThreaded, a size once T is known, a field
         // promoted to a variable; the code only the other side ran goes before the checks look at what is left)
-        foreach (var f in Bodies(m)) ConstBranches.Run(f.Body!);
+        Each(m, f => ConstBranches.Run(f.Body!));
         Step("const branches");
         Checks(m, Step);
     }
@@ -94,16 +95,16 @@ static class LowPasses
     /// stores to other bytes.</summary>
     static void Checks(LowModule m, Action<string> step)
     {
-        foreach (var f in Bodies(m)) InitChecks.Run(f);
-        foreach (var f in Bodies(m)) NullChecks.Run(f);
+        Each(m, f => InitChecks.Run(f));
+        Each(m, f => NullChecks.Run(f));
         step("init checks, null checks");
         // (the checks of a type's initialization that the passes since brought next to each other)
-        foreach (var f in Bodies(m)) InitChecks.Run(f);
+        Each(m, f => InitChecks.Run(f));
         step("init checks again");
         // the copies and fills of constant size that are left become loads and stores
-        foreach (var f in Bodies(m)) SmallBlocks.Run(f.Body!);
+        Each(m, f => SmallBlocks.Run(f.Body!));
         step("small blocks");
-        foreach (var f in Bodies(m)) NullChecks.Run(f);
+        Each(m, f => NullChecks.Run(f));
         // the checks left, written out where they run often (IL2NATIVE_NO_NONNULL_INLINE=1: as calls, for measuring)
         NullChecks.ExpandAll(m);
         step("null checks again");
@@ -111,12 +112,25 @@ static class LowPasses
         // (after the NaN tests are in: the float a store stored is what a load there reads back)
         FloatStores.Run(m);
         step("float stores");
-        foreach (var f in Bodies(m)) SameBaseLoads.Run(f, floats: true);
+        Each(m, f => SameBaseLoads.Run(f, floats: true));
         step("same base loads");
         // the calls that never come back end their blocks (on the final bodies: what inlining and the checks left)
         NoReturn.Run(m);
         step("no return");
     }
+
+    /// <summary>A pass that reads and changes one body only (its nodes, blocks and ids; of other functions only their names
+    /// and signatures), on every body, on every core: LLVM's codegen runs its function passes so. The bodies are
+    /// independent, so the module is the same. IL2NATIVE_NO_PARALLEL_LOW=1: on one thread.</summary>
+    static void Each(LowModule m, Action<LowFunction> pass) => Each(Bodies(m).ToList(), pass);
+
+    static void Each(System.Collections.Generic.List<LowFunction> fs, Action<LowFunction> pass)
+    {
+        if (s_noParallel || fs.Count < 64 || Environment.ProcessorCount < 2) { foreach (var f in fs) pass(f); return; }
+        System.Threading.Tasks.Parallel.For(0, fs.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, i => pass(fs[i]));
+    }
+
+    static readonly bool s_noParallel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_LOW") == "1";
 
     static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)
     {
