@@ -21,7 +21,7 @@ on:
         description: shipped, checked, or shipped,checked
         default: shipped
 concurrency:
-  group: conformance-${{ github.ref }}
+  group: conformance-${{ github.ref }}-${{ inputs.suite || 'both' }}
   cancel-in-progress: true
 env:
   IL2NATIVE_CONFORMANCE_CACHE: /home/runner/.cache/il2native/conformance
