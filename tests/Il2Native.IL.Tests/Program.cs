@@ -73,6 +73,7 @@ try
         if (c.Wants("cachechecks")) CacheChecks.Run(c);
         if (c.Wants("lowbackend")) LowBackEndChecks.Run(c);
         if (c.Wants("lowpasses")) LowPassesChecks.Run(c);
+        if (c.Wants("lowmem")) LowMemChecks.Run(c);
     }
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
