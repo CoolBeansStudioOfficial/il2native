@@ -221,6 +221,9 @@ internal sealed partial class LowStructure
 {
     /// <summary>IL2NATIVE_NO_STACKIFY=1: every value in a local of its own (constants too).</summary>
     static readonly bool s_noStackify = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STACKIFY") == "1";
+    /// <summary>IL2NATIVE_STACKIFY_BREAK=1 (SPEC 7 twin, f1003): an operand pushed from its local goes just before its
+    /// operation, after the operands above it that were left on the stack, not before their code.</summary>
+    static readonly bool s_stackifyBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STACKIFY_BREAK") == "1";
     /// <summary>IL2NATIVE_NO_DIRECT_BRANCHES=1: a two-way branch is an if and else, a switch a block per target, also
     /// where a br_if or the br_table itself can go to the target's label.</summary>
     static readonly bool s_noDirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DIRECT_BRANCHES") == "1";
@@ -403,7 +406,7 @@ internal sealed partial class LowStructure
                         // (pushed from its local before the code of the operand above it)
                         int pi = pending.FindIndex(e => e.node == x);
                         if (pi >= 0) { pending.RemoveAt(pi); if (pi <= p) p--; }
-                        if (Gettable(x, b, pos, at)) { inserts.Add((at, x)); continue; }
+                        if (Gettable(x, b, pos, at)) { inserts.Add((s_stackifyBreak ? n : at, x)); continue; }
                         ok = false;
                         break;
                     }

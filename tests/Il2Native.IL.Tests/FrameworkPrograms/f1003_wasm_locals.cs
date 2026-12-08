@@ -4,8 +4,9 @@
 // reads parameters after locals of the same type were written, so any two that shared a local while both were live, or a
 // value read from the stack where it was not, would print other numbers.
 // IL2NATIVE_SHARE_LOCALS_BREAK=1, IL2NATIVE_COALESCE_BREAK=1 (each pass's interference test left out),
-// IL2NATIVE_LOCALS_BREAK=1 (a value sent to its next read on the stack though read again later) and
-// IL2NATIVE_PARAM_REUSE_BREAK=1 (a local joins a parameter still live) each change the numbers.
+// IL2NATIVE_LOCALS_BREAK=1 (a value sent to its next read on the stack though read again later),
+// IL2NATIVE_PARAM_REUSE_BREAK=1 (a local joins a parameter still live) each change the numbers, and
+// IL2NATIVE_STACKIFY_BREAK=1 (an operand from a local pushed after the ones left on the stack above it) swaps operands.
 using System;
 using System.Runtime.CompilerServices;
 
