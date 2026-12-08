@@ -76,7 +76,7 @@ public sealed partial class ProgramSolution
     {
         readonly ProgramSolution _s;
         // (the swap changes what every thread reads: in a lowering wave the method is lowered serially instead, t644)
-        public TokScope(ProgramSolution s) { Il2Native.Wasm.WasmModule.SerialOnly("the site tokens' store"); _s = s; s.SwapStore(s._tokStore!); s._tokMode = true; }
+        public TokScope(ProgramSolution s) { Il2Native.IL.Ir.LowModule.SerialOnly("the site tokens' store"); _s = s; s.SwapStore(s._tokStore!); s._tokMode = true; }
         public void Dispose() { _s._tokMode = false; _s.SwapStore(_s._tokStore!); }
     }
 

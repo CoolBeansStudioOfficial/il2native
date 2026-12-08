@@ -2,7 +2,7 @@ namespace Il2Native.Wasm;
 
 /// <summary>
 /// Section 5: the calls a count's other path makes, outside the loop that counts. A count written out in a loop
-/// (RcFastPaths.cs, WasmModule.ExpandLeafReleases) is `if (count above the bound) { count changed in place } else
+/// (IL/Opt/RcFastPaths.cs, IL/Opt/LeafReleases.cs) is `if (count above the bound) { count changed in place } else
 /// { a call: an arena's member, an immortal object, the last reference and what its end runs }`. The else is taken
 /// seldom, but it is a call that comes back, in the loop: the engine (V8's register allocator) then keeps every
 /// value that is alive across it in memory, written where the value is made, on every turn (measured, with the

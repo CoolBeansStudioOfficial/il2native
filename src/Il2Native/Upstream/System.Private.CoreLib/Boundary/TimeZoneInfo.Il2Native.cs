@@ -9,7 +9,7 @@ namespace System
     {
         private static TimeZoneInfo GetLocalTimeZoneCore()
         {
-            int minutes = Il2Native.Runtime.Engine.UtcOffsetMinutes(Il2Native.Runtime.Engine.NowMs());
+            int minutes = Il2Native.Runtime.Platform.UtcOffsetMinutes(Il2Native.Runtime.Platform.NowMs());
             return CreateCustomTimeZone(LocalId, TimeSpan.FromMinutes(minutes), LocalId, LocalId);
         }
 

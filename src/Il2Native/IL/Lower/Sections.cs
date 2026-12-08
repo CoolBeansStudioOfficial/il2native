@@ -4,8 +4,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using Il2Native.Wasm;
 using Internal.TypeSystem.Ecma;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -40,7 +41,7 @@ public sealed partial class IlCompiler
 
     void AddProgramSections()
     {
-        Module.CustomSections.Add(new CustomSection("il2native.version", Encoding.UTF8.GetBytes($"il2native {CompilerVersion}\nabi {AbiVersion}\n")));
+        Module.Sections.Add(new LowSection("il2native.version", Encoding.UTF8.GetBytes($"il2native {CompilerVersion}\nabi {AbiVersion}\n")));
         var modules = new List<EcmaModule>();
         if (ProgramModule != null) modules.Add(ProgramModule);
         foreach (var m in ExportModules) if (!modules.Contains(m)) modules.Add(m);
@@ -62,7 +63,7 @@ public sealed partial class IlCompiler
                 var block = m.PEReader.GetSectionData(dir.RelativeVirtualAddress);
                 var reader = block.GetReader((int)r.Offset, block.Length - (int)r.Offset);
                 int len = reader.ReadInt32();
-                Module.CustomSections.Add(new CustomSection(section, reader.ReadBytes(len)));
+                Module.Sections.Add(new LowSection(section, reader.ReadBytes(len)));
             }
         }
     }

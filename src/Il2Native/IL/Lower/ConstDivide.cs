@@ -1,8 +1,6 @@
 #nullable enable
 using System;
 using Il2Native.IL.Ir;
-using Il2Native.Wasm;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -66,36 +64,36 @@ sealed partial class FunctionLowering
     {
         if (s_noMagicDiv) return false;
         bool unsigned = op is BinOp.DivUn or BinOp.RemUn, rem = op is BinOp.Rem or BinOp.RemUn;
-        int x = E.AddLocal(ValType.I32);
+        int x = E.AddLocal(VK.I32);
         if (unsigned)
         {
             uint ud = (uint)d;
-            if (ud == 1) { Get(a); if (rem) { E.Op(WOp.Drop); E.I32(0); } return true; }
+            if (ud == 1) { Get(a); if (rem) { E.Drop(); E.I32(0); } return true; }
             if ((ud & (ud - 1)) == 0)
             {
                 int k = System.Numerics.BitOperations.TrailingZeroCount(ud);
                 Get(a);
-                if (rem) { E.I32((int)(ud - 1)); E.Op(WOp.I32And); } else { E.I32(k); E.Op(WOp.I32ShrU); }
+                if (rem) { E.I32((int)(ud - 1)); E.Op(LOp.I32And); } else { E.I32(k); E.Op(LOp.I32ShrU); }
                 return true;
             }
             var (m, add, s) = MagicU(ud);
             Get(a); E.Set(x);
             if (rem) E.Get(x);
             // (the high word of x * m)
-            E.Get(x); E.Op(WOp.I64ExtendI32U); E.I64((long)m); E.Op(WOp.I64Mul); E.I64(32); E.Op(WOp.I64ShrU); E.Op(WOp.I32WrapI64);
+            E.Get(x); E.Op(LOp.I64ExtendI32U); E.I64((long)m); E.Op(LOp.I64Mul); E.I64(32); E.Op(LOp.I64ShrU); E.Op(LOp.I32WrapI64);
             if (add)
             {
-                int t = E.AddLocal(ValType.I32);
+                int t = E.AddLocal(VK.I32);
                 E.Set(t);
-                E.Get(x); E.Get(t); E.Op(WOp.I32Sub); E.I32(1); E.Op(WOp.I32ShrU); E.Get(t); E.Op(WOp.I32Add);
-                if (s - 1 > 0) { E.I32(s - 1); E.Op(WOp.I32ShrU); }
+                E.Get(x); E.Get(t); E.Op(LOp.I32Sub); E.I32(1); E.Op(LOp.I32ShrU); E.Get(t); E.Op(LOp.I32Add);
+                if (s - 1 > 0) { E.I32(s - 1); E.Op(LOp.I32ShrU); }
             }
-            else if (s > 0) { E.I32(s); E.Op(WOp.I32ShrU); }
-            if (rem) { E.I32((int)ud); E.Op(WOp.I32Mul); E.Op(WOp.I32Sub); }
+            else if (s > 0) { E.I32(s); E.Op(LOp.I32ShrU); }
+            if (rem) { E.I32((int)ud); E.Op(LOp.I32Mul); E.Op(LOp.I32Sub); }
             return true;
         }
         // signed
-        if (d == 1) { Get(a); if (rem) { E.Op(WOp.Drop); E.I32(0); } return true; }
+        if (d == 1) { Get(a); if (rem) { E.Drop(); E.I32(0); } return true; }
         if (d == int.MinValue || d == -1) return false;
         uint ad = (uint)Math.Abs((long)d);
         if (d > 0 && (ad & (ad - 1)) == 0)
@@ -104,23 +102,23 @@ sealed partial class FunctionLowering
             Get(a); E.Set(x);
             if (rem) E.Get(x);
             // (rounds toward zero: a negative x gets d - 1 added before the shift)
-            E.Get(x); E.Get(x); E.I32(31); E.Op(WOp.I32ShrS); E.I32(32 - k); E.Op(WOp.I32ShrU); E.Op(WOp.I32Add); E.I32(k); E.Op(WOp.I32ShrS);
-            if (rem) { E.I32(d); E.Op(WOp.I32Mul); E.Op(WOp.I32Sub); }
+            E.Get(x); E.Get(x); E.I32(31); E.Op(LOp.I32ShrS); E.I32(32 - k); E.Op(LOp.I32ShrU); E.Op(LOp.I32Add); E.I32(k); E.Op(LOp.I32ShrS);
+            if (rem) { E.I32(d); E.Op(LOp.I32Mul); E.Op(LOp.I32Sub); }
             return true;
         }
         if ((ad & (ad - 1)) == 0) return false;
         var (sm, ss) = MagicS(d);
         Get(a); E.Set(x);
         if (rem) E.Get(x);
-        E.Get(x); E.Op(WOp.I64ExtendI32S); E.I64((long)sm); E.Op(WOp.I64Mul); E.I64(32); E.Op(WOp.I64ShrS); E.Op(WOp.I32WrapI64);
-        if (d > 0 && sm < 0) { E.Get(x); E.Op(WOp.I32Add); }
-        else if (d < 0 && sm > 0) { E.Get(x); E.Op(WOp.I32Sub); }
-        if (ss > 0) { E.I32(ss); E.Op(WOp.I32ShrS); }
+        E.Get(x); E.Op(LOp.I64ExtendI32S); E.I64((long)sm); E.Op(LOp.I64Mul); E.I64(32); E.Op(LOp.I64ShrS); E.Op(LOp.I32WrapI64);
+        if (d > 0 && sm < 0) { E.Get(x); E.Op(LOp.I32Add); }
+        else if (d < 0 && sm > 0) { E.Get(x); E.Op(LOp.I32Sub); }
+        if (ss > 0) { E.I32(ss); E.Op(LOp.I32ShrS); }
         {
-            int q = E.AddLocal(ValType.I32);
-            E.Tee(q); E.Get(q); E.I32(31); E.Op(WOp.I32ShrU); E.Op(WOp.I32Add);
+            int q = E.AddLocal(VK.I32);
+            E.Tee(q); E.Get(q); E.I32(31); E.Op(LOp.I32ShrU); E.Op(LOp.I32Add);
         }
-        if (rem) { E.I32(d); E.Op(WOp.I32Mul); E.Op(WOp.I32Sub); }
+        if (rem) { E.I32(d); E.Op(LOp.I32Mul); E.Op(LOp.I32Sub); }
         return true;
     }
 }

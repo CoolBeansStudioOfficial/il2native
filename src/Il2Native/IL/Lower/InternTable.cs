@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Il2Native.Wasm;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 

@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -25,19 +23,19 @@ public sealed partial class IlCompiler
     readonly List<TypeDesc> _typeOfOrder = [];
     readonly HashSet<TypeDesc> _activationSeen = [];
     readonly List<TypeDesc> _activationOrder = [];
-    WasmFunction? _createInstance, _structCtor;
+    LowFunction? _createInstance, _structCtor;
 
     /// <summary>The program takes the Type object of t (typeof): Activator can be asked for one.</summary>
     internal void NoteTypeOf(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.TypeOf, t); return; } if (_typeOfs.Add(t)) _typeOfOrder.Add(t); }
 
     /// <summary>rt.create_instance(type id, nonPublic, wrap) -> the new object (its body when the program is known).</summary>
-    WasmFunction CreateInstanceFn => _createInstance ??= Module.AddFunction("rt.create_instance", new FuncType([ValType.I32, ValType.I32, ValType.I32], [ValType.I32]));
+    LowFunction CreateInstanceFn => _createInstance ??= Module.AddFunction("rt.create_instance", new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]));
     /// <summary>rt.struct_ctor(type id, address, wrap): a struct's parameterless constructor on the value at address.</summary>
-    WasmFunction StructCtorFn => _structCtor ??= Module.AddFunction("rt.struct_ctor", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
+    LowFunction StructCtorFn => _structCtor ??= Module.AddFunction("rt.struct_ctor", new LowSig([VK.I32, VK.I32, VK.I32], []));
 
     /// <summary>RuntimeType.CreateInstanceOfT (this), CreateInstanceMono (this, nonPublic, wrap) and
     /// CallDefaultStructConstructor (this, ref value).</summary>
-    internal bool TryActivation(Emitter e, MethodDesc m, Node n, FunctionLowering fl)
+    internal bool TryActivation(LowBuilder e, MethodDesc m, Node n, FunctionLowering fl)
     {
         if (m.OwningType is not MetadataType rtt || rtt.Module != _ctx.SystemModule || rtt.GetName() != "RuntimeType" || rtt.GetNamespace() != "System") return false;
         var name = m.GetName();
@@ -46,7 +44,7 @@ public sealed partial class IlCompiler
         CheckLoweringCall("System", "RuntimeType", "get_TypeId");
         var typeId = rtt.GetMethods().First(x => x.GetName() == "get_TypeId");
         fl.PushArgs(n);
-        int a = e.AddLocal(ValType.I32), b = e.AddLocal(ValType.I32);
+        int a = e.AddLocal(VK.I32), b = e.AddLocal(VK.I32);
         _ = CreateInstanceFn; _ = StructCtorFn;
         switch (name)
         {
@@ -137,46 +135,46 @@ public sealed partial class IlCompiler
         var cannot = FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "CannotCreate"));
         var invocation = FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "InvocationFailed"));
         {
-            var e = new Emitter(_createInstance);
-            int o = e.AddLocal(ValType.I32), ex = e.AddLocal(ValType.I32), exact = e.AddLocal(ValType.I32);
+            var e = new LowBuilder(_createInstance);
+            int o = e.AddLocal(VK.I32), ex = e.AddLocal(VK.I32), exact = e.AddLocal(VK.I32);
             // (a made instance of a canonical template (DynTypes.cs): its template's case, the exact id kept for the object's hidden word)
             e.Get(0); e.Set(exact);
             if (CanonTemplates.Count > 0)
             {
-                e.Get(0); e.I32(_types.Count + 2); e.Op(WOp.I32GeU); e.If(); e.Get(0); e.Call(_dynForward!); e.Set(0); e.End();
+                e.Get(0); e.I32(_types.Count + 2); e.Op(LOp.I32GeU); e.If(); e.Get(0); e.Call(_dynForward!); e.Set(0); e.End();
             }
             foreach (var t in _activationOrder)
             {
                 var (how, ctor) = ActivationOf(t);
                 if (how == 6) continue;
-                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
-                if (how is 1 or 2 or 4) { e.Get(0); e.I32(how); e.Call(cannot); e.Op(WOp.Unreachable); e.End(); continue; }
-                if (how == 5) { e.I32(0); e.Op(WOp.Return); e.End(); continue; }
+                e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
+                if (how is 1 or 2 or 4) { e.Get(0); e.I32(how); e.Call(cannot); e.Unreachable(); e.End(); continue; }
+                if (how == 5) { e.I32(0); e.Return(); e.End(); continue; }
                 // (a non-public constructor: only with nonPublic)
-                if (ctor != null && !IsPublic(ctor)) { e.Get(1); e.Op(WOp.I32Eqz); e.If(); e.Get(0); e.I32(3); e.Call(cannot); e.End(); }
+                if (ctor != null && !IsPublic(ctor)) { e.Get(1); e.Op(LOp.I32Eqz); e.If(); e.Get(0); e.I32(3); e.Call(cannot); e.End(); }
                 int size = t.IsValueType ? IlContext.ObjectHeader + System.Math.Max(4, Kinds.SizeOf(t)) : IlContext.InstanceSize((DefType)t);
                 if (!PushUniversalInstanceSize(e, t, exact)) e.I32(size); // HOOK(B): a made universal instance's size
                 e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
-                if (IlContext.IsCanonTemplate(t) || IlContext.IsUniversalTemplate(t)) { e.Get(o); e.Get(exact); e.Store(WOp.I32Store, IlContext.HiddenIdOffset((DefType)t)); }
+                if (IlContext.IsCanonTemplate(t) || IlContext.IsUniversalTemplate(t)) { e.Get(o); e.Get(exact); e.Store(LOp.I32Store, IlContext.HiddenIdOffset((DefType)t)); }
                 // (an immortal-instance class's object, unless its constructor always throws: Memory/ImmortalInstances.cs)
-                if (ctor != null && !t.IsValueType && Solution is { } imm && imm.ActivationMakesImmortal(t, ctor)) { e.Get(o); e.I32(-1); e.Store(WOp.I32Store); }
-                if (ctor != null && t.IsValueType) { e.Get(0); e.Get(o); e.I32(IlContext.ObjectHeader); e.Op(WOp.I32Add); e.Get(2); e.Call(StructCtorFn); }
+                if (ctor != null && !t.IsValueType && Solution is { } imm && imm.ActivationMakesImmortal(t, ctor)) { e.Get(o); e.I32(-1); e.Store(LOp.I32Store); }
+                if (ctor != null && t.IsValueType) { e.Get(0); e.Get(o); e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); e.Get(2); e.Call(StructCtorFn); }
                 else if (ctor != null) EmitCtorCall(e, ctor, o, ex, invocation, () => { e.Get(o); e.Call(Rt.Release); });
-                e.Get(o); e.Op(WOp.Return);
+                e.Get(o); e.Return();
                 e.End();
             }
             e.Get(0); e.I32(6); e.Call(cannot);
-            e.Op(WOp.Unreachable);
+            e.Unreachable();
         }
         {
-            var e = new Emitter(StructCtorFn);
-            int ex = e.AddLocal(ValType.I32);
+            var e = new LowBuilder(StructCtorFn);
+            int ex = e.AddLocal(VK.I32);
             foreach (var t in _activationOrder)
             {
                 if (!t.IsValueType || ActivationOf(t) is not (0, { } ctor)) continue;
-                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
                 EmitCtorCall(e, ctor, 1, ex, invocation, null);
-                e.Op(WOp.Return);
+                e.Return();
                 e.End();
             }
         }
@@ -184,16 +182,16 @@ public sealed partial class IlCompiler
 
     /// <summary>The constructor on `self` (a local: the object, or the struct's address); its exception, after `fail`
     /// (the object let go), wrapped in TargetInvocationException when local 2 (wrap) is set, and thrown.</summary>
-    void EmitCtorCall(Emitter e, MethodDesc ctor, int self, int ex, WasmFunction invocation, System.Action? fail)
+    void EmitCtorCall(LowBuilder e, MethodDesc ctor, int self, int ex, LowFunction invocation, System.Action? fail)
     {
         var done = e.Block();
-        var caught = e.Block(ValType.I32);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(self);
         e.Call(FunctionFor(ctor));
         e.Br(done);
         e.End();
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         e.End();
         e.Set(ex);
         fail?.Invoke();

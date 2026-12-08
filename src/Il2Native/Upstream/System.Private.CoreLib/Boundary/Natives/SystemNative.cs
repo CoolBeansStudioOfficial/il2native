@@ -58,20 +58,20 @@ namespace Il2Native.Runtime.Natives
         public static int SystemNative_Write(int fd, byte* buffer, int bufferSize)
         {
             if (fd < 0) { SetErrno(Errno.EBADF); return -1; }
-            if (fd > 2) return R(Interop.Sys.Fs.Write(fd, buffer, bufferSize));
+            if (fd > 2) return R(Platform.Fs.Write(fd, buffer, bufferSize));
             if (bufferSize <= 0) return 0;
             if (Rt.NoUtf8Write())
             {
                 char[] text = new char[bufferSize];
                 int n = System.Text.Encoding.UTF8.GetChars(buffer, bufferSize, (char*)Rt.ArrayData(text), bufferSize);
-                Engine.Write(Rt.ArrayData(text), n);
+                Platform.Write(Rt.ArrayData(text), n);
                 return bufferSize;
             }
-            Engine.WriteUtf8((int)buffer, bufferSize);
+            Platform.WriteUtf8((int)buffer, bufferSize);
             return bufferSize;
         }
 
-        public static int SystemNative_FTruncate(int fd, long length) => R(Interop.Sys.Fs.FTruncate(fd, length));
+        public static int SystemNative_FTruncate(int fd, long length) => R(Platform.Fs.FTruncate(fd, length));
 
         /// <summary>fcntl(F_SETFD): Emscripten accepts it and keeps nothing (close-on-exec means nothing in one
         /// process); a descriptor it does not have is EBADF.</summary>
@@ -80,7 +80,7 @@ namespace Il2Native.Runtime.Natives
             if (fd > 2)
             {
                 long* s = stackalloc long[16];
-                if (Interop.Sys.Fs.FStat(fd, s) is var r && r < 0) return R(r);
+                if (Platform.Fs.FStat(fd, s) is var r && r < 0) return R(r);
             }
             else if (fd < 0) { SetErrno(Errno.EBADF); return -1; }
             return 0;
@@ -89,7 +89,7 @@ namespace Il2Native.Runtime.Natives
         public static int SystemNative_FStat(int fd, Interop.Sys.FileStatus* output)
         {
             long* s = stackalloc long[16];
-            int r = R(Interop.Sys.Fs.FStat(fd, s));
+            int r = R(Platform.Fs.FStat(fd, s));
             if (r == 0) Interop.Sys.FromStat(s, out *output);
             return r;
         }
@@ -99,7 +99,7 @@ namespace Il2Native.Runtime.Natives
             long* s = stackalloc long[16];
             string p = Utf8(path);
             int r;
-            fixed (char* c = p) r = R(Interop.Sys.Fs.Stat(c, p.Length, 1, s));
+            fixed (char* c = p) r = R(Platform.Fs.Stat(c, p.Length, 1, s));
             if (r == 0) Interop.Sys.FromStat(s, out *output);
             return r;
         }
@@ -107,7 +107,7 @@ namespace Il2Native.Runtime.Natives
         public static int SystemNative_Unlink(byte* path)
         {
             string p = Utf8(path);
-            fixed (char* c = p) return R(Interop.Sys.Fs.Unlink(c, p.Length));
+            fixed (char* c = p) return R(Platform.Fs.Unlink(c, p.Length));
         }
 
         static string Utf8(byte* s)
@@ -165,7 +165,7 @@ namespace Il2Native.Runtime.Natives
                 // Not checked here, as the host does not say how a descriptor was opened: FS.mmap's EACCES for a
                 // shared writable map of a file not opened for reading and writing)
                 long* s = stackalloc long[16];
-                if (fd < 0 || fd > 2 && Interop.Sys.Fs.FStat(fd, s) < 0) { SetErrno(Errno.EBADF); return 0; }
+                if (fd < 0 || fd > 2 && Platform.Fs.FStat(fd, s) < 0) { SetErrno(Errno.EBADF); return 0; }
                 if (fd <= 2) { SetErrno(Errno.ENODEV); return 0; }
                 if (len == 0) { SetErrno(Errno.EINVAL); return 0; }
                 p = (byte*)NativeMemory.AlignedAlloc((nuint)len, WasmPage);
@@ -174,7 +174,7 @@ namespace Il2Native.Runtime.Natives
                 long done = 0;
                 while (done < len)
                 {
-                    int n = Interop.Sys.Fs.PRead(fd, p + done, (int)Math.Min(len - done, 1 << 20), offset + done);
+                    int n = Platform.Fs.PRead(fd, p + done, (int)Math.Min(len - done, 1 << 20), offset + done);
                     if (n < 0) { NativeMemory.AlignedFree(p); R(n); return 0; }
                     if (n == 0) break;
                     done += n;
@@ -191,7 +191,7 @@ namespace Il2Native.Runtime.Natives
             long n = Math.Min(length, m.Length), done = 0;
             while (done < n)
             {
-                int w = Interop.Sys.Fs.PWrite(m.Fd, (byte*)address + done, (int)Math.Min(n - done, 1 << 20), m.Offset + done);
+                int w = Platform.Fs.PWrite(m.Fd, (byte*)address + done, (int)Math.Min(n - done, 1 << 20), m.Offset + done);
                 if (w <= 0) break;
                 done += w;
             }

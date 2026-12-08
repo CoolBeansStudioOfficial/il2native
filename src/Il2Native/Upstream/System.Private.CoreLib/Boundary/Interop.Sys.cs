@@ -9,20 +9,20 @@ internal static partial class Interop
     internal static unsafe partial class Sys
     {
         /// <summary>Monotonic time in ns (Stopwatch's frequency on Unix is 1e9).</summary>
-        internal static partial long GetTimestamp() => Engine.MonotonicNs();
+        internal static partial long GetTimestamp() => Platform.MonotonicNs();
 
         /// <summary>Ticks (100 ns) since the Unix epoch.</summary>
-        internal static partial long GetSystemTimeAsTicks() => (long)(Engine.NowMs() * 10000.0);
+        internal static partial long GetSystemTimeAsTicks() => (long)(Platform.NowMs() * 10000.0);
 
         /// <summary>Milliseconds of monotonic time (Environment.TickCount64).</summary>
-        internal static partial long GetLowResolutionTimestamp() => Engine.MonotonicNs() / 1000000;
+        internal static partial long GetLowResolutionTimestamp() => Platform.MonotonicNs() / 1000000;
 
         /// <summary>The process's CPU time, from the host's cpu_time_ns (Environment.CpuUsage, AppDomain.MonitoringTotalProcessorTime): the
         /// user and kernel nanoseconds, the clock reading, and the utilisation since the reading in previousCpuInfo, as the native
         /// function reports it (busy time over elapsed time, in percent).</summary>
         internal static partial double GetCpuUtilization(ref ProcessCpuInformation previousCpuInfo)
         {
-            ulong now = (ulong)Engine.MonotonicNs(), user = (ulong)Engine.CpuTimeNs(0), kernel = (ulong)Engine.CpuTimeNs(1);
+            ulong now = (ulong)Platform.MonotonicNs(), user = (ulong)Platform.CpuTimeNs(0), kernel = (ulong)Platform.CpuTimeNs(1);
             double utilization = 0;
             if (previousCpuInfo.lastRecordedCurrentTime != 0 && now > previousCpuInfo.lastRecordedCurrentTime)
             {
@@ -51,7 +51,7 @@ internal static partial class Interop
         internal static unsafe partial void GetNonCryptographicallySecureRandomBytes(byte* buffer, int length)
         {
             while (Atomic.CompareExchange32(ref s_randomLock, 0, 1) != 0) { }
-            if (s_random == 0) s_random = ((ulong)(uint)Engine.RandomSeed() << 1) | 1;
+            if (s_random == 0) s_random = ((ulong)(uint)Platform.RandomSeed() << 1) | 1;
             ulong z = 0;
             for (int i = 0; i < length; i++)
             {
@@ -79,9 +79,9 @@ internal static partial class Interop
             byte* block = (byte*)s_envBlock;
             if (block == null)
             {
-                int n = Env.Block(null, 0);
+                int n = Platform.Env.Block(null, 0);
                 byte* data = (byte*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)(n + 2));
-                if (n > 0) Env.Block(data, n);
+                if (n > 0) Platform.Env.Block(data, n);
                 data[n] = 0; data[n + 1] = 0;
                 block = (byte*)System.Threading.Interlocked.CompareExchange(ref s_envBlock, (nint)data, 0);
                 if (block == null) block = data;
@@ -240,12 +240,12 @@ internal static partial class Interop
             ref int seq = ref Mem.RefI32((int)monitor + 4);
             int s = Atomic.Load32(ref seq);
             LowLevelMonitor_Release(monitor);
-            long end = timeoutMilliseconds < 0 ? long.MaxValue : Engine.MonotonicNs() + (long)timeoutMilliseconds * 1000000;
+            long end = timeoutMilliseconds < 0 ? long.MaxValue : Platform.MonotonicNs() + (long)timeoutMilliseconds * 1000000;
             bool signaled = false;
             while (true)
             {
                 if (Atomic.Load32(ref seq) != s) { signaled = true; break; }
-                long left = end - Engine.MonotonicNs();
+                long left = end - Platform.MonotonicNs();
                 if (left <= 0) break;
                 Threads.SafePoint();
                 Threads.Block(ref seq, s, left > 10000000 ? 10000000 : left);

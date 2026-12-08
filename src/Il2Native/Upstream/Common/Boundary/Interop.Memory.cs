@@ -4,6 +4,7 @@
 // object (shm_open) or memfd, as on the browser target. Shared into every library that declares these functions
 // (tools/CoreLibManifest: Generated/Interop.Boundary.g.cs); helpers come from CoreLib's boundary (Interop.Files.cs).
 using System;
+using Il2Native.Runtime;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -35,7 +36,7 @@ internal static partial class Interop
                 long done = 0;
                 while (done < (long)len)
                 {
-                    int n = Fs.PRead(fd, p + done, (int)Math.Min((long)len - done, 1 << 20), offset + done);
+                    int n = Platform.Fs.PRead(fd, p + done, (int)Math.Min((long)len - done, 1 << 20), offset + done);
                     if (n < 0) { NativeMemory.AlignedFree(p); Marshal.SetLastPInvokeError((int)ConvertErrorPalToPlatform((Error)(-n))); return IntPtr.Zero; }
                     if (n == 0) break;
                     done += n;
@@ -53,7 +54,7 @@ internal static partial class Interop
             long n = (long)Math.Min(len, m.Length), done = 0;
             while (done < n)
             {
-                int w = Fs.PWrite(m.Fd, (byte*)addr + done, (int)Math.Min(n - done, 1 << 20), m.Offset + done);
+                int w = Platform.Fs.PWrite(m.Fd, (byte*)addr + done, (int)Math.Min(n - done, 1 << 20), m.Offset + done);
                 if (w <= 0) break;
                 done += w;
             }

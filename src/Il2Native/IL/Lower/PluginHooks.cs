@@ -3,10 +3,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Plugins;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -39,7 +39,7 @@ public sealed partial class IlCompiler
     {
         IlCompiler Analysis()
         {
-            var x = new IlCompiler(_ctx) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _pluginAnalysis = true };
+            var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _pluginAnalysis = true };
             foreach (var p in _nativePaths) x.LoadNatives(p);
             return x;
         }
@@ -103,60 +103,60 @@ public sealed partial class IlCompiler
     void CloneExport(string name, MethodDesc m, int bit)
     {
         var inner = FunctionFor(m);
-        var t = inner.Type;
+        var t = inner.Sig;
         var f = Module.AddFunction("clone " + name, t);
         f.Exports.Add(name);
-        var e = new Emitter(f);
-        int old = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int old = e.AddLocal(VK.I32);
         var word = SuppressedWord;
-        e.I32Addr(word); e.Load(WOp.I32Load); e.Set(old);
-        e.I32Addr(word); e.Get(old); e.I32(bit); e.Op(WOp.I32Or); e.Store(WOp.I32Store);
+        e.I32Addr(word); e.Load(LOp.I32Load); e.Set(old);
+        e.I32Addr(word); e.Get(old); e.I32(bit); e.Op(LOp.I32Or); e.Store(LOp.I32Store);
         int[] results = t.Results.Select(r => e.AddLocal(r)).ToArray();
-        var caught = e.Block(ValType.I32);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         for (int i = 0; i < t.Params.Length; i++) e.Get(i);
         e.Call(inner);
         for (int i = results.Length - 1; i >= 0; i--) e.Set(results[i]);
-        e.I32Addr(word); e.Get(old); e.Store(WOp.I32Store);
+        e.I32Addr(word); e.Get(old); e.Store(LOp.I32Store);
         foreach (var r in results) e.Get(r);
-        e.Op(WOp.Return);
+        e.Return();
         e.End();
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         e.End();
-        int ex = e.AddLocal(ValType.I32);
+        int ex = e.AddLocal(VK.I32);
         e.Set(ex);
-        e.I32Addr(word); e.Get(old); e.Store(WOp.I32Store);
+        e.I32Addr(word); e.Get(old); e.Store(LOp.I32Store);
         if (TryCoreMethod("Il2Native.Runtime", "Rt", "ReportUnhandled") is { } report) { e.Get(ex); e.Call(FunctionFor(report)); }
         e.Get(ex); e.Call(Rt.Release);
         foreach (var r in t.Results)
             switch (r)
             {
-                case ValType.I64: e.I64(0); break;
-                case ValType.F32: e.Emit(WOp.F32Const, 0); break;
-                case ValType.F64: e.F64(0); break;
+                case VK.I64: e.I64(0); break;
+                case VK.F32: e.F32(0); break;
+                case VK.F64: e.F64(0); break;
                 default: e.I32(0); break;
             }
     }
 
     /// <summary>An import a clone suppresses: a function in front of it that returns the default (zero) while one of
     /// its clones' bits is set in the suppression word, and calls the import otherwise.</summary>
-    WasmFunction SuppressibleImport(MethodDesc m, WasmFunction import)
+    LowFunction SuppressibleImport(MethodDesc m, LowFunction import)
     {
         if (_pluginState is not { } s || !s.SuppressBits.TryGetValue(m, out int bits)) return import;
-        var t = import.Type;
+        var t = import.Sig;
         var f = Module.AddFunction("suppressible " + m, t);
-        var e = new Emitter(f);
-        e.I32Addr(SuppressedWord); e.Load(WOp.I32Load); e.I32(bits); e.Op(WOp.I32And);
+        var e = new LowBuilder(f);
+        e.I32Addr(SuppressedWord); e.Load(LOp.I32Load); e.I32(bits); e.Op(LOp.I32And);
         e.If();
         foreach (var r in t.Results)
             switch (r)
             {
-                case ValType.I64: e.I64(0); break;
-                case ValType.F32: e.Emit(WOp.F32Const, 0); break;
-                case ValType.F64: e.F64(0); break;
+                case VK.I64: e.I64(0); break;
+                case VK.F32: e.F32(0); break;
+                case VK.F64: e.F64(0); break;
                 default: e.I32(0); break;
             }
-        e.Op(WOp.Return);
+        e.Return();
         e.End();
         for (int i = 0; i < t.Params.Length; i++) e.Get(i);
         e.Call(import);
@@ -167,6 +167,6 @@ public sealed partial class IlCompiler
     void AddPluginSections()
     {
         if (_pluginState is not { } s) return;
-        foreach (var (name, data) in s.Sections) Module.CustomSections.Add(new CustomSection(name, data));
+        foreach (var (name, data) in s.Sections) Module.Sections.Add(new LowSection(name, data));
     }
 }

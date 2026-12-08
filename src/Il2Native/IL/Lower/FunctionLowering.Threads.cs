@@ -2,9 +2,7 @@
 using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -73,10 +71,10 @@ sealed partial class FunctionLowering
         Rc(site, category);
         E.Call(store ? StoreRetainFn(v) : RetainFn(v));
     }
-    WasmFunction StoreRetainFn(Node v) => s_noPlainLinkedStores ? C.Rt.Retain : RetainFn(v);
-    WasmFunction RetainFn(Node v) => CountFn(v, "retain", true);
-    WasmFunction ReleaseFn(Node v) => CountFn(v, "release", false);
-    WasmFunction CountFn(Node v, string what, bool retain)
+    LowFunction StoreRetainFn(Node v) => s_noPlainLinkedStores ? C.Rt.Retain : RetainFn(v);
+    LowFunction RetainFn(Node v) => CountFn(v, "retain", true);
+    LowFunction ReleaseFn(Node v) => CountFn(v, "release", false);
+    LowFunction CountFn(Node v, string what, bool retain)
     {
         // (for the tests: a count of a value that can only be an immortal instance, which CountRetain and the plan should have left out;
         // asked of the type sets here, not of the plan's mark, so a count path that misses the gate shows)
@@ -106,10 +104,10 @@ sealed partial class FunctionLowering
     static readonly bool s_noLoopFree = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOPFREE_COUNTS") == "1";
 
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
-    WasmFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? NotedPlainRelease() : C.Rt.Release;
+    LowFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? NotedPlainRelease() : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
-    WasmFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
-    WasmFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
+    LowFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
+    LowFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
     /// <summary>For the tests (KeepEscape): a field's slot reached on the shared or the plain path (Memory/Threads.cs FieldSlotShared).</summary>
     bool NoteFieldSlot(FieldDesc? f, bool shared) { if (f != null && C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NoteFieldSlot(f, shared); return shared; }
 
@@ -192,7 +190,7 @@ sealed partial class FunctionLowering
         {
             if (s_traceLoads) System.Console.Error.WriteLine($"threads: locked load in {_body.Method} at {n.Op} {n.X} (container {(n.A.Length > 0 ? n.A[0].Op + " " + n.A[0].Type : "-")}, exact {(n.A.Length > 0 && C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, n.A[0])?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-")})");
             Rc(n, LoadCategory(n));
-            if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
+            if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); }
             E.Call(C.LoadRetainFn);
             return;
         }
@@ -205,8 +203,8 @@ sealed partial class FunctionLowering
     /// out of a loop that waits for another thread's store.</summary>
     void VolatileLoad(TypeDesc t, int offset)
     {
-        if (IsWord(t)) { E.Load(WOp.I32AtomicLoad, offset); return; }
-        Load(t, offset); E.Emit(WOp.AtomicFence);
+        if (IsWord(t)) { E.Load(LOp.I32AtomicLoad, offset); return; }
+        Load(t, offset); E.Emit(LOp.AtomicFence);
     }
 
     /// <summary>A volatile. store (the value and its address on the stack): .NET's release, a word an atomic store,
@@ -214,9 +212,9 @@ sealed partial class FunctionLowering
     internal bool VolatileStore(Node site, TypeDesc t, int offset)
     {
         if (!site.Volatile || !IlCompiler.ThreadBuild) return false;
-        if (IsWord(t)) { E.Store(WOp.I32AtomicStore, offset); return true; }
+        if (IsWord(t)) { E.Store(LOp.I32AtomicStore, offset); return true; }
         int v = E.AddLocal(ValOf(Kinds.Of(t) == VK.Struct ? VK.I32 : Kinds.Of(t)));
-        E.Set(v); E.Emit(WOp.AtomicFence); E.Get(v); Store(t, offset);
+        E.Set(v); E.Emit(LOp.AtomicFence); E.Get(v); Store(t, offset);
         return true;
     }
 
@@ -230,8 +228,8 @@ sealed partial class FunctionLowering
         if (IlCompiler.ThreadBuild && TryHandoffStore(addr, offset, v, moved, site)) return true;
         if (!LockedRefs || !SlotShared(site)) return false;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: locked store in " + _body.Method + " at " + site.Op + " " + site.X + " (container " + (site.A.Length > 0 ? site.A[0].Op + " " + site.A[0].Type : "-") + ")");
-        int old = E.AddLocal(ValType.I32);
-        E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
+        int old = E.AddLocal(VK.I32);
+        E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); }
         Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v); }
         E.Call(C.StoreRefFn); E.Set(old);
         Rc(site, RcCategory.StoreOld); E.Get(old); E.Call(C.Rt.Release);
@@ -274,14 +272,14 @@ sealed partial class FunctionLowering
         // (a slot no other thread can reach: the exchange is plain; the link and the unlink take the group's own locks as before)
         if (!s_noPlainRegions && !SlotShared(site)) return -2;
         if (s_traceLoads) System.Console.Error.WriteLine("threads: group store region in " + _body.Method + " at " + site.Op + " " + site.X + " " + gk);
-        int took = E.AddLocal(ValType.I32);
+        int took = E.AddLocal(VK.I32);
         if (gk == StoreKind.Link)
         {
             Get(site.A[0]);
-            E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); }
+            E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); }
             E.Call(C.CoreFn("Rt", "StoreLockIf"));
         }
-        else { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } E.Call(C.CoreFn("Rt", "StoreLockAtIf")); }
+        else { E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); } E.Call(C.CoreFn("Rt", "StoreLockAtIf")); }
         E.Set(took);
         return took;
     }
@@ -289,18 +287,18 @@ sealed partial class FunctionLowering
     /// <summary>The exchange of a linked store (the value on the stack: the old one left there).</summary>
     internal void StoreRegionExchange(int addr, int offset, int val, int took)
     {
-        if (took == -2) { E.Get(addr); E.Load(WOp.I32Load, offset); int o2 = E.AddLocal(ValType.I32); E.Set(o2); E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset); E.Get(o2); return; }
+        if (took == -2) { E.Get(addr); E.Load(LOp.I32Load, offset); int o2 = E.AddLocal(VK.I32); E.Set(o2); E.Get(addr); E.Get(val); E.Store(LOp.I32Store, offset); E.Get(o2); return; }
         if (took < 0)
         {
-            if (!LockedRefs) { E.Get(addr); E.Load(WOp.I32Load, offset); int o = E.AddLocal(ValType.I32); E.Set(o); E.Get(addr); E.Get(val); E.Store(WOp.I32Store, offset); E.Get(o); return; }
-            E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } E.Get(val); E.Call(C.StoreRefFn);
+            if (!LockedRefs) { E.Get(addr); E.Load(LOp.I32Load, offset); int o = E.AddLocal(VK.I32); E.Set(o); E.Get(addr); E.Get(val); E.Store(LOp.I32Store, offset); E.Get(o); return; }
+            E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); } E.Get(val); E.Call(C.StoreRefFn);
             return;
         }
-        E.Get(took); E.I32(1); E.Op(WOp.I32Eq);
-        E.If(ValType.I32);
-        E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } E.Get(val); E.Call(C.CoreFn("Rt", "RegionExchange"));
+        E.Get(took); E.I32(1); E.Op(LOp.I32Eq);
+        E.If(VK.I32);
+        E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); } E.Get(val); E.Call(C.CoreFn("Rt", "RegionExchange"));
         E.Else();
-        E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(WOp.I32Add); } E.Get(val); E.Call(C.StoreRefFn);
+        E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); } E.Get(val); E.Call(C.StoreRefFn);
         E.End();
     }
 

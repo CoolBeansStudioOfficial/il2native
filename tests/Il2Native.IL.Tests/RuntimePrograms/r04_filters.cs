@@ -2,6 +2,10 @@
 // unwind, and sees their state as it was at the throw; filters are asked innermost first, a catch without a filter
 // in between stops the search; a filter that throws is false; a rethrow is filtered again; a filter reads and writes
 // the method's locals and arguments; a static constructor's exception is not seen by the filters around it.
+// A cast of the exception a handler or filter receives takes a count of its own (Memory/Plan.cs): the exception in
+// flight's count is the runtime's, and a filter that throws re-enters the dispatch while a borrow would be out.
+// IL2NATIVE_CAST_FORWARD_BREAK=1 (the rule broken: such a cast forwards as any other) retains a freed object in the
+// throwing filter (the checked run traps).
 using System;
 
 static class Program

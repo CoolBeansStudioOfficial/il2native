@@ -6,7 +6,6 @@ using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
@@ -85,10 +84,10 @@ public sealed partial class IlCompiler
                 throw new InvalidOperationException($"local groups: {t}'s component is local at compile time but shared in the run-time table");
     }
 
-    internal WasmFunction ArenaLinkLocalFn => ArenaRt("ArenaLinkLocal");
-    internal WasmFunction ArenaUnlinkLocalFn => ArenaRt("ArenaUnlinkLocal");
-    internal WasmFunction ArenaLinkFreshLocalFn => ArenaRt("ArenaLinkFreshLocal");
-    internal WasmFunction ArenaUnlinkFreshLocalFn => ArenaRt("ArenaUnlinkFreshLocal");
+    internal LowFunction ArenaLinkLocalFn => ArenaRt("ArenaLinkLocal");
+    internal LowFunction ArenaUnlinkLocalFn => ArenaRt("ArenaUnlinkLocal");
+    internal LowFunction ArenaLinkFreshLocalFn => ArenaRt("ArenaLinkFreshLocal");
+    internal LowFunction ArenaUnlinkFreshLocalFn => ArenaRt("ArenaUnlinkFreshLocal");
 }
 
 sealed partial class FunctionLowering

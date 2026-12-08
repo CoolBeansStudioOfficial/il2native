@@ -19,7 +19,7 @@ namespace System
         // il2native: kept for the engine to read; there is no process to exit
         public static int ExitCode { get; set; }
 
-                internal static int GetProcessorCount() => Il2Native.Runtime.Engine.ProcessorCount();
+                internal static int GetProcessorCount() => Il2Native.Runtime.Platform.ProcessorCount();
 
                 [DoesNotReturn]
         [Il2Native.Runtime.MissingCapability("processes")]        public static extern void Exit(int exitCode);

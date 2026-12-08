@@ -1,3 +1,9 @@
+// The values a low constant names (Node.X) and the source positions are the low stage's own (Il2Native.Core, Ir/Low).
+global using IAddress = Il2Native.IL.Ir.IAddress;
+global using FixedAddress = Il2Native.IL.Ir.FixedAddress;
+global using TypeIdRef = Il2Native.IL.Ir.TypeIdRef;
+global using SourcePos = Il2Native.IL.Ir.SourcePos;
+
 namespace Il2Native.Wasm;
 
 internal enum ValType : byte
@@ -6,6 +12,8 @@ internal enum ValType : byte
     I64 = 0x7E,
     F32 = 0x7D,
     F64 = 0x7C,
+    /// <summary>A 128-bit vector (the text scans' values: on the operand stack, or in a local of this type).</summary>
+    V128 = 0x7B,
     ExnRef = 0x69,
 }
 
@@ -78,24 +86,6 @@ internal sealed class FuncType : IEquatable<FuncType>
     }
 }
 
-/// <summary>A value whose address is fixed only when the module is laid out (statics, literals, tables).</summary>
-internal interface IAddress { int Address { get; } bool Immortal => false; }
-
-/// <summary>An i32.const that is a type id: the compiler numbers the types the module needs only at the end
-/// (Driver.AssignTypeIds), and the encoder writes that number.</summary>
-internal sealed class TypeIdRef
-{
-    public readonly int Id;
-    TypeIdRef(int id) { Id = id; }
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, TypeIdRef> s_all = new();
-    public static TypeIdRef Of(int id) => s_all.GetOrAdd(id, i => new TypeIdRef(i));
-    public override string ToString() => "type#" + Id;
-}
-
-internal sealed class FixedAddress(int a) : IAddress { public int Address { get; } = a; }
-
-internal readonly record struct SourcePos(int File, int Line);
-
 internal struct Instr
 {
     public Op Op;
@@ -162,7 +152,7 @@ internal sealed class WasmFunction
     /// (lines, inlined calls) shown in the frame of the stub that called it (il2native.frames lists these).</summary>
     public bool LendsLines;
     /// <summary>The variables in the function's frame on the shadow stack (offset from the frame's base, size), for
-    /// FrameSlots.cs; null: no frame, or one that pass must leave alone.</summary>
+    /// IL/Opt/FrameSlots.cs; null: no frame, or one that pass must leave alone.</summary>
     public List<(int off, int size)>? FrameSlots;
     public bool NoFramePromotion;
     /// <summary>The method is marked AggressiveInlining: .NET folds it into its callers (and its frame is in no stack
@@ -172,7 +162,7 @@ internal sealed class WasmFunction
     /// stays small (List.AddWithResize). It stays a call, also into its only caller.</summary>
     public bool NoInline;
     /// <summary>The statics' slots (of references) that nothing this function runs can store, each with its type's
-    /// initialization flag (null: the type has no initializer): StaticLoads.cs reads them once before a loop.</summary>
+    /// initialization flag (null: the type has no initializer): IL/Opt/StaticLoads.cs reads them once before a loop.</summary>
     public Dictionary<object, object?>? StableStatics;
     /// <summary>The fields this function's own code stores (with what was inlined into it): a set of FieldHoist
     /// (0: not known, 1: none). Wasm/FieldLoads.cs.</summary>

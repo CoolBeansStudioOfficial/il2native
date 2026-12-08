@@ -6,16 +6,13 @@ using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
-/// <summary>A node of one level's graph when a region's code is structured: a block of the region, or a try region
+/// <summary>A node of one level's graph when a region's code is lowered: a block of the region, or a try region
 /// nested in it with its handlers (a compound, whose successors are the targets its leaves go to).</summary>
 abstract class SNode
 {
     public readonly List<SNode> Succs = [];
     public readonly List<SNode> Preds = [];
     public int Rpo = -1;
-    public SNode? IDom;
-    public readonly List<SNode> DomChildren = [];
-    public bool LoopHeader, Merge;
 }
 
 sealed class BNode(Block b) : SNode { public readonly Block B = b; public override string ToString() => B.ToString(); }
@@ -40,7 +37,6 @@ sealed class Level
     readonly Dictionary<Block, BNode> _blocks = new();
     readonly Dictionary<Region, TNode> _tries = new();
     readonly Dictionary<Block, XNode> _exits = new();
-    public bool Irreducible;
 
     /// <summary>The level of a region: its own blocks; for a try, its blocks and not its handlers (the compound holds them).</summary>
     public Level(Region region, Block entry)
@@ -111,52 +107,5 @@ sealed class Level
         Nodes.Clear();
         Nodes.AddRange(post);
         for (int i = 0; i < Nodes.Count; i++) Nodes[i].Rpo = i;
-        // dominators (Cooper, Harvey and Kennedy)
-        Entry.IDom = Entry;
-        for (bool changed = true; changed;)
-        {
-            changed = false;
-            foreach (var n in Nodes.Skip(1))
-            {
-                SNode? d = null;
-                foreach (var p in n.Preds)
-                {
-                    if (p.IDom == null) continue;
-                    d = d == null ? p : Intersect(p, d);
-                }
-                if (d != n.IDom) { n.IDom = d; changed = true; }
-            }
-        }
-        foreach (var n in Nodes.Skip(1)) n.IDom!.DomChildren.Add(n);
-        foreach (var n in Nodes)
-        {
-            int forward = 0;
-            foreach (var p in n.Preds)
-            {
-                if (p.Rpo >= n.Rpo) { n.LoopHeader = true; if (!Dominates(n, p)) Irreducible = true; }
-                else forward++;
-            }
-            n.Merge = forward >= 2;
-        }
-        foreach (var n in Nodes) n.DomChildren.Sort((a, b) => b.Rpo.CompareTo(a.Rpo));
-    }
-
-    static SNode Intersect(SNode a, SNode b)
-    {
-        while (a != b)
-        {
-            while (a.Rpo > b.Rpo) a = a.IDom!;
-            while (b.Rpo > a.Rpo) b = b.IDom!;
-        }
-        return a;
-    }
-
-    public static bool Dominates(SNode a, SNode b)
-    {
-        for (var x = b; ; x = x.IDom!)
-        {
-            if (x == a) return true;
-            if (x.IDom == x || x.IDom == null) return false;
-        }
     }
 }

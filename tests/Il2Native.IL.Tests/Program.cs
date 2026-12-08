@@ -7,6 +7,7 @@ using Il2Native.IL.Tests;
 // exits with 70, and the error mode, which child processes inherit, turns off the hard-error and fault boxes)
 AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine($"unhandled: {e.ExceptionObject}"); Environment.Exit(70); };
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
+Il2Native.IL.Lower.IlCompiler.DefaultBackEnd = new Il2Native.Wasm.WasmTarget();
 
 if (args.Length == 3 && args[0] == "compile")
 {
@@ -123,7 +124,9 @@ static class Worker
         G("dataflow-values", ValuesDataflowChecks.Run), G("dataflow-idioms", IdiomDataflowChecks.Run), G("linq", LinqChecks.Run),
         G("needs", NeedsChecks.Run), G("reflect", ReflectChecks.Run), G("trimming", TrimWarningChecks.Run), G("sections", ModuleSectionChecks.Run),
         G("importcache", ImportCacheChecks.Run), G("cachechecks", CacheChecks.Run),
+        G("lowbackend", LowBackEndChecks.Run), G("lowpasses", LowPassesChecks.Run), G("lowmem", LowMemChecks.Run), G("lowchecks", LowChecksChecks.Run), G("lowfold", LowFoldChecks.Run),
         Late("determinism", DeterminismChecks.Run),   // (SPEC 8: against the real CoreLib)
+        Late("platform", PlatformChecks.Run),   // (SPEC 2: against the real framework)
         Late("plugins", c => { PluginChecks.Run(c); PluginFeatureChecks.Run(c); }),
     ];
     static readonly Dictionary<string, Action<Checks>> s_groups = Groups.ToDictionary(g => g.Name, g => g.Run);

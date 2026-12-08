@@ -21,6 +21,9 @@ namespace Il2Native.IL.Ir;
 static class IfConversion
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IF_CONVERSION") == "1";
+    /// <summary>IL2NATIVE_IF_CONVERSION_BREAK=1 (test switch, the rule broken): a division, which can trap, is moved before
+    /// the branch too.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_IF_CONVERSION_BREAK") == "1";
     const int MaxOps = 4;
 
     public static void Run(Body body)
@@ -55,7 +58,7 @@ static class IfConversion
     static bool IsPure(Node n) => n.Op switch
     {
         Opc.Const => IsNumber(n.Kind),
-        Opc.Bin => IsNumber(n.Kind) && !n.Ovf && (BinOp)n.Sub is not (BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn),
+        Opc.Bin => IsNumber(n.Kind) && !n.Ovf && ((BinOp)n.Sub is not (BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn) || s_break),
         Opc.Un => IsNumber(n.Kind),
         Opc.Cmp => n.Kind == VK.I32,
         Opc.Conv => IsNumber(n.Kind) && !n.Ovf,

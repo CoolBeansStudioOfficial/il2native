@@ -203,6 +203,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>Native facts are on in the dataflow engine unless IL2NATIVE_NO_NATIVE_FACTS=1.</summary>
     /// <summary>IL2NATIVE_DEVIRT_VALUES_BREAK=1 (test switch, the rule broken): a virtual call's value is its first
     /// implementation's, not every implementation's met.</summary>
+    static readonly bool s_typeObjectsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_TYPE_OBJECTS_BREAK") == "1";
     static readonly bool s_devirtValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DEVIRT_VALUES_BREAK") == "1";
     internal static readonly bool NoNativeFactsAtAll = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1";
     static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NATIVE_FACTS") != "1";
@@ -377,7 +378,8 @@ public sealed class ProgramFacts : ISccpOracle
         if (t.ContainingType is MetadataType outer)
         {
             if (PlainName(outer) is not var (ons, _, ofull)) return null;
-            return (ons, name, ofull + "+" + name);
+            // (IL2NATIVE_TYPE_OBJECTS_BREAK=1, the rule broken: a nested type's name joined with '.', not RuntimeType's '+')
+            return (ons, name, ofull + (s_typeObjectsBreak ? "." : "+") + name);
         }
         var ns = t.GetNamespace();
         return (ns.Length == 0 ? null : ns, name, ns.Length == 0 ? name : ns + "." + name);

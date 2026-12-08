@@ -24,12 +24,12 @@ namespace System
     {
         public override Encoding Encoding => Console.OutputEncoding;
 
-        public override void Write(char value) => Engine.Write((int)&value, 1);
+        public override void Write(char value) => Platform.Write((int)&value, 1);
 
         public override void Write(ReadOnlySpan<char> buffer)
         {
             if (buffer.IsEmpty) return;
-            fixed (char* p = buffer) Engine.Write((int)p, buffer.Length);
+            fixed (char* p = buffer) Platform.Write((int)p, buffer.Length);
         }
 
         public override void Write(char[] buffer, int index, int count) => Write(new ReadOnlySpan<char>(buffer, index, count));
@@ -122,7 +122,7 @@ namespace System
         static void Flush(char[] text, int n)
         {
             if (n == 0) return;
-            fixed (char* p = text) Engine.Write((int)p, n);
+            fixed (char* p = text) Platform.Write((int)p, n);
         }
     }
 }

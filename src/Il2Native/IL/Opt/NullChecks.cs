@@ -1,0 +1,330 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Native.IL.Ir;
+
+namespace Il2Native.IL.Opt;
+
+/// <summary>
+/// Section 5: a null check (call rt.nonnull v) of a value that is already known not to be null is taken out, its uses
+/// given v itself. A value is known after a check of it, on the edge of a branch that tested it (`brif v`, `v != 0`
+/// taken, `v == 0` or `eqz v` not taken: `if (x != null)`, `while (x != null)`, a check written out as `eqz v; brif;
+/// call ThrowHelpers.NullReference()`), and when it is a new object, array or string. The low stage keeps the IL's
+/// locals in variables: a variable is known while the value it holds is (a store of a known value makes it known,
+/// a store of anything else unknown; within a block a variable's read is the value last stored to it, so a check of
+/// that read makes the variable known, and every other variable that holds the same value). The facts flow forward
+/// over the blocks and hold where they hold on every path that reaches a block (the intersection over its
+/// predecessors, to a fixed point); a handler's entry starts with none, as the exception may have left its try
+/// anywhere. Nothing else changes: the check that stays is the first one on every path, so the exception is thrown
+/// where it was. IL2NATIVE_NO_NULL_CHECKS=1 turns it off (and the checks' expansion with it, Expand).
+/// </summary>
+public static class NullChecks
+{
+    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NULL_CHECKS") == "1";
+    /// <summary>IL2NATIVE_NO_NONNULL_INLINE=1: the checks left stay calls (measurement).</summary>
+    public static readonly bool NoInline = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NONNULL_INLINE") == "1";
+    /// <summary>IL2NATIVE_NONNULL_DEPTH: how many calls deep from a loop a function counts as run as often as the loop.</summary>
+    public static readonly int Depth = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_NONNULL_DEPTH"), out var d) ? d : 2;
+
+    public static bool IsCheck(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
+
+    static bool IsThrowNull(LowFunction g) => g.Name.EndsWith("Il2Native.Runtime.ThrowHelpers.NullReference()", StringComparison.Ordinal);
+
+    /// <summary>A call whose result is a new object, array or string: never null (an allocation that fails throws).</summary>
+    static bool IsAlloc(LowFunction g) => g.IsObjectAlloc || g.Sig.Results.Length == 1
+        && (g.Name.EndsWith("]Il2Native.Runtime.Rt.AllocObject(int32,int32)", StringComparison.Ordinal)
+            || g.Name.EndsWith("]Il2Native.Runtime.Rt.AllocArray(int32,int32,int32)", StringComparison.Ordinal)
+            || g.Name.EndsWith("]Il2Native.Runtime.Rt.AllocString(int32)", StringComparison.Ordinal));
+
+    /// <summary>The facts at a point: the variables and the values known not to be null.</summary>
+    sealed class Facts
+    {
+        public HashSet<int> Vars = [];
+        public HashSet<Node> Values = [];
+        public Facts Copy() => new() { Vars = [.. Vars], Values = [.. Values] };
+        public void Meet(Facts o) { Vars.IntersectWith(o.Vars); Values.IntersectWith(o.Values); }
+        public bool Same(Facts o) => Vars.SetEquals(o.Vars) && Values.SetEquals(o.Values);
+    }
+
+    /// <summary>Returns whether the function changed.</summary>
+    public static bool Run(LowFunction f)
+    {
+        if (Off || f.Body is not { } body || f.ForwardTo != null) return false;
+        bool any = false;
+        foreach (var b in body.Blocks)
+        {
+            foreach (var n in b.Code) if (IsCheck(n) || n.Op == Opc.Call && n.X is LowFunction g && IsThrowNull(g)) { any = true; break; }
+            if (any) break;
+        }
+        if (!any) return false;
+
+        // Each value's canonical value: a variable's read is the value last stored to it in its block (or the block's first
+        // read of it, which stands for what the variable held at the block's start), a check's result is the value checked.
+        // These hold in SSA wherever the node is defined, whatever the flow, so they are found once.
+        var canon = new Dictionary<Node, Node>();
+        Node Canon(Node n) => canon.TryGetValue(n, out var c) ? c : n;
+        // each block's variables at its end, by the value they hold (only those its code reads or stores)
+        var holdsAtEnd = new Dictionary<Block, Dictionary<int, Node>>();
+        // each block's first read of each variable (the value the variable held at its start)
+        var entryRead = new Dictionary<Block, Dictionary<int, Node>>();
+        foreach (var b in body.Blocks)
+        {
+            var holds = new Dictionary<int, Node>();
+            var first = new Dictionary<int, Node>();
+            foreach (var n in b.Code)
+            {
+                if (n.Op == Opc.VarLd)
+                {
+                    int x = (int)n.I;
+                    if (holds.TryGetValue(x, out var h)) canon[n] = h;
+                    else { holds[x] = n; first[x] = n; }
+                }
+                else if (n.Op == Opc.VarSt) holds[(int)n.I] = Canon(n.A[0]);
+                else if (IsCheck(n)) canon[n] = Canon(n.A[0]);
+            }
+            holdsAtEnd[b] = holds;
+            entryRead[b] = first;
+        }
+
+        var order = ReversePostOrder(body);
+        var rank = new Dictionary<Block, int>();
+        for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
+        // (null: not reached yet, every fact; the fixed point from there is the facts that hold on every path)
+        var outs = new Dictionary<Block, Facts?>();
+        var dead = new HashSet<Block>();
+
+        Facts In(Block b)
+        {
+            if (b == body.Blocks[0] || b.Preds.Count == 0 || b.Region.IsHandler && b.Region.Entry == b) return new Facts();
+            Facts? r = null;
+            foreach (var p in b.Preds)
+            {
+                if (!outs.TryGetValue(p, out var po) || po == null || dead.Contains(p)) continue;
+                var e = po.Copy();
+                EdgeFact(p, b, e);
+                if (r == null) r = e; else r.Meet(e);
+            }
+            return r ?? new Facts();
+        }
+
+        // what the branch at the end of p says on the edge to s: the value it tested is not null there
+        void EdgeFact(Block p, Block s, Facts e)
+        {
+            if (p.Term is not { Op: Opc.BrIf } t || p.Succs.Count != 2 || p.Succs[0] == p.Succs[1]) return;
+            bool taken = p.Succs[0] == s;
+            var c = Canon(t.A[0]);
+            Node? known = null;
+            if (taken) known = c;
+            if (c is { Op: Opc.Lo, L: LOp.I32Eqz } && !taken) known = Canon(c.A[0]);
+            else if (c is { Op: Opc.Lo, L: LOp.I32Ne } && taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : null;
+            else if (c is { Op: Opc.Lo, L: LOp.I32Eq } && !taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : null;
+            if (known == null) return;
+            if (known.Op != Opc.VarLd) e.Values.Add(known);
+            foreach (var (x, v) in holdsAtEnd[p]) if (v == known) e.Vars.Add(x);
+        }
+
+        // the block's code over the facts at its start; check: each check met, and whether its value was known
+        Facts Transfer(Block b, Facts facts, Action<Node, bool>? check, Action<bool>? written, out bool noReturn)
+        {
+            noReturn = false;
+            var known = facts.Values;
+            foreach (var (x, n) in entryRead[b]) if (facts.Vars.Contains(x)) known.Add(n);
+            foreach (var n in b.Code)
+            {
+                if (IsCheck(n))
+                {
+                    var c = Canon(n.A[0]);
+                    bool k = known.Contains(c) || c is { Op: Opc.Const, X: null } && c.I != 0;
+                    check?.Invoke(n, k);
+                    known.Add(c);
+                }
+                else if (n.Op == Opc.Call && n.X is LowFunction g)
+                {
+                    if (IsAlloc(g)) known.Add(n);
+                    else if (IsThrowNull(g)) noReturn = true;
+                }
+            }
+            // (a check written out, `eqz v; brif` to a block that throws NullReferenceException: whether v is known)
+            if (written != null && b.Term is { Op: Opc.BrIf } t && b.Succs.Count == 2 && b.Succs[0] != b.Succs[1]
+                && Canon(t.A[0]) is { Op: Opc.Lo, L: LOp.I32Eqz } z && ThrowsNull(b.Succs[0]))
+            {
+                var v = Canon(z.A[0]);
+                written(known.Contains(v) || v is { Op: Opc.Const, X: null } && v.I != 0);
+            }
+            // a variable is known at the end when the value it holds is; one the block does not touch keeps its fact
+            var vars = new HashSet<int>();
+            var holds = holdsAtEnd[b];
+            foreach (int x in facts.Vars) if (!holds.ContainsKey(x)) vars.Add(x);
+            foreach (var (x, v) in holds) if (known.Contains(v)) vars.Add(x);
+            // (a variable's read stands for the variable in its own block only: after it, the variable's fact does)
+            known.RemoveWhere(n => n.Op == Opc.VarLd);
+            return new Facts { Vars = vars, Values = known };
+        }
+
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            foreach (var b in order)
+            {
+                var o = Transfer(b, In(b), null, null, out bool noReturn);
+                if (noReturn) { if (dead.Add(b)) changed = true; }
+                if (!outs.TryGetValue(b, out var old) || old == null || !old.Same(o)) { outs[b] = o; changed = true; }
+            }
+        }
+
+        var remove = new Dictionary<Node, Node>();
+        var folds = new List<Block>();
+        foreach (var b in order)
+        {
+            // (a check written out of a value known here: the branch goes)
+            Transfer(b, In(b), (n, k) => { if (k) remove[n] = n.A[0]; }, k => { if (k) folds.Add(b); }, out _);
+        }
+        if (remove.Count == 0 && folds.Count == 0) return false;
+        foreach (var b in body.Blocks) b.Code.RemoveAll(remove.ContainsKey);
+        Graph.ReplaceUses(body, remove);
+        foreach (var b in folds)
+        {
+            var t = b.Term!;
+            Graph.SetTerminator(b, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = t.Pos, Scope = t.Scope }, b.Succs[1]);
+        }
+        if (folds.Count > 0) Graph.Simplify(body);
+        Graph.RemoveDead(body);
+        return true;
+    }
+
+    static bool Zero(Node n) => n is { Op: Opc.Const, X: null, I: 0 };
+
+    /// <summary>A block that throws NullReferenceException: it calls the helper first (its other code comes after, never
+    /// run).</summary>
+    static bool ThrowsNull(Block b) => b.Preds.Count == 1 && b.Code.Count > 0 && b.Code[0] is { Op: Opc.Call, X: LowFunction g } && IsThrowNull(g);
+
+    /// <summary>The blocks in reverse post-order from the entry, then from each handler's entry.</summary>
+    internal static List<Block> ReversePostOrder(Body body)
+    {
+        var post = new List<Block>();
+        var seen = new HashSet<Block>();
+        var stack = new Stack<(Block, int)>();
+        void Walk(Block root)
+        {
+            if (!seen.Add(root)) return;
+            stack.Push((root, 0));
+            while (stack.Count > 0)
+            {
+                var (b, i) = stack.Pop();
+                if (i < b.Succs.Count)
+                {
+                    stack.Push((b, i + 1));
+                    if (seen.Add(b.Succs[i])) stack.Push((b.Succs[i], 0));
+                }
+                else post.Add(b);
+            }
+        }
+        // (handlers are entered by exceptions, not edges: each handler's entry is a root of its own, after the code
+        // that can reach it)
+        var roots = new List<Block> { body.Blocks[0] };
+        foreach (var r in body.Regions) if (r.IsHandler && r.Entry != null) roots.Add(r.Entry);
+        var order = new List<Block>();
+        foreach (var root in roots)
+        {
+            post.Clear();
+            Walk(root);
+            post.Reverse();
+            order.AddRange(post);
+        }
+        return order;
+    }
+
+    // ------------------------------------------------------------------ the checks written out
+
+    /// <summary>Each remaining check by call (rt.nonnull) written out: `eqz v; brif` to a block that calls
+    /// ThrowHelpers.NullReference(), the check's uses given v, inside loops (whole: everywhere). The engine's tier that
+    /// runs the module as written makes every call a call; a branch on a value already in a register is far cheaper. The
+    /// exception is thrown in the same frame as before (rt.nonnull's own frame is hidden in traces), so the trace is the
+    /// same. Only inside loops, where the time is: a check run once is a call of three bytes instead of nine, and
+    /// Console.WriteLine(42) has a size to keep. Returns whether the function changed.</summary>
+    public static bool Expand(LowFunction f, LowFunction throwNull, bool whole = false)
+    {
+        if (f.Body is not { } body || f.ForwardTo != null || f.Name == "rt.nonnull") return false;
+        HashSet<Block>? inLoop = null;
+        if (!whole)
+        {
+            bool has = false;
+            foreach (var b in body.Blocks) { foreach (var n in b.Code) if (IsCheck(n)) { has = true; break; } if (has) break; }
+            if (!has) return false;
+            inLoop = Graph.LoopBlocks(body);
+        }
+        bool changed = false;
+        var repl = new Dictionary<Node, Node>();
+        // (the list grows as blocks split: the new blocks are visited in turn, for the checks after the first)
+        for (int bi = 0; bi < body.Blocks.Count; bi++)
+        {
+            var b = body.Blocks[bi];
+            if (inLoop != null && !inLoop.Contains(b)) continue;
+            int i = b.Code.FindIndex(IsCheck);
+            if (i < 0) continue;
+            var n = b.Code[i];
+            var v = n.A[0];
+            var rest = Graph.SplitAfter(body, b, i);
+            if (inLoop != null) inLoop.Add(rest);
+            b.Code.RemoveAt(b.Code.Count - 1); // (the fall into the rest)
+            b.Code.RemoveAt(i);                // (the call)
+            b.Succs.Clear();
+            rest.Preds.Remove(b);
+            var thrower = Graph.NewBlock(body, b.Region);
+            thrower.Code.Add(new Node { Op = Opc.Call, Kind = VK.Void, X = throwNull, Block = thrower, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope });
+            thrower.Code.Add(new Node { Op = Opc.Unreachable, Kind = VK.Void, Block = thrower, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope });
+            var eqz = new Node { Op = Opc.Lo, L = LOp.I32Eqz, Kind = VK.I32, A = [v], Block = b, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
+            b.Code.Add(eqz);
+            Graph.SetTerminator(b, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [eqz], Id = body.NextId(), Pos = n.Pos, Scope = n.Scope }, thrower, rest);
+            repl[n] = v;
+            changed = true;
+        }
+        Graph.ReplaceUses(body, repl);
+        return changed;
+    }
+
+    /// <summary>The functions a loop calls, and the functions they call, to the depth given (each call in a loop's body:
+    /// what runs as often as the loop does).</summary>
+    public static HashSet<LowFunction> CalledFromLoops(IEnumerable<LowFunction> fns, int depth)
+    {
+        var hot = new HashSet<LowFunction>();
+        var frontier = new List<LowFunction>();
+        foreach (var f in fns)
+        {
+            if (f.Body == null || f.ForwardTo != null) continue;
+            HashSet<Block>? loops = null;
+            foreach (var b in f.Body.Blocks)
+                foreach (var n in b.Code)
+                    if (n.Op == Opc.Call && n.X is LowFunction g && Target(g) is { } t && (loops ??= Graph.LoopBlocks(f.Body)).Contains(b) && hot.Add(t)) frontier.Add(t);
+        }
+        for (int d = 1; d < depth && frontier.Count > 0; d++)
+        {
+            var next = new List<LowFunction>();
+            foreach (var f in frontier)
+                foreach (var n in f.Body!.Nodes())
+                    if (n.Op == Opc.Call && n.X is LowFunction g && Target(g) is { } t && hot.Add(t)) next.Add(t);
+            frontier = next;
+        }
+        return hot;
+    }
+
+    /// <summary>The function a call runs (a forwarder's target), or null for an import.</summary>
+    static LowFunction? Target(LowFunction g)
+    {
+        for (int guard = 0; g.ForwardTo != null && guard < 64; guard++) g = g.ForwardTo;
+        return g.Body != null ? g : null;
+    }
+
+    /// <summary>Every function's checks written out where they run often: in loops, and in all of a function that loops
+    /// call (to IL2NATIVE_NONNULL_DEPTH calls deep), a generic family's members alike (one hot, all, so that they stay one
+    /// body: ShareConstants).</summary>
+    public static void ExpandAll(LowModule m)
+    {
+        if (Off || NoInline || m.Functions.FirstOrDefault(f => f.Name.EndsWith("Il2Native.Runtime.ThrowHelpers.NullReference()", StringComparison.Ordinal) && f.Sig.Params.Length == 0) is not { } thr) return;
+        var hot = CalledFromLoops(m.Functions, Depth);
+        var families = hot.Where(f => f.Family != null).Select(f => f.Family!).ToHashSet();
+        if (families.Count > 0) foreach (var f in m.Functions) if (f.Family != null && families.Contains(f.Family) && f.Body != null) hot.Add(f);
+        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) Expand(f, thr, hot.Contains(f));
+    }
+}

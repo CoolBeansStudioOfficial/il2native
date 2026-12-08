@@ -24,6 +24,9 @@ public static class ResourceStrings
 {
     /// <summary>IL2NATIVE_NO_SR_FOLD=1 (settable: the tests turn the rule off and on in one process).</summary>
     public static bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SR_FOLD") == "1";
+    /// <summary>IL2NATIVE_SR_FOLD_BREAK=1 (test switch, the rule broken): a key the resources have folds to the key itself,
+    /// not its string.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_SR_FOLD_BREAK") == "1";
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, Substitutions> s_subs = new();
     static readonly Dictionary<EcmaModule, Dictionary<string, string>?> s_tables = new();
     static readonly object s_lock = new();
@@ -44,7 +47,7 @@ public static class ResourceStrings
         lock (s_lock)
         {
             if (!s_tables.TryGetValue(module, out var table)) s_tables[module] = table = Load(module, t);
-            return table != null && table.TryGetValue(key, out var v) ? v : null;
+            return table != null && table.TryGetValue(key, out var v) ? (s_break ? key : v) : null;
         }
     }
 

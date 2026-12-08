@@ -6,13 +6,11 @@ internal static partial class Interop
 {
     internal static partial class Sys
     {
-        [Import("il2native", "host_name")] private static unsafe extern int HostNameImport(byte* buffer, int size);
-
         private static unsafe partial int GetHostName(byte* name, int nameLength)
         {
-            int n = HostNameImport(null, 0);
+            int n = Platform.Env.HostName(null, 0);
             if (n < 0 || n >= nameLength) return -1;
-            HostNameImport(name, nameLength);
+            Platform.Env.HostName(name, nameLength);
             name[n] = 0;
             return 0;
         }

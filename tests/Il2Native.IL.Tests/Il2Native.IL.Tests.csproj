@@ -5,7 +5,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Il2Native/IL/Il2Native.IL.csproj" />
+    <ProjectReference Include="../../src/Il2Native/Driver/Il2Native.Driver.csproj" />
     <!-- the Invisible API sample's plugin (samples/invisible-api; PluginChecks.cs) -->
     <Compile Include="../../samples/invisible-api/Plugin/*.cs" />
     <!-- the stub CoreLib and the test programs are compiled by the tests (Roslyn), not into them -->

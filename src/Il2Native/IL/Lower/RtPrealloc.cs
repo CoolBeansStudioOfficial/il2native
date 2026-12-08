@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using Il2Native.IL.Types;
 using Il2Native.IL.Ir;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;

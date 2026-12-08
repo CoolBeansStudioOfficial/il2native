@@ -21,7 +21,7 @@ static class IdSwitchChecks
         (string Name, int[][] Cases, bool? Force)[] sw = [("long", longCases, null), ("short", shortCases, null),
             ("long_chain", longCases, false), ("long_table", longCases, true), ("short_table", shortCases, true),
             ("sparse", sparseCases, null), ("sparse_chain", sparseCases, false)];
-        var bytes = IlCompiler.IdSwitchProbe(sw, out var tables);
+        var bytes = Il2Native.Wasm.WasmBackEnd.Compile(IlCompiler.IdSwitchProbe(sw, out var tables), new Il2Native.Wasm.WasmOptions { Optimize = false }).Bytes;
         if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_ID_SWITCH") != "1" && Environment.GetEnvironmentVariable("IL2NATIVE_ID_SWITCH_ALWAYS") != "1")
         {
             c.True("by the rule, a long chain becomes a br_table", tables[0]);

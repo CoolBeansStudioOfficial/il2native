@@ -44,37 +44,15 @@ namespace System.Net.WebSockets
 {
     internal static unsafe partial class BrowserInterop
     {
-        static class Host
-        {
-            /// <summary>new WebSocket(uri, protocols) (protocols: a string block, null for none) whose receive status
-            /// (count, type, end of message) the host writes at status: its handle, or minus the length of the error
-            /// the constructor threw plus 1 (its text in err).</summary>
-            [Import("il2native", "ws_create")] public static extern int Create(char* uri, int uriLength, char* protocols, int protocolsLength, int* status, char* err, int errSize);
-            [Import("il2native", "ws_state")] public static extern int State(int ws);
-            [Import("il2native", "ws_open")] public static extern int Open(int ws, int op);
-            [Import("il2native", "ws_send")] public static extern int Send(int ws, int op, byte* buffer, int length, int messageType, int endOfMessage);
-            [Import("il2native", "ws_receive")] public static extern int Receive(int ws, int op, byte* buffer, int length);
-            /// <summary>(reason: null when reasonLength is -1; minus 1 + the length of what close threw, in err)</summary>
-            [Import("il2native", "ws_close")] public static extern int Close(int ws, int op, int code, char* reason, int reasonLength, int waitForCloseReceived, char* err, int errSize);
-            [Import("il2native", "ws_abort")] public static extern void Abort(int ws);
-            /// <summary>The socket's protocol into the buffer: its length (-1: none).</summary>
-            [Import("il2native", "ws_protocol")] public static extern int Protocol(int ws, char* buffer, int size);
-            /// <summary>The close code received, -1 before the close.</summary>
-            [Import("il2native", "ws_close_status")] public static extern int CloseStatus(int ws);
-            /// <summary>The close reason received into the buffer: its length, -1 before the close.</summary>
-            [Import("il2native", "ws_close_description")] public static extern int CloseDescription(int ws, char* buffer, int size);
-            [Import("il2native", "ws_release")] public static extern void Release(int ws);
-        }
-
-        internal static void Release(int handle) => Host.Release(handle);
+        internal static void Release(int handle) => Platform.WebSocket.Release(handle);
 
         static string? Text(int ws, bool description)
         {
-            int n = description ? Host.CloseDescription(ws, null, 0) : Host.Protocol(ws, null, 0);
+            int n = description ? Platform.WebSocket.CloseDescription(ws, null, 0) : Platform.WebSocket.Protocol(ws, null, 0);
             if (n < 0) return null;
             if (n == 0) return "";
             var s = new string('\0', n);
-            fixed (char* p = s) { if (description) Host.CloseDescription(ws, p, n); else Host.Protocol(ws, p, n); }
+            fixed (char* p = s) { if (description) Platform.WebSocket.CloseDescription(ws, p, n); else Platform.WebSocket.Protocol(ws, p, n); }
             return s;
         }
 
@@ -93,7 +71,7 @@ namespace System.Net.WebSockets
             {
                 return null;
             }
-            int status = Host.CloseStatus(webSocket.Handle);
+            int status = Platform.WebSocket.CloseStatus(webSocket.Handle);
             if (status < 0)
             {
                 return null;
@@ -120,7 +98,7 @@ namespace System.Net.WebSockets
             return WebSocketGetState(webSocket);
         }
 
-        public static int WebSocketGetState(JSObject webSocket) => Host.State(webSocket.Handle);
+        public static int WebSocketGetState(JSObject webSocket) => Platform.WebSocket.State(webSocket.Handle);
 
         public static JSObject WebSocketCreate(string uri, string?[]? subProtocols, IntPtr responseStatusPtr)
         {
@@ -138,7 +116,7 @@ namespace System.Net.WebSockets
             char* err = stackalloc char[ErrSize];
             int h;
             fixed (char* u = uri) fixed (char* b = block)
-                h = Host.Create(u, uri.Length, b, block?.Length ?? -1, (int*)responseStatusPtr, err, ErrSize);
+                h = Platform.WebSocket.Create(u, uri.Length, b, block?.Length ?? -1, (int*)responseStatusPtr, err, ErrSize);
             if (h < 0) throw new JSException(new string(err, 0, Math.Min(-h - 1, ErrSize)));
             return new JSObject(h);
         }
@@ -164,14 +142,14 @@ namespace System.Net.WebSockets
         public static Task WebSocketOpen(JSObject webSocket)
         {
             int op = Begin(out var task);
-            Host.Open(webSocket.Handle, op);
+            Platform.WebSocket.Open(webSocket.Handle, op);
             return task;
         }
 
         public static Task? WebSocketSend(JSObject webSocket, IntPtr bufferPtr, int bufferLength, int messageType, bool endOfMessage)
         {
             int op = Begin(out var task);
-            return Promise(op, Host.Send(webSocket.Handle, op, (byte*)bufferPtr, bufferLength, messageType, endOfMessage ? 1 : 0), task);
+            return Promise(op, Platform.WebSocket.Send(webSocket.Handle, op, (byte*)bufferPtr, bufferLength, messageType, endOfMessage ? 1 : 0), task);
         }
 
         public static unsafe Task? UnsafeSend(JSObject jsWs, MemoryHandle pinBuffer, int length, WebSocketMessageType messageType, bool endOfMessage)
@@ -182,7 +160,7 @@ namespace System.Net.WebSockets
         public static Task? WebSocketReceive(JSObject webSocket, IntPtr bufferPtr, int bufferLength)
         {
             int op = Begin(out var task);
-            return Promise(op, Host.Receive(webSocket.Handle, op, (byte*)bufferPtr, bufferLength), task);
+            return Promise(op, Platform.WebSocket.Receive(webSocket.Handle, op, (byte*)bufferPtr, bufferLength), task);
         }
 
         public static unsafe Task? ReceiveUnsafe(JSObject jsWs, MemoryHandle pinBuffer, int length)
@@ -196,7 +174,7 @@ namespace System.Net.WebSockets
             const int ErrSize = 1024;
             char* err = stackalloc char[ErrSize];
             int started;
-            fixed (char* r = reason) started = Host.Close(webSocket.Handle, op, code, r, reason?.Length ?? -1, waitForCloseReceived ? 1 : 0, err, ErrSize);
+            fixed (char* r = reason) started = Platform.WebSocket.Close(webSocket.Handle, op, code, r, reason?.Length ?? -1, waitForCloseReceived ? 1 : 0, err, ErrSize);
             if (started < 0)
             {
                 HostOps.Forget(op);
@@ -205,6 +183,6 @@ namespace System.Net.WebSockets
             return Promise(op, started, task);
         }
 
-        public static void WebSocketAbort(JSObject webSocket) => Host.Abort(webSocket.Handle);
+        public static void WebSocketAbort(JSObject webSocket) => Platform.WebSocket.Abort(webSocket.Handle);
     }
 }

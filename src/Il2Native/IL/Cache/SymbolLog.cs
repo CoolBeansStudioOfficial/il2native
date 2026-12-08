@@ -4,8 +4,9 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Cache;
 
@@ -17,10 +18,10 @@ namespace Il2Native.IL.Cache;
 /// <item>buffer false: every request goes to <c>inner</c> at once and is also recorded (the cache's log).</item>
 /// <item>buffer true: nothing reaches <c>inner</c> but <see cref="At"/>, <see cref="Data"/> (a read of data made before
 /// the waves: inner must answer it from any thread) and nothing else. A function request returns a stand-in
-/// WasmFunction per request; a type id a stand-in id (a TypeIdRef of a negative number, emitted with
-/// Emitter.Tid); a table slot a negative slot (emitted with Emitter.I32Fn: the Instr's Ref is the function); a position
+/// LowFunction per request; a type id a stand-in id (a TypeIdRef of a negative number, emitted with
+/// LowBuilder.Tid); a table slot a negative slot (emitted with LowBuilder.I32Fn: the Instr's Ref is the function); a position
 /// a number below -1 (Instr.Pos: -1 is "none"); an inline scope a negative number (Instr.Inl: 0 is "none"); an address
-/// a stand-in IAddress whose Address throws; a global a stand-in WasmGlobal; OwnFunction a new function of its own
+/// a stand-in IAddress whose Address throws; a global a stand-in LowGlobal; OwnFunction a new function of its own
 /// (lowering fills it; Patch moves its content into the one the target makes).</item>
 /// <item><see cref="ApplyTo"/>: replays every request and note to the target in the order they were made, exactly the
 /// calls the serial loop would have made at that point (nothing is merged: whether the target makes a symbol once or
@@ -34,7 +35,7 @@ namespace Il2Native.IL.Cache;
 /// </list>
 /// One log serves one method's lowering on one thread; ApplyTo and Patch run on the driver's thread. Nothing in it is
 /// static but TypeIdRef.Of (a concurrent table).</summary>
-internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Native.Wasm.WasmModule.IWaveRoute
+internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Native.IL.Ir.LowModule.IWaveRoute
 {
     enum R : byte
     {
@@ -73,8 +74,8 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
     readonly ISymbols _inner = inner;
     readonly bool _buffer = buffer;
     readonly List<Req> _reqs = [];
-    readonly Dictionary<WasmFunction, int> _fnStandIns = new(ReferenceEqualityComparer.Instance);
-    readonly Dictionary<WasmGlobal, int> _globalStandIns = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<LowFunction, int> _fnStandIns = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<LowGlobal, int> _globalStandIns = new(ReferenceEqualityComparer.Instance);
     readonly Dictionary<int, int> _typeIdStandIns = [], _slotStandIns = [], _posStandIns = [], _inlStandIns = [];
     readonly List<int> _own = [];
     bool _applied;
@@ -86,24 +87,24 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
     public MethodDesc? At => _inner.At;
 
     // ---- the requests
-    public WasmFunction Function(MethodDesc m) => (WasmFunction)Ask(R.Function, [m], () => _inner.Function(m), _buffer ? PeekFunction?.Invoke(m) : null)!;
-    public WasmFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v) => (WasmFunction)Ask(R.Variant, [m, v], () => _inner.Variant(m, v), _buffer ? PeekVariant?.Invoke(m, v) : null)!;
+    public LowFunction Function(MethodDesc m) => (LowFunction)Ask(R.Function, [m], () => _inner.Function(m), _buffer ? PeekFunction?.Invoke(m) : null)!;
+    public LowFunction Variant(MethodDesc m, Il2Native.IL.Memory.Variant v) => (LowFunction)Ask(R.Variant, [m, v], () => _inner.Variant(m, v), _buffer ? PeekVariant?.Invoke(m, v) : null)!;
 
     /// <summary>Buffering only (F2, Lower/ParallelLowering.cs): the function a Function request will be answered with when
     /// it exists already (null: not yet). The request is still recorded and replayed in order (the maker's side effects
     /// stay the serial loop's); only the body gets the real object at once instead of a stand-in, so lowering that reads
     /// it (its type, a guard's parameter count) reads the real one. ApplyTo checks that the replay answers the same.</summary>
-    public Func<MethodDesc, WasmFunction?>? PeekFunction { get; init; }
+    public Func<MethodDesc, LowFunction?>? PeekFunction { get; init; }
     /// <summary>As <see cref="PeekFunction"/>, for Variant requests.</summary>
-    public Func<MethodDesc, Il2Native.IL.Memory.Variant, WasmFunction?>? PeekVariant { get; init; }
-    public WasmFunction Dispatch(MethodDesc slot) => (WasmFunction)Ask(R.Dispatch, [slot], () => _inner.Dispatch(slot))!;
-    public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => (WasmFunction)Ask(R.GuardFallback, [slot, tested.Clone()], () => _inner.GuardFallback(slot, tested))!;
-    public WasmFunction Generated(SymbolKey key) => (WasmFunction)Ask(R.Generated, [key], () => _inner.Generated(key))!;
-    public WasmFunction OwnFunction(string name, FuncType type)
+    public Func<MethodDesc, Il2Native.IL.Memory.Variant, LowFunction?>? PeekVariant { get; init; }
+    public LowFunction Dispatch(MethodDesc slot) => (LowFunction)Ask(R.Dispatch, [slot], () => _inner.Dispatch(slot))!;
+    public LowFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => (LowFunction)Ask(R.GuardFallback, [slot, tested.Clone()], () => _inner.GuardFallback(slot, tested))!;
+    public LowFunction Generated(SymbolKey key) => (LowFunction)Ask(R.Generated, [key], () => _inner.Generated(key))!;
+    public LowFunction OwnFunction(string name, LowSig type)
     {
-        if (!_buffer) return (WasmFunction)Ask(R.OwnFunction, [name, type], () => _inner.OwnFunction(name, type))!;
+        if (!_buffer) return (LowFunction)Ask(R.OwnFunction, [name, type], () => _inner.OwnFunction(name, type))!;
         // (lowering fills this one; Patch moves its content into the one the target makes)
-        var f = new WasmFunction(name, type);
+        var f = new LowFunction(name, type);
         int i = Add(R.OwnFunction, [name, type], f);
         _fnStandIns[f] = i;
         _own.Add(i);
@@ -114,7 +115,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
     public IAddress Literal(string s) => (IAddress)Ask(R.Literal, [s], () => _inner.Literal(s))!;
     public IAddress StaticAddress(TypeDesc owner, int block) => (IAddress)Ask(R.StaticAddress, [owner, block], () => _inner.StaticAddress(owner, block))!;
     /// <summary>A static field's address (IStaticFields): one stand-in per field in this log, as the compiler keeps one
-    /// object per field (Wasm/StaticLoads.cs knows a slot by its object).</summary>
+    /// object per field (IL/Opt/StaticLoads.cs knows a slot by its object).</summary>
     public IAddress StaticField(FieldDesc f)
     {
         if (_staticFields.TryGetValue(f, out var a)) return a;
@@ -123,12 +124,12 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
     readonly Dictionary<FieldDesc, IAddress> _staticFields = new();
     /// <summary>Not recorded and never buffered: data the compiler made before lowering, read as it is (null: none).</summary>
     public IAddress? Data(SymbolKey key) => _inner.Data(key);
-    public WasmGlobal Global(SymbolKey key) => (WasmGlobal)Ask(R.Global, [key], () => _inner.Global(key))!;
-    public int TableSlot(WasmFunction f) => (int)Ask(R.TableSlot, [f], () => _inner.TableSlot(f))!;
+    public LowGlobal Global(SymbolKey key) => (LowGlobal)Ask(R.Global, [key], () => _inner.Global(key))!;
+    public int TableSlot(LowFunction f) => (int)Ask(R.TableSlot, [f], () => _inner.TableSlot(f))!;
     public IAddress LinkSite(string description) => (IAddress)Ask(R.LinkSite, [description], () => _inner.LinkSite(description))!;
-    public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)> clauses)
+    public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, LowFunction? Filter, bool OnePass)> clauses)
     {
-        var copy = new List<(TypeDesc?, WasmFunction?, bool)>(clauses);
+        var copy = new List<(TypeDesc?, LowFunction?, bool)>(clauses);
         return (IAddress)Ask(R.EhSite, [copy], () => _inner.EhSite(clauses))!;
     }
     public int Position(MethodDesc m, int ilOffset) => (int)Ask(R.Position, [m, ilOffset], () => _inner.Position(m, ilOffset))!;
@@ -170,17 +171,17 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
         return _reqs.Count - 1;
     }
 
-    WasmFunction NewFunctionStandIn(int i)
+    LowFunction NewFunctionStandIn(int i)
     {
         // (its type is unknown until ApplyTo: an empty one, so a reader fails visibly rather than with a plausible value)
-        var f = new WasmFunction("\u2039stand-in #" + i + "\u203a", new FuncType([], []));
+        var f = new LowFunction("\u2039stand-in #" + i + "\u203a", new LowSig([], []));
         _fnStandIns[f] = i;
         return f;
     }
 
-    WasmGlobal NewGlobalStandIn(int i)
+    LowGlobal NewGlobalStandIn(int i)
     {
-        var g = new WasmGlobal("‹stand-in #" + i + "›", ValType.I32, false, 0);
+        var g = new LowGlobal("‹stand-in #" + i + "›", VK.I32, false, 0);
         _globalStandIns[g] = i;
         return g;
     }
@@ -195,7 +196,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
 
     /// <summary>The stand-in function this log answered with, if <paramref name="f"/> is one (a guard's sanity check reads
     /// a function's type, which a stand-in does not have yet).</summary>
-    public bool IsStandIn(WasmFunction f) => _buffer && _fnStandIns.ContainsKey(f);
+    public bool IsStandIn(LowFunction f) => _buffer && _fnStandIns.ContainsKey(f);
 
     // ---- after the wave
     /// <summary>Replays the requests to <paramref name="target"/> in the order they were made and keeps the answers.
@@ -232,19 +233,19 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
             case R.Dispatch: return t.Dispatch((MethodDesc)a[0]!);
             case R.GuardFallback: return t.GuardFallback((MethodDesc)a[0]!, (TypeDesc[])a[1]!);
             case R.Generated: return t.Generated((SymbolKey)a[0]!);
-            case R.OwnFunction: return t.OwnFunction((string)a[0]!, (FuncType)a[1]!);
+            case R.OwnFunction: return t.OwnFunction((string)a[0]!, (LowSig)a[1]!);
             case R.TypeId: return t.TypeId((TypeDesc)a[0]!);
             case R.Constructed: t.Constructed((TypeDesc)a[0]!); return null;
             case R.Literal: return t.Literal((string)a[0]!);
             case R.StaticAddress: return t.StaticAddress((TypeDesc)a[0]!, (int)a[1]!);
             case R.StaticField: return ((IStaticFields)t).StaticField((FieldDesc)a[0]!);
             case R.Global: return t.Global((SymbolKey)a[0]!);
-            case R.TableSlot: return t.TableSlot(Real((WasmFunction)a[0]!));
+            case R.TableSlot: return t.TableSlot(Real((LowFunction)a[0]!));
             case R.LinkSite: return t.LinkSite((string)a[0]!);
             case R.EhSite:
             {
-                var cs = (List<(TypeDesc?, WasmFunction?, bool)>)a[0]!;
-                var real = new List<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)>(cs.Count);
+                var cs = (List<(TypeDesc?, LowFunction?, bool)>)a[0]!;
+                var real = new List<(TypeDesc? Type, LowFunction? Filter, bool OnePass)>(cs.Count);
                 foreach (var (ty, fi, op) in cs) real.Add((ty, fi is null ? null : Real(fi), op));
                 return t.EhSite(real);
             }
@@ -264,7 +265,7 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
         return q.Answer;
     }
 
-    WasmFunction Real(WasmFunction f) => _buffer && _fnStandIns.TryGetValue(f, out int i) ? (WasmFunction)Answer(i)! : f;
+    LowFunction Real(LowFunction f) => _buffer && _fnStandIns.TryGetValue(f, out int i) ? (LowFunction)Answer(i)! : f;
 
     /// <summary>A note's argument with its stand-ins replaced (a tuple's items too: StableStatic's (fn, field, slot)).</summary>
     object? RealArg(object? a)
@@ -272,8 +273,8 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
         switch (a)
         {
             case null: return null;
-            case WasmFunction f: return Real(f);
-            case WasmGlobal g when _globalStandIns.TryGetValue(g, out int gi): return Answer(gi);
+            case LowFunction f: return Real(f);
+            case LowGlobal g when _globalStandIns.TryGetValue(g, out int gi): return Answer(gi);
             case StandInAddress s: return AddressAnswer(s);
             case ITuple t when a.GetType().IsValueType:
             {
@@ -294,78 +295,77 @@ internal sealed class SymbolLog(ISymbols inner, bool buffer) : ISymbols, Il2Nati
 
     /// <summary>Rewrites the stand-ins in the function the method filled and in its OwnFunctions, then moves each
     /// OwnFunction's content into the function the target made for it. Call after <see cref="ApplyTo"/>.</summary>
-    public void Patch(WasmFunction f)
+    public void Patch(LowFunction f)
     {
         if (!_buffer) return;
         if (!_applied) throw new InvalidOperationException("Patch before ApplyTo");
         PatchBody(f);
         foreach (int i in _own)
         {
-            var mine = (WasmFunction)_reqs[i].StandIn!;
-            var real = (WasmFunction)_reqs[i].Answer!;
+            var mine = (LowFunction)_reqs[i].StandIn!;
+            var real = (LowFunction)_reqs[i].Answer!;
             PatchBody(mine);
             MoveContent(mine, real);
         }
     }
 
-    void PatchBody(WasmFunction f)
+    void PatchBody(LowFunction f)
     {
-        var body = f.Body;
-        for (int k = 0; k < body.Count; k++)
+        if (f.Body == null) { if (f.ForwardTo is { } fw) f.ForwardTo = Real(fw); return; }
+        int k = -1;
+        foreach (var ins in f.Body.Nodes())
         {
-            var ins = body[k];
-            switch (ins.Ref)
+            k++;
+            switch (ins.X)
             {
-                case WasmFunction w:
+                case LowFunction w:
                 {
                     var real = Real(w);
-                    // (a table constant: Emitter.I32Fn's immediate is the slot, marked by the function in Ref)
-                    if (ins.Op == Op.I32Const && ins.Imm < 0)
+                    // (a table constant: LowBuilder.I32Fn's immediate is the slot, marked by the function in Ref)
+                    if (ins.Op == Opc.Const && ins.I < 0)
                     {
-                        if (!_slotStandIns.TryGetValue((int)ins.Imm, out int si)) throw Unmarked(f, k, "table slot " + ins.Imm);
-                        ins.Imm = (int)Answer(si)!;
+                        if (!_slotStandIns.TryGetValue((int)ins.I, out int si)) throw Unmarked(f, k, "table slot " + ins.I);
+                        ins.I = (int)Answer(si)!;
                     }
-                    ins.Ref = real;
+                    ins.X = real;
                     break;
                 }
-                case WasmGlobal g when _globalStandIns.TryGetValue(g, out int gi): ins.Ref = Answer(gi); break;
-                case StandInAddress s: ins.Ref = AddressAnswer(s); break;
+                case LowGlobal g when _globalStandIns.TryGetValue(g, out int gi): ins.X = Answer(gi); break;
+                case StandInAddress s: ins.X = AddressAnswer(s); break;
                 case TypeIdRef tr when tr.Id < 0:
                 {
                     if (!_typeIdStandIns.TryGetValue(tr.Id, out int ti)) throw Unmarked(f, k, "type id " + tr.Id);
                     int id = (int)Answer(ti)!;
-                    if (ins.Op == Op.I32Const && ins.Imm == tr.Id) ins.Imm = id;
-                    ins.Ref = TypeIdRef.Of(id);
+                    if (ins.Op == Opc.Const && ins.I == tr.Id) ins.I = id;
+                    ins.X = TypeIdRef.Of(id);
                     break;
                 }
-                case TryTableInfo:
-                    break;
             }
             if (ins.Pos < -1)
             {
                 if (!_posStandIns.TryGetValue(ins.Pos, out int pi)) throw Unmarked(f, k, "position " + ins.Pos);
                 ins.Pos = (int)Answer(pi)!;
             }
-            if (ins.Inl < 0)
+            if (ins.Scope < 0)
             {
-                if (!_inlStandIns.TryGetValue(ins.Inl, out int ii)) throw Unmarked(f, k, "inline scope " + ins.Inl);
-                ins.Inl = (int)Answer(ii)!;
+                if (!_inlStandIns.TryGetValue(ins.Scope, out int ii)) throw Unmarked(f, k, "inline scope " + ins.Scope);
+                ins.Scope = (int)Answer(ii)!;
             }
-            body[k] = ins;
         }
         if (f.ForwardTo is { } fwd) f.ForwardTo = Real(fwd);
     }
 
-    static Exception Unmarked(WasmFunction f, int at, string what)
-        => new InvalidOperationException($"{f.Name}, instruction {at}: a {what} that is no stand-in of this method's log (an unrouted request, or another log's)");
+    static Exception Unmarked(LowFunction f, int at, string what)
+        => new InvalidOperationException($"{f.Name}, node {at}: a {what} that is no stand-in of this method's log (an unrouted request, or another log's)");
 
     // (every instance field but the identity the target gave the function: its name, type, index and order)
-    static readonly FieldInfo[] s_moved = Array.FindAll(typeof(WasmFunction).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic),
-        fi => fi.Name is not (nameof(WasmFunction.Name) or nameof(WasmFunction.Type) or nameof(WasmFunction.Index) or nameof(WasmFunction.Order)) && !fi.IsInitOnly);
+    static readonly FieldInfo[] s_moved = Array.FindAll(typeof(LowFunction).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic),
+        fi => fi.Name is not (nameof(LowFunction.Name) or nameof(LowFunction.Sig) or nameof(LowFunction.Index) or nameof(LowFunction.Order)) && !fi.IsInitOnly);
 
-    static void MoveContent(WasmFunction from, WasmFunction to)
+    static void MoveContent(LowFunction from, LowFunction to)
     {
         if (ReferenceEquals(from, to)) return;
         foreach (var fi in s_moved) fi.SetValue(to, fi.GetValue(from));
+        if (to.Body != null) to.Body.Function = to;
     }
 }

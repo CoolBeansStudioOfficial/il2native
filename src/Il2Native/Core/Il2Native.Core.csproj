@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What every part of the compiler shares (SPEC 2): NativeAOT's type system (TypeSystem/, MIT, see its README) and the
+       IR, one representation lowered in stages (Ir/: the high stage's operations, and the low stage, Ir/Low, the only
+       interface to back ends: its operations, module container, builder, verifier and text form). The front end
+       (../IL/Front) and the middle end (../IL) build on it; a back end (../Wasm) reads only it. -->
+  <PropertyGroup>
+    <RootNamespace>Il2Native.IL</RootNamespace>
+    <AssemblyName>Il2Native.Core</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);DISABLE_UNMANAGED_PDB_SYMBOLS</DefineConstants>
+    <!-- (the type system's own warnings: it is built as upstream builds it) -->
+    <NoWarn>$(NoWarn);CS1591;CS0618;CS8632;CA1859;CS0162;CS0219;CS0168;CS0649;CS0414;CS8981</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Update="TypeSystem/TypeSystem/Common/Properties/Resources.resx" LogicalName="Internal.TypeSystem.Strings.resources" />
+    <InternalsVisibleTo Include="Il2Native.IL" />
+    <InternalsVisibleTo Include="Il2Native.Wasm" />
+    <InternalsVisibleTo Include="Il2Native.IL.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,9 +1,7 @@
 #nullable enable
 using System;
 using Il2Native.IL.Ir;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -55,9 +53,9 @@ static class MonitorElision
 sealed partial class FunctionLowering
 {
     /// <summary>Rt.LocalLock(o) at this site: the object (pushed) dropped, the site's constant pushed.</summary>
-    internal void FoldLocalLock(Emitter e, Node n)
+    internal void FoldLocalLock(LowBuilder e, Node n)
     {
-        e.Op(WOp.Drop);
+        e.Drop();
         e.I32(MonitorElision.IsLocal(_body.Method, n.A[0], LateMethod, C.Solution?.ThreadEscape) ? 1 : 0);
     }
 }
@@ -65,7 +63,7 @@ sealed partial class FunctionLowering
 public sealed partial class IlCompiler
 {
     /// <summary>The hook (IlCompiler.TryIntrinsic): Rt.LocalLock folds per site here.</summary>
-    partial void ShiftIntrinsic(string key, Emitter e, Node n, FunctionLowering fl, ref bool done)
+    partial void ShiftIntrinsic(string key, LowBuilder e, Node n, FunctionLowering fl, ref bool done)
     {
         if (key == "Rt.LocalLock") { fl.FoldLocalLock(e, n); fl.SetResult(n); done = true; }
     }

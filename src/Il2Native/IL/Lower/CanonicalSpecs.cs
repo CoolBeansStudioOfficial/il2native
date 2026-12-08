@@ -4,9 +4,7 @@ using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Reach.Dataflow;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -22,31 +20,31 @@ namespace Il2Native.IL.Lower;
 // against a type that depends on the instance's arguments) asks rt.exact_tid.
 public sealed partial class IlCompiler
 {
-    WasmFunction? _exactTid;
+    LowFunction? _exactTid;
     Blob? _canonInfo;
     readonly List<TypeDesc> _specDefs = [];
     readonly HashSet<TypeDesc> _specDefSet = [];
     readonly Dictionary<TypeDesc, List<int>> _specExprs = new();
     /// <summary>The generated function rt.exact_tid(object) -> the id of the object's exact type.</summary>
-    internal WasmFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new FuncType([ValType.I32], [ValType.I32]));
+    internal LowFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new LowSig([VK.I32], [VK.I32]));
     internal Blob CanonInfoTable => _canonInfo ??= DataBlob(new byte[12], 4);
 
     readonly List<TypeDesc> _canonTemplateList = [];
     int _canonScan;
-    WasmFunction? _dynIsInst, _dynEntry, _dynForward, _runCctor, _programStatics;
-    internal readonly WasmGlobal CanonCtx = new("__canon_ctx", ValType.I32, true, 0);
+    LowFunction? _dynIsInst, _dynEntry, _dynForward, _runCctor, _programStatics;
+    internal readonly LowGlobal CanonCtx = new("__canon_ctx", VK.I32, true, 0);
     bool _canonCtxAdded;
     /// <summary>The global the instance a static method of a template runs for is passed in (read at entry: DynTypes.RunCctor and the calls of shared code set it).</summary>
-    internal WasmGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { WasmModule.SerialOnly("a global"); _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
-    WasmFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new FuncType([ValType.I32, ValType.I32], []));
-    WasmFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new FuncType([ValType.I32, ValType.I32], [ValType.I32]));
+    internal LowGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { LowModule.SerialOnly("a global"); _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
+    LowFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new LowSig([VK.I32, VK.I32], []));
+    LowFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new LowSig([VK.I32, VK.I32], [VK.I32]));
     readonly HashSet<TypeDesc> _programThreadInstances = [];
     readonly List<TypeDesc> _programThreadStatic = [];
-    WasmFunction? _programThreadFn;
+    LowFunction? _programThreadFn;
     /// <summary>rt.program_thread_statics(type): the calling thread's block of thread statics (references kind) of an instance the program makes itself; 0: none.</summary>
-    WasmFunction ProgramThreadStaticsFn => _programThreadFn ??= Module.AddFunction("rt.program_thread_statics", new FuncType([ValType.I32], [ValType.I32]));
-    WasmFunction? _releaseDynBlock, _releaseDynThread;
-    WasmFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new FuncType([ValType.I32, ValType.I32], []));
+    LowFunction ProgramThreadStaticsFn => _programThreadFn ??= Module.AddFunction("rt.program_thread_statics", new LowSig([VK.I32], [VK.I32]));
+    LowFunction? _releaseDynBlock, _releaseDynThread;
+    LowFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new LowSig([VK.I32, VK.I32], []));
     /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
     internal void NoteDynThreadStatics() { if (_releaseDynThread == null && Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.DynThreadStatics); return; } if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
@@ -111,9 +109,9 @@ public sealed partial class IlCompiler
     }
     internal static void NoteRdOwner(TypeDesc t) => NoteCanon(2, t);
     internal static int FatSigCount { get { var c = CanonNow; lock (c.Lock) return c.FatSigs?.Count ?? 0; } }
-    internal static string SigKey(FuncType t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
-    internal static void NoteFatSig(FuncType t) => NoteCanon(1, SigKey(t));
-    internal static bool FatSigPossible(FuncType t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
+    internal static string SigKey(LowSig t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
+    internal static void NoteFatSig(LowSig t) => NoteCanon(1, SigKey(t));
+    internal static bool FatSigPossible(LowSig t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
 
     // The route of the adds: a lowering thread of a wave sets it, so its adds go
     // to its method's log and are replayed through ApplyCanonNote in queue order (the serial insertion order); a serial compile never
@@ -297,7 +295,7 @@ public sealed partial class IlCompiler
     internal Blob? RdExpression(TypeDesc t)
     {
         if (_rdBlobs.TryGetValue(t, out var b)) return b;
-        WasmModule.SerialOnly("a type expression");
+        LowModule.SerialOnly("a type expression");
         var w = new List<int>();
         var consts = new Dictionary<int, TypeDesc>();
         Blob? result = null;
@@ -469,70 +467,70 @@ public sealed partial class IlCompiler
     {
         if (_runCctor != null)
         {
-            var e = new Emitter(_runCctor);
+            var e = new LowBuilder(_runCctor);
             foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x) && x.GetStaticConstructor() != null))
             {
-                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
-                e.Get(1); e.GSet(CanonCtxGlobal()); e.Call(FunctionFor(t.GetStaticConstructor()!)); e.Op(WOp.Return);
+                e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
+                e.Get(1); e.GSet(CanonCtxGlobal()); e.Call(FunctionFor(t.GetStaticConstructor()!)); e.Return();
                 e.End();
             }
-            e.Op(WOp.Unreachable);
+            e.Unreachable();
         }
         // (the thread-static blocks of made instances, released when a thread ends: the references of each template's thread-static fields)
         if (_releaseDynBlock != null)
         {
-            var e = new Emitter(_releaseDynBlock);
+            var e = new LowBuilder(_releaseDynBlock);
             foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x)))
             {
                 var fields = ((MetadataType)t).GetFields().Where(f => f.IsStatic && f.IsThreadStatic && !f.IsLiteral && (Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType))).ToList();
                 if (fields.Count == 0) continue;
-                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
                 foreach (var f in fields)
                 {
                     int off = f.Offset.AsInt;
                     if (Kinds.Of(f.FieldType) == VK.Ref)
                     {
-                        int old = e.AddLocal(ValType.I32);
-                        e.Get(1); e.Load(WOp.I32Load, off); e.Set(old);
-                        e.Get(1); e.I32(0); e.Store(WOp.I32Store, off);
+                        int old = e.AddLocal(VK.I32);
+                        e.Get(1); e.Load(LOp.I32Load, off); e.Set(old);
+                        e.Get(1); e.I32(0); e.Store(LOp.I32Store, off);
                         e.Get(old); e.Call(Rt.Release);
                     }
-                    else { e.Get(1); e.I32(off); e.Op(WOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType)); }
+                    else { e.Get(1); e.I32(off); e.Op(LOp.I32Add); e.Call(Rt.ReleaseStruct(f.FieldType)); }
                 }
                 e.End();
             }
         }
         if (_programThreadFn != null)
         {
-            var e = new Emitter(_programThreadFn);
+            var e = new LowBuilder(_programThreadFn);
             foreach (var t in _programThreadStatic.Where(x => _typeIds.ContainsKey(x)))
             {
-                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
                 CctorCheck(e, t);
-                if (ThreadBuild) { int idx = TlsBlockFor(t, 3); e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[idx])); e.Op(WOp.I32Add); }
+                if (ThreadBuild) { int idx = TlsBlockFor(t, 3); e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[idx])); e.Op(LOp.I32Add); }
                 else e.I32Addr(StaticBlock(t, 3));
-                e.Op(WOp.Return);
+                e.Return();
                 e.End();
             }
             e.I32(0);
         }
         if (_programStatics != null)
         {
-            var e = new Emitter(_programStatics);
+            var e = new LowBuilder(_programStatics);
             var defs = CanonTemplates.Select(t => t.GetTypeDefinition()).ToHashSet();
             foreach (var t in _constructedOrder.Concat(s_staticOwners ?? []).Distinct().ToList())
             {
                 if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } || IlContext.IsCanonTemplate(t) || t.IsCanonicalSubtype(CanonicalFormKind.Any) || !defs.Contains(t.GetTypeDefinition())) continue;
                 var dt = (DefType)t;
-                e.Get(0); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
+                e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
                 CctorCheck(e, t);
                 for (int kind = 0; kind < 2; kind++)
                 {
                     int size = kind == 0 ? dt.NonGCStaticFieldSize.AsInt : dt.GCStaticFieldSize.AsInt;
                     if (size <= 0) continue;
-                    e.Get(1); e.I32(kind); e.Op(WOp.I32Eq); e.If(); e.I32Addr(StaticBlock(t, kind)); e.Op(WOp.Return); e.End();
+                    e.Get(1); e.I32(kind); e.Op(LOp.I32Eq); e.If(); e.I32Addr(StaticBlock(t, kind)); e.Return(); e.End();
                 }
-                e.I32(0); e.Op(WOp.Return);
+                e.I32(0); e.Return();
                 e.End();
             }
             e.I32(0);
@@ -543,13 +541,13 @@ public sealed partial class IlCompiler
     void EmitExactTid(System.Func<TypeDesc, int> final)
     {
         if (_exactTid == null) return;
-        var e = new Emitter(_exactTid);
-        int tid = e.AddLocal(ValType.I32);
-        e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
+        var e = new LowBuilder(_exactTid);
+        int tid = e.AddLocal(VK.I32);
+        e.Get(0); e.Load(LOp.I32Load, 4); e.Set(tid);
         foreach (var t in CanonTemplates.Where(x => _typeIds.ContainsKey(x)))
         {
-            e.Get(tid); e.I32(final(t)); e.Op(WOp.I32Eq); e.If();
-            e.Get(0); e.Load(WOp.I32Load, IlContext.HiddenIdOffset((DefType)t)); e.Op(WOp.Return);
+            e.Get(tid); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
+            e.Get(0); e.Load(LOp.I32Load, IlContext.HiddenIdOffset((DefType)t)); e.Return();
             e.End();
         }
         bool arraysDone = false;
@@ -558,8 +556,8 @@ public sealed partial class IlCompiler
         if (!arraysDone)
             foreach (var (cat, es) in CanonArrayTemplates())
             {
-                e.Get(tid); e.I32(final(cat)); e.Op(WOp.I32Eq); e.If();
-                e.Get(0); e.Get(0); e.Load(WOp.I32Load, 12); e.I32(es); e.Op(WOp.I32Mul); e.Op(WOp.I32Add); e.Load(WOp.I32Load, 16); e.Op(WOp.Return);
+                e.Get(tid); e.I32(final(cat)); e.Op(LOp.I32Eq); e.If();
+                e.Get(0); e.Get(0); e.Load(LOp.I32Load, 12); e.I32(es); e.Op(LOp.I32Mul); e.Op(LOp.I32Add); e.Load(LOp.I32Load, 16); e.Return();
                 e.End();
             }
         e.Get(tid);
@@ -618,7 +616,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Sets the context global to the record of a generic method's instantiation over these reference types (up to three), as a call site of shared code does.</summary>
-    void EmitMethodContext(Emitter e, TypeDesc[] args)
+    void EmitMethodContext(LowBuilder e, TypeDesc[] args)
     {
         foreach (var a in args) { TypeId(a); Reflectable(a); }
         e.I32(-1); e.I32(args.Length);
@@ -654,10 +652,10 @@ public sealed partial class IlCompiler
     partial void MadeArraysWantedHook(ref bool wanted);
     bool MadeArraysWanted() { bool w = false; MadeArraysWantedHook(ref w); return w; }
     /// <summary>rt.exact_tid's made-array cases (C: every template array, md templates included); sets emitted, else the SZ cases above are emitted here.</summary>
-    partial void EmitMadeArrayExactTidHook(Emitter e, int tid, System.Func<TypeDesc, int> final, ref bool emitted);
+    partial void EmitMadeArrayExactTidHook(LowBuilder e, int tid, System.Func<TypeDesc, int> final, ref bool emitted);
     /// <summary>The md-array templates (__Canon[,], ...), whose objects the cast tests send to DynTypes.IsInstance (C: MdTemplates).</summary>
     partial void MdTemplatesHook(List<ArrayType> into);
-    WasmFunction? _arrayStore;
+    LowFunction? _arrayStore;
 
     /// <summary>Wraps Rt.StoreCheck: a store into a made array is checked against its exact element type.</summary>
     void EmitCanonStoreCheck(System.Func<TypeDesc, int> final)
@@ -665,13 +663,12 @@ public sealed partial class IlCompiler
         if (_canonArrayType == null || !_typeIds.ContainsKey(_canonArrayType) || _arrayStore == null) return;
         var m = CoreMethod("Il2Native.Runtime", "Rt", "StoreCheck");
         if (!_functions.TryGetValue(m, out var f)) return;
-        var inner = Module.AddFunction("rt.store_check_canon", f.Type);
-        inner.Locals.AddRange(f.Locals); inner.Body.AddRange(f.Body);
-        f.Body.Clear(); f.Locals.Clear();
-        var e = new Emitter(f);
+        var inner = Module.AddFunction("rt.store_check_canon", f.Sig);
+        f.MoveBodyTo(inner);
+        var e = new LowBuilder(f);
         e.Get(1); e.If();
-        e.Get(0); e.Load(WOp.I32Load, 4); e.I32(final(_canonArrayType)); e.Op(WOp.I32Eq); e.If();
-        e.Get(0); e.Get(1); e.Call(_arrayStore); e.Op(WOp.Return);
+        e.Get(0); e.Load(LOp.I32Load, 4); e.I32(final(_canonArrayType)); e.Op(LOp.I32Eq); e.If();
+        e.Get(0); e.Get(1); e.Call(_arrayStore); e.Return();
         e.End(); e.End();
         e.Get(0); e.Get(1); e.Call(inner);
     }

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- src/Il2Native/Wasm/Il2Native.Wasm.csproj (the WASM back end) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Il2Native.Wasm</RootNamespace>
+    <AssemblyName>Il2Native.Wasm</AssemblyName>
+    <NoWarn>$(NoWarn);CS0649</NoWarn>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/Il2Native/Wasm/**/*.cs" Exclude="../../../src/Il2Native/Wasm/obj/**;../../../src/Il2Native/Wasm/bin/**" />
+    <ProjectReference Include="../Core/Core.csproj" />
+    <InternalsVisibleTo Include="Il2Native.Driver" />
+  </ItemGroup>
+</Project>

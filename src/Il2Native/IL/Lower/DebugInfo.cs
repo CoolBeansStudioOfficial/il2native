@@ -6,9 +6,10 @@ using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Text;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -25,14 +26,14 @@ namespace Il2Native.IL.Lower;
 //     its own frame (Rt.OnCatch).
 public sealed partial class IlCompiler
 {
-    readonly List<string> _files = [];
+    List<string> _files => Module.Files;
     readonly Dictionary<string, int> _fileIndex = new();
-    readonly List<SourcePos> _positions = [];
+    List<SourcePos> _positions => Module.Positions;
     readonly Dictionary<(int, int), int> _posIndex = new();
     readonly Dictionary<EcmaModule, MetadataReader?> _pdbs = new();
     readonly List<MetadataReaderProvider> _pdbProviders = [];
     readonly Dictionary<MethodDesc, (int[] offsets, int[] pos)?> _seqPoints = new();
-    WasmFunction? _onCatch;
+    LowFunction? _onCatch;
 
     MetadataReader? PdbOf(EcmaModule m)
     {
@@ -112,9 +113,9 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<(Il2Native.IL.Ir.InlineFrame, MethodDesc), int> _inlineScopes = new();
-    readonly Dictionary<MethodDesc, WasmFunction?> _frameHolders = new();
+    readonly Dictionary<MethodDesc, LowFunction?> _frameHolders = new();
 
-    /// <summary>The back end's scope (WasmModule.InlineScopes) of an IR inline frame (Node.Inl): the callee's frame name
+    /// <summary>The back end's scope (LowModule.InlineScopes) of an IR inline frame (Node.Inl): the callee's frame name
     /// on a stand-in function (it is no function of the module), the call's position in the method around it. A
     /// hidden frame (DebugInfo.IsHiddenFrame) has no scope of its own: its code is its caller's, as a trace shows it.</summary>
     internal int InlineScopeOf(Il2Native.IL.Ir.InlineFrame? f, MethodDesc bodyMethod)
@@ -126,7 +127,7 @@ public sealed partial class IlCompiler
         if (!_frameHolders.TryGetValue(f.Method, out var holder))
         {
             holder = null;
-            if (!IsHiddenFrame(f.Method)) { holder = new WasmFunction("inline frame " + f.Method, new FuncType([], [])); SetFrame(holder, f.Method); }
+            if (!IsHiddenFrame(f.Method)) { holder = new LowFunction("inline frame " + f.Method, new LowSig([], [])); SetFrame(holder, f.Method); }
             _frameHolders[f.Method] = holder;
         }
         s = holder == null ? parent : Module.InlineScope(parent, holder, f.CallILOffset >= 0 ? PositionOf(f.Parent?.Method ?? bodyMethod, f.CallILOffset) : -1);
@@ -134,7 +135,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A method's function: its frame name (null: no frame of a trace) and whether it is the program's.</summary>
-    internal void SetFrame(WasmFunction f, MethodDesc m)
+    internal void SetFrame(LowFunction f, MethodDesc m)
     {
         if (IsHiddenFrame(m)) return;
         f.FrameName = FrameName(m);
@@ -254,187 +255,10 @@ public sealed partial class IlCompiler
 
     /// <summary>(ex): a catch took the exception: its trace ends at this frame.</summary>
     /// <summary>(ex): a catch in an async method's MoveNext took the exception (Rt.OnAsyncCatch: its trace ends at an async frame).</summary>
-    internal WasmFunction OnAsyncCatchFn => _onAsyncCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oc ? FunctionFor(oc) : OnCatchFn;
-    WasmFunction? _onAsyncCatch;
-    internal WasmFunction OnCatchFn => _onCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new FuncType([ValType.I32], []));
+    internal LowFunction OnAsyncCatchFn => _onAsyncCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oc ? FunctionFor(oc) : OnCatchFn;
+    LowFunction? _onAsyncCatch;
+    internal LowFunction OnCatchFn => _onCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new LowSig([VK.I32], []));
 
-    /// <summary>The functions that can be on the stack when a trace is taken: those that call the host's capture_stack
-    /// or stack_depth, and their callers at any depth (through the table: every function that calls indirectly).</summary>
-    static HashSet<WasmFunction> FramesSeenByTraces(List<WasmFunction> fns)
-    {
-        var callers = new Dictionary<WasmFunction, List<WasmFunction>>();
-        var indirect = new List<WasmFunction>();
-        var inTable = new HashSet<WasmFunction>();
-        var targets = new List<WasmFunction>();
-        foreach (var f in fns)
-            foreach (var ins in f.Body)
-            {
-                if (ins.Op == Op.CallIndirect) indirect.Add(f);
-                else if (ins.Op == Op.Call && ins.Ref is WasmFunction g)
-                {
-                    if (!callers.TryGetValue(g, out var l)) callers[g] = l = [];
-                    l.Add(f);
-                    if (g.IsImport && (g.Name.Contains("CaptureStack") || g.Name.Contains("StackDepth"))) targets.Add(f);
-                }
-                else if (ins.Op == Op.I32Const && ins.Ref is WasmFunction t) inTable.Add(t);
-            }
-        foreach (var f in fns) if (f.TableRoot) inTable.Add(f);
-        var seen = new HashSet<WasmFunction>();
-        var work = new Stack<WasmFunction>();
-        void Mark(WasmFunction f)
-        {
-            if (!seen.Add(f)) return;
-            work.Push(f);
-            if (inTable.Contains(f) && indirect.Count > 0) { var cs = indirect.ToList(); indirect.Clear(); foreach (var c in cs) Mark(c); }
-        }
-        foreach (var t in targets) Mark(t);
-        while (work.Count > 0)
-            if (callers.TryGetValue(work.Pop(), out var cs)) foreach (var c in cs) Mark(c);
-        return seen;
-    }
-
-    /// <summary>The module's source map (SPEC 4.2): Source Map v3 as browsers read it for WebAssembly, one line whose
-    /// columns are byte offsets in the module, each instruction with a line mapped to its source file and line (column 0:
-    /// the PDB's sequence points start lines). Set by the compile; null before it. A host or a page names it with the
-    /// sourceMappingURL section (CompileOptions.SourceMapUrl).</summary>
-    public string? SourceMap { get; private set; }
-
-    string BuildSourceMap(List<(int off, int file, int line)> entries)
-    {
-        const string B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        var sb = new StringBuilder();
-        void Vlq(int v)
-        {
-            uint x = v < 0 ? ((uint)(-v) << 1) | 1 : (uint)v << 1;
-            do { uint d = x & 31; x >>= 5; if (x != 0) d |= 32; sb.Append(B64[(int)d]); } while (x != 0);
-        }
-        int lastOff = 0, lastFile = 0, lastLine = 0;
-        bool first = true;
-        foreach (var (off, file, line) in entries)
-        {
-            if (!first) sb.Append(',');
-            first = false;
-            Vlq(off - lastOff); lastOff = off;
-            if (file < 0) continue; // (code without a line from here: a segment with no source)
-            Vlq(file - lastFile); lastFile = file;
-            Vlq(line - 1 - lastLine); lastLine = line - 1;
-            Vlq(0);
-        }
-        var json = new StringBuilder("{\"version\":3,\"sources\":[");
-        // (a file name as a JSON string, as JsonSerializer writes it, without the reflection-based serializer: JsonQuote)
-        for (int i = 0; i < _files.Count; i++) { if (i > 0) json.Append(','); json.Append(JsonQuote.Of(_files[i].Replace('\\', '/'))); }
-        json.Append("],\"names\":[],\"mappings\":\"").Append(sb).Append("\"}");
-        return json.ToString();
-    }
-
-    /// <summary>The encoded module with the frames and lines sections after it.</summary>
-    byte[] WithDebugSections(WasmModule.Encoded enc)
-    {
-        var fr = new Writer();
-        int nfn = enc.FunctionOrder.Count == 0 ? 0 : enc.FunctionOrder.Max(f => f.Index) + 1;
-        fr.U32(nfn);
-        var bits = new byte[(nfn + 7) / 8];
-        // (only the functions that can be on the stack when a trace is taken: callers, at any depth, of the host's
-        // capture_stack and stack_depth, through the table too; as RuntimeGen.FramesSeenByTraces)
-        var onStack = FramesSeenByTraces(enc.FunctionOrder);
-        foreach (var f in enc.FunctionOrder) if (f.FrameName != null && onStack.Contains(f)) bits[f.Index >> 3] |= (byte)(1 << (f.Index & 7));
-        fr.Bytes(bits);
-        var strings = new List<string>();
-        var stringIndex = new Dictionary<string, int>();
-        int Str(string s) { if (!stringIndex.TryGetValue(s, out int i)) { i = strings.Count; strings.Add(s); stringIndex[s] = i; } return i; }
-        var framesW = new Writer();
-        var libFrames = enc.FunctionOrder.Where(f => f.FrameName != null && !f.ProgramCode && onStack.Contains(f)).ToList();
-        framesW.U32(libFrames.Count);
-        foreach (var f in libFrames)
-        {
-            framesW.U32(f.Index);
-            var name = f.FrameName!;
-            int paren = name.IndexOf('(');
-            int gen = name.IndexOf('[');
-            int head = paren < 0 ? -1 : name.LastIndexOf('.', gen >= 0 && gen < paren ? gen : paren - 1);
-            if (paren < 0 || head < 0 || !name.EndsWith(')')) { framesW.U32(0); framesW.U32(Str(name)); continue; }
-            var ps = name[(paren + 1)..^1];
-            var parts = ps.Length == 0 ? [] : ps.Split(", ");
-            if (parts.Any(p => p.LastIndexOf(' ') <= 0)) { framesW.U32(0); framesW.U32(Str(name)); continue; }
-            framesW.U32(parts.Length + 1);
-            framesW.U32(Str(name[..head])); framesW.U32(Str(name[(head + 1)..paren]));
-            foreach (var p in parts) { int sp = p.LastIndexOf(' '); framesW.U32(Str(p[..sp])); framesW.U32(Str(p[(sp + 1)..])); }
-        }
-        fr.U32(strings.Count); foreach (var s in strings) fr.Name(s);
-        fr.Bytes(framesW.ToArray());
-        var lenders = enc.FunctionOrder.Where(f => f.LendsLines).Select(f => f.Index).Order().ToList();
-        if (lenders.Count > 0) { fr.U32(lenders.Count); int last = 0; foreach (var i in lenders) { fr.U32(i - last); last = i; } }
-        // lines: (offset delta, line delta << 1 | file changes, the file when it changes); a position of none (-1
-        // as the file count) where the program's code gives way to code without lines
-        var entries = new List<(int off, int file, int line)>();
-        foreach (var l in enc.Lines.OrderBy(l => l.Offset))
-        {
-            if (l.Pos < 0 || l.Pos >= _positions.Count) { if (entries.Count > 0 && entries[^1].file != -1) entries.Add((l.Offset, -1, 0)); continue; }
-            var p = _positions[l.Pos];
-            if (entries.Count > 0 && entries[^1].file == p.File && entries[^1].line == p.Line) continue;
-            entries.Add((l.Offset, p.File, p.Line));
-        }
-        SourceMap = BuildSourceMap(entries);
-        var lt = new Writer();
-        lt.U32(_files.Count); foreach (var f in _files) lt.Name(f);
-        lt.U32(entries.Count);
-        int lastOff = 0, lastFile = -1, lastLine = 0;
-        foreach (var (off, file, line) in entries)
-        {
-            lt.U32(off - lastOff);
-            bool fileChanges = file != lastFile;
-            lt.S32(((line - lastLine) << 1) | (fileChanges ? 1 : 0));
-            if (fileChanges) lt.U32(file < 0 ? _files.Count : file);
-            lastOff = off; lastFile = file; lastLine = line;
-        }
-        var w = new Writer();
-        w.Bytes(enc.Bytes);
-        var sec = new Writer(); sec.Name("il2native.lines"); sec.Bytes(lt.ToArray());
-        w.Byte(0); w.U32(sec.Length); w.Bytes(sec.ToArray());
-        var frRaw = fr.ToArray();
-        var frPacked = DataCompression.Compress(frRaw);
-        var fsec = new Writer(); fsec.Name("il2native.frames");
-        if (frPacked.Length + 8 < frRaw.Length) { fsec.Byte(1); fsec.U32(frRaw.Length); fsec.Bytes(frPacked); }
-        else { fsec.Byte(0); fsec.Bytes(frRaw); }
-        w.Byte(0); w.U32(fsec.Length); w.Bytes(fsec.ToArray());
-        // inlined calls: for a call or a throw in inlined code, the frames a trace shows there besides the function's
-        // own (names; the files; the scopes: parent + 1 or 0, name, file + 1 or 0, line of the call; then (offset
-        // delta, scope + 1) in offset order)
-        if (enc.Inlines.Count > 0)
-        {
-            var scopeIds = new Dictionary<int, int>();
-            var rows = new List<(int parent, int name, int file, int line)>();
-            var inNames = new List<string>(); var inNameIx = new Dictionary<string, int>();
-            int ScopeId(int s)
-            {
-                if (s == 0) return -1;
-                if (scopeIds.TryGetValue(s, out int id)) return id;
-                var (parent, fn, pos) = Module.InlineScopes[s];
-                int pid = ScopeId(parent);
-                string nm = fn.FrameName ?? fn.Name;
-                if (!inNameIx.TryGetValue(nm, out int ni)) { ni = inNames.Count; inNames.Add(nm); inNameIx[nm] = ni; }
-                int fi = -1, line = 0;
-                if (pos >= 0 && pos < _positions.Count) { fi = _positions[pos].File; line = _positions[pos].Line; }
-                rows.Add((pid, ni, fi, line));
-                return scopeIds[s] = rows.Count - 1;
-            }
-            var ents = enc.Inlines.OrderBy(x => x.Offset).Select(x => (x.Offset, id: ScopeId(x.Scope))).ToList();
-            var iw = new Writer();
-            iw.U32(inNames.Count); foreach (var s in inNames) iw.Name(s);
-            iw.U32(_files.Count); foreach (var s in _files) iw.Name(s);
-            iw.U32(rows.Count);
-            foreach (var (parent, name, file, line) in rows) { iw.U32(parent + 1); iw.U32(name); iw.U32(file + 1); iw.U32(line); }
-            iw.U32(ents.Count);
-            int lastAt = 0;
-            foreach (var (off, id) in ents) { iw.U32(off - lastAt); iw.U32(id + 1); lastAt = off; }
-            var iRaw = iw.ToArray();
-            var iPacked = DataCompression.Compress(iRaw);
-            var isec = new Writer(); isec.Name("il2native.inline");
-            if (iPacked.Length + 8 < iRaw.Length) { isec.Byte(1); isec.U32(iRaw.Length); isec.Bytes(iPacked); }
-            else { isec.Byte(0); isec.Bytes(iRaw); }
-            w.Byte(0); w.U32(isec.Length); w.Bytes(isec.ToArray());
-        }
-        foreach (var p in _pdbProviders) p.Dispose();
-        return w.ToArray();
-    }
+    /// <summary>The PDB readers let go once the program is lowered (the back end reads the positions from the module).</summary>
+    internal void DisposePdbs() { foreach (var p in _pdbProviders) p.Dispose(); _pdbProviders.Clear(); }
 }

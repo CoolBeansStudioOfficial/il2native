@@ -18,15 +18,6 @@ namespace Il2Native.Runtime
 {
     public static unsafe class HostOps
     {
-        static class Host
-        {
-            /// <summary>Waits for the next completion: its operation, with its result and its message's length (-1:
-            /// none; else read it with CompletionMessage).</summary>
-            [Import("il2native", "host_next_completion")] public static extern int NextCompletion(int* result, int* messageLength);
-            /// <summary>A completion's message (UTF-16, the length NextCompletion gave) into the buffer.</summary>
-            [Import("il2native", "host_completion_message")] public static extern void CompletionMessage(int op, char* buffer, int length);
-        }
-
         /// <summary>An operation's task (its AsyncState is the operation, so Cancel finds it from the task) and how its
         /// failure is reported.</summary>
         sealed class Pending(int id, Func<string, Exception>? error)
@@ -92,7 +83,7 @@ namespace Il2Native.Runtime
             while (true)
             {
                 int result, length;
-                int op = Host.NextCompletion(&result, &length);
+                int op = Platform.Completions.NextCompletion(&result, &length);
                 Complete(op, result, length);
             }
         }
@@ -105,7 +96,7 @@ namespace Il2Native.Runtime
             if (length >= 0)
             {
                 message = new string('\0', length);
-                fixed (char* p = message) Host.CompletionMessage(op, p, length);
+                fixed (char* p = message) Platform.Completions.CompletionMessage(op, p, length);
             }
             Deliver(op, result, message);
         }

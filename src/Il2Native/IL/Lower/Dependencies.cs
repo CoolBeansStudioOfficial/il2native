@@ -22,6 +22,8 @@ using Internal.TypeSystem.Ecma;
 //   the final view reads Top as Bottom) and counts it;
 // - IlCompiler.CompileDataflow: the engine to its fixed point, then lowering once over its final facts; after the memory
 //   solve, what lowering had to import late becomes roots of the same engine, which resumes (2.5).
+using Il2Native.IL.Ir;
+
 namespace Il2Native.IL.Lower;
 
 /// <summary>The engine's final facts as lowering reads them: a cell still Top for want of a contribution (an argument of a method
@@ -208,17 +210,17 @@ public sealed partial class IlCompiler
 
     /// <summary>The body of a method no receiver reaches: unreachable, and with IL2NATIVE_DATAFLOW_CHECK=1 a report first
     /// (Environment.FailFast, declared at the root under the check), counted in DataflowTraps.</summary>
-    Il2Native.Wasm.WasmFunction NoReceiverTrap(MethodDesc m)
+    Il2Native.IL.Ir.LowFunction NoReceiverTrap(MethodDesc m)
     {
         DataflowTraps++;
         var f = Module.AddFunction(m.ToString()!, Sig(m));
-        var e = new Il2Native.Wasm.Emitter(f);
+        var e = new Il2Native.IL.Ir.LowBuilder(f);
         if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff)
         {
             e.I32Addr(StringLiteral("dataflow: method with no receiver entered: " + m));
             e.Call(FunctionFor(ff));
         }
-        e.Op(Il2Native.Wasm.Op.Unreachable);
+        e.Unreachable();
         return f;
     }
 
@@ -367,7 +369,7 @@ public sealed partial class IlCompiler
     {
         var sw = Stopwatch.StartNew();
         // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
-        var x = new IlCompiler(_ctx) { StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
         x.DataflowNoNeeds = DataflowNoNeeds;

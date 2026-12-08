@@ -4,10 +4,10 @@ using System.Collections.Generic;
 using System.Reflection;
 using Il2Native.IL.Cache;
 using Il2Native.IL.Memory;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -22,7 +22,7 @@ namespace Il2Native.IL.Lower;
 // replayed to the compiler (ApplyTo: the calls the serial loop makes, in its order) and the body patched from stand-ins to the
 // answers. So the module gets the functions, type ids, table slots, literals, positions, scopes and notes in the serial order.
 //
-// Fail-safe, not trusted: a maker no log routes throws on a wave thread (WasmModule.SerialOnly: an addition to the module, a
+// Fail-safe, not trusted: a maker no log routes throws on a wave thread (LowModule.SerialOnly: an addition to the module, a
 // data blob, a static block, a link or exception site, a diagnostic other than a warning, a preinitialization), and so does
 // any other failure. That method is then lowered again serially in its place (re-imported and re-planned: import is
 // deterministic), after the logs before it and before the logs after it. Each such case is counted (IL2NATIVE_WAVE_STATS=1).
@@ -34,13 +34,13 @@ namespace Il2Native.IL.Lower;
 public sealed partial class IlCompiler
 {
     /// <summary>The wave log of the calling thread, when it lowers a method of a parallel wave (null: the serial loop).</summary>
-    static SymbolLog? Wave => WasmModule.Wave as SymbolLog;
+    static SymbolLog? Wave => LowModule.Wave as SymbolLog;
     /// <summary>The calling thread lowers a method of a parallel wave.</summary>
-    internal static bool InWave => WasmModule.Wave != null;
+    internal static bool InWave => LowModule.Wave != null;
     /// <summary>A function a wave's log answered with a stand-in (its type is not known yet).</summary>
-    internal bool IsWaveStandIn(WasmFunction f) => Wave?.IsStandIn(f) == true;
+    internal bool IsWaveStandIn(LowFunction f) => Wave?.IsStandIn(f) == true;
     /// <summary>A function lowering fills itself (a filter): added to the module, or in a wave at its place in queue order.</summary>
-    internal WasmFunction OwnFunction(string name, FuncType type) => Wave is { } w ? w.OwnFunction(name, type) : Module.AddFunction(name, type);
+    internal LowFunction OwnFunction(string name, LowSig type) => Wave is { } w ? w.OwnFunction(name, type) : Module.AddFunction(name, type);
 
     static readonly bool s_noParallelLowering = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_LOWERING") == "1";
     static readonly bool s_waveStats = Environment.GetEnvironmentVariable("IL2NATIVE_WAVE_STATS") == "1";
@@ -57,7 +57,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether this round lowers in waves (read once per round: the switches are the compile's).</summary>
     bool WavesOn()
     {
-        if (s_noParallelLowering || _flow == null || RcStats != null || Emitter.RcSites != null || Emitter.CountingRc) return false;
+        if (s_noParallelLowering || _flow == null || RcStats != null || CountRc.Sites != null || CountRc.On) return false;
         int workers = CacheSettings.ParallelWorkers(Environment.GetEnvironmentVariable("IL2NATIVE_PARALLEL"));
         if (workers <= 1) return false;
         // (the per-key memos lowering reads are concurrent; the whole-program ones are made once here, before any wave)
@@ -111,10 +111,10 @@ public sealed partial class IlCompiler
         _wavesOn = null;
     }
 
-    sealed class WaveItem(MethodDesc m, WasmFunction f)
+    sealed class WaveItem(MethodDesc m, LowFunction f)
     {
         public readonly MethodDesc M = m;
-        public readonly WasmFunction F = f;
+        public readonly LowFunction F = f;
         public Il2Native.IL.Ir.Body? Body;
         /// <summary>The body as the reach phase held it (a copy made when it was taken), for <see cref="LowerAgain"/>.</summary>
         public Il2Native.IL.Ir.Body? Held;
@@ -126,7 +126,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A method CompileMethodCore lowers from the reach phase's body with nothing between (no variant, no late
     /// import, no substitution, no import error, a body); the others stay serial and end the wave before them.</summary>
-    bool Wavable(MethodDesc m, WasmFunction f)
+    bool Wavable(MethodDesc m, LowFunction f)
     {
         if (_variantOf.ContainsKey(f)) return false;
         if (s_why != null && m.ToString()!.Contains(s_why) || s_dump != null && m.ToString()!.Contains(s_dump)) return false;
@@ -185,7 +185,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The serial loop's catch: a method that cannot be compiled (lenient: a trap and a warning).</summary>
-    void NotCompiled(MethodDesc m, WasmFunction f, Exception e)
+    void NotCompiled(MethodDesc m, LowFunction f, Exception e)
     {
         _compiling = m;
         try
@@ -193,7 +193,7 @@ public sealed partial class IlCompiler
             BoxFromIdConstructed(m);
             if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
             Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
-            f.Body.Clear(); f.Locals.Clear(); new Emitter(f).Op(WOp.Unreachable);
+            f.ResetBody(); new LowBuilder(f).Unreachable();
         }
         finally { _compiling = null; }
     }
@@ -237,9 +237,9 @@ public sealed partial class IlCompiler
         {
             var item = wave[i];
             var log = logs[i];
-            var old = WasmModule.Wave;
+            var old = LowModule.Wave;
             var oldView = Il2Native.IL.Reach.RoundFacts.Current;
-            WasmModule.Wave = log;
+            LowModule.Wave = log;
             Il2Native.IL.Reach.RoundFacts.Current = view;
             try
             {
@@ -262,7 +262,7 @@ public sealed partial class IlCompiler
                 new FunctionLowering(this, item.Body!, item.Plan, item.F).Run();
             }
             catch (Exception e) { item.Failure = e; }
-            finally { WasmModule.Wave = old; Il2Native.IL.Reach.RoundFacts.Current = oldView; }
+            finally { LowModule.Wave = old; Il2Native.IL.Reach.RoundFacts.Current = oldView; }
         });
         // (in queue order: each log replayed and its body patched, or the method lowered again serially in its place)
         List<WaveItem>? deferred = null;
@@ -296,7 +296,7 @@ public sealed partial class IlCompiler
     /// <summary>A wave's method lowered serially in its place: the body the reach phase held (a copy: the wave's lowering may have
     /// changed the body), or imported afresh when it was never taken, planned again, then lowered as CompileMethodCore lowers it,
     /// with its catch.</summary>
-    void LowerAgain(MethodDesc m, WasmFunction f, Il2Native.IL.Ir.Body? held)
+    void LowerAgain(MethodDesc m, LowFunction f, Il2Native.IL.Ir.Body? held)
     {
         _compiling = m;
         try
@@ -321,7 +321,7 @@ public sealed partial class IlCompiler
             {
                 if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
                 Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
-                f.Body.Clear(); f.Locals.Clear(); new Emitter(f).Op(WOp.Unreachable);
+                f.ResetBody(); new LowBuilder(f).Unreachable();
             }
         }
         finally { _compiling = null; }
@@ -329,36 +329,31 @@ public sealed partial class IlCompiler
 
     /// <summary>The function a Function request is answered with, when it exists (read only: no thread writes the table while a
     /// wave lowers).</summary>
-    WasmFunction? PeekFunction(MethodDesc m) => _functions.TryGetValue(m, out var f) ? f : null;
-    WasmFunction? PeekVariant(MethodDesc m, Variant v) =>
+    LowFunction? PeekFunction(MethodDesc m) => _functions.TryGetValue(m, out var f) ? f : null;
+    LowFunction? PeekVariant(MethodDesc m, Variant v) =>
         v.Kind == VariantKind.Entry ? PeekFunction(m) : _variantFns.TryGetValue((m, v), out var f) ? f : null;
 
     /// <summary>A function's fields before a wave lowered into it: a method lowered again serially starts from them.</summary>
     sealed class FunctionSnapshot
     {
-        static readonly FieldInfo[] s_fields = typeof(WasmFunction).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        static readonly FieldInfo[] s_fields = typeof(LowFunction).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
         readonly object?[] _values = new object?[s_fields.Length];
-        List<ValType> _locals = [];
-        List<Instr> _body = [];
 
-        public static FunctionSnapshot Of(WasmFunction f)
+        public static FunctionSnapshot Of(LowFunction f)
         {
             var s = new FunctionSnapshot();
             for (int i = 0; i < s_fields.Length; i++) s._values[i] = s_fields[i].GetValue(f);
-            s._locals = [.. f.Locals]; s._body = [.. f.Body];
             return s;
         }
 
         // (not the table's fields: a log replayed before this method's may have put the function in the table; not the lists,
         // restored by content below)
-        static bool Kept(FieldInfo fi) => fi.IsInitOnly || fi.Name is nameof(WasmFunction.InTable) or nameof(WasmFunction.TableIndex) or nameof(WasmFunction.TableRoot)
-            or nameof(WasmFunction.Locals) or nameof(WasmFunction.Body) or nameof(WasmFunction.Exports);
+        static bool Kept(FieldInfo fi) => fi.IsInitOnly || fi.Name is nameof(LowFunction.InTable) or nameof(LowFunction.TableIndex) or nameof(LowFunction.TableRoot)
+            or nameof(LowFunction.Exports);
 
-        public void Restore(WasmFunction f)
+        public void Restore(LowFunction f)
         {
             for (int i = 0; i < s_fields.Length; i++) if (!Kept(s_fields[i])) s_fields[i].SetValue(f, _values[i]);
-            f.Locals.Clear(); f.Locals.AddRange(_locals);
-            f.Body.Clear(); f.Body.AddRange(_body);
         }
     }
 
@@ -368,21 +363,21 @@ public sealed partial class IlCompiler
     {
         public IAddress StaticField(FieldDesc f) => c.StaticAddress(f);
         public MethodDesc? At => at;
-        public WasmFunction Function(MethodDesc m) => c.FunctionFor(m);
-        public WasmFunction Variant(MethodDesc m, Variant v) => c.VariantFor(m, v);
-        public WasmFunction Dispatch(MethodDesc slot) => c.DispatchFor(slot);
-        public WasmFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => c.GuardFallback(slot, tested);
-        public WasmFunction Generated(SymbolKey key) => throw Unrouted("Generated");
-        public WasmFunction OwnFunction(string name, FuncType type) => c.Module.AddFunction(name, type);
+        public LowFunction Function(MethodDesc m) => c.FunctionFor(m);
+        public LowFunction Variant(MethodDesc m, Variant v) => c.VariantFor(m, v);
+        public LowFunction Dispatch(MethodDesc slot) => c.DispatchFor(slot);
+        public LowFunction GuardFallback(MethodDesc slot, TypeDesc[] tested) => c.GuardFallback(slot, tested);
+        public LowFunction Generated(SymbolKey key) => throw Unrouted("Generated");
+        public LowFunction OwnFunction(string name, LowSig type) => c.Module.AddFunction(name, type);
         public int TypeId(TypeDesc t) => c.TypeId(t);
         public void Constructed(TypeDesc t) => c.Constructed(t);
         public IAddress Literal(string s) => c.StringLiteral(s);
         public IAddress StaticAddress(TypeDesc owner, int block) => throw Unrouted("StaticAddress");
         public IAddress? Data(SymbolKey key) => null;
-        public WasmGlobal Global(SymbolKey key) => throw Unrouted("Global");
-        public int TableSlot(WasmFunction f) => c.Module.TableSlot(f);
+        public LowGlobal Global(SymbolKey key) => throw Unrouted("Global");
+        public int TableSlot(LowFunction f) => c.Module.TableSlot(f);
         public IAddress LinkSite(string description) => throw Unrouted("LinkSite");
-        public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, WasmFunction? Filter, bool OnePass)> clauses) => throw Unrouted("EhSite");
+        public IAddress EhSite(IReadOnlyList<(TypeDesc? Type, LowFunction? Filter, bool OnePass)> clauses) => throw Unrouted("EhSite");
         public int Position(MethodDesc m, int ilOffset) => c.PositionOf(m, ilOffset);
         public int InlineScope(Il2Native.IL.Ir.InlineFrame? frame, MethodDesc bodyMethod) => c.InlineScopeOf(frame, bodyMethod);
         public void Warn(string id, string message, MethodDesc? where, int ilOffset) => c.Warn(id, message, where, ilOffset);
@@ -400,7 +395,7 @@ public sealed partial class IlCompiler
                 case NoteKind.Reflectable: c.Reflectable((TypeDesc)a!); break;
                 case NoteKind.StableStatic:
                 {
-                    var (fn, f, slot) = ((WasmFunction, FieldDesc, IAddress))a!;
+                    var (fn, f, slot) = ((LowFunction, FieldDesc, IAddress))a!;
                     c.NoteStableStatic(fn, at, f, slot);
                     break;
                 }

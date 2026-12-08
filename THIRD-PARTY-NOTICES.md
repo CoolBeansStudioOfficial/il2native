@@ -7,7 +7,7 @@ in this repository (`src/Il2Native/Upstream`). Their licences apply to those fil
 |---|---|---|
 | .NET runtime (`dotnet/runtime`, tag `v11.0.0`), the .NET Foundation and contributors | The library every module is built from: fetched at build time (the files the `manifest.txt` of each library lists); changed copies of some files under `Upstream/*/Runtime`, generated ones under `Upstream/*/Generated` | MIT |
 | Roslyn (`dotnet/roslyn`, the commit `Compiler/Library.cs` names), the .NET Foundation and contributors | The compiler's front end (the NuGet package), and its sources for the self-hosted compiler | MIT |
-| Godot Engine (`godotengine/godot`, commit `ed1daf0bf001b61586d9930840f2f1394092c079`), Juan Linietsky, Ariel Manzur and the Godot Engine contributors | GodotSharp, fetched at build time; generated glue under `Upstream/GodotSharp` | MIT |
+| Godot Engine (`godotengine/godot`, commit `ed1daf0bf001b61586d9930840f2f1394092c079`), Juan Linietsky, Ariel Manzur and the Godot Engine contributors | The Godot proofs' tests (`tests/Godot`): stock GodotSharp and libgodot, fetched when they run; nothing of it is in the compiler | MIT |
 | FreeBSD msun / fdlibm, Sun Microsystems, Inc. | `Upstream/System.Private.CoreLib/Boundary/CMath.cs`, a port to C# | See below |
 
 The MIT licence's text is in `LICENSE`; each project's own copyright notice applies to its files.

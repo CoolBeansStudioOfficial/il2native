@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
-using WOp = Il2Native.Wasm.Op;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
@@ -53,15 +51,15 @@ public sealed partial class IlCompiler
             FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", n));
     }
 
-    WasmFunction? _univTypeElemSize, _univNote, _univMadeDesc;
+    LowFunction? _univTypeElemSize, _univNote, _univMadeDesc;
 
     /// <summary>The stubs DynArrays' code calls (0: rt.univ_type_elem_size (arrayId) -> size, 1: rt.univ_note (arr, arrayId), 2: rt.univ_made_desc
     /// (typeId) -> descriptor).</summary>
-    internal WasmFunction UnivStubFn(int k) => k switch
+    internal LowFunction UnivStubFn(int k) => k switch
     {
-        0 => _univTypeElemSize ??= Module.AddFunction("rt.univ_type_elem_size", new FuncType([ValType.I32], [ValType.I32])),
-        1 => _univNote ??= Module.AddFunction("rt.univ_note", new FuncType([ValType.I32, ValType.I32], [])),
-        _ => _univMadeDesc ??= Module.AddFunction("rt.univ_made_desc", new FuncType([ValType.I32], [ValType.I32])),
+        0 => _univTypeElemSize ??= Module.AddFunction("rt.univ_type_elem_size", new LowSig([VK.I32], [VK.I32])),
+        1 => _univNote ??= Module.AddFunction("rt.univ_note", new LowSig([VK.I32, VK.I32], [])),
+        _ => _univMadeDesc ??= Module.AddFunction("rt.univ_made_desc", new LowSig([VK.I32], [VK.I32])),
     };
 
     /// <summary>The stubs' bodies (late: whether the program has the universal array, and universal templates, is known): DynArrays' and DynLayout's
@@ -71,18 +69,18 @@ public sealed partial class IlCompiler
     {
         if (_univTypeElemSize != null)
         {
-            var e = new Emitter(_univTypeElemSize);
-            if (_univArrayFns) { e.Get(0); e.Call(DynArraysFn("UnivTypeElemSizeImpl")); } else e.Op(WOp.Unreachable);
+            var e = new LowBuilder(_univTypeElemSize);
+            if (_univArrayFns) { e.Get(0); e.Call(DynArraysFn("UnivTypeElemSizeImpl")); } else e.Unreachable();
         }
         if (_univNote != null)
         {
-            var e = new Emitter(_univNote);
-            if (_univArrayFns) { e.Get(0); e.Get(1); e.Call(DynArraysFn("UnivNoteImpl")); } else e.Op(WOp.Unreachable);
+            var e = new LowBuilder(_univNote);
+            if (_univArrayFns) { e.Get(0); e.Get(1); e.Call(DynArraysFn("UnivNoteImpl")); } else e.Unreachable();
         }
         if (_univMadeDesc != null)
         {
-            var e = new Emitter(_univMadeDesc);
-            if (_univMadeDescFn) { e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", "DescOf"))); } else e.Op(WOp.Unreachable);
+            var e = new LowBuilder(_univMadeDesc);
+            if (_univMadeDescFn) { e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", "DescOf"))); } else e.Unreachable();
         }
     }
 
@@ -144,32 +142,32 @@ public sealed partial class IlCompiler
         return made;
     }
 
-    WasmFunction DynArraysFn(string name) => FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", name));
+    LowFunction DynArraysFn(string name) => FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", name));
 
     /// <summary>rt.exact_tid's case for the universal array (object in local 0): the side table's.</summary>
-    internal void EmitUnivArrayExactTid(Emitter e) { e.Get(0); e.Call(DynArraysFn("UnivExactId")); e.Op(WOp.Return); }
+    internal void EmitUnivArrayExactTid(LowBuilder e) { e.Get(0); e.Call(DynArraysFn("UnivExactId")); e.Return(); }
 
     /// <summary>The destroy's case for the universal array (object in local 0): its elements released and its entry removed, then the object and its
     /// size on the stack for the free, as the destroy of an exact type leaves them.</summary>
-    internal void EmitUnivArrayDestroy(Emitter e) { e.Get(0); e.Get(0); e.Call(DynArraysFn("UnivDestroy")); }
+    internal void EmitUnivArrayDestroy(LowBuilder e) { e.Get(0); e.Get(0); e.Call(DynArraysFn("UnivDestroy")); }
 
     /// <summary>retain_contents' case for the universal array (object in local 0).</summary>
-    internal void EmitUnivArrayRetainContents(Emitter e) { e.Get(0); e.Call(DynArraysFn("UnivRetainContents")); e.Op(WOp.Return); }
+    internal void EmitUnivArrayRetainContents(LowBuilder e) { e.Get(0); e.Call(DynArraysFn("UnivRetainContents")); e.Return(); }
 
     /// <summary>arena.clear for the universal array (object in local 0): its elements' references released (a member dying with it, its count
     /// zero already, let go as rt.release_live does), its entry removed, and its size left in its word at 16 for arena.free (EmitObjectSize).
     /// </summary>
-    internal void EmitUnivArrayArenaClear(Emitter e) { e.Get(0); e.Call(DynArraysFn("UnivArenaClear")); }
+    internal void EmitUnivArrayArenaClear(LowBuilder e) { e.Get(0); e.Call(DynArraysFn("UnivArenaClear")); }
 
     /// <summary>arena.visit for the universal array (object in local 0): Rt.ArenaVisitElement on each reference of each element, by the descriptor
     /// (its element hub is closed, Memory/Groups.cs: the array is cycle-capable with whatever its elements can hold).</summary>
-    internal void EmitUnivArrayArenaVisit(Emitter e) { e.Get(0); e.Call(DynArraysFn("UnivArenaVisit")); }
+    internal void EmitUnivArrayArenaVisit(LowBuilder e) { e.Get(0); e.Call(DynArraysFn("UnivArenaVisit")); }
 
     /// <summary>arena.is_slot for the universal array (object, offset): 2 for a reference of an element, else 0.</summary>
-    internal void EmitUnivArrayArenaIsSlot(Emitter e) { e.Get(0); e.Get(1); e.Call(DynArraysFn("UnivArenaIsSlot")); }
+    internal void EmitUnivArrayArenaIsSlot(LowBuilder e) { e.Get(0); e.Get(1); e.Call(DynArraysFn("UnivArenaIsSlot")); }
 
     /// <summary>rt.array_*'s case for the universal array (the arguments as the function has them).</summary>
-    internal void EmitUnivArrayFn(Emitter e, string kind)
+    internal void EmitUnivArrayFn(LowBuilder e, string kind)
     {
         switch (kind)
         {
@@ -181,7 +179,7 @@ public sealed partial class IlCompiler
             case "assign": for (int k = 0; k < 3; k++) e.Get(k); e.Call(DynArraysFn("UnivAssign")); break;
             default: throw new InvalidOperationException("rt.array_" + kind + ": no case for the universal array");
         }
-        e.Op(WOp.Return);
+        e.Return();
     }
 }
 
@@ -211,7 +209,7 @@ sealed partial class FunctionLowering
                 return;
             case Opc.StElem:
             {
-                int addr = E.AddLocal(ValType.I32);
+                int addr = E.AddLocal(VK.I32);
                 UnivElemAddr(n, et); E.Set(addr);
                 StoreAt(addr, 0, n.A[2], et, (n.Moves & 4) != 0, n);
                 MovedOut(n);
@@ -223,7 +221,7 @@ sealed partial class FunctionLowering
     /// <summary>The address of the element an access names, after .NET's null and bounds checks (DynTypes.UnivElemAddr), by the descriptor's size.</summary>
     void UnivElemAddr(Node n, TypeDesc et)
     {
-        Get(n.A[0]); Get(n.A[1]); PushUnivDesc(et); E.Op(WOp.Drop); E.Get(_univSize);
+        Get(n.A[0]); Get(n.A[1]); PushUnivDesc(et); E.Drop(); E.Get(_univSize);
         E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", "UnivElemAddr")));
     }
 }

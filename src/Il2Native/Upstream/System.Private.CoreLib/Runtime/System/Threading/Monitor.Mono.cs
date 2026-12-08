@@ -104,12 +104,12 @@ namespace System.Threading
                 if (millisecondsTimeout < 0) FinalizerThread.CheckBlock(holder);
                 return false;
             }
-            long end = millisecondsTimeout < 0 ? long.MaxValue : Engine.MonotonicNs() + (long)millisecondsTimeout * 1000000;
+            long end = millisecondsTimeout < 0 ? long.MaxValue : Platform.MonotonicNs() + (long)millisecondsTimeout * 1000000;
             while (true)
             {
                 int g = Atomic.Load32(ref Threads.s_generation);
                 if (TryTake(obj, out int owner)) return true;
-                if (millisecondsTimeout == 0 || Engine.MonotonicNs() >= end) return false;
+                if (millisecondsTimeout == 0 || Platform.MonotonicNs() >= end) return false;
                 // (a finalizer that waits for the thread whose code it interrupted would wait forever)
                 if (millisecondsTimeout < 0) FinalizerThread.CheckBlock(owner);
                 Threads.WaitGenerationHolding(g);
@@ -221,14 +221,14 @@ namespace System.Threading
             Mem.StoreI32(e + 16, node);
             Rt.RuntimeUnlock();
             Threads.WakeAll();
-            long end = millisecondsTimeout < 0 ? long.MaxValue : Engine.MonotonicNs() + (long)millisecondsTimeout * 1000000;
+            long end = millisecondsTimeout < 0 ? long.MaxValue : Platform.MonotonicNs() + (long)millisecondsTimeout * 1000000;
             bool signaled = false;
             while (true)
             {
                 int g = Atomic.Load32(ref Threads.s_generation);
                 Rt.RuntimeLock();
                 signaled = Mem.LoadI32(node + 4) != 0;
-                bool done = signaled || Engine.MonotonicNs() >= end;
+                bool done = signaled || Platform.MonotonicNs() >= end;
                 // (the time is up: out of the waiters, so no pulse goes to it)
                 if (!signaled && done) Unqueue(Find(key, false), node);
                 Rt.RuntimeUnlock();
@@ -490,7 +490,7 @@ namespace System.Threading
         {
             if (millisecondsTimeout == 0)
                 return false;
-            long end = millisecondsTimeout < 0 ? long.MaxValue : Engine.MonotonicNs() + (long)millisecondsTimeout * 1000000;
+            long end = millisecondsTimeout < 0 ? long.MaxValue : Platform.MonotonicNs() + (long)millisecondsTimeout * 1000000;
             int spins = 0;
             while (true)
             {
@@ -510,7 +510,7 @@ namespace System.Threading
                 }
                 if (spins < Spins) { spins++; continue; }
                 if (millisecondsTimeout < 0) FinalizerThread.CheckBlock(st & OwnerMask); // (a finalizer waiting for the code it interrupted: never ends)
-                long left = millisecondsTimeout < 0 ? -1 : end - Engine.MonotonicNs();
+                long left = millisecondsTimeout < 0 ? -1 : end - Platform.MonotonicNs();
                 if (millisecondsTimeout >= 0 && left <= 0) return false;
                 // into the queue: the flag tells the owner's exit to wake the first waiter (set with the key and an owner
                 // still there, so the exit that clears the owner cannot miss it)

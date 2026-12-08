@@ -2,9 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -16,10 +14,10 @@ namespace Il2Native.IL.Lower;
 public sealed partial class IlCompiler
 {
     static readonly bool s_rcDiagOn = System.Environment.GetEnvironmentVariable("IL2NATIVE_RC_DIAG") == "1";
-    WasmFunction? _rcDiag;
+    LowFunction? _rcDiag;
     bool _dynamicCasts;
     int _dynamicScan;
-    WasmFunction? _dynamicHelper, _dynamicThrow, _dynamicGet, _dynamicNotFound, _dynamicStoreFits;
+    LowFunction? _dynamicHelper, _dynamicThrow, _dynamicGet, _dynamicNotFound, _dynamicStoreFits;
     // (per interface method called: the implementation interfaces the object may answer with, and their default methods for it)
     readonly Dictionary<MethodDesc, List<(TypeDesc Impl, MethodDesc Method)>> _dynamicImpls = new();
     readonly HashSet<(MethodDesc, TypeDesc)> _dynamicPairs = [];
@@ -81,24 +79,24 @@ public sealed partial class IlCompiler
     /// <summary>A dispatch stub's last resort for a receiver whose type implements IDynamicInterfaceCastable: the object names the
     /// interface that implements the slot's (GetImplementation checks it), and the default method of that interface is called with
     /// the receiver; none is EntryPointNotFoundException (NativeAOT: IDynamicInterfaceCastable.GetDynamicInterfaceImplementation).</summary>
-    void EmitDynamicDispatch(Emitter e, WasmFunction f, MethodDesc slot, int tid, List<int> dynIds, System.Func<TypeDesc, int> final)
+    void EmitDynamicDispatch(LowBuilder e, LowFunction f, MethodDesc slot, int tid, List<int> dynIds, System.Func<TypeDesc, int> final)
     {
         if (!_dynamicCasts || !slot.OwningType.IsInterface || slot.IsGenericMethodDefinition || dynIds.Count == 0) return;
-        int impl = e.AddLocal(ValType.I32);
+        int impl = e.AddLocal(VK.I32);
         EmitIdTest(e, tid, dynIds);
         e.If();
         e.Get(0); e.I32(final(slot.OwningType)); e.I32Addr(DynamicImplementationIds(final)); e.Call(_dynamicGet!); e.Set(impl);
         if (_dynamicImpls.TryGetValue(slot, out var list))
             foreach (var (i, method) in list)
             {
-                e.Get(impl); e.I32(final(i)); e.Op(WOp.I32Eq); e.If();
-                for (int p = 0; p < f.Type.Params.Length; p++) e.Get(p);
+                e.Get(impl); e.I32(final(i)); e.Op(LOp.I32Eq); e.If();
+                for (int p = 0; p < f.Sig.Params.Length; p++) e.Get(p);
                 e.Call(FunctionFor(method));
-                e.Op(WOp.Return);
+                e.Return();
                 e.End();
             }
         e.Call(_dynamicNotFound!);
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         e.End();
     }
 
@@ -113,15 +111,14 @@ public sealed partial class IlCompiler
         if (!_dynamicCasts) return;
         var m = CoreMethod("Il2Native.Runtime", "Rt", "StoreCheck");
         if (!_functions.TryGetValue(m, out var f)) return;
-        var inner = Module.AddFunction("rt.store_check_static", f.Type);
-        inner.Locals.AddRange(f.Locals); inner.Body.AddRange(f.Body);
-        f.Body.Clear(); f.Locals.Clear();
-        var e = new Emitter(f);
-        int tid = e.AddLocal(ValType.I32);
+        var inner = Module.AddFunction("rt.store_check_static", f.Sig);
+        f.MoveBodyTo(inner);
+        var e = new LowBuilder(f);
+        int tid = e.AddLocal(VK.I32);
         e.Get(1); e.If();
-        e.Get(1); e.Load(WOp.I32Load, 4); e.Set(tid);
+        e.Get(1); e.Load(LOp.I32Load, 4); e.Set(tid);
         EmitIdTest(e, tid, DynamicTypes().Select(final));
-        e.If(); e.Get(0); e.Get(1); e.Call(_dynamicStoreFits!); e.If(); e.Op(WOp.Return); e.End(); e.End();
+        e.If(); e.Get(0); e.Get(1); e.Call(_dynamicStoreFits!); e.If(); e.Return(); e.End(); e.End();
         e.End();
         e.Get(0); e.Get(1); e.Call(inner);
     }
@@ -135,18 +132,18 @@ public sealed partial class IlCompiler
         foreach (var (t, f) in _cast.ToList())
         {
             if (!t.IsInterface) continue;
-            f.Body.Clear(); f.Locals.Clear();
-            var e = new Emitter(f);
+            f.ResetBody();
+            var e = new LowBuilder(f);
             var ids = RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t)).Select(final).ToList();
-            e.Get(0); e.Op(WOp.I32Eqz); e.If(); e.I32(0); e.Op(WOp.Return); e.End();
-            int tid = e.AddLocal(ValType.I32);
-            e.Get(0); e.Load(WOp.I32Load, 4); e.Set(tid);
-            if (ids.Count > 0) { EmitIdTest(e, tid, ids); e.If(); e.Get(0); e.Op(WOp.Return); e.End(); }
+            e.Get(0); e.Op(LOp.I32Eqz); e.If(); e.I32(0); e.Return(); e.End();
+            int tid = e.AddLocal(VK.I32);
+            e.Get(0); e.Load(LOp.I32Load, 4); e.Set(tid);
+            if (ids.Count > 0) { EmitIdTest(e, tid, ids); e.If(); e.Get(0); e.Return(); e.End(); }
             EmitIdTest(e, tid, dyn);
-            e.If(); e.Get(0); e.I32(final(t)); e.I32(1); e.Call(_dynamicHelper!); e.If(); e.Get(0); e.Op(WOp.Return); e.End();
+            e.If(); e.Get(0); e.I32(final(t)); e.I32(1); e.Call(_dynamicHelper!); e.If(); e.Get(0); e.Return(); e.End();
             // (the object declined: its own message, "Invalid cast from 'X' to 'Y'.")
-            e.Get(0); e.I32(final(t)); e.Call(_dynamicThrow!); e.Op(WOp.Unreachable); e.End();
-            e.Get(0); e.I32Addr(StringLiteral(TypeName(t))); e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "InvalidCast"))); e.Op(WOp.Unreachable);
+            e.Get(0); e.I32(final(t)); e.Call(_dynamicThrow!); e.Unreachable(); e.End();
+            e.Get(0); e.I32Addr(StringLiteral(TypeName(t))); e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "InvalidCast"))); e.Unreachable();
         }
     }
 }

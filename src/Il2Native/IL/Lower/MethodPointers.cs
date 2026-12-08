@@ -2,9 +2,9 @@
 using System;
 using System.Collections.Generic;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -18,11 +18,11 @@ namespace Il2Native.IL.Lower;
 public sealed partial class IlCompiler
 {
     static readonly bool s_noMethodPointers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_METHOD_POINTERS") == "1";
-    WasmFunction? _methodPointerFn;
+    LowFunction? _methodPointerFn;
     /// <summary>The record methods (constructors too) a pointer can be asked of, with their functions, in the order the records were made.</summary>
-    readonly Dictionary<MethodDesc, WasmFunction> _pointerFns = new();
+    readonly Dictionary<MethodDesc, LowFunction> _pointerFns = new();
 
-    internal WasmFunction MethodPointerFn => _methodPointerFn ??= Module.AddFunction("rt.method_pointer", new FuncType([ValType.I32], [ValType.I32]));
+    internal LowFunction MethodPointerFn => _methodPointerFn ??= Module.AddFunction("rt.method_pointer", new LowSig([VK.I32], [VK.I32]));
 
     /// <summary>Whether a pointer can be asked of a record's method: CoreLib's RuntimeMethodHandle.GetFunctionPointer or GetNativeCode was
     /// reached by the round before (or there is none), and so was the method (the reach needs its body then).</summary>
@@ -63,13 +63,13 @@ public sealed partial class IlCompiler
     void EmitMethodPointers()
     {
         if (_methodPointerFn == null) return;
-        var e = new Emitter(_methodPointerFn);
+        var e = new LowBuilder(_methodPointerFn);
         foreach (var (m, fn) in _pointerFns)
         {
             Func<int>? at = m.IsConstructor ? (_ctorEntryOf.TryGetValue(m, out var ca) ? () => ca() + 1 : null) : _entryOf.GetValueOrDefault(m);
             if (at == null) continue;
-            e.Get(0); e.I32Addr(new LateAddr(at)); e.Op(WOp.I32Eq);
-            e.If(); e.I32Fn(Module, fn); e.I32(1); e.Op(WOp.I32Add); e.Op(WOp.Return); e.End();
+            e.Get(0); e.I32Addr(new LateAddr(at)); e.Op(LOp.I32Eq);
+            e.If(); e.I32Fn(Module, fn); e.I32(1); e.Op(LOp.I32Add); e.Return(); e.End();
         }
         e.I32(0);
     }

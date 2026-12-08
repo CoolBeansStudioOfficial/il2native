@@ -6,8 +6,6 @@ using Il2Native.IL.Ir;
 using Il2Native.IL.Lower.Preinit;
 using Il2Native.IL.Reach;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
-using WOp = Il2Native.Wasm.Op;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
@@ -39,7 +37,7 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _cctorTypes = [];
     /// <summary>The objects each preinitialized type brought into the data (those no earlier type had).</summary>
     readonly Dictionary<TypeDesc, List<PObj>> _preOwned = new();
-    readonly Dictionary<TypeDesc, WasmFunction> _countInit = new();
+    readonly Dictionary<TypeDesc, LowFunction> _countInit = new();
     readonly HashSet<PObj> _preSeen = new(ReferenceEqualityComparer.Instance);
     readonly List<PObj> _preObjects = [];
     readonly Dictionary<int, (TypeResult Result, int Kind)> _preBlocks = new();
@@ -56,7 +54,7 @@ public sealed partial class IlCompiler
     {
         if (PreinitOff || t is not MetadataType { HasStaticConstructor: true } mt) return null;
         if (_preInfo.TryGetValue(t, out var known)) return known;
-        WasmModule.SerialOnly("a static constructor's preinitialization");
+        LowModule.SerialOnly("a static constructor's preinitialization");
         var res = PreMgr.Scan(mt);
         TypeResult? r = res.Ok ? RegisterPreinit(mt, res) : null;
         // (no solution yet: the answer may change, not kept)
@@ -280,31 +278,31 @@ public sealed partial class IlCompiler
     /// <summary>In a build that counts its objects (the tests' leak check), where .NET would run the type's constructor: a body
     /// that adds the type's data objects to the live counters, once. The objects of a type the program never reaches never count,
     /// as the ones its constructor would have made. Shipped builds have no such check.</summary>
-    internal void PreinitCountTrigger(Emitter e, TypeDesc t)
+    internal void PreinitCountTrigger(LowBuilder e, TypeDesc t)
     {
         if (!CountObjects || !_preOwned.TryGetValue(t, out var objs) || objs.Count == 0) return;
         if (!_countInit.TryGetValue(t, out var f))
         {
-            f = Module.AddFunction("count init " + t, new FuncType([], []));
+            f = Module.AddFunction("count init " + t, new LowSig([], []));
             _countInit[t] = f;
-            var c = new Emitter(f);
+            var c = new LowBuilder(f);
             var flag = InitFlag(t);
-            c.I32Addr(flag); c.Load(WOp.I32Load); c.I32(-1); c.Op(WOp.I32Eq); c.If(); c.Op(WOp.Return); c.End();
-            c.I32Addr(flag); c.I32(-1); c.Store(WOp.I32Store);
+            c.I32Addr(flag); c.Load(LOp.I32Load); c.I32(-1); c.Op(LOp.I32Eq); c.If(); c.Return(); c.End();
+            c.I32Addr(flag); c.I32(-1); c.Store(LOp.I32Store);
             _counted ??= NamedStatic("il2native.live", 4, 4);
             _liveTypes ??= NamedStatic("il2native.live_types", 4 * LiveTypeSlots, 4);
-            c.I32Addr(_counted); c.I32Addr(_counted); c.Load(WOp.I32Load); c.I32(objs.Count); c.Op(WOp.I32Add); c.Store(WOp.I32Store);
-            int addr = c.AddLocal(ValType.I32), tid = c.AddLocal(ValType.I32);
+            c.I32Addr(_counted); c.I32Addr(_counted); c.Load(LOp.I32Load); c.I32(objs.Count); c.Op(LOp.I32Add); c.Store(LOp.I32Store);
+            int addr = c.AddLocal(VK.I32), tid = c.AddLocal(VK.I32);
             var strT = _ctx.GetWellKnownType(WellKnownType.String);
             foreach (var g in objs.GroupBy(o => o switch { PCls pc => (TypeDesc)pc.Type, PArr pa => pa.Type, PBox pb => pb.Type, _ => strT }))
             {
                 Constructed(g.Key);
                 c.Tid(TypeId(g.Key)); c.Set(tid);
-                c.Get(tid); c.I32(LiveTypeSlots - 1); c.Get(tid); c.I32(LiveTypeSlots); c.Op(WOp.I32LtU); c.Op(WOp.Select);
-                c.I32(2); c.Op(WOp.I32Shl); c.I32Addr(_liveTypes); c.Op(WOp.I32Add); c.Set(addr);
-                c.Get(addr); c.Get(addr); c.Load(WOp.I32Load); c.I32(g.Count()); c.Op(WOp.I32Add); c.Store(WOp.I32Store);
+                c.Get(tid); c.I32(LiveTypeSlots - 1); c.Get(tid); c.I32(LiveTypeSlots); c.Op(LOp.I32LtU); c.Select();
+                c.I32(2); c.Op(LOp.I32Shl); c.I32Addr(_liveTypes); c.Op(LOp.I32Add); c.Set(addr);
+                c.Get(addr); c.Get(addr); c.Load(LOp.I32Load); c.I32(g.Count()); c.Op(LOp.I32Add); c.Store(LOp.I32Store);
             }
         }
-        e.I32Addr(InitFlag(t)); e.Load(WOp.I32Load); e.I32(-1); e.Op(WOp.I32Ne); e.If(); e.Call(f); e.End();
+        e.I32Addr(InitFlag(t)); e.Load(LOp.I32Load); e.I32(-1); e.Op(LOp.I32Ne); e.If(); e.Call(f); e.End();
     }
 }

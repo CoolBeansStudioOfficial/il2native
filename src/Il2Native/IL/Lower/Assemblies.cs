@@ -6,10 +6,8 @@ using System.Linq;
 using System.Reflection.Metadata;
 using System.Text;
 using Il2Native.IL.Types;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -30,18 +28,18 @@ namespace Il2Native.IL.Lower;
 /// </list></summary>
 public sealed partial class IlCompiler
 {
-    internal static readonly FuncType ThunkType = new([ValType.I32, ValType.I32], [ValType.I32]);
+    internal static readonly LowSig ThunkType = new([VK.I32, VK.I32], [VK.I32]);
     bool _assembliesWanted, _resourcesWanted;
     EcmaModule? _programModule;
     readonly List<EcmaModule> _assemblyList = [];
-    readonly Dictionary<EcmaModule, List<(TypeDesc Type, WasmFunction Factory)>> _assemblyAttributes = new();
+    readonly Dictionary<EcmaModule, List<(TypeDesc Type, LowFunction Factory)>> _assemblyAttributes = new();
     readonly HashSet<(EcmaModule, CustomAttributeHandle)> _attributesDone = [];
     Blob? _assemblyTable, _resourceTable;
-    WasmFunction? _resourceInit, _resourceUnpack;
-    DataSegment? _resourceSegment;
+    LowFunction? _resourceInit, _resourceUnpack;
+    LowData? _resourceSegment;
 
-    WasmFunction ResourceInitFn => _resourceInit ??= Module.AddFunction("rt.resource_init", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
-    WasmFunction ResourceUnpackFn => _resourceUnpack ??= Module.AddFunction("rt.resource_unpack", new FuncType([ValType.I32, ValType.I32, ValType.I32], []));
+    LowFunction ResourceInitFn => _resourceInit ??= Module.AddFunction("rt.resource_init", new LowSig([VK.I32, VK.I32, VK.I32], []));
+    LowFunction ResourceUnpackFn => _resourceUnpack ??= Module.AddFunction("rt.resource_unpack", new LowSig([VK.I32, VK.I32, VK.I32], []));
 
     int AssemblyIndex(EcmaModule m)
     {
@@ -154,7 +152,7 @@ public sealed partial class IlCompiler
         return false;
     }
 
-    readonly Dictionary<TypeDesc, List<(TypeDesc Type, WasmFunction Factory)>> _typeAttributes = new();
+    readonly Dictionary<TypeDesc, List<(TypeDesc Type, LowFunction Factory)>> _typeAttributes = new();
     readonly HashSet<TypeDesc> _typeAttributesDone = [];
 
     /// <summary>The attributes of the reflectable types the program can ask for, with their factories (the type's
@@ -190,7 +188,7 @@ public sealed partial class IlCompiler
             _typeAttributesDone.Add(t);
             var m = (EcmaModule)et.Module;
             var md = m.MetadataReader;
-            var list = new List<(TypeDesc Type, WasmFunction Factory)>();
+            var list = new List<(TypeDesc Type, LowFunction Factory)>();
             foreach (var h in md.GetTypeDefinition(et.Handle).GetCustomAttributes())
             {
                 var ca = md.GetCustomAttribute(h);
@@ -272,7 +270,7 @@ public sealed partial class IlCompiler
         return any;
     }
 
-    WasmFunction? AttributeFactory(EcmaModule m, CustomAttribute ca, MethodDesc ctor)
+    LowFunction? AttributeFactory(EcmaModule m, CustomAttribute ca, MethodDesc ctor)
     {
         CustomAttributeValue<TypeDesc> v;
         try { v = ca.DecodeValue(new CustomAttributeTypeProvider(m)); }
@@ -285,8 +283,8 @@ public sealed partial class IlCompiler
         var t = (DefType)ctor.OwningType;
         var f = Module.AddFunction($"attribute {t} of {m.Assembly.GetName().Name}", ThunkType);
         f.TableRoot = true;
-        var e = new Emitter(f);
-        int o = e.AddLocal(ValType.I32);
+        var e = new LowBuilder(f);
+        int o = e.AddLocal(VK.I32);
         bool ok = true;
         _attributeTemps.Clear(); _attributeTempsAll.Clear();
         AnnotatedAttributeArguments(m, ctor, t, v);
@@ -298,7 +296,7 @@ public sealed partial class IlCompiler
         CctorCheckForCall(e, ctor);
         e.I32(IlContext.InstanceSize(t)); e.Tid(TypeId(t)); e.Call(Rt.AllocObject); e.Set(o);
         // (an exception out of the constructor or a setter lets the attribute go, and the values made for the call)
-        var caught = e.Block(ValType.I32);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         e.Get(o);
         for (int i = 0; i < v.FixedArguments.Length && ok; i++) ok = AttributeValue(e, ctor.Signature[i], v.FixedArguments[i].Value, v.FixedArguments[i].Type);
@@ -319,12 +317,12 @@ public sealed partial class IlCompiler
                 int off = IlContext.FieldOffset(fd);
                 switch (Il2Native.IL.Ir.Kinds.SizeOf(fd.FieldType), k)
                 {
-                    case (1, _): e.Store(WOp.I32Store8, off); break;
-                    case (2, _): e.Store(WOp.I32Store16, off); break;
-                    case (_, Il2Native.IL.Ir.VK.I64): e.Store(WOp.I64Store, off); break;
-                    case (_, Il2Native.IL.Ir.VK.F32): e.Store(WOp.F32Store, off); break;
-                    case (_, Il2Native.IL.Ir.VK.F64): e.Store(WOp.F64Store, off); break;
-                    default: e.Store(WOp.I32Store, off); break;
+                    case (1, _): e.Store(LOp.I32Store8, off); break;
+                    case (2, _): e.Store(LOp.I32Store16, off); break;
+                    case (_, Il2Native.IL.Ir.VK.I64): e.Store(LOp.I64Store, off); break;
+                    case (_, Il2Native.IL.Ir.VK.F32): e.Store(LOp.F32Store, off); break;
+                    case (_, Il2Native.IL.Ir.VK.F64): e.Store(LOp.F64Store, off); break;
+                    default: e.Store(LOp.I32Store, off); break;
                 }
                 ReleaseAttributeTemps(e);
             }
@@ -342,25 +340,25 @@ public sealed partial class IlCompiler
         if (!ok)
         {
             Warn(DiagnosticIds.AttributeNotKept, $"the attribute {t} of {m.Assembly.GetName().Name} has a value the factories do not make (an array or a boxed value): not kept");
-            f.Body.Clear(); f.Locals.Clear(); new Emitter(f).I32(0);
+            f.ResetBody(); new LowBuilder(f).I32(0);
             return null;
         }
         e.Get(o);
-        e.Op(WOp.Return);
+        e.Return();
         e.End();
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         e.End();
-        int thrown = e.AddLocal(ValType.I32);
+        int thrown = e.AddLocal(VK.I32);
         e.Set(thrown);
         e.Get(o); e.Call(Rt.Release);
         foreach (var l in _attributeTempsAll) { e.Get(l); e.If(); e.Get(l); e.Call(Rt.Release); e.End(); }
-        e.Get(thrown); e.Emit(WOp.Throw, 0, 0, ExceptionTag);
+        e.Get(thrown); e.Throw(ExceptionTag);
         _attributeValues[f] = (ctor, v);
         return f;
     }
 
     /// <summary>A constructor argument or named value of the attribute blob, as the parameter takes it.</summary>
-    bool AttributeValue(Emitter e, TypeDesc pt, object? value, TypeDesc? valueType = null, bool intoArray = false)
+    bool AttributeValue(LowBuilder e, TypeDesc pt, object? value, TypeDesc? valueType = null, bool intoArray = false)
     {
         // (an object parameter takes what the blob says: a value is boxed as the type the blob names (an enum's too), a string, a
         // Type or an array is made as for a parameter of that type)
@@ -369,19 +367,19 @@ public sealed partial class IlCompiler
             if (valueType.IsValueType && valueType.Category != TypeFlags.Nullable)
             {
                 Boxed(valueType);
-                int size = Kinds.SizeOf(valueType), b = e.AddLocal(ValType.I32);
+                int size = Kinds.SizeOf(valueType), b = e.AddLocal(VK.I32);
                 e.I32(IlContext.ObjectHeader + Math.Max(4, size)); e.Tid(TypeId(valueType)); e.Call(Rt.AllocObject); e.Set(b);
                 e.Get(b);
                 if (!AttributeValue(e, valueType, value)) return false;
                 var k = Kinds.Of(valueType.IsEnum ? valueType.UnderlyingType : valueType);
                 switch (size, k)
                 {
-                    case (1, _): e.Store(WOp.I32Store8, IlContext.ObjectHeader); break;
-                    case (2, _): e.Store(WOp.I32Store16, IlContext.ObjectHeader); break;
-                    case (_, VK.I64): e.Store(WOp.I64Store, IlContext.ObjectHeader); break;
-                    case (_, VK.F32): e.Store(WOp.F32Store, IlContext.ObjectHeader); break;
-                    case (_, VK.F64): e.Store(WOp.F64Store, IlContext.ObjectHeader); break;
-                    default: e.Store(WOp.I32Store, IlContext.ObjectHeader); break;
+                    case (1, _): e.Store(LOp.I32Store8, IlContext.ObjectHeader); break;
+                    case (2, _): e.Store(LOp.I32Store16, IlContext.ObjectHeader); break;
+                    case (_, VK.I64): e.Store(LOp.I64Store, IlContext.ObjectHeader); break;
+                    case (_, VK.F32): e.Store(LOp.F32Store, IlContext.ObjectHeader); break;
+                    case (_, VK.F64): e.Store(LOp.F64Store, IlContext.ObjectHeader); break;
+                    default: e.Store(LOp.I32Store, IlContext.ObjectHeader); break;
                 }
                 e.Get(b);
                 if (!intoArray) _attributeTemps.Add(b); // (an array element adopts the box)
@@ -417,7 +415,7 @@ public sealed partial class IlCompiler
             var et = sz.ElementType;
             Constructed(sz);
             Reflectable(sz);
-            int size = Kinds.SizeOf(et), data = ArrayDataOffset(sz), arr = e.AddLocal(ValType.I32);
+            int size = Kinds.SizeOf(et), data = ArrayDataOffset(sz), arr = e.AddLocal(VK.I32);
             e.I32(items.Length); e.I32(size); e.Tid(TypeId(sz)); e.Call(Rt.AllocArray); e.Set(arr);
             for (int i = 0; i < items.Length; i++)
             {
@@ -426,12 +424,12 @@ public sealed partial class IlCompiler
                 int off = data + i * size;
                 switch (size, Kinds.Of(et))
                 {
-                    case (1, _): e.Store(WOp.I32Store8, off); break;
-                    case (2, _): e.Store(WOp.I32Store16, off); break;
-                    case (_, VK.I64): e.Store(WOp.I64Store, off); break;
-                    case (_, VK.F32): e.Store(WOp.F32Store, off); break;
-                    case (_, VK.F64): e.Store(WOp.F64Store, off); break;
-                    default: e.Store(WOp.I32Store, off); break;
+                    case (1, _): e.Store(LOp.I32Store8, off); break;
+                    case (2, _): e.Store(LOp.I32Store16, off); break;
+                    case (_, VK.I64): e.Store(LOp.I64Store, off); break;
+                    case (_, VK.F32): e.Store(LOp.F32Store, off); break;
+                    case (_, VK.F64): e.Store(LOp.F64Store, off); break;
+                    default: e.Store(LOp.I32Store, off); break;
                 }
             }
             e.Get(arr);
@@ -486,7 +484,7 @@ public sealed partial class IlCompiler
 
     readonly List<int> _attributeTemps = [];
 
-    void ReleaseAttributeTemps(Emitter e)
+    void ReleaseAttributeTemps(LowBuilder e)
     {
         // (each let go and cleared: the factory's handler lets go what is still held when a call throws)
         foreach (var l in _attributeTemps) { e.Get(l); e.Call(Rt.Release); e.I32(0); e.Set(l); _attributeTempsAll.Add(l); }
@@ -546,7 +544,7 @@ public sealed partial class IlCompiler
         var table = new byte[4 + entry * entries.Count];
         BitConverter.GetBytes(entries.Count).CopyTo(table, 0);
         var trel = new List<(int, IAddress)>();
-        _resourceSegment = new DataSegment();
+        _resourceSegment = new LowData();
         for (int i = 0; i < entries.Count; i++)
         {
             var data = entries[i].Data;
@@ -563,8 +561,8 @@ public sealed partial class IlCompiler
         if (_resourceSegment.Bytes.Count == 0) _resourceSegment.Bytes.Add(0);
         Module.Data.Add(_resourceSegment);
         _resourceTable = DataBlob(table, 4, trel);
-        if (_resourceInit != null) { var e = new Emitter(_resourceInit); e.Get(0); e.Get(1); e.Get(2); e.Emit(WOp.MemoryInit, 0, 0, _resourceSegment); }
-        if (_resourceUnpack != null) DataCompression.EmitDecoder(new Emitter(_resourceUnpack));
+        if (_resourceInit != null) { var e = new LowBuilder(_resourceInit); e.Get(0); e.Get(1); e.Get(2); e.Emit(LOp.MemoryInit, 0, 0, _resourceSegment); }
+        if (_resourceUnpack != null) DataCompression.EmitDecoder(new LowBuilder(_resourceUnpack));
     }
 
     /// <summary>An assembly's display name, as .NET gives it: name, version, culture, public key token.</summary>

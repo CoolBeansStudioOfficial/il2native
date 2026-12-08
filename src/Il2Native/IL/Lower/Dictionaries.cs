@@ -2,9 +2,9 @@
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Reach.Dataflow;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
-using WOp = Il2Native.Wasm.Op;
+
+using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
 
@@ -113,7 +113,7 @@ sealed partial class FunctionLowering
         var m = _body.Method;
         var layout = C.DictLayoutOf(m);
         _dictLayout = layout;
-        _dict = E.AddLocal(ValType.I32);
+        _dict = E.AddLocal(VK.I32);
         // (key a: the exact type the method runs for, or the record its caller left in the context global)
         if (_rdCtx >= 0) E.Get(_rdCtx);
         else { E.Get(0); E.Call(C.ExactTidFn); }
@@ -130,9 +130,9 @@ sealed partial class FunctionLowering
     {
         var m = _body.Method;
         int slot = _dictLayout!.SlotFor(s);
-        int v = E.AddLocal(ValType.I32);
-        E.Get(_dict); E.Load(WOp.I32Load, 4 + 4 * slot); E.Set(v);
-        E.Get(v); E.I32(0); E.Op(WOp.I32LtS);
+        int v = E.AddLocal(VK.I32);
+        E.Get(_dict); E.Load(LOp.I32Load, 4 + 4 * slot); E.Set(v);
+        E.Get(v); E.I32(0); E.Op(LOp.I32LtS);
         E.If();
         E.Get(_dict); E.I32(slot);
         // (what DynTypes.LookupGM took: `this` where the owner's arguments come from it)

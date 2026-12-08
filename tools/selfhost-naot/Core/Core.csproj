@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- src/Il2Native/Core/Il2Native.Core.csproj (the IR, the type system) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Il2Native.IL</RootNamespace>
+    <AssemblyName>Il2Native.Core</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);DISABLE_UNMANAGED_PDB_SYMBOLS</DefineConstants>
+    <NoWarn>$(NoWarn);CS1591;CS0618;CS8632;CA1859;CS0162;CS0219;CS0168;CS0649;CS0414;CS8981</NoWarn>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/Il2Native/Core/**/*.cs" Exclude="../../../src/Il2Native/Core/obj/**;../../../src/Il2Native/Core/bin/**" />
+    <EmbeddedResource Include="../../../src/Il2Native/Core/TypeSystem/TypeSystem/Common/Properties/Resources.resx" LogicalName="Internal.TypeSystem.Strings.resources" />
+    <InternalsVisibleTo Include="Il2Native.IL" />
+    <InternalsVisibleTo Include="Il2Native.Wasm" />
+  </ItemGroup>
+</Project>

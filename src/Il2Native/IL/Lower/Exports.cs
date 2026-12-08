@@ -1,10 +1,8 @@
 #nullable enable
 using System.Linq;
 using Il2Native.IL.Ir;
-using Il2Native.Wasm;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
-using WOp = Il2Native.Wasm.Op;
 
 namespace Il2Native.IL.Lower;
 
@@ -23,22 +21,22 @@ public sealed partial class IlCompiler
     void Export(string name, MethodDesc m) => ExportWrapped(name, FunctionFor(m));
 
     /// <summary>The function exported as name, wrapped: an exception that escapes it is reported, the result is 0.</summary>
-    void ExportWrapped(string name, WasmFunction inner)
+    void ExportWrapped(string name, LowFunction inner)
     {
-        var t = inner.Type;
+        var t = inner.Sig;
         var f = Module.AddFunction("export " + name, t);
         f.Exports.Add(name);
-        var e = new Emitter(f);
-        var caught = e.Block(ValType.I32);
+        var e = new LowBuilder(f);
+        var caught = e.Block(VK.I32);
         e.TryTable(null, (0, ExceptionTag, caught));
         for (int i = 0; i < t.Params.Length; i++) e.Get(i);
         e.Call(inner);
-        e.Op(WOp.Return);
+        e.Return();
         e.End();
-        e.Op(WOp.Unreachable);
+        e.Unreachable();
         e.End();
         // (the exception reported, then let go; the failure value)
-        int ex = e.AddLocal(ValType.I32);
+        int ex = e.AddLocal(VK.I32);
         e.Set(ex);
         if (TryCoreMethod("Il2Native.Runtime", "Rt", "ReportUnhandled") is { } report) { e.Get(ex); e.Call(FunctionFor(report)); }
         e.Get(ex); e.Call(Rt.Release);
@@ -46,9 +44,9 @@ public sealed partial class IlCompiler
         {
             switch (r)
             {
-                case ValType.I64: e.I64(0); break;
-                case ValType.F32: e.Emit(WOp.F32Const, 0); break;
-                case ValType.F64: e.F64(0); break;
+                case VK.I64: e.I64(0); break;
+                case VK.F32: e.F32(0); break;
+                case VK.F64: e.F64(0); break;
                 default: e.I32(0); break;
             }
         }

@@ -1,4 +1,4 @@
-// Console output's UTF-8 goes to the host as it is (Engine.WriteUtf8, the write_utf8 import) and the host decodes it:
+// Console output's UTF-8 goes to the host as it is (Platform.WriteUtf8, the write_utf8 import) and the host decodes it:
 // a line longer than StreamWriter's buffer (several writes), an empty write, single characters, numbers. (Text beyond
 // ASCII is not compared here: the in-process oracle's output loses it on this harness; il2native's own output of it was
 // checked by hand when write_utf8 came in.)

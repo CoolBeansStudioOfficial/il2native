@@ -802,7 +802,7 @@ public sealed partial class ProgramSolution
     /// <summary>A static field no code stores but its own type's static constructor: no other method stores it or takes
     /// its address (the summaries' StaticsWritten), and reflection cannot set it. Weaker than Persistent (any number of
     /// stores in the constructor, loops included, and no readonly needed): what a loop reads of it outside that
-    /// constructor is the same at every turn (Wasm/StaticLoads.cs, the IL front end's StableStatics).</summary>
+    /// constructor is the same at every turn (IL/Opt/StaticLoads.cs, the IL front end's StableStatics).</summary>
     public bool WrittenOnlyByOwnCctor(FieldDesc f)
     {
         f = f.GetTypicalFieldDefinition();

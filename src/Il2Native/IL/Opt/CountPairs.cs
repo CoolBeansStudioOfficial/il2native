@@ -1,0 +1,314 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Native.IL.Ir;
+
+namespace Il2Native.IL.Opt;
+
+/// <summary>
+/// Count traffic lowering leaves that has no effect (section 4: ownership):
+/// - `r = retain(x); release(x)` (a return of an owned variable) is x;
+/// - a release of a variable that is still zero (its first assignment releases the "previous" value; a cleanup handler
+///   releases a variable no throwing node can see set) goes: a forward dataflow over the blocks, exception edges
+///   included, of the variables that may be non-zero;
+/// - a borrow: a value retained into a variable and released again before anything could drop the owner's reference
+///   (no call, store or other block in between, nothing else reads the variable), without threads (another thread may
+///   drop the owner's reference meanwhile: the count keeps the value alive);
+/// - a try whose one handler is left with nothing to do but throw the exception again (catch everything, rethrow) goes,
+///   its code in the region around.
+/// IL2NATIVE_NO_COUNT_PAIRS=1 turns it off.
+/// </summary>
+public static class CountPairs
+{
+    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_COUNT_PAIRS") == "1";
+    static readonly bool s_noTransfers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TRANSFERS") == "1";
+
+    static bool IsRetain(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.retain" or "rt.retain_plain" || g.Name.StartsWith("count Retain ", StringComparison.Ordinal)) && n.A.Length == 1 && n.Kind == VK.I32;
+    static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal)) && n.A.Length == 1;
+
+    /// <summary>Returns whether the function changed.</summary>
+    public static bool Run(LowFunction f, bool threads)
+    {
+        if (Off || f.Body == null || f.ForwardTo != null) return false;
+        var body = f.Body;
+        bool any = Pairs(body);
+        if (!s_noTransfers) any |= Transfers(body);
+        any |= ZeroReleases(body);
+        if (!threads) any |= Borrows(body);
+        // (the reads the releases that went leave are taken out first: a handler is empty only without them)
+        if (any) Graph.RemoveDead(body);
+        if (EmptyCleanups(body)) any = true;
+        if (any) { Graph.Simplify(body); Graph.RemoveDead(body); }
+        return any;
+    }
+
+    /// <summary>A value read from a variable, or the node itself: the variable's index, or -1.</summary>
+    static long VarOf(Node n) => n.Op == Opc.VarLd ? n.I : -1;
+
+    /// <summary>`r = retain(x); release(x)` with nothing between but reads of variables and constants (and no store of x):
+    /// r is x.</summary>
+    static bool Pairs(Body body)
+    {
+        var repl = new Dictionary<Node, Node>();
+        var gone = new HashSet<Node>();
+        foreach (var b in body.Blocks)
+        {
+            var code = b.Code;
+            for (int i = 0; i < code.Count; i++)
+            {
+                var r = code[i];
+                if (!IsRetain(r)) continue;
+                var x = r.A[0];
+                for (int j = i + 1; j < code.Count; j++)
+                {
+                    var y = code[j];
+                    if (IsRelease(y))
+                    {
+                        var z = y.A[0];
+                        if (z == x || VarOf(z) >= 0 && VarOf(z) == VarOf(x)) { repl[r] = x; gone.Add(r); gone.Add(y); }
+                        break;
+                    }
+                    if (y.Op is Opc.VarLd or Opc.Const) continue;
+                    break;
+                }
+            }
+        }
+        if (gone.Count == 0) return false;
+        foreach (var b in body.Blocks) b.Code.RemoveAll(gone.Contains);
+        Graph.ReplaceUses(body, repl);
+        return true;
+    }
+
+    /// <summary>`p = n; ...; n = something else` (a list walked with the node before it kept, a rotation of variables):
+    /// p's new count and the release of n's old one cancel, n's count becomes p's. From `r = retain(n); [release(p);]
+    /// p = r; ...; release(n); n = x` to `p = n; ...; n = x`, with nothing in between that reads n, writes p or n or
+    /// releases p's value (p holds the object all the way, so it is destroyed no earlier than before), nothing that can
+    /// throw (the handler would release n) and no other block. IL2NATIVE_NO_TRANSFERS=1: not.</summary>
+    static bool Transfers(Body body)
+    {
+        var repl = new Dictionary<Node, Node>();
+        var gone = new HashSet<Node>();
+        foreach (var b in body.Blocks)
+        {
+            var code = b.Code;
+            for (int i = 0; i < code.Count; i++)
+            {
+                var r = code[i];
+                if (!IsRetain(r) || r.A[0].Op != Opc.VarLd || gone.Contains(r)) continue;
+                long n = r.A[0].I;
+                int k = i + 1;
+                // (the release of p's old value, read from p, between)
+                Node? set = null;
+                for (; k < code.Count; k++)
+                {
+                    var y = code[k];
+                    if (y.Op == Opc.VarSt) { if (y.A[0] == r && y.I != n) set = y; break; }
+                    if (y.Op is Opc.VarLd or Opc.Const) continue;
+                    if (IsRelease(y) && k + 1 < code.Count) continue;
+                    break;
+                }
+                if (set == null) continue;
+                long p = set.I;
+                if (code.Skip(i + 1).Take(k - i - 1).Any(y => IsRelease(y) && !(y.A[0].Op == Opc.VarLd && y.A[0].I == p))) continue;
+                var reads = new List<Node>();
+                for (int q = k + 1; q < code.Count; q++)
+                {
+                    var y = code[q];
+                    if (y.Op == Opc.VarLd) { if (y.I == n) reads.Add(y); continue; }
+                    if (y.Op == Opc.VarSt) { if (y.I == n || y.I == p) break; continue; }
+                    if (IsRelease(y))
+                    {
+                        var a = y.A[0];
+                        if (a.Op == Opc.VarLd && a.I == n)
+                        {
+                            // (n written right after: its old value's count is p's now)
+                            int w = q + 1;
+                            while (w < code.Count && code[w].Op == Opc.Const) w++;
+                            if (w < code.Count && code[w] is { Op: Opc.VarSt } st && st.I == n && reads.All(x => x == a) && !gone.Contains(y))
+                            {
+                                repl[r] = r.A[0]; gone.Add(r); gone.Add(y);
+                            }
+                            break;
+                        }
+                        if (a.Op == Opc.VarLd && a.I == p) break;
+                        continue;
+                    }
+                    if (IsRetain(y)) continue;
+                    if (y.Op is Opc.Call or Opc.CallI || y.IsTerminator) break;
+                }
+            }
+        }
+        if (gone.Count == 0) return false;
+        foreach (var b in body.Blocks) b.Code.RemoveAll(gone.Contains);
+        Graph.ReplaceUses(body, repl);
+        return true;
+    }
+
+    /// <summary>The releases of a variable that is zero wherever they are reached.</summary>
+    static bool ZeroReleases(Body body)
+    {
+        int nv = body.Vars.Count, np = body.Args.Length;
+        if (nv == 0) return false;
+        // may-be-non-zero variables at each block's start (null: not reached); the parameters hold their arguments
+        var inS = new Dictionary<Block, bool[]>();
+        var start = new bool[nv];
+        for (int p = 0; p < np && p < nv; p++) start[p] = true;
+        inS[body.Blocks[0]] = start;
+        var work = new Stack<Block>();
+        work.Push(body.Blocks[0]);
+        var queued = new HashSet<Block> { body.Blocks[0] };
+        bool Merge(Block s, bool[] v)
+        {
+            if (!inS.TryGetValue(s, out var t)) { inS[s] = (bool[])v.Clone(); return true; }
+            bool ch = false;
+            for (int k = 0; k < nv; k++) if (v[k] && !t[k]) { t[k] = true; ch = true; }
+            return ch;
+        }
+        while (work.Count > 0)
+        {
+            var b = work.Pop();
+            queued.Remove(b);
+            var st = (bool[])inS[b].Clone();
+            // (a handler is entered from anywhere in its try: every state the block has on the way)
+            var ever = (bool[])st.Clone();
+            Walk(b, st, ever, null);
+            foreach (var s in b.Succs) if (Merge(s, st) && queued.Add(s)) work.Push(s);
+            for (var r = b.Region; r != null; r = r.Parent)
+                if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) if (Merge(h.Entry, ever) && queued.Add(h.Entry)) work.Push(h.Entry);
+        }
+        var gone = new HashSet<Node>();
+        foreach (var b in body.Blocks)
+        {
+            if (!inS.TryGetValue(b, out var s0)) continue;
+            Walk(b, (bool[])s0.Clone(), null, gone);
+        }
+        if (gone.Count == 0) return false;
+        foreach (var b in body.Blocks) b.Code.RemoveAll(gone.Contains);
+        return true;
+    }
+
+    /// <summary>A block's nodes in order from a state of the variables that may be non-zero: a value is zero when it is
+    /// the constant or a read of a variable that is zero there (a copy of one); a store sets its variable's state.
+    /// ever: each variable that may be non-zero somewhere in the block; gone: the releases of zero values.</summary>
+    static void Walk(Block b, bool[] st, bool[]? ever, HashSet<Node>? gone)
+    {
+        HashSet<Node>? zero = null;
+        bool IsZero(Node v) => v is { Op: Opc.Const, X: null, I: 0 } || zero != null && zero.Contains(v);
+        foreach (var n in b.Code)
+        {
+            if (n.Op == Opc.VarLd && !st[n.I]) (zero ??= []).Add(n);
+            else if (n.Op == Opc.VarSt) { st[n.I] = !IsZero(n.A[0]); if (st[n.I] && ever != null) ever[n.I] = true; }
+            else if (gone != null && IsRelease(n) && IsZero(n.A[0])) gone.Add(n);
+        }
+    }
+
+    /// <summary>`t = retain(v); ...; release(t)`, all in one block, t read nowhere but between (its other stores are read
+    /// by nothing), and nothing between that calls or writes memory: neither count is needed.</summary>
+    static bool Borrows(Body body)
+    {
+        var reads = new Dictionary<long, List<Node>>();
+        foreach (var n in body.Nodes())
+            if (n.Op == Opc.VarLd) { if (!reads.TryGetValue(n.I, out var l)) reads[n.I] = l = []; l.Add(n); }
+        var uses = Graph.Uses(body);
+        var repl = new Dictionary<Node, Node>();
+        var gone = new HashSet<Node>();
+        foreach (var b in body.Blocks)
+        {
+            var code = b.Code;
+            for (int i = 0; i + 1 < code.Count; i++)
+            {
+                var r = code[i];
+                if (!IsRetain(r) || code[i + 1] is not { Op: Opc.VarSt } set || set.A[0] != r || uses.GetValueOrDefault(r) != 1) continue;
+                long t = set.I;
+                if (t < body.Args.Length || !reads.TryGetValue(t, out var rl) || rl.Any(x => x.Block != b || code.IndexOf(x) < i)) continue;
+                int last = rl.Max(x => code.IndexOf(x));
+                if (last < i) continue;
+                var rd = code[last];
+                // the release of the last read, right after the reads: nothing between calls or writes
+                int relAt = -1;
+                for (int j = i + 2; j < code.Count; j++)
+                {
+                    var y = code[j];
+                    if (IsRelease(y)) { if (y.A[0] == rd && j > last) relAt = j; break; }
+                    if (y.Op is Opc.Call or Opc.CallI || y.IsTerminator || y.Op == Opc.VarSt && y.I == t) break;
+                    if (y.Op == Opc.Lo && LOps.Info(y.L).Effect.HasFlag(LOpEffect.Writes)) break;
+                }
+                if (relAt < 0 || uses.GetValueOrDefault(rd) < 1) continue;
+                repl[r] = r.A[0];
+                gone.Add(r); gone.Add(code[relAt]);
+            }
+        }
+        if (gone.Count == 0) return false;
+        foreach (var b in body.Blocks) b.Code.RemoveAll(gone.Contains);
+        Graph.ReplaceUses(body, repl);
+        return true;
+    }
+
+    /// <summary>The tries whose one handler catches everything and only throws it again: the try goes (its blocks and
+    /// regions into the region around it), and the handler's code, which nothing reaches then, with it.</summary>
+    static bool EmptyCleanups(Body body)
+    {
+        bool any = false;
+        foreach (var t in body.Regions.Where(r => r.Kind == RegionKind.Try).ToList())
+        {
+            if (t.Handlers is not [{ Tag: null, CatchRef: true } h] || h.Children.Count > 0) continue;
+            if (!OnlyRethrows(body, h)) continue;
+            var outer = t.Parent!;
+            foreach (var b in t.Blocks) { b.Region = outer; outer.Blocks.Add(b); }
+            t.Blocks.Clear();
+            foreach (var c in t.Children.Where(c => c != h)) { c.Parent = outer; outer.Children.Add(c); }
+            outer.Children.Remove(t);
+            body.Regions.Remove(t);
+            // (the handler's blocks are reached by nothing now: they go with the unreached blocks, in the region around)
+            var hp = h.Parent!;
+            foreach (var b in h.Blocks) { b.Region = hp == t ? outer : hp; b.Region.Blocks.Add(b); }
+            h.Blocks.Clear();
+            hp.Children.Remove(h);
+            body.Regions.Remove(h);
+            any = true;
+        }
+        if (any) LowBuilder.Prune(body);
+        return any;
+    }
+
+    /// <summary>The handler's code, and the blocks only it reaches, do nothing but keep the exception in variables and
+    /// throw it again.</summary>
+    static bool OnlyRethrows(Body body, Region h)
+    {
+        var set = new HashSet<Block>();
+        var work = new Stack<Block>();
+        set.Add(h.Entry); work.Push(h.Entry);
+        while (work.Count > 0)
+        {
+            var b = work.Pop();
+            foreach (var s in b.Succs) if (set.Add(s)) work.Push(s);
+        }
+        // (the exception's handle: the caught value, and the variables that only it, or one another, is stored in)
+        var exnVars = new HashSet<long>();
+        foreach (var b in set)
+        {
+            if (b != h.Entry && b.Preds.Any(p => !set.Contains(p))) return false;
+            if (b != h.Entry && b.Region != h && !(b.Region.Kind == RegionKind.Root || b.Region == h.Try?.Parent)) return false;
+            foreach (var n in b.Code)
+                switch (n.Op)
+                {
+                    case Opc.CatchVal when n.I == -1: break;
+                    case Opc.VarSt when n.A[0].Op == Opc.CatchVal || n.A[0].Op == Opc.VarLd && n.A[0].Kind == VK.Exn: exnVars.Add(n.I); break;
+                    case Opc.VarLd when n.Kind == VK.Exn: break;
+                    case Opc.Br: break;
+                    case Opc.Rethrow when n.A[0].Op == Opc.CatchVal || n.A[0].Op == Opc.VarLd: break;
+                    default: return false;
+                }
+        }
+        // (no other store of those variables in the body: what they hold is this handler's exception)
+        foreach (var b in body.Blocks)
+            if (!set.Contains(b))
+                foreach (var n in b.Code)
+                    if (n.Op is Opc.VarSt or Opc.VarLd && exnVars.Contains(n.I)) return false;
+        foreach (var b in set)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.VarLd && !exnVars.Contains(n.I)) return false;
+        return true;
+    }
+}

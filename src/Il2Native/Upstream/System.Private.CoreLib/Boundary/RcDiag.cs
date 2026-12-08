@@ -19,7 +19,7 @@ namespace Il2Native.Runtime
             sb.Append("  words:");
             for (int i = 0; i < 20; i++) sb.Append(' ').Append(Mem.LoadI32(obj + 4 * i).ToString("x"));
             string text = sb.ToString();
-            Engine.Write(Rt.AddressOf(text) + 16, text.Length);
+            Platform.Write(Rt.AddressOf(text) + 16, text.Length);
         }
     }
 }
