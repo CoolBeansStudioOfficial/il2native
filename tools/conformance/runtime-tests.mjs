@@ -140,7 +140,9 @@ async function runners() {
     const [si, sn] = opt('--shard', '0/1').split('/').map(Number);
     const rg = groups.filter((g) => g.kind === 'runner' && shardOf(g, sn) === si);
     console.log(`building ${rg.length} runners`);
-    const errors = await msbuildAll(work, par, 'runners.proj', rg.map((g) => join(work, 'runners', g.name.slice(2), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/Runner\.csproj$/.exec(p.replaceAll('\\', '/')); return m ? (/^\d+$/.test(m[1]) ? 'r/' : 's/') + m[1] : null; }, 100);
+    const errors = await msbuildAll(work, par, 'runners.proj', rg.map((g) => join(work, 'runners', g.name.slice(2), 'Runner.csproj')), (p) => { const m = /\/runners\/([^/]+)\/Runner\.csproj$/.exec(p.replaceAll('\\', '/')); return m ? (/^\d+$/.test(m[1]) ? 'r/' : 's/') + m[1] : null; }, 100,
+      // (a CI shard has the built cases and TestLibrary but not the sources they build from: it uses their outputs)
+      sn > 1 ? ['-p:BuildProjectReferences=false'] : []);
     const status = sn > 1 ? readJson(join(work, 'runners.json'), {}) : {};
     for (const g of rg) status[g.name] = existsSync(g.dll) && !errors[g.name] ? { ok: true } : { ok: false, reason: errors[g.name] ? [...errors[g.name]].slice(0, 6).join('\n') : 'no output (see runners.log)' };
     writeJson(join(work, 'runners.json'), status);
