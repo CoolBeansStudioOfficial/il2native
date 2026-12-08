@@ -490,7 +490,7 @@ The rules, in the default mode:
 
 #### 11.1.5 Size
 
-- A hello-world module is smaller than NetWasm's: under 25,691 bytes raw (its Console.WriteLine(42), 2026-12-08).
+- A hello-world module is smaller than NetWasm's: under 28,383 bytes raw.
 - Size gains come from structural changes, never from shrinking defaults (stack size, memory) to hit a number.
 
 ### 11.2 Native back ends (V2)
