@@ -1,0 +1,4 @@
+<Project>
+  <!-- (a project that gets the package through another project gets the same defaults: build/Il2Native.props) -->
+  <Import Project="../build/Il2Native.props" />
+</Project>

@@ -1,12 +1,27 @@
 <Project>
-  <!-- il2native in a project's own build (SPEC 2): `dotnet publish -p:Il2NativePublish=true` builds the project as usual,
-       then compiles its output with il2native into $(PublishDir)$(AssemblyName).wasm, with the source map beside it and
-       the files a host needs (native libraries' WASM, host-import modules' JavaScript).
-       Import it from a project (or Directory.Build.targets): <Import Project="path/to/il2native/build/Il2Native.targets" />
+  <!-- il2native in a project's own build (SPEC 2, 13): `dotnet publish` builds the project as usual, then compiles its
+       output with il2native into $(PublishDir)$(AssemblyName).wasm, with the source map beside it and the files a host
+       needs (native libraries' WASM, host-import modules' JavaScript), and copies the host into $(PublishDir)host/, so
+       the publish directory runs on its own:
+         node bin/Release/net11.0/publish/host/run.mjs bin/Release/net11.0/publish/App.wasm
+       (in a page: host/web/run-page.mjs for a module with one thread, host/web/run-module.mjs with threads).
+       The project's IL publish output stays as it is; the module is added to it.
+
+       How publishing selects WASM output: by Il2NativePublish.
+         - From the NuGet package (id Il2Native, src/Il2Native.Package): referencing the package is enough. Its
+           build/Il2Native.props sets Il2NativePublish=true and Il2NativeCopyHost=true by default (SPEC 13.2: defaults
+           need no configuration), and the compiler, the framework and the host come from the package's tools/ folder.
+         - From this repository: <Import Project="path/to/il2native/build/Il2Native.targets" /> (samples/publish-hello);
+           the props are not imported, so `dotnet publish -p:Il2NativePublish=true`; the compiler is the repository's
+           Release build and the framework its artifacts/framework.
+       The compiler runs on the dotnet that runs the build ($(DOTNET_HOST_PATH): the SDK global.json pins).
+
        Properties:
-         Il2NativePublish        true: compile after publish
-         Il2NativeCompiler       the compiler's il2native.dll (default: this repository's Release build)
-         Il2NativeFramework      the framework directory (default: this repository's artifacts/framework)
+         Il2NativePublish        true: compile after publish (the package's default)
+         Il2NativeCopyHost       true: copy the host's loader files into $(PublishDir)host/ (the package's default)
+         Il2NativeCompiler       the compiler's il2native.dll
+         Il2NativeFramework      the framework directory
+         Il2NativeHost           the host directory (host/ of this repository, tools/host/ of the package)
          Il2NativeOutput         the module (default: $(PublishDir)$(AssemblyName).wasm)
          Il2NativeChecked        true: the checked build
          Il2NativeNoThreads      true: a module with one thread (a page's main thread without workers)
@@ -16,8 +31,20 @@
          Il2NativeStateExports   true: the snapshot exports
        Items: Il2NativePlugin (plugin libraries). -->
   <PropertyGroup>
-    <Il2NativeCompiler Condition="'$(Il2NativeCompiler)' == ''">$(MSBuildThisFileDirectory)../src/Il2Native.Cli/bin/Release/net11.0/il2native.dll</Il2NativeCompiler>
-    <Il2NativeFramework Condition="'$(Il2NativeFramework)' == ''">$(MSBuildThisFileDirectory)../artifacts/framework</Il2NativeFramework>
+    <_Il2NativePackageRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</_Il2NativePackageRoot>
+    <_Il2NativeFromPackage Condition="Exists('$(_Il2NativePackageRoot)tools/compiler/il2native.dll')">true</_Il2NativeFromPackage>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(_Il2NativeFromPackage)' == 'true'">
+    <Il2NativeCompiler Condition="'$(Il2NativeCompiler)' == ''">$(_Il2NativePackageRoot)tools/compiler/il2native.dll</Il2NativeCompiler>
+    <Il2NativeFramework Condition="'$(Il2NativeFramework)' == ''">$(_Il2NativePackageRoot)tools/framework</Il2NativeFramework>
+    <Il2NativeHost Condition="'$(Il2NativeHost)' == ''">$(_Il2NativePackageRoot)tools/host</Il2NativeHost>
+  </PropertyGroup>
+  <PropertyGroup>
+    <Il2NativeCompiler Condition="'$(Il2NativeCompiler)' == ''">$(_Il2NativePackageRoot)src/Il2Native.Cli/bin/Release/net11.0/il2native.dll</Il2NativeCompiler>
+    <Il2NativeFramework Condition="'$(Il2NativeFramework)' == ''">$(_Il2NativePackageRoot)artifacts/framework</Il2NativeFramework>
+    <Il2NativeHost Condition="'$(Il2NativeHost)' == ''">$(_Il2NativePackageRoot)host</Il2NativeHost>
+    <_Il2NativeDotnet>$(DOTNET_HOST_PATH)</_Il2NativeDotnet>
+    <_Il2NativeDotnet Condition="'$(_Il2NativeDotnet)' == ''">dotnet</_Il2NativeDotnet>
   </PropertyGroup>
 
   <Target Name="Il2NativeCompile" AfterTargets="Publish" Condition="'$(Il2NativePublish)' == 'true'">
@@ -39,7 +66,18 @@
       <_Il2NativeArgs Condition="'@(Il2NativePlugin)' != ''">$(_Il2NativeArgs) @(Il2NativePlugin->'--plugin &quot;%(FullPath)&quot;', ' ')</_Il2NativeArgs>
     </PropertyGroup>
     <Error Condition="!Exists('$(Il2NativeCompiler)')" Text="il2native: no compiler at $(Il2NativeCompiler) (build src/Il2Native.Cli in Release, or set Il2NativeCompiler)" />
-    <Exec Command="dotnet &quot;$(Il2NativeCompiler)&quot; $(_Il2NativeArgs)" />
+    <Error Condition="!Exists('$(Il2NativeFramework)/System.Private.CoreLib.dll')" Text="il2native: no framework at $(Il2NativeFramework) (node tools/build-corelib.mjs makes it, or set Il2NativeFramework)" />
+    <Exec Command="&quot;$(_Il2NativeDotnet)&quot; &quot;$(Il2NativeCompiler)&quot; $(_Il2NativeArgs)" />
     <Message Importance="high" Text="$(MSBuildProjectName) -> $([System.IO.Path]::GetFullPath('$(_Il2NativeOutput)'))" />
+  </Target>
+
+  <!-- The host a published module needs, in Node (run.mjs and what it loads) and in a page (web/): the same files the
+       package carries (src/Il2Native.Package), not the Godot bridge or the in-browser toolchain's build host. -->
+  <Target Name="Il2NativeCopyHost" AfterTargets="Il2NativeCompile" Condition="'$(Il2NativePublish)' == 'true' and '$(Il2NativeCopyHost)' == 'true'">
+    <ItemGroup>
+      <_Il2NativeHostFile Include="$(Il2NativeHost)/**/*.mjs"
+                          Exclude="$(Il2NativeHost)/**/godot*.mjs;$(Il2NativeHost)/build.mjs;$(Il2NativeHost)/project.mjs;$(Il2NativeHost)/nuget.mjs" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_Il2NativeHostFile)" DestinationFiles="@(_Il2NativeHostFile->'$(PublishDir)host/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 </Project>

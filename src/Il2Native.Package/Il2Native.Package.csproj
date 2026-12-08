@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The NuGet package Il2Native (SPEC 2, 13.1): referenced from a .NET project, `dotnet publish` produces the WASM
+       module, as PublishAot does for NativeAOT (build/Il2Native.props and build/Il2Native.targets say how).
+         dotnet pack src/Il2Native.Package -c Release -o artifacts/packages
+       It carries:
+         build/, buildTransitive/   Il2Native.props (the defaults) and Il2Native.targets (the compile after publish)
+         tools/compiler/            the compiler (src/Il2Native.Cli published framework-dependent: it runs on the dotnet
+                                    of the SDK that global.json pins, the one that runs the build)
+         tools/framework/           the framework (artifacts/framework: node tools/build-corelib.mjs makes it first)
+         tools/host/                the host's loader files a published module needs, in Node and in a page
+       Version: Directory.Build.props's <Version>, the one source of the package's version and of the compiler's (the
+       version section of every module, SPEC 11.1.1, records it with the ABI version); a release is the tag v<Version>
+       (.github/workflows/publish.yml checks that they agree). -->
+  <PropertyGroup>
+    <PackageId>Il2Native</PackageId>
+    <Title>IL2Native</Title>
+    <Authors>IL2Native contributors</Authors>
+    <Description>Compiles a .NET project ahead of time to one WebAssembly module, with no garbage collector and no .NET runtime: reference the package and `dotnet publish` writes $(AssemblyName).wasm and the host that runs it in Node or a page (node publish/host/run.mjs publish/App.wasm). Options are MSBuild properties (Il2NativeNoThreads, Il2NativeChecked, Il2NativeKeepMetadata, ...); -p:Il2NativePublish=false turns it off.</Description>
+    <PackageTags>webassembly;wasm;aot;compiler;il</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/CoolBeansStudioOfficial/il2native</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/CoolBeansStudioOfficial/il2native</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <!-- (a build tool: nothing for the project to compile against, no dependency of the project's own consumers) -->
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <DevelopmentDependency>true</DevelopmentDependency>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <NoPackageAnalysis>true</NoPackageAnalysis>
+    <NoWarn>$(NoWarn);NU5100;NU5128</NoWarn>
+    <Il2NativeRepo>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)../..'))</Il2NativeRepo>
+    <Il2NativeFramework Condition="'$(Il2NativeFramework)' == ''">$(Il2NativeRepo)artifacts/framework</Il2NativeFramework>
+    <_Il2NativeStage>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'stage', '$(Configuration)'))</_Il2NativeStage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(Il2NativeRepo)build/Il2Native.props;$(Il2NativeRepo)build/Il2Native.targets" Pack="true" PackagePath="build/" />
+    <None Include="buildTransitive/Il2Native.props;buildTransitive/Il2Native.targets" Pack="true" PackagePath="buildTransitive/" />
+    <None Include="$(Il2NativeRepo)LICENSE;$(Il2NativeRepo)THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="" />
+    <!-- (the same files build/Il2Native.targets copies into a publish directory; pack keeps their folders under tools/host/) -->
+    <None Include="$(Il2NativeRepo)host/**/*.mjs" Exclude="$(Il2NativeRepo)host/**/godot*.mjs;$(Il2NativeRepo)host/build.mjs;$(Il2NativeRepo)host/project.mjs;$(Il2NativeRepo)host/nuget.mjs"
+          Pack="true" PackagePath="tools/host/" />
+  </ItemGroup>
+
+  <!-- The compiler and the framework, staged when the package is made. The compiler is published with this build's
+       global properties (the Version, so its version section names the package's version), framework-dependent, with
+       no apphost and no satellite resources (Roslyn's translations: the compiler's messages are English). -->
+  <Target Name="Il2NativeStage" BeforeTargets="_GetPackageFiles">
+    <Error Condition="!Exists('$(Il2NativeFramework)/System.Private.CoreLib.dll')" Text="Il2Native package: no framework at $(Il2NativeFramework) (node tools/build-corelib.mjs makes it)" />
+    <RemoveDir Directories="$(_Il2NativeStage)compiler" />
+    <MSBuild Projects="$(Il2NativeRepo)src/Il2Native.Cli/Il2Native.Cli.csproj" Targets="Restore" Properties="Configuration=$(Configuration);_Il2NativeRestore=1" />
+    <MSBuild Projects="$(Il2NativeRepo)src/Il2Native.Cli/Il2Native.Cli.csproj" Targets="Publish"
+             Properties="Configuration=$(Configuration);PublishDir=$(_Il2NativeStage)compiler/;UseAppHost=false;SatelliteResourceLanguages=en;Version=$(Version)" />
+    <ItemGroup>
+      <_Il2NativeCompilerFile Include="$(_Il2NativeStage)compiler/**" />
+      <_Il2NativeFrameworkFile Include="$(Il2NativeFramework)/**" />
+      <None Include="@(_Il2NativeCompilerFile)" Pack="true" PackagePath="tools/compiler/%(_Il2NativeCompilerFile.RecursiveDir)" />
+      <None Include="@(_Il2NativeFrameworkFile)" Pack="true" PackagePath="tools/framework/%(_Il2NativeFrameworkFile.RecursiveDir)" />
+    </ItemGroup>
+  </Target>
+</Project>

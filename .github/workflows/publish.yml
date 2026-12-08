@@ -1,0 +1,54 @@
+# Publishes the NuGet package Il2Native (src/Il2Native.Package) to nuget.org, on a version tag (v<Version>) or a dispatch.
+# The version is Directory.Build.props's <Version>, the one source of it: a tag must name that version (v0.1.0 for
+# <Version>0.1.0</Version>), so a release is: set the version, commit, tag v<Version>, push the tag. A dispatch publishes
+# the version of the commit it runs on; a version nuget.org already has is skipped (--skip-duplicate).
+# The package is checked end to end before it is pushed (tools/package-check.mjs, as ci.yml's package job does).
+# Signing in is NuGet trusted publishing (OIDC): no API key is stored. NuGet/login exchanges the job's GitHub OIDC token
+# for a short-lived key, under the trusted publishing policy of the nuget.org account vars.NUGET_USER (a repository
+# variable) for this repository and this workflow file.
+name: publish
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+concurrency:
+  group: publish
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          version=$(dotnet msbuild src/Il2Native.Package -getProperty:Version -nologo | tr -d '\r')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.ref_type }}" = tag ] && [ "${{ github.ref_name }}" != "v$version" ]; then
+            echo "::error::the tag ${{ github.ref_name }} does not name Directory.Build.props's version $version (tag v$version)"
+            exit 1
+          fi
+          echo "Il2Native $version" >> "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        run: dotnet pack src/Il2Native.Package -c Release -o artifacts/packages --nologo
+      - name: Check the package end to end
+        run: node tools/package-check.mjs artifacts/packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ steps.version.outputs.version }}
+          path: artifacts/packages/*.nupkg
+      - name: Sign in to nuget.org (trusted publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push
+        run: dotnet nuget push "artifacts/packages/Il2Native.${{ steps.version.outputs.version }}.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate

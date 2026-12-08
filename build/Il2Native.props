@@ -1,0 +1,12 @@
+<Project>
+  <!-- The Il2Native NuGet package's defaults (SPEC 2, 13.1), imported before the project, so the project can override
+       them. Referencing the package is the whole setup: `dotnet publish` then builds the project as usual and compiles
+       it into $(PublishDir)$(AssemblyName).wasm, with the host beside it in $(PublishDir)host/ (build/Il2Native.targets).
+       Opting out: <Il2NativePublish>false</Il2NativePublish> in the project, or -p:Il2NativePublish=false.
+       (Inside this repository, a project that imports build/Il2Native.targets directly does not get these defaults and
+       publishes WASM only with -p:Il2NativePublish=true.) -->
+  <PropertyGroup>
+    <Il2NativePublish Condition="'$(Il2NativePublish)' == ''">true</Il2NativePublish>
+    <Il2NativeCopyHost Condition="'$(Il2NativeCopyHost)' == ''">true</Il2NativeCopyHost>
+  </PropertyGroup>
+</Project>

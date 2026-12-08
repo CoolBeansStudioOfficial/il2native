@@ -1,6 +1,6 @@
 # On every push to main, on pull requests and on a dispatch: the retired-compiler check, then the IL tests split over
 # runners (IL2NATIVE_SHARD=i/n by a hash of each program's name) in the shipped and the checked build (freed memory poisoned,
-# counts verified), and the cycles and threads suites.
+# counts verified), the cycles and threads suites, and the NuGet package end to end.
 # GitHub runs about 20 jobs at once for the whole account (Free plan), so a push to an agent's work/** branch runs
 # nothing: agents run the suites in their own cloud containers and dispatch this workflow once, when a branch is ready
 # to merge (gh workflow run ci.yml --ref work/<task>). A push that changes only documentation runs nothing.
@@ -86,6 +86,24 @@ jobs:
           [ '${{ matrix.shard }}' = 0 ] && { IL2NATIVE_SHARD=0/6 dotnet tests/Il2Native.IL.Tests/bin/Release/net11.0/Il2Native.IL.Tests.dll parallel || status=1; }
           bash tools/ci-fanout.sh ${{ matrix.shard }} 6 3 dotnet tests/Il2Native.IL.Tests/bin/Release/net11.0/Il2Native.IL.Tests.dll cache || status=1
           exit $status
+  # the NuGet package end to end (SPEC 13.1): packed, referenced from a fresh `dotnet new console` project through a local
+  # feed, `dotnet publish` makes the module, and its output under node publish/host/run.mjs must equal `dotnet run`'s
+  # (tools/package-check.mjs). The package is kept as an artifact.
+  package:
+    needs: retired
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Pack
+        run: dotnet pack src/Il2Native.Package -c Release -o artifacts/packages --nologo
+      - name: Publish a fresh console project with the package and compare it with dotnet run
+        run: node tools/package-check.mjs artifacts/packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: artifacts/packages/*.nupkg
   # the same commit compiled on both operating systems: the framework and every module must be the same bytes (SPEC 8)
   determinism:
     needs: retired

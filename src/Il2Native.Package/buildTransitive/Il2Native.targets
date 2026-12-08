@@ -1,0 +1,4 @@
+<Project>
+  <!-- (a project that gets the package through another project gets the same build integration: build/Il2Native.targets) -->
+  <Import Project="../build/Il2Native.targets" />
+</Project>

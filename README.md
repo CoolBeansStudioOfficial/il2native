@@ -24,6 +24,19 @@ src/Il2Native.Cli/bin/Release/net11.0/il2native path/to/app.dll -o out/app.wasm
 node host/run.mjs out/app.wasm
 ```
 
+From a .NET project, reference the NuGet package `Il2Native` and publish: `dotnet publish` writes the module and the
+host that runs it into the publish directory (options are the `Il2Native*` MSBuild properties in
+[build/Il2Native.targets](build/Il2Native.targets)):
+
+```bash
+dotnet add package Il2Native
+dotnet publish -c Release
+node bin/Release/net11.0/publish/host/run.mjs bin/Release/net11.0/publish/App.wasm
+```
+
+Make the package from this repository with `dotnet pack src/Il2Native.Package -c Release -o artifacts/packages` (after
+the framework is built); `node tools/package-check.mjs` checks it end to end.
+
 Run the tests (each program runs under .NET and through the compiler, and the outputs must match):
 
 ```bash
