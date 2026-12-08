@@ -923,6 +923,9 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_NO_RECHECK_GATE=1 (at compile time): DrainKills walks a failed top at every queueing, as before
         /// 2026-12-06 (NoteChecked).</summary>
         [Intrinsic] static extern bool NoRecheckGate();
+        /// <summary>IL2NATIVE_RECHECK_GATE_BREAK=1 (at compile time, SPEC 7 twin, c802): the gate's mark is not read, so a
+        /// failed top is walked again at every queueing (as NO_RECHECK_GATE; the rule is a bound on walks, which c802 counts).</summary>
+        [Intrinsic] static extern bool RecheckGateBreak();
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         static bool HeldMarked(int note) => (note & (1 | MarkHeld)) != 0;
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -3510,7 +3513,7 @@ namespace Il2Native.Runtime
                 // (a destruction's survivor, QueueCheck: kept by what it owns alone? A top whose check failed is looked at
                 // again by its note's number)
                 // (or a top whose number of references from outside came to zero as their holders died, DyingNote)
-                else if ((StickyHolds() ? (PLM(w) & 1) == 0 : (PLM(w) & 3) == 3 && (NoRecheckGate() || (PLM(w) & NoteChecked) == 0)) && DropCandidate(w)) Dropped(w);
+                else if ((StickyHolds() ? (PLM(w) & 1) == 0 : (PLM(w) & 3) == 3 && (NoRecheckGate() || RecheckGateBreak() || (PLM(w) & NoteChecked) == 0)) && DropCandidate(w)) Dropped(w);
             }
         }
 

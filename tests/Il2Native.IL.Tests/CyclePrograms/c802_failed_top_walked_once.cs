@@ -7,6 +7,7 @@
 // each time: 4,000 walks of 2,000 cells, 8 million members, and the self-hosted compiler's hello never ended, its whole
 // live state walked at every ordinary release. A top whose check failed is walked again
 // only once its number has changed (Runtime.cs, NoteChecked): here the number never changes, so it's walked once.
+// IL2NATIVE_RECHECK_GATE_BREAK=1 (the mark not read) walks it at every queueing: past drop-walked-max.
 using System;
 
 class N { public N Next; public N Other; public Root Owner; public int V; }
