@@ -53,6 +53,39 @@ static class Build
     /// process with Console redirected; its output.</summary>
     public static string Oracle(string name, params string[] sources)
     {
+        if (OracleCached("in", name, sources) is { } hit) return hit;
+        var output = OracleCore(name, sources);
+        OracleStore("in", name, sources, output);
+        return output;
+    }
+
+    /// <summary>IL2NATIVE_ORACLE_CACHE=dir (the parallel runner sets it, tools/il-tests.mjs): .NET's output for a program, kept
+    /// by a hash of its name, its sources and the running .NET's version, so that the shipped and the checked build (and the next
+    /// run) ask .NET once. A program whose .NET output changed from run to run would be a broken test either way.</summary>
+    static readonly string? s_oracleCache = Environment.GetEnvironmentVariable("IL2NATIVE_ORACLE_CACHE") is { Length: > 0 } oc ? oc : null;
+    static string OracleKey(string kind, string name, string[] sources)
+    {
+        var text = kind + "\0" + name + "\0" + Environment.Version + "\0" + string.Join("\0", sources);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..32];
+    }
+    static string? OracleCached(string kind, string name, string[] sources)
+    {
+        if (s_oracleCache == null) return null;
+        var f = Path.Combine(s_oracleCache, OracleKey(kind, name, sources) + ".txt");
+        return File.Exists(f) ? File.ReadAllText(f, System.Text.Encoding.UTF8) : null;
+    }
+    static void OracleStore(string kind, string name, string[] sources, string output)
+    {
+        if (s_oracleCache == null) return;
+        Directory.CreateDirectory(s_oracleCache);
+        var f = Path.Combine(s_oracleCache, OracleKey(kind, name, sources) + ".txt");
+        var tmp = f + "." + Environment.ProcessId + ".tmp";
+        File.WriteAllText(tmp, output, new System.Text.UTF8Encoding(false));
+        File.Move(tmp, f, overwrite: true);
+    }
+
+    static string OracleCore(string name, string[] sources)
+    {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         // (the program's own name, as il2native's build of it has: what it prints of its assembly (Exception.Source, Assembly.GetName) and
         // its source files' names are the same; in a directory of its own, beside il2native's build)
@@ -87,6 +120,14 @@ static class Build
     /// for what only a process shows: how it ends (an unhandled exception's report on stderr, then the process aborts) and its
     /// exit code. Its output: stdout, then stderr without the report's stack (whose frames are no part of what is compared).</summary>
     public static (string Output, int ExitCode) OracleProcess(string name, params string[] sources)
+    {
+        if (OracleCached("process", name, sources) is { } hit && hit.IndexOf('\n') is var nl and > 0) return (hit[(nl + 1)..], int.Parse(hit[..nl]));
+        var r = OracleProcessCore(name, sources);
+        OracleStore("process", name, sources, r.ExitCode + "\n" + r.Output);
+        return r;
+    }
+
+    static (string Output, int ExitCode) OracleProcessCore(string name, string[] sources)
     {
         var tpa = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator);
         var dll = Compile(name + ".proc", sources, tpa.Where(p => Path.GetFileName(p).StartsWith("System.") || Path.GetFileName(p) == "Microsoft.CSharp.dll" || Path.GetFileName(p) == "netstandard.dll" || Path.GetFileName(p) == "mscorlib.dll").ToArray());

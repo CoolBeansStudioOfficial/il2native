@@ -121,7 +121,7 @@ static partial class NoDialogs
 ///   prog Programs|FrameworkPrograms|CyclePrograms|ThreadPrograms name   one program, as the serial run runs it
 ///   group name                                                            one group of checks that are no program
 ///   rt name                                                               one of RuntimePrograms (both builds), or r00 (the exports)
-/// Its output (stderr too) ends with "\u0001end passed failed ms". The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
+/// Its output (stderr too) ends with "\u0001end passed failed ms peak-MB" (the process's peak working set so far). The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
 static class Worker
 {
     static readonly Dictionary<string, Action<Checks>> s_groups = new()
@@ -166,7 +166,7 @@ static class Worker
             if (EndToEnd.Times != default) Console.WriteLine($"\u0001time {EndToEnd.Times.Oracle} {EndToEnd.Times.Compile} {EndToEnd.Times.Run}");
             EndToEnd.Times = default;
             Console.Out.Flush();
-            Console.WriteLine($"\u0001end {c.Passed} {c.Failed} {clock.ElapsedMilliseconds}");
+            Console.WriteLine($"\u0001end {c.Passed} {c.Failed} {clock.ElapsedMilliseconds} {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20}");
             Console.Out.Flush();
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_KEEP") != "1") try { Directory.Delete(Build.Dir, true); } catch { }
