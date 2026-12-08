@@ -264,7 +264,7 @@ sealed class ReflectionThunk : ILStubMethod
         var sig = ctor.Signature;
         if (!t.IsValueType && !t.IsString)
         {
-            // (a target: the constructor runs on that object, as Godot's script instances are made)
+            // (a target: the constructor runs on that object, as an engine makes its script instances)
             var fresh = e.NewCodeLabel();
             c.EmitLdArg(0);
             c.Emit(ILOpcode.brfalse, fresh);
