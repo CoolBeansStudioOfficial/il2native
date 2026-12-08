@@ -24,7 +24,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, readd
 import { cpus, homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readJson, writeJson, run, msbuildAll } from './lib.mjs';
+import { topReasons, readJson, writeJson, run, msbuildAll } from './lib.mjs';
 import { harness } from './harness.mjs';
 
 // the Roslyn of the .NET SDK 11.0.100 (dotnet/dotnet v11.0.100, 297acf930f: src/source-manifest.json's roslyn entry)
@@ -124,6 +124,7 @@ async function runners() {
   for (const g of groups) status[g.name] = existsSync(g.dll) && !errors[g.name] ? { ok: true } : { ok: false, reason: errors[g.name] ? [...errors[g.name]].slice(0, 6).join('\n') : 'no output (see runners.log)' };
   writeJson(join(work, 'runners.json'), status);
   console.log(`built ${Object.values(status).filter((s) => s.ok).length} of ${groups.length} runners`);
+  topReasons(status);
 }
 
 const h = harness({

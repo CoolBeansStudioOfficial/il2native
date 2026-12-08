@@ -38,7 +38,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node
 import { cpus, homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readJson, writeJson, run, msbuildAll } from './lib.mjs';
+import { topReasons, readJson, writeJson, run, msbuildAll } from './lib.mjs';
 import { harness, shardOf } from './harness.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -146,6 +146,7 @@ async function runners() {
     writeJson(join(work, 'runners.json'), status);
     const bad = rg.filter((g) => !status[g.name].ok);
     console.log(`built ${rg.length - bad.length} of ${rg.length} runners`);
+    topReasons(status);
     const isolate = new Set(readJson(join(work, 'isolate.json'), []));
     const more = bad.filter((g) => g.cases.length > 1).flatMap((g) => g.cases).filter((c) => !isolate.has(c));
     if (!more.length) break;

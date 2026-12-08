@@ -108,6 +108,13 @@ export function mainSegment(r) {
 }
 
 /** The root-cause signature of a failure, for clustering: names, numbers and paths taken out. */
+/** The commonest reasons in a build status map, printed (the CI log is where they are read). */
+export function topReasons(status, n = 10) {
+  const c = {};
+  for (const s of Object.values(status)) if (!s.ok) { const k = signature(String(s.reason).replace(/^.*?: error /m, 'error ')); c[k] = (c[k] ?? 0) + 1; }
+  for (const [k, v] of Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n)) console.log(`  ${String(v).padStart(5)}  ${k}`);
+}
+
 export function signature(text) {
   return String(text ?? '').split('\n').find((l) => l.trim())?.trim()
     // (the method an il2native error is in, "[asm]Type.Method(params): ", is where, not why)
