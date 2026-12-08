@@ -34,18 +34,6 @@ namespace Il2Native.Runtime
 {
     public static class EventLoop
     {
-        static class Host
-        {
-            /// <summary>Calls il2native_timers after ms milliseconds, in place of the call asked for before (one at a time).</summary>
-            [Import("il2native", "schedule_timer")] public static extern void ScheduleTimer(int ms);
-            /// <summary>Calls il2native_work from the host's loop, soon (a macrotask), once however often it is asked before.</summary>
-            [Import("il2native", "schedule_work")] public static extern void ScheduleWork();
-            /// <summary>Main is async: it returns now, and main_finished says when its task has ended.</summary>
-            [Import("il2native", "main_async")] public static extern void MainAsync();
-            /// <summary>The async Main's task has ended, with this exit code.</summary>
-            [Import("il2native", "main_finished")] public static extern void MainFinished(int exitCode);
-        }
-
         static int s_hostDriven = -1;
         /// <summary>The host's event loop drives the program (a build with one thread on a host whose main thread must not block):
         /// false, as a constant, in every other build.</summary>
@@ -54,7 +42,7 @@ namespace Il2Native.Runtime
             get
             {
                 if (!Rt.NoThreads()) return false;
-                if (s_hostDriven < 0) s_hostDriven = Engine.MainCanBlock() == 0 ? 1 : 0;
+                if (s_hostDriven < 0) s_hostDriven = Platform.MainCanBlock() == 0 ? 1 : 0;
                 return s_hostDriven == 1;
             }
         }
@@ -82,7 +70,7 @@ namespace Il2Native.Runtime
             s_dispatch = dispatch;
             if (s_workRequested) return;
             s_workRequested = true;
-            if (HostDriven) Host.ScheduleWork();
+            if (HostDriven) Platform.Loop.ScheduleWork();
         }
 
         /// <summary>The first timer: fire queues the due ones to the pool (the timer thread's way, for a loop inside waits);
@@ -101,7 +89,7 @@ namespace Il2Native.Runtime
         {
             if (!HostDriven || dueMs == long.MaxValue || dueMs >= s_shortestDueMs) return;
             s_shortestDueMs = dueMs;
-            Host.ScheduleTimer((int)Math.Clamp(dueMs - Environment.TickCount64, 0, int.MaxValue));
+            Platform.Loop.ScheduleTimer((int)Math.Clamp(dueMs - Environment.TickCount64, 0, int.MaxValue));
         }
 
         /// <summary>A host operation's completion handler (HostOps.cs, driven by the host).</summary>
@@ -134,7 +122,7 @@ namespace Il2Native.Runtime
         /// host (as GetResult would throw it out of Main), and the exit code is the int Main's result or Environment.ExitCode.</summary>
         public static void AsyncMain(System.Threading.Tasks.Task task)
         {
-            Host.MainAsync();
+            Platform.Loop.MainAsync();
             task.ContinueWith(static t =>
             {
                 int code;
@@ -148,7 +136,7 @@ namespace Il2Native.Runtime
                     Rt.ReportUnhandled(e);
                     code = 0; // (the host reports the exception and sets the exit code, as for a synchronous Main)
                 }
-                Host.MainFinished(code);
+                Platform.Loop.MainFinished(code);
             }, System.Threading.Tasks.TaskScheduler.Default);
         }
 
@@ -175,7 +163,7 @@ namespace Il2Native.Runtime
         public static int Wait32(ref int location, int expected, long timeoutNs)
         {
             if (Atomic.Load32(ref location) != expected) return 1;
-            long end = timeoutNs < 0 ? long.MaxValue : Engine.MonotonicNs() + timeoutNs;
+            long end = timeoutNs < 0 ? long.MaxValue : Platform.MonotonicNs() + timeoutNs;
             // (driven by the host, nothing runs inside a wait: the wait holds the thread for its time, as on the browser's page)
             bool pump = !HostDriven;
             for (;;)
@@ -184,7 +172,7 @@ namespace Il2Native.Runtime
                 bool ran = pump && Pump(out nextDueMs);
                 if (Atomic.Load32(ref location) != expected) return 0;
                 if (ran) continue;
-                long now = Engine.MonotonicNs();
+                long now = Platform.MonotonicNs();
                 if (now >= end) return 2;
                 // sleep until the next timer is due or the wait is over, whichever is first (at most a second at a time when there
                 // is neither: the wait that never ends)
@@ -198,7 +186,7 @@ namespace Il2Native.Runtime
                 if (waitNs > 1000000000L) waitNs = 1000000000L;
                 // (a started millisecond is slept whole: the timers' due times are in milliseconds)
                 int ms = (int)((waitNs + 999999) / 1000000);
-                if (ms > 0) Engine.SleepMs(ms);
+                if (ms > 0) Platform.SleepMs(ms);
             }
         }
     }

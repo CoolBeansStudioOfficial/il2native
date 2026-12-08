@@ -30,7 +30,7 @@ namespace Il2Native.Runtime
         /// A thread that may not block (the engine thread) spins.</summary>
         public static bool Park(ref int word, int expected, long ns, bool safePoint)
         {
-            long end = ns < 0 ? long.MaxValue : Engine.MonotonicNs() + ns;
+            long end = ns < 0 ? long.MaxValue : Platform.MonotonicNs() + ns;
             while (true)
             {
                 if (safePoint) Threads.SafePoint(); else Threads.ParkPoint();
@@ -38,7 +38,7 @@ namespace Il2Native.Runtime
                 long t = Slice;
                 if (ns >= 0)
                 {
-                    long left = end - Engine.MonotonicNs();
+                    long left = end - Platform.MonotonicNs();
                     if (left <= 0) return false;
                     if (left < t) t = left;
                 }

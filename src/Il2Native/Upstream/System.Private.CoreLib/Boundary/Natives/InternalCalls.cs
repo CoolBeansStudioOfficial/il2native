@@ -9,9 +9,7 @@ namespace Il2Native.Runtime.Natives
     /// mono_wasm_console_clear calls console.clear().</summary>
     internal static class ConsoleNative
     {
-        [Import("il2native", "console_clear")] static extern void HostClear();
-
-        public static void Clear() => HostClear();
+        public static void Clear() => Platform.Js.ConsoleClear();
     }
 
     /// <summary>System.Runtime.InteropServices.JavaScript's Interop.Runtime: the calls that the [JSImport] and
@@ -22,19 +20,12 @@ namespace Il2Native.Runtime.Natives
     /// else.</summary>
     internal static unsafe class JsInteropNative
     {
-        [Import("il2native", "js_bind_import")] static extern int HostBindJSImport(void* signature);
-        [Import("il2native", "js_invoke_import")] static extern void HostInvokeJSImport(int functionHandle, int arguments);
-        [Import("il2native", "js_invoke_function")] static extern void HostInvokeJSFunction(int functionHandle, int arguments);
-        [Import("il2native", "js_cancel_promise")] static extern void HostCancelPromise(int taskHolderGCHandle);
-        [Import("il2native", "js_resolve_or_reject_promise")] static extern void HostResolveOrRejectPromise(int arguments);
-        [Import("il2native", "js_release_cs_owned_object")] static extern void HostReleaseCSOwnedObject(int jsHandle);
-
-        public static int BindJSImportST(void* signature) => HostBindJSImport(signature);
-        public static void InvokeJSImportST(int functionHandle, int arguments) => HostInvokeJSImport(functionHandle, arguments);
-        public static void InvokeJSFunction(int functionHandle, int arguments) => HostInvokeJSFunction(functionHandle, arguments);
-        public static void CancelPromise(int taskHolderGCHandle) => HostCancelPromise(taskHolderGCHandle);
-        public static void ResolveOrRejectPromise(int arguments) => HostResolveOrRejectPromise(arguments);
-        public static void ReleaseCSOwnedObject(int jsHandle) => HostReleaseCSOwnedObject(jsHandle);
+        public static int BindJSImportST(void* signature) => Platform.Js.BindJSImport(signature);
+        public static void InvokeJSImportST(int functionHandle, int arguments) => Platform.Js.InvokeJSImport(functionHandle, arguments);
+        public static void InvokeJSFunction(int functionHandle, int arguments) => Platform.Js.InvokeJSFunction(functionHandle, arguments);
+        public static void CancelPromise(int taskHolderGCHandle) => Platform.Js.CancelPromise(taskHolderGCHandle);
+        public static void ResolveOrRejectPromise(int arguments) => Platform.Js.ResolveOrRejectPromise(arguments);
+        public static void ReleaseCSOwnedObject(int jsHandle) => Platform.Js.ReleaseCSOwnedObject(jsHandle);
 
         static int s_nextRoot;
 

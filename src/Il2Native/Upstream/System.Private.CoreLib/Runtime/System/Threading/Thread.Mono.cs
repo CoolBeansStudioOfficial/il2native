@@ -281,10 +281,10 @@ namespace System.Threading
         private static bool JoinInternal(Thread thread, int millisecondsTimeout)
         {
             if (Atomic.Load32(ref thread._run) == 0) throw new ThreadStateException(SR.ThreadState_NotStarted);
-            long end = millisecondsTimeout < 0 ? long.MaxValue : Engine.MonotonicNs() + (long)millisecondsTimeout * 1000000;
+            long end = millisecondsTimeout < 0 ? long.MaxValue : Platform.MonotonicNs() + (long)millisecondsTimeout * 1000000;
             while (Atomic.Load32(ref thread._run) != 2)
             {
-                long left = end - Engine.MonotonicNs();
+                long left = end - Platform.MonotonicNs();
                 if (left <= 0) return false;
                 Threads.SafePoint();
                 Threads.Block(ref thread._run, 1, left > 10000000 ? 10000000 : left);

@@ -83,48 +83,6 @@ namespace Il2Native.Runtime
         [Intrinsic] public static extern ref int RefI32(int addr);
     }
 
-    /// <summary>Engine imports used by the library (section 7.4). The engine supplies these.</summary>
-    public static class Engine
-    {
-        /// <summary>Starts a worker instance that calls __thread_entry(stackTop, tls, id, arg); 0 when started.</summary>
-        [Import("il2native", "thread_spawn")] public static extern int ThreadSpawn(int stackTop, int tls, int id, int arg, int background);
-        /// <summary>Cores the pool may use (navigator.hardwareConcurrency on the web).</summary>
-        [Import("il2native", "processor_count")] public static extern int ProcessorCount();
-        /// <summary>1 when the module's main thread may block in a wait (a Node process, a Web Worker); 0 when it is an
-        /// engine's thread that must not (a browser page's main thread): it then spins.</summary>
-        [Import("il2native", "main_can_block")] public static extern int MainCanBlock();
-        /// <summary>Console output: UTF-16 text at (ptr, length in chars).</summary>
-        [Import("il2native", "write")] public static extern void Write(int ptr, int len);
-        /// <summary>Console output: UTF-8 bytes at (ptr, length in bytes), which the host decodes as UTF8Encoding does
-        /// with its replacement fallback (each maximal ill-formed subpart one U+FFFD; WHATWG's decoder is the same).</summary>
-        [Import("il2native", "write_utf8")] public static extern void WriteUtf8(int ptr, int len);
-        /// <summary>An exception escaped an export: type name, message, stack trace (UTF-16 ptr/len pairs).</summary>
-        [Import("il2native", "report_exception")] public static extern void ReportException(int typePtr, int typeLen, int msgPtr, int msgLen, int stackPtr, int stackLen);
-        /// <summary>Wall-clock time, milliseconds since the Unix epoch.</summary>
-        [Import("il2native", "now_ms")] public static extern double NowMs();
-        /// <summary>Monotonic time in nanoseconds.</summary>
-        [Import("il2native", "monotonic_ns")] public static extern long MonotonicNs();
-        /// <summary>The process's CPU time in nanoseconds: user time (0) or kernel time (1). A host with no CPU clock answers the
-        /// monotonic time since its start as user time, and zero as kernel time.</summary>
-        [Import("il2native", "cpu_time_ns")] public static extern long CpuTimeNs(int kernel);
-        /// <summary>Sleeps the calling thread for at least this many milliseconds (the one sleep every host gives a module: the run loop of a build
-        /// with one thread waits for its next timer with it, EventLoop.cs).</summary>
-        [Import("il2native", "sleep_ms")] public static extern void SleepMs(int ms);
-        /// <summary>
-        /// Writes the C# stack trace of the calling thread (.NET format, one "   at ..." line per visible frame, newest first)
-        /// into the buffer as UTF-16 and returns its length in chars (at most capacity).
-        /// </summary>
-        [Import("il2native", "capture_stack")] public static extern int CaptureStack(int bufPtr, int capacityChars);
-        /// <summary>The number of visible C# frames on the calling thread's stack ([DeclaredEffects]: it reads the host's stack
-        /// and writes no memory).</summary>
-        [DeclaredEffects]
-        [Import("il2native", "stack_depth")] public static extern int StackDepth();
-        /// <summary>A seed for System.Random's default constructor (the engine makes it match across peers).</summary>
-        [Import("il2native", "random_seed")] public static extern int RandomSeed();
-        /// <summary>Local time zone offset from UTC in minutes, at the given UTC time.</summary>
-        [Import("il2native", "utc_offset_minutes")] public static extern int UtcOffsetMinutes(double utcMs);
-    }
-
     public static partial class Rt
     {
         /// <summary>A string constant pattern on a span of chars (`span is "abc"`, `switch (span) { case "abc": }`): the
@@ -743,18 +701,18 @@ namespace Il2Native.Runtime
             if (a > 0 && (Mem.LoadI32(a) >> 16) == 0x0EAD)
             {
                 string uaf = "share check: use after free: an object freed on thread " + (Mem.LoadI32(a) & 0xFFFF).ToString() + ", used on thread " + ThreadId().ToString() + " (type id " + Mem.LoadI32(a + 4).ToString() + ")\n";
-                fixed (char* p = uaf) Engine.Write((int)p, uaf.Length);
+                fixed (char* p = uaf) Platform.Write((int)p, uaf.Length);
                 Mem.StoreI32(-4, 0);
             }
             if (a < 0)
             {
                 string bad = "share check: an object of " + TypeInfo.Type(Mem.LoadI32(-a + 4)).ToString() + " has a field the sharing visitor reads as a reference, which is none\n";
-                fixed (char* p = bad) Engine.Write((int)p, bad.Length);
+                fixed (char* p = bad) Platform.Write((int)p, bad.Length);
                 Mem.StoreI32(-4, 0);
             }
             string text = "share violation: " + TypeInfo.Type(Mem.LoadI32(a + 4)).ToString() + " allocated on thread " + ((Mem.LoadI32(a + 8) >> 24) & 0x1F).ToString()
                 + ", count " + Mem.LoadI32(a).ToString() + ", on thread " + ThreadId().ToString() + "\n";
-            fixed (char* p = text) Engine.Write((int)p, text.Length);
+            fixed (char* p = text) Platform.Write((int)p, text.Length);
             // (a trap: the engine's stack trace shows where)
             Mem.StoreI32(-4, 0);
         }
@@ -940,7 +898,7 @@ namespace Il2Native.Runtime
             int b = Alloc(2 * text.Length + 2);
             for (int i = 0; i < text.Length; i++) Mem.StoreU16(b + 2 * i, text[i]);
             Mem.StoreU16(b + 2 * text.Length, 10);
-            Engine.Write(b, text.Length + 1);
+            Platform.Write(b, text.Length + 1);
         }
         // (and, with it, how often each path of the arena operations runs: OpStat's numbers, printed with DsPrint)
         static int s_opStats;
@@ -962,7 +920,7 @@ namespace Il2Native.Runtime
             int at = 0;
             DsNum(ref at, "group drop: members ", members); DsNum(ref at, " walk ", walk); DsNum(ref at, " clear ", clear); DsNum(ref at, " free ", free);
             Mem.StoreU16(s_dsBuf + 2 * at, 10); at++;
-            Engine.Write(s_dsBuf, at);
+            Platform.Write(s_dsBuf, at);
             // (and the paths' counts so far: between two drops of a program that builds and drops, one build's)
             DsPrint();
         }
@@ -1017,7 +975,7 @@ namespace Il2Native.Runtime
                     else { Mem.StoreU16(s_dsBuf + 2 * at, OpNames[i]); at++; }
                 Mem.StoreU16(s_dsBuf + 2 * at, 10); at++;
             }
-            Engine.Write(s_dsBuf, at);
+            Platform.Write(s_dsBuf, at);
         }
         /// <summary>No other thread can ever run: the program starts none (known when the whole program is compiled).</summary>
         [Intrinsic] public static extern bool SingleThreaded();
@@ -1640,7 +1598,7 @@ namespace Il2Native.Runtime
 
         static void MsKb(string label, long bytes) { MsText(label); MsNum((bytes + 512) >> 10); MsText(" KB"); }
 
-        static void MsEnd() { Mem.StoreU16(MsBuf + 2 * s_msAt, 10); Engine.Write(MsBuf, s_msAt + 1); s_msAt = 0; }
+        static void MsEnd() { Mem.StoreU16(MsBuf + 2 * s_msAt, 10); Platform.Write(MsBuf, s_msAt + 1); s_msAt = 0; }
 
         static long MsTot(int k) => Mem.LoadI32(MsTotAt(k));
 
@@ -2009,12 +1967,12 @@ namespace Il2Native.Runtime
         {
             if (s_msThrN == 0) return true;
             Threads.ParkAll();
-            long end = Engine.MonotonicNs() + 2_000_000_000L;
+            long end = Platform.MonotonicNs() + 2_000_000_000L;
             while (true)
             {
                 int live = Threads.LiveCount();
                 if (Threads.ParkedCount() == live && MsThreadsNotEnded() == live) return true;
-                if (Engine.MonotonicNs() > end) return false;
+                if (Platform.MonotonicNs() > end) return false;
             }
         }
 
@@ -7136,7 +7094,7 @@ namespace Il2Native.Runtime
             int cutOn = s_cutOn;
             s_cutOn = 0;
             s_destroying++;
-            long t0 = DropStats() ? Engine.MonotonicNs() : 0;
+            long t0 = DropStats() ? Platform.MonotonicNs() : 0;
             int sa = s_visitArena, sm = s_visitMode, sd = s_visitDead, so = s_visitObj, se = s_visitElem;
             // (what runs inside a visit and visits in another mode puts these back: Reevaluate, TryLeave, Handover)
             s_visitArena = ar; s_visitMode = 0; s_visitElem = 0;
@@ -7234,11 +7192,11 @@ namespace Il2Native.Runtime
             s_visitArena = sa; s_visitMode = sm; s_visitDead = sd; s_visitObj = so; s_visitElem = se;
             s_destroying--;
             s_cutOn = cutOn;
-            long t1 = DropStats() ? Engine.MonotonicNs() : 0;
+            long t1 = DropStats() ? Platform.MonotonicNs() : 0;
             long t2 = t1;
             WeakDyingAll(done, 8);
             for (int m = done; m != 0; m = PL(m, 8)) { ArenaClearObject(m); if (DropStats()) s_dsKilled++; }
-            long t3 = DropStats() ? Engine.MonotonicNs() : 0;
+            long t3 = DropStats() ? Platform.MonotonicNs() : 0;
             if (ShareCheck() || Checked() || NoFreeList())
             {
                 for (int m = done; m != 0;) { int next = PL(m, 8); ArenaFreeObject(m); m = next; }
@@ -7266,7 +7224,7 @@ namespace Il2Native.Runtime
                     m = next;
                 }
             }
-            if (DropStats()) { s_dsKill += t1 - t0; s_dsZero += t2 - t1; s_dsClear += t3 - t2; s_dsFree += Engine.MonotonicNs() - t3; }
+            if (DropStats()) { s_dsKill += t1 - t0; s_dsZero += t2 - t1; s_dsClear += t3 - t2; s_dsFree += Platform.MonotonicNs() - t3; }
             ArenaEmpty(ar);
         }
 
@@ -7378,7 +7336,7 @@ namespace Il2Native.Runtime
                 int list = Alloc(cap * 4), k = 0;
                 int m = first;
                 WeakDyingAll(first, 12);
-                long t0 = DropStats() ? Engine.MonotonicNs() : 0;
+                long t0 = DropStats() ? Platform.MonotonicNs() : 0;
                 long t1;
                 if (FusedDrop())
                 {
@@ -7402,7 +7360,7 @@ namespace Il2Native.Runtime
                     } while (m != first);
                     s_dropPass = Mem.LoadI32(pass);
                     Free(pass, 12);
-                    t1 = DropStats() ? Engine.MonotonicNs() : 0;
+                    t1 = DropStats() ? Platform.MonotonicNs() : 0;
                 }
                 else
                 {
@@ -7413,14 +7371,14 @@ namespace Il2Native.Runtime
                         Mem.StoreI32(list + 4 * k, m); k++;
                         m = PL(m, 12);
                     } while (m != first);
-                    t1 = DropStats() ? Engine.MonotonicNs() : 0;
+                    t1 = DropStats() ? Platform.MonotonicNs() : 0;
                     for (int i = 0; i < k; i++) ArenaClearObject(Mem.LoadI32(list + 4 * i));
                 }
-                long t2 = DropStats() ? Engine.MonotonicNs() : 0;
+                long t2 = DropStats() ? Platform.MonotonicNs() : 0;
                 ArenaFreeList(list, k);
                 Free(list, cap * 4);
                 // (IL2NATIVE_DROP_STATS=1: a large group's drop by its passes, in microseconds)
-                if (DropStats() && k >= 10000) DsDrop(k, (t1 - t0) / 1000, (t2 - t1) / 1000, (Engine.MonotonicNs() - t2) / 1000);
+                if (DropStats() && k >= 10000) DsDrop(k, (t1 - t0) / 1000, (t2 - t1) / 1000, (Platform.MonotonicNs() - t2) / 1000);
             }
             else if (first != 0)
             {
@@ -7529,7 +7487,7 @@ namespace Il2Native.Runtime
                 msg = e.Message ?? "";
                 stack = e.StackTrace ?? "";
             }
-            Engine.ReportException(StringData(type), type.Length, StringData(msg), msg.Length, StringData(stack), stack.Length);
+            Platform.ReportException(StringData(type), type.Length, StringData(msg), msg.Length, StringData(stack), stack.Length);
         }
 
         /// <summary>A C# throw: record the stack from the throwing frame outward (cost only when throwing).</summary>
@@ -7541,13 +7499,13 @@ namespace Il2Native.Runtime
                 // The trace needs memory too. There usually is some (one large allocation failed), and then the
                 // exception has its trace as any other; with no room for the trace, it has none.
                 e._fullTrace = null; e._stackTraceString = null;
-                e._throwDepth = Engine.StackDepth();
+                e._throwDepth = Platform.StackDepth();
                 if (HasRoom(TraceRoom)) CaptureTrace(e);
             }
             else
             {
                 CaptureTrace(e);
-                e._throwDepth = Engine.StackDepth();
+                e._throwDepth = Platform.StackDepth();
             }
             // (Exception.TargetSite: the method that threw, if traces hide it)
             e._asyncTop = false;
@@ -7588,13 +7546,13 @@ namespace Il2Native.Runtime
 
         /// <summary>The calling thread's trace as the host writes it, a fresh string (null when it is empty). [DeclaredEffects]: it writes only a fresh buffer, through the host's capture_stack, and a fresh string, and
         /// releases only that buffer, which holds no reference and never leaves it. The boundary is here and not at
-        /// Engine.CaptureStack, whose raw address only this method can vouch for.</summary>
+        /// Platform.CaptureStack, whose raw address only this method can vouch for.</summary>
         [DeclaredEffects]
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         static string? TraceText()
         {
             var buf = new char[16384];
-            int n = Engine.CaptureStack(ArrayData(buf), buf.Length);
+            int n = Platform.CaptureStack(ArrayData(buf), buf.Length);
             return n > 0 ? StringOf(buf, n) : null;
         }
 
@@ -7627,7 +7585,7 @@ namespace Il2Native.Runtime
             if (ex is not Exception e) return null;
             string? full = e._fullTrace;
             if (full == null) return e;
-            int keep = e._throwDepth - Engine.StackDepth() + catching;
+            int keep = e._throwDepth - Platform.StackDepth() + catching;
             if (keep <= 0) { e._stackTraceString = null; return e; }
             // (the first `keep` lines; by hand: a program that only throws has no string searching of its own)
             int end = 0, lines = 0;
@@ -7827,7 +7785,7 @@ namespace Il2Native.Runtime
             Atomic.Add32(ref s_live, 1);
             // (a worker is counted from here, so a host that parks the workers waits for one still starting)
             if (Rt.StateWanted()) Rt.StateWorkerEnter();
-            if (Engine.ThreadSpawn(stack + StackSize, tls, t.ManagedThreadId, Rt.AddressOf(t), t.IsBackground ? 1 : 0) != 0)
+            if (Platform.ThreadSpawn(stack + StackSize, tls, t.ManagedThreadId, Rt.AddressOf(t), t.IsBackground ? 1 : 0) != 0)
             {
                 if (Rt.StateWanted()) Rt.StateWorkerExit();
                 Rt.Release(t);
@@ -7922,8 +7880,8 @@ namespace Il2Native.Runtime
             else if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
             else
             {
-                long end = ns < 0 ? long.MaxValue : Engine.MonotonicNs() + ns;
-                while (Atomic.Load32(ref word) == expected && Engine.MonotonicNs() < end) { }
+                long end = ns < 0 ? long.MaxValue : Platform.MonotonicNs() + ns;
+                while (Atomic.Load32(ref word) == expected && Platform.MonotonicNs() < end) { }
             }
         }
 
@@ -7933,7 +7891,7 @@ namespace Il2Native.Runtime
         internal static bool MayBlock()
         {
             if (Rt.ThreadId() != 1) return true;
-            if (s_mainBlocks < 0) s_mainBlocks = Engine.MainCanBlock();
+            if (s_mainBlocks < 0) s_mainBlocks = Platform.MainCanBlock();
             return s_mainBlocks == 1;
         }
 
@@ -7946,8 +7904,8 @@ namespace Il2Native.Runtime
             else if (MayBlock()) Atomic.Wait32(ref word, expected, ns);
             else
             {
-                long end = ns < 0 ? long.MaxValue : Engine.MonotonicNs() + ns;
-                while (Atomic.Load32(ref word) == expected && Engine.MonotonicNs() < end) { }
+                long end = ns < 0 ? long.MaxValue : Platform.MonotonicNs() + ns;
+                while (Atomic.Load32(ref word) == expected && Platform.MonotonicNs() < end) { }
             }
         }
     }

@@ -144,8 +144,8 @@ namespace System
     {
         public static void WriteLine(string s)
         {
-            if (s != null) Il2Native.Runtime.Engine.Write(s.CharsAddress, s.Length);
-            Il2Native.Runtime.Engine.Write(Il2Native.Runtime.Rt.AddressOf("\n") + 16, 1);
+            if (s != null) Il2Native.Runtime.Platform.Write(s.CharsAddress, s.Length);
+            Il2Native.Runtime.Platform.Write(Il2Native.Runtime.Rt.AddressOf("\n") + 16, 1);
         }
         public static void WriteLine(object o) => WriteLine(o?.ToString());
         public static void WriteLine(int v) => WriteLine(Number.Format(v));
@@ -153,7 +153,7 @@ namespace System
         public static void WriteLine(bool v) => WriteLine(v ? "True" : "False");
         public static void WriteLine(char v) => WriteLine(string.FromChar(v));
         public static void WriteLine() => WriteLine("");
-        public static void Write(string s) { if (s != null) Il2Native.Runtime.Engine.Write(s.CharsAddress, s.Length); }
+        public static void Write(string s) { if (s != null) Il2Native.Runtime.Platform.Write(s.CharsAddress, s.Length); }
         public static void Write(int v) => Write(Number.Format(v));
     }
 
@@ -268,7 +268,7 @@ namespace Il2Native.Runtime
         [Intrinsic] public static extern int Grow(int pages);
     }
 
-    public static class Engine
+    public static class Platform
     {
         [Import("il2native", "write")] public static extern void Write(int ptr, int len);
         [Import("il2native", "report_exception")] public static extern void ReportException(int typePtr, int typeLen, int msgPtr, int msgLen, int stackPtr, int stackLen);
@@ -372,7 +372,7 @@ namespace Il2Native.Runtime
         public static void ReportUnhandled(System.Exception e)
         {
             string t = e.GetType().ToString(), m = e.Message;
-            Engine.ReportException(t.CharsAddress, t.Length, m.CharsAddress, m.Length, 0, 0);
+            Platform.ReportException(t.CharsAddress, t.Length, m.CharsAddress, m.Length, 0, 0);
         }
 
         /// <summary>Blocks allocated and not freed (the tests' leak check).</summary>

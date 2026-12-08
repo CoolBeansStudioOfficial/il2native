@@ -45,70 +45,40 @@ namespace System.Net.Http
 {
     internal static unsafe partial class BrowserHttpInterop
     {
-        static class Host
-        {
-            [Import("il2native", "http_create_controller")] public static extern int CreateController();
-            [Import("il2native", "http_abort")] public static extern void Abort(int controller);
-            [Import("il2native", "http_dispose")] public static extern void Dispose(int controller);
-            /// <summary>Starts the fetch (operation op): the uri, the headers' and the options' names and values (string
-            /// blocks; an option value is its JavaScript type's letter and its text), and the body (bodyLength -1: none;
-            /// -2: streamed, through StreamWrite and StreamClose). 0, or minus 1 + the length of what it threw (in err).</summary>
-            [Import("il2native", "http_fetch")] public static extern int Fetch(int controller, int op, char* uri, int uriLength, char* block, int blockLength, byte* body, int bodyLength, char* err, int errSize);
-            /// <summary>Writes the part of a streamed body (operation op; the bytes are copied at once).</summary>
-            [Import("il2native", "http_stream_write")] public static extern void StreamWrite(int controller, int op, byte* buffer, int length);
-            /// <summary>Ends a streamed body (operation op).</summary>
-            [Import("il2native", "http_stream_close")] public static extern void StreamClose(int controller, int op);
-            /// <summary>Whether the host's fetch takes a streamed body (the browser runtime's test).</summary>
-            [Import("il2native", "http_supports_streaming_request")] public static extern int SupportsStreamingRequest();
-            [Import("il2native", "http_supports_streaming_response")] public static extern int SupportsStreamingResponse();
-            [Import("il2native", "http_status")] public static extern int Status(int controller);
-            /// <summary>The response's type (basic, cors, opaque...) into the buffer: its length in characters (-1: none).</summary>
-            [Import("il2native", "http_type")] public static extern int Type(int controller, char* buffer, int size);
-            /// <summary>The response's headers as a string block (names then values) into the buffer: its length in characters.</summary>
-            [Import("il2native", "http_headers")] public static extern int Headers(int controller, char* buffer, int size);
-            /// <summary>Reads the whole body (operation op, whose result is its length).</summary>
-            [Import("il2native", "http_body_length")] public static extern void BodyLength(int controller, int op);
-            /// <summary>The body read, into the buffer: the bytes copied.</summary>
-            [Import("il2native", "http_body")] public static extern int Body(int controller, byte* buffer, int size);
-            /// <summary>Reads the next part of a streamed body into the buffer (operation op, whose result is the bytes
-            /// read: 0 at the end; the buffer is pinned until it completes).</summary>
-            [Import("il2native", "http_stream_read")] public static extern void StreamRead(int controller, int op, byte* buffer, int size);
-        }
+        internal static void Dispose(int handle) => Platform.Http.Dispose(handle);
 
-        internal static void Dispose(int handle) => Host.Dispose(handle);
+        public static bool SupportsStreamingRequest() => Platform.Http.SupportsStreamingRequest() != 0;
+        public static bool SupportsStreamingResponse() => Platform.Http.SupportsStreamingResponse() != 0;
 
-        public static bool SupportsStreamingRequest() => Host.SupportsStreamingRequest() != 0;
-        public static bool SupportsStreamingResponse() => Host.SupportsStreamingResponse() != 0;
+        public static JSObject CreateController() => new JSObject(Platform.Http.CreateController());
 
-        public static JSObject CreateController() => new JSObject(Host.CreateController());
-
-        public static void Abort(JSObject httpController) => Host.Abort(httpController.Handle);
+        public static void Abort(JSObject httpController) => Platform.Http.Abort(httpController.Handle);
 
         public static Task TransformStreamWriteUnsafe(JSObject httpController, ReadOnlyMemory<byte> buffer, MemoryHandle handle)
         {
             int op = Promise(out var task);
-            Host.StreamWrite(httpController.Handle, op, (byte*)handle.Pointer, buffer.Length);
+            Platform.Http.StreamWrite(httpController.Handle, op, (byte*)handle.Pointer, buffer.Length);
             return task;
         }
 
         public static Task TransformStreamClose(JSObject httpController)
         {
             int op = Promise(out var task);
-            Host.StreamClose(httpController.Handle, op);
+            Platform.Http.StreamClose(httpController.Handle, op);
             return task;
         }
 
-        public static int GetResponseStatus(JSObject httpController) => Host.Status(httpController.Handle);
+        public static int GetResponseStatus(JSObject httpController) => Platform.Http.Status(httpController.Handle);
 
         public static string? GetResponseType(JSObject httpController)
         {
             char* b = stackalloc char[64];
-            int n = Host.Type(httpController.Handle, b, 64);
+            int n = Platform.Http.Type(httpController.Handle, b, 64);
             if (n < 0) return null;
             if (n > 64)
             {
                 var s = new string('\0', n);
-                fixed (char* p = s) Host.Type(httpController.Handle, p, n);
+                fixed (char* p = s) Platform.Http.Type(httpController.Handle, p, n);
                 return s;
             }
             return new string(b, 0, n);
@@ -116,9 +86,9 @@ namespace System.Net.Http
 
         public static void GetResponseHeaders(JSObject httpController, HttpHeaders resposeHeaders, HttpHeaders contentHeaders)
         {
-            int n = Host.Headers(httpController.Handle, null, 0);
+            int n = Platform.Http.Headers(httpController.Handle, null, 0);
             char[] block = new char[n];
-            fixed (char* p = block) Host.Headers(httpController.Handle, p, n);
+            fixed (char* p = block) Platform.Http.Headers(httpController.Handle, p, n);
             var all = ReadBlock(block);
             int half = all.Length / 2;
             // Some of the headers may not even be valid header types in .NET thus we use TryAddWithoutValidation
@@ -164,7 +134,7 @@ namespace System.Net.Http
             const int ErrSize = 1024;
             char* err = stackalloc char[ErrSize];
             int r;
-            fixed (char* u = uri) fixed (char* bl = block) r = Host.Fetch(c.Handle, op, u, uri.Length, bl, block.Length, body, bodyLength, err, ErrSize);
+            fixed (char* u = uri) fixed (char* bl = block) r = Platform.Http.Fetch(c.Handle, op, u, uri.Length, bl, block.Length, body, bodyLength, err, ErrSize);
             if (r < 0)
             {
                 HostOps.Forget(op);
@@ -179,20 +149,20 @@ namespace System.Net.Http
         public static Task<int> GetStreamedResponseBytesUnsafe(JSObject jsController, Memory<byte> buffer, MemoryHandle handle)
         {
             int op = Promise(out var task);
-            Host.StreamRead(jsController.Handle, op, (byte*)handle.Pointer, buffer.Length);
+            Platform.Http.StreamRead(jsController.Handle, op, (byte*)handle.Pointer, buffer.Length);
             return task;
         }
 
         public static Task<int> GetResponseLength(JSObject fetchResponse)
         {
             int op = Promise(out var task);
-            Host.BodyLength(fetchResponse.Handle, op);
+            Platform.Http.BodyLength(fetchResponse.Handle, op);
             return task;
         }
 
         public static int GetResponseBytes(JSObject fetchResponse, Span<byte> buffer)
         {
-            fixed (byte* p = buffer) return Host.Body(fetchResponse.Handle, p, buffer.Length);
+            fixed (byte* p = buffer) return Platform.Http.Body(fetchResponse.Handle, p, buffer.Length);
         }
 
         static char[] WriteBlock(string[] strings)

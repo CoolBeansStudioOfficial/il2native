@@ -12,43 +12,6 @@ internal static partial class Interop
 {
     internal static unsafe partial class Sys
     {
-        internal static class Fs
-        {
-            [Import("il2native", "fs_open")] public static extern int Open(char* path, int len, int flags, int mode);
-            [Import("il2native", "fs_close")] public static extern int Close(int fd);
-            [Import("il2native", "fs_read")] public static extern int Read(int fd, byte* buffer, int count);
-            [Import("il2native", "fs_pread")] public static extern int PRead(int fd, byte* buffer, int count, long offset);
-            [Import("il2native", "fs_write")] public static extern int Write(int fd, byte* buffer, int count);
-            [Import("il2native", "fs_pwrite")] public static extern int PWrite(int fd, byte* buffer, int count, long offset);
-            [Import("il2native", "fs_lseek")] public static extern long LSeek(int fd, long offset, int whence);
-            /// <summary>Into out: 16 longs (mode, size, uid, gid, atime s/ns, mtime s/ns, ctime s/ns, birth s/ns, dev, rdev, ino, nlink).</summary>
-            [Import("il2native", "fs_fstat")] public static extern int FStat(int fd, long* stat);
-            [Import("il2native", "fs_stat")] public static extern int Stat(char* path, int len, int follow, long* stat);
-            [Import("il2native", "fs_ftruncate")] public static extern int FTruncate(int fd, long length);
-            [Import("il2native", "fs_fsync")] public static extern int FSync(int fd);
-            [Import("il2native", "fs_access")] public static extern int Access(char* path, int len, int mode);
-            [Import("il2native", "fs_unlink")] public static extern int Unlink(char* path, int len);
-            [Import("il2native", "fs_mkdir")] public static extern int MkDir(char* path, int len, int mode);
-            [Import("il2native", "fs_rmdir")] public static extern int RmDir(char* path, int len);
-            [Import("il2native", "fs_rename")] public static extern int Rename(char* from, int fromLen, char* to, int toLen);
-            [Import("il2native", "fs_link")] public static extern int Link(char* from, int fromLen, char* to, int toLen);
-            [Import("il2native", "fs_symlink")] public static extern int SymLink(char* target, int targetLen, char* link, int linkLen);
-            /// <summary>The link's target as UTF-8 into the buffer: its length in bytes (all of it, even past the buffer).</summary>
-            [Import("il2native", "fs_readlink")] public static extern int ReadLink(char* path, int len, byte* buffer, int size);
-            [Import("il2native", "fs_opendir")] public static extern int OpenDir(char* path, int len);
-            /// <summary>The next entry's name as UTF-8 into the buffer: its length (0 at the end), the node type into *type.</summary>
-            [Import("il2native", "fs_readdir")] public static extern int ReadDir(int dir, byte* name, int size, int* type);
-            [Import("il2native", "fs_closedir")] public static extern int CloseDir(int dir);
-            /// <summary>The working directory as UTF-8 into the buffer: its length in bytes.</summary>
-            [Import("il2native", "fs_getcwd")] public static extern int GetCwd(byte* buffer, int size);
-            [Import("il2native", "fs_chdir")] public static extern int ChDir(char* path, int len);
-            [Import("il2native", "fs_chmod")] public static extern int ChMod(char* path, int len, int mode);
-            [Import("il2native", "fs_fchmod")] public static extern int FChMod(int fd, int mode);
-            /// <summary>Access and modification times (seconds and nanoseconds each; null: now).</summary>
-            [Import("il2native", "fs_utimens")] public static extern int UTimens(char* path, int len, long* times);
-            [Import("il2native", "fs_futimens")] public static extern int FUTimens(int fd, long* times);
-        }
-
         /// <summary>A host result: negative is a PAL error code, kept as the last error; -1 is returned for it.</summary>
         static int R(int r)
         {
@@ -70,19 +33,19 @@ internal static partial class Interop
         internal static partial SafeFileHandle Open(string filename, OpenFlags flags, int mode)
         {
             int fd;
-            fixed (char* p = filename) fd = R(Fs.Open(p, filename.Length, (int)flags, mode));
+            fixed (char* p = filename) fd = R(Platform.Fs.Open(p, filename.Length, (int)flags, mode));
             var h = new SafeFileHandle();
             Marshal.InitHandle(h, fd);
             return h;
         }
 
-        internal static partial int Close(IntPtr fd) => (int)fd <= 2 ? 0 : R(Fs.Close((int)fd));
+        internal static partial int Close(IntPtr fd) => (int)fd <= 2 ? 0 : R(Platform.Fs.Close((int)fd));
 
-        internal static unsafe partial int Read(SafeHandle fd, byte* buffer, int count) => R(Fs.Read(Fd(fd), buffer, count));
+        internal static unsafe partial int Read(SafeHandle fd, byte* buffer, int count) => R(Platform.Fs.Read(Fd(fd), buffer, count));
 
-        internal static unsafe partial int PRead(SafeHandle fd, byte* buffer, int bufferSize, long fileOffset) => R(Fs.PRead(Fd(fd), buffer, bufferSize, fileOffset));
+        internal static unsafe partial int PRead(SafeHandle fd, byte* buffer, int bufferSize, long fileOffset) => R(Platform.Fs.PRead(Fd(fd), buffer, bufferSize, fileOffset));
 
-        internal static unsafe partial int ReadFromNonblocking(SafeHandle fd, byte* buffer, int count) => R(Fs.Read(Fd(fd), buffer, count));
+        internal static unsafe partial int ReadFromNonblocking(SafeHandle fd, byte* buffer, int count) => R(Platform.Fs.Read(Fd(fd), buffer, count));
 
         internal static unsafe partial int Write(SafeHandle fd, byte* buffer, int bufferSize) => Write(fd.DangerousGetHandle(), buffer, bufferSize);
 
@@ -90,17 +53,17 @@ internal static partial class Interop
         /// the host's files.</summary>
         internal static unsafe partial int Write(IntPtr fd, byte* buffer, int bufferSize)
         {
-            if ((int)fd > 2) return R(Fs.Write((int)fd, buffer, bufferSize));
+            if ((int)fd > 2) return R(Platform.Fs.Write((int)fd, buffer, bufferSize));
             if (bufferSize <= 0) return 0;
             char[] text = new char[bufferSize];
             int n = System.Text.Encoding.UTF8.GetChars(buffer, bufferSize, (char*)Rt.ArrayData(text), bufferSize);
-            Engine.Write(Rt.ArrayData(text), n);
+            Platform.Write(Rt.ArrayData(text), n);
             return bufferSize;
         }
 
         internal static unsafe partial int WriteToNonblocking(SafeHandle fd, byte* buffer, int bufferSize) => Write(fd, buffer, bufferSize);
 
-        internal static unsafe partial int PWrite(SafeHandle fd, byte* buffer, int bufferSize, long fileOffset) => R(Fs.PWrite(Fd(fd), buffer, bufferSize, fileOffset));
+        internal static unsafe partial int PWrite(SafeHandle fd, byte* buffer, int bufferSize, long fileOffset) => R(Platform.Fs.PWrite(Fd(fd), buffer, bufferSize, fileOffset));
 
         // scatter and gather: the vectors in order, as readv/writev, stopping at a short transfer
         internal static unsafe partial long ReadV(SafeHandle fd, IOVector* vectors, int vectorCount) => Vectors(fd, vectors, vectorCount, -1, write: false);
@@ -115,8 +78,8 @@ internal static partial class Interop
             {
                 int len = (int)vectors[i].Count;
                 int r = offset < 0
-                    ? (write ? Fs.Write(Fd(fd), vectors[i].Base, len) : Fs.Read(Fd(fd), vectors[i].Base, len))
-                    : (write ? Fs.PWrite(Fd(fd), vectors[i].Base, len, offset + total) : Fs.PRead(Fd(fd), vectors[i].Base, len, offset + total));
+                    ? (write ? Platform.Fs.Write(Fd(fd), vectors[i].Base, len) : Platform.Fs.Read(Fd(fd), vectors[i].Base, len))
+                    : (write ? Platform.Fs.PWrite(Fd(fd), vectors[i].Base, len, offset + total) : Platform.Fs.PRead(Fd(fd), vectors[i].Base, len, offset + total));
                 if (r < 0) return total > 0 ? total : R(r);
                 total += r;
                 if (r < len) break;
@@ -124,11 +87,11 @@ internal static partial class Interop
             return total;
         }
 
-        internal static partial long LSeek(SafeFileHandle fd, long offset, SeekWhence whence) => R(Fs.LSeek(Fd(fd), offset, (int)whence));
+        internal static partial long LSeek(SafeFileHandle fd, long offset, SeekWhence whence) => R(Platform.Fs.LSeek(Fd(fd), offset, (int)whence));
 
-        internal static partial int FTruncate(SafeFileHandle fd, long length) => R(Fs.FTruncate(Fd(fd), length));
+        internal static partial int FTruncate(SafeFileHandle fd, long length) => R(Platform.Fs.FTruncate(Fd(fd), length));
 
-        internal static partial int FSync(SafeFileHandle fd) => R(Fs.FSync(Fd(fd)));
+        internal static partial int FSync(SafeFileHandle fd) => R(Platform.Fs.FSync(Fd(fd)));
 
         /// <summary>Emscripten's file system has no preallocation (posix_fallocate reports it unsupported).</summary>
         internal static partial int FAllocate(SafeFileHandle fd, long offset, long length) { Marshal.SetLastPInvokeError(Il2Native.Runtime.Natives.Errno.PalToPlatform((int)Error.EOPNOTSUPP)); return -1; }
@@ -153,12 +116,12 @@ internal static partial class Interop
             byte* b = (byte*)Rt.ArrayData(buffer);
             while (true)
             {
-                int n = Fs.Read(Fd(source), b, buffer.Length);
+                int n = Platform.Fs.Read(Fd(source), b, buffer.Length);
                 if (n < 0) return R(n);
                 if (n == 0) return 0;
                 for (int done = 0; done < n;)
                 {
-                    int w = Fs.Write(Fd(destination), b + done, n - done);
+                    int w = Platform.Fs.Write(Fd(destination), b + done, n - done);
                     if (w < 0) return R(w);
                     done += w;
                 }
@@ -185,7 +148,7 @@ internal static partial class Interop
         internal static partial int FStat(SafeHandle fd, out FileStatus output)
         {
             long* s = stackalloc long[16];
-            int r = R(Fs.FStat(Fd(fd), s));
+            int r = R(Platform.Fs.FStat(Fd(fd), s));
             FromStat(s, out output);
             return r;
         }
@@ -194,7 +157,7 @@ internal static partial class Interop
         {
             long* s = stackalloc long[16];
             int r;
-            fixed (char* p = path) r = R(Fs.Stat(p, path.Length, follow ? 1 : 0, s));
+            fixed (char* p = path) r = R(Platform.Fs.Stat(p, path.Length, follow ? 1 : 0, s));
             FromStat(s, out output);
             return r;
         }
@@ -204,47 +167,47 @@ internal static partial class Interop
         internal static partial int LStat(string path, out FileStatus output) => StatCore(path, false, out output);
         internal static partial int LStat(ReadOnlySpan<char> path, out FileStatus output) => StatCore(path, false, out output);
 
-        internal static partial int Access(string path, AccessMode mode) { fixed (char* p = path) return R(Fs.Access(p, path.Length, (int)mode)); }
+        internal static partial int Access(string path, AccessMode mode) { fixed (char* p = path) return R(Platform.Fs.Access(p, path.Length, (int)mode)); }
 
         // ---------------- names ----------------
-        internal static partial int Unlink(string pathname) { fixed (char* p = pathname) return R(Fs.Unlink(p, pathname.Length)); }
+        internal static partial int Unlink(string pathname) { fixed (char* p = pathname) return R(Platform.Fs.Unlink(p, pathname.Length)); }
 
-        internal static partial int MkDir(ReadOnlySpan<char> path, int mode) { fixed (char* p = path) return R(Fs.MkDir(p, path.Length, mode)); }
+        internal static partial int MkDir(ReadOnlySpan<char> path, int mode) { fixed (char* p = path) return R(Platform.Fs.MkDir(p, path.Length, mode)); }
 
-        internal static partial int RmDir(string path) { fixed (char* p = path) return R(Fs.RmDir(p, path.Length)); }
+        internal static partial int RmDir(string path) { fixed (char* p = path) return R(Platform.Fs.RmDir(p, path.Length)); }
 
         internal static partial int Rename(ReadOnlySpan<char> oldPath, ReadOnlySpan<char> newPath)
         {
-            fixed (char* a = oldPath) fixed (char* b = newPath) return R(Fs.Rename(a, oldPath.Length, b, newPath.Length));
+            fixed (char* a = oldPath) fixed (char* b = newPath) return R(Platform.Fs.Rename(a, oldPath.Length, b, newPath.Length));
         }
 
         internal static partial int Link(string source, string link)
         {
-            fixed (char* a = source) fixed (char* b = link) return R(Fs.Link(a, source.Length, b, link.Length));
+            fixed (char* a = source) fixed (char* b = link) return R(Platform.Fs.Link(a, source.Length, b, link.Length));
         }
 
         internal static partial int SymLink(string target, string linkPath)
         {
-            fixed (char* a = target) fixed (char* b = linkPath) return R(Fs.SymLink(a, target.Length, b, linkPath.Length));
+            fixed (char* a = target) fixed (char* b = linkPath) return R(Platform.Fs.SymLink(a, target.Length, b, linkPath.Length));
         }
 
         private static partial int ReadLink(ReadOnlySpan<char> path, ref byte buffer, int bufferSize)
         {
             fixed (char* p = path) fixed (byte* b = &buffer)
             {
-                int n = R(Fs.ReadLink(p, path.Length, b, bufferSize));
+                int n = R(Platform.Fs.ReadLink(p, path.Length, b, bufferSize));
                 // (readlink fills at most the buffer: the caller grows it when the result fills it)
                 return n < 0 ? n : Math.Min(n, bufferSize);
             }
         }
 
-        internal static partial int ChMod(string path, int mode) { fixed (char* p = path) return R(Fs.ChMod(p, path.Length, mode)); }
+        internal static partial int ChMod(string path, int mode) { fixed (char* p = path) return R(Platform.Fs.ChMod(p, path.Length, mode)); }
 
-        internal static partial int FChMod(SafeFileHandle fd, int mode) => R(Fs.FChMod(Fd(fd), mode));
+        internal static partial int FChMod(SafeFileHandle fd, int mode) => R(Platform.Fs.FChMod(Fd(fd), mode));
 
-        internal static unsafe partial int UTimensat(string path, TimeSpec* times) { fixed (char* p = path) return R(Fs.UTimens(p, path.Length, (long*)times)); }
+        internal static unsafe partial int UTimensat(string path, TimeSpec* times) { fixed (char* p = path) return R(Platform.Fs.UTimens(p, path.Length, (long*)times)); }
 
-        internal static unsafe partial int FUTimens(SafeHandle fd, TimeSpec* times) => R(Fs.FUTimens(Fd(fd), (long*)times));
+        internal static unsafe partial int FUTimens(SafeHandle fd, TimeSpec* times) => R(Platform.Fs.FUTimens(Fd(fd), (long*)times));
 
         /// <summary>Emscripten's file system keeps no BSD flags: setting none succeeds, others are unsupported.</summary>
         internal static partial int LChflags(string path, uint flags) { if (flags == 0) return 0; Marshal.SetLastPInvokeError(Il2Native.Runtime.Natives.Errno.PalToPlatform((int)Error.ENOTSUP)); return -1; }
@@ -265,7 +228,7 @@ internal static partial class Interop
         internal static partial nint OpenDir(string path)
         {
             int h;
-            fixed (char* p = path) h = R(Fs.OpenDir(p, path.Length));
+            fixed (char* p = path) h = R(Platform.Fs.OpenDir(p, path.Length));
             if (h < 0) return 0;
             lock (s_dirs)
             {
@@ -280,11 +243,11 @@ internal static partial class Interop
             Dir d;
             lock (s_dirs) d = s_dirs[dir];
             int type;
-            int n = Fs.ReadDir(d.Handle, (byte*)Rt.ArrayData(d.Name), d.Name.Length, &type);
+            int n = Platform.Fs.ReadDir(d.Handle, (byte*)Rt.ArrayData(d.Name), d.Name.Length, &type);
             if (n > d.Name.Length)
             {
                 d.Name = new byte[n];
-                n = Fs.ReadDir(d.Handle, (byte*)Rt.ArrayData(d.Name), d.Name.Length, &type);
+                n = Platform.Fs.ReadDir(d.Handle, (byte*)Rt.ArrayData(d.Name), d.Name.Length, &type);
             }
             if (n < 0) return R(n);
             // (0: the end, as readdir's -1 with no error)
@@ -299,19 +262,19 @@ internal static partial class Interop
         {
             Dir? d;
             lock (s_dirs) { s_dirs.Remove(dir, out d); }
-            return d == null ? 0 : R(Fs.CloseDir(d.Handle));
+            return d == null ? 0 : R(Platform.Fs.CloseDir(d.Handle));
         }
 
         // ---------------- the working directory ----------------
         private static unsafe partial byte* GetCwd(byte* buffer, int bufferLength)
         {
-            int n = Fs.GetCwd(buffer, bufferLength);
+            int n = Platform.Fs.GetCwd(buffer, bufferLength);
             if (n < 0) { R(n); return null; }
             if (n >= bufferLength) { Marshal.SetLastPInvokeError(Il2Native.Runtime.Natives.Errno.PalToPlatform((int)Error.ERANGE)); return null; }
             buffer[n] = 0;
             return buffer;
         }
 
-        internal static partial int ChDir(string path) { fixed (char* p = path) return R(Fs.ChDir(p, path.Length)); }
+        internal static partial int ChDir(string path) { fixed (char* p = path) return R(Platform.Fs.ChDir(p, path.Length)); }
     }
 }

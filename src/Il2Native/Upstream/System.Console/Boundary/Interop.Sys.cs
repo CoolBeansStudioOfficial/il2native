@@ -15,7 +15,7 @@ internal static partial class Interop
             if (bufferSize <= 0) return 0;
             char[] text = new char[bufferSize];
             int n = System.Text.Encoding.UTF8.GetChars(buffer, bufferSize, (char*)Rt.ArrayData(text), bufferSize);
-            Engine.Write(Rt.ArrayData(text), n);
+            Platform.Write(Rt.ArrayData(text), n);
             return bufferSize;
         }
     }
