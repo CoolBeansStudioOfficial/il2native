@@ -17,6 +17,9 @@ public interface IBackEnd
     IReadOnlyList<string> HostGlues { get; }
     /// <summary>The host glue of the name, null when the target has none of it.</summary>
     IHostGlue? HostGlue(string name);
+    /// <summary>The native libraries' builds for the target in the directory (and where the target's packages put
+    /// them under it), with the host code of host-import modules.</summary>
+    NativeLibraryFiles FindNativeLibraries(string dir);
 }
 
 public sealed class BackEndOptions
@@ -32,4 +35,25 @@ public sealed class BackEndOutput
     public string? SourceMap;
     /// <summary>Invalid code found: the build's errors.</summary>
     public List<string> Problems = [];
+}
+
+/// <summary>A native library's build for the target (SPEC 9), as the back end read it: its memory and table, the
+/// functions it exports (their types), and the imports nothing provides. Base and Used are the middle end's: where its
+/// memory goes, and whether the program calls it.</summary>
+public sealed class NativeLibrary
+{
+    public required string Name, Path;
+    public int MemorySize, MemoryAlign, TableSize;
+    public readonly Dictionary<string, LowSig> Functions = new(System.StringComparer.Ordinal);
+    public readonly List<string> Unresolved = [];
+    public IAddress? Base;
+    public bool Used;
+}
+
+/// <summary>What the back end found in a directory: the native libraries' builds for the target, and the host code of
+/// host-import modules (module, file).</summary>
+public sealed class NativeLibraryFiles
+{
+    public readonly List<NativeLibrary> Libraries = [];
+    public readonly List<(string Module, string File)> HostModules = [];
 }

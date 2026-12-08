@@ -209,6 +209,7 @@ public sealed class WasmTarget : IBackEnd
     public int PointerSize => 4;
     public IReadOnlyList<string> HostGlues => ["js"];
     public IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
+    public NativeLibraryFiles FindNativeLibraries(string dir) => NativeLibraries.Find(dir);
     public BackEndOutput Compile(LowModule module, BackEndOptions options)
     {
         var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });

@@ -41,43 +41,27 @@ namespace Il2Native.IL.Lower;
 // wants a module to have less gives other functions for the same imports (SPEC 10).
 public sealed partial class IlCompiler
 {
-    /// <summary>A native library's WASM build, as the compiler reads it.</summary>
-    sealed class WasmLibrary
-    {
-        public required string Name, Path;
-        public int MemorySize, MemoryAlign, TableSize;
-        public readonly Dictionary<string, LowSig> Functions = new(StringComparer.Ordinal);
-        public readonly List<string> Unresolved = [];
-        public IAddress? Base;
-        public bool Used;
-    }
-
     /// <summary>The stack a native library gets for its own calls (it does not share the module's).</summary>
     const int NativeStackSize = 64 * 1024;
 
-    readonly Dictionary<string, WasmLibrary> _wasmLibraries = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, NativeLibrary> _nativeLibraries = new(StringComparer.OrdinalIgnoreCase);
     readonly List<string> _libraryDirs = [];
 
-    /// <summary>The native libraries' WASM builds in these directories (and their runtimes/*-wasm/native/).</summary>
+    /// <summary>The native libraries' builds for the target in these directories, and the host-import modules' host
+    /// code beside them: the back end finds and reads them (IBackEnd.FindNativeLibraries).</summary>
     public void FindNativeLibraries(IEnumerable<string> dirs)
     {
         foreach (var d in dirs)
         {
             if (_libraryDirs.Contains(d)) continue;
             _libraryDirs.Add(d);
-            foreach (var sub in new[] { d, System.IO.Path.Combine(d, "runtimes", "browser-wasm", "native"), System.IO.Path.Combine(d, "runtimes", "wasi-wasm", "native") })
+            var found = BackEnd.FindNativeLibraries(d);
+            foreach (var (module, file) in found.HostModules) _hostGlue.TryAdd(module, file);
+            foreach (var lib in found.Libraries)
             {
-                if (!Directory.Exists(sub)) continue;
-                foreach (var f in Directory.GetFiles(sub, "*.imports.mjs").OrderBy(x => x, StringComparer.Ordinal))
-                    _hostGlue.TryAdd(System.IO.Path.GetFileName(f)[..^".imports.mjs".Length], f);
-                foreach (var f in Directory.GetFiles(sub, "*.wasm").OrderBy(x => x, StringComparer.Ordinal))
-                {
-                    var lib = ReadLibrary(f);
-                    if (lib == null) continue;
-                    var stem = System.IO.Path.GetFileNameWithoutExtension(f);
-                    _wasmLibraries.TryAdd(stem, lib);
-                    if (stem.StartsWith("lib", StringComparison.Ordinal) && stem.Length > 3) _wasmLibraries.TryAdd(stem[3..], lib);
-                }
+                var stem = System.IO.Path.GetFileNameWithoutExtension(lib.Path);
+                _nativeLibraries.TryAdd(stem, lib);
+                if (stem.StartsWith("lib", StringComparison.Ordinal) && stem.Length > 3) _nativeLibraries.TryAdd(stem[3..], lib);
             }
         }
     }
@@ -97,7 +81,7 @@ public sealed partial class IlCompiler
     /// JavaScript of the host-import modules the program uses.</summary>
     public IEnumerable<string> FilesBesideModule()
     {
-        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Path))) yield return lib.Path;
+        foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Path))) yield return lib.Path;
         foreach (var mod in _hostModules) if (_hostGlue.TryGetValue(mod, out var glue)) yield return glue;
     }
 
@@ -112,13 +96,13 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The library a P/Invoke's module name names: `name`, `libname`, with or without an extension.</summary>
-    WasmLibrary? LinkedLibrary(string module)
+    NativeLibrary? LinkedLibrary(string module)
     {
         var n = System.IO.Path.GetFileName(module);
         foreach (var ext in new[] { ".dll", ".so", ".dylib", ".wasm" })
             if (n.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) { n = n[..^ext.Length]; break; }
-        if (_wasmLibraries.TryGetValue(n, out var l)) return l;
-        if (n.StartsWith("lib", StringComparison.Ordinal) && _wasmLibraries.TryGetValue(n[3..], out l)) return l;
+        if (_nativeLibraries.TryGetValue(n, out var l)) return l;
+        if (n.StartsWith("lib", StringComparison.Ordinal) && _nativeLibraries.TryGetValue(n[3..], out l)) return l;
         return null;
     }
 
@@ -176,7 +160,7 @@ public sealed partial class IlCompiler
         return EmitNativeStub(m, plan, import, md.Flags.SetLastError);
     }
 
-    void ReserveLibrary(WasmLibrary lib)
+    void ReserveLibrary(NativeLibrary lib)
     {
         if (lib.Used) return;
         lib.Used = true;
@@ -200,9 +184,9 @@ public sealed partial class IlCompiler
         AddWebBindingFiles();
         foreach (var (mod, file) in _webOutput.Modules) glue.Append(mod).Append('\t').Append(file).Append('\n');
         if (glue.Length > 0) Module.Sections.Add(new LowSection("il2native.hostimports", Encoding.UTF8.GetBytes(glue.ToString())));
-        if (!_wasmLibraries.Values.Any(l => l.Used)) return;
+        if (!_nativeLibraries.Values.Any(l => l.Used)) return;
         var sb = new StringBuilder();
-        foreach (var lib in _wasmLibraries.Values.Distinct().Where(l => l.Used).OrderBy(l => l.Name, StringComparer.Ordinal))
+        foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used).OrderBy(l => l.Name, StringComparer.Ordinal))
         {
             int b = lib.Base!.Address;
             int low = b + (lib.MemorySize + 15) / 16 * 16;
@@ -460,113 +444,5 @@ public sealed partial class IlCompiler
         CheckLoweringCall("System.Runtime.InteropServices", "Marshal", name);
         var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes("System.Runtime.InteropServices"), Encoding.UTF8.GetBytes("Marshal"));
         return t.GetMethods().First(x => x.GetName() == name && x.Signature.Length == 1);
-    }
-
-    // ------------------------------------------------------------------ the library's WASM
-
-    /// <summary>What the host gives a library from the module itself (module "il2native"): the module's allocator, so
-    /// a library's malloc is the one heap (the module owns the memory's growth; native/libc/ is the C side).</summary>
-    static readonly HashSet<string> s_providedHost = ["alloc", "free"];
-
-    static readonly HashSet<string> s_providedEnv = ["memory", "__memory_base", "__table_base", "__stack_pointer", "__indirect_function_table"];
-
-    /// <summary>A side module's dylink.0 memory info, functions and imports; null when the file is not a side module.</summary>
-    static WasmLibrary? ReadLibrary(string path)
-    {
-        byte[] b;
-        try { b = File.ReadAllBytes(path); } catch (IOException) { return null; }
-        if (b.Length < 8 || b[0] != 0 || b[1] != 0x61 || b[2] != 0x73 || b[3] != 0x6D) return null;
-        var lib = new WasmLibrary { Name = System.IO.Path.GetFileNameWithoutExtension(path), Path = path };
-        if (lib.Name.StartsWith("lib", StringComparison.Ordinal) && lib.Name.Length > 3) lib.Name = lib.Name[3..];
-        int pos = 8;
-        bool dylink = false;
-        var types = new List<LowSig>();
-        var funcTypes = new List<int>();
-        int importedFuncs = 0;
-        var exports = new List<(string name, int index)>();
-        var exportNames = new HashSet<string>(StringComparer.Ordinal);
-        var gotImports = new List<string>();
-        uint U() { uint r = 0; int s = 0; while (true) { byte x = b[pos++]; r |= (uint)(x & 0x7F) << s; if ((x & 0x80) == 0) return r; s += 7; } }
-        string Name() { int n = (int)U(); var s = Encoding.UTF8.GetString(b, pos, n); pos += n; return s; }
-        void Limits() { byte flag = b[pos++]; U(); if ((flag & 1) != 0) U(); }
-        // (a value type's byte in the module to the IR's kind: i32 0x7F, i64 0x7E, f32 0x7D, f64 0x7C, v128 0x7B, exnref 0x69)
-        VK Val() => b[pos++] switch
-        {
-            0x7F => VK.I32, 0x7E => VK.I64, 0x7D => VK.F32, 0x7C => VK.F64, 0x7B => VK.V128, 0x69 => VK.Exn,
-            var x => throw new InvalidDataException($"{path}: a value type 0x{x:x2} the compiler does not read"),
-        };
-        while (pos < b.Length)
-        {
-            byte id = b[pos++];
-            int size = (int)U();
-            int end = pos + size;
-            switch (id)
-            {
-                case 0:
-                    {
-                        var name = Name();
-                        if (name == "dylink.0")
-                        {
-                            dylink = true;
-                            while (pos < end)
-                            {
-                                byte sub = b[pos++]; int len = (int)U(); int subEnd = pos + len;
-                                if (sub == 1) { lib.MemorySize = (int)U(); lib.MemoryAlign = (int)U(); lib.TableSize = (int)U(); U(); }
-                                pos = subEnd;
-                            }
-                        }
-                        break;
-                    }
-                case 1:
-                    for (uint n = U(), i = 0; i < n; i++)
-                    {
-                        pos++; // 0x60
-                        var ps = new VK[U()]; for (int k = 0; k < ps.Length; k++) ps[k] = Val();
-                        var rs = new VK[U()]; for (int k = 0; k < rs.Length; k++) rs[k] = Val();
-                        types.Add(new LowSig(ps, rs));
-                    }
-                    break;
-                case 2:
-                    for (uint n = U(), i = 0; i < n; i++)
-                    {
-                        var module = Name(); var field = Name(); byte kind = b[pos++];
-                        switch (kind)
-                        {
-                            case 0: U(); importedFuncs++; break;
-                            case 1: pos++; Limits(); break;
-                            case 2: Limits(); break;
-                            case 3: pos += 2; break;
-                            case 4: pos++; U(); break;
-                        }
-                        bool ok = module == "env" && s_providedEnv.Contains(field) || module is "GOT.mem" or "GOT.func" || module == "il2native" && s_providedHost.Contains(field);
-                        if (module is "GOT.mem" or "GOT.func") gotImports.Add(field);
-                        if (!ok) lib.Unresolved.Add(module + "." + field);
-                    }
-                    break;
-                case 3:
-                    for (uint n = U(), i = 0; i < n; i++) funcTypes.Add((int)U());
-                    break;
-                case 7:
-                    for (uint n = U(), i = 0; i < n; i++)
-                    {
-                        var name = Name(); byte kind = b[pos++]; int index = (int)U();
-                        exportNames.Add(name);
-                        if (kind == 0) exports.Add((name, index));
-                    }
-                    break;
-            }
-            pos = end;
-        }
-        if (!dylink) return null;
-        // (an export's type: imported functions come first in the index space, and a side module imports none it
-        // can resolve, so an exported import is not a definition of its own)
-        foreach (var (name, index) in exports)
-        {
-            int local = index - importedFuncs;
-            if (local >= 0 && local < funcTypes.Count) lib.Functions[name] = types[funcTypes[local]];
-        }
-        // (a GOT entry resolves to the library's own export of that name)
-        foreach (var g in gotImports) if (!exportNames.Contains(g)) lib.Unresolved.Add("GOT." + g);
-        return lib;
     }
 }
