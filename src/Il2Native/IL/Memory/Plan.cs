@@ -184,6 +184,9 @@ public static class Plan
     /// <summary>IL2NATIVE_NO_KEEP_MOVE=1: a hold always counts the object again and the function's own count of it goes
     /// after (3 count operations a keeper, against 1 with the move).</summary>
     static readonly bool s_noKeepMove = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KEEP_MOVE") == "1";
+    /// <summary>IL2NATIVE_KEEP_MOVE_BREAK=1: the function's own count is let go before HoldFrom too, as if it were not the one
+    /// moved (f974 frees the array its span points into).</summary>
+    static readonly bool s_keepMoveBreak = Environment.GetEnvironmentVariable("IL2NATIVE_KEEP_MOVE_BREAK") == "1";
 
     /// <summary>Rt.ReturnKeepers.HoldFrom (null without it, or with IL2NATIVE_NO_KEEP_MOVE=1).</summary>
     internal static MethodDesc? HoldFromCall(TypeSystemContext c)
@@ -1769,6 +1772,7 @@ public static class Plan
             {
                 var hm = new Node { Op = Opc.Call, Sub = (byte)CallKind.Direct, Kind = VK.Void, X = hf, A = [addr, kept[0]], Block = b, Id = _body.NextId(), ILOffset = -1, Moves = 1u << 1 };
                 MarkInserted(hm);
+                if (s_keepMoveBreak) hold.Add(Count(Opc.Release, kept[0], b, RcCategory.Generic));
                 hold.Add(hm);
                 before.InsertRange(0, hold);
                 Keepers++; MovedKeepers++;
