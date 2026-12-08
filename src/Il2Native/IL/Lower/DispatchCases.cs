@@ -23,10 +23,10 @@ interface IDispatchCases
 /// one test over all their type ids, a call of the first. Calling either is the same program; a trace names the same
 /// frame. Bodies are compared as lowered (after the queue is drained, before the module's passes); a body still empty
 /// (an import, a function not lowered yet) is only ever its own class. IL2NATIVE_NO_SHARE_INSTANCES=1: by implementation
-/// only, as before piece D. Piece B adds the universal templates' adapter cases here.</summary>
+/// only, as before. The universal part adds the universal templates' adapter cases here.</summary>
 sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, WasmFunction> fnOf, IlCompiler compiler) : IDispatchCases
 {
-    /// <summary>The compilation the cases are for (piece B's part reads its universal templates through it; a primary
+    /// <summary>The compilation the cases are for (part reads its universal templates through it; a primary
     /// constructor's parameter is not in scope in another part of the class).</summary>
     internal IlCompiler Compiler { get; } = compiler;
 
@@ -52,7 +52,7 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Wa
             }
             cases[k].ids.Add(idOf(type));
         }
-        // (the universal templates' adapters, after the merged classes: piece B's UniversalAdapters.Cases, each keyed by
+        // (the universal templates' adapters, after the merged classes: UniversalAdapters.Cases, each keyed by
         // its template's id)
         var universal = new List<(TypeDesc template, WasmFunction fn)>();
         UniversalCases(slot, universal);
@@ -64,7 +64,7 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Wa
         return result;
     }
 
-    /// <summary>Piece B's hook (it implements it in its own part of this class, as
+    /// <summary>Hook (it implements it in its own part of this class, as
     /// `into.AddRange(Compiler.UniversalCases(slot));`): the adapter cases of a slot's universal templates. Without
     /// that part, none (C#: a partial method with no implementation is not called).</summary>
     partial void UniversalCases(MethodDesc slot, List<(TypeDesc template, WasmFunction fn)> into);

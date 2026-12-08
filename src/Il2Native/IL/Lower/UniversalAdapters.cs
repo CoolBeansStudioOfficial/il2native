@@ -18,7 +18,7 @@ public sealed partial class IlCompiler
 {
     readonly Dictionary<(MethodDesc Slot, MethodDesc Impl), WasmFunction> _univAdapters = new();
 
-    /// <summary>The adapters made so far (piece B's report: bounded by slots reached × universal templates implementing them).</summary>
+    /// <summary>The adapters made so far (report: bounded by slots reached × universal templates implementing them).</summary>
     internal int UniversalAdapterCount => _univAdapters.Count;
 
     /// <summary>The dispatch cases a slot of an exact owner over value types (IGet&lt;Point&gt;.Get, IList&lt;int&gt;.get_Item) gets for the universal

@@ -3,7 +3,7 @@
 // every thread reaches (count -1, immortal), so its counts may be plain: the plain paths leave a word <= -1 alone. Four
 // threads churn it through a counted loop, and through the same variables a string built at run time that all of them reach
 // (s_built, kept atomic: its token is shared and not a literal) and one interned with string.Intern (the literal's object
-// in .NET, its text being a literal's; il2native's Intern gives its argument, reported to the lead). And a shared object's string
+// in .NET, its text being a literal's; il2native's Intern gives its argument). And a shared object's string
 // fields written by every thread: Name with literals and built strings mixed (the old value's release stays atomic: the slot
 // holds built strings), Tag with literals alone (a held immortal value: its release may be plain; the slot is still shared).
 // Each thread reads back under the lock what it wrote. The sums do not depend on the interleaving.

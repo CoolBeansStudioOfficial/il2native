@@ -5,7 +5,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// Shift 2's dump: IL2NATIVE_OWNERS_DUMP=<file> writes, once the facts are solved, every key's
+// Dump: IL2NATIVE_OWNERS_DUMP=<file> writes, once the facts are solved, every key's
 // uniqueness (with the first reason a Shared key is shared) and every method's summary, in a stable order, so two
 // builds of one program give the same file.
 

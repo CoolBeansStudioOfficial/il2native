@@ -12,13 +12,13 @@ using Internal.TypeSystem;
 //   src/coreclr/tools/aot/ILCompiler.Compiler/Compiler/DependencyAnalysis/GVMDependenciesNode.cs; MIT, (c) .NET Foundation
 //   and Contributors), found again as the constructed set grows;
 // - an exact or canonical method's generic dictionary dependencies (NativeAOT's GenericLookupResult dependencies) and the
-//   open definitions a MakeGenericType/MakeGenericMethod that cannot be followed makes: both asked of shift 4's
-//   IInstantiationSource, which has one implementation (Reach/Dataflow/Instantiation.cs). This file writes no default of it: without shift 4's, no dictionary dependency is declared.
+//   open definitions a MakeGenericType/MakeGenericMethod that cannot be followed makes: both asked of the
+//   IInstantiationSource, which has one implementation (Reach/Dataflow/Instantiation.cs). This file writes no default of it: without one, no dictionary dependency is declared.
 // il2native's code, written to that design.
 namespace Il2Native.IL.Reach.Dataflow
 {
 
-/// <summary>Shift 4's generic code as dependencies. One implementation: shift 4 piece A's.</summary>
+/// <summary>Generic code as dependencies. One implementation: the dictionaries'.</summary>
 public interface IInstantiationSource
 {
     /// <summary>The dependencies of an exact or canonical method's generic code: its dictionary slots and lookups.</summary>
@@ -31,7 +31,7 @@ public interface IInstantiationSource
 }
 
 /// <summary>A generic definition a MakeGenericType or MakeGenericMethod may be made on over arguments the flow cannot follow (a
-/// TypeDesc or a MethodDesc definition): shift 4's shared code serves it.</summary>
+/// TypeDesc or a MethodDesc definition): shared code serves it.</summary>
 public sealed record OpenGenericNode(TypeSystemEntity Definition) : DepNode { public override string ToString() => "open generic " + Definition; }
 
 /// <summary>The dependency source of GvmUseNode and OpenGenericNode, and the generic part of the import facet.</summary>
@@ -39,7 +39,7 @@ public sealed class GenericsSource : IDependencySource
 {
     readonly IReachHost _host;
     readonly TypeSystemContext _ctx;
-    /// <summary>Shift 4's source (IlCompiler.MakeInstantiationSource); null: none, no dictionary dependency is declared.</summary>
+    /// <summary>Source (IlCompiler.MakeInstantiationSource); null: none, no dictionary dependency is declared.</summary>
     readonly IInstantiationSource? _inst;
 
     public GenericsSource(IReachHost host, TypeSystemContext ctx, IInstantiationSource? instantiations = null)
@@ -101,7 +101,7 @@ public sealed class GenericsSource : IDependencySource
     /// compile-time set is complete for it and a filter by it is identity.</summary>
     public static bool Canonical(TypeDesc t) => t is CanonBaseType || t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
-    /// <summary>The generic part of an import: the dictionary dependencies of generic code, through shift 4's source (MethodSource
+    /// <summary>The generic part of an import: the dictionary dependencies of generic code, through source (MethodSource
     /// declares each generic virtual call a GvmUseNode).</summary>
     internal void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink)
     {
@@ -116,7 +116,7 @@ public sealed class GenericsSource : IDependencySource
 
     [ThreadStatic] static (MethodDesc M, Body? B) t_body;
 
-    /// <summary>For shift 4's source (its InstantiationSource(Func&lt;MethodDesc, Body?&gt;)): the body the import being told made, while
+    /// <summary>For source (its InstantiationSource(Func&lt;MethodDesc, Body?&gt;)): the body the import being told made, while
     /// IInstantiationSource.Dependencies runs for it on this thread; else the host's import of the method.</summary>
     public static Func<MethodDesc, Body?> Bodies(IReachHost host) => m => t_body.M == m && t_body.B != null ? t_body.B : host.Import(m)?.Body;
 }

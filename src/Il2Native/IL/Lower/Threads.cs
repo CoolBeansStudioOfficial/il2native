@@ -22,7 +22,7 @@ namespace Il2Native.IL.Lower;
 //     every place's lock at once (rt.bulk_enter);
 //   - counts: every rt.retain and rt.release is atomic (a compare-and-swap loop, as the old front end's), every
 //     reference loaded from memory with a count is read under its place's lock (rt.load_retain) and every reference
-//     stored there exchanged under it (rt.store_ref). Correct first, for any object (S3 step 1); the plain counts for
+//     stored there exchanged under it (rt.store_ref). Correct first, for any object; the plain counts for
 //     objects proven thread-local come with the escape analysis (6.2-6.5);
 //   - Atomic.Wait32 and Notify are the instructions; Interlocked.MemoryBarrier is atomic.fence.
 // IL2NATIVE_NO_THREADS=1: a module for an engine without threads (Thread.Start throws PlatformNotSupportedException,

@@ -49,7 +49,7 @@ public static class DispatchFacts
     /// body: each recorded receiver is contributed, and a call with none recorded is unknown only if the final body makes it
     /// in code that runs (executable: MethodSource.ExecutableCalls; null, no final body, so every call counts). A call
     /// in a block that does not run yet contributes nothing, so its later receiver never rises from Bottom
-    /// (design-lead-6, shift-6 025437; test 779).</summary>
+    /// (test 779).</summary>
     public static void Contribute(MethodSummary s, ImportFacts? f, IDepSink sink, Func<MethodDesc, bool>? executable = null)
     {
         var recorded = new Dictionary<MethodDesc, int>();

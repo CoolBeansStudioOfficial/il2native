@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>Shift 2's moves: takes, planned by Plan.cs, lowered by
+/// <summary>Moves: takes, planned by Plan.cs, lowered by
 /// FunctionLowering.Plan.cs, checked by Verify.cs (check 10).
 ///
 /// A take is a counted load L of a slot (a static, a field of a container value, an element at an index value) whose
@@ -314,7 +314,7 @@ public static class Moves
         var g = s1.X;
         var b1 = l.Block;
         var sol = ctx.Solution;
-        // (design-lead-2's condition: F is used by no handler of a try around the window, which would read F.g as null
+        // (condition: F is used by no handler of a try around the window, which would read F.g as null
         // while S1 waits at its new place; the window stays in L's region, so these are the tries around it)
         for (var r = b1.Region; r != null; r = r.Parent)
             if (r.Kind == RegionKind.Try)

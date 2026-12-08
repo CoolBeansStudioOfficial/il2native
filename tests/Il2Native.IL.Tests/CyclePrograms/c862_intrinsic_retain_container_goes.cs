@@ -1,5 +1,5 @@
 // live: 0
-// B10's caller guarantee (Plan.cs Kinds' Next borrows): Retain(Borrow<object>(was)) holds the slot's object across the
+// The caller guarantee of one-operation borrows (Plan.cs Kinds' Next borrows): Retain(Borrow<object>(was)) holds the slot's object across the
 // one Retain without a count of its own. The container of the slot can go right after: here it is the last thing that
 // holds the object (a cell made for the call and dropped at its return, a cell held only by the object it holds, a span
 // whose array only the returning function's object kept), and the object must outlive it by the result's count alone.

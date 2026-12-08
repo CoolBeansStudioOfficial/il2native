@@ -71,7 +71,7 @@ public interface IGroupFacts
 }
 
 /// <summary>The store kinds' entry point: the facts for a round (made once from its solution), the hook Groups.cs sets,
-/// and the switch. IL2NATIVE_NO_GROUPS=1: no type is cycle-capable (cycles leak, as before slice S2).</summary>
+/// and the switch. IL2NATIVE_NO_GROUPS=1: no type is cycle-capable (cycles leak, as before the group machinery).</summary>
 public static class StoreKinds
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GROUPS") == "1";
@@ -204,7 +204,7 @@ sealed partial class SimpleGroups : IGroupFacts
         }
         // (a struct's references, each by its own key: what a struct slot can hold)
         // (by the declared types: a struct's fields are written through addresses the type sets do not place)
-        // (shift 4 piece B's hook: a universal value may hold any reference)
+        // (hook: a universal value may hold any reference)
         int[] LeafTargets(TypeDesc st)
         {
             if (UniversalAnyReference(st)) return Cone(st.Context.GetWellKnownType(WellKnownType.Object));

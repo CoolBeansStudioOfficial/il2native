@@ -411,7 +411,7 @@ public sealed partial class IlCompiler
         return _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(name[..dot]), Encoding.UTF8.GetBytes(name[(dot + 1)..]));
     }
 
-    /// <summary>A value's size; 0 for a universal value (one over __UniversalCanon: its size is its descriptor's at run time, piece B's
+    /// <summary>A value's size; 0 for a universal value (one over __UniversalCanon: its size is its descriptor's at run time, the universal part's
     /// Kinds.IsUniversal, written here with the type system's own test so this file builds without B).</summary>
     internal static int SizeOfAny(TypeDesc t) => Kinds.Of(t) == VK.Struct
         ? (t.Category is TypeFlags.ValueType or TypeFlags.Nullable && t.IsCanonicalSubtype(CanonicalFormKind.Universal) ? 0 : ((DefType)t).InstanceFieldSize.AsInt)
@@ -469,7 +469,7 @@ public sealed partial class IlCompiler
     internal bool TryTypeInfo(Emitter e, string name)
     {
         if (name == "MdArrays") { e.I32Addr(MdArraysTable); return true; }
-        // (IL2NATIVE_NO_MADE_POINTERS=1: no table; every answer is -2, and DynTypes.PointerFor throws as before D4)
+        // (IL2NATIVE_NO_MADE_POINTERS=1: no table; every answer is -2, and DynTypes.PointerFor throws as before)
         if (name == "PointerOf" && s_noMadePointers) { e.Op(WOp.Drop); e.I32(-2); return true; }
         string? kind = name switch
         {
@@ -501,7 +501,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The reflectable types: the type objects, the constructed types and the types lowering made reflectable, closed
     /// over the tables the program reads (every type with an id in the all-reflectable modes). One computation, two users:
-    /// CloseTypeIds (commit: the types get ids and are made reflectable) and B11d's round step, BoxFromIdRound (not commit:
+    /// CloseTypeIds (commit: the types get ids and are made reflectable) and the box-from-id round step, BoxFromIdRound (not commit:
     /// the same closure on a copy, nothing changed, the list returned).</summary>
     List<TypeDesc> ReflectableClosure(bool commit)
     {
@@ -527,7 +527,7 @@ public sealed partial class IlCompiler
     /// arguments, generic definition (with `definitions`), declaring type or generic parameter owner, and the single-dimension
     /// arrays and the pointer types of it among `known()` (each by its table: `table(name)`). One relation, two users: CloseTypeIds (lowering's
     /// reflectable types, by the tables the program reads) and the reach's "a type object of T can exist" (Memory/Solver.cs,
-    /// BoxesFromIds, B11d: every relation, a superset).</summary>
+    /// BoxesFromIds: every relation, a superset).</summary>
     internal static void TypeObjectRelations(TypeDesc t, Func<string, bool> table, bool definitions, Func<IEnumerable<TypeDesc>> known, Action<TypeDesc> add)
     {
         if (table("base") && t.BaseType is { } b) add(b);
@@ -542,7 +542,7 @@ public sealed partial class IlCompiler
         if (table("pointer_of")) foreach (var x in known()) if (x is PointerType pt && pt.ParameterType == t) add(x);
     }
 
-    /// <summary>B11d (Memory/BoxesFromIds.cs): when a site that makes an object of a type given as a type object was lowered,
+    /// <summary>The box-from-id round (Memory/BoxesFromIds.cs): when a site that makes an object of a type given as a type object was lowered,
     /// every reflectable value type it can make is constructed, or the compile fails here naming the type (a box of it would
     /// have no dispatch case: a trap at run time).</summary>
     void CheckBoxesFromIds()
@@ -555,7 +555,7 @@ public sealed partial class IlCompiler
                 Il2Native.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, but the reach never constructed it");
     }
 
-    /// <summary>B11d's round step, after lowering: in Reach (the single compile with no facts) and in
+    /// <summary>The box-from-id round step, after lowering: in Reach (the single compile with no facts) and in
     /// CompileDataflow after LowerPhase. When this lowering lowered a box-from-id site, the boxable value types of the
     /// reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not constructed are constructed by
     /// lowering, in a stable order; CompileDataflow roots them (BoxFromIdSeeds) and resumes the engine, so the next lowering
@@ -594,7 +594,7 @@ public sealed partial class IlCompiler
             (BoxFromIdSeeds ??= []).Add(t);
         }
         // (on the dataflow path the request is satisfied by the engine's resume: the next lowering is a fresh compiler whose solver
-        // never saw it; if no resume follows, CheckEncodable raises B11d's error)
+        // never saw it; if no resume follows, CheckEncodable raises the box-from-id error)
         if (roundAfter)
             _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (the engine's resumes ran out)");
     }

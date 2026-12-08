@@ -265,7 +265,7 @@ public sealed partial class IlCompiler
         ReachPhase(entry);
         SolvePhase();
         var main = LowerPhase(entry);
-        BoxFromIdRound(); // (B11d: Runtime2.cs)
+        BoxFromIdRound(); // (Runtime2.cs)
         _solver!.Report();
         return main;
     }
@@ -728,7 +728,7 @@ public sealed partial class IlCompiler
     {
         _compiling = m;
         PhaseLog.Lowered++;
-        // (B11d, Memory/BoxesFromIds.cs: a site that makes an object of a type given as a type object makes the value types the
+        // (Memory/BoxesFromIds.cs: a site that makes an object of a type given as a type object makes the value types the
         // reach constructed for it; lowering's dispatch and destroy cover what it constructs)
         if (_solver != null && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(m)) foreach (var bt in _solver.BoxFromIdTypes) Constructed(bt);
         // (IL2NATIVE_IL_WHY=name: for each method whose name contains it, the chain of methods that first reached it)
@@ -1206,7 +1206,7 @@ public sealed partial class IlCompiler
     // ------------------------------------------------------------------ intrinsics
 
     /// <summary>The intrinsic's lowering takes a count of its result (Rt.Borrow: retains the object it reads). The one
-    /// source of this for the plan (Plan.Kinds' Next borrows, B10) and for the lowering, which checked builds assert
+    /// source of this for the plan (Plan.Kinds' Next borrows) and for the lowering, which checked builds assert
     /// agree.</summary>
     internal static bool IntrinsicRetainsResult(MethodDesc m) => IntrinsicKey(m) == "Rt.Borrow";
 
@@ -1313,7 +1313,7 @@ public sealed partial class IlCompiler
             case "Rt.ThrowSites" when Ir.Constants.Frames: e.I32Addr(ThrowSitesTable); break;
             case "Rt.TlsBase": case "Rt.TlsSize": case "Rt.TakeThrowSite": case "Rt.FirstChanceWanted": case "Rt.FramesWanted": case "Rt.WeakAny": case "Rt.DeadlockDump":
                 e.I32(0); break;
-            case "Rt.FusedDrop": e.I32(0); break; // (S2: a group's members are let go in the three passes, Lower/Groups.cs)
+            case "Rt.FusedDrop": e.I32(0); break; // (a group's members are let go in the three passes, Lower/Groups.cs)
             // (a delegate's Target: the object it holds; lambdas' singletons are .NET's targets too, as the IL has them)
             case "Delegate.TargetOf": { int t = e.AddLocal(ValType.I32); e.Set(t); e.Op(WOp.Drop); e.Get(t); e.Call(Rt.Retain); break; }
             case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
@@ -1450,7 +1450,7 @@ public sealed partial class IlCompiler
             case "Rt.AddressOf": break;
             case "Rt.Take": if (m.Instantiation[0] is { IsValueType: false, IsInterface: false, IsObject: false } tk && tk is not MetadataType { IsAbstract: true }) Constructed(tk); break;
             // (the object read takes a count, unless the plan has the code hold it across its one next operation: a
-            // Next borrow, Plan.Kinds, B10; checked builds assert the plan's shape and IntrinsicRetainsResult agree)
+            // Next borrow, Plan.Kinds; checked builds assert the plan's shape and IntrinsicRetainsResult agree)
             case "Rt.Borrow":
                 if (Checked && !IntrinsicRetainsResult(m)) throw new InvalidOperationException($"IL2NATIVE: {m}'s lowering retains its result, but IntrinsicRetainsResult says no");
                 if (fl.BorrowPathOf(n) is { } bp)
@@ -1725,7 +1725,7 @@ public sealed partial class IlCompiler
                     e.Op(WOp.Return);
                 }));
             }
-            // (piece B: the universal templates whose universal form implements the slot, each its own case, through its adapter; UniversalAdapters.cs)
+            // (the universal templates whose universal form implements the slot, each its own case, through its adapter; UniversalAdapters.cs)
             foreach (var (tmpl, fn) in UniversalCases(slot))
             {
                 bool valueThis = tmpl.IsValueType;

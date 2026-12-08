@@ -408,7 +408,7 @@ public sealed class MethodSummary
                         Constructs.Add(at); MayThrow = true;
                         break;
                     case Opc.Box when n.X is TypeDesc bt:
-                        // (shift 4 piece B: a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only)
+                        // (a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only)
                         if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType) break;
                         Constructs.Add(bt.IsNullable ? bt.Instantiation[0] : bt);
                         break;
@@ -455,13 +455,13 @@ public sealed class MethodSummary
         // - a rethrow: Rt.RaiseFirstChance, only when lowering emits it (Ir.Constants.FirstChance); its first pass runs filters, whose
         //   code is the methods' own (FilterMods for the frames up the stack);
         // - a node that may throw by itself: the throw helpers lowering may call for it, every ThrowHelpers entry of LoweringCalls, each of
-        //   which throws through Rt.OnThrow. Coarse on purpose (design-lead-3 231208): every node but a local, a constant, a move or
+        //   which throws through Rt.OnThrow. Coarse on purpose: every node but a local, a constant, a move or
         //   control flow (CannotThrowByItself), not the opcodes that set MayThrow, which miss a division (DivideByZero), checked
         //   arithmetic (Overflow), a null receiver (NullReference), an allocation (OutOfMemory) and a class constructor check
         //   (TypeInitFailed); no list to keep in step with lowering's requesters (t809).
         // Only when the program can add a first-chance handler (Ir.Constants.FirstChance, the one fact FunctionLowering's rethrow and Rt.OnThrow's
         // FirstChanceWanted fold from): the handlers are program code, so Wild for a method that may throw is the true answer there; without one,
-        // OnThrow's own writes (class 1) are backlog A, with t805 and t808 as tests. design-lead-3 224417.
+        // OnThrow's own writes (class 1) are not covered yet, with t805 and t808 as tests.
         // IL2NATIVE_NO_THROW_EDGES=1: none, as before)
         if (!NoThrowEdges && Ir.Constants.FirstChance && (throwSite || rethrowSite || implicitSite))
         {

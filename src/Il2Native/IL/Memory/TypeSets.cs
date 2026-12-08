@@ -117,7 +117,7 @@ public sealed partial class ProgramSolution
 
     static readonly bool s_noExactReads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_READS") == "1";
 
-    /// <summary>B9a: an element read through a receiver whose set is known and holds only single-dimensional arrays of a
+    /// <summary>an element read through a receiver whose set is known and holds only single-dimensional arrays of a
     /// reference element type reads, for each such array type e[], what the elements of an array whose exact type is e[] can
     /// be (ReadElemsExact): not the covariant join of the static key with the elements of every narrower array type, which
     /// an object of exact type e[] never holds. Any other receiver set (unknown, empty, a non-array, a value-type element)
@@ -239,11 +239,11 @@ public sealed partial class ProgramSolution
         /// has stores no direct field or element store shows. Its readers that need every store seen read this one
         /// (Groups.DelegateFieldTargets: "every write to the field is a store I indexed").</summary>
         public readonly HashSet<int> WrittenThrough = [];
-        /// <summary>WrittenThrough without the stores through a parameter address sites place (shift 2): those are their
+        /// <summary>WrittenThrough without the stores through a parameter address sites place: those are their
         /// callers' stores, which Groups closes or links at the store through the callers' hubs. Its readers are the hub
         /// closings (Groups.ScanBodies' "a store through an address", LeafWrittenThrough).</summary>
         public readonly HashSet<int> UnplacedWrittenThrough = [];
-        /// <summary>B9 rule 2: each store through an address ClassifyAddress calls Unknown, by its address node, with the address set of
+        /// <summary>Each store through an address ClassifyAddress calls Unknown, by its address node, with the address set of
         /// its last evaluation (sets only grow, so the last one holds every earlier one). Its keys are written as always but not
         /// unplaced; SettleSolvedPlacement adds them to UnplacedWrittenThrough after the solve when the set doesn't qualify.</summary>
         public readonly Dictionary<Node, IdSet> SolvedThrough = new(ReferenceEqualityComparer.Instance);
@@ -558,7 +558,7 @@ public sealed partial class ProgramSolution
             if (rf && wf) return false;
             if (rf && w.Kind == KeyKind.Slot) return false;
             if (wf && r.Kind == KeyKind.Elem) return false;
-            // (B9 rule 1: an element key that is no variable never escaped either)
+            // (an element key that is no variable never escaped either)
             if (!s_noElemEscapes && r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot) return false;
         }
         return KeysMayAlias(r, w);
@@ -739,7 +739,7 @@ public sealed partial class ProgramSolution
     static readonly string? s_whyTop = Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_WHYTOP") is { Length: > 0 } w ? w : null;
     static readonly bool s_noFieldEscapes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FIELD_ESCAPES") == "1";
     /// <summary>IL2NATIVE_NO_ELEM_ESCAPES=1 (or IL2NATIVE_NO_FIELD_ESCAPES=1): element keys stay out of EscapeKeys and alias every Slot
-    /// of a type they can hold, as before B9.</summary>
+    /// of a type they can hold, as before.</summary>
     static readonly bool s_noElemEscapes = s_noFieldEscapes || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ELEM_ESCAPES") == "1";
     static readonly bool s_noParamFilter = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARAM_FILTER") == "1";
 
@@ -748,7 +748,7 @@ public sealed partial class ProgramSolution
     /// through references the solve cannot place, the Slot keys. From now on its reads see the Slots' stores and the
     /// Slot reads see its stores. IL2NATIVE_NO_FIELD_ESCAPES=1: every field and static is taken as escaped (the rule
     /// before: a field's read saw every Slot's stores of a type it can hold).
-    /// B9 rule 1 (design-lead-5 005251): element keys escape the same way (IL2NATIVE_NO_ELEM_ESCAPES=1: not). Every way an
+    /// element keys escape the same way (IL2NATIVE_NO_ELEM_ESCAPES=1: not). Every way an
     /// element address is made or moves, followed (the address set keeps Elem(e)) or escaping Elem(e) at the operand:
     ///   followed: ldelema and stelem/ldelem (AddrOf's element case); MemoryMarshal.GetArrayDataReference and the array-model
     ///     intrinsics (Elem keys); Unsafe.As/AsRef over an element ref (a forward); a ref stored into a ref field (Span's and
@@ -855,7 +855,7 @@ public sealed partial class ProgramSolution
             if (rf && wf) return false;
             if (rf && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
             if (wf && r.Kind == KeyKind.Elem) return false;
-            // (B9 rule 1: an element and a Slot, the same memory only once the element's address escaped; a Slot read still sees
+            // (an element and a Slot, the same memory only once the element's address escaped; a Slot read still sees
             // every element write, an over-approximation of reads)
             if (!s_noElemEscapes && r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
         }
@@ -1023,7 +1023,7 @@ public sealed partial class ProgramSolution
     IdSet? Exact(TypeDesc? t)
     {
         if (t == null) return null;
-        // (shift 4 piece B: a box of __UniversalCanon is a box of a value type known at run time only: no exact set)
+        // (a box of __UniversalCanon is a box of a value type known at run time only: no exact set)
         if (Kinds.IsUniversal(t)) return null;
         if (t.IsNullable) t = t.Instantiation[0];
         if (_allIndex == null) { _allIndex = new(); for (int i = 0; i < _all!.Length; i++) _allIndex[_all[i]] = i; }
@@ -1073,11 +1073,11 @@ public sealed partial class ProgramSolution
         return _paramStores[m] = [.. l];
     }
 
-    /// <summary>(shift 2, Groups.cs's setter sites) The method's parameter stores are applied at its calls: something outside the IR
+    /// <summary>(Groups.cs's setter sites) The method's parameter stores are applied at its calls: something outside the IR
     /// cannot call it (no ldftn, no runtime entry, no finalizer), so every call is one the IR shows.</summary>
     internal bool ParamStoresAtCalls(MethodDesc m) => !s_noHolderKeys && !_tokMode && _externalParams != null && !_externalParams.Contains(m);
 
-    /// <summary>(shift 2) <see cref="ParamStores"/> for Groups.cs.</summary>
+    /// <summary><see cref="ParamStores"/> for Groups.cs.</summary>
     internal (FieldDesc F, int P)[] ParamStoresOf(MethodDesc m) => ParamStores(m);
 
     /// <summary>`StFld f [Arg 0, Arg p]` of a reference parameter p &gt; 0 into an instance field: (f, p); else null.</summary>
@@ -1432,10 +1432,10 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>IL2NATIVE_NO_SOLVED_PLACEMENT=1: a store through an address of unknown origin is unplaced (KeyWrittenThrough closes its
-    /// keys' hubs wholesale), as before B9.</summary>
+    /// keys' hubs wholesale), as before.</summary>
     public static readonly bool NoSolvedPlacement = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SOLVED_PLACEMENT") == "1";
 
-    /// <summary>B9 rule 2 (design-lead-5 005251): a solved address set Groups may place a store on: known and not empty, every key a
+    /// <summary>A solved address set Groups may place a store on: known and not empty, every key a
     /// field or an element key whose address never escaped (no Slot, no static, no frame or per-local key).</summary>
     bool SolvedQualifies(State st, IdSet keys)
     {
@@ -1465,7 +1465,7 @@ public sealed partial class ProgramSolution
                 foreach (int k in keys.Items) if (k != LocalKey) st.UnplacedWrittenThrough.Add(VarId(st, new Var(VarKind.Key, null, 0, Keys[k])));
     }
 
-    /// <summary>B9 rule 2: the keys a store through this address (of unknown origin) writes, when the solve places it (Groups puts it
+    /// <summary>The keys a store through this address (of unknown origin) writes, when the solve places it (Groups puts it
     /// on their hubs); null when it is unplaced.</summary>
     internal List<MemKey>? SolvedAddressKeys(Node addr)
     {
@@ -1491,11 +1491,11 @@ public sealed partial class ProgramSolution
         if (value.Kind != VK.Ref) return;
         if (AddrOf(m, addr, st, addrs) is { } keys)
         {
-            // (shift 2, address sites: a store through a placed parameter is its callers' store, which Groups closes or links
+            // (address sites: a store through a placed parameter is its callers' store, which Groups closes or links
             // at the store through their hubs; its keys are written as always, and written through, but not unplaced)
             var cls = ClassifyAddress(addr);
             bool placed = cls is { Kind: AddrKind.Param, At: { } pa } && AddressSiteOf(m, (int)pa.I).Placed;
-            // (B9 rule 2: an address of unknown origin whose solved set Groups can place: not unplaced until SettleSolvedPlacement says
+            // (an address of unknown origin whose solved set Groups can place: not unplaced until SettleSolvedPlacement says
             // the final set doesn't qualify)
             if (!placed && !NoSolvedPlacement && cls.Kind == AddrKind.Unknown) { st.SolvedThrough[addr] = keys; placed = true; }
             foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); AddWrittenThrough(st, VarId(st, new Var(VarKind.Key, null, 0, Keys[k])), placed); }
@@ -1767,7 +1767,7 @@ public sealed partial class ProgramSolution
             case Opc.Call when n.X is MethodDesc m && m.OwningType is MetadataType g && g.GetName() == "Generics" && g.GetNamespace() == "Il2Native.Runtime" && m.HasInstantiation:
             {
                 var t = m.Instantiation[0];
-                if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (shift 4 piece B: T is known at run time only; lowering asks its descriptor)
+                if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (T is known at run time only; lowering asks its descriptor)
                 switch (m.GetName())
                 {
                     case "IsNullable": return t.IsNullable ? 1 : 0;

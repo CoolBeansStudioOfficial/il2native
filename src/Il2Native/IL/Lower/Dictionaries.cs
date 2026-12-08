@@ -16,7 +16,7 @@ namespace Il2Native.IL.Lower;
 // (an interpreted walk of the spec expression, an allocation and the interner's scans per lookup). IL2NATIVE_NO_DICT=1: the lookups as before.
 // il2native's code, written to that design.
 
-/// <summary>What a slot holds. Piece A uses TypeId; the other kinds are the universal pieces'.</summary>
+/// <summary>What a slot holds. The dictionaries use TypeId; the other kinds are the universal pieces'.</summary>
 public enum DictSlotKind : byte
 {
     TypeId = 1, TypeSize, FieldOffset, ArrayOf, MdArrayOf, StaticBase, ThreadStaticBase, MethodEntry, MethodContext, ConstrainedMethod, Desc, IsInstTarget,

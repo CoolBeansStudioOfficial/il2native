@@ -21,7 +21,7 @@ public sealed class BorrowFacts
     public readonly NodeTable<bool> Flipped = new(false);
 }
 
-/// <summary>Speculative borrows, path keys, the two proofs and flip decisions. S1 row b.
+/// <summary>Speculative borrows, path keys, the two proofs and flip decisions.
 /// <para>Every counted reference load starts as a borrow of its source path: <c>LdFld</c> and <c>LdElem</c> (the old
 /// front end's FieldBorrows, with its element and nested-field forms), <c>LdSFld</c> (FieldBorrows' static form and
 /// StaticLoads' conditions), <c>VarLd</c> of a frame variable whose address is never taken, casts of a borrow
@@ -41,7 +41,7 @@ public sealed class BorrowFacts
 /// node; FilterMods when the group is live into a handler; the root alive (Arg: the caller's convention; Val: the
 /// value live over the whole interval; Var: never written in it, never address-taken, never written by a filter;
 /// Static: its key is a path key). Init-only keys (InitOnlyFields' rule) need no write check.</item>
-/// <item>Proof 2: no other thread (S1: the program reaches no Rt.SpawnCore), or every step key init-only.</item>
+/// <item>Proof 2: no other thread (the program reaches no Rt.SpawnCore), or every step key init-only.</item>
 /// </list>
 /// <para>Otherwise every member flips to Owned (one Retain at its definition). A path is at most three steps; anything
 /// else is generic and Owned (Lobster's generic borrow is unsound). A Guaranteed value's interval includes every call
@@ -235,7 +235,7 @@ sealed class Analyzer
 
     /// <summary>Another thread may write a slot of the path (a key of a type it may reach, a static a worker touches).</summary>
     /// <remarks>(no path here is ever rooted Next: Plan.Kinds makes those after this analysis, from the values it left
-    /// Owned, so every RootKind test in this file sees Val, Arg, Static or Var only, B10)</remarks>
+    /// Owned, so every RootKind test in this file sees Val, Arg, Static or Var only)</remarks>
     bool PathMayBeShared(Group g, List<MemKey> keys)
     {
         var esc = _ctx.Solution.ThreadEscape;
@@ -280,7 +280,7 @@ sealed class Analyzer
     readonly Ownership.Info? _info;
     readonly bool _decide;
     readonly ProgramBorrows _pb;
-    /// <summary>Shift 2's ownership facts; <see cref="_paths"/>: proof 1 asks them to clear a type-based conflict.</summary>
+    /// <summary>Ownership facts; <see cref="_paths"/>: proof 1 asks them to clear a type-based conflict.</summary>
     readonly OwnerFacts _owners;
     readonly bool _paths;
     BodyOwners? _bo;
@@ -1184,7 +1184,7 @@ sealed class ProgramBorrows
     bool MayAlias(TypeDesc a, TypeDesc b)
     {
         if (a == b) return true;
-        // (shift 4 piece B: __UniversalCanon stands for any type, reference or value)
+        // (__UniversalCanon stands for any type, reference or value)
         if (a == a.Context.UniversalCanonType || b == b.Context.UniversalCanonType) return true;
         if (a.IsValueType || b.IsValueType || a.IsPointer || b.IsPointer || a.IsByRef || b.IsByRef) return false;
         if (AnyUnsafeAs) return true;

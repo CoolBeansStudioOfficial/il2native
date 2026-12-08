@@ -128,7 +128,7 @@ public sealed partial class Solver
     static readonly bool s_boxFromIdWarn = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_CHECK") == "warn";
     static readonly HashSet<string> s_boxFromIdWarned = [];
 
-    /// <summary>A gap B11d found (the end-of-lowering check, or the round step with no round left): a compile error, or with
+    /// <summary>A gap the box-from-id round found (the end-of-lowering check, or the round step with no round left): a compile error, or with
     /// IL2NATIVE_BOXFROMID_CHECK=warn the same line on stderr, once per line in the process.</summary>
     public static void BoxFromIdGap(string message)
     {

@@ -261,7 +261,7 @@ sealed partial class FunctionLowering
     /// <summary>The hook: the locked copy of a struct of a universal type, whose
     /// size is its run-time descriptor's (the per-type helpers above copy only __UniversalCanon's compile-time bytes). The
     /// destination and the source are on the stack; kind 0 a store, 1 a moved store, 2 a load. Sets done when it emitted the
-    /// copy; piece B's implementation tests the type itself (Kinds.IsUniversal). Without piece B's file it compiles away.</summary>
+    /// copy; implementation tests the type itself (Kinds.IsUniversal). Without file it compiles away.</summary>
     partial void UniversalLocked(TypeDesc t, int kind, ref bool done);
 
     /// <summary>A store into a slot a cycle can close through, in the threaded build (Lower/Groups.cs's StoreLinked):

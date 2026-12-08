@@ -189,7 +189,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// from a descriptor (Boundary/DynLayout.cs).</summary>
     public static readonly bool UniversalEnabled = CanonEnabled && Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL") != "1";
 
-    /// <summary>Universal templates are made and their code lowered (phase D, D1: on with universal canonical code; IL2NATIVE_NO_UNIVERSAL=1
+    /// <summary>Universal templates are made and their code lowered (on with universal canonical code; IL2NATIVE_NO_UNIVERSAL=1
     /// turns both off).</summary>
     public static readonly bool UniversalActive = UniversalEnabled;
 

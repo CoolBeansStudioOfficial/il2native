@@ -12,7 +12,7 @@ namespace Il2Native.IL.Lower;
 
 // The phase split (IlCompiler.Reach: ReachPhase, SolvePhase, LowerPhase): what the reach
 // phase asks of the compiler (IReachHost), a method's import with no effect on the module, and a method's plan with
-// the S1 hooks (Memory/Plan.cs, Ir/Inline.cs, Memory/Canon.cs, Memory/Verify.cs) between the solve and lowering.
+// the ownership hooks (Memory/Plan.cs, Ir/Inline.cs, Memory/Canon.cs, Memory/Verify.cs) between the solve and lowering.
 public sealed partial class IlCompiler : IReachHost
 {
     /// <summary>A method's IL imported (the importer, the constant propagation, the import with its facts) and

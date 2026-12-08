@@ -1,5 +1,5 @@
 // live: 0
-// B10's negatives (Plan.cs Kinds' Next borrows): a Borrow<object> whose use is not one intrinsic right after it keeps
+// The negatives of one-operation borrows (Plan.cs Kinds' Next borrows): a Borrow<object> whose use is not one intrinsic right after it keeps
 // its count. The runtime's own shapes reached here: two borrows passed to object.Equals (a call with a result, not an
 // intrinsic: ValueType.Equals over a struct's reference fields), a borrow kept in a local and used by a virtual call
 // after a test (ValueType.GetHashCode), and a borrow returned (an enum's name, EnumFormat.NameAt). Checked builds

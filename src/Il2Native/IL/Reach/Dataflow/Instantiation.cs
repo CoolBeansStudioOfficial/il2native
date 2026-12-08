@@ -18,7 +18,7 @@ using Internal.TypeSystem;
 // loads (LoadedTypes) is the one lowering uses: CanonicalLookups calls the functions below, so the two cannot drift.
 namespace Il2Native.IL.Reach.Dataflow;
 
-// (IInstantiationSource, the seam with shift 6's engine, is declared by shift 6's reflect piece in Reach/Dataflow/Generics.cs.)
+// (IInstantiationSource, the seam with engine, is declared by reflect piece in Reach/Dataflow/Generics.cs.)
 
 /// <summary>The spec of a generic definition (its base and interfaces as expressions over its parameters: DynTypes' spec
 /// blob), a part the compiler writes for a definition that a template or a lookup's expression names.</summary>

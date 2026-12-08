@@ -29,7 +29,7 @@ readonly record struct DataAt(int Const, int Local = -1)
 
 public sealed partial class IlCompiler
 {
-    // ---- the hooks of CanonicalSpecs.cs (piece A's file)
+    // ---- the hooks of CanonicalSpecs.cs (file)
     /// <summary>Whether the program makes arrays of an element the flow does not follow (Array.CreateInstance(Type.GetType(name), ...), MakeArrayType of
     /// such a Type): the made-type machinery (made arrays over the templates __Canon[], __Canon[,], ...) is on for it, as for canonical code
     /// (CanonicalSpecs.cs MadeArraysWantedHook: CanonActive, RequestDynTypes).</summary>

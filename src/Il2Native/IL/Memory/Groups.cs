@@ -53,9 +53,9 @@ public static class Groups
     public static readonly bool NoConstruction = NoChainProofs || Flag("IL2NATIVE_NO_CONSTRUCTION_EDGES");
     public static readonly bool NoOwnedArrays = Flag("IL2NATIVE_NO_OWNED_ARRAYS");
     public static readonly bool NoTypeSetHubs = Flag("IL2NATIVE_NO_TYPESET_HUBS");
-    /// <summary>Shift 2, site hubs per holder (GroupFacts.FieldHubs): IL2NATIVE_NO_SITE_HOLDERS=1 off, IL2NATIVE_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
+    /// <summary>site hubs per holder (GroupFacts.FieldHubs): IL2NATIVE_NO_SITE_HOLDERS=1 off, IL2NATIVE_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSiteHolders = Flag("IL2NATIVE_NO_SITE_HOLDERS"), SiteHoldersBreak = Flag("IL2NATIVE_SITE_HOLDERS_BREAK");
-    /// <summary>Shift 2, setter sites (GroupFacts.SetterStores): IL2NATIVE_NO_SETTER_SITES=1 off, IL2NATIVE_SETTER_SITES_BREAK=1 the negative twin.</summary>
+    /// <summary>setter sites (GroupFacts.SetterStores): IL2NATIVE_NO_SETTER_SITES=1 off, IL2NATIVE_SETTER_SITES_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSetterSites = Flag("IL2NATIVE_NO_SETTER_SITES"), SetterSitesBreak = Flag("IL2NATIVE_SETTER_SITES_BREAK");
     public static readonly bool NoPersistent = Flag("IL2NATIVE_NO_PERSISTENT");
     /// <summary>IL2NATIVE_NO_PARTS=1: no part pair (parent pointers are counted and close their cycles as any store).</summary>
@@ -148,7 +148,7 @@ public sealed class GroupFacts
     internal readonly HashSet<TypeDesc> PartListTypes = new();
     /// <summary>Each hub of a cycle-capable component that still closes a cycle after every proof: its group (as
     /// <see cref="SccOf"/> numbers it), its name as the trace prints it, why it closes, and its proven and total stores. Only
-    /// recorded; shift 5's split check reads it (GroupSplit.cs, IL2NATIVE_GROUPS_SPLIT).</summary>
+    /// recorded; split check reads it (GroupSplit.cs, IL2NATIVE_GROUPS_SPLIT).</summary>
     public readonly List<(int Group, string Hub, string? Why, int Proven, int Stores)> ClosingHubs = new();
     /// <summary>Kind queries for a method the analysis did not see (a late import): answered conservatively.</summary>
     public int Late;
@@ -270,7 +270,7 @@ public sealed partial class ProgramSolution
     internal void SolveGroups()
     {
         // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
-        // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before slice S2)
+        // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before the group machinery)
         StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
             : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         GroupFacts = null;
@@ -397,7 +397,7 @@ public sealed partial class ProgramSolution
             return ConeNode(declared);
         }
 
-        // ---- shift 5's hook E (Memory/DelegateSites.cs): a delegate value's set may hold
+        // ---- hook E (Memory/DelegateSites.cs): a delegate value's set may hold
         // pseudo-type ids (a delegate type D with one target type), after the constructed types' ids. Each gets a node of its
         // own that has D's slots but its own target hub, whose edges go to that target type only; a set's pseudo id points
         // at that node. Off unless ProgramSolution.DelegatePseudoOn (and the delegate model) is on; with no pseudo-types
@@ -463,7 +463,7 @@ public sealed partial class ProgramSolution
             if (_structNodes.TryGetValue(st, out int n)) return n;
             n = NewNode();
             _structNodes[st] = n;
-            // (shift 4 piece B's hook: a universal value, its type known at run time only, may hold any reference)
+            // (hook: a universal value, its type known at run time only, may hold any reference)
             { bool any = false; UniversalStructNodeHook(st, ref any); if (any) { Edge(n, ConeNode(st.Context.GetWellKnownType(WellKnownType.Object))); return n; } }
             foreach (var f in InstanceFields(st))
             {
@@ -623,7 +623,7 @@ public sealed partial class ProgramSolution
         HashSet<TypeDesc>? _listReceivers;
         bool _listReceiversDone;
 
-        /// <summary>A delegate of type d never has an invocation list (B8): Delegate._list is stored only by
+        /// <summary>A delegate of type d never has an invocation list: Delegate._list is stored only by
         /// Delegate.WithList, as `d._list = list` into a delegate it has just made of its receiver's exact type (Delegate.Mono.cs),
         /// and d is not among the exact types of WithList's receiver. False (the list hub as before) when the delegate model is
         /// off, a store through an address or a raw reference store may have written the field (KeyWrittenThrough), reflection
@@ -694,7 +694,7 @@ public sealed partial class ProgramSolution
 
         /// <summary>An object made from a type id, `Rt.Take&lt;T&gt;(Rt.AllocObject(size, Rt.TypeId(x)))` (WithList's clone): an
         /// object of x's exact type, so x's solved exact types. Null for any other shape, or when x's set is unknown. (The
-        /// solve itself does not type a value made from a type id yet: B11.)</summary>
+        /// solve itself does not type a value made from a type id yet.)</summary>
         IEnumerable<TypeDesc>? MadeFromTypeId(MethodDesc m, Node obj)
         {
             static bool RtCall(Node n, string name, int args) => n.Op == Opc.Call && n.X is MethodDesc c && c.GetName() == name && c.OwningType is MetadataType { } o && o.GetName() == "Rt" && n.A.Length == args;
@@ -735,11 +735,11 @@ public sealed partial class ProgramSolution
             public bool ValueFresh;
             /// <summary>The container (the object whose field is stored) was fresh at the store.</summary>
             public bool BaseFresh;
-            /// <summary>(shift 2, setter sites) Delegated: a plain setter's own parameter store, which its calls prove and close
+            /// <summary>(setter sites) Delegated: a plain setter's own parameter store, which its calls prove and close
             /// (it closes nothing itself, and is lowered as an unproven store). Call: such a call, standing for the store the
             /// callee makes with this call's receiver and argument (it has no store kind: its node is the call).</summary>
             public bool Delegated, Call;
-            /// <summary>B9 rule 2: a store the solve placed (no base): the containers its keys are in (a field's owning type, an
+            /// <summary>A store the solve placed (no base): the containers its keys are in (a field's owning type, an
             /// element key's array type). An Owned proof holds only when the value can't be one of them.</summary>
             public TypeDesc[]? SolvedContainers;
         }
@@ -775,7 +775,7 @@ public sealed partial class ProgramSolution
             if (FieldHub(f) is { } h) return [h];
             if (!_delegateFieldHubs.TryGetValue(f, out var l)) return [];
             Hub[] r = container is MetadataType { IsObject: false } c && !(c.GetNamespace() == "System" && c.GetName() is "Delegate" or "MulticastDelegate") ? [.. l.Where(x => x.DelegateType != null && x.DelegateType.CanCastTo(c))] : [.. l];
-            // (shift 2, site hubs per holder: each of these hubs is one exact holder type's (a delegate type's target or list, a
+            // (site hubs per holder: each of these hubs is one exact holder type's (a delegate type's target or list, a
             // split field's holder), and a store writes only the hubs of the exact types its receiver can be. The solve's set
             // of the receiver names them where the static type names every subclass: a setter on a base class stored for one
             // subclass no longer closes the other's hub, and no longer makes the site a store of the other's group. An unknown
@@ -792,7 +792,7 @@ public sealed partial class ProgramSolution
         int _siteHolderNarrowed, _setterCallSites, _setters;
         readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, (FieldDesc F, int P)[]?> _setterStores = new();
 
-        /// <summary>(shift 2, setter sites) A plain setter's parameter stores into split fields (TypeSets' ParamStores, which the type
+        /// <summary>(setter sites) A plain setter's parameter stores into split fields (TypeSets' ParamStores, which the type
         /// sets already apply at the calls), when the groups may prove them at the calls instead of in the body: the method is no
         /// virtual one (its calls are direct calls and newobj, which the scan sees), nothing outside the IR calls it, and its body
         /// does nothing but those stores: `this` and the parameters are used by them alone, besides a constructor's call of
@@ -881,7 +881,7 @@ public sealed partial class ProgramSolution
                     foreach (var (_, ha) in site.Heap) foreach (var h in HeapOrigin(ha).Hubs) if (!hubs.Contains(h)) hubs.Add(h);
                     return new Origin(Origin.Heap, [.. hubs], null);
                 }
-                // (B9 rule 2: an address the IR doesn't place whose solved set is unescaped fields and elements: their hubs, no base; the
+                // (an address the IR doesn't place whose solved set is unescaped fields and elements: their hubs, no base; the
                 // containers the Owned proofs must rule out, Containers. IL2NATIVE_NO_SOLVED_PLACEMENT=1: unplaced)
                 case AddrKind.Unknown when m != null && S.SolvedAddressKeys(a) is { } keys:
                 {
@@ -904,7 +904,7 @@ public sealed partial class ProgramSolution
         }
         int _solvePlacedStores;
 
-        /// <summary>B9 rule 2's limit: the value may be one of a solve-placed store's containers (its exact types, or, unknown, its static
+        /// <summary>The limit: the value may be one of a solve-placed store's containers (its exact types, or, unknown, its static
         /// type's cone: a type related to a container either way, an interface or object).</summary>
         internal bool MayBeContainer(MethodDesc m, Node v, TypeDesc[] containers)
         {
@@ -961,16 +961,16 @@ public sealed partial class ProgramSolution
 
         void ScanBodies()
         {
-            // (shift 5's hook A, Memory/ReflectWrites.cs: the fields reflection can set, when a setter is reached)
+            // (hook A, Memory/ReflectWrites.cs: the fields reflection can set, when a setter is reached)
             _reflectionSets = S.ReflectionSetsFields;
             if (_reflectionSets)
                 foreach (var h in _fieldHubs.Values) if (S.ReflectionSettable(h.Field!)) Close(h, "reflection can set fields (FieldInfo.SetValue reached)");
             // (the stores address sites do not place: a placed one is closed or linked at the store, through its callers' hubs)
             foreach (var h in _fieldHubs.Values) if (S.KeyWrittenThrough(FKey(h.Field!), unplaced: true) || h.Struct && h.Type != null && LeafWrittenThrough(h.Type, 0)) Close(h, "a store through an address");
-            // (shift 4 piece B: a universal value's references are stored by its descriptor at run time, UnivLinkedFn, which no scan sees)
+            // (a universal value's references are stored by its descriptor at run time, UnivLinkedFn, which no scan sees)
             foreach (var h in _fieldHubs.Values) if (h.Struct && h.Type != null && UniversalStruct(h.Type)) Close(h, "a universal value (laid out at run time)");
             foreach (var (at, h) in _elemHubs) if (S.KeyWrittenThrough(MemKey.Elem(((ArrayType)at).ElementType), unplaced: true)) Close(h, "a store through an address");
-            // (shift 4 piece C step 2: the universal array's elements are laid out by their descriptor at run time, Lower/UniversalArrays.cs)
+            // (the universal array's elements are laid out by their descriptor at run time, Lower/UniversalArrays.cs)
             foreach (var (at, h) in _elemHubs) if (Il2Native.IL.Lower.IlCompiler.IsUnivArrayType(at)) Close(h, "a universal array (its elements laid out at run time)");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
             var ctorCalls = CtorCallers();
@@ -1404,7 +1404,7 @@ public sealed partial class ProgramSolution
                 if (!Groups.NoOwnedArrays) OwnedArrays();
             }
 
-            /// <summary>(shift 2, setter sites) A direct call or newobj of a plain setter: a site for each of its parameter stores, with
+            /// <summary>(setter sites) A direct call or newobj of a plain setter: a site for each of its parameter stores, with
             /// this call's receiver (newobj: the new object) and argument, and the hubs of the holders the receiver can be.</summary>
             void SetterCall(Node n, MethodDesc target, bool isNew)
             {
@@ -1617,14 +1617,14 @@ public sealed partial class ProgramSolution
                     s.Owned = OwnedBy.None;
                     if (s.Shape != Shape.Move && (v == null || v.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
                     if (s.Unknown) continue;
-                    // (shift 2's setter sites: a plain setter constructor's store into the object its newobj makes, before anything else
+                    // (setter sites: a plain setter constructor's store into the object its newobj makes, before anything else
                     // can see that object (the body does nothing else but object's constructor): the construction's own store, an Owned
                     // store by construction)
                     if (s.Call && s.N.Op == Opc.NewObj && bo == s.N && !Groups.NoFresh) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
                     // (IL2NATIVE_SETTER_SITES_BREAK=1: every setter call taken as proven, so a setter's cycles close nothing: the negative tests'
                     // leak)
                     if (s.Call && Groups.SetterSitesBreak) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
-                    // (B9 rule 2's limit, design-lead-5 005251 Q1: a solve-placed store has no base, so a detached value stored into its own
+                    // (the limit: a solve-placed store has no base, so a detached value stored into its own
                     // field or element through the ref (x.f = x) is a self-cycle nothing excludes: the Owned proofs (detached, and the
                     // steps below) count only when the value can't be one of the containers. Null and Persistent stay; FreshBelow, Down
                     // and Reversal need a base, which these stores don't have)
@@ -1716,7 +1716,7 @@ public sealed partial class ProgramSolution
                 Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
-                // (shift 4 piece B: a box of __UniversalCanon may be the argument's own object, not a fresh one)
+                // (a box of __UniversalCanon may be the argument's own object, not a fresh one)
                 Opc.Box => !(n.X is TypeDesc bt && bt == bt.Context.UniversalCanonType),
                 _ => false,
             };
@@ -2530,7 +2530,7 @@ public sealed partial class ProgramSolution
             bool anyMove = false;
             foreach (var s in _sites)
             {
-                // (a plain setter's own store: its calls are its stores here, shift 2's setter sites)
+                // (a plain setter's own store: its calls are its stores here, setter sites)
                 if (s.Delegated) continue;
                 foreach (var h in s.Hubs) { h.Stores++; if (s.Reason != StoreReason.Fallback) h.Proven++; }
                 if (s.Reason != StoreReason.Fallback) continue;
@@ -3030,7 +3030,7 @@ public sealed partial class ProgramSolution
             foreach (var h in _hubs)
             {
                 if (!HubCapable(h)) continue;
-                // (shift 5's split check reads the closing hubs, GroupSplit.cs)
+                // (split check reads the closing hubs, GroupSplit.cs)
                 if (h.Closing && number.TryGetValue(_comp[h.Node], out int gn)) facts.ClosingHubs.Add((gn, h.Name, h.Why, h.Proven, h.Stores));
                 if (h.Kind == HubKind.Field) facts.CyclicFieldSet.Add(h.Field!);
                 else if (h.Kind is HubKind.Elem or HubKind.MdElem) facts.CyclicElementSet.Add(((ArrayType)h.Type!).ElementType);
@@ -3065,7 +3065,7 @@ public sealed partial class ProgramSolution
             foreach (var m in S_Analyzed) facts.Analyzed.Add(m);
             foreach (var (m, c) in _nodeCounts) facts.NodeCounts[m] = c;
             if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs) + $"groups: {PartUp.Count} part pairs ({string.Join(", ", PartUp.Select(kv => StableKey.Of(kv.Key) + " <- " + StableKey.Of(kv.Value)))})\n";
-            // (shift 5's hook D: the split check, a no-op unless IL2NATIVE_GROUPS_SPLIT is set)
+            // (hook D: the split check, a no-op unless IL2NATIVE_GROUPS_SPLIT is set)
             GroupSplit.Check(S, facts);
             return facts;
         }
@@ -3546,7 +3546,7 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: address sites: stores through parameters: {string.Join(", ", _addrSiteCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + " " + kv.Value))}; reference-slot writers' own stores left to their calls: {_addrRefSlotBodies}{(ProgramSolution.NoAddressSites ? " (off)" : ProgramSolution.AddressSitesBreak ? " (break: every origin a frame)" : "")}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
-            // (shift 2: what the unproven stores on capable components store, by the value's source; the stores through addresses
+            // (what the unproven stores on capable components store, by the value's source; the stores through addresses
             // nothing places, by the address's source; the methods with the most of either)
             static string Src(Node? x) => x == null ? "none" : x.Op switch
             {

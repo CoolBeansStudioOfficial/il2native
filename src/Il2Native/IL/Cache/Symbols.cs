@@ -134,10 +134,10 @@ internal enum NoteKind : byte
     /// <summary>F2 (Lower/ParallelLowering.cs): a core method looked up for the generated code (IlCompiler.CoreIndirect, from
     /// CoreMethod and TryCoreMethod). a: the MethodDesc.</summary>
     CoreIndirect,
-    /// <summary>F2: typeof(T)'s preallocated object noted as an entry (IlCompiler.RtEntry, E4c; also asks T's and RuntimeType's type
+    /// <summary>typeof(T)'s preallocated object noted as an entry (IlCompiler.RtEntry; also asks T's and RuntimeType's type
     /// ids). a: the TypeDesc.</summary>
     RtEntry,
-    /// <summary>F2: the run time a universal template's arena functions call, asked once (IlCompiler.RequestUniversalArena: its flag is
+    /// <summary>the run time a universal template's arena functions call, asked once (IlCompiler.RequestUniversalArena: its flag is
     /// the compiler's, set when the note is replayed, not by a wave thread whose log may be dropped).</summary>
     UnivArena,
 }

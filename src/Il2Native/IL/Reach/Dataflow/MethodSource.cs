@@ -61,7 +61,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     readonly ConcurrentDictionary<MethodDesc, MethodSummary> _summaries = new();
     readonly IReadOnlyList<MethodDesc> _roots;
     public int Imports, Hits;
-    /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, shift 4), called after
+    /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, generics), called after
     /// the import on its thread, before the body is dropped.</summary>
     public readonly List<IImportFacet> Facets = [];
 
@@ -248,7 +248,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         {
             // (a helper is declared only if the final body calls it in a block its propagation found executable: not one in an
             // unexecutable block (00:54), nor one the final body lacks, because an import that a later one replaced, for
-            // example a block pruned by NoWay, put it in place. impl-6-idioms 01:00.)
+            // example a block pruned by NoWay, put it in place.)
             if (executable != null && !executable(c)) continue;
             if (!declared.Add(c)) continue;
             sink.Replacement(new MethodNode(c), "fact-guarded replacement");

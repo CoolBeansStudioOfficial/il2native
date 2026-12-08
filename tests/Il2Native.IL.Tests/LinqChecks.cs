@@ -5,7 +5,7 @@ using System.Reflection.PortableExecutable;
 namespace Il2Native.IL.Tests;
 
 /// <summary>No new LINQ in the compiler (src/Il2Native/IL: all of it until reach instantiates a generic
-/// virtual method's overrides only where its receiver can be, E6): every call into System.Linq.Enumerable in the built
+/// virtual method's overrides only where its receiver can be): every call into System.Linq.Enumerable in the built
 /// Il2Native.IL.dll (lambdas and iterators included) is counted, and the count may not pass Limit. The self-compile reaches each
 /// Enumerable iterator's generic virtual overrides once per element type: a LINQ call on a new element type adds
 /// hundreds to thousands of methods (an out-of-memory self-compile). Write loops; the older sites stay, and the limit

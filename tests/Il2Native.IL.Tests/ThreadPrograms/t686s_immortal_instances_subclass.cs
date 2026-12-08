@@ -1,5 +1,5 @@
 // expect: (compile failed) [ImmortalInstances] [t686s_immortal_instances_subclass]Derived derives from the marked class [t686s_immortal_instances_subclass]Base: a marked class can have no subclass
-// B13's proof (Memory/ImmortalInstances.cs) and a subclass of a marked class: the mark is the exact class's and the proof checks only
+// The immortal-instance proof (Memory/ImmortalInstances.cs) and a subclass of a marked class: the mark is the exact class's and the proof checks only
 // marked classes' constructions, so a Derived would be made mortal while a value the type sets know only as "some Base" read as an
 // immortal instance (no count, no group, no share). The build fails and names the subclass.
 using System;

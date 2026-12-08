@@ -128,7 +128,7 @@ public sealed partial class ProgramSolution
         int IndexOf(TypeDesc? t)
         {
             if (t == null) return -1;
-            // (shift 4 piece B: a box of __UniversalCanon is a box of a value type known at run time only: no site token)
+            // (a box of __UniversalCanon is a box of a value type known at run time only: no site token)
             if (Kinds.IsUniversal(t)) return -1;
             if (t.IsNullable) t = t.Instantiation[0];
             return _allIndex!.TryGetValue(t, out int x) ? x : -1;

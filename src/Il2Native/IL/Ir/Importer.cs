@@ -410,10 +410,10 @@ public sealed partial class Importer
     }
 
     /// <summary>Universal shared code: whether t is a universal template, whose bodies get
-    /// runtime-determined lookups as a __Canon template's do. No implementation without piece B: never set.</summary>
+    /// runtime-determined lookups as a __Canon template's do. No implementation yet: never set.</summary>
     partial void UniversalTemplateHook(TypeDesc t, ref bool yes);
     /// <summary>In universal code, the callee with each argument canonicalized on its own, keeping __UniversalCanon
-    /// (KeyValuePair&lt;__UniversalCanon,int&gt;); set only when m holds __UniversalCanon. No implementation without piece B: never set.</summary>
+    /// (KeyValuePair&lt;__UniversalCanon,int&gt;); set only when m holds __UniversalCanon. No implementation yet: never set.</summary>
     partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee);
 
     /// <summary>The value of a call at this offset to a constant getter, or null.</summary>

@@ -152,7 +152,7 @@ public static class GroupSplit
 
     static string WhyClass(string? why) => why == null ? "?" : why.StartsWith("an unproven store") ? "unproven store" : why.StartsWith("a struct stored") ? "struct through an address" : why.StartsWith("a block move") ? "block move" : why;
 
-    /// <summary>The closing hubs of group c, as GroupFacts keeps them (shift 2's accessor; null until it exists).</summary>
+    /// <summary>The closing hubs of group c, as GroupFacts keeps them (accessor; null until it exists).</summary>
     static List<(string Hub, string? Why, int Proven, int Stores)>? ClosingHubs(GroupFacts g, int c) => null;
 
     /// <summary>One edge of the type graph as the type sets give it: a type's key and the types its set (filtered by the slot's

@@ -54,7 +54,7 @@ public sealed class ImportCache
     /// <summary>The cache of the compile that started last (ImportCacheChecks reads its entries).</summary>
     internal static ImportCache? Last;
 
-    /// <summary>Shift 1 measurement: IL2NATIVE_IMPORT_DUMP=file writes, at exit, each kept import's
+    /// <summary>Measurement: IL2NATIVE_IMPORT_DUMP=file writes, at exit, each kept import's
     /// method and its reads with their answers as stable text, one line per method, sorted; two programs' files compared say
     /// how many imports a cache persisted from one would serve in the other.</summary>
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_IMPORT_DUMP") is { Length: > 0 } d ? d : null;
@@ -145,7 +145,7 @@ public sealed class ImportCache
         if (Persisted(m) is { } st) st.Put(m, reads, facts, summary, this, pending);
     }
 
-    /// <summary>Hit and Put may be called from several threads at once (the engine's import batches, shift 1 piece 5):
+    /// <summary>Hit and Put may be called from several threads at once (the engine's import batches):
     /// the cache's own tables are under this lock; the facts are re-asked outside it.</summary>
     readonly object _lock = new();
 

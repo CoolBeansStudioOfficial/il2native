@@ -1,7 +1,7 @@
 // immortal-instances: System.RuntimeType
 // shared-fields: System.RuntimeType.cache
 // no-immortal-counts: System.RuntimeType.Make
-// Immortal-instance classes (B13, Memory/ImmortalInstances.cs): every RuntimeType is the one type object of its id, made immortal when it
+// Immortal-instance classes (Memory/ImmortalInstances.cs): every RuntimeType is the one type object of its id, made immortal when it
 // is made, so the compiler counts no value that can only be one, leaves the type tables out of the cycle groups and never share-counts a
 // type object for being one. Four threads released together make the type objects of 96 classes and 32 generic instances for the
 // first time, in different orders, lock on them (Monitor on a type object, as old code does) and check each is the one object of

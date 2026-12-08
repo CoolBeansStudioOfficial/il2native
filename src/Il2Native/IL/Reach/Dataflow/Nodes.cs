@@ -43,7 +43,7 @@ public enum GenKind : byte
 {
     Dispatch, Destroy, Retain, Release, Copy, DelegateInvoke, ReverseThunk, ReflectionRecord, Attribute, Marshal,
     Statics, Export, UnsafeAccessor, FrameMethod,
-    // (shift 4's generic code: an exact instantiation's dictionary, a universal-canonical descriptor and adapter)
+    // (generic code: an exact instantiation's dictionary, a universal-canonical descriptor and adapter)
     Dictionary, UnivDescriptor, UnivAdapter,
 }
 

@@ -7,7 +7,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>The handoff proof's input from the ownership side. Shift 2's inference implements it
+/// <summary>The handoff proof's input from the ownership side. Inference implements it
 /// when it lands (TakeAt forwards to OwnerFacts.TakeOverwrite); until then <see cref="InterimOwnership"/> does, over the IR as it is.</summary>
 public interface IOwnershipFacts
 {
@@ -24,7 +24,7 @@ public interface IOwnershipFacts
     Node? TakeAt(MethodDesc m, Node load);
 }
 
-/// <summary>The interim ownership facts (until shift 2's inference implements <see cref="IOwnershipFacts"/>; this class is deleted
+/// <summary>The interim ownership facts (until inference implements <see cref="IOwnershipFacts"/>; this class is deleted
 /// then). Sound and simple, over the bodies the solve holds:
 /// <list type="bullet">
 /// <item>a take: a load of a reference field or element, then in the same straight line of code (a branch into a block with one

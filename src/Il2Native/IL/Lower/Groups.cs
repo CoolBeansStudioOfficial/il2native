@@ -319,7 +319,7 @@ public sealed partial class IlCompiler
     /// <summary>The offsets of a class's Inside slots, in field order.</summary>
     // ---- the universal template hooks: a universal template's object (Cell<__UniversalCanon>) has a layout made at run
     // time, so its arena functions are written from it (Lower/UniversalLowering.cs). Without Lower/Universal*.cs there is no implementation: never done.
-    /// <summary>kind 0 clear, 1 visit, 2 is_slot, 3 object size: done when piece B wrote the function's body for x.</summary>
+    /// <summary>kind 0 clear, 1 visit, 2 is_slot, 3 object size: done when the universal part wrote the function's body for x.</summary>
     partial void UniversalArenaHook(int kind, Emitter e, TypeDesc x, IGroupFacts g, ref bool done);
     /// <summary>x is a universal template: its Inside slots are known at run time only, so none are listed here.</summary>
     static partial void UniversalTemplateHook(TypeDesc x, ref bool isTemplate);

@@ -648,7 +648,7 @@ public sealed partial class IlCompiler
         foreach (var at in md) yield return (at, 4);
     }
 
-    // ---- piece C's hooks (Lower/CanonicalArrays.cs implements them; without it nothing changes)
+    // ---- hooks (Lower/CanonicalArrays.cs implements them; without it nothing changes)
 
     /// <summary>The made-type machinery is on for an array creator over an unfollowed element too (C: MadeArraysWanted).</summary>
     partial void MadeArraysWantedHook(ref bool wanted);

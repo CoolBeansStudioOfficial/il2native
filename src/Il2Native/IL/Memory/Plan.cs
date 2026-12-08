@@ -126,7 +126,7 @@ public static class Plan
     /// <summary>The parameter a call operand is passed to (this is 0; a constructor's operand k is parameter k+1).</summary>
     internal static int ParamOf(Node call, int k) => Signatures.ParamOf(call, k);
 
-    /// <summary>A call site where a variant other than the entry may be chosen (S1: direct calls and constructors).</summary>
+    /// <summary>A call site where a variant other than the entry may be chosen (direct calls and constructors).</summary>
     internal static bool DirectSite(Node n) => n.X is MethodDesc m && (n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct || n.Op == Opc.NewObj && m.OwningType is not ArrayType);
 
     /// <summary>The variant takes parameter p owned (HandOver at the caller).</summary>
@@ -777,7 +777,7 @@ public static class Plan
 
         public MethodPlan Run()
         {
-            // (shift 2's moves: a take's window made first, so every analysis below sees the moved store, Moves.cs)
+            // (moves: a take's window made first, so every analysis below sees the moved store, Moves.cs)
             Moves.Prepare(_ctx);
             _init = InitStores.Find(_ctx);
             InsertReloads();
@@ -822,7 +822,7 @@ public static class Plan
                 var f = borrows.Own[v];
                 // (an inlined node: the callee plan's fact, Ir/Inline.cs; a borrow rooted in the callee's own
                 // parameters or frame does not carry over, one rooted in a value of this body or a static does; a Next
-                // borrow does not either: this body's Kinds finds its shape again, B10)
+                // borrow does not either: this body's Kinds finds its shape again)
                 if (f.Kind != OwnKind.Guaranteed && Inline.SourceFactOf(_body, v) is { Own: { Kind: OwnKind.Guaranteed, Path: { Root: RootKind.Val or RootKind.Static } } } sf)
                     f = sf.Own;
                 // (a call's result is borrowed only in its borrowed-return entry: decided with the variant)
@@ -911,7 +911,7 @@ public static class Plan
                     if (IsGcKeepAlive(n))
                         foreach (var a in n.A)
                             if (IsRef(a) && KindOf(a) == OwnKind.Guaranteed && _path[a].Root is not RootKind.Arg) Flip(a);
-            // (B10, one-operation borrows: the result of an intrinsic whose lowering retains an address into it (a borrow
+            // (one-operation borrows: the result of an intrinsic whose lowering retains an address into it (a borrow
             // made Owned, IlCompiler.IntrinsicRetainsResult), used once, by the very next operation, an intrinsic call with
             // no result, which lends it: the code holds it across that one operation, as its caller already guarantees for
             // the borrow's own retain. It takes no count, and the call's own count operation is the one left: Retain(v)
@@ -926,7 +926,7 @@ public static class Plan
         static readonly bool s_noOneOpBorrows = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ONE_OP_BORROWS") == "1";
         Dictionary<Node, int>? _useCounts;
 
-        /// <summary>v is a one-operation borrow of u (Kinds, B10): v's lowering retains an address into its result, v is
+        /// <summary>v is a one-operation borrow of u (Kinds): v's lowering retains an address into its result, v is
         /// used once, as an operand of u, and u, right after it, is an intrinsic call with no result (so nothing it gives
         /// back can be v's object), which no entry or variant owns.</summary>
         bool OneOpBorrow(Node v, Node u) => KindOf(v) == OwnKind.Owned && OneOpShape(v, u);
@@ -959,7 +959,7 @@ public static class Plan
 
         static readonly bool s_noArmCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARM_COUNTS") == "1";
 
-        /// <summary>Shift 2's arm counts (a move counted as a copy): a borrowed phi with a null or literal
+        /// <summary>Arm counts (a move counted as a copy): a borrowed phi with a null or literal
         /// input whose one use is a store that takes a count, `Label = c ? s_words[i] : null`, is Owned instead: its other
         /// inputs are counted on their edges and the null arm counts nothing, where the store counted every pass. The
         /// phi's only use is the store, so no borrow is rooted in it.</summary>
@@ -1067,7 +1067,7 @@ public static class Plan
                     {
                         RootKind.Val => _byId.TryGetValue(p.Index, out var r) && r != v && Owned(r),
                         RootKind.Arg => _body.Args.Any(a => a.I == p.Index),
-                        // (B10: the next operation, which uses v once and neither stores nor returns it)
+                        // (the next operation, which uses v once and neither stores nor returns it)
                         RootKind.Next => _byId.TryGetValue(p.Index, out var u) && OneOpShape(v, u),
                         _ => true,
                     };
@@ -1172,7 +1172,7 @@ public static class Plan
             {
                 bool borrowed = KindOf(n) == OwnKind.Guaranteed;
                 // (a Next borrow's call is an intrinsic the compiler expands, Rt.Borrow, with no entries to choose: its
-                // lowering leaves the count out itself, IlCompiler.TryIntrinsic, B10)
+                // lowering leaves the count out itself, IlCompiler.TryIntrinsic)
                 if (borrowed && _path[n].Root == RootKind.Next) { }
                 else if (borrowed && v.Kind != VariantKind.BorrowReturn) Flip(n);
                 else if (!borrowed && v.Kind == VariantKind.BorrowReturn) v = Variant.Entry;
@@ -1508,7 +1508,7 @@ public static class Plan
                 foreach (var phi in s.Phis)
                 {
                     var v = phi.A[pi];
-                    // (a null or a literal gives the phi a count it never needs: no retain on the edge, shift 2's arm
+                    // (a null or a literal gives the phi a count it never needs: no retain on the edge, arm
                     // counts. IL2NATIVE_NO_ARM_COUNTS=1: retained as before)
                     if (IsRef(v) && IsTrivial(v) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
                     // (IL2NATIVE_TAKES_BREAK=1: an arm-counted phi's borrowed input is not counted either, so the store holds

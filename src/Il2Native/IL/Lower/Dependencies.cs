@@ -464,11 +464,11 @@ public sealed partial class IlCompiler
                     if (trace) Report($"resume {resume + 1} (preinit refused: {refused.Count} types)");
                     if (e.NodeCount != marked) continue;
                 }
-                // (B11d's round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
+                // (the box-from-id round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
                 // nothing constructed are constructed, and are roots below)
                 c.BoxFromIdRound();
                 c._solver!.Report();
-                // (B11d: the types lowering constructed for boxes from type ids are roots the engine resumes from, so
+                // (the types lowering constructed for boxes from type ids are roots the engine resumes from, so
                 // that the next lowering reaches, solves and dispatches them as constructed; Solver.RequestRound asked for it)
                 // (the old compiler's RequestRound is satisfied by this resume: the next lowering is a fresh compiler)
                 // (a type lowering constructed that the fixed point did not mark is a root of the same resume, so that the engine

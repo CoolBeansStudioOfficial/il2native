@@ -20,7 +20,7 @@ public readonly record struct Cell(char Kind, object Key, int Index = 0)
     public override string ToString() => Kind + " " + Key + (Index != 0 ? " " + Index : "");
 }
 
-/// <summary>One read an import made, with its answer as text (agreed with shift 1): a value's
+/// <summary>One read an import made, with its answer as text: a value's
 /// and a type set's text, a set's members' stable names sorted, a coarse read's derived answer ("one X", "none", "many",
 /// "yes", "no"). The import cache keys a kept import by its reads in order.</summary>
 public readonly record struct FactRead(Cell Cell, string Answer)
@@ -85,7 +85,7 @@ public interface IFactView
     IReadOnlyCollection<object> Set(Cell c);
     bool IsMarked(DepNode n);
 
-    /// <summary>A coarse read (asked by shift 1): the question a reader asks of a set cell, of
+    /// <summary>A coarse read: the question a reader asks of a set cell, of
     /// which only the answer is recorded; the reader is processed again only when the answer changes (an early cutoff).
     /// The question must be a function of the set's members alone, and its answer compared by Equals.</summary>
     T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question) => question(Set(c));

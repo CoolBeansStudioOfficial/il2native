@@ -27,7 +27,7 @@ namespace Il2Native.IL.Lower;
 // any other failure. That method is then lowered again serially in its place (re-imported and re-planned: import is
 // deterministic), after the logs before it and before the logs after it. Each such case is counted (IL2NATIVE_WAVE_STATS=1).
 //
-// On only with IL2NATIVE_PARALLEL (more than one worker), on the dataflow engine (the only path since E5 step B),
+// On only with IL2NATIVE_PARALLEL (more than one worker), on the dataflow engine (the only path),
 // and never in the measuring modes that read the emitting thread (IL2NATIVE_COUNT_RC, IL2NATIVE_STATS, the rcstats mode).
 // IL2NATIVE_NO_PARALLEL_LOWERING=1: the serial loop. The test of the shift: every suite's module byte-identical with and
 // without IL2NATIVE_PARALLEL.
@@ -198,7 +198,7 @@ public sealed partial class IlCompiler
         finally { _compiling = null; }
     }
 
-    /// <summary>B11d's box-from-id site's constructed types (CompileMethodCore's first request).</summary>
+    /// <summary>The box-from-id site's constructed types (CompileMethodCore's first request).</summary>
     void BoxFromIdConstructed(MethodDesc m)
     {
         if (_solver != null && Solver.IsBoxFromIdSite(m)) foreach (var bt in _solver.BoxFromIdTypes) Constructed(bt);

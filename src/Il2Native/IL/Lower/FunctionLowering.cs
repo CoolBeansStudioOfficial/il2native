@@ -120,7 +120,7 @@ sealed partial class FunctionLowering
     static int SizeOfStruct(TypeDesc t) => ((DefType)t).InstanceFieldSize.AsInt;
 
     // ---- universal values (Lower/UniversalLowering.cs): a value whose size is its descriptor's at run
-    // time. Each hook compiles away without piece B's file (Univ is then false); none changes anything for a type that is not universal.
+    // time. Each hook compiles away without file (Univ is then false); none changes anything for a type that is not universal.
     partial void UniversalType(TypeDesc t, ref bool universal);
     partial void UniversalSize(TypeDesc t, ref bool done);
     partial void UniversalCounts(TypeDesc t, bool retain, ref bool done);
@@ -900,7 +900,7 @@ sealed partial class FunctionLowering
             case Opc.TypeOf:
                 // the type's one RuntimeType (CoreLib's, by its id: immortal)
                 C.NoteTypeOf((TypeDesc)n.X!);
-                // (a type of the program's own: its object in the data, RtPrealloc.cs, E4b)
+                // (a type of the program's own: its object in the data, RtPrealloc.cs)
                 if (C.PreallocatedType((TypeDesc)n.X!)) { E.I32Addr(C.RtEntry((TypeDesc)n.X!)); Set(n); return; }
                 E.Tid(C.TypeId((TypeDesc)n.X!)); E.Call(C.FunctionFor(C.CoreMethod("System", "Type", "FromId"))); Set(n);
                 return;

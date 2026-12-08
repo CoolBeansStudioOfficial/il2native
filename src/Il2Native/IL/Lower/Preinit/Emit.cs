@@ -124,7 +124,7 @@ public sealed partial class IlCompiler
         foreach (var o in found)
         {
             _preSeen.Add(o);
-            // (E4c: a Type object is typeof(T)'s preallocated object (RtPrealloc.cs), noted as an entry now, before the layout as
+            // (a Type object is typeof(T)'s preallocated object (RtPrealloc.cs), noted as an entry now, before the layout as
             // RtEntry requires; no blob of its own, and immortal like every typeof value, so the count trigger leaves it out)
             if (o is PTypeObj pto) { NoteTypeOf(pto.T); Reflectable(pto.T); RtEntry(pto.T); continue; }
             // (a string literal is the module's own, one per text)

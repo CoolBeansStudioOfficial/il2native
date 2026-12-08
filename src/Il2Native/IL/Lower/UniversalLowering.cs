@@ -674,7 +674,7 @@ sealed partial class FunctionLowering
     // A universal method (an instance or static method of a universal template) learns its type argument's descriptor once at entry (from
     // `this`'s exact type, or the context global for a static method) and keeps it, its size and its storage size in locals. Each universal
     // value's frame slot holds the address of its storage, made at entry below the fixed frame (UniversalFrame), so a catch that puts the
-    // stack pointer back to the frame base keeps it. Piece A's dictionaries replace the entry lookup by a slot load.
+    // stack pointer back to the frame base keeps it. Dictionaries replace the entry lookup by a slot load.
     // (the hooks are declared in FunctionLowering.cs and FunctionLowering.Threads.cs, where they are called)
 
     readonly List<int> _univSlots = [];
@@ -690,7 +690,7 @@ sealed partial class FunctionLowering
 
     partial void UniversalSlot(int at, TypeDesc t) => _univSlots.Add(at);
 
-    /// <summary>The descriptor of a universal type of this method on the stack (piece B's first slice: the template's one universal argument).</summary>
+    /// <summary>The descriptor of a universal type of this method on the stack (first slice: the template's one universal argument).</summary>
     internal void PushUniversalDescriptor(TypeDesc t) => PushUnivDesc(t);
 
     void PushUnivDesc(TypeDesc t)
@@ -710,7 +710,7 @@ sealed partial class FunctionLowering
 
     /// <summary>The gate: a universal template's body is lowered only if universal lowering handles every node of it. The first
     /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. A vector of the universal type itself (its
-    /// element's access, address or creation) is made by D2 step 2 (Lower/UniversalArrays.cs, Boundary/DynArrays.cs) unless
+    /// element's access, address or creation) is made by the universal array code (Lower/UniversalArrays.cs, Boundary/DynArrays.cs) unless
     /// IL2NATIVE_NO_UNIVERSAL_ARRAYS is set; an array whose element is only built over it (a U[][] element, a U[,], a Pair&lt;U&gt;[]) is refused.</summary>
     string? UniversalRefusal(TypeDesc u)
     {
@@ -1089,7 +1089,7 @@ sealed partial class FunctionLowering
                 return;
             }
             case Opc.TypeOf when n.X is TypeDesc tt && tt == tt.Context.UniversalCanonType && _univDesc >= 0:
-                // (typeof(T): the descriptor's exact type; piece A's TypeId slot replaces it)
+                // (typeof(T): the descriptor's exact type; TypeId slot replaces it)
                 PushUnivDesc(tt); E.Load(WOp.I32Load, 12); E.Call(C.FunctionFor(C.CoreMethod("System", "Type", "FromId"))); Set(n); done = true; return;
             case Opc.SizeOf when n.X is TypeDesc st && Kinds.IsUniversal(st):
                 PushUnivDesc(st); E.Load(WOp.I32Load); Set(n); done = true; return;

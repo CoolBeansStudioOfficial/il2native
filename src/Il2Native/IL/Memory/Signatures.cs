@@ -11,15 +11,15 @@ using Internal.TypeSystem.Ecma;
 namespace Il2Native.IL.Memory;
 
 /// <summary>Ownership signatures, dispatch-group signatures, the call rule and the specialization policy
-///. S1 agent a's file. Nothing reads it under IL2NATIVE_MEM_NAIVE=1.
-/// <para><b>Entries and variants</b> (agreed with rows c and f, 2026-11-24). Every method's own function, the
+/// Nothing reads it under IL2NATIVE_MEM_NAIVE=1.
+/// <para><b>Entries and variants</b>. Every method's own function, the
 /// <see cref="Variant.Entry"/>, has the all-Lend convention: every parameter is <c>Guaranteed(Arg(i))</c> inside and
 /// the result is owned. That is what every caller that is not a planned IR call site assumes (generated code:
 /// rt.destroy's finalizer calls, dispatch stubs, a delegate's Invoke, the start code, activation; and the late
 /// imports), so no HandOver is ever seen by a caller that cannot hand over. A HandOver convention lives only in an
 /// owned variant (<c>|own&lt;mask&gt;</c>, bit i = parameter i, this = 0), and a variant is only ever called from a
 /// planned direct call site (a direct Call, or a NewObj of a class that is not a string or a delegate). Virtual and
-/// interface sites use the Entry in S1: a group join needs per-group dispatch stubs, which S1 does not build. So 4.4's
+/// interface sites use the Entry: a group join needs per-group dispatch stubs, which are not built. So 4.4's
 /// "one entry with the owned convention" for large methods is the owned variant every planned direct caller uses;
 /// the Entry exists only if some other caller asks for it.</para>
 /// <para><b>Demand</b> (<see cref="Demand"/>, stored in <c>Facts(m).Signature</c>): parameter i is HandOver when the
@@ -31,7 +31,7 @@ public static class Signatures
     /// <summary>IL2NATIVE_NO_HANDOVER=1: the call rule never hands over (every parameter Lend; no owned variant).</summary>
     static readonly bool s_noHandOver = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HANDOVER") == "1";
     /// <summary>IL2NATIVE_NO_OWNED_ENTRY=1: no owned variant (every call at the Entry, so nothing is handed over either:
-    /// in S1 a HandOver exists only through a variant).</summary>
+    /// a HandOver exists only through a variant).</summary>
     static readonly bool s_noOwnedEntry = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OWNED_ENTRY") == "1";
     /// <summary>IL2NATIVE_NO_BORROW_RETURN=1: no borrowed-return variant.</summary>
     static readonly bool s_noBorrowReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BORROW_RETURN") == "1";
@@ -251,7 +251,7 @@ public static class Signatures
         _ => -1,
     };
 
-    /// <summary>A call site that may go to a variant (row f: only direct Call and NewObj sites): its callee, or null.</summary>
+    /// <summary>A call site that may go to a variant (only direct Call and NewObj sites): its callee, or null.</summary>
     static MethodDesc? DirectSite(Node call)
     {
         if (call.X is not MethodDesc m) return null;
@@ -519,7 +519,7 @@ public static class Signatures
         return solution.Facts(m).Signature ?? OwnershipSignature.Bottom(m);
     }
 
-    /// <summary>The convention a plan of entry <paramref name="v"/> of m uses (row c): the Entry's (all Lend); an owned
+    /// <summary>The convention a plan of entry <paramref name="v"/> of m uses: the Entry's (all Lend); an owned
     /// variant's HandOver exactly at its mask's parameters; a borrowed-return variant's all Lend with the result
     /// borrowed from the demand's path.</summary>
     public static OwnershipSignature ConventionOf(ProgramSolution solution, MethodDesc m, Variant v)
@@ -598,7 +598,7 @@ public static class Signatures
     /// adds: each of its other parameters with a counted operand is a KeepAlive (a retain in the caller and a release
     /// in the callee, 2 operations the Entry does not do), and each handed-over parameter the callee stores saves 2
     /// (the store's retain and the caller's release; one that only keeps running saves none, but frees early). Only
-    /// direct sites (row f).</summary>
+    /// direct sites.</summary>
     public static Variant ChooseVariant(PlanContext ctx, Node call, uint handedOverMask)
     {
         if (DirectSite(call) is not { } callee || !ctx.Solution.Covers(callee)) return Variant.Entry;
@@ -650,7 +650,7 @@ public static class Signatures
 
     /// <summary>The variants a method may have (each lowered with its own plan when a call site picks it), in stable key
     /// order: owned variants by mask (4.4's caps by size), then the borrowed-return variant. Every variant
-    /// ChooseVariant can return is listed (row f's verifier check).</summary>
+    /// ChooseVariant can return is listed (the verifier check).</summary>
     static bool IsRuntimeMethod(MethodDesc m) => m.OwningType is Internal.TypeSystem.MetadataType t
         && (t.GetNamespace() is "Il2Native.Runtime" || t.ContainingType is Internal.TypeSystem.MetadataType { } ct && ct.GetNamespace() == "Il2Native.Runtime");
 

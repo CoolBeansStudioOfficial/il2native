@@ -9,7 +9,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower;
 
-// A self-test of lowering from the plan, before the planner (S1 row c) fills the tables: IL2NATIVE_LOWER_SELFTEST=1
+// A self-test of lowering from the plan, before the planner  fills the tables: IL2NATIVE_LOWER_SELFTEST=1
 // rewrites each naive plan into an equivalent one that uses what lowering now reads, so the IL tests and the NetWasm
 // suite exercise it. Off by default; it is not the planner and decides nothing the planner will.
 // - owned entries (4.3, 4.4): an argument whose last use is a direct call (the naive plan's Release right after it)

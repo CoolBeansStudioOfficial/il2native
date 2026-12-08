@@ -8,10 +8,10 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-// E4b: the RuntimeType of each type a typeof names is data, laid
+// the RuntimeType of each type a typeof names is data, laid
 // out here as an immortal object (count -1, RuntimeType's id, hash 0, its handle's value the type's id, the rest 0), and
 // typeof(T) is that object's address: no call of Type.FromId, no allocation, no count (RuntimeType is [ImmortalInstances],
-// so a typeof value's counts were elided already, B13). The objects' table, Rt.PreallocatedTypes ([count, then (id, address)
+// so a typeof value's counts were elided already). The objects' table, Rt.PreallocatedTypes ([count, then (id, address)
 // pairs sorted by id]), is how RuntimeType.Make finds the same object for the id the first time FromId asks for it
 // (GetType, a handle, a made type that is the program's own: DynTypes.Intern gives the static id), so an id still has
 // one object. The hash word and the cache field are written at run time as any object's (HashOf, MakeCache: CAS), and the
@@ -53,7 +53,7 @@ public sealed partial class IlCompiler
 
     static readonly bool s_noPreinitTypeof = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_TYPEOF") == "1";
 
-    /// <summary>E4c: a Type object a static constructor leaves in the data (a typeof constant, Preinit's PTypeObj) is accepted when
+    /// <summary>a Type object a static constructor leaves in the data (a typeof constant, Preinit's PTypeObj) is accepted when
     /// typeof(T) is a preallocated object: the static holds that object, so it is the one typeof, GetType and FromId give. The
     /// reach's walk (the dataflow engine's Host) and the layout's (Preinit/Emit.cs) ask this one predicate, from T alone.
     /// IL2NATIVE_NO_PREINIT_TYPEOF=1 (or IL2NATIVE_NO_RT_PREALLOC=1): refused, the type stays lazy as before.</summary>

@@ -8,7 +8,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Memory;
 
-// Immortal-instance classes (B13): a class marked [Il2Native.Runtime.ImmortalInstances] (Boundary/Runtime.cs) whose every instance is
+// Immortal-instance classes: a class marked [Il2Native.Runtime.ImmortalInstances] (Boundary/Runtime.cs) whose every instance is
 // immortal, a count of -1 stored before the object is published, so no retain or release changes it and nothing frees it. The marked
 // classes: RuntimeType (Boundary/Type.Il2Native.cs: the one type object of an id, made by Make and ByRefOf) and DynContext
 // (Boundary/DynTypes.cs: the one context object of a made instance or a generic method's record).
@@ -28,7 +28,7 @@ namespace Il2Native.IL.Memory;
 // Every runtime path that makes an instance of a marked class stores the -1 before returning it:
 //   - Type.Il2Native.cs's Make and ByRefOf, through Immortal (shape A); DynTypes.cs's ContextFor and ContextObject (shape B);
 //   - Object.MemberwiseClone (Runtime/System/Object.Mono.cs) and RuntimeHelpers.GetUninitializedObjectInternal: .NET returns a new
-//     object for both on a RuntimeType (measured, B13's oracle), so they mark it immortal when the type's flags2 has 512 (the
+//     object for both on a RuntimeType (measured), so they mark it immortal when the type's flags2 has 512 (the
 //     compiler's flag of a marked class, Lower/Runtime2.cs Flags2);
 //   - reflection's rt.create_instance (Lower/Activation.cs): stores the -1 after the allocation unless the constructor always throws
 //     (RuntimeType's parameterless one: NotSupportedException wrapped in TargetInvocationException, as .NET);
@@ -41,7 +41,7 @@ namespace Il2Native.IL.Memory;
 //   (a) counts (IL2NATIVE_NO_IMMORTAL_COUNTS=1): no retain or release of a value that can only be an instance of a marked class:
 //       ElideCounts marks the value (a phi included) and the plan's Retain/Release nodes, and lowering asks the same mark at every
 //       count it makes itself (FunctionLowering CountElided, CountRetain: a result, a phi's copy, a store's, a kept-alive argument,
-//       the unwind release); "// no-immortal-counts:" checks a method has none left (design-lead-5 192109);
+//       the unwind release); "// no-immortal-counts:" checks a method has none left;
 //       a marked class can have no subclass (the proof fails the build naming one), or a subclass's mortal objects would read as these;
 //   (b) groups (IL2NATIVE_NO_IMMORTAL_GROUPS=1): a marked class is never cycle-capable, and an edge into one makes nothing capable
 //       (Groups.cs BuildGraph, as for the entry method's immortal roots);
@@ -237,7 +237,6 @@ public sealed partial class ProgramSolution
             // (a subclass of a marked class: Marked asks for the exact class and the proof below checks only marked classes' constructions,
             // so a subclass's objects would be mortal while the type sets' cone of the marked class ("unknown RuntimeType") reads as immortal.
             // The build fails naming it: any class the program constructs, or has a method of, whose base chain holds a marked class.
-            // design-lead-5 192109)
             var subclasses = new SortedSet<string>(StringComparer.Ordinal);
             void NoteSubclass(TypeDesc? t)
             {
@@ -283,7 +282,7 @@ public sealed partial class ProgramSolution
             // (a reinterpretation to a marked class: Unsafe.As<T>(o), As<TFrom, TTo>(ref) or AsRef<T> whose T is one. The type sets give
             // As<T>'s result its argument's set (TypeSets.cs, Unsafe.As in Compute) but filter a parameter's set and a key's read by the static
             // type (Opc.Arg there), so a RuntimeType parameter fed one could read as {RuntimeType} while it holds a mortal object: refused unless the
-            // argument's own exact set holds only immortal-instance classes. design-lead-5 145158's condition 1, its first option)
+            // argument's own exact set holds only immortal-instance classes. condition 1, its first option)
             if (r.Count > 0)
                 foreach (var m in Methods.Items)
                 {

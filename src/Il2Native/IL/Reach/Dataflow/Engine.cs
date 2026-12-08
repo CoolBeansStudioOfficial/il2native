@@ -12,7 +12,7 @@ using System.Threading;
 // again, and only that node, when a fact it read descends (or, for a coarse read, when its answer changes). il2native's
 // code, written to that design.
 //
-// The order (shift 1's audit): the queue is taken whole as a batch. Each node of the batch runs its source
+// The order (audit): the queue is taken whole as a batch. Each node of the batch runs its source
 // with a buffering context: its reads are answered from the cells as they stand at the batch's start and logged, its sink
 // calls recorded, not applied. Then, serially, every batch node's reads are registered (ascending id) and every node's sink
 // calls replayed (ascending id). Node ids are interned only in the replay. So the result, including where widening falls,
@@ -35,7 +35,7 @@ public sealed class EngineOptions
     public bool Trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1";
     /// <summary>IL2NATIVE_DATAFLOW_TRACE_EVERY=n: the batch line every n batches (50).</summary>
     internal static readonly int TraceEvery = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE_EVERY"), out var te) && te > 0 ? te : 50;
-    /// <summary>Who runs a batch's MethodNodes (shift 1 piece 5 supplies a parallel one); null: one after the other.</summary>
+    /// <summary>Who runs a batch's MethodNodes (a parallel one can be supplied); null: one after the other.</summary>
     public IImportExecutor? Executor;
     /// <summary>Every switch an import depends on that is not a fact (feature switches, substitutions, threads, checked, the
     /// plugins' paths and content hashes): the persisted import cache's key names it.</summary>
@@ -356,7 +356,7 @@ public sealed class Engine
                 // (a replacement's argument cells may become different once a read answer changed, as the replacement may go)
                 if (!weaker && c.Kind == 'a' && c.Key is Internal.TypeSystem.MethodDesc am && (replacedBefore?.Contains(new MethodNode(am)) == true || replaced?.Contains(new MethodNode(am)) == true) && ReadChanged(id)) { prev[c] = v; continue; }
                 // (and a callee's argument cells when one of its calls folded (ruling C: the node read its return, not Top): the
-                // meet of the calls that are left can be narrower. To rule on, shift-6-core 01:2x; f178.)
+                // meet of the calls that are left can be narrower. To rule on; f178.)
                 if (!weaker && c.Kind == 'a' && (c.Key is Internal.TypeSystem.MethodDesc fm ? Folded(id, new MethodNode(fm)) : c.Key is string fk && Folded(id, new KeyNode(fk)))) { prev[c] = v; continue; }
                 if (!weaker && lostReplacement)
                 {
@@ -383,13 +383,13 @@ public sealed class Engine
         return false;
     }
 
-    /// <summary>The second allowed loss (ruled in shift-6-idioms): a target the processing before declared as
+    /// <summary>The second allowed loss (ruled): a target the processing before declared as
     /// a Replacement (a fact-guarded rule's helper), lost only when this processing read a cell whose answer changed.</summary>
     bool ReadChanged(int id)
     {
         if (!_prevReadsOf.TryGetValue(id, out var before) || !_readsOf.TryGetValue(id, out var now)) return false;
         // (per cell and kind, the reads in order: the i-th before against the i-th now, a read that appeared or went counts
-        // as a change; a second Ask of one cell is another question. impl-6-idioms 01:15.)
+        // as a change; a second Ask of one cell is another question.)
         static Dictionary<(Cell, ReadKind), List<Read>> ByKey(IEnumerable<Read> reads)
         {
             var d = new Dictionary<(Cell, ReadKind), List<Read>>();

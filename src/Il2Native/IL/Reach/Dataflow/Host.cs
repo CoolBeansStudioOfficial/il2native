@@ -7,7 +7,7 @@ using Il2Native.IL.Reach.Dataflow;
 using Internal.TypeSystem;
 
 // The compiler as the dataflow engine's host: what the method source asks of it beyond
-// IReachHost. A part of the partial IlCompiler, in shift 6 core's folder, so that the engine's needs stay out of
+// IReachHost. A part of the partial IlCompiler, in the engine's folder, so that the engine's needs stay out of
 // Lower/IlCompiler.cs (piece needs' file).
 namespace Il2Native.IL.Lower;
 
@@ -16,8 +16,8 @@ public sealed partial class IlCompiler : IDataflowHost
     ProgramFacts IDataflowHost.ProgramFacts => Facts;
     TypeSystemContext IDataflowHost.TypeSystem => _ctx;
 
-    /// <summary>The compile-time run of a static constructor, as the worklist took it (the removed Lower/Worklist.cs TryPreinit, E5 step B): null when
-    /// preinit is off, the scan fails, or what it leaves holds a NaN or a Type object that is not a preallocated one (E4c).</summary>
+    /// <summary>The compile-time run of a static constructor, as the worklist took it (the removed Lower/Worklist.cs TryPreinit): null when
+    /// preinit is off, the scan fails, or what it leaves holds a NaN or a Type object that is not a preallocated one.</summary>
     PreinitStatics? IDataflowHost.Preinit(MetadataType mt)
     {
         var now = PreinitNow(mt);
@@ -77,7 +77,7 @@ public sealed partial class IlCompiler : IDataflowHost
                         if (RoundFacts.FieldTracked(f) && PreMgr.ValOf(v, f.FieldType) is { } fv) stores.Add((f, fv));
                     break;
                 case PArr a: objects.Add(a.Type); break;
-                // (E4c: a Type object in the data is a RuntimeType: constructed, so that its virtual calls dispatch)
+                // (a Type object in the data is a RuntimeType: constructed, so that its virtual calls dispatch)
                 case PTypeObj when RuntimeTypeOfPreinit is { } rtt: objects.Add(rtt); break;
             }
         return new PreinitStatics(statics, objects, stores);

@@ -237,7 +237,7 @@ public readonly record struct OwnFact(OwnKind Kind, BorrowPath? Path)
 
 /// <summary>Where a borrow path starts: a parameter (the caller's convention guarantees it), an Owned SSA value
 /// of this body, a static (key id), a frame variable (Body.Vars index), or the next operation (Node.Id), which uses the
-/// borrow once while the code holds it across that one operation (B10: Plan.cs Kinds' one-operation borrows).</summary>
+/// borrow once while the code holds it across that one operation (Plan.cs Kinds' one-operation borrows).</summary>
 public enum RootKind : byte { Arg, Val, Static, Var, Next }
 
 /// <summary>One step of a path: a field key or an element key (dense key ids).</summary>
@@ -447,7 +447,7 @@ public enum RcCategory : byte
 {
     None, ArgKeepAlive, ArgAfterCall, HandOverRelease, OwnedConvention, FlipField, FlipElem, FlipStatic, FlipVar, Generic,
     StoreOld, StoreRetain, Phi, Unwind, Result, Destroy, Group, Part, Runtime, Naive,
-    /// <summary>(shift 2) The counts a take or a move still leaves, so they show in 9.1.</summary>
+    /// <summary>(The counts a take or a move still leaves, so they show in 9.1.</summary>
     Take, Move,
 }
 

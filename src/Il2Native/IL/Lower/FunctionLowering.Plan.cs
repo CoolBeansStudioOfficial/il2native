@@ -16,12 +16,12 @@ namespace Il2Native.IL.Lower;
 // - Own[v] Guaranteed or Trivial: v's local holds no count. Its load (and a cast, a catch value, a phi copy into it)
 //   takes none, and the unwind cleanup does not release it. Counts[load] Elided also means the load takes none.
 // - Counts[Retain/Release] Elided: nothing. Atomic (and Loads' LoadRetain): plain, and only in a program the solution
-//   says is single-threaded (S3 brings the atomic forms); in a threaded one it is an internal error.
+//   says is single-threaded (the atomic forms are for threaded programs); in a threaded one it is an internal error.
 // - Loads[load] Take: an Owned load that takes no count, the slot's moves
 //   into it; Stores[st] InitAfterTake, the take's overwrite: lowered like Init.
 // - an Owned value whose count is held at no operation that can throw (FindUnwindFree): no unwind release, no zeroing.
 // - Stores[st] Init, or Counts[st] Elided: the old value is neither read nor released. Every other store kind is Plain
-//   (the group kinds are S2's).
+//   (the group kinds are the group machinery's).
 // - Args[call][i], aligned with call.A (a constructor's new object is always lent): Lend as before; HandOver (or a
 //   Moves bit on a call operand) moves the caller's count in (its local is cleared at the call; a struct copy is
 //   moved, not counted, and not released after the call); KeepAlive is one retain at the push, which the callee keeps.

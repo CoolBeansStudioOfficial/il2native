@@ -44,7 +44,7 @@ public interface IThreadFacts
     ThreadClass OfToken(int token);
 }
 
-/// <summary>Thread escape (slice S3), by type: the constructed types whose objects another
+/// <summary>Thread escape by type: the constructed types whose objects another
 /// thread than the one that made them may reach, and the statics worker code touches. A count of an object of no such
 /// type is plain (rt.retain_plain), and a slot of an object of no such type, or a static no worker touches, is read and
 /// stored plainly; everything else keeps the threaded build's atomic counts and locked loads and stores
@@ -125,7 +125,7 @@ public sealed class ThreadEscape : IThreadFacts
         // (a value of declared type D is a D: the types a set holds that are not, an alias's, are not it)
         if (exact != null) { foreach (var t in exact) if (_shared.Contains(t) && (declared == null || t.CanCastTo(declared))) return true; return false; }
         if (declared == null) return true;
-        // (shift 4 piece B: __UniversalCanon stands for any value type, Nullable included, and holds what its descriptor says: any object)
+        // (__UniversalCanon stands for any value type, Nullable included, and holds what its descriptor says: any object)
         if (Kinds.IsUniversal(declared)) return true;
         if (declared.IsValueType && !declared.IsNullable) return false;
         foreach (var t in _shared) if (t.CanCastTo(declared)) return true;
@@ -424,7 +424,7 @@ public sealed class ThreadEscape : IThreadFacts
             }
             void ShareStruct(TypeDesc st)
             {
-                // (shift 4 piece B: a universal value's references are laid out at run time: it may hold any object)
+                // (a universal value's references are laid out at run time: it may hold any object)
                 if (Kinds.IsUniversal(st)) { via = "a universal value"; ShareAll(null, st.Context.GetWellKnownType(WellKnownType.Object)); return; }
                 if (!_sharedStructs.Add(st.GetTypeDefinition())) return;
                 foreach (var f in st.GetFields())
@@ -595,7 +595,7 @@ public sealed class ThreadEscape : IThreadFacts
         }
         void ShareStruct(TypeDesc st, ThreadClass container = ThreadClass.Shared)
         {
-            // (shift 4 piece B: a universal value's references are laid out at run time: it may hold any object)
+            // (a universal value's references are laid out at run time: it may hold any object)
             if (Kinds.IsUniversal(st)) { ShareSet(null, st.Context.GetWellKnownType(WellKnownType.Object)); return; }
             var def = st.GetTypeDefinition();
             if (!structs.Add((st, container))) return;
@@ -909,12 +909,12 @@ public sealed class ThreadEscape : IThreadFacts
 
     public ThreadClass OfToken(int token) => TokenClass(token);
 
-    /// <summary>For the tests: the handoff proof saw a method only by its summary (built after lowering took bodies; until shift 2's
+    /// <summary>For the tests: the handoff proof saw a method only by its summary (built after lowering took bodies; until the ownership inference's
     /// ProgramSolution.Freeze builds the escape before lowering), so nothing is Sendable.</summary>
     public bool HandoffBlind => _handoff?.Blind ?? false;
 
     bool _frozen;
-    /// <summary>The solution freezes (shift 2's ProgramSolution.Freeze, after OwnerFacts): everything a query reads is computed here,
+    /// <summary>The solution freezes (ProgramSolution.Freeze, after OwnerFacts): everything a query reads is computed here,
     /// so lowering, which may run in parallel, only reads. The closures, the classes and the handoff proof are made by the constructor
     /// already; this makes the lazy parts eager: the worker statics by definition, the empty-array statics of every static a method
     /// touches (BodyOf must not re-import during lowering), the handoff proof's keys and operations. The class caches are concurrent
@@ -1136,7 +1136,7 @@ public sealed partial class ProgramSolution
 
     Lazy<ThreadEscape>? _threadEscape;
     /// <summary>Thread escape by type (Memory/Threads.cs), made once, frozen (ThreadEscape.Freeze: everything a query reads computed
-    /// at once), on first use under the lazy's lock: parallel lowering builds it once. Shift 2's ProgramSolution.Freeze() asks for it
+    /// at once), on first use under the lazy's lock: parallel lowering builds it once. ProgramSolution.Freeze() asks for it
     /// before lowering starts, so that it sees every body the solve holds (lowering takes a method's body when it lowers it).</summary>
     public ThreadEscape ThreadEscape
     {

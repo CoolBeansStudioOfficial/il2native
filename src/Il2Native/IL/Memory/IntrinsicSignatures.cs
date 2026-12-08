@@ -49,7 +49,7 @@ public readonly record struct IntrinsicSignature(IntrinsicWrites Writes, bool Re
 /// <c>[Il2Native.Runtime.Intrinsic]</c>, keyed as <c>IlCompiler.TryIntrinsic</c> dispatches them ("Type.Method"), the
 /// upstream methods <c>IlCompiler.TryUpstreamIntrinsic</c> replaces by name (Runtime2.cs's list, keyed by full type
 /// name), and Activation.cs's RuntimeType cases. Each entry states what the lowering case at IlCompiler.cs:660-904
-/// (Runtime2.cs:180-330, Activation.cs) emits, or its contract where the case is a stub of S2's group machinery (a
+/// (Runtime2.cs:180-330, Activation.cs) emits, or its contract where the case is a stub of the group machinery (a
 /// stub that writes nothing today still says what its real lowering will write, so the solution stays sound when the
 /// stub is replaced). It replaces ProgramSolution.IntrinsicEffects' default (every intrinsic Wild), so CoreLib
 /// methods stop being Wild for Mods.</summary>
@@ -107,8 +107,8 @@ public static class IntrinsicSignatures
         // releases: a destroy may run (the release effects of 3.6)
         (Release, "Rt.Release Rt.ReleaseElements Rt.UnlinkAt Rt.UnlinkDependent"),
         // the group fallback's and the thread statics' entry points, lowered as no-ops while no type is cycle-capable
-        // and there are no threads (S1, IlCompiler.cs's intrinsic cases: drops, a 0): nothing to write or release. When
-        // S2/S3 lower them for real they go back to RawRelease (old values cleared or moved) and RunsCode (a
+        // and there are no threads (IlCompiler.cs's intrinsic cases: drops, a 0): nothing to write or release. When
+        // the group and thread passes lower them for real they go back to RawRelease (old values cleared or moved) and RunsCode (a
         // finalizer)
         (Pure, "Rt.ArenaClearObject Rt.ArrayGrow Rt.MoveRefs Rt.ReleaseThreadStatics Rt.FinSwap Rt.WeakDying Rt.PartWeak Rt.ArenaFreeObject Rt.ArenaFinalizeObject"),
         // runs code the compiler does not see as an edge: first-chance handlers, a delegate

@@ -560,7 +560,7 @@ public sealed class Sccp
 
     /// <summary>The operation's absorbing element as one operand gives the result whatever the other one is: x and 0 is 0, x
     /// or all ones is all ones, x times 0 is 0 (not the checked form). Roslyn compiles `Switch() &amp;&amp; local` with a
-    /// compile-time switch to a bitwise and (impl-6-needs shift-6 023852). Null: no such operand.</summary>
+    /// compile-time switch to a bitwise and. Null: no such operand.</summary>
     static Val? Absorbed(Node n, Val a, Val b)
     {
         if (s_noAbsorbingFolds || n.Kind is not (VK.I32 or VK.I64 or VK.Ptr) || n.Ovf) return null;
@@ -640,7 +640,7 @@ public sealed class Sccp
             case BinOp.Add: lo = (Int128)al + bl; hi = (Int128)ah + bh; break;
             case BinOp.Sub: lo = (Int128)al - bh; hi = (Int128)ah - bl; break;
             // (a non-negative range below the mask's lowest set bit: none of its values has a bit of the mask, so 0;
-            // design-lead-6 shift-6 023812. Unsigned, so a sign-bit mask counts as the highest bit.)
+            // Unsigned, so a sign-bit mask counts as the highest bit.)
             case BinOp.And when !n.Ovf && !s_noMaskFold && bl == bh && al >= 0 && BelowMask(ah, bl, w32): return Val.Of(0);
             case BinOp.And when !n.Ovf && !s_noMaskFold && al == ah && bl >= 0 && BelowMask(bh, al, w32): return Val.Of(0);
             case BinOp.And when !n.Ovf && bl == bh && bl >= 0: lo = 0; hi = al >= 0 ? Math.Min(ah, bl) : bl; break;

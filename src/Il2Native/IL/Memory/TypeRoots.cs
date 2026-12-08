@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// The roots of Top memory type sets that shift 5 replaces with proven sets. Each rule is
+// The roots of Top memory type sets that a later analysis replaces with proven sets. Each rule is
 // called by TypeSets.cs where the root was made, answers what it can prove or null (unknown, as before), and is monotone: it
 // reads the solve's variables through ReadVar/ReadKey (the asking method is registered as a reader, so it runs again when they
 // grow) and writes through Write/WriteAddr. It decides nothing from the order of the solve. Switches: IL2NATIVE_NO_TYPE_ROOTS=1

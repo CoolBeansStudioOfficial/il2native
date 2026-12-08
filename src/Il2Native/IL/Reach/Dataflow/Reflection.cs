@@ -74,13 +74,13 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
 
     readonly IReachHost _host;
     readonly TypeSystemContext _ctx;
-    /// <summary>The generic side (Generics.cs): GvmUseNode, the dictionaries and open definitions through shift 4's IInstantiationSource.</summary>
+    /// <summary>The generic side (Generics.cs): GvmUseNode, the dictionaries and open definitions through IInstantiationSource.</summary>
     public readonly GenericsSource Generics;
     /// <summary>Where a flow could not be followed (as the rounds' warnings: "reflection: ..."), in the order found.</summary>
     public readonly ConcurrentDictionary<string, int> Warnings = new();
     int _warned;
 
-    /// <summary><paramref name="instantiations"/>: shift 4's source (IlCompiler.MakeInstantiationSource), or null.</summary>
+    /// <summary><paramref name="instantiations"/>: source (IlCompiler.MakeInstantiationSource), or null.</summary>
     public ReflectionSource(IReachHost host, TypeSystemContext ctx, IInstantiationSource? instantiations = null)
     {
         _host = host;
@@ -373,7 +373,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_MEMBERS_TRACE") == "1";
 
     /// <summary>A MakeGenericType or MakeGenericMethod call: what it makes (its record, a made method's body with unknown arguments),
-    /// and where the definition is known but the arguments are not, the open definition (shift 4's shared code serves any arguments).</summary>
+    /// and where the definition is known but the arguments are not, the open definition (shared code serves any arguments).</summary>
     void Make(FlowMake mk, IFactView f, IDepSink sink)
     {
         if (mk.Method == null)

@@ -31,7 +31,7 @@ public static class Features
         // (the browser-wasm workload's UseSizeOptimizedLinq=true (WasmFeatures.props; the Blazor WebAssembly SDK's targets
         // too), a trimmed RuntimeHostConfigurationOption (Microsoft.NET.Sdk.targets): Enumerable.IsSizeOptimized, a
         // [FeatureSwitchDefinition] property, folded by FeatureSwitchDefinitions below. Its paths construct none of the
-        // speed-optimized iterators that Iterator<T>.Select<TResult>, LINQ's generic virtual method, fans out over (E6).)
+        // speed-optimized iterators that Iterator<T>.Select<TResult>, LINQ's generic virtual method, fans out over.)
         ["System.Linq.Enumerable.IsSizeOptimized"] = "true",
     };
 
@@ -70,7 +70,7 @@ public sealed class Substitutions
     readonly Dictionary<MethodDesc, Stub> _methods = new();
     readonly Dictionary<FieldDesc, long> _fields = new();
     readonly HashSet<ModuleDesc> _loaded = [];
-    /// <summary>Imports run on several threads at once (shift 1 piece 5): a module's table is loaded whole before any read
+    /// <summary>Imports run on several threads at once : a module's table is loaded whole before any read
     /// sees it. Uncontended after the first load of each module.</summary>
     readonly object _lock = new();
     /// <summary>IL2NATIVE_NO_SUBSTITUTIONS=1 (settable: the tests turn substitutions off and on in one process).</summary>

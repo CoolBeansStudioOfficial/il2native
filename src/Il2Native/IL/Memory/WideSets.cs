@@ -15,7 +15,7 @@ public sealed record WideSet(int[] Roots)
     public override int GetHashCode() { var h = new HashCode(); foreach (int r in Roots) h.Add(r); return h.ToHashCode(); }
 }
 
-// STUB (shift 5 piece `wide` replaces the bodies, never the signatures): no set is ever wide, so HoldsTyped is HoldsIds.
+// STUB (a later piece `wide` replaces the bodies, never the signatures): no set is ever wide, so HoldsTyped is HoldsIds.
 public sealed partial class ProgramSolution
 {
     /// <summary>A key's set: exact (Exact != null), wide (Wide != null) or Top (both null). <see cref="HoldsIds"/> is

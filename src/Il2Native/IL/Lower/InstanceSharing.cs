@@ -56,7 +56,7 @@ public sealed partial class IlCompiler
     IDispatchCases? _dispatchCases;
 
     /// <summary>DispatchCasesHook, asked by the dispatch writer for a stub's cases (Lower/DispatchCases.cs: one per class of
-    /// identical implementations, then piece B's universal adapters). IL2NATIVE_NO_SHARE_INSTANCES=1: one case per
+    /// identical implementations, then universal adapters). IL2NATIVE_NO_SHARE_INSTANCES=1: one case per
     /// implementation, in the writer's order, as before.</summary>
     partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, WasmFunction fn, bool box)>? cases)
         => cases = (_dispatchCases ??= new DispatchCases(t => _finalIds[_typeIds[t]], FunctionFor, this)).Cases(slot, candidates);

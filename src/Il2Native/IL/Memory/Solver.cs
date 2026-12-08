@@ -276,7 +276,7 @@ public sealed partial class Solver
     bool _lateRound;
     string? _roundWhy;
 
-    /// <summary>Lowering asks for another round, for the reason given (B11d: IlCompiler.BoxFromIdRound).</summary>
+    /// <summary>Lowering asks for another round, for the reason given (IlCompiler.BoxFromIdRound).</summary>
     public void RequestRound(string why) => _roundWhy ??= why;
 
     /// <summary>Before a round's module is encoded: a hard error when it needed another round and none is left.</summary>
@@ -313,7 +313,7 @@ public sealed partial class Solver
     public ProgramSolution Solve()
     {
         var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound };
-        // (row a: Signatures.Compute reads covered bodies, read-only, before lowering takes them)
+        // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Native.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
         // ExchangeDependent can run, in any round of this program, a late import included; round 0 cannot know its own
@@ -756,7 +756,7 @@ public sealed partial class ProgramSolution
     bool ComputePersistent(FieldDesc f)
     {
         if (!f.IsStatic || !f.IsInitOnly || f.IsThreadStatic || Il2Native.IL.Reach.ProgramFacts.Off) return false;
-        // (hook B, shift 5: only a field reflection can set; ReflectionSetsFields for every field until shift 5's piece lands)
+        // (hook B, only a field reflection can set; ReflectionSetsFields for every field until piece lands)
         if (ReflectionSettable(f)) return false;
         var key = MemKey.Static(f);
         var writers = new List<MethodDesc>();
@@ -814,7 +814,7 @@ public sealed partial class ProgramSolution
         bool r = f.IsStatic && !f.IsThreadStatic && !Il2Native.IL.Reach.ProgramFacts.Off;
         if (r)
         {
-            // (hook B, shift 5: as in ComputePersistent)
+            // (hook B, as in ComputePersistent)
             if (ReflectionSettable(f)) r = false;
         }
         if (r)
@@ -1034,7 +1034,7 @@ public sealed partial class ProgramSolution
     /// <summary>The reach phase ended: no method or type is added after this, and the ids may be made.</summary>
     internal void EndReach() => _frozen = true;
 
-    /// <summary>The freeze, last in the solve (shift 2's thread rule): the whole-program answers that were
+    /// <summary>The freeze, last in the solve (thread rule): the whole-program answers that were
     /// computed on first use are computed here, so lowering, which runs in parallel, only reads the solution. The per-key
     /// memos (Persistent, WrittenOnlyByOwnCctor, PersistentGetter, Targets by receiver, cones, DestroyTargets) are
     /// ConcurrentDictionary GetOrAdd of a pure function of the key. The
@@ -1058,7 +1058,7 @@ public sealed partial class ProgramSolution
             var of = OwnerFacts.Of(this);
             if (OwnerFacts.KeepLast) OwnerFacts.Last = of;
         }
-        // (the thread escape analysis (ThreadEscape.Freeze, shift 3), here: it reads the bodies the solve holds, and lowering takes a method's
+        // (the thread escape analysis (ThreadEscape.Freeze), here: it reads the bodies the solve holds, and lowering takes a method's
         // body when it lowers it, so made on first use it missed the methods lowered before (an escape it did not see: a plain count where a
         // shared one is needed), and F2's waves, which make it before the first wave, gave another module (the cache job's parallel mode,
         // t282). IL2NATIVE_NO_ESCAPE_AT_FREEZE=1: on first use)

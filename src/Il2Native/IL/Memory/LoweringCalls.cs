@@ -43,7 +43,7 @@ public static class LoweringCalls
         ("Il2Native.Runtime", "DynamicCastable", "ThrowInvalidCast"),
         ("Il2Native.Runtime", "DynDict", "Fill"),
         ("Il2Native.Runtime", "DynDict", "Of"),
-        // (shift 4 piece C step 2: made vectors of value types, Lower/UniversalArrays.cs)
+        // (made vectors of value types, Lower/UniversalArrays.cs)
         ("Il2Native.Runtime", "DynTypes", "NewUnivArray"),
         ("Il2Native.Runtime", "DynTypes", "UnivArenaClear"),
         ("Il2Native.Runtime", "DynTypes", "UnivArenaIsSlot"),
@@ -61,7 +61,7 @@ public static class LoweringCalls
         ("Il2Native.Runtime", "DynTypes", "UnivNoteImpl"),
         ("Il2Native.Runtime", "DynTypes", "UnivTypeElemSizeImpl"),
         ("Il2Native.Runtime", "DynLayout", "DescOf"),
-        // (shift 4 piece B: universal code over descriptors, Lower/UniversalLowering.cs)
+        // (universal code over descriptors, Lower/UniversalLowering.cs)
         ("Il2Native.Runtime", "DynLayout", "ArgDescOfId"),
         ("Il2Native.Runtime", "DynLayout", "ReleaseAt"),
         ("Il2Native.Runtime", "DynLayout", "RetainAt"),

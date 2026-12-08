@@ -56,7 +56,7 @@ public static class Constants
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2NATIVE_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
             case "DeadlockDump": case "ArrayMoveMode":
-            // (S2, Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
+            // (Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
             // handle's target is the marks' answer, Rt.WeakAny, lowered)
             case "FusedDrop":
                 return 0;

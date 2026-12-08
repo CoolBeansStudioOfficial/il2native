@@ -8,7 +8,7 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-// Shift 2's ownership, uniqueness and provenance inference.
+// Ownership, uniqueness and provenance inference.
 //
 // One whole-program solve over the bodies the reach phase holds, in the solve phase after the type sets and groups. It
 // reads the marked set and the final facts only (the type sets' boundary, the summaries, the call graph) and adds no
@@ -111,7 +111,7 @@ public sealed class MethodOwners
     public Prov ResultProv = Prov.Top;
     public AccessPath? ResultPath;
     /// <summary>The result is fresh and its reachable slots hold only fresh or frozen values (Groups' isolated value;
-    /// shift 3's IsFreshResult).</summary>
+    /// IsFreshResult).</summary>
     public bool ResultIsolated;
     /// <summary>Sorted, at most 64 entries; past the cap one wild-container entry per key (today's Mods). Its projection on
     /// keys holds the method's Mods (a write the paths do not place is an entry with root Any).</summary>
@@ -246,7 +246,7 @@ public sealed partial class OwnerFacts
 
     /// <summary>After the solve, one lock for everything that makes or asks a body flow (Body, BodyOwners' queries,
     /// HeldFlow, MayAlias, Conflicts): a flow interns keys and joins sets in the solution's pools, which are not
-    /// thread-safe, so lowering in parallel serializes here (shift 2's thread rule). The solve itself is
+    /// thread-safe, so lowering in parallel serializes here (thread rule). The solve itself is
     /// serial, in the freeze.</summary>
     internal readonly object Gate = new();
 
@@ -645,7 +645,7 @@ public sealed partial class OwnerFacts
         // rule 5: what the solve cannot place
         var rawWhy = new Why("a reference stored through a raw pointer");
         if (S.OwnersRawRefStore) for (int k = 0; k < S.Keys.Count; k++) Share(k, rawWhy);
-        // (shift 5's ReflectionSettable: every field while FieldInfo.SetValue is reached, until its piece narrows it)
+        // (ReflectionSettable: every field while FieldInfo.SetValue is reached, until its piece narrows it)
         var reflWhy = new Why("reflection can set the field (FieldInfo.SetValue reached)");
         if (S.ReflectionSetsFields)
             for (int k = 0; k < S.Keys.Count; k++) if (S.Keys[k].Kind is KeyKind.Field or KeyKind.Static && S.Keys[k].Target is FieldDesc rf && S.ReflectionSettable(rf)) Share(k, reflWhy);
@@ -856,7 +856,7 @@ public sealed class BodyOwners
 
 public sealed partial class ProgramSolution
 {
-    /// <summary>Shift 2's facts (Memory/Owners.cs): TypeSets' external parameters (null before the sets are solved: all).</summary>
+    /// <summary>Facts (Memory/Owners.cs): TypeSets' external parameters (null before the sets are solved: all).</summary>
     internal bool OwnersExternal(MethodDesc m) => _externalParams?.Contains(m) ?? true;
     /// <summary>A reference was stored through a raw pointer (TypeSets' RawRefStore; true when the sets are not solved).</summary>
     internal bool OwnersRawRefStore => _ts?.RawRefStore ?? true;
@@ -1772,7 +1772,7 @@ internal sealed class BodyFlow
         _ => false,
     };
 
-    /// <summary>2.4's take (amended: the window rule of impl-2-moves' Moves.cs): the first store of the load's
+    /// <summary>2.4's take (amended: the window rule of Moves.cs): the first store of the load's
     /// slot on its straight line, when every operation strictly between cannot throw (or is a store of the load into an object
     /// made in this body, or a read of a field of an object already dereferenced), none reads or writes the slot's key, the
     /// loaded value is not counted or released there, and the overwrite cannot throw (an element overwrite stores null).

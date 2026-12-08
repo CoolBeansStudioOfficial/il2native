@@ -1,7 +1,7 @@
 // An object allocated inside shared generic method code has the exact type of the method's instantiation: the iterator a made Enumerable.Where (and a method of the
 // program's own) returns over a made element type is an IEnumerable<Person> (a cast, a type test and an interface call all see it), with its own name, base and interfaces. Also a made
 // type whose base class is a shared generic type has its hidden type-id word after all its fields.
-// The iterator's name is LINQ's size-optimized one, .NET's browser target's (E6, Substitutions.cs: IsSizeOptimized=true);
+// The iterator's name is LINQ's size-optimized one, .NET's browser target's (Substitutions.cs: IsSizeOptimized=true);
 // linux-x64's oracle runs the speed-optimized path (ArrayWhereIterator), so the expected text is given.
 // expect: SizeOptIListWhereIterator`1 True Person True True 1 True\n
 // expect: Ann\n

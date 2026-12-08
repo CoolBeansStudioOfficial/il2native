@@ -27,7 +27,7 @@ public sealed partial class ProgramSolution
 {
     /// <summary>Whether delegate sets hold pseudo ids in place of D's own id (D's own id keeps meaning "a D whose target is
     /// not known"). On: hook E (Groups.cs reads the raw sets and projects pseudo ids to their nodes, 6ef3079f) is in, merged
-    /// into work/shift-5 by cf7e286c, which was to turn this on and did not; this is that step. IL2NATIVE_DELEGATE_PSEUDO=0
+    /// earlier, which was to turn this on and did not; this is that step. IL2NATIVE_DELEGATE_PSEUDO=0
     /// turns it off (D's own id at every creation, as before).</summary>
     public static bool DelegatePseudoOn => s_delegatePseudo;
     static readonly bool s_delegatePseudo = Environment.GetEnvironmentVariable("IL2NATIVE_DELEGATE_PSEUDO") != "0";

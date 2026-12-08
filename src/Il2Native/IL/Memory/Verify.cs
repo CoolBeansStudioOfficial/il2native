@@ -11,7 +11,7 @@ namespace Il2Native.IL.Memory;
 public sealed class PlanVerifyException(string message) : Exception(message);
 
 /// <summary>The ownership pairing verifier: after Plan.Build and after each inline and Canon
-/// step; always in a Debug build, else with IL2NATIVE_VERIFY=1. S1 agent c's file (with Plan.cs).
+/// step; always in a Debug build, else with IL2NATIVE_VERIFY=1. (with Plan.cs).
 ///
 /// It runs the planned body forward, with each Owned value's state at each point: held on every path, on some, or on
 /// none (a release or a move clears the value's local, so a release of a value that may not hold a count is a no-op:
@@ -29,7 +29,7 @@ public sealed class PlanVerifyException(string message) : Exception(message);
 /// 8. a call's argument conventions match the variant it calls (HandOver or KeepAlive exactly at the variant's owned
 ///    parameters, HandOver with its Moves bit); only direct sites call variants;
 /// 9. in a build without threads, no Atomic count, load or access kinds;
-/// 10. a take (Loads Take, shift 2's moves): the load is Owned from its definition, its
+/// 10. a take (Loads Take, moves): the load is Owned from its definition, its
 ///    slot's overwrite (Stores InitAfterTake) follows in its block, and between them nothing reads the slot, calls,
 ///    releases or can throw (Moves.Window); every InitAfterTake store is a take's overwrite;
 /// and every call to a target that may keep is followed by its Rt.ReturnKeepers.Take (after the releases that follow the
@@ -134,7 +134,7 @@ public static class Verify
                         bool moved = (n.Moves >> j & 1) != 0;
                         var a = n.A[j];
                         if (moved && Plan.IsRef(a) && Kind(a) == OwnKind.Guaranteed) throw Fail("a Guaranteed value is moved (check 3)", a, b);
-                        // (a Next borrow, B10: used only by the operation its path names, with nothing between them in the
+                        // (a Next borrow: used only by the operation its path names, with nothing between them in the
                         // block that releases or calls: no count it relies on can go meanwhile)
                         if (Plan.IsRef(a) && _plan.Own[a] is { Kind: OwnKind.Guaranteed, Path: { Root: RootKind.Next } np })
                         {

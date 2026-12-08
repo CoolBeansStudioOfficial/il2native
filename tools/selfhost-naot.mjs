@@ -125,7 +125,7 @@ for (const p of programs) {
       const [c, a, e] = b.cmd(dll, wasm);
       rmSync(wasm + '.peak', { force: true });
       // (the self-hosted compiler either beats NativeAOT-LLVM's build or fails: it is stopped once it has run as long as
-      // NativeAOT-LLVM's best on the same program, and how much slower it would have been is not measured; the owner, 2026-12-07)
+      // NativeAOT-LLVM's best on the same program, and how much slower it would have been is not measured)
       const r = await measure(c, a, e, b.key === 'self' && row.naot ? row.naot.s * 1000 : 0);
       if (r.over) { console.error(`selfhost-naot: ${b.name} is slower than NativeAOT-LLVM's build on ${name} (stopped at ${row.naot.s} s)`); best = null; bad++; break; }
       r.linear = linear(r, wasm);
