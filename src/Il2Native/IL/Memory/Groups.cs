@@ -60,6 +60,8 @@ public static class Groups
     /// <summary>setter sites (GroupFacts.SetterStores): IL2NATIVE_NO_SETTER_SITES=1 off, IL2NATIVE_SETTER_SITES_BREAK=1 the negative twin.</summary>
     public static readonly bool NoSetterSites = Flag("IL2NATIVE_NO_SETTER_SITES"), SetterSitesBreak = Flag("IL2NATIVE_SETTER_SITES_BREAK");
     public static readonly bool NoPersistent = Flag("IL2NATIVE_NO_PERSISTENT");
+    /// <summary>IL2NATIVE_PERSISTENT_BREAK=1 takes every static's value as persistent, readonly or not (f979 leaks).</summary>
+    public static readonly bool PersistentBreak = Flag("IL2NATIVE_PERSISTENT_BREAK");
     /// <summary>IL2NATIVE_NO_PARTS=1: no part pair (parent pointers are counted and close their cycles as any store).</summary>
     public static readonly bool NoParts = NoChainProofs || Flag("IL2NATIVE_NO_PARTS");
     /// <summary>IL2NATIVE_PARTS_BREAK=1 takes a pair whose parts stay on a cycle too (the part encoding of counts on an arena member).</summary>
@@ -1896,6 +1898,8 @@ public sealed partial class ProgramSolution
                 if (depth > 6) return false;
                 switch (v.Op)
                 {
+                    case Opc.LdSFld when Groups.PersistentBreak && v.X is FieldDesc { IsStatic: true }:
+                        return true;
                     case Opc.LdSFld when v.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic:
                         return G.S.Persistent(f);
                     case Opc.CastClass or Opc.IsInst when v.A.Length > 0:
