@@ -78,13 +78,17 @@ static class Peephole
     /// values. Each is fewer bytes and the same meaning.</summary>
     static readonly bool s_tidyOffsets = Environment.GetEnvironmentVariable("IL2NATIVE_TIDY_OFFSETS") != "0";
 
+    /// <summary>IL2NATIVE_FINAL_TIDY_BREAK=1 (SPEC 7 twin, the rule broken): a branch on `x != k` branches on x for any
+    /// constant k, not only 0 (f1009 fails).</summary>
+    static readonly bool s_tidyBreak = Environment.GetEnvironmentVariable("IL2NATIVE_FINAL_TIDY_BREAK") == "1";
+
     public static void FinalTidy(WasmFunction f)
     {
         var b = f.Body;
         var o = new List<Instr>(b.Count);
         foreach (var ins in b)
         {
-            if (ins.Op is Op.If or Op.BrIf && o.Count >= 2 && o[^1].Op == Op.I32Ne && o[^2].Op == Op.I32Const && o[^2].Imm == 0 && o[^2].Ref == null)
+            if (ins.Op is Op.If or Op.BrIf && o.Count >= 2 && o[^1].Op == Op.I32Ne && o[^2].Op == Op.I32Const && (o[^2].Imm == 0 || s_tidyBreak) && o[^2].Ref == null)
             {
                 o.RemoveRange(o.Count - 2, 2);
                 o.Add(ins);

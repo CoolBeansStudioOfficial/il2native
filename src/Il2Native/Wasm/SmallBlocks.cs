@@ -12,6 +12,10 @@ static class SmallBlocks
     /// span into a builder): most are a few bytes, and memory.copy costs the same call into the engine however
     /// few. They go through a function that copies up to 64 bytes itself, eight at a time, and leaves the rest,
     /// and a copy to an address inside the source, to memory.copy.</summary>
+    /// <summary>IL2NATIVE_SMALL_COPIES_BREAK=1 (SPEC 7 twin, the rule broken): a copy of 8 to 16 bytes writes its first word
+    /// before it reads its last, wrong for a copy over its own source (f1009 fails).</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_SMALL_COPIES_BREAK") == "1";
+
     public static void Variable(WasmModule m)
     {
         WasmFunction? helper = null;
@@ -48,8 +52,9 @@ static class SmallBlocks
             Add(Op.LocalGet, n); Add(Op.I32Const, 8); Add(Op.I32GeU);
             Add(Op.If);
             Add(Op.LocalGet, s); Add(Op.I64Load, 0, 0); Add(Op.LocalSet, a64);
+            if (s_break) { Add(Op.LocalGet, d); Add(Op.LocalGet, a64); Add(Op.I64Store, 0, 0); }
             Tail(8); Add(Op.I64Load, 0, 0); Add(Op.LocalSet, b64);
-            Add(Op.LocalGet, d); Add(Op.LocalGet, a64); Add(Op.I64Store, 0, 0);
+            if (!s_break) { Add(Op.LocalGet, d); Add(Op.LocalGet, a64); Add(Op.I64Store, 0, 0); }
             TailD(8); Add(Op.LocalGet, b64); Add(Op.I64Store, 0, 0);
             Add(Op.Return);
             Add(Op.End);

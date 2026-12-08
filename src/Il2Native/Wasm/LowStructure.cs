@@ -226,6 +226,9 @@ internal sealed partial class LowStructure
     static readonly bool s_noDirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DIRECT_BRANCHES") == "1";
     /// <summary>IL2NATIVE_NO_ARG_VARS=1: a parameter's variable is a local of its own, set from the parameter at entry.</summary>
     static readonly bool s_noArgVars = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARG_VARS") == "1";
+    /// <summary>IL2NATIVE_DIRECT_BRANCHES_BREAK=1 (SPEC 7 twin, the rule broken): a two-way branch whose false edge goes to its
+    /// target's label directly branches on the condition itself, not on its negation (f1009 fails).</summary>
+    static readonly bool s_directBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DIRECT_BRANCHES_BREAK") == "1";
 
     readonly LowTranslation T;
     readonly LowFunction F;
@@ -739,7 +742,7 @@ internal sealed partial class LowStructure
                 }
                 if (c1.Count == 0 && DirectLabel(ctx, x, s1) is { } l1)
                 {
-                    Emit(Op.I32Eqz, 0, 0, null, n);
+                    if (!s_directBreak) Emit(Op.I32Eqz, 0, 0, null, n);
                     Emit(Op.BrIf, Depth(l1), 0, null, n);
                     Branch(ctx, x, b, s0, n);
                     return;
