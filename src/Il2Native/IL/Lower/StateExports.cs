@@ -34,7 +34,45 @@ public sealed partial class IlCompiler
     /// <summary>The thread runtime's calls: a worker starting, a worker ending (null until the exports are made).</summary>
     internal WasmFunction? WorkerEnter, WorkerExit, SafePointFn;
 
-    bool WantsState => StateExports || _pluginState is { StateExports: true };
+    internal bool WantsState => StateExports || _pluginState is { StateExports: true };
+
+    // Safe points in loops: a worker that never allocates a new page, waits or sleeps (a loop of arithmetic, a spin on a
+    // flag) would never reach the safe points the runtime has (Rt.ParkHere), and a host's park would wait for it forever.
+    // With state exports, each loop of a method a worker may run (ThreadEscape.WorkerRuns; every method when the analysis
+    // could not tell) tests the park flag at its head and, when it is set, calls il2native.loop_safepoint, which parks as
+    // Rt.ParkHere does: not the main thread, not while the runtime's lock is held. Without state exports nothing is
+    // emitted. IL2NATIVE_NO_LOOP_SAFEPOINTS=1: none (a worker that only computes cannot be parked).
+    static readonly bool s_noLoopSafePoints = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOP_SAFEPOINTS") == "1";
+    WasmFunction? _loopSafePoint;
+
+    /// <summary>Whether the loops of the method get a safe point (see above).</summary>
+    internal bool LoopSafePoints(Internal.TypeSystem.MethodDesc m)
+    {
+        if (!WantsState || s_noLoopSafePoints || !ThreadBuild) return false;
+        if (Solution is not { } sol || !sol.Threaded) return !(Solution is { Threaded: false });
+        var esc = sol.ThreadEscape;
+        return esc.All || esc.WorkerRuns(m) || esc.WorkerMethods == 0;
+    }
+
+    /// <summary>A loop head's safe point: the park flag's test inline, the parking out of line.</summary>
+    internal void EmitLoopSafePoint(Emitter e)
+    {
+        if (_loopSafePoint == null)
+        {
+            StateFns();
+            var f = Module.AddFunction("il2native.loop_safepoint", new FuncType([], []));
+            var x = new Emitter(f);
+            // (not the main thread, which the host itself runs; not with the runtime's lock held, which a parked worker would keep
+            // from the threads still running: Rt.ParkHere's rule)
+            x.GGet(ThreadIdGlobal); x.I32(1); x.Op(WOp.I32Ne);
+            x.I32Addr(LockOwner); x.Load(WOp.I32AtomicLoad); x.GGet(ThreadIdGlobal); x.Op(WOp.I32Ne);
+            x.Op(WOp.I32And);
+            x.If(); x.Call(SafePointFn!); x.End();
+            _loopSafePoint = f;
+        }
+        e.I32Addr(ParkFlag); e.Load(WOp.I32AtomicLoad);
+        e.If(); e.Call(_loopSafePoint); e.End();
+    }
 
     void RootStateExports()
     {
