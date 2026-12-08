@@ -66,6 +66,7 @@ try
         if (c.Wants("linq")) LinqChecks.Run(c);
         if (c.Wants("needs")) NeedsChecks.Run(c);
         if (c.Wants("reflect")) ReflectChecks.Run(c);
+        if (c.Wants("trimming")) TrimWarningChecks.Run(c);
         if (c.Wants("importcache") && Checks.FirstShard) ImportCacheChecks.Run(c);
         if (c.Wants("cachechecks")) CacheChecks.Run(c);
     }
