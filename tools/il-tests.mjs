@@ -6,7 +6,7 @@
 // The heavy programs (HEAVY below, and any job whose last run alone peaked past 1.5 GB: tests/out/il-peaks.json) each run
 // alone in a fresh process of their own with an 8 GB heap; every other worker's heap is capped at 2 GB (DOTNET_GCHeapHardLimit).
 // Memory: a job starts on a host only while the host's available memory, less what the jobs started there lately may still
-// take (a normal job its first 20 s, a heavy one its whole run, at its last peak), stays above 2 GB; the heavy jobs together
+// take (a normal job 1.5 GB for its first 20 s, a heavy one its last peak, falling as its last run's time passes), stays above 2 GB; the heavy jobs together
 // take at most 70% of what the host had free at the start. A remote host's available memory is read every 5 s over ssh.
 // A worker that dies, or a job that runs out of memory, is run again alone in a fresh heavy process, and the runner says so
 // (its peak then makes it heavy from the next run on). Nothing else is retried.
@@ -214,7 +214,14 @@ function finish(w, r) {
 // (whether host h has the memory for `need` more: its available memory less what its jobs started lately may still take)
 function pending(h) {
   let p = 0;
-  for (const w of h.workers) if (w.job && (w.heavy || Date.now() - w.job.start < pendingMs)) p += w.reserve;
+  for (const w of h.workers) {
+    if (!w.job) continue;
+    const t = Date.now() - w.job.start;
+    // (a heavy job grows over its run: what it may still take falls as its last run's time passes, since what it has
+    // taken so far is already out of the available memory)
+    if (w.heavy) p += w.reserve * Math.max(0.25, 1 - t / (times[w.job.key] ?? 300_000));
+    else if (t < pendingMs) p += w.reserve;
+  }
   return p;
 }
 const fits = (h, need) => h.live === 0 || h.avail() - pending(h) >= freeFloor + need;
