@@ -73,7 +73,9 @@ const notOptimizations = {
   speed: ['ASK_HINTS', 'ELEMS_MEMO', 'ENGINE_WORKERS', 'IMPLS_MEMO', 'IMPORT_CACHE', 'PARALLEL_LOWERING', 'REACH_WORKERS', 'READ_DEDUP',
     'REINTERPRET_INDEX', 'SHARED_IMPL', 'SHARED_PURE', 'STOREIDX', 'WILD_JOIN', 'HASHSEQ', 'ESCAPE_AT_FREEZE', 'EARLY_STOPS', 'CLONE_PREDICT',
     // (the engine's queue order: the same fixed point, but for where a range is widened)
-    'FRESH_FIRST'],
+    'FRESH_FIRST',
+    // (the same answers sooner: a refusal known for any arguments, a copy made only when needed, a Bottom implementation asked first)
+    'PURE_ENTRY_CHECK', 'LAZY_ARGS', 'BOTTOM_IMPL'],
   // measurements and diagnoses, not modes
   measurement: ['CANON', 'MEM_SYNC', 'METHOD_THUNKS', 'NONNULL_INLINE', 'SYNCHRONIZED', 'TAKE_IN'],
   // features, modes and correctness fixes whose switch gives back the old, less complete behaviour
@@ -86,7 +88,7 @@ const notOptimizations = {
     'ACCESSOR_PROPERTIES', 'HELPER_MISS_RESUME', 'LOWERED_CONSTRUCTED', 'LATE_WITH_BOXES', 'REFUSED_PREINIT_RESUME', 'ARG_COPY_UNWIND',
     'HOLDS_CALLS', 'REFLECT_CANON', 'REFLECT_INVOKER_GATE', 'CTOR_ARITY', 'FORMAT_LOWERING', 'TYPED_HOLES', 'UTF8_DECODER_IDIOM',
     // (facts withheld for soundness: the switch brings the unsound fact back, so it is itself the break)
-    'DELEGATE_BASE_FIELDS', 'ATTRIBUTE_FIELDS', 'REPLACED_RETURNS', 'REPLACED_SLOTS', 'THUNK_ARGS', 'CANON_SLOTS'],
+    'DELEGATE_BASE_FIELDS', 'ATTRIBUTE_FIELDS', 'REPLACED_RETURNS', 'REPLACED_SLOTS', 'THUNK_ARGS', 'CANON_SLOTS', 'MODE_READ'],
 };
 const kindOf = (k) => Object.entries(notOptimizations).find(([, l]) => l.includes(k))?.[0] ?? 'optimization';
 
