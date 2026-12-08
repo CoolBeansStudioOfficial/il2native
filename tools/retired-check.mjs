@@ -12,7 +12,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
 
 // the retired compiler's projects and test runner, and the IL front end's old separate command line (the C# programs
-// of tests/Conformance, tests/Load and tests/selfhost/csc stay: they are programs to compile, not the compiler)
+// of tests/selfhost/csc stay: they are programs to compile, not the compiler)
 const retiredPaths = [
   /^src\/Cs2Wasm/i, /^tests\/Cs2Wasm/i, /^tests\/Il2Wasm\.Tests\//, /^src\/Il2Wasm\.IL\.Cli\//,
 ];

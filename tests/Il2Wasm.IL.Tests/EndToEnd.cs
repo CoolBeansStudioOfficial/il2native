@@ -285,6 +285,9 @@ static class EndToEnd
                     }
                 }
                 Il2Wasm.IL.Memory.OwnerFacts.Last = null;
+                // ("// size-limit: n": the shipped module is smaller than n bytes; SPEC 11.1.5's size goal for hello)
+                if (!s_checked && lines.FirstOrDefault(l => l.StartsWith("// size-limit: ")) is { } sizeLine)
+                    c.True($"{name}: the module ({wasm.Length} B) is below {sizeLine[15..].Trim()} B", wasm.Length < int.Parse(sizeLine[15..].Trim()));
                 // ("// idiom: on|off": the console idiom (Lower/ConsoleIdiom.cs) is applied, or not, to this program)
                 if (!Il2Wasm.IL.Lower.ConsoleIdiom.Off && lines.FirstOrDefault(l => l.StartsWith("// idiom: ")) is { } il && il[10..].Trim().Split(' ')[0] is var want and ("on" or "off"))
                     c.Eq($"{name}: the console idiom is {want}", Il2Wasm.IL.Lower.ConsoleIdiom.Applied ? "on" : "off", want);
