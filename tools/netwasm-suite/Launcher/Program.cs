@@ -1,6 +1,6 @@
 // Starts one oracle process with Windows' fault dialogs off: SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
 // | SEM_NOOPENFILEERRORBOX) here, which the child inherits (it is started without CREATE_DEFAULT_ERROR_MODE). The case
-// program itself stays free of P/Invoke, so the IL il2wasm compiles is the IL .NET ran. The child shares this
+// program itself stays free of P/Invoke, so the IL il2native compiles is the IL .NET ran. The child shares this
 // process's standard streams; its exit code is this process's. The console's code pages are UTF-8 (65001), which the
 // child's Console encodings follow (.NET on Windows takes GetConsoleOutputCP even when the stream is redirected): the
 // target's console is UTF-8, and a program that prints "é" prints its UTF-8 bytes there, not the OEM code page's.

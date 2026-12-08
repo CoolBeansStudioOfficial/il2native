@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The command line: il2native <project | main assembly> -o <module> [options] (Program.cs). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>il2native</AssemblyName>
+    <PackageId>Il2Native.Cli</PackageId>
+    <!-- (the compiler holds a heap of several gigabytes on a large program; the server collector marks it on every core) -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Il2Native/IL/Il2Native.IL.csproj" />
+  </ItemGroup>
+</Project>

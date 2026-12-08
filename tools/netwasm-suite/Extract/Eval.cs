@@ -11,7 +11,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Il2Wasm.NetWasmSuite;
+namespace Il2Native.NetWasmSuite;
 
 sealed class Unsupported(string why) : Exception(why);
 

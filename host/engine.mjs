@@ -8,7 +8,7 @@ import { httpImports, ioShared } from './http.mjs';
  * parent's Process.ExitCode reads it as -532462766), elsewhere SIGABRT's (128 + 6: .NET reports the exception, then aborts). */
 export const UnhandledExitCode = process.platform === 'win32' ? 0xE0434352 | 0 : 134;
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
-// Reference implementation of the engine imports il2wasm's library calls (module "il2wasm").
+// Reference implementation of the engine imports il2native's library calls (module "il2native").
 // An embedder (Bazoodle's engine) supplies the same functions; this one is used by the tests.
 //
 //   write(ptr, len)                        console output, UTF-16
@@ -20,7 +20,7 @@ const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 //   thread_spawn(sp, tls, id, arg, bg) -> i32 start a worker instance at __thread_entry (threadImports)
 //   processor_count() -> i32               cores for the thread pool
 //   main_can_block() -> i32                1 the main thread may wait; 0 it must not, and the host's loop drives a module with one thread:
-//   schedule_timer(ms), schedule_work()    call the export il2wasm_timers after ms (replacing the call asked before) / il2wasm_work soon
+//   schedule_timer(ms), schedule_work()    call the export il2native_timers after ms (replacing the call asked before) / il2native_work soon
 //   main_async(), main_finished(code)      an async Main returned at once / its task has ended with this exit code
 //                                          (out.loop: the host's event loop, host/run.mjs --no-block; Boundary/EventLoop.cs)
 
@@ -58,7 +58,7 @@ function readName(bytes, pos) {
   return s;
 }
 
-/** Reads il2wasm's custom sections: frame names per function index, and the code-offset line table. What a stack
+/** Reads il2native's custom sections: frame names per function index, and the code-offset line table. What a stack
  * needs is found when it is asked for: a name is decoded when a frame with it is shown (a large module has a hundred
  * thousand, a stack some tens), and the tables are numbers in typed arrays. A program's first throw pays for this. */
 /** Writes all of s to the file descriptor. writeSync on a pipe the reader has not drained (a test runner reading a long
@@ -91,7 +91,7 @@ export function debugInfo(module) {
   // frames: a bit per function index, set for .NET frames; strings; a name made of strings for some functions
   let fb = null, visibleAt = 0, count = 0;
   const strStart = [], strs = [], shapeAt = new Map(), lenders = new Set();
-  for (const sec of WebAssembly.Module.customSections(module, 'il2wasm.frames')) {
+  for (const sec of WebAssembly.Module.customSections(module, 'il2native.frames')) {
     const b = unpackSection(new Uint8Array(sec)), p = { i: 0 };
     fb = b;
     count = readU32(b, p);
@@ -137,7 +137,7 @@ export function debugInfo(module) {
   const readLines = () => {
     const files = [];
     let offs = new Int32Array(0), fileOf = new Int32Array(0), lineOf = new Int32Array(0), n = 0;
-    for (const sec of WebAssembly.Module.customSections(module, 'il2wasm.lines')) {
+    for (const sec of WebAssembly.Module.customSections(module, 'il2native.lines')) {
       const b = new Uint8Array(sec), p = { i: 0 };
       const nf = readU32(b, p);
       for (let k = 0; k < nf; k++) files.push(readName(b, p));
@@ -165,7 +165,7 @@ export function debugInfo(module) {
   let ib = null, scopeParent = new Int32Array(0), scopeName = new Int32Array(0), scopeFile = new Int32Array(0), scopeLine = new Int32Array(0);
   let inlineOff = new Int32Array(0), inlineScope = new Int32Array(0);
   const inNameStart = [], inNames = [], inFileStart = [], inFiles = [];
-  for (const sec of WebAssembly.Module.customSections(module, 'il2wasm.inline')) {
+  for (const sec of WebAssembly.Module.customSections(module, 'il2native.inline')) {
     const b = unpackSection(new Uint8Array(sec)), p = { i: 0 };
     ib = b;
     for (let k = readU32(b, p); k > 0; k--) { inNameStart.push(p.i); skipName(b, p); }
@@ -220,20 +220,20 @@ export function debugInfo(module) {
   };
 }
 
-/** The ABI versions this host understands (the module's il2wasm.version section, src/Il2Wasm/IL/Lower/Sections.cs). */
+/** The ABI versions this host understands (the module's il2native.version section, src/Il2Native/IL/Lower/Sections.cs). */
 export const abiVersions = [1];
 
 /** Refuses a module built for an ABI this host does not understand; a module with no version section is taken as is. */
 export function checkAbi(module) {
-  const s = WebAssembly.Module.customSections(module, 'il2wasm.version');
+  const s = WebAssembly.Module.customSections(module, 'il2native.version');
   if (!s.length) return;
   const m = /^abi (\d+)$/m.exec(new TextDecoder().decode(s[0]));
-  if (!m || !abiVersions.includes(+m[1])) throw new Error(`this host understands il2wasm ABI ${abiVersions.join(', ')}; the module says: ${new TextDecoder().decode(s[0]).trim().replace(/\n/g, ', ')}`);
+  if (!m || !abiVersions.includes(+m[1])) throw new Error(`this host understands il2native ABI ${abiVersions.join(', ')}; the module says: ${new TextDecoder().decode(s[0]).trim().replace(/\n/g, ', ')}`);
 }
 
-export function il2wasmImports(module, getMemory, out) {
+export function il2nativeImports(module, getMemory, out) {
   checkAbi(module);
-  const loop = () => out.loop ?? (() => { throw new Error('il2wasm host: the module asks for the host\'s event loop, which only a host whose main thread must not block gives (host/run.mjs --no-block)'); })();
+  const loop = () => out.loop ?? (() => { throw new Error('il2native host: the module asks for the host\'s event loop, which only a host whose main thread must not block gives (host/run.mjs --no-block)'); })();
   // (the frame names and lines, read when a stack trace is first wanted: every thread's instance would pay for them)
   let infoCache = null;
   const info = { get frames() { return (infoCache ??= debugInfo(module)).frames; }, lineAt: (o) => (infoCache ??= debugInfo(module)).lineAt(o), framesAt: (i, o, w) => (infoCache ??= debugInfo(module)).framesAt(i, o, w), countAt: (i, o) => (infoCache ??= debugInfo(module)).countAt(i, o) };
@@ -247,8 +247,8 @@ export function il2wasmImports(module, getMemory, out) {
     for (let i = 0; i < len; i += 4096) s += String.fromCharCode.apply(null, u16.subarray(i, Math.min(len, i + 4096)));
     return s;
   };
-  // (IL2WASM_HOST_TIMES: how many stacks the module asked for, a throw's two included, and the time they took here)
-  const stats = process.env.IL2WASM_HOST_TIMES ? (globalThis.__il2wasmStackStats ??= { calls: 0, ms: 0 }) : null;
+  // (IL2NATIVE_HOST_TIMES: how many stacks the module asked for, a throw's two included, and the time they took here)
+  const stats = process.env.IL2NATIVE_HOST_TIMES ? (globalThis.__il2nativeStackStats ??= { calls: 0, ms: 0 }) : null;
   const visibleFrames = () => {
     if (!stats) return visibleFramesNow();
     const t0 = performance.now();
@@ -287,7 +287,7 @@ export function il2wasmImports(module, getMemory, out) {
     write: (ptr, len) => out.write(str(ptr, len)),
     write_utf8: (ptr, len) => out.write(utf8(ptr, len)),
     // the environment (name=value, each ended by a zero byte, UTF-8) and the command line (a string block), the
-    // process's: shared with the workers through globalThis.__il2wasmArgs
+    // process's: shared with the workers through globalThis.__il2nativeArgs
     env_block: (buf, size) => {
       // (TMPDIR as a path of this machine, "C:\Users\..\Temp" from a Windows shell that exports one, means nothing to a module that sees a
       // directory as "/": the module's temporary directory is "/tmp", which the file layer maps to this machine's own, host/fs.mjs; and its home
@@ -304,7 +304,7 @@ export function il2wasmImports(module, getMemory, out) {
       return bytes.length;
     },
     args_block: (buf, size) => {
-      const args = globalThis.__il2wasmArgs ?? [''];
+      const args = globalThis.__il2nativeArgs ?? [''];
       const chars = [args.length];
       for (const a of args) { chars.push(a.length); for (let i = 0; i < a.length; i++) chars.push(a.charCodeAt(i)); }
       if (buf && size >= chars.length) new Uint16Array(getMemory().buffer, buf >>> 0, chars.length).set(chars);
@@ -328,18 +328,18 @@ export function il2wasmImports(module, getMemory, out) {
     // Console.Clear (Natives/InternalCalls.cs: as Mono's browser runtime, the console's own clear)
     console_clear: () => console.clear(),
     // Mono's JavaScript interop (Natives/InternalCalls.cs): its JavaScript side is not implemented in this host
-    js_bind_import: () => { throw new Error('il2wasm host: [JSImport] (Mono\'s JavaScript interop) is not implemented'); },
-    js_invoke_import: () => { throw new Error('il2wasm host: [JSImport] (Mono\'s JavaScript interop) is not implemented'); },
-    js_invoke_function: () => { throw new Error('il2wasm host: Mono\'s JavaScript interop is not implemented'); },
-    js_cancel_promise: () => { throw new Error('il2wasm host: Mono\'s JavaScript interop is not implemented'); },
-    js_resolve_or_reject_promise: () => { throw new Error('il2wasm host: Mono\'s JavaScript interop is not implemented'); },
-    js_release_cs_owned_object: () => { throw new Error('il2wasm host: Mono\'s JavaScript interop is not implemented'); },
+    js_bind_import: () => { throw new Error('il2native host: [JSImport] (Mono\'s JavaScript interop) is not implemented'); },
+    js_invoke_import: () => { throw new Error('il2native host: [JSImport] (Mono\'s JavaScript interop) is not implemented'); },
+    js_invoke_function: () => { throw new Error('il2native host: Mono\'s JavaScript interop is not implemented'); },
+    js_cancel_promise: () => { throw new Error('il2native host: Mono\'s JavaScript interop is not implemented'); },
+    js_resolve_or_reject_promise: () => { throw new Error('il2native host: Mono\'s JavaScript interop is not implemented'); },
+    js_release_cs_owned_object: () => { throw new Error('il2native host: Mono\'s JavaScript interop is not implemented'); },
     random_seed: () => 12345,
     utc_offset_minutes: () => 0,
     capture_stack: (ptr, cap) => {
       const text = visibleFrames().map(f => `   at ${f.name}` + (f.loc ? ` in ${f.loc.file}:line ${f.loc.line}` : '')).join('\n');
-      // (IL2WASM_HOST_TIMES=2: each stack the module took, which is where it threw: what a run's exceptions are)
-      if (process.env.IL2WASM_HOST_TIMES === '2') writeSync(2, `[host] stack taken:\n${text.split('\n').slice(0, 12).join('\n')}\n`);
+      // (IL2NATIVE_HOST_TIMES=2: each stack the module took, which is where it threw: what a run's exceptions are)
+      if (process.env.IL2NATIVE_HOST_TIMES === '2') writeSync(2, `[host] stack taken:\n${text.split('\n').slice(0, 12).join('\n')}\n`);
       const n = Math.min(text.length, cap);
       const u16 = new Uint16Array(getMemory().buffer, ptr >>> 0, n);
       for (let i = 0; i < n; i++) u16[i] = text.charCodeAt(i);
@@ -356,16 +356,16 @@ export function threadImports(module, memory, out, onSpawn) {
   // the main thread makes the ring and the starter (at the first thread, or __prewarm); a worker has them from its start
   let spawner = null;
   const ring = () => {
-    if (!globalThis.__il2wasmRing) {
-      globalThis.__il2wasmRing = new SharedArrayBuffer((2 + RingSlots * 6) * 4);
-      spawner = new Worker(new URL('./spawner.mjs', import.meta.url), { workerData: { module, memory, fs: fsShared(), io: ioShared(), argv: globalThis.__il2wasmArgs, ring: globalThis.__il2wasmRing } });
+    if (!globalThis.__il2nativeRing) {
+      globalThis.__il2nativeRing = new SharedArrayBuffer((2 + RingSlots * 6) * 4);
+      spawner = new Worker(new URL('./spawner.mjs', import.meta.url), { workerData: { module, memory, fs: fsShared(), io: ioShared(), argv: globalThis.__il2nativeArgs, ring: globalThis.__il2nativeRing } });
       spawner.on('message', (m) => {
         if (m.unhandled) { process.stderr.write(m.unhandled); process.exit(UnhandledExitCode); }
         if (m.error) { process.stderr.write(m.error + '\n'); process.exit(4); }
       });
       spawner.unref();
     }
-    return new Int32Array(globalThis.__il2wasmRing);
+    return new Int32Array(globalThis.__il2nativeRing);
   };
   return {
     // (not an import: the host calls it once, before the program starts, when the module has threads: the starter and
@@ -374,7 +374,7 @@ export function threadImports(module, memory, out, onSpawn) {
     // (not an import: the host calls it when the program's entry returned; while threads that keep the process alive
     // run, the starter keeps it, as .NET's process lasts while a foreground thread runs)
     __mainReturned: () => {
-      if (!globalThis.__il2wasmRing) return;
+      if (!globalThis.__il2nativeRing) return;
       const c = ring();
       const watch = () => {
         for (;;) {
@@ -390,11 +390,11 @@ export function threadImports(module, memory, out, onSpawn) {
       };
       watch();
     },
-    // (IL2WASM_PROCESSORS: the cores the module is told it has)
-    processor_count: () => +(process.env.IL2WASM_PROCESSORS || availableParallelism()),
+    // (IL2NATIVE_PROCESSORS: the cores the module is told it has)
+    processor_count: () => +(process.env.IL2NATIVE_PROCESSORS || availableParallelism()),
     thread_spawn: (sp, tls, id, arg, background) => {
-      // (IL2WASM_TRACE_THREADS=2: with the stack of the module's code that started the thread)
-      if (process.env.IL2WASM_TRACE_THREADS) writeSync(2, `[thread_spawn id=${id} background=${background}]\n` + (process.env.IL2WASM_TRACE_THREADS === '2' ? new Error().stack + '\n' : ''));
+      // (IL2NATIVE_TRACE_THREADS=2: with the stack of the module's code that started the thread)
+      if (process.env.IL2NATIVE_TRACE_THREADS) writeSync(2, `[thread_spawn id=${id} background=${background}]\n` + (process.env.IL2NATIVE_TRACE_THREADS === '2' ? new Error().stack + '\n' : ''));
       onSpawn?.();
       const c = ring();
       if (!background) Atomics.add(c, 1, 1);

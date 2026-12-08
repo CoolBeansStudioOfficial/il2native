@@ -1,4 +1,4 @@
-/* A native library over il2wasm's small C library (native/libc), for tools/native.mjs libc: it allocates from the
+/* A native library over il2native's small C library (native/libc), for tools/native.mjs libc: it allocates from the
  * module's heap, copies, grows and compares, and the managed probe prints what comes back. */
 #include <string.h>
 #include <stdlib.h>

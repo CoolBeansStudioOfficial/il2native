@@ -1,7 +1,7 @@
 // What a module built by the IL front end is made of, and why each part is reached.
 //
 // usage: node tools/il-reach.mjs <reach file> <sizes file> [--top n] [--chain text] [--ns] [--types text]
-//   (IL2WASM_IL_REACH=<reach file> IL2WASM_SIZES_FILE=<sizes file> when compiling)
+//   (IL2NATIVE_IL_REACH=<reach file> IL2NATIVE_SIZES_FILE=<sizes file> when compiling)
 //   [--tree minBytes] (the first-reach tree from the roots, every subtree of at least minBytes, largest first)
 //   [--literals] (the literals and other data blobs by what asked for them: method code, or the compiler's generator)
 //

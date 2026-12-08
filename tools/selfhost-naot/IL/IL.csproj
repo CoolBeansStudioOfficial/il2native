@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- src/Il2Wasm/IL/Il2Wasm.IL.csproj (the front end) for net10.0: il2wasm-naot.csproj's NativeAOT-LLVM build. -->
+  <!-- src/Il2Native/IL/Il2Native.IL.csproj (the front end) for net10.0: il2native-naot.csproj's NativeAOT-LLVM build. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
-    <RootNamespace>Il2Wasm.IL</RootNamespace>
-    <AssemblyName>Il2Wasm.IL</AssemblyName>
+    <RootNamespace>Il2Native.IL</RootNamespace>
+    <AssemblyName>Il2Native.IL</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -12,8 +12,8 @@
     <EnableDefaultItems>false</EnableDefaultItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../../src/Il2Wasm/IL/**/*.cs" Exclude="../../../src/Il2Wasm/IL/obj/**;../../../src/Il2Wasm/IL/bin/**" />
-    <EmbeddedResource Include="../../../src/Il2Wasm/IL/TypeSystem/TypeSystem/Common/Properties/Resources.resx" LogicalName="Internal.TypeSystem.Strings.resources" />
+    <Compile Include="../../../src/Il2Native/IL/**/*.cs" Exclude="../../../src/Il2Native/IL/obj/**;../../../src/Il2Native/IL/bin/**" />
+    <EmbeddedResource Include="../../../src/Il2Native/IL/TypeSystem/TypeSystem/Common/Properties/Resources.resx" LogicalName="Internal.TypeSystem.Strings.resources" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
     <ProjectReference Include="../Compiler/Compiler.csproj" />
   </ItemGroup>

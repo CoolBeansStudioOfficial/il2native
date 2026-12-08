@@ -9,23 +9,23 @@
 // A build is  name=[@ref][,SWITCH=value ...][,+cold|+warm]
 //   @ref          the compiler of that commit (a git worktree under tests/out/compile-bench/trees, built once per
 //                 commit); no @ref: this tree
-//   SWITCH=value  compiler switches for that build's runs (IL2WASM_DATAFLOW=1, IL2WASM_CACHE=on, IL2WASM_PARALLEL=0, ...)
-//   +cold         a cached compile from an empty cache: a fresh IL2WASM_CACHE_DIR for every run (IL2WASM_CACHE=on unless given)
-//   +warm         a cached compile from a full cache: one untimed run fills the build's IL2WASM_CACHE_DIR, then the runs
+//   SWITCH=value  compiler switches for that build's runs (IL2NATIVE_DATAFLOW=1, IL2NATIVE_CACHE=on, IL2NATIVE_PARALLEL=0, ...)
+//   +cold         a cached compile from an empty cache: a fresh IL2NATIVE_CACHE_DIR for every run (IL2NATIVE_CACHE=on unless given)
+//   +warm         a cached compile from a full cache: one untimed run fills the build's IL2NATIVE_CACHE_DIR, then the runs
 // Default builds: main=@origin/main head=   (this tree against main).
 //
 // options:
-//   --programs hello,bench,package,self   what is compiled (default hello,bench,package). package: the il2wasm CLI on
+//   --programs hello,bench,package,self   what is compiled (default hello,bench,package). package: the il2native CLI on
 //                                 tests/Packages/PackagesProbe (a console project with a NuGet package, built once by
-//                                 dotnet build); self: the il2wasm CLI compiling itself (SELFHOST-IL.md), slow and over
+//                                 dotnet build); self: the il2native CLI compiling itself (SELFHOST-IL.md), slow and over
 //                                 10 GB, with a 12 GB heap cap unless --heap is given
 //   --env K=V                     a switch for every build (repeatable)
 //   --runs N                      timed runs per build and program (default 3)
 //   --json FILE                   the raw results (default tests/out/compile-bench/<UTC stamp>.json)
 //   --no-build                    this tree is not rebuilt first (a worktree is built only when it has no build yet)
-//   --framework DIR               the framework (default $IL2WASM_FRAMEWORK, else this tree's artifacts/framework); every
+//   --framework DIR               the framework (default $IL2NATIVE_FRAMEWORK, else this tree's artifacts/framework); every
 //                                 build compiles against the same framework, so only the compiler differs
-//   --self-input DLL              the assembly the self-build compiles (default: the first build's il2wasm.dll, so every
+//   --self-input DLL              the assembly the self-build compiles (default: the first build's il2native.dll, so every
 //                                 build does the same work)
 //   --heap HEX                    DOTNET_GCHeapHardLimit for the compiles (default 0x300000000, as SHIFT-1.md section 1.1;
 //                                 0xC00000000 for self)
@@ -35,11 +35,11 @@
 // Examples:
 //   node tools/compile-bench.mjs                                        # A/B of this tree against origin/main
 //   node tools/compile-bench.mjs --runs 1 main=@main                    # main's baseline alone
-//   node tools/compile-bench.mjs off=IL2WASM_CACHE=off cold=+cold warm=+warm
-//   node tools/compile-bench.mjs rounds= dataflow=IL2WASM_DATAFLOW=1
-//   node tools/compile-bench.mjs --programs self --runs 1 serial=IL2WASM_PARALLEL=0 parallel=IL2WASM_PARALLEL=1
+//   node tools/compile-bench.mjs off=IL2NATIVE_CACHE=off cold=+cold warm=+warm
+//   node tools/compile-bench.mjs rounds= dataflow=IL2NATIVE_DATAFLOW=1
+//   node tools/compile-bench.mjs --programs self --runs 1 serial=IL2NATIVE_PARALLEL=0 parallel=IL2NATIVE_PARALLEL=1
 //
-// What is measured. The compiles run with IL2WASM_IL_PHASES=1 and IL2WASM_IL_ROUNDS_TRACE=1. On Linux the process is
+// What is measured. The compiles run with IL2NATIVE_IL_PHASES=1 and IL2NATIVE_IL_ROUNDS_TRACE=1. On Linux the process is
 // started under a small Python wrapper (getrusage of the child: exact wall, user + system CPU and peak RSS); while it
 // runs, /proc/<pid> is sampled every 25 ms and at each phase line, which gives each phase its CPU time and the peak RSS
 // seen during it. Elsewhere only wall time and the compiler's own phase log are reported. hello and bench are compiled
@@ -76,7 +76,7 @@ const runs = +opt('--runs', '3');
 const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 const jsonPath = resolve(opt('--json', join(out, `${stamp}.json`)));
 const noBuild = flag('--no-build');
-const framework = resolve(opt('--framework', process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework')));
+const framework = resolve(opt('--framework', process.env.IL2NATIVE_FRAMEWORK ?? join(root, 'artifacts', 'framework')));
 let selfInput = opt('--self-input', null);
 const heapGiven = opt('--heap', process.env.DOTNET_GCHeapHardLimit ?? null);
 const heapFor = (p) => heapGiven ?? (p === 'self' ? '0xC00000000' : '0x300000000');
@@ -95,7 +95,7 @@ const builds = specs.map((s) => {
     else if (part.includes('=')) { const j = part.indexOf('='); b.env[part.slice(0, j)] = part.slice(j + 1); }
     else { console.error(`compile-bench: what is "${part}" in ${s}?`); process.exit(2); }
   }
-  if (b.cache && !b.env.IL2WASM_CACHE) b.env.IL2WASM_CACHE = 'on';
+  if (b.cache && !b.env.IL2NATIVE_CACHE) b.env.IL2NATIVE_CACHE = 'on';
   return b;
 });
 if (new Set(builds.map((b) => b.name)).size !== builds.length) { console.error('compile-bench: two builds have one name'); process.exit(2); }
@@ -103,11 +103,11 @@ if (new Set(builds.map((b) => b.name)).size !== builds.length) { console.error('
 // ---- the compilers: this tree, or a worktree per commit
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
 const dotnetBuild = (tree) => {
-  for (const proj of ['src/Il2Wasm.Cli', 'tests/Il2Wasm.IL.Tests'])
+  for (const proj of ['src/Il2Native.Cli', 'tests/Il2Native.IL.Tests'])
     execFileSync('dotnet', ['build', join(tree, proj), '-c', 'Release', '-v', 'q', '-nologo'], { stdio: ['ignore', 'ignore', 'inherit'] });
 };
-const testsDll = (tree) => join(tree, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Wasm.IL.Tests.dll');
-const cliDll = (tree) => join(tree, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', 'il2wasm.dll');
+const testsDll = (tree) => join(tree, 'tests', 'Il2Native.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Native.IL.Tests.dll');
+const cliDll = (tree) => join(tree, 'src', 'Il2Native.Cli', 'bin', 'Release', 'net11.0', 'il2native.dll');
 const builtTrees = new Map();
 for (const b of builds) {
   if (b.ref == null) {
@@ -180,7 +180,7 @@ function compileOnce(b, p, env) {
     const wasm = join(out, `${p}-${b.name}.wasm`);
     rmSync(wasm, { force: true });
     const [cmd, args] = command(b, p, wasm);
-    const fullEnv = { ...process.env, IL2WASM_FRAMEWORK: framework, DOTNET_GCHeapHardLimit: heapFor(p), IL2WASM_IL_PHASES: '1', IL2WASM_IL_ROUNDS_TRACE: '1', ...env };
+    const fullEnv = { ...process.env, IL2NATIVE_FRAMEWORK: framework, DOTNET_GCHeapHardLimit: heapFor(p), IL2NATIVE_IL_PHASES: '1', IL2NATIVE_IL_ROUNDS_TRACE: '1', ...env };
     const t0 = process.hrtime.bigint();
     const child = python ? spawn(python, ['-c', wrapper, cmd, ...args], { env: fullEnv, stdio: ['ignore', 'pipe', 'pipe'] })
       : spawn(cmd, args, { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -264,7 +264,7 @@ for (const p of programs) {
       rmSync(b.cacheDir, { recursive: true, force: true });
       if (b.cache === 'warm') {
         console.error(`${p} ${b.name}: filling the cache (untimed)`);
-        const fill = await compileOnce(b, p, { ...b.env, IL2WASM_CACHE_DIR: b.cacheDir });
+        const fill = await compileOnce(b, p, { ...b.env, IL2NATIVE_CACHE_DIR: b.cacheDir });
         if (fill.exit !== 0) { console.error(`${p} ${b.name}: the fill run failed (exit ${fill.exit})\n${fill.tail}`); process.exit(1); }
       }
     }
@@ -273,8 +273,8 @@ for (const p of programs) {
     for (let k = 0; k < builds.length; k++) {
       const b = builds[(k + r) % builds.length];
       const env = { ...b.env };
-      if (b.cache === 'cold') { const d = join(out, 'cache', `${b.name}-cold`); rmSync(d, { recursive: true, force: true }); env.IL2WASM_CACHE_DIR = d; }
-      else if (b.cache === 'warm') env.IL2WASM_CACHE_DIR = b.cacheDir;
+      if (b.cache === 'cold') { const d = join(out, 'cache', `${b.name}-cold`); rmSync(d, { recursive: true, force: true }); env.IL2NATIVE_CACHE_DIR = d; }
+      else if (b.cache === 'warm') env.IL2NATIVE_CACHE_DIR = b.cacheDir;
       const res = await compileOnce(b, p, env);
       results[p][b.name].push(res);
       const { g } = groups(res);

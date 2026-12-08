@@ -5,7 +5,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using Il2Wasm.Interop;
+using Il2Native.Interop;
 
 var doc = Dom.Document();
 var body = Dom.Body(doc);

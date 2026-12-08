@@ -6,8 +6,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <!-- a custom section the package supplies (src/Il2Wasm/IL/Lower/Sections.cs) -->
-    <EmbeddedResource Include="demo.section.txt" LogicalName="il2wasm.section:demo.section" />
+    <!-- a custom section the package supplies (src/Il2Native/IL/Lower/Sections.cs) -->
+    <EmbeddedResource Include="demo.section.txt" LogicalName="il2native.section:demo.section" />
     <None Include="page.imports.mjs" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="lib/$(TargetFramework)" />
   </ItemGroup>
 </Project>

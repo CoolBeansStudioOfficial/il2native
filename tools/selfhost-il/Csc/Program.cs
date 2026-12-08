@@ -1,4 +1,4 @@
-// il2wasm-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to]
+// il2native-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to]
 //             [-define:A;B] [-nullable:enable|disable|warnings|annotations] [-langversion:<v>] [-unsafe[+|-]] [-nowarn:1701;1702]
 //
 // Roslyn's C# compiler as the self-hosted toolchain runs it: the files are parsed (C# preview), bound against the
@@ -37,24 +37,24 @@ for (int i = 0; i < args.Length; i++)
             {
                 "enable" => NullableContextOptions.Enable, "disable" => NullableContextOptions.Disable,
                 "warnings" => NullableContextOptions.Warnings, "annotations" => NullableContextOptions.Annotations,
-                var v => throw new ArgumentException($"il2wasm-csc: unknown nullable context {v}"),
+                var v => throw new ArgumentException($"il2native-csc: unknown nullable context {v}"),
             };
             break;
         case var l when l.StartsWith("-langversion:"):
-            if (!LanguageVersionFacts.TryParse(l["-langversion:".Length..], out langVersion)) { Console.Error.WriteLine($"il2wasm-csc: unknown language version {l}"); return 2; }
+            if (!LanguageVersionFacts.TryParse(l["-langversion:".Length..], out langVersion)) { Console.Error.WriteLine($"il2native-csc: unknown language version {l}"); return 2; }
             break;
         case var w when w.StartsWith("-nowarn:"): nowarn.AddRange(w["-nowarn:".Length..].Split([';', ','], StringSplitOptions.RemoveEmptyEntries).Select(n => n.StartsWith("CS") ? n : "CS" + n.PadLeft(4, '0'))); break;
         case "-unsafe": case "-unsafe+": unsafeCode = true; break;
         case "-unsafe-": unsafeCode = false; break;
         default:
-            if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2wasm-csc: unknown option {args[i]}"); return 2; }
+            if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2native-csc: unknown option {args[i]}"); return 2; }
             files.Add(args[i]);
             break;
     }
 }
 if (files.Count == 0 || output == null)
 {
-    Console.Error.WriteLine("usage: il2wasm-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to] [-define:A;B] [-nullable:<context>] [-langversion:<v>] [-unsafe[+|-]] [-nowarn:<codes>]");
+    Console.Error.WriteLine("usage: il2native-csc <file.cs>... -r <reference.dll|dir>... -out <x.dll> [-target exe|library] [-pathmap from=to] [-define:A;B] [-nullable:<context>] [-langversion:<v>] [-unsafe[+|-]] [-nowarn:<codes>]");
     return 2;
 }
 var parse = new CSharpParseOptions(langVersion, preprocessorSymbols: defines);
@@ -80,7 +80,7 @@ foreach (var d in result.Diagnostics.OrderBy(d => d.Location.SourceSpan.Start))
     if (d.Severity == DiagnosticSeverity.Error) errors++;
     if (d.Severity >= DiagnosticSeverity.Warning) Console.Error.WriteLine(d.ToString());
 }
-if (!result.Success) { Console.Error.WriteLine($"il2wasm-csc: {errors} error(s)"); return 1; }
+if (!result.Success) { Console.Error.WriteLine($"il2native-csc: {errors} error(s)"); return 1; }
 File.WriteAllBytes(output, dll.ToArray());
 File.WriteAllBytes(pdb, pdbStream.ToArray());
 return 0;

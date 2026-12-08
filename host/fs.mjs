@@ -1,6 +1,6 @@
 // The host's file system for a module (SPEC section 8: every module gets files over its host's file system): the
-// il2wasm.fs_* imports System.Native's file functions call (src/Il2Wasm/Upstream/System.Private.CoreLib/Boundary/
-// Interop.Files.cs), with POSIX meaning. The module sees a directory of this machine as "/" (IL2WASM_FS_ROOT, else
+// il2native.fs_* imports System.Native's file functions call (src/Il2Native/Upstream/System.Private.CoreLib/Boundary/
+// Interop.Files.cs), with POSIX meaning. The module sees a directory of this machine as "/" (IL2NATIVE_FS_ROOT, else
 // the current directory); its working directory starts at "/", as in .NET's browser target. Failures are negative
 // PAL error codes (Interop.Error).
 import * as fs from 'node:fs';
@@ -18,10 +18,10 @@ const err = (e) => -(E[e?.code] ?? E.EIO);
 // code: Directory.EnumerateFileSystemEntries inside an async method): used flag, path length, the next entry's index, a generation, the path.
 const DIR_SLOTS = 256, DIR_SLOT = 16 + 4096;
 export function fsShared() {
-  return globalThis.__il2wasmFs ??= { pos: new SharedArrayBuffer(8 * 4096), cwd: new SharedArrayBuffer(4 + 4096), dirs: new SharedArrayBuffer(DIR_SLOTS * DIR_SLOT) };
+  return globalThis.__il2nativeFs ??= { pos: new SharedArrayBuffer(8 * 4096), cwd: new SharedArrayBuffer(4 + 4096), dirs: new SharedArrayBuffer(DIR_SLOTS * DIR_SLOT) };
 }
 
-export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? process.cwd()) {
+export function fsImports(getMemory, root = process.env.IL2NATIVE_FS_ROOT ?? process.cwd()) {
   const shared = fsShared();
   const posArr = new BigInt64Array(shared.pos);
   const cwdLen = new Int32Array(shared.cwd, 0, 1), cwdBytes = new Uint8Array(shared.cwd, 4);
@@ -35,10 +35,10 @@ export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? proce
   // a module path ("/a/b", or relative to its working directory) as a path of this machine, inside the root
   // ("/tmp" is the module's temporary directory (the TMPDIR the environment gives it, host/engine.mjs): this machine's own, unless the root has
   // a tmp directory of its own)
-  const tmpReal = process.env.IL2WASM_FS_NO_TMP === '1' || fs.existsSync(path.join(root, 'tmp')) ? null : os.tmpdir();
+  const tmpReal = process.env.IL2NATIVE_FS_NO_TMP === '1' || fs.existsSync(path.join(root, 'tmp')) ? null : os.tmpdir();
   // ("/home/user" is the module's home directory (the HOME the environment gives it, host/engine.mjs): a private directory under this machine's
   // temporary one, so a module never writes to the user's own, unless the root has a home directory of its own)
-  const homeReal = process.env.IL2WASM_FS_NO_TMP === '1' || fs.existsSync(path.join(root, 'home')) ? null : path.join(os.tmpdir(), 'il2wasm-home');
+  const homeReal = process.env.IL2NATIVE_FS_NO_TMP === '1' || fs.existsSync(path.join(root, 'home')) ? null : path.join(os.tmpdir(), 'il2native-home');
   const real = (p, len) => {
     const v = path.posix.resolve(getCwd(), str(p, len));
     const parts = v.split('/').filter(Boolean);
@@ -93,7 +93,7 @@ export function fsImports(getMemory, root = process.env.IL2WASM_FS_ROOT ?? proce
   const NT = (d) => d.isDirectory() ? 4 : d.isFile() ? 8 : d.isSymbolicLink() ? 10 : d.isFIFO() ? 1 : d.isCharacterDevice() ? 2 : d.isBlockDevice() ? 6 : d.isSocket() ? 12 : 0;
   const tryDo = (f) => { try { return f(); } catch (e) { return err(e); } };
   // (host/snapshot.mjs: what the module asks about and what it writes, when its state is to be kept; the main thread's)
-  const watch = globalThis.__il2wasmFsWatch;
+  const watch = globalThis.__il2nativeFsWatch;
   const reads = (r) => { watch?.read(r); return r; }, writes = (r) => { watch?.write(r); return r; };
   return {
     fs_open: (p, len, flags, mode) => tryDo(() => {

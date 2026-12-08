@@ -1,14 +1,14 @@
-/* il2wasm's small C library for native libraries shipped as WebAssembly side modules (docs/PACKAGES.md section 2).
+/* il2native's small C library for native libraries shipped as WebAssembly side modules (docs/PACKAGES.md section 2).
  * Freestanding: what a library such as libbrotli or libzstd needs of a C library, and nothing more. The allocator is
- * the module's own heap, reached through the host (il2wasm.alloc and il2wasm.free, host/natives.mjs): one heap, since
+ * the module's own heap, reached through the host (il2native.alloc and il2native.free, host/natives.mjs): one heap, since
  * the module owns the memory's growth. Memory operations are the wasm bulk-memory instructions (-mbulk-memory). */
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define IMPORT(name) __attribute__((import_module("il2wasm"), import_name(name)))
-IMPORT("alloc") extern void *il2wasm_alloc(size_t size);
-IMPORT("free") extern void il2wasm_free(void *p);
+#define IMPORT(name) __attribute__((import_module("il2native"), import_name(name)))
+IMPORT("alloc") extern void *il2native_alloc(size_t size);
+IMPORT("free") extern void il2native_free(void *p);
 
 /* ---- memory */
 
@@ -74,7 +74,7 @@ char *strdup(const char *s)
 void *malloc(size_t n)
 {
     if (n > 0x7FFFFFF0u) return 0;
-    char *p = il2wasm_alloc(n + 16);
+    char *p = il2native_alloc(n + 16);
     if (!p) return 0;
     *(size_t *)p = n;
     return p + 16;
@@ -89,7 +89,7 @@ void *calloc(size_t count, size_t size)
     return p;
 }
 
-void free(void *p) { if (p) il2wasm_free((char *)p - 16); }
+void free(void *p) { if (p) il2native_free((char *)p - 16); }
 
 void *realloc(void *p, size_t n)
 {

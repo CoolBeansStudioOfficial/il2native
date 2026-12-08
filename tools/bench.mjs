@@ -1,8 +1,8 @@
 // Speed, peak memory and size against NativeAOT (SPEC 1) on the same target: NativeAOT compiled to
-// WebAssembly (NativeAOT-LLVM, tools/bench-naot-wasm, linked by Emscripten) and il2wasm's module, both run in Node (V8).
+// WebAssembly (NativeAOT-LLVM, tools/bench-naot-wasm, linked by Emscripten) and il2native's module, both run in Node (V8).
 // Builds tools/bench with both, runs both, and prints the comparison. Run it after every change that can move speed:
 //   node tools/bench.mjs [--runs N] [--rebuild-aot] [--aot-dir dir] [--fw framework] [--no-build] [--json file]
-// il2wasm's side is the IL front end (tools/il-build.mjs), its switches from the environment.
+// il2native's side is the IL front end (tools/il-build.mjs), its switches from the environment.
 // NativeAOT's side needs the Emscripten SDK 3.1.56 (EMSDK, or C:/tools/emsdk).
 // Both sides run in Node (V8), as the tests do; the times are the best of five in-process repetitions (so the
 // engine's optimizing tier has the code), taken as the best over the runs, with the first repetition's beside it.
@@ -44,7 +44,7 @@ const codeSize = (file) => {
   return n;
 };
 
-// il2wasm: the IL front end (tools/il-build.mjs), with the compiler's switches from the environment
+// il2native: the IL front end (tools/il-build.mjs), with the compiler's switches from the environment
 const wasm = join(out, 'bench.wasm');
 const buildMs = args.includes('--no-build') ? 0 : ilBuild(root, { sources: [join(src, 'Programs.cs')], main: 'static class IlMain { static void Main() => Bench.RunAll(); }', out: wasm, fw: opt('--fw', undefined) });
 
@@ -71,7 +71,7 @@ for (let i = 0; i < runs; i++) {
   best(aot, parse(a.stdout));
   const pk = /peak_bytes=(\d+)/.exec(a.stdout);
   if (pk) aotPeak = Math.max(aotPeak, +pk[1]);
-  const w = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), wasm], { encoding: 'utf8', env: { ...process.env, IL2WASM_PRINT_MEMORY: '1' } });
+  const w = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), wasm], { encoding: 'utf8', env: { ...process.env, IL2NATIVE_PRINT_MEMORY: '1' } });
   if (w.status !== 0) { console.error(w.stdout, w.stderr); throw new Error('the module failed to run'); }
   best(mod, parse(w.stdout));
   const pg = /memory: (\d+) pages/.exec(w.stderr);
@@ -80,7 +80,7 @@ for (let i = 0; i < runs; i++) {
 
 const ms = (us) => (us / 1000).toFixed(1).padStart(9);
 let logSum = 0, n = 0, bad = 0;
-console.log('benchmark     NativeAOT wasm ms  il2wasm ms   ratio   il2wasm first ms');
+console.log('benchmark     NativeAOT wasm ms  il2native ms   ratio   il2native first ms');
 for (const k of Object.keys(aot)) {
   const a = aot[k], w = mod[k];
   if (!w) { console.log(`${k.padEnd(14)} ${ms(a.best)}      (no result from the module)`); bad++; continue; }
@@ -92,10 +92,10 @@ for (const k of Object.keys(aot)) {
 }
 const geo = n ? Math.exp(logSum / n) : 0;
 const mb = (b) => (b / 1048576).toFixed(1) + ' MB';
-console.log(`\ntime, geometric mean: il2wasm takes ${geo.toFixed(2)}x NativeAOT's (below 1 is faster)`);
-console.log(`peak memory (the module's linear memory): NativeAOT ${mb(aotPeak)}, il2wasm ${mb(wasmPeak)} (16 MB at least)`);
+console.log(`\ntime, geometric mean: il2native takes ${geo.toFixed(2)}x NativeAOT's (below 1 is faster)`);
+console.log(`peak memory (the module's linear memory): NativeAOT ${mb(aotPeak)}, il2native ${mb(wasmPeak)} (16 MB at least)`);
 const kb = (b) => (b / 1024).toFixed(1) + ' KB';
-console.log(`size (module without custom sections): NativeAOT ${kb(codeSize(aotWasm))} + ${kb(statSync(aotJs).size)} of JavaScript, il2wasm ${kb(codeSize(wasm))}; il2wasm build ${buildMs} ms`);
+console.log(`size (module without custom sections): NativeAOT ${kb(codeSize(aotWasm))} + ${kb(statSync(aotJs).size)} of JavaScript, il2native ${kb(codeSize(wasm))}; il2native build ${buildMs} ms`);
 const json = opt('--json', null);
-if (json) writeFileSync(json, JSON.stringify({ aot, il2wasm: mod, geomean: geo, aotPeak, wasmPeak, aotSize: codeSize(aotWasm), aotJsSize: statSync(aotJs).size, wasmSize: codeSize(wasm), buildMs }, null, 1));
+if (json) writeFileSync(json, JSON.stringify({ aot, il2native: mod, geomean: geo, aotPeak, wasmPeak, aotSize: codeSize(aotWasm), aotJsSize: statSync(aotJs).size, wasmSize: codeSize(wasm), buildMs }, null, 1));
 process.exit(bad ? 1 : 0);

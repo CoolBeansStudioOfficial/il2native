@@ -1,6 +1,6 @@
 // The native libraries of the framework directory (docs/PACKAGES.md section 2): C libraries the browser pack's managed
-// libraries P/Invoke that il2wasm serves as WebAssembly side modules, built here with Emscripten's clang (EMSDK, default
-// C:/tools/emsdk) and il2wasm's small C library (native/libc) by tools/native.mjs:
+// libraries P/Invoke that il2native serves as WebAssembly side modules, built here with Emscripten's clang (EMSDK, default
+// C:/tools/emsdk) and il2native's small C library (native/libc) by tools/native.mjs:
 //   libSystem.IO.Compression.Native.wasm: libbrotli (dotnet/runtime's src/native/external/brotli, MIT), whose entry points
 //   System.IO.Compression.Brotli imports (the deflate entry points are C#: Boundary/Natives/CompressionNative.cs).
 // Without Emscripten (or the sources, or node) the step is skipped with a warning: the framework keeps the pack's own
@@ -26,7 +26,7 @@ static class NativeLibs
 
     static bool Build1(string outDir)
     {
-        var root = Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 } fixedRoot ? fixedRoot : Build.SourcesRoot + "-extra";
+        var root = Environment.GetEnvironmentVariable("IL2NATIVE_RUNTIME_SOURCES") is { Length: > 0 } fixedRoot ? fixedRoot : Build.SourcesRoot + "-extra";
         try { Sources.EnsureDir(root, "src/native/external/brotli"); }
         catch (ToolException e) { Console.Error.WriteLine($"warning: libbrotli's sources are not available ({e.Message}): no {Wasm}; Brotli stays PlatformNotSupported"); return false; }
         var psi = new ProcessStartInfo("node") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };

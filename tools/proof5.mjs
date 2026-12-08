@@ -1,11 +1,11 @@
-// Proof 5 (SPEC section 13): a game made with stock Godot 4.7.2 .NET, its C# compiled by il2wasm and played in stock
+// Proof 5 (SPEC section 13): a game made with stock Godot 4.7.2 .NET, its C# compiled by il2native and played in stock
 // Godot's web export through a JavaScript bridge. The steps, each a command (tests/Godot/proof5_hello2d/README.md):
 //   node tools/proof5.mjs fetch              the stock .NET editor and the stock web export template from Godot's GitHub
 //                                            release (checked), and the engine's extension_api.json, into the cache
 //   node tools/proof5.mjs oracle [dir]       the game under the stock editor (.NET), headless: its engine-call logs
 //                                            (oracle-calls.txt and oracle-calls-panic.txt, default in
 //                                            tests/Godot/proof5_hello2d)
-//   node tools/proof5.mjs stub [--panic]     the game's project compiled by il2wasm (tests/out/proof5/game-net.wasm),
+//   node tools/proof5.mjs stub [--panic]     the game's project compiled by il2native (tests/out/proof5/game-net.wasm),
 //                                            run in Node on the bridge with the oracle's answers replayed; the calls
 //                                            must be the oracle's (--module m.wasm: no compile)
 //   node tools/proof5.mjs web                the web variant of the Godot project exported by the stock editor with the
@@ -16,8 +16,8 @@
 //   node tools/proof5.mjs serve [--port n]   the site for a browser; stays up
 //   node tools/proof5.mjs ci [--oracle]      fetch, (oracle and its logs compared with the committed ones,) web, stub
 //                                            and stub --panic on that module, check and check --panic: the whole proof
-// Environment: IL2WASM_GODOT_EDITOR (the stock editor's executable), IL2WASM_GODOT_TEMPLATES (the export templates'
-// directory), IL2WASM_GODOT_WEB_TEMPLATE (another web template archive), IL2WASM_CACHE, IL2WASM_BROWSER.
+// Environment: IL2NATIVE_GODOT_EDITOR (the stock editor's executable), IL2NATIVE_GODOT_TEMPLATES (the export templates'
+// directory), IL2NATIVE_GODOT_WEB_TEMPLATE (another web template archive), IL2NATIVE_CACHE, IL2NATIVE_BROWSER.
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -31,7 +31,7 @@ async function oracle(dir) {
   for (const [file, extra] of [['oracle-calls.txt', []], ['oracle-calls-panic.txt', ['--proof5-panic']]]) {
     const out = resolve(dir ?? project, file);
     const status = run(editor(), ['--headless', '--path', project, '--fixed-fps', String(frames), '--', '--proof5-drive', ...extra],
-      { env: { ...process.env, IL2WASM_CALL_LOG: out, IL2WASM_GODOT_API: api } });
+      { env: { ...process.env, IL2NATIVE_CALL_LOG: out, IL2NATIVE_GODOT_API: api } });
     console.log(`oracle: stock Godot exited ${status}; log at ${out}`);
     if (status !== 0) return 1;
   }
@@ -68,7 +68,7 @@ async function main() {
     const results = [];
     const step1 = async (name, f) => { console.log(`\n=== proof5 ci: ${name}`); const code = await f(); results.push([name, code]); if (code !== 0) { console.log(`=== proof5 ci: ${name} FAILED (${code})`); } return code; };
     if (await step1('fetch', () => fetchGodot([])) !== 0) process.exit(1);
-    process.env.IL2WASM_GODOT_EDITOR ??= editor();
+    process.env.IL2NATIVE_GODOT_EDITOR ??= editor();
     if (rest.includes('--oracle')) {
       // stock Godot on this machine must give the committed logs (they were recorded on Windows)
       await step1('oracle', async () => {

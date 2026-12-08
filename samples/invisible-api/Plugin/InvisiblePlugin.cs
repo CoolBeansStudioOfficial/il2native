@@ -1,4 +1,4 @@
-// The Invisible API's first slice as an il2wasm plugin against interface version 8 (the IL front
+// The Invisible API's first slice as an il2native plugin against interface version 8 (the IL front
 // end's: docs/PLUGINS.md). It reads a game written in plain C# (../Game/Arena.cs), compiled to IL, and turns it into a
 // server's view of it without changing the game:
 //
@@ -18,8 +18,8 @@
 //
 // Everything is registered from Run, before the compile: the program is compiled once, with its hooks.
 using System.Text;
-using Il2Wasm.IL.Ir;
-using Il2Wasm.IL.Plugins;
+using Il2Native.IL.Ir;
+using Il2Native.IL.Plugins;
 using Internal.TypeSystem;
 
 namespace InvisibleApi;

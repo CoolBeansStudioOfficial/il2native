@@ -1,4 +1,4 @@
-/* il2wasm's small C library: the math functions the native libraries need (libbrotli's log2). Deterministic: only
+/* il2native's small C library: the math functions the native libraries need (libbrotli's log2). Deterministic: only
  * IEEE operations, no table or host call, so every host gives the same bits. */
 #include <math.h>
 

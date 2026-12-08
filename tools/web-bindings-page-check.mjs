@@ -1,7 +1,7 @@
 // Web API bindings in a real browser (docs/WEB-BINDINGS.md): tests/Packages/WebBindingPage, whose [WebMember] and [JSBody]
 // P/Invokes name real members of the DOM, fetch and TextEncoder, is built with --no-threads and runs in Chromium on the page's
 // main thread (host/web/run-page.mjs: the page's event loop drives it), its generated web.glue.mjs loaded from beside the
-// module through il2wasm.hostimports. Its output must be the expected one (shipped and checked), and the DOM must show what
+// module through il2native.hostimports. Its output must be the expected one (shipped and checked), and the DOM must show what
 // the C# did. This is the glue against real browser objects and shared memory, which the fake web of
 // tools/web-bindings-check.mjs (Node) cannot be.
 //   node tools/web-bindings-page-check.mjs        (needs Playwright's Chromium: require('playwright'))
@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 import { serve } from '../host/web/server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
+const cli = join(root, 'src', 'Il2Native.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2native.exe' : 'il2native');
 const expected = `text: héllo 😀 (DIV)
 missing attribute: (null)
 no match: True

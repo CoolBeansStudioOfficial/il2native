@@ -1,4 +1,4 @@
-// A P/Invoke into a native library built with il2wasm's small C library (native/libc; tools/native.mjs libc).
+// A P/Invoke into a native library built with il2native's small C library (native/libc; tools/native.mjs libc).
 // The expected output is expected.txt (the values are the C code's, worked out by hand).
 using System;
 using System.Runtime.InteropServices;

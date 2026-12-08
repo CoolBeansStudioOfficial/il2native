@@ -1,7 +1,7 @@
 # Third-party notices
 
-il2wasm compiles other projects' sources into the modules it produces, and keeps changed copies of some of their files
-in this repository (`src/Il2Wasm/Upstream`). Their licences apply to those files and to what is built from them.
+il2native compiles other projects' sources into the modules it produces, and keeps changed copies of some of their files
+in this repository (`src/Il2Native/Upstream`). Their licences apply to those files and to what is built from them.
 
 | What | Where it is used | Licence |
 |---|---|---|

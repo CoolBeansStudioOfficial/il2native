@@ -1,15 +1,15 @@
-// Minimal engine for tests: creates the shared memory, supplies il2wasm's engine imports, logs boundary calls.
+// Minimal engine for tests: creates the shared memory, supplies il2native's engine imports, logs boundary calls.
 // usage: node host/run.mjs module.wasm [export=main] [--pages N] [--max-pages N] [--no-block] [-- program arguments...]
 // (the program's command line is the module's file name, then the arguments after --)
 // --no-block: the host of a browser page's main thread, emulated (host/README.md, "A page's main thread"): the main thread
-// must not block (main_can_block 0), and a module with one thread (il2wasm --no-threads) is driven by this host's event loop:
-// Main returns and the program lives on; its timers are setTimeout, its pool's work a setTimeout 0 that calls il2wasm_work,
-// its host operations' completions calls of il2wasm_host_complete, and a package's JavaScript may call its exports at any
+// must not block (main_can_block 0), and a module with one thread (il2native --no-threads) is driven by this host's event loop:
+// Main returns and the program lives on; its timers are setTimeout, its pool's work a setTimeout 0 that calls il2native_work,
+// its host operations' completions calls of il2native_host_complete, and a package's JavaScript may call its exports at any
 // time. The program ends when nothing is left to run (no timer, no work, no host operation pending: Node's loop is empty; once an
 // async Main has ended, a timer or host operation still pending no longer counts, as in .NET),
-// or at an unhandled exception; the end-of-run reports (IL2WASM_PRINT_LIVE, the heap check) are made then.
+// or at an unhandled exception; the end-of-run reports (IL2NATIVE_PRINT_LIVE, the heap check) are made then.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { il2wasmImports, threadImports, writeAll, UnhandledExitCode } from './engine.mjs';
+import { il2nativeImports, threadImports, writeAll, UnhandledExitCode } from './engine.mjs';
 import { startIo, hostDrivenCompletions } from './http.mjs';
 import { inlineNet, usesNet } from './io-core.mjs';
 import { openSnapshot } from './snapshot.mjs';
@@ -20,9 +20,9 @@ import { pathToFileURL } from 'node:url';
 const args = process.argv.slice(2);
 const file = args[0];
 let entry = 'main', pages = 256, maxPages = 16384, userMax = false, noBlock = false, shared = true;
-globalThis.__il2wasmArgs = [file];
+globalThis.__il2nativeArgs = [file];
 for (let i = 1; i < args.length; i++) {
-  if (args[i] === '--') { globalThis.__il2wasmArgs.push(...args.slice(i + 1)); break; }
+  if (args[i] === '--') { globalThis.__il2nativeArgs.push(...args.slice(i + 1)); break; }
   if (args[i] === '--pages') pages = +args[++i];
   else if (args[i] === '--max-pages') { maxPages = +args[++i]; userMax = true; }
   else if (args[i] === '--no-block') noBlock = true;
@@ -57,15 +57,15 @@ const tModule = performance.now();
     p.i = end;
   }
 }
-// IL2WASM_SNAPSHOT=<file>: the module's state kept from one process to the next (host/snapshot.mjs)
-const snapshot = process.env.IL2WASM_SNAPSHOT ? openSnapshot(process.env.IL2WASM_SNAPSHOT, bytes, globalThis.__il2wasmArgs.slice(1)) : null;
+// IL2NATIVE_SNAPSHOT=<file>: the module's state kept from one process to the next (host/snapshot.mjs)
+const snapshot = process.env.IL2NATIVE_SNAPSHOT ? openSnapshot(process.env.IL2NATIVE_SNAPSHOT, bytes, globalThis.__il2nativeArgs.slice(1)) : null;
 let threadsStarted = false, httpUsed = false;
 // (shared memory for a module with threads; a module that runs no thread may declare unshared memory, and gets it)
 const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared });
 let buf = '';
 let reported = false; // (an exception was reported: a trap that follows is the instance ending itself, as FailFast and a finalizer's exception end it)
 const flush = () => { if (buf) { writeAll(1, buf); buf = ''; } };
-let threaded = process.env.IL2WASM_UNBUFFERED === "1"; // once a worker exists (or IL2WASM_UNBUFFERED=1), output is written through at once so it interleaves in order
+let threaded = process.env.IL2NATIVE_UNBUFFERED === "1"; // once a worker exists (or IL2NATIVE_UNBUFFERED=1), output is written through at once so it interleaves in order
 // (--no-block, set below: through at once too, as a package's JavaScript writes its own and calls the module from its own loop)
 // (the host's event loop, --no-block: the export calls it makes run one at a time from Node's loop, never inside a call into
 // the module; after an unhandled exception it makes none, as the process would have ended)
@@ -74,8 +74,8 @@ const callExport = (name, ...a) => { if (ended) return; try { instance.exports[n
 const out = {
   mainCanBlock: !noBlock, // (a Node process: its main thread may wait; --no-block: a page's may not)
   loop: noBlock ? {
-    scheduleTimer: (ms) => { if (hostTimer) clearTimeout(hostTimer); hostTimer = setTimeout(() => { hostTimer = null; callExport('il2wasm_timers'); }, ms); if (mainDone) hostTimer.unref(); },
-    scheduleWork: () => { setTimeout(() => callExport('il2wasm_work'), 0); },
+    scheduleTimer: (ms) => { if (hostTimer) clearTimeout(hostTimer); hostTimer = setTimeout(() => { hostTimer = null; callExport('il2native_timers'); }, ms); if (mainDone) hostTimer.unref(); },
+    scheduleWork: () => { setTimeout(() => callExport('il2native_work'), 0); },
     mainAsync: () => { mainPending = true; },
     mainFinished: (code) => { mainPending = false; mainDone = true; hostTimer?.unref(); /* (once the async Main has ended a timer does not keep the process alive, as in .NET: e.g. HttpClient's timeout, whose host timer stays set after its token source is disposed) */ if (code !== 0 && process.exitCode === undefined) process.exitCode = code; },
   } : undefined,
@@ -90,7 +90,7 @@ const out = {
 };
 if (noBlock) threaded = true;
 const spawned = () => { threadsStarted = true; if (!threaded) { flush(); threaded = true; } };
-const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out, spawned) } };
+const imports = { env: { memory }, il2native: { ...il2nativeImports(module, () => memory, out), ...threadImports(module, memory, out, spawned) } };
 // the native libraries the module links (host/natives.mjs), from the module's directory
 Object.assign(imports, linkNatives(module, memory, (f) => readFileSync(join(dirname(file), f))));
 // the host imports the program's packages declare, with the JavaScript they carried (host/natives.mjs)
@@ -103,56 +103,56 @@ for (const imp of WebAssembly.Module.imports(module)) {
   imports[imp.module][imp.name] = (...a) => { buf += `[engine] ${imp.module}.${imp.name}(${a.join(', ')})\n`; return 0; };
 }
 // (a module with threads: a worker is made ready now, so its first thread starts at once)
-if (WebAssembly.Module.exports(module).some((x) => x.name === '__thread_entry')) imports.il2wasm.__prewarm();
+if (WebAssembly.Module.exports(module).some((x) => x.name === '__thread_entry')) imports.il2native.__prewarm();
 // the network (host/io-core.mjs): on shared memory in the I/O worker, which reads and writes the module's memory itself (with
 // --no-block its completions come through the host's loop); a module on unshared memory runs the handlers on this thread,
-// as a page's main thread does (io-core.mjs's inlineNet; web/il2wasm-web.mjs's pageNet), which needs the host's loop
+// as a page's main thread does (io-core.mjs's inlineNet; web/il2native-web.mjs's pageNet), which needs the host's loop
 // (--no-block): a module that blocks this thread could never see its fetch settle
 if (shared) {
   startIo(module, memory);
-  if (noBlock) hostDrivenCompletions(imports.il2wasm, (op, result, length) => callExport('il2wasm_host_complete', op, result, length), () => ended, () => mainDone);
+  if (noBlock) hostDrivenCompletions(imports.il2native, (op, result, length) => callExport('il2native_host_complete', op, result, length), () => ended, () => mainDone);
 } else if (usesNet(module)) {
-  if (noBlock) Object.assign(imports.il2wasm, inlineNet(() => memory, { deliver: (op, result, length) => callExport('il2wasm_host_complete', op, result, length), warn: (t) => process.stderr.write(t + '\n') }).imports);
-  else for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_') || k.startsWith('ws_') || k.startsWith('host_completion')) imports.il2wasm[k] = () => { throw new Error('il2wasm host: the network of a module on unshared memory needs the host\'s event loop: run it with --no-block'); };
+  if (noBlock) Object.assign(imports.il2native, inlineNet(() => memory, { deliver: (op, result, length) => callExport('il2native_host_complete', op, result, length), warn: (t) => process.stderr.write(t + '\n') }).imports);
+  else for (const k of Object.keys(imports.il2native)) if (k.startsWith('http_') || k.startsWith('ws_') || k.startsWith('host_completion')) imports.il2native[k] = () => { throw new Error('il2native host: the network of a module on unshared memory needs the host\'s event loop: run it with --no-block'); };
 }
-if (snapshot) for (const k of Object.keys(imports.il2wasm)) if (k.startsWith('http_') || k.startsWith('ws_')) { const f = imports.il2wasm[k]; imports.il2wasm[k] = (...a) => { httpUsed = true; return f(...a); }; }
+if (snapshot) for (const k of Object.keys(imports.il2native)) if (k.startsWith('http_') || k.startsWith('ws_')) { const f = imports.il2native[k]; imports.il2native[k] = (...a) => { httpUsed = true; return f(...a); }; }
 const t0 = performance.now();
 instance = new WebAssembly.Instance(module, imports);
 // (the libraries' allocator is the module's, and a package's JavaScript calls the exports: host/natives.mjs; --no-block, once the
 // program has ended at an unhandled exception those calls do nothing, as the page's host would have ended the instance)
 bindNatives(noBlock ? Object.fromEntries(Object.entries(instance.exports).map(([k, v]) => [k, typeof v === 'function' ? (...a) => (ended ? undefined : v(...a)) : v])) : instance.exports);
-// (a module built by the IL front end with IL2WASM_COUNT_RC=1, Lower/RcStats.cs: its count sites' table written at
-// exit, however the program ends: to IL2WASM_RCSTATS_OUT as JSON for tools/il-rcstats.mjs; with IL2WASM_RCSTATS_PRINT=1
+// (a module built by the IL front end with IL2NATIVE_COUNT_RC=1, Lower/RcStats.cs: its count sites' table written at
+// exit, however the program ends: to IL2NATIVE_RCSTATS_OUT as JSON for tools/il-rcstats.mjs; with IL2NATIVE_RCSTATS_PRINT=1
 // a summary on stderr; nothing otherwise, as the test harnesses read stderr)
-if (instance.exports.il2wasm_rcstats) process.on('exit', () => {
-  const x = instance.exports, n = x.il2wasm_rcstats_sites(), at = x.il2wasm_rcstats();
+if (instance.exports.il2native_rcstats) process.on('exit', () => {
+  const x = instance.exports, n = x.il2native_rcstats_sites(), at = x.il2native_rcstats();
   const hist = Array.from(new BigInt64Array(memory.buffer, at, 18), Number), entered = { retain: hist[16], release: hist[17] };
   const t = new BigInt64Array(memory.buffer, at + 256, 3 * n), sites = [];
   for (let i = 0; i < n; i++) if (t[3 * i] !== 0n) sites.push([i, Number(t[3 * i]), Number(t[3 * i + 1]), Number(t[3 * i + 2])]);
   let live = null;
-  if (x.il2wasm_rcstats_live) {
-    const k = x.il2wasm_rcstats_live_slots(), l = new BigInt64Array(memory.buffer, x.il2wasm_rcstats_live(), k);
+  if (x.il2native_rcstats_live) {
+    const k = x.il2native_rcstats_live_slots(), l = new BigInt64Array(memory.buffer, x.il2native_rcstats_live(), k);
     live = [];
     for (let i = 0; i < k; i++) if (l[i] !== 0n) live.push([i, Number(l[i])]);
   }
-  const out = process.env.IL2WASM_RCSTATS_OUT;
+  const out = process.env.IL2NATIVE_RCSTATS_OUT;
   if (out) writeFileSync(out, JSON.stringify({ version: 1, sites: n, buckets: { retain: hist.slice(0, 7), release: hist.slice(8, 15) }, entered, counts: sites, live }));
-  else if (process.env.IL2WASM_RCSTATS_PRINT === "1") {
+  else if (process.env.IL2NATIVE_RCSTATS_PRINT === "1") {
     let r = 0, rl = 0;
     for (let i = 0; i < 7; i++) { r += hist[i]; rl += hist[8 + i]; }
-    process.stderr.write(`[rcstats] ${r} retains, ${rl} releases run at ${sites.length} of ${n} sites (IL2WASM_RCSTATS_OUT=file for tools/il-rcstats.mjs)${r !== entered.retain || rl !== entered.release ? `; but ${entered.retain} and ${entered.release} entered the functions` : ''}\n`);
+    process.stderr.write(`[rcstats] ${r} retains, ${rl} releases run at ${sites.length} of ${n} sites (IL2NATIVE_RCSTATS_OUT=file for tools/il-rcstats.mjs)${r !== entered.retain || rl !== entered.release ? `; but ${entered.retain} and ${entered.release} entered the functions` : ''}\n`);
   }
 });
 const restored = snapshot?.restore(instance, memory) ?? false;
 if (!restored) instance.exports.init();
-if (process.env.IL2WASM_HOST_TIMES) process.stderr.write(`[host] node up and the file read ${tRead.toFixed(0)} ms, the module made ${(tModule - tRead).toFixed(0)} ms, instantiate and ${restored ? 'the snapshot put back' : 'init'} ${(performance.now() - t0).toFixed(0)} ms (since start ${performance.now().toFixed(0)} ms)
+if (process.env.IL2NATIVE_HOST_TIMES) process.stderr.write(`[host] node up and the file read ${tRead.toFixed(0)} ms, the module made ${(tModule - tRead).toFixed(0)} ms, instantiate and ${restored ? 'the snapshot put back' : 'init'} ${(performance.now() - t0).toFixed(0)} ms (since start ${performance.now().toFixed(0)} ms)
 `);
 const fn = instance.exports[entry];
 if (!fn) { console.error(`no export '${entry}'`); process.exit(2); }
 let r, failed = true;
-// IL2WASM_REPEAT=n (a measurement): the entry called n times in this instance, each call's time on stderr: what an
+// IL2NATIVE_REPEAT=n (a measurement): the entry called n times in this instance, each call's time on stderr: what an
 // embedder that keeps a module (a compiler) instantiated pays for a later call
-for (let n = +(process.env.IL2WASM_REPEAT || 1), i = 1; i <= n; i++) {
+for (let n = +(process.env.IL2NATIVE_REPEAT || 1), i = 1; i <= n; i++) {
   const t = performance.now();
   failed = true;
   try { r = fn(); failed = false; }
@@ -174,7 +174,7 @@ if (entry === 'main' && !failed && !mainPending && typeof r === 'number' && r !=
 const tReturned = performance.now();
 if (snapshot && entry === 'main' && !noBlock) snapshot.save(instance, memory, { result: r, failed: failed || process.exitCode !== undefined, threads: threadsStarted, io: httpUsed });
 // (the process lasts while a thread that is not a background one runs, as in .NET)
-imports.il2wasm.__mainReturned?.();
+imports.il2native.__mainReturned?.();
 // (--no-block: the program lives on until Node's loop is empty; the reports below are made then)
 if (noBlock) process.once('beforeExit', () => {
   if (mainPending && !ended) process.stderr.write(`[host] the async Main's task had not ended when nothing was left to run\n`);
@@ -183,43 +183,43 @@ if (noBlock) process.once('beforeExit', () => {
 });
 else await finish();
 async function finish() {
-if (process.env.IL2WASM_HOST_TIMES) { process.stderr.write(`[host] memory ${(memory.buffer.byteLength / 1048576).toFixed(0)} MB (its largest: a memory never shrinks)\n`); process.stderr.write(`[host] ${entry} returned at ${tReturned.toFixed(0)} ms${globalThis.__il2wasmStackStats ? `; ${globalThis.__il2wasmStackStats.calls} stacks asked for, ${globalThis.__il2wasmStackStats.ms.toFixed(0)} ms` : ''}
+if (process.env.IL2NATIVE_HOST_TIMES) { process.stderr.write(`[host] memory ${(memory.buffer.byteLength / 1048576).toFixed(0)} MB (its largest: a memory never shrinks)\n`); process.stderr.write(`[host] ${entry} returned at ${tReturned.toFixed(0)} ms${globalThis.__il2nativeStackStats ? `; ${globalThis.__il2nativeStackStats.calls} stacks asked for, ${globalThis.__il2nativeStackStats.ms.toFixed(0)} ms` : ''}
 `); process.on('exit', () => process.stderr.write(`[host] exit at ${performance.now().toFixed(0)} ms
 `)); }
-if (instance.exports.il2wasm_rc_counts) { // (a module built with IL2WASM_COUNT_RC=1; IL2WASM_RC_NAMES: its sites file)
-  const at = instance.exports.il2wasm_rc_counts(), v = new BigInt64Array(memory.buffer, at, 3);
+if (instance.exports.il2native_rc_counts) { // (a module built with IL2NATIVE_COUNT_RC=1; IL2NATIVE_RC_NAMES: its sites file)
+  const at = instance.exports.il2native_rc_counts(), v = new BigInt64Array(memory.buffer, at, 3);
   process.stderr.write(`[host] count operations run: ${v[0]} retains, ${v[1]} releases
 `);
   // the dynamic measure (section 4.1): calls of retain and release run, against two for every reference value pushed
-  if (instance.exports.il2wasm_rc_sites && process.env.IL2WASM_RC_NAMES) {
-    const names = (await import('node:fs')).readFileSync(process.env.IL2WASM_RC_NAMES, 'utf8').split('\n');
-    const c = new BigInt64Array(memory.buffer, instance.exports.il2wasm_rc_sites() + 8, names.length);
+  if (instance.exports.il2native_rc_sites && process.env.IL2NATIVE_RC_NAMES) {
+    const names = (await import('node:fs')).readFileSync(process.env.IL2NATIVE_RC_NAMES, 'utf8').split('\n');
+    const c = new BigInt64Array(memory.buffer, instance.exports.il2native_rc_sites() + 8, names.length);
     let calls = 0n; names.forEach((n, i) => { if (n.startsWith('retain ') || n.startsWith('release ')) calls += c[i]; });
     const base = 2n * v[2];
     process.stderr.write(`[host] count calls run: ${calls} against ${base} for counting every reference value pushed (${v[2]} values): ${base > 0n ? (100 - Number(calls * 10000n / base) / 100).toFixed(1) : '0'}% removed (dynamic); ${v[0] + v[1]} of the calls changed a count (the others were of null or of an immortal object): ${base > 0n ? (100 - Number((v[0] + v[1]) * 10000n / base) / 100).toFixed(1) : '0'}% removed (dynamic, counts changed)
 `);
   }
-  if (process.env.IL2WASM_RC_NAMES && instance.exports.il2wasm_rc_sites) {
-    const names = (await import('node:fs')).readFileSync(process.env.IL2WASM_RC_NAMES, 'utf8').split('\n');
-    const c = new BigInt64Array(memory.buffer, instance.exports.il2wasm_rc_sites() + 8, names.length);
-    const top = names.map((n, i) => [n, c[i]]).filter((x) => x[1] > 0n).sort((x, y) => (y[1] > x[1] ? 1 : -1)).slice(0, +(process.env.IL2WASM_COUNT_RC_TOP ?? 30));
+  if (process.env.IL2NATIVE_RC_NAMES && instance.exports.il2native_rc_sites) {
+    const names = (await import('node:fs')).readFileSync(process.env.IL2NATIVE_RC_NAMES, 'utf8').split('\n');
+    const c = new BigInt64Array(memory.buffer, instance.exports.il2native_rc_sites() + 8, names.length);
+    const top = names.map((n, i) => [n, c[i]]).filter((x) => x[1] > 0n).sort((x, y) => (y[1] > x[1] ? 1 : -1)).slice(0, +(process.env.IL2NATIVE_COUNT_RC_TOP ?? 30));
     for (const [n, k] of top) process.stderr.write(`${String(k).padStart(10)}  ${n}
 `);
   }
 }
-// (a module built with IL2WASM_MEMSTATS=1: where its heap's memory is, at its last growth and now)
-if (instance.exports.il2wasm_memstats) { try { instance.exports.il2wasm_memstats(); } finally { flush(); } }
-// (a module built with IL2WASM_DROP_STATS=1: the check at the drop's totals)
-if (instance.exports.il2wasm_dropstats) { try { instance.exports.il2wasm_dropstats(); } finally { flush(); } }
-if (r !== undefined && process.env.IL2WASM_PRINT_RESULT) console.log(`=> ${r}`);
-if (process.env.IL2WASM_PRINT_MEMORY) console.error(`memory: ${memory.buffer.byteLength / 65536} pages`);
-// (IL2WASM_PRINT_LIVE=1, a module with the il2wasm_live export: the blocks its allocator still holds, a leak check)
-// (IL2WASM_PRINT_LIVE_TYPES=1 too: the objects left per type id, "live-types: id:n,...", before the total)
-if (process.env.IL2WASM_PRINT_LIVE_TYPES && instance.exports.il2wasm_live_types) {
-  const n = instance.exports.il2wasm_live_types_n(), t = new Int32Array(memory.buffer, instance.exports.il2wasm_live_types(), n);
+// (a module built with IL2NATIVE_MEMSTATS=1: where its heap's memory is, at its last growth and now)
+if (instance.exports.il2native_memstats) { try { instance.exports.il2native_memstats(); } finally { flush(); } }
+// (a module built with IL2NATIVE_DROP_STATS=1: the check at the drop's totals)
+if (instance.exports.il2native_dropstats) { try { instance.exports.il2native_dropstats(); } finally { flush(); } }
+if (r !== undefined && process.env.IL2NATIVE_PRINT_RESULT) console.log(`=> ${r}`);
+if (process.env.IL2NATIVE_PRINT_MEMORY) console.error(`memory: ${memory.buffer.byteLength / 65536} pages`);
+// (IL2NATIVE_PRINT_LIVE=1, a module with the il2native_live export: the blocks its allocator still holds, a leak check)
+// (IL2NATIVE_PRINT_LIVE_TYPES=1 too: the objects left per type id, "live-types: id:n,...", before the total)
+if (process.env.IL2NATIVE_PRINT_LIVE_TYPES && instance.exports.il2native_live_types) {
+  const n = instance.exports.il2native_live_types_n(), t = new Int32Array(memory.buffer, instance.exports.il2native_live_types(), n);
   const parts = [];
   for (let i = 0; i < n; i++) if (t[i] !== 0) parts.push(`${i}:${t[i]}`);
   console.error(`live-types: ${parts.join(',')}`);
 }
-if (process.env.IL2WASM_PRINT_LIVE && instance.exports.il2wasm_live) console.error(`live: ${instance.exports.il2wasm_live()}`);
+if (process.env.IL2NATIVE_PRINT_LIVE && instance.exports.il2native_live) console.error(`live: ${instance.exports.il2native_live()}`);
 }

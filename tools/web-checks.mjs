@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tests = join(root, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'Il2Wasm.IL.Tests.exe' : 'Il2Wasm.IL.Tests');
+const tests = join(root, 'tests', 'Il2Native.IL.Tests', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'Il2Native.IL.Tests.exe' : 'Il2Native.IL.Tests');
 const failed = [];
 
 function run(name, file, args, env) {
@@ -30,12 +30,12 @@ function run(name, file, args, env) {
 for (const check of ['host-imports-check', 'page-check', 'web-bindings-check', 'web-bindings-page-check'])
   run(check, process.execPath, [join(root, 'tools', `${check}.mjs`)]);
 
-const dir = mkdtempSync(join(tmpdir(), 'il2wasm-web-checks-'));
-const programs = join(root, 'tests', 'Il2Wasm.IL.Tests', 'FrameworkPrograms');
+const dir = mkdtempSync(join(tmpdir(), 'il2native-web-checks-'));
+const programs = join(root, 'tests', 'Il2Native.IL.Tests', 'FrameworkPrograms');
 const framework = join(root, 'artifacts', 'framework');
 const modules = [
   ['f240_http_client', 'f240.wasm', {}],
-  ['f240_http_client', 'f240-one-thread.wasm', { IL2WASM_NO_THREADS: '1' }],
+  ['f240_http_client', 'f240-one-thread.wasm', { IL2NATIVE_NO_THREADS: '1' }],
   ['f241_websocket_client', 'f241.wasm', {}],
 ];
 let built = true;

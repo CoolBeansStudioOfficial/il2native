@@ -1,6 +1,6 @@
 // Preloaded into the Node process that runs NativeAOT's WebAssembly build (node -r peak.cjs bench-naot.js): prints the
-// module's linear memory at exit, the same measure tools/bench.mjs takes of il2wasm's module (a memory never shrinks).
-// Some builds end the process without Node's exit event (NativeAOT-LLVM's build of il2wasm: neither 'exit' nor
+// module's linear memory at exit, the same measure tools/bench.mjs takes of il2native's module (a memory never shrinks).
+// Some builds end the process without Node's exit event (NativeAOT-LLVM's build of il2native: neither 'exit' nor
 // process.reallyExit is seen): with PEAK_FILE set, the size is also written to that file each time it has grown
 // (sampled every 20 ms), so the file holds the peak however the process ends.
 const { writeFileSync } = require('node:fs');

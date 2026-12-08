@@ -11,7 +11,7 @@ import { UnhandledExitCode } from '../host/engine.mjs'; // (the exit code of a p
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
+const cli = join(root, 'src', 'Il2Native.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2native.exe' : 'il2native');
 const expected = 'title: héllo from C#\nadd 42\nevent 3\nevent 4\nevents 7\nmissing: DllNotFoundException\n';
 // (the page variant: built with --no-threads, run as on a page's main thread, host/run.mjs --no-block -- page: an export the host
 // calls from its own loop completes a TaskCompletionSource an async method awaits after Main has returned; later the host calls the export
@@ -24,9 +24,9 @@ for (const checked of [false, true]) {
   const c = spawnSync(cli, [join(root, 'tests', 'Packages', 'HostImportProbe'), '-o', out, ...(checked ? ['--checked'] : [])], { encoding: 'utf8' });
   if (c.status !== 0) { console.error(c.stdout, c.stderr); process.exit(1); }
   // the diagnostic for the library with no WASM build (SPEC 6.4, 8): id, the probe's source line, the library
-  if (!/Program\.cs\(\d+,\d+\): warning IL2W1001: P\/Invoke into 'nosuchlib'/.test(c.stderr)) { console.error('no IL2W1001 diagnostic at the source line:\n' + c.stderr); bad++; }
+  if (!/Program\.cs\(\d+,\d+\): warning IL2N1001: P\/Invoke into 'nosuchlib'/.test(c.stderr)) { console.error('no IL2N1001 diagnostic at the source line:\n' + c.stderr); bad++; }
   // the build notice for a blocking wait on the main thread (SPEC 4.5)
-  if (!/Program\.cs\(\d+,\d+\): info IL2W4001: Thread\.Sleep blocks/.test(c.stderr)) { console.error('no IL2W4001 notice:\n' + c.stderr); bad++; }
+  if (!/Program\.cs\(\d+,\d+\): info IL2N4001: Thread\.Sleep blocks/.test(c.stderr)) { console.error('no IL2N4001 notice:\n' + c.stderr); bad++; }
   // the source map beside the module (SPEC 6.3)
   const map = JSON.parse(readFileSync(out + '.map', 'utf8'));
   if (map.version !== 3 || !map.sources.some((f) => f.endsWith('HostImportProbe/Program.cs')) || map.mappings.length < 8) { console.error('source map:', JSON.stringify(map).slice(0, 300)); bad++; }
@@ -37,7 +37,7 @@ for (const checked of [false, true]) {
   const mod = new WebAssembly.Module(readFileSync(out));
   const section = (n) => WebAssembly.Module.customSections(mod, n).map((b) => new TextDecoder().decode(b));
   if (section('demo.section').join() !== 'from HostImportLib') { console.error('demo.section:', section('demo.section')); bad++; }
-  if (!/^il2wasm \S+\nabi 1\n$/.test(section('il2wasm.version').join())) { console.error('il2wasm.version:', section('il2wasm.version')); bad++; }
+  if (!/^il2native \S+\nabi 1\n$/.test(section('il2native.version').join())) { console.error('il2native.version:', section('il2native.version')); bad++; }
   const ok = r.status === 0 && got === expected;
   console.log(`${checked ? 'checked' : 'shipped'}: ${ok ? 'pass' : 'FAIL'}`);
   if (!ok) { bad++; console.log(got, r.stderr); }
@@ -47,7 +47,7 @@ for (const checked of [false, true]) {
   const c = spawnSync(cli, [join(root, 'tests', 'Packages', 'HostImportProbe'), '-o', out, '--no-threads', ...(checked ? ['--checked'] : [])], { encoding: 'utf8' });
   if (c.status !== 0) { console.error(c.stdout, c.stderr); process.exit(1); }
   const exportsOf = WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(out))).map((e) => e.name);
-  for (const x of ['il2wasm_timers', 'il2wasm_work', 'il2wasm_host_complete', 'page_later']) if (!exportsOf.includes(x)) { console.error(`page: no export ${x}`); bad++; }
+  for (const x of ['il2native_timers', 'il2native_work', 'il2native_host_complete', 'page_later']) if (!exportsOf.includes(x)) { console.error(`page: no export ${x}`); bad++; }
   const r = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), out, '--no-block', '--', 'page'], { encoding: 'utf8' });
   const got = r.stdout.replace(/\r\n/g, '\n');
   const ok = (r.status >>> 0) === (UnhandledExitCode >>> 0) && got === expectedPage && r.stderr.startsWith(pageError) && !/event after main 17/.test(got);

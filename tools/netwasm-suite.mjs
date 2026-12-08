@@ -1,11 +1,11 @@
-// NetWasm's test suite run against il2wasm, with .NET as the oracle (SPEC 13).
+// NetWasm's test suite run against il2native, with .NET as the oracle (SPEC 13).
 //
 // NetWasm's main compiler suite (tests/NetWasm.Compiler.Tests) is under the NetWasm Community License, so none of it is
 // ever copied into this repository: this harness fetches a pinned NetWasm commit into a cache outside the repository,
 // extracts each differential case there into a standalone net11.0 console project (tools/netwasm-suite/Extract: the
 // case's sources, unchanged, and a generated Main that calls its entry point over its inputs and prints every
 // observation), runs each project under .NET to record the expected output (never NetWasm's stored expectations), then
-// compiles the same project's IL with il2wasm and runs the module under host/run.mjs, comparing byte for byte, checked
+// compiles the same project's IL with il2native and runs the module under host/run.mjs, comparing byte for byte, checked
 // and as shipped, optionally under load. The open-source programs of eng/open-source-suts (MIT) are read from the same
 // checkout.
 //
@@ -17,13 +17,13 @@
 //   build      dotnet build every case (Release, the oracle's runtime identifier)
 //   oracle     run each built case under .NET --runs times (default 3); record the expected output and flag the
 //              cases whose output differs between runs (unstable)
-//   run        compile each case with il2wasm (--compile) and run the module (--run); compare with the oracle
+//   run        compile each case with il2native (--compile) and run the module (--run); compare with the oracle
 //   report     print the totals and failures from the last run; write report.json
 //   all        fetch, extract, setup, build, oracle, run (if a compiler is given), report
 //   merge-oracle --from <oracle dir> --as <name>   take another machine's oracle records (the netwasm-oracle
 //                workflow's linux-x64 run, downloaded) as one more .NET answer: recorded under <name> where it differs
 // options:
-//   --cache <dir>       default %LOCALAPPDATA%/il2wasm/netwasm (or $IL2WASM_NETWASM_CACHE)
+//   --cache <dir>       default %LOCALAPPDATA%/il2native/netwasm (or $IL2NATIVE_NETWASM_CACHE)
 //   --commit <sha>      default the pinned commit below
 //   --checkout <dir>    use an existing checkout of that commit instead of fetching
 //   --filter <regex>    only the cases whose id matches
@@ -33,8 +33,8 @@
 //   --rid <rid>         the oracle's runtime identifier (default win-x86; win-x64 to compare 64-bit .NET; linux-x64 on
 //                       Linux, where the machine's own dotnet runs the cases)
 //   --timeout <s>       per process (default 120)
-//   --compile-timeout <s>  per il2wasm compile (default 600; the largest library cases take ~7 min on a desk, longer on a 4-core runner)
-//   --compile "<cmd>"   il2wasm's compile step ($IL2WASM_COMPILE), with {dll} {project} {casedir} {out} {mode} {stress} {checked}
+//   --compile-timeout <s>  per il2native compile (default 600; the largest library cases take ~7 min on a desk, longer on a 4-core runner)
+//   --compile "<cmd>"   il2native's compile step ($IL2NATIVE_COMPILE), with {dll} {project} {casedir} {out} {mode} {stress} {checked}
 //                       ("dotnet-standin": no compiler, the .NET build stands in for the module, to prove the plumbing)
 //   --run "<cmd>"       how a module runs (default "node host/run.mjs {out}")
 //   --modes <list>      checked,shipped (default both)
@@ -58,7 +58,7 @@ const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 && i +
 const flag = (name) => argv.includes(name);
 
 const commit = opt('--commit', PINNED);
-const cache = resolve(opt('--cache', process.env.IL2WASM_NETWASM_CACHE ?? join(process.env.LOCALAPPDATA ?? join(homedir(), '.cache'), 'il2wasm', 'netwasm')));
+const cache = resolve(opt('--cache', process.env.IL2NATIVE_NETWASM_CACHE ?? join(process.env.LOCALAPPDATA ?? join(homedir(), '.cache'), 'il2native', 'netwasm')));
 const checkout = resolve(opt('--checkout', join(cache, `checkout-${commit.slice(0, 12)}`)));
 const work = join(cache, `work-${commit.slice(0, 12)}`);
 const par = +opt('--par', Math.max(1, Math.floor(cpus().length / 2)));
@@ -67,7 +67,7 @@ const rid = opt('--rid', 'win-x86');
 const timeoutMs = +opt('--timeout', 120) * 1000;
 const compileTimeoutMs = +opt('--compile-timeout', 600) * 1000;
 const filter = opt('--filter') ? new RegExp(opt('--filter')) : null;
-const compileCmd = opt('--compile', process.env.IL2WASM_COMPILE);
+const compileCmd = opt('--compile', process.env.IL2NATIVE_COMPILE);
 // (the runner by its absolute path: a module runs in its case's directory, binDir, where host/run.mjs is not)
 const runCmd = opt('--run', `node ${join(root, 'host', 'run.mjs').split('\\').join('/')} {out}`);
 const modes = opt('--modes', 'checked,shipped').split(',');
@@ -171,9 +171,9 @@ async function extract() {
   const r = await run('dotnet', [join(proj, 'bin', 'Release', 'net11.0', 'Extract.dll'), '--checkout', checkout, '--work', work, '--commit', commit, '--shim', join(root, 'tools', 'netwasm-suite', 'Shim', 'TUnitShim.cs')], { timeout: 600_000 });
   process.stdout.write(r.stdout);
   if (r.code !== 0) { console.error(r.stderr); process.exit(1); }
-  // the build settings every case shares (the same for the .NET run and il2wasm's: one IL)
+  // the build settings every case shares (the same for the .NET run and il2native's: one IL)
   writeFileSync(join(work, 'Directory.Build.props'), `<Project>
-  <!-- generated by il2wasm's tools/netwasm-suite.mjs: the settings every case project shares -->
+  <!-- generated by il2native's tools/netwasm-suite.mjs: the settings every case project shares -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
@@ -187,7 +187,7 @@ async function extract() {
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <WarningLevel>0</WarningLevel>
     <NoWarn>$(NoWarn);CS8981;CS0618;CS0612;CS1998;CS8500;SYSLIB0050;SYSLIB0011;SYSLIB5005</NoWarn>
-    <RuntimeIdentifier Condition="'$(Il2WasmRid)' != ''">$(Il2WasmRid)</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(Il2NativeRid)' != ''">$(Il2NativeRid)</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -310,9 +310,9 @@ ${todo.map((c) => `    <CaseProject Include="cases/${c.dir}/case.csproj" />`).jo
 </Project>
 `);
   console.log(`building ${todo.length} cases (${rid}, ${config}, -m:${par})`);
-  const r = await run('dotnet', ['msbuild', all, '-restore', '-t:Build', `-p:Configuration=${config}`, `-m:${par}`, '-v:q', '-nologo', '-clp:NoSummary', `-p:Il2WasmRid=${rid}`, '-nodeReuse:false'], { cwd: work, timeout: 7_200_000 });
+  const r = await run('dotnet', ['msbuild', all, '-restore', '-t:Build', `-p:Configuration=${config}`, `-m:${par}`, '-v:q', '-nologo', '-clp:NoSummary', `-p:Il2NativeRid=${rid}`, '-nodeReuse:false'], { cwd: work, timeout: 7_200_000 });
   // (the second .NET's build: the same projects for its runtime identifier; a failure only costs the oracle its second answer)
-  if (secondRid) await run('dotnet', ['msbuild', all, '-restore', '-t:Build', `-p:Configuration=${config}`, `-m:${par}`, '-v:q', '-nologo', '-clp:NoSummary', `-p:Il2WasmRid=${secondRid}`, '-nodeReuse:false'], { cwd: work, timeout: 7_200_000 });
+  if (secondRid) await run('dotnet', ['msbuild', all, '-restore', '-t:Build', `-p:Configuration=${config}`, `-m:${par}`, '-v:q', '-nologo', '-clp:NoSummary', `-p:Il2NativeRid=${secondRid}`, '-nodeReuse:false'], { cwd: work, timeout: 7_200_000 });
   const errors = {};
   for (const line of (r.stdout + r.stderr).split(/\r?\n/)) {
     const m = / error [^:]*:.*\[(.*case\.csproj)[^\]]*\]$/.exec(line);
@@ -335,8 +335,8 @@ ${todo.map((c) => `    <CaseProject Include="cases/${c.dir}/case.csproj" />`).jo
 
 // (line endings compare as LF on both sides, as the IL tests' harness does: the oracle's .NET runs on Windows, whose Environment.NewLine is CRLF, and the target, wasm, is LF)
 const lf = (t) => t.replaceAll('\r\n', '\n');
-// (IL2WASM_MEMSTATS=1 at the compile: the module prints its heap report at exit, "memstats " lines, which are no part of what it prints)
-const noHeapLines = (t) => process.env.IL2WASM_MEMSTATS === '1' ? t.split('\n').filter((l) => !l.startsWith('memstats ')).join('\n') : t;
+// (IL2NATIVE_MEMSTATS=1 at the compile: the module prints its heap report at exit, "memstats " lines, which are no part of what it prints)
+const noHeapLines = (t) => process.env.IL2NATIVE_MEMSTATS === '1' ? t.split('\n').filter((l) => !l.startsWith('memstats ')).join('\n') : t;
 const observed = (r) => lf(r.timedOut ? `${noHeapLines(r.stdout)}timeout\n` : `${noHeapLines(r.stdout)}exit ${r.code}\n`);
 
 async function oracle(cases) {
@@ -375,10 +375,10 @@ async function oracle(cases) {
   });
 }
 
-// ---- run: il2wasm ----
+// ---- run: il2native ----
 
-async function runIl2wasm(cases) {
-  if (!compileCmd) { console.log('run: no compiler given (--compile or IL2WASM_COMPILE); skipped'); return; }
+async function runIl2native(cases) {
+  if (!compileCmd) { console.log('run: no compiler given (--compile or IL2NATIVE_COMPILE); skipped'); return; }
   // (a command without {stress} builds the collects-at-every-allocation cases without --gc-stress, and every one of them
   // then fails its GC.CollectionCount probe with 1: netwasm.yml did so until work/nw-gcroots)
   if (compileCmd !== 'dotnet-standin' && !compileCmd.includes('{stress}')) { console.error('run: the compile command has no {stress} (the collects-at-every-allocation cases need --gc-stress)'); process.exit(2); }
@@ -421,8 +421,8 @@ async function runIl2wasm(cases) {
     if (c.tags.includes('machine-state')) for (let k = 0; k < repeat; k++) rs.push(await runOnce());
     else rs = await Promise.all(Array.from({ length: repeat }, runOnce));
     const outs = rs.map(observed);
-    // (IL2WASM_MEMSTATS=1 at the compile: the module's heap report at exit, kept: the objects still live and their types, a leak audit)
-    const heap = process.env.IL2WASM_MEMSTATS === '1' ? memstatsOf(rs[0].stdout + '\n' + rs[0].stderr) : null;
+    // (IL2NATIVE_MEMSTATS=1 at the compile: the module's heap report at exit, kept: the objects still live and their types, a leak audit)
+    const heap = process.env.IL2NATIVE_MEMSTATS === '1' ? memstatsOf(rs[0].stdout + '\n' + rs[0].stderr) : null;
     const expectedLf = lf(o.expected);
     // (either .NET's answer: the oracle's own, or the second .NET's where that differs; every repeat the same one)
     const answers = [['', expectedLf], ...otherAnswers.filter((k) => o[k]).map((k) => [k, lf(o[k])])];
@@ -435,7 +435,7 @@ async function runIl2wasm(cases) {
   writeJson(join(work, 'results.json'), results);
 }
 
-/** The heap report a module built with IL2WASM_MEMSTATS=1 prints at exit: the objects live then, as a count and per type. */
+/** The heap report a module built with IL2NATIVE_MEMSTATS=1 prints at exit: the objects live then, as a count and per type. */
 function memstatsOf(stderr) {
   const all = (stderr ?? '').split(/\r?\n/);
   const lines = all.filter((l) => l.startsWith('memstats now '));
@@ -565,7 +565,7 @@ if (command === 'merge-oracle') {
     process.exit(2);
   }
   if (command === 'oracle' || command === 'all') await oracle(cases);
-  if (command === 'run' || command === 'all') await runIl2wasm(cases);
+  if (command === 'run' || command === 'all') await runIl2native(cases);
   if (['report', 'all', 'run', 'oracle'].includes(command)) {
     const rep = report(cases);
     if (command !== 'oracle' && Object.values(rep.totals.modes).some((m) => m.fail + m.compileFail + m.timeout > 0)) process.exitCode = 1;

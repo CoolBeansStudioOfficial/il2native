@@ -1,11 +1,11 @@
-// The threads scenes (tools/frames-threads) built by two or more il2wasm compilers (main and a branch, or one compiler
+// The threads scenes (tools/frames-threads) built by two or more il2native compilers (main and a branch, or one compiler
 // with and without switches), run in turn as tools/bench-ab.mjs does for the benchmarks: per scene and build the median,
 // worst frame and wall time, each the lowest over the rounds, the ratio to the first build, the ratio to the same
 // build's program without threads (the owner's "threads faster than no threads"), and every round's median and worst.
 // Beside every scene, the build's spinN and shift 3's frame target "worst <= spinN worst + 1 ms" (SHIFT-3.md 5).
 //   node tools/threads-ab.mjs [--rounds N] [--oversubscribe] [--no-build] [--js-young MB] [--json file] <name>=<source>[,SWITCH=1,...] ... [scene|group...]
 //   node tools/threads-ab.mjs --rounds 5 main=origin/main branch=.
-//   node tools/threads-ab.mjs on=. off=.,IL2WASM_NO_RC_FAST_PLAIN=1 shared lock4
+//   node tools/threads-ab.mjs on=. off=.,IL2NATIVE_NO_RC_FAST_PLAIN=1 shared lock4
 // <source>: empty or `.` is this checkout; a directory is that checkout; anything else is a git ref, checked out as a
 // worktree in tests/out/threads-ab/src-<name> and built there (the IL tests and the framework, once per commit). Each
 // build uses its own compiler, framework and host (host/run.mjs); every build compiles this checkout's scene sources, so
@@ -70,7 +70,7 @@ function prepare(dir, b) {
   if (noBuild) return;
   if (!isRoot && existsSync(marker) && readFileSync(marker, 'utf8') === head) return;
   console.error(`building ${b.name} (${dir === root ? 'this checkout' : `${b.source} at ${head.slice(0, 9)}`})...`);
-  execFileSync('dotnet', ['build', join(dir, 'tests', 'Il2Wasm.IL.Tests'), '-c', 'Release', '-v', 'q', '--nologo'], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] });
+  execFileSync('dotnet', ['build', join(dir, 'tests', 'Il2Native.IL.Tests'), '-c', 'Release', '-v', 'q', '--nologo'], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] });
   if (isRoot) return;
   execFileSync(process.execPath, [join(dir, 'tools', 'build-corelib.mjs')], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(marker), { recursive: true });
@@ -92,8 +92,8 @@ const built = new Map();
 for (const b of builds) {
   b.dir = checkout(b);
   if (!built.has(b.dir)) { prepare(b.dir, b); built.set(b.dir, true); }
-  const tests = join(b.dir, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Wasm.IL.Tests.dll');
-  const framework = b.dir === root ? (process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework')) : join(b.dir, 'artifacts', 'framework');
+  const tests = join(b.dir, 'tests', 'Il2Native.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Native.IL.Tests.dll');
+  const framework = b.dir === root ? (process.env.IL2NATIVE_FRAMEWORK ?? join(root, 'artifacts', 'framework')) : join(b.dir, 'artifacts', 'framework');
   if (!existsSync(join(framework, 'System.Private.CoreLib.dll'))) throw new Error(`no framework at ${framework}: node tools/build-corelib.mjs in ${b.dir}`);
   for (const [kind, cs] of [['single', singleCs], ['threads', threadsCs]]) {
     const wasm = join(out, `${kind}-${b.name}.wasm`), file = wasm.replace(/\.wasm$/, '.cs');

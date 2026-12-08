@@ -1,5 +1,5 @@
 # The NetWasm suite (tools/netwasm-suite.mjs) on GitHub's runners: the cases built and run under .NET (win-x86, with
-# win-x64 and linux-x64 as further answers) and compiled by this commit's il2wasm, split over 16 Windows runners.
+# win-x64 and linux-x64 as further answers) and compiled by this commit's il2native, split over 16 Windows runners.
 # Run it from the Actions tab or: gh workflow run netwasm.yml --ref <branch> -f filter=<regex> -f modes=shipped
 # A filtered run uses 2 runners, a full run 16 (GitHub Free runs ~20 jobs at once for everyone).
 # The cases are NetWasm's Community-licensed tests, fetched into the runner's temp directory, never into the repository.
@@ -66,7 +66,7 @@ jobs:
         run: |
           C="--cache $RUNNER_TEMP/nw --par 2 --shard ${{ matrix.shard }}/${{ strategy.job-total }}"
           F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
-          CLI="$(pwd -W)/src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll"; FW="$(pwd -W)/artifacts/framework"
+          CLI="$(pwd -W)/src/Il2Native.Cli/bin/Release/net11.0/il2native.dll"; FW="$(pwd -W)/artifacts/framework"
           node tools/netwasm-suite.mjs fetch $C
           node tools/netwasm-suite.mjs extract $C
           node tools/netwasm-suite.mjs setup $C

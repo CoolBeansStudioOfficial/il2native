@@ -1,13 +1,13 @@
 // A module's network (SPEC section 8: every module gets HTTP and WebSockets as .NET's browser target does): the
-// il2wasm.http_* imports of System.Net.Http's browser handler (src/Il2Wasm/Upstream/System.Net.Http/Boundary/
-// BrowserHttpInterop.cs) and the il2wasm.ws_* imports of System.Net.WebSockets.Client's browser WebSocket
-// (src/Il2Wasm/Upstream/System.Net.WebSockets.Client/Boundary/BrowserWebSocketInterop.cs), over the global fetch and
+// il2native.http_* imports of System.Net.Http's browser handler (src/Il2Native/Upstream/System.Net.Http/Boundary/
+// BrowserHttpInterop.cs) and the il2native.ws_* imports of System.Net.WebSockets.Client's browser WebSocket
+// (src/Il2Native/Upstream/System.Net.WebSockets.Client/Boundary/BrowserWebSocketInterop.cs), over the global fetch and
 // WebSocket. Plain JavaScript, for every host: Node (http.mjs, io.mjs) and the browser (web/io-worker.mjs, web/net.mjs).
 //
 // The handlers are ports of the browser runtime's own JavaScript (dotnet/runtime v11.0.0, src/mono/browser/runtime/
 // http.ts and web-socket.ts), so that what a program sees (states, errors and their messages, the order things settle
 // in) is what it sees under .NET in a browser. A promise of those is a host operation here: an id the module gave
-// (Il2Wasm.Runtime.HostOps), completed through `complete(op, result, message)`; a rejection's message is the error's
+// (Il2Native.Runtime.HostOps), completed through `complete(op, result, message)`; a rejection's message is the error's
 // toString(), as the browser runtime marshals a JSException. A JSImport that throws at once answers -(length + 1)
 // with the message in the error buffer it was given.
 //
@@ -18,7 +18,7 @@
 //   reads and writes the module's memory itself, `serveIo`). A completion goes into a shared ring; the module's pump
 //   thread (HostOps) takes them through host_next_completion.
 // - a module on a page's main thread, which may not block (`inlineNet`): the handlers run on the page itself, and each
-//   completion is handed to the module from the page's loop through the export il2wasm_host_complete (the host-driven
+//   completion is handed to the module from the page's loop through the export il2native_host_complete (the host-driven
 //   event loop of a build with one thread: Boundary/EventLoop.cs).
 //
 // The control block (Int32 words): [0] request count (the worker waits on it), [1] completions written,
@@ -38,7 +38,7 @@ export const IO = {
 export const IO_BYTES = 4 * (IO.SLOTS + IO.SLOT_WORDS * IO.SLOT_COUNT);
 
 /** Whether a module imports the network (and so needs an I/O worker). */
-export const usesNet = (module) => WebAssembly.Module.imports(module).some((i) => i.module === 'il2wasm' && (i.name === 'http_fetch' || i.name === 'ws_create'));
+export const usesNet = (module) => WebAssembly.Module.imports(module).some((i) => i.module === 'il2native' && (i.name === 'http_fetch' || i.name === 'ws_create'));
 
 // the import's name, its function, and whether its answer is the module's (else it returns nothing)
 const NET = [
@@ -137,7 +137,7 @@ export async function serveIo(memory, ctlBuffer, options = {}) {
       if (Atomics.load(c, at) !== 2) continue;
       const args = Array.from(c.subarray(at + 2, at + 14));
       let r = 0;
-      try { r = handlers[c[at + 1]](...args) | 0; } catch (e) { (options.error ?? console.error)(`il2wasm I/O: ${e && e.stack || e}`); }
+      try { r = handlers[c[at + 1]](...args) | 0; } catch (e) { (options.error ?? console.error)(`il2native I/O: ${e && e.stack || e}`); }
       c[at + 15] = r;
       Atomics.store(c, at, 3);
       Atomics.notify(c, at);
@@ -152,7 +152,7 @@ export async function serveIo(memory, ctlBuffer, options = {}) {
 /** The network on a page's main thread, which may not block: the handlers run inline, and each completion is handed
  * to the module from the page's own loop (never inside a call into the module), as the host-driven event loop takes
  * it (Boundary/HostOps.cs, EventLoop.cs): options.deliver(op, result, messageLength), normally a call of the export
- * il2wasm_host_complete; a failure's message is then read through host_completion_message. Without deliver the
+ * il2native_host_complete; a failure's message is then read through host_completion_message. Without deliver the
  * completions wait in a queue (take()). options: { warn, deliver }. Returns { imports, take() (the next completion
  * { op, result, message }, or undefined), pending() (how many are queued) }. */
 export function inlineNet(getMemory, options = {}) {
@@ -172,7 +172,7 @@ export function inlineNet(getMemory, options = {}) {
   }, options);
   const imports = netImports((fn, ...args) => handlers[fn](...args) | 0);
   // (no pump thread waits here: the completions come through the loop)
-  imports.host_next_completion = () => { throw new Error('il2wasm: host_next_completion on a thread that may not block (the completions come through the event loop)'); };
+  imports.host_next_completion = () => { throw new Error('il2native: host_next_completion on a thread that may not block (the completions come through the event loop)'); };
   imports.host_completion_message = (op, buf, len) => { const s = messages.get(op) ?? ''; messages.delete(op); writeChars(getMemory, s, buf, len); };
   return { imports, take: () => queue.shift(), pending: () => queue.length };
 }

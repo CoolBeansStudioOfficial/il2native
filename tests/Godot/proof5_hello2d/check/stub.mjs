@@ -1,36 +1,36 @@
 // Proof 5, the step before the engine (node tools/proof5.mjs stub [--module game.wasm] [--panic]): the game's project
-// compiled by il2wasm as it is (its assembly, stock GodotSharp from NuGet, Godot's source generators), run in Node on
+// compiled by il2native as it is (its assembly, stock GodotSharp from NuGet, Godot's source generators), run in Node on
 // host/godot-bridge.mjs with the oracle's log replayed (host/godot-replay.mjs). The module's engine calls must be the
 // oracle's, line for line.
 import { existsSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { root, project, outDir, api, run, frames } from './common.mjs';
-import { il2wasmImports, threadImports } from '../../../../host/engine.mjs';
+import { il2nativeImports, threadImports } from '../../../../host/engine.mjs';
 import { startIo } from '../../../../host/http.mjs';
-import { memoryLimits } from '../../../../host/web/il2wasm-web.mjs';
+import { memoryLimits } from '../../../../host/web/il2native-web.mjs';
 import { GodotBoundary, signatures, comparable } from '../../../../host/godot-bridge.mjs';
 import { ReplayBackend, ReplayMismatch, parseScene, playScene } from '../../../../host/godot-replay.mjs';
 
 export const ticks = 170; // (the driver's last tick: driver.gd)
 export const gameModule = join(outDir, 'game-net.wasm');
 export const abiFile = join(outDir, 'godot-abi.json');
-// (where `dotnet build` of the project in Release, as il2wasm builds it, writes the game's assembly and GodotSharp)
+// (where `dotnet build` of the project in Release, as il2native builds it, writes the game's assembly and GodotSharp)
 export const buildDir = join(project, '.godot', 'mono', 'temp', 'bin', 'Release');
 
 export function compilerExe() {
   for (const c of ['Release', 'Debug']) {
-    const p = join(root, 'src', 'Il2Wasm.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
+    const p = join(root, 'src', 'Il2Native.Cli', 'bin', c, 'net11.0', process.platform === 'win32' ? 'il2native.exe' : 'il2native');
     if (existsSync(p)) return p;
   }
-  throw new Error('no il2wasm: dotnet build il2wasm.sln -c Release');
+  throw new Error('no il2native: dotnet build il2native.sln -c Release');
 }
 
-/** The game's module: the project as `dotnet build` builds it (the oracle's logger left out: Il2WasmGame), compiled
- * by il2wasm; then the boundary's tables as the stock GodotSharp.dll of that build has them (tools/GodotAbi). */
+/** The game's module: the project as `dotnet build` builds it (the oracle's logger left out: Il2NativeGame), compiled
+ * by il2native; then the boundary's tables as the stock GodotSharp.dll of that build has them (tools/GodotAbi). */
 export function compileGame(out = gameModule) {
   const t0 = performance.now();
-  if (run(compilerExe(), [join(project, 'Proof5.csproj'), '-p:Il2WasmGame=true', '-o', out]) !== 0) throw new Error('il2wasm failed');
-  console.log(`game: compiled by il2wasm in ${((performance.now() - t0) / 1000).toFixed(1)} s: ${out} (${readFileSync(out).length.toLocaleString('en-US')} bytes)`);
+  if (run(compilerExe(), [join(project, 'Proof5.csproj'), '-p:Il2NativeGame=true', '-o', out]) !== 0) throw new Error('il2native failed');
+  console.log(`game: compiled by il2native in ${((performance.now() - t0) / 1000).toFixed(1)} s: ${out} (${readFileSync(out).length.toLocaleString('en-US')} bytes)`);
   writeAbi();
 }
 
@@ -72,7 +72,7 @@ export async function stub(args) {
   };
   const backend = new ReplayBackend(expected, parseScene(readFileSync(join(project, 'main.tscn'), 'utf8')), out);
   const bridge = new GodotBoundary(module, signatures(JSON.parse(readFileSync(api, 'utf8'))), backend, { log: (l) => lines.push(l) }, JSON.parse(readFileSync(abiFile, 'utf8')));
-  const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out, () => {}) } };
+  const imports = { env: { memory }, il2native: { ...il2nativeImports(module, () => memory, out), ...threadImports(module, memory, out, () => {}) } };
   startIo(module, memory);
   const instance = new WebAssembly.Instance(module, imports);
   instance.exports.init();

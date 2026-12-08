@@ -1,5 +1,5 @@
 // Builds a native library as a WebAssembly side module (docs/PACKAGES.md section 2) with Emscripten's clang from
-// EMSDK (default C:/tools/emsdk) and il2wasm's small C library (native/libc), the one a library such as libbrotli or
+// EMSDK (default C:/tools/emsdk) and il2native's small C library (native/libc), the one a library such as libbrotli or
 // libzstd links. Used by tools/native.mjs; usable on its own:
 //   import { sideModule } from './native-build.mjs';
 //   sideModule({ out: 'x.wasm', sources: ['x.c'], includes: ['inc'], defines: ['NDEBUG'] });
@@ -15,7 +15,7 @@ const exe = (n) => join(bin, process.platform === 'win32' ? n + '.exe' : n);
 export const hasClang = () => existsSync(exe('clang'));
 export const libc = join(root, 'native', 'libc');
 
-/** Compiles `sources` and il2wasm's libc into one side module at `out`; exports every non-hidden symbol
+/** Compiles `sources` and il2native's libc into one side module at `out`; exports every non-hidden symbol
  * (the libraries mark their entry points visible; -fvisibility=hidden keeps the rest private). */
 export function sideModule({ out, sources, includes = [], defines = [], flags = [] }) {
   if (!existsSync(exe('clang'))) throw new Error(`no clang at ${exe('clang')}: install Emscripten (EMSDK=${emsdk})`);

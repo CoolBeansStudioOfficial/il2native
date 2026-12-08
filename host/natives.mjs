@@ -1,12 +1,12 @@
-// The native libraries a module links (SPEC 8; src/Il2Wasm/IL/Lower/NativeLibraries.cs): each is a WebAssembly side
+// The native libraries a module links (SPEC 8; src/Il2Native/IL/Lower/NativeLibraries.cs): each is a WebAssembly side
 // module (dylink.0) on the module's own memory, at the place the compiler reserved for it. The module's
-// `il2wasm.natives` custom section has one line per library: name, file, memory base, stack low, stack high, table
+// `il2native.natives` custom section has one line per library: name, file, memory base, stack low, stack high, table
 // size. linkNatives instantiates each one before the module and gives the import object entries for them.
 // No Node or browser API is used here: the bytes come from the caller's read(file).
 
 /** The libraries a module links: [{ name, file, base, stackLow, stackHigh, tableSize }]. */
 export function nativeLibraries(module) {
-  const sections = WebAssembly.Module.customSections(module, 'il2wasm.natives');
+  const sections = WebAssembly.Module.customSections(module, 'il2native.natives');
   if (!sections.length) return [];
   return new TextDecoder().decode(sections[0]).split('\n').filter((l) => l).map((l) => {
     const [name, file, base, stackLow, stackHigh, tableSize] = l.split('\t');
@@ -15,12 +15,12 @@ export function nativeLibraries(module) {
 }
 
 // The module's exports, once it is instantiated (bindNatives): a library's malloc and free are the module's heap's
-// (the library imports il2wasm.alloc and il2wasm.free; the module exports il2wasm_native_alloc and il2wasm_native_free).
+// (the library imports il2native.alloc and il2native.free; the module exports il2native_native_alloc and il2native_native_free).
 let moduleExports = null;
 export function bindNatives(exports) { moduleExports = exports; }
 const heap = {
-  alloc: (n) => moduleExports.il2wasm_native_alloc(n),
-  free: (p) => moduleExports.il2wasm_native_free(p),
+  alloc: (n) => moduleExports.il2native_native_alloc(n),
+  free: (p) => moduleExports.il2native_native_free(p),
 };
 
 /** Instantiates each library the module links on memory (read(file) gives its bytes, as the module's directory
@@ -50,7 +50,7 @@ export function linkNatives(module, memory, read, { worker = false } = {}) {
       if (imp.module === 'GOT.mem') gotMem[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
       else if (imp.module === 'GOT.func') gotFunc[imp.name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0);
     }
-    const instance = new WebAssembly.Instance(libModule, { env, il2wasm: heap, 'GOT.mem': gotMem, 'GOT.func': gotFunc });
+    const instance = new WebAssembly.Instance(libModule, { env, il2native: heap, 'GOT.mem': gotMem, 'GOT.func': gotFunc });
     const x = instance.exports;
     for (const [name, g] of Object.entries(gotMem)) g.value = lib.base + (x[name] instanceof WebAssembly.Global ? x[name].value : 0);
     for (const [name, g] of Object.entries(gotFunc)) { const at = table.grow(1); table.set(at, x[name]); g.value = at; }
@@ -64,14 +64,14 @@ export function linkNatives(module, memory, read, { worker = false } = {}) {
   return linked;
 }
 
-// Host imports a package declares ([WasmImportLinkage] P/Invokes, src/Il2Wasm/IL/Lower/NativeLibraries.cs): the
-// module's `il2wasm.hostimports` section lists, per import module, the JavaScript file the package carried
+// Host imports a package declares ([WasmImportLinkage] P/Invokes, src/Il2Native/IL/Lower/NativeLibraries.cs): the
+// module's `il2native.hostimports` section lists, per import module, the JavaScript file the package carried
 // (`<module>.imports.mjs`, copied next to the module). Its default export takes { memory, exports } (exports() gives
 // the instance's exports once it exists) and returns that import module's functions.
 
 /** The host-import modules a module names: [{ module, file }]. */
 export function hostImportFiles(module) {
-  const sections = WebAssembly.Module.customSections(module, 'il2wasm.hostimports');
+  const sections = WebAssembly.Module.customSections(module, 'il2native.hostimports');
   if (!sections.length) return [];
   return new TextDecoder().decode(sections[0]).split('\n').filter((l) => l).map((l) => { const [name, file] = l.split('\t'); return { module: name, file }; });
 }

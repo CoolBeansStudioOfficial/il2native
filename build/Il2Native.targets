@@ -1,0 +1,45 @@
+<Project>
+  <!-- il2native in a project's own build (SPEC 2): `dotnet publish -p:Il2NativePublish=true` builds the project as usual,
+       then compiles its output with il2native into $(PublishDir)$(AssemblyName).wasm, with the source map beside it and
+       the files a host needs (native libraries' WASM, host-import modules' JavaScript).
+       Import it from a project (or Directory.Build.targets): <Import Project="path/to/il2native/build/Il2Native.targets" />
+       Properties:
+         Il2NativePublish        true: compile after publish
+         Il2NativeCompiler       the compiler's il2native.dll (default: this repository's Release build)
+         Il2NativeFramework      the framework directory (default: this repository's artifacts/framework)
+         Il2NativeOutput         the module (default: $(PublishDir)$(AssemblyName).wasm)
+         Il2NativeChecked        true: the checked build
+         Il2NativeNoThreads      true: a module with one thread (a page's main thread without workers: host/README.md)
+         Il2NativeMaxPages       the module's largest memory in 64 KiB pages
+         Il2NativeKeepMetadata   assemblies or types whose metadata is kept whole (semicolon-separated)
+         Il2NativeSourceMapUrl   the sourceMappingURL the module names
+         Il2NativeStateExports   true: the snapshot exports
+       Items: Il2NativePlugin (plugin libraries). -->
+  <PropertyGroup>
+    <Il2NativeCompiler Condition="'$(Il2NativeCompiler)' == ''">$(MSBuildThisFileDirectory)../src/Il2Native.Cli/bin/Release/net11.0/il2native.dll</Il2NativeCompiler>
+    <Il2NativeFramework Condition="'$(Il2NativeFramework)' == ''">$(MSBuildThisFileDirectory)../artifacts/framework</Il2NativeFramework>
+  </PropertyGroup>
+
+  <Target Name="Il2NativeCompile" AfterTargets="Publish" Condition="'$(Il2NativePublish)' == 'true'">
+    <PropertyGroup>
+      <_Il2NativeOutput>$(Il2NativeOutput)</_Il2NativeOutput>
+      <_Il2NativeOutput Condition="'$(_Il2NativeOutput)' == ''">$(PublishDir)$(AssemblyName).wasm</_Il2NativeOutput>
+      <_Il2NativeArgs>&quot;$(TargetPath)&quot; -o &quot;$(_Il2NativeOutput)&quot; --framework &quot;$(Il2NativeFramework)&quot;</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'$(Il2NativeChecked)' == 'true'">$(_Il2NativeArgs) --checked</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'$(Il2NativeNoThreads)' == 'true'">$(_Il2NativeArgs) --no-threads</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'$(Il2NativeStateExports)' == 'true'">$(_Il2NativeArgs) --state-exports</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'$(Il2NativeMaxPages)' != ''">$(_Il2NativeArgs) --max-pages $(Il2NativeMaxPages)</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'$(Il2NativeSourceMapUrl)' != ''">$(_Il2NativeArgs) --source-map-url &quot;$(Il2NativeSourceMapUrl)&quot;</_Il2NativeArgs>
+    </PropertyGroup>
+    <ItemGroup>
+      <_Il2NativeKeep Include="$(Il2NativeKeepMetadata)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_Il2NativeArgs Condition="'@(_Il2NativeKeep)' != ''">$(_Il2NativeArgs) @(_Il2NativeKeep->'--keep-metadata &quot;%(Identity)&quot;', ' ')</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'@(Il2NativePlugin)' != ''">$(_Il2NativeArgs) @(Il2NativePlugin->'--plugin &quot;%(FullPath)&quot;', ' ')</_Il2NativeArgs>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(Il2NativeCompiler)')" Text="il2native: no compiler at $(Il2NativeCompiler) (build src/Il2Native.Cli in Release, or set Il2NativeCompiler)" />
+    <Exec Command="dotnet &quot;$(Il2NativeCompiler)&quot; $(_Il2NativeArgs)" />
+    <Message Importance="high" Text="$(MSBuildProjectName) -> $([System.IO.Path]::GetFullPath('$(_Il2NativeOutput)'))" />
+  </Target>
+</Project>

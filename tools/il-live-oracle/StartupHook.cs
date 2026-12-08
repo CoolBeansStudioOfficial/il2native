@@ -1,11 +1,11 @@
 // The .NET oracle for live objects per type at exit (docs/MEMORY-IR.md 9.2), as a startup hook:
-//   DOTNET_STARTUP_HOOKS=<path>/il-live-oracle.dll IL2WASM_LIVE_OUT=live.json <program>
+//   DOTNET_STARTUP_HOOKS=<path>/il-live-oracle.dll IL2NATIVE_LIVE_OUT=live.json <program>
 // The hook runs the program's entry point itself (at ProcessExit the runtime no longer delivers its events), then:
 // GC.Collect, WaitForPendingFinalizers, GC.Collect, and the runtime's heap walk: an EventPipe session of the runtime's
 // provider with the GCHeapCollect keyword forces a collection that reports every live object (GCBulkNode) and its
 // type (GCBulkType): the events dotnet-gcdump reads. The session is CoreLib's own in-process one (EventPipeInternal,
 // what EventListener uses, by reflection: EventListener drops the events' arrays), so no package is needed.
-// Written: {"nodes": n, "types": {"<type name>": count}}. IL2WASM_LIVE_DEBUG=1: what it found, on stderr.
+// Written: {"nodes": n, "types": {"<type name>": count}}. IL2NATIVE_LIVE_DEBUG=1: what it found, on stderr.
 // It runs .NET programs: use a machine set aside for that, not a desk with a debugger registered (some cases call Debugger.Launch).
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -15,7 +15,7 @@ internal static class StartupHook
 {
     public static void Initialize()
     {
-        var file = Environment.GetEnvironmentVariable("IL2WASM_LIVE_OUT");
+        var file = Environment.GetEnvironmentVariable("IL2NATIVE_LIVE_OUT");
         if (string.IsNullOrEmpty(file)) return;
         var entry = Assembly.GetEntryAssembly()?.EntryPoint;
         if (entry == null) { Console.Error.WriteLine("il-live-oracle: no entry point"); return; }
@@ -42,7 +42,7 @@ internal static unsafe class HeapWalk
 {
     const ulong KwGC = 0x1, KwType = 0x80000, KwHeapDump = 0x100000, KwHeapCollect = 0x800000, KwTypeNames = 0x1000000;
     const uint BulkTypeEvent = 15, BulkNodeEvent = 18;
-    static readonly bool s_debug = Environment.GetEnvironmentVariable("IL2WASM_LIVE_DEBUG") == "1";
+    static readonly bool s_debug = Environment.GetEnvironmentVariable("IL2NATIVE_LIVE_DEBUG") == "1";
 
     public static void Write(string file)
     {

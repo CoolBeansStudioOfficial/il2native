@@ -397,13 +397,13 @@ export function readLock(json, tfm) {
  *   io: { exists(path), readFile(path) -> Uint8Array, writeFile(path, Uint8Array), mkdir(path) } (paths with '/')
  *   root: the packages folder
  * Sets each package's contentHash (contentHash above) and dir. Already extracted packages are kept (the marker
- * .il2wasm.contenthash: not NuGet's own .nupkg.sha512, since only the parts a build reads are extracted).
+ * .il2native.contenthash: not NuGet's own .nupkg.sha512, since only the parts a build reads are extracted).
  */
 export async function extract(feed, graph, io, root, lock = null) {
   for (const p of graph) {
     const l = p.id.toLowerCase(), v = normalizeVersion(p.version).toLowerCase();
     const dir = `${root}/${l}/${v}`;
-    const marker = `${dir}/.il2wasm.contenthash`;
+    const marker = `${dir}/.il2native.contenthash`;
     p.dir = dir;
     let hash;
     if (await io.exists(marker)) hash = new TextDecoder().decode(await io.readFile(marker)).trim();

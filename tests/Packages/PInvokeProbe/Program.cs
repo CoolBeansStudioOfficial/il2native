@@ -1,9 +1,9 @@
 // Proof 2 (SPEC 13): a project with a
-// P/Invoke into a small native library shipped in a package as WASM (Il2Wasm.Samples.NativeLib). The output must be
+// P/Invoke into a small native library shipped in a package as WASM (Il2Native.Samples.NativeLib). The output must be
 // .NET's (tools/packages.mjs runs both).
 using System;
 using System.Runtime.InteropServices;
-using Il2Wasm.Samples;
+using Il2Native.Samples;
 
 static unsafe class Program
 {

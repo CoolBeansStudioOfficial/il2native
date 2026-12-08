@@ -4,7 +4,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Il2Wasm.Interop;
+using Il2Native.Interop;
 using WebBindingLib;
 
 // (the page variant, `-- page`: built with --no-threads and run as on a browser page's main thread, host/run.mjs --no-block)
@@ -125,7 +125,7 @@ if (!page)
 }
 
 // promises (a page's main thread: the host's event loop settles them after Main returns, and what awaits a promise goes on
-// from the loop's next il2wasm_work, never inside the export that settled it, as .NET's interop completes a promise's task
+// from the loop's next il2native_work, never inside the export that settled it, as .NET's interop completes a promise's task
 // with RunContinuationsAsynchronously)
 if (page) _ = Later();
 Console.WriteLine("main returns");

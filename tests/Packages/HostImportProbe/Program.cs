@@ -5,7 +5,7 @@ Page.SetTitle("héllo from C#");
 System.Console.WriteLine("add " + Page.Add(40, 2));
 Page.Fire(3);
 Page.Fire(4);
-System.Threading.Thread.Sleep(1); // (a blocking wait on the main thread: the build notice IL2W4001)
+System.Threading.Thread.Sleep(1); // (a blocking wait on the main thread: the build notice IL2N4001)
 System.Console.WriteLine("events " + Page.Events);
 try { Native.Missing(); }
 catch (System.DllNotFoundException) { System.Console.WriteLine("missing: DllNotFoundException"); }
@@ -15,7 +15,7 @@ if (args is ["page"]) _ = PageRun.Run();
 
 static class Native
 {
-    // (a library with no WASM build: the call throws, and the build warns IL2W1001 at this program's source line)
+    // (a library with no WASM build: the call throws, and the build warns IL2N1001 at this program's source line)
     [DllImport("nosuchlib")]
     public static extern int Missing();
 }

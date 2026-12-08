@@ -8,7 +8,7 @@
 //     against the archive's CRC-32, installed where the editor looks for its templates;
 //   - the engine's API description (extension_api.json, the editor's --dump-extension-api), which the oracle's logger
 //     and the bridge read.
-// Prints the editor's path; the other steps find it through IL2WASM_GODOT_EDITOR (export it) or the cache.
+// Prints the editor's path; the other steps find it through IL2NATIVE_GODOT_EDITOR (export it) or the cache.
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -121,6 +121,6 @@ export async function fetchGodot(args) {
     if (run(editor, ['--headless', '--dump-extension-api'], { cwd: dirname(api) }) !== 0 || !existsSync(api)) throw new Error('the editor did not write extension_api.json');
     console.log(`fetch: ${api}`);
   }
-  console.log(`fetch: the stock editor: ${editor}\nfetch: export IL2WASM_GODOT_EDITOR=${editor}`);
+  console.log(`fetch: the stock editor: ${editor}\nfetch: export IL2NATIVE_GODOT_EDITOR=${editor}`);
   return 0;
 }

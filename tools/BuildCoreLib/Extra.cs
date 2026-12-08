@@ -6,10 +6,10 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 
-/// <summary>The libraries above CoreLib that il2wasm builds from dotnet/runtime's sources instead of taking the browser pack's: the pack's
+/// <summary>The libraries above CoreLib that il2native builds from dotnet/runtime's sources instead of taking the browser pack's: the pack's
 /// are PlatformNotSupported builds (a project with no platform identifier), and these have a managed implementation (the Unix build) that runs on
-/// il2wasm's file system, host and sandbox. Each is evaluated by tools/CoreLibManifest (Upstream/&lt;Library&gt;/manifest.txt, Generated/, and
-/// il2wasm's own files beside them), compiled here against the framework directory (the pack's IL and our CoreLib) with the pack's assembly
+/// il2native's file system, host and sandbox. Each is evaluated by tools/CoreLibManifest (Upstream/&lt;Library&gt;/manifest.txt, Generated/, and
+/// il2native's own files beside them), compiled here against the framework directory (the pack's IL and our CoreLib) with the pack's assembly
 /// identity (version and public key), and written over the pack's file.</summary>
 static class ExtraLibs
 {
@@ -57,8 +57,8 @@ static class ExtraLibs
         var edits = lines.Where(l => l.StartsWith("edit\t")).Select(l => l.Split('\t')).Where(p => p.Length >= 4)
             .GroupBy(p => p[1]).ToDictionary(g => g.Key, g => g.Select(p => (From: p[2], To: p[3])).ToList());
         // (a clone of its own: the shared one's sparse list is rewritten by other builds, which took these libraries' files out of its working tree between
-        // the fetch and the read; IL2WASM_RUNTIME_SOURCES, when set, is the tree to read as it is)
-        var root = Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 } fixedRoot ? fixedRoot : Build.SourcesRoot + "-extra";
+        // the fetch and the read; IL2NATIVE_RUNTIME_SOURCES, when set, is the tree to read as it is)
+        var root = Environment.GetEnvironmentVariable("IL2NATIVE_RUNTIME_SOURCES") is { Length: > 0 } fixedRoot ? fixedRoot : Build.SourcesRoot + "-extra";
         var sources = ReadSources(root, files);
 
         var po = new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.None, preprocessorSymbols: defines);
@@ -73,14 +73,14 @@ static class ExtraLibs
                 }
             return CSharpSyntaxTree.ParseText(SourceText.From(text, Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "dotnet/runtime/" + f);
         }).ToList();
-        // il2wasm's own files of the library (Boundary/) and its generated resource strings (Generated/SR.g.cs, but not the platform-not-supported
+        // il2native's own files of the library (Boundary/) and its generated resource strings (Generated/SR.g.cs, but not the platform-not-supported
         // and unavailable-interop stubs, which stand in for what the build has)
         // (in the order of their names with '/': a Windows path's '\\' sorts after the letters, '/' before them)
         foreach (var f in Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories).OrderBy(f => Path.GetRelativePath(dir, f).Replace('\\', '/'), StringComparer.Ordinal))
         {
             var name = Path.GetFileName(f);
             if (name is "PlatformNotSupported.g.cs") continue;
-            trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(Src.Read(f), Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2wasm/upstream/" + lib + "/" + Path.GetRelativePath(dir, f).Replace('\\', '/')));
+            trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(Src.Read(f), Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2native/upstream/" + lib + "/" + Path.GetRelativePath(dir, f).Replace('\\', '/')));
         }
 
         // the pack's own assembly: the identity the other stock libraries reference
@@ -95,7 +95,7 @@ static class ExtraLibs
             publicKey = md.GetBlobContent(ad.PublicKey);
             version = ad.Version;
         }
-        trees.Add(CSharpSyntaxTree.ParseText(SourceText.From($"[assembly: System.Reflection.AssemblyVersion(\"{version}\")]\n[assembly: System.Reflection.AssemblyTitle(\"{lib}\")]\n", Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2wasm/generated/AssemblyInfo.g.cs"));
+        trees.Add(CSharpSyntaxTree.ParseText(SourceText.From($"[assembly: System.Reflection.AssemblyVersion(\"{version}\")]\n[assembly: System.Reflection.AssemblyTitle(\"{lib}\")]\n", Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2native/generated/AssemblyInfo.g.cs"));
 
         var refs = Directory.EnumerateFiles(outDir, "*.dll").Where(f => !string.Equals(Path.GetFileNameWithoutExtension(f), lib, StringComparison.Ordinal))
             .Order(StringComparer.Ordinal).Select(f => (MetadataReference)MetadataReference.CreateFromFile(f)).ToList();

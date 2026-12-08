@@ -1,5 +1,5 @@
-#ifndef IL2WASM_STRING_H
-#define IL2WASM_STRING_H
+#ifndef IL2NATIVE_STRING_H
+#define IL2NATIVE_STRING_H
 #include <stddef.h>
 void *memcpy(void *restrict d, const void *restrict s, size_t n);
 void *memmove(void *d, const void *s, size_t n);

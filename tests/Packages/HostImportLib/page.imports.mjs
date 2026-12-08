@@ -1,4 +1,4 @@
-// The host side of HostImportLib's "page" imports (src/Il2Wasm/IL/Lower/NativeLibraries.cs, host/natives.mjs).
+// The host side of HostImportLib's "page" imports (src/Il2Native/IL/Lower/NativeLibraries.cs, host/natives.mjs).
 export default function ({ memory, exports }) {
   return {
     set_title(p) {

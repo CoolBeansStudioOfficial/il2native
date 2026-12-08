@@ -1,15 +1,15 @@
-// tools/BuildCoreLib: il2wasm's framework, ahead of time (SPEC 9, docs/CORELIB.md).
+// tools/BuildCoreLib: il2native's framework, ahead of time (SPEC 9, docs/CORELIB.md).
 //
 //   build  [--out DIR]   System.Private.CoreLib.dll + .pdb from dotnet/runtime v11.0.0 and the manifest, then the
 //                        framework directory: that CoreLib, the stock IL of the browser-wasm runtime pack, and
-//                        il2wasm.substitutions.txt. Default DIR: artifacts/framework (under the repository).
+//                        il2native.substitutions.txt. Default DIR: artifacts/framework (under the repository).
 //   refs   [DIR]         every TypeRef/MemberRef the stock libraries make into System.Private.CoreLib, checked
 //                        against DIR's CoreLib (default: the framework directory); `refs --stock` checks the pack's own.
 //   natives [DIR]        every native entry point (ImplMap) of the stock libraries and the extern methods left in
 //                        DIR's CoreLib, grouped by library.
 //   reach  DLL [DIR]     the assemblies a program's entry point reaches (a type-and-call walk over IL).
 //
-// Sources: IL2WASM_RUNTIME_SOURCES, else the compiler's cache (IL2WASM_CACHE or %LOCALAPPDATA%/il2wasm, then
+// Sources: IL2NATIVE_RUNTIME_SOURCES, else the compiler's cache (IL2NATIVE_CACHE or %LOCALAPPDATA%/il2native, then
 // runtime-v11.0.0), fetched by a sparse clone as the compiler does when files are missing.
 
 using System.Reflection;
@@ -21,10 +21,10 @@ static class Program
     static string FindRepoRoot()
     {
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
-            if (File.Exists(Path.Combine(d.FullName, "il2wasm.sln"))) return d.FullName;
+            if (File.Exists(Path.Combine(d.FullName, "il2native.sln"))) return d.FullName;
         for (var d = new DirectoryInfo(Directory.GetCurrentDirectory()); d != null; d = d.Parent)
-            if (File.Exists(Path.Combine(d.FullName, "il2wasm.sln"))) return d.FullName;
-        throw new Exception("il2wasm.sln not found above the tool or the current directory");
+            if (File.Exists(Path.Combine(d.FullName, "il2native.sln"))) return d.FullName;
+        throw new Exception("il2native.sln not found above the tool or the current directory");
     }
 
     public static string Meta(string key) =>

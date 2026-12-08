@@ -1,11 +1,11 @@
 // node tools/build-corelib.mjs [--out DIR] [--check] [--warm]
-// Builds tools/BuildCoreLib, then il2wasm's framework directory (docs/CORELIB.md): System.Private.CoreLib.dll + .pdb
+// Builds tools/BuildCoreLib, then il2native's framework directory (docs/CORELIB.md): System.Private.CoreLib.dll + .pdb
 // built from dotnet/runtime v11.0.0 with the manifest, and the stock browser-wasm IL beside it.
 // --check: builds a second time into a fresh directory and requires every file to be byte-identical.
 // --warm: then fills the compiler's cache (shift 1, docs/design/SHIFT-1.md 3.3) by compiling hello and the benchmarks
-//         against the new framework with IL2WASM_CACHE=on (unless IL2WASM_CACHE says otherwise), so the first real
+//         against the new framework with IL2NATIVE_CACHE=on (unless IL2NATIVE_CACHE says otherwise), so the first real
 //         compile finds the framework's methods imported and lowered. The cache directory is the compiler's default
-//         (beside the framework) or $IL2WASM_CACHE_DIR; IL2WASM_IL_CHECKED=1 warms the checked configuration instead.
+//         (beside the framework) or $IL2NATIVE_CACHE_DIR; IL2NATIVE_IL_CHECKED=1 warms the checked configuration instead.
 //         A compiler without the cache just compiles the programs (a smoke test of the framework).
 //         The default set is hello, bench and t021_threads (the threaded configuration is a key of its own).
 // --warm-set a,b,...: --warm with another set: hello, bench, framework | threads | cycles | runtime (every IL test program
@@ -27,7 +27,7 @@ const tool = join(root, 'tools', 'BuildCoreLib', 'bin', 'Release', 'net11.0', 'B
 run('dotnet', [tool, 'build', '--out', out]);
 
 if (args.includes('--check')) {
-  const again = mkdtempSync(join(tmpdir(), 'il2wasm-framework-'));
+  const again = mkdtempSync(join(tmpdir(), 'il2native-framework-'));
   try {
     run('dotnet', [tool, 'build', '--out', again]);
     const list = d => readFileSync(join(d, 'framework.txt'), 'utf8').split('\n').filter(l => l && !l.startsWith('#'));
@@ -44,14 +44,14 @@ if (args.includes('--warm') || args.includes('--warm-set')) {
   mkdirSync(dir, { recursive: true });
   const hello = join(dir, 'hello-src.cs');
   writeFileSync(hello, 'using System;\nclass P { static int Main() { Console.WriteLine("Hello, World!"); return 0; } }\n');
-  const env = { ...process.env, IL2WASM_CACHE: process.env.IL2WASM_CACHE ?? 'on', IL2WASM_CACHE_STATS: process.env.IL2WASM_CACHE_STATS ?? '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x300000000' };
+  const env = { ...process.env, IL2NATIVE_CACHE: process.env.IL2NATIVE_CACHE ?? 'on', IL2NATIVE_CACHE_STATS: process.env.IL2NATIVE_CACHE_STATS ?? '1', DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0x300000000' };
   // (the set: hello, bench, framework | threads | cycles | runtime (every program of that IL test directory), a test
   // program's name (f177_make_generic_from_names), or a .cs file; the default warms the single-thread configuration
   // (hello, bench) and the threaded one (t021_threads, a program that starts threads))
   const wi = args.indexOf('--warm-set');
   const set = (wi >= 0 ? args[wi + 1] ?? '' : 'hello,bench,t021_threads').split(',').filter(Boolean);
   const testDirs = { framework: 'FrameworkPrograms', threads: 'ThreadPrograms', cycles: 'CyclePrograms', runtime: 'RuntimePrograms' };
-  const testsRoot = join(root, 'tests', 'Il2Wasm.IL.Tests');
+  const testsRoot = join(root, 'tests', 'Il2Native.IL.Tests');
   const progs = [];
   for (const item of set) {
     if (item === 'hello') progs.push(['hello', { sources: [hello], main: '' }]);
@@ -75,5 +75,5 @@ if (args.includes('--warm') || args.includes('--warm-set')) {
     } catch (e) { failed++; console.error(`warm: ${name} did not compile (${String(e.message).split('\n')[0]})`); }
     first = false;
   }
-  console.log(`warm: ${progs.length - failed} of ${progs.length} programs in ${(total / 1000).toFixed(1)} s (IL2WASM_CACHE=${env.IL2WASM_CACHE}${env.IL2WASM_CACHE_DIR ? ', IL2WASM_CACHE_DIR=' + env.IL2WASM_CACHE_DIR : ''})`);
+  console.log(`warm: ${progs.length - failed} of ${progs.length} programs in ${(total / 1000).toFixed(1)} s (IL2NATIVE_CACHE=${env.IL2NATIVE_CACHE}${env.IL2NATIVE_CACHE_DIR ? ', IL2NATIVE_CACHE_DIR=' + env.IL2NATIVE_CACHE_DIR : ''})`);
 }

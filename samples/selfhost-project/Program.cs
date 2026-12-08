@@ -11,12 +11,12 @@ var page = """
 
     - restored from *nuget.org*
     - compiled by Roslyn as WebAssembly
-    - compiled by il2wasm as WebAssembly
+    - compiled by il2native as WebAssembly
 
     | step | tool |
     |------|------|
     | C#   | `csc.wasm` |
-    | IL   | `il2wasm.wasm` |
+    | IL   | `il2native.wasm` |
 
     ```csharp
     record Point(int X, int Y);

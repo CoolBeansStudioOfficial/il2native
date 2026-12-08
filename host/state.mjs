@@ -1,4 +1,4 @@
-// Saving and restoring an il2wasm instance completely, and re-running from a restored state (SPEC 11.2, docs/SNAPSHOT.md).
+// Saving and restoring an il2native instance completely, and re-running from a restored state (SPEC 11.2, docs/SNAPSHOT.md).
 // A module's whole state is its linear memory and its mutable globals (SPEC 4.6). The host keeps both:
 //
 //   const inst = makeInstance(bytes, out);    // instantiated, init not yet run (inst.exports.init())
@@ -6,10 +6,10 @@
 //   ... run more ...
 //   restoreState(inst, s);                    // the same instance, or another made with makeInstance and not initialized
 //
-// A module built with state exports (IL2WASM_STATE_EXPORTS=1, or a plugin's ExportState()) says where its memory in use
-// ends (il2wasm_state_end), so a snapshot costs in proportion to that, not to the memory's size; without them the whole
+// A module built with state exports (IL2NATIVE_STATE_EXPORTS=1, or a plugin's ExportState()) says where its memory in use
+// ends (il2native_state_end), so a snapshot costs in proportion to that, not to the memory's size; without them the whole
 // memory is kept. With worker threads, `park` brings every worker to a safe point first (the module's
-// il2wasm_park_request, il2wasm_parked, il2wasm_workers); `unpark` lets them go.
+// il2native_park_request, il2native_parked, il2native_workers); `unpark` lets them go.
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,7 +49,7 @@ export async function makeInstance(bytes, out) {
   const [pages, maxPages, shared] = memoryLimits(bytes);
   const memory = new WebAssembly.Memory({ initial: pages, maximum: maxPages, shared });
   const host = { mainCanBlock: true, ...out };
-  const imports = { env: { memory }, il2wasm: { ...engine.il2wasmImports(module, () => memory, host), ...engine.threadImports(module, memory, host, () => {}) } };
+  const imports = { env: { memory }, il2native: { ...engine.il2nativeImports(module, () => memory, host), ...engine.threadImports(module, memory, host, () => {}) } };
   for (const imp of WebAssembly.Module.imports(module)) {
     if (imp.kind !== 'function') continue;
     imports[imp.module] ??= {};
@@ -61,7 +61,7 @@ export async function makeInstance(bytes, out) {
 
 /** Where the memory in use ends: the module's own answer, else all of it. */
 export function stateEnd(inst) {
-  const end = inst.exports.il2wasm_state_end;
+  const end = inst.exports.il2native_state_end;
   return end ? Math.min(end() >>> 0, inst.memory.buffer.byteLength) : inst.memory.buffer.byteLength;
 }
 
@@ -95,7 +95,7 @@ export function restoreState(inst, state) {
   u8.set(state.bytes, 0);
   if (now > state.end) u8.fill(0, state.end, now);
   for (const [name, v] of Object.entries(state.globals)) inst.exports[name].value = v;
-  inst.exports.il2wasm_park_reset?.();
+  inst.exports.il2native_park_reset?.();
 }
 
 /** Two states equal: the same memory in use, the same globals (what a restore must make true). */
@@ -110,11 +110,11 @@ export function sameState(a, b) {
  * (false: a worker is in code with no safe point; try again, or release). A module with no threads has none to wait for. */
 export function park(inst, timeoutMs = 1000) {
   const x = inst.exports;
-  if (!x.il2wasm_park_request) return true;
-  x.il2wasm_park_request();
+  if (!x.il2native_park_request) return true;
+  x.il2native_park_request();
   const until = performance.now() + timeoutMs;
   const sleep = new Int32Array(new SharedArrayBuffer(4));
-  while (x.il2wasm_parked() < x.il2wasm_workers()) {
+  while (x.il2native_parked() < x.il2native_workers()) {
     if (performance.now() > until) return false;
     Atomics.wait(sleep, 0, 0, 1);
   }
@@ -122,4 +122,4 @@ export function park(inst, timeoutMs = 1000) {
 }
 
 /** Lets the parked workers go. */
-export function unpark(inst) { inst.exports.il2wasm_park_release?.(); }
+export function unpark(inst) { inst.exports.il2native_park_release?.(); }

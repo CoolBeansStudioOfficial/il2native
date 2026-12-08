@@ -1,5 +1,5 @@
-#ifndef IL2WASM_MATH_H
-#define IL2WASM_MATH_H
+#ifndef IL2NATIVE_MATH_H
+#define IL2NATIVE_MATH_H
 #define NAN (__builtin_nanf(""))
 #define INFINITY (__builtin_inff())
 #define HUGE_VAL (__builtin_huge_val())

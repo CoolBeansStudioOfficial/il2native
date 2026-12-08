@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using Il2Wasm.Interop;
+using Il2Native.Interop;
 
 namespace WebBindingLib;
 

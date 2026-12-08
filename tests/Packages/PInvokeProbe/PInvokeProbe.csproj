@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Proof 2: a console project with NuGet packages, one of them a native library shipped as WASM. tools/packages.mjs
-       restores Il2Wasm.Samples.NativeLib from its local feed ($(NativeLibFeed)) at $(NativeLibVersion). -->
+       restores Il2Native.Samples.NativeLib from its local feed ($(NativeLibFeed)) at $(NativeLibVersion). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -11,6 +11,6 @@
     <RestoreAdditionalProjectSources>$(NativeLibFeed)</RestoreAdditionalProjectSources>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Il2Wasm.Samples.NativeLib" Version="$(NativeLibVersion)" />
+    <PackageReference Include="Il2Native.Samples.NativeLib" Version="$(NativeLibVersion)" />
   </ItemGroup>
 </Project>

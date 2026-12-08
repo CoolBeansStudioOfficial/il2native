@@ -1,12 +1,12 @@
 // Proof 5, what the page serves (node tools/proof5.mjs web [--module game.wasm] [--no-export]), in tests/out/proof5/site:
-//   godot/        the web variant of the project (no C# scripts: each scripted node has il2wasm_node.gd and its C#
-//                 script's path in metadata; the autoload Il2Wasm is the bridge's engine end), exported for the web
+//   godot/        the web variant of the project (no C# scripts: each scripted node has il2native_node.gd and its C#
+//                 script's path in metadata; the autoload Il2Native is the bridge's engine end), exported for the web
 //                 with the stock templates (the build without threads): the stock editor writes the pack, and the
 //                 template's files are put beside it here (see the note at that step)
 //   toolchain/    the engine's method signatures for the bridge (signatures.json) and stock GodotSharp's boundary
 //                 tables (godot-abi.json, tools/GodotAbi). (The self-hosted compiler and its library pack, for the
 //                 build in the page, were here for the retired front end; the IL front end has no such step yet.)
-//   game.wasm     the game's module, compiled from its project by il2wasm (check/stub.mjs compileGame), or --module
+//   game.wasm     the game's module, compiled from its project by il2native (check/stub.mjs compileGame), or --module
 //   index.html, main.mjs, host/   the page and the browser host
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -19,9 +19,9 @@ import { signatures } from '../../../../host/godot-bridge.mjs';
 export const site = join(outDir, 'site');
 const kb = (n) => `${n.toLocaleString('en-US')} bytes`;
 
-/** The stock export templates' directory (IL2WASM_GODOT_TEMPLATES, or the editor's own place for them). */
+/** The stock export templates' directory (IL2NATIVE_GODOT_TEMPLATES, or the editor's own place for them). */
 export function templates() {
-  if (process.env.IL2WASM_GODOT_TEMPLATES) return process.env.IL2WASM_GODOT_TEMPLATES;
+  if (process.env.IL2NATIVE_GODOT_TEMPLATES) return process.env.IL2NATIVE_GODOT_TEMPLATES;
   const data = process.platform === 'win32' ? join(process.env.APPDATA ?? '', 'Godot') : process.platform === 'darwin' ? join(process.env.HOME ?? '', 'Library', 'Application Support', 'Godot') : join(process.env.HOME ?? '', '.local', 'share', 'godot');
   return join(data, 'export_templates', version + '.stable.mono');
 }
@@ -50,14 +50,14 @@ export function webVariant(dir) {
   let settings = readFileSync(join(project, 'project.godot'), 'utf8').replaceAll('\r\n', '\n');
   settings = settings.replace('PackedStringArray("4.7", "C#")', 'PackedStringArray("4.7")')
     .replace(/\[dotnet\]\n\n[^\[]*/, '')
-    .replace('[autoload]\n\n', '[autoload]\n\nIl2Wasm="*res://il2wasm_bridge.gd"\n');
+    .replace('[autoload]\n\n', '[autoload]\n\nIl2Native="*res://il2native_bridge.gd"\n');
   writeFileSync(join(dir, 'project.godot'), settings);
   let scene = readFileSync(join(project, 'main.tscn'), 'utf8').replaceAll('\r\n', '\n');
   const parsed = parseScene(scene);
   let proxied = 0;
   const csharp = new Map([...parsed.ext].filter(([, res]) => res.type === 'Script' && res.path.endsWith('.cs')));
   for (const [id, res] of csharp)
-    scene = scene.replace(`[ext_resource type="Script" path="${res.path}" id="${id}"]`, `[ext_resource type="Script" path="res://il2wasm_node.gd" id="${id}"]`);
+    scene = scene.replace(`[ext_resource type="Script" path="${res.path}" id="${id}"]`, `[ext_resource type="Script" path="res://il2native_node.gd" id="${id}"]`);
   // a scripted node: the script's line, then (as the editor writes a scene) the values of the script's properties.
   // Those go into metadata with the C# script's path: the export keeps of a node only what its class or the script
   // standing there declares.
@@ -65,8 +65,8 @@ export function webVariant(dir) {
   let script = null, values = [];
   const close = () => {
     if (script) {
-      out.push(`metadata/il2wasm_script = "${script}"`);
-      if (values.length) out.push(`metadata/il2wasm_properties = { ${values.map(([k, v]) => `"${k}": ${v}`).join(', ')} }`);
+      out.push(`metadata/il2native_script = "${script}"`);
+      if (values.length) out.push(`metadata/il2native_properties = { ${values.map(([k, v]) => `"${k}": ${v}`).join(', ')} }`);
       proxied++;
     }
     script = null; values = [];
@@ -82,7 +82,7 @@ export function webVariant(dir) {
   scene = out.join('\n');
   writeFileSync(join(dir, 'main.tscn'), scene);
   for (const f of ['driver.gd', 'icon.svg']) cpSync(join(project, f), join(dir, f));
-  for (const f of ['il2wasm_bridge.gd', 'il2wasm_node.gd']) cpSync(join(root, 'host', 'web', 'godot', f), join(dir, f));
+  for (const f of ['il2native_bridge.gd', 'il2native_node.gd']) cpSync(join(root, 'host', 'web', 'godot', f), join(dir, f));
   writeFileSync(join(dir, 'export_presets.cfg'), `[preset.0]
 
 name="Web"
@@ -125,7 +125,7 @@ export async function web(args) {
   const flags = new Set(args);
   mkdirSync(site, { recursive: true });
 
-  // 1. the game's module: the project compiled by il2wasm (the .NET-hosted compiler), or the one --module names
+  // 1. the game's module: the project compiled by il2native (the .NET-hosted compiler), or the one --module names
   const mi = args.indexOf('--module');
   if (mi >= 0) { cpSync(args[mi + 1], join(site, 'game.wasm')); if (!existsSync(abiFile)) writeAbi(); }
   else { compileGame(); cpSync(gameModule, join(site, 'game.wasm')); }
@@ -152,12 +152,12 @@ export async function web(args) {
     run(editor(), ['--headless', '--path', variant, '--import']);
     const status = run(editor(), ['--headless', '--path', variant, '--export-pack', 'Web', join(godot, 'index.pck')]);
     if (!existsSync(join(godot, 'index.pck'))) { console.error(`web: the pack's export failed (the editor exited ${status})`); return 1; }
-    // IL2WASM_GODOT_WEB_TEMPLATE: the web template archive to use, in place of the stock one where the editor keeps it
-    const archive = process.env.IL2WASM_GODOT_WEB_TEMPLATE ?? join(templates(), 'web_nothreads_release.zip');
+    // IL2NATIVE_GODOT_WEB_TEMPLATE: the web template archive to use, in place of the stock one where the editor keeps it
+    const archive = process.env.IL2NATIVE_GODOT_WEB_TEMPLATE ?? join(templates(), 'web_nothreads_release.zip');
     if (!existsSync(archive)) { console.error('web: no web template at ' + archive); return 1; }
     const template = unzip(readFileSync(archive));
     if (!template.some(([name]) => name === 'godot.wasm') || !template.some(([name]) => name === 'godot.js')) {
-      console.error(`web: ${archive} is not a web export template (it has no godot.wasm and godot.js; its first file is ${template[0]?.[0]}). Set IL2WASM_GODOT_WEB_TEMPLATE to a web_nothreads_release.zip of Godot ${version}.`);
+      console.error(`web: ${archive} is not a web export template (it has no godot.wasm and godot.js; its first file is ${template[0]?.[0]}). Set IL2NATIVE_GODOT_WEB_TEMPLATE to a web_nothreads_release.zip of Godot ${version}.`);
       return 1;
     }
     for (const [name, bytes] of template) {

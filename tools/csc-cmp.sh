@@ -10,7 +10,7 @@ REF=$(cygpath -m "$(ls -d "$DN/packs/Microsoft.NETCore.App.Ref/"*/ref/net11.0 | 
 for f in "$@"; do
   b=$(basename "${f%.cs}"); d=$(dirname "$f")/cmp; mkdir -p $d/net $d/self
   rm -f $d/net/$b.dll $d/self/$b.dll
-  dotnet tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll "$f" -r "$REF" -out $d/net/$b.dll > /dev/null 2>&1
+  dotnet tools/selfhost-il/Csc/bin/Release/net11.0/il2native-csc.dll "$f" -r "$REF" -out $d/net/$b.dll > /dev/null 2>&1
   bash tools/csc-wasm.sh "$f" $d/self/$b.dll > /dev/null 2>&1
   if [ ! -f $d/self/$b.dll ]; then echo "FAIL (no output)  $f"; continue; fi
   if cmp -s $d/net/$b.dll $d/self/$b.dll; then echo "same  $f"; continue; fi

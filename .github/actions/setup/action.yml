@@ -1,8 +1,8 @@
 # The common start of every job, on Linux or Windows: .NET 11, Node 24, the compiler built and the framework built
-# (dotnet/runtime's sources cached under the compiler's cache, %LOCALAPPDATA%/il2wasm or ~/.local/share/il2wasm, by the
+# (dotnet/runtime's sources cached under the compiler's cache, %LOCALAPPDATA%/il2native or ~/.local/share/il2native, by the
 # hash of the Upstream manifests).
 name: setup
-description: build il2wasm and its framework
+description: build il2native and its framework
 runs:
   using: composite
   steps:
@@ -24,9 +24,9 @@ runs:
         actions-cache-folder: emsdk-cache
     - uses: actions/cache@v4
       with:
-        path: ${{ runner.os == 'Windows' && '~\AppData\Local\il2wasm' || '~/.local/share/il2wasm' }}
-        key: il2wasm-sources-${{ hashFiles('src/Il2Wasm/Upstream/**/manifest.txt') }}
+        path: ${{ runner.os == 'Windows' && '~\AppData\Local\il2native' || '~/.local/share/il2native' }}
+        key: il2native-sources-${{ hashFiles('src/Il2Native/Upstream/**/manifest.txt') }}
     - shell: bash
-      run: dotnet build il2wasm.sln -c Release --nologo -v q
+      run: dotnet build il2native.sln -c Release --nologo -v q
     - shell: bash
       run: node tools/build-corelib.mjs

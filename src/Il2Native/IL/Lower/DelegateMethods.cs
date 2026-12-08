@@ -1,0 +1,127 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Native.IL.Reach;
+using Il2Native.Wasm;
+using Internal.TypeSystem;
+using WOp = Il2Native.Wasm.Op;
+
+namespace Il2Native.IL.Lower;
+
+// Delegate.Method (Delegate.GetMethodImpl reads Rt.DelegateMethodEntry(fn)): the method a delegate's function calls, as the
+// reflection record's entry for it. A delegate's function is what DelegateTargetFn made for the method it was made over (the
+// method itself, its dispatch stub or its thunk), so the compiler knows each delegate function's method; a lambda's or a
+// local function's is a method of the compiler-generated class like any other. NativeAOT's Delegate.Method does the same
+// from the function pointer (ReflectionAugments.GetDelegateMethod, through the reflection metadata of the method), and has
+// the method only when metadata for it was kept: here the record is kept for the methods of the delegates the program makes
+// once the program can ask (Delegate.Method, GetMethodInfo or anything that reads them is reached).
+public sealed partial class IlCompiler
+{
+    bool _delegateMethodUsed;
+    WasmFunction? _delegateMethodFn;
+    readonly Dictionary<WasmFunction, MethodDesc> _delegateFnMethods = new();
+    /// <summary>The entry (its address, fixed when the module is laid out) of each listed method, preferring the record of the
+    /// method's own type.</summary>
+    readonly Dictionary<MethodDesc, Func<int>> _entryOf = new();
+    /// <summary>The generic method instances the records list (they are not found by the scan of a type's methods), by owner.</summary>
+    readonly Dictionary<TypeDesc, List<MethodDesc>> _extraMethods = new();
+
+    readonly HashSet<WasmFunction> _delegateVirtual = new();
+
+    readonly Dictionary<FieldDesc, Func<int>> _fieldEntryOf = new();
+    readonly Dictionary<MethodDesc, Func<int>> _ctorEntryOf = new();
+    readonly List<object> _tokenMembers = new();
+    readonly HashSet<object> _tokenSeen = new();
+
+    /// <summary>A method, constructor or field the code takes the handle of (ldtoken: MethodBase.GetMethodFromHandle,
+    /// FieldInfo.GetFieldFromHandle, what the C# compiler emits for expression trees over members): its record entry is the handle.</summary>
+    internal void NoteToken(object member) { if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.Token, member); return; } if (_tokenSeen.Add(member)) _tokenMembers.Add(member); }
+
+    /// <summary>The handle of a member: the address of its record entry (a constructor's with 1 added, as RuntimeConstructorInfo's
+    /// handle is); 0 when the member has no entry.</summary>
+    internal int TokenAddress(object member) => member switch
+    {
+        FieldDesc f => _fieldEntryOf.TryGetValue(f, out var a) ? a() : 0,
+        MethodDesc { IsConstructor: true } c => _ctorEntryOf.TryGetValue(c, out var ca) ? ca() + 1 : 0,
+        MethodDesc m => _entryOf.TryGetValue(m, out var ma) ? ma() : 0,
+        _ => 0,
+    };
+
+    static readonly bool s_noAccessorProperties = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ACCESSOR_PROPERTIES") == "1";
+
+    void TokenQueries(List<MemberQuery> queries)
+    {
+        foreach (var o in _tokenMembers)
+        {
+            var owner = o is FieldDesc fd ? fd.OwningType : ((MethodDesc)o).OwningType;
+            if (owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+            Reflectable(owner);
+            switch (o)
+            {
+                case FieldDesc f:
+                {
+                    bool st = f.IsStatic;
+                    bool pub = f.GetTypicalFieldDefinition() is Internal.TypeSystem.Ecma.EcmaField ef && (ef.Attributes & System.Reflection.FieldAttributes.FieldAccessMask) == System.Reflection.FieldAttributes.Public;
+                    queries.Add(new MemberQuery(owner, QKind.Field, f.GetName(), (st ? QStatic : QInstance) | (pub ? QPublic : QNonPublic)));
+                    break;
+                }
+                case MethodDesc { IsConstructor: true } c:
+                    queries.Add(new MemberQuery(owner, QKind.Ctor, ".ctor", QInstance | (IsPublic(c) ? QPublic : QNonPublic), c.Signature.Length));
+                    break;
+                case MethodDesc m:
+                    queries.Add(new MemberQuery(owner, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+                    // (the accessor of a property: Expression.Property(expression, method) finds the property from it, as the expression trees the C# compiler
+                    // writes for `s => s.Length` do, so the property is kept with the accessor)
+                    if (m.GetName() is { Length: > 4 } an && (an.StartsWith("get_", StringComparison.Ordinal) || an.StartsWith("set_", StringComparison.Ordinal)) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsSpecialName: true }
+                        && !s_noAccessorProperties)
+                        queries.Add(new MemberQuery(owner, QKind.Property, an.Substring(4), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+                    if (m.HasInstantiation && !m.IsGenericMethodDefinition) AddExtra(m);
+                    break;
+            }
+        }
+    }
+
+    internal WasmFunction DelegateMethodFn => _delegateMethodFn ??= Module.AddFunction("rt.delegate_method", new FuncType([ValType.I32], [ValType.I32]));
+
+    /// <summary>The queries the delegates' methods make: the method by name in its own type, with its own scope.</summary>
+    void DelegateMethodQueries(List<MemberQuery> queries)
+    {
+        if (!_delegateMethodUsed) return;
+        foreach (var m in _delegateFnMethods.Values)
+        {
+            if (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+            queries.Add(new MemberQuery(m.OwningType, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+            if (m.HasInstantiation && !m.IsGenericMethodDefinition) AddExtra(m);
+            // (a delegate over a virtual method is of what its target's type overrides it with: those are listed too)
+            if (m.IsVirtual && !m.IsFinal && !m.Signature.IsStatic && !m.HasInstantiation)
+                foreach (var t in _constructedOrder.ToList())
+                {
+                    if (t.IsInterface || t.IsValueType || t is not DefType || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !t.CanCastTo(m.OwningType)) continue;
+                    var impl = m.OwningType.IsInterface ? null : t.FindVirtualFunctionTargetMethodOnObjectType(m);
+                    if (impl != null && impl != m) queries.Add(new MemberQuery(impl.OwningType, QKind.Method, impl.GetName(), QInstance | (IsPublic(impl) ? QPublic : QNonPublic)));
+                }
+        }
+    }
+
+    void AddExtra(MethodDesc m)
+    {
+        if (!_extraMethods.TryGetValue(m.OwningType, out var l)) _extraMethods[m.OwningType] = l = [];
+        if (!l.Contains(m)) l.Add(m);
+    }
+
+    /// <summary>rt.delegate_method: a delegate's function to the entry of its method (0: not known).</summary>
+    void EmitDelegateMethods()
+    {
+        if (_delegateMethodFn == null) return;
+        var e = new Emitter(_delegateMethodFn);
+        foreach (var (fn, m) in _delegateFnMethods)
+        {
+            if (!_entryOf.TryGetValue(m, out var at)) continue;
+            e.Get(0); e.I32Fn(Module, fn); e.Op(WOp.I32Eq);
+            bool virt = _delegateVirtual.Contains(fn);
+            e.If(); e.I32Addr(new LateAddr(virt ? () => at() | 1 : at)); e.Op(WOp.Return); e.End();
+        }
+        e.I32(0);
+    }
+}

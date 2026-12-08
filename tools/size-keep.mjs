@@ -2,7 +2,7 @@
 // (docs/design/SHIFT-6.md 3.4).
 //
 // usage: node tools/size-keep.mjs <graph file> <sizes file> [--top n] [--tree minBytes] [--path text] [--paths n] [--node text]
-//   (IL2WASM_DATAFLOW=1 IL2WASM_DATAFLOW_GRAPH=<graph file> IL2WASM_NAMES=1 IL2WASM_SIZES_FILE=<sizes file> when compiling)
+//   (IL2NATIVE_DATAFLOW=1 IL2NATIVE_DATAFLOW_GRAPH=<graph file> IL2NATIVE_NAMES=1 IL2NATIVE_SIZES_FILE=<sizes file> when compiling)
 //
 // Each node's own bytes are its functions' (the graph's F lines, joined with the sizes file by name; a variant's function,
 // named by the method and a suffix, counts for its method). A node's kept bytes are its own plus those of every node it

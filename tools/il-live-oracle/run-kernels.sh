@@ -19,7 +19,7 @@ for k in hello $kernels; do
   dotnet build -c Release "$d" -o "$d/bin" -v q -nologo 2>&1 | grep -E " error " || true
   f=$(cygpath -m "$out/$name.json")
   (cd "$d/bin" && env DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_DbgJITDebugLaunchSetting=1 COMPlus_DbgJITDebugLaunchSetting=1 \
-    DOTNET_STARTUP_HOOKS="$hook" IL2WASM_LIVE_OUT="$f" timeout 300 dotnet $name.dll > /dev/null) || echo "(exit $?)" >&2
+    DOTNET_STARTUP_HOOKS="$hook" IL2NATIVE_LIVE_OUT="$f" timeout 300 dotnet $name.dll > /dev/null) || echo "(exit $?)" >&2
   echo "== $name"
   if [ -f "$out/$name.json" ]; then cat "$out/$name.json"; echo; else echo "{\"error\":\"no output\"}"; fi
 done

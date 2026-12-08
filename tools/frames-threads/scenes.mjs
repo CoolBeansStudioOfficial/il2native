@@ -57,7 +57,7 @@ export const spinFlags = ['--no-liftoff'];
 /** One run of a scene by a host (the checkout whose host/run.mjs runs it). Throws with the output on failure. */
 export function runScene(hostRoot, module, scene, nodeFlags = []) {
   const flags = scene.startsWith('spin') ? [...nodeFlags, ...spinFlags] : nodeFlags;
-  const w = spawnSync(process.execPath, [...flags, join(hostRoot, 'host', 'run.mjs'), module, scene], { encoding: 'utf8', env: { ...process.env, IL2WASM_PRINT_MEMORY: '1' }, maxBuffer: 1 << 27 });
+  const w = spawnSync(process.execPath, [...flags, join(hostRoot, 'host', 'run.mjs'), module, scene], { encoding: 'utf8', env: { ...process.env, IL2NATIVE_PRINT_MEMORY: '1' }, maxBuffer: 1 << 27 });
   const s = w.status === 0 && stats(w.stdout, +(/memory: (\d+) pages/.exec(w.stderr)?.[1] ?? 0) * 65536);
   if (!s) { console.error(w.stdout.slice(-1000), w.stderr.slice(-3000)); throw new Error(`${module} failed on ${scene}`); }
   return s;

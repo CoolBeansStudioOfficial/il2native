@@ -6,7 +6,7 @@
 //            compared as that.
 //   errno:   spot checks of Errno.g.cs against Emscripten's and System.Native's values.
 using System.Runtime.InteropServices;
-using Il2Wasm.Runtime.Natives;
+using Il2Native.Runtime.Natives;
 
 static unsafe class Program
 {
@@ -72,7 +72,7 @@ static unsafe class Program
             fixed (byte* p = data)
             {
                 uint seed = (uint)rng.Next();
-                Check(CompressionNative_Crc32(seed, p, n) == Il2Wasm.Runtime.Natives.Crc32.Update(seed, p, n), "crc32 " + n);
+                Check(CompressionNative_Crc32(seed, p, n) == Il2Native.Runtime.Natives.Crc32.Update(seed, p, n), "crc32 " + n);
             }
         }
     }

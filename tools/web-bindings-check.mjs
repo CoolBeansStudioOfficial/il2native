@@ -3,7 +3,7 @@
 // probe runs on host/run.mjs with a small fake web installed on globalThis first (WebBindingProbe/fake-web.mjs). The
 // probe is compiled from its project file, as shipped and checked, and its output compared with the output the fake
 // web defines. Also checked: the generated glue and the module's imports hold exactly the members the program
-// reaches (a member never called is in neither), the glue is listed in il2wasm.hostimports, an unbindable member is a
+// reaches (a member never called is in neither), the glue is listed in il2native.hostimports, an unbindable member is a
 // build warning at its call, an exception escaping a callback is reported as an export's, and two compiles give the
 // same module and glue bytes. Then the page variant (built with --no-threads, run as on a browser page's main thread:
 // host/run.mjs --no-block -- page): the promises, settled from the host's loop, and what awaits them goes on only after the
@@ -17,7 +17,7 @@ import { UnhandledExitCode } from '../host/engine.mjs'; // (the exit code of a p
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
+const cli = join(root, 'src', 'Il2Native.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2native.exe' : 'il2native');
 const probe = join(root, 'tests', 'Packages', 'WebBindingProbe');
 const expected = `document: #DOCUMENT
 class: box, title: (null)
@@ -97,14 +97,14 @@ for (const checked of [false, true]) {
   const mode = checked ? 'checked' : 'shipped';
   const out = join(root, 'tests', 'out', 'web-bindings', mode, 'probe.wasm');
   const stderr = compile(out, checked);
-  // the member il2wasm cannot bind: a warning at the call's source line
-  if (!/Program\.cs\(\d+,\d+\): warning IL2W1006: P\/Invoke \[WebBindingLib\]WebBindingLib\.Native\.TakesObject\(object\): il2wasm does not bind parameter 1/.test(stderr)) fail(`${mode}: no IL2W1006 warning:\n${stderr}`);
+  // the member il2native cannot bind: a warning at the call's source line
+  if (!/Program\.cs\(\d+,\d+\): warning IL2N1006: P\/Invoke \[WebBindingLib\]WebBindingLib\.Native\.TakesObject\(object\): il2native does not bind parameter 1/.test(stderr)) fail(`${mode}: no IL2N1006 warning:\n${stderr}`);
   const gluePath = join(dirname(out), 'web.glue.mjs');
   if (!existsSync(gluePath)) { fail(`${mode}: no web.glue.mjs beside the module`); continue; }
   const glue = readFileSync(gluePath, 'utf8');
   const mod = new WebAssembly.Module(readFileSync(out));
   const section = (n) => WebAssembly.Module.customSections(mod, n).map((b) => new TextDecoder().decode(b));
-  if (section('il2wasm.hostimports').join() !== 'web.glue\tweb.glue.mjs\n') fail(`${mode}: il2wasm.hostimports: ${JSON.stringify(section('il2wasm.hostimports'))}`);
+  if (section('il2native.hostimports').join() !== 'web.glue\tweb.glue.mjs\n') fail(`${mode}: il2native.hostimports: ${JSON.stringify(section('il2native.hostimports'))}`);
   // exactly the reached members: in the module's imports and in the glue's functions
   const imported = WebAssembly.Module.imports(mod).filter((i) => i.module === 'web.glue').map((i) => i.name).sort();
   const want = [...fields].sort();

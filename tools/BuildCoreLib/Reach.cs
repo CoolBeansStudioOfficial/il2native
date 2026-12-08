@@ -225,7 +225,7 @@ static class Reach
             var who = an + ": " + Meta.Name(a.Md, m.GetDeclaringType()) + "::" + a.Md.GetString(m.Name);
             if (!m.GetImport().Module.IsNil) outs.Add("platform invoke " + a.Md.GetString(a.Md.GetModuleReference(m.GetImport().Module).Name) + "!" + a.Md.GetString(m.GetImport().Name) + "  (" + who + ")");
             else if ((m.ImplAttributes & MethodImplAttributes.InternalCall) != 0) outs.Add("internal call  " + who);
-            else if (m.GetCustomAttributes().Any(c => Natives.AttrName(a.Md, c) == "Il2Wasm.Runtime.ImportAttribute")) outs.Add("host import  " + who);
+            else if (m.GetCustomAttributes().Any(c => Natives.AttrName(a.Md, c) == "Il2Native.Runtime.ImportAttribute")) outs.Add("host import  " + who);
         }
         Console.WriteLine($"# ways out of IL reached ({outs.Count}):");
         foreach (var s in outs) Console.WriteLine("  " + s);

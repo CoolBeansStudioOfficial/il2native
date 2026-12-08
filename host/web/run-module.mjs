@@ -4,7 +4,7 @@
 // (HttpClient, ClientWebSocket), the I/O worker that holds its fetches and sockets (io-worker.mjs, over the page's
 // fetch and WebSocket: same-origin rules and CORS apply as to the page), and resolves with what the run wrote.
 // The page must be cross-origin isolated (shared memory): host/web/server.mjs sends the headers.
-import { memoryLimits } from './il2wasm-web.mjs';
+import { memoryLimits } from './il2native-web.mjs';
 import { openPack, sharePacks } from './vfs.mjs';
 import { IO_BYTES, usesNet } from '../io-core.mjs';
 
@@ -44,7 +44,7 @@ export async function runModule(options) {
   const ctl = new SharedArrayBuffer(4 * 8 * Math.max(pool, 1));
   new Int32Array(ctl).fill(4);
   const io = usesNet(module) ? new SharedArrayBuffer(IO_BYTES) : null;
-  const common = { module, memory, shared, ctl, io, pool, processors, args: ['il2wasm', ...(options.args ?? [])], env: options.env ?? {}, epoch: performance.timeOrigin, entry: options.entry };
+  const common = { module, memory, shared, ctl, io, pool, processors, args: ['il2native', ...(options.args ?? [])], env: options.env ?? {}, epoch: performance.timeOrigin, entry: options.entry };
   const workers = [];
   if (io) {
     const w = new Worker(new URL('./io-worker.mjs', import.meta.url), { type: 'module' });

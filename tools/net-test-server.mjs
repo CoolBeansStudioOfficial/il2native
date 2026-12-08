@@ -1,7 +1,7 @@
 // node tools/net-test-server.mjs [port]
-// A local HTTP and WebSocket server for the network test programs (tests/Il2Wasm.IL.Tests/FrameworkPrograms f2xx_http_*,
+// A local HTTP and WebSocket server for the network test programs (tests/Il2Native.IL.Tests/FrameworkPrograms f2xx_http_*,
 // f2xx_websocket_*) and the browser host's check (tools/web-net-check.mjs). It prints "listening <port>" when ready;
-// the test runner starts it once and gives programs its address as IL2WASM_TEST_SERVER (http://127.0.0.1:<port>).
+// the test runner starts it once and gives programs its address as IL2NATIVE_TEST_SERVER (http://127.0.0.1:<port>).
 // Every response allows any origin (a page served from elsewhere may fetch it).
 //
 //   GET  /text                 "hello from the test server", text/plain, X-Test: 1
@@ -9,7 +9,7 @@
 //   GET  /status/<n>           an empty response with status n
 //   GET  /stream               three chunks 50 ms apart ("one;", "two;", "three;")
 //   GET  /slow                 answers after 10 s (for cancellation)
-//   GET  /json                 {"name":"il2wasm","n":42}
+//   GET  /json                 {"name":"il2native","n":42}
 //   WS   /ws/echo              echoes each message, text as text and binary as binary; a text "close" closes with 1000 "bye";
 //                              "close4001" closes with 4001 "custom"; "big" sends a 100000-byte binary message
 //   WS   /ws/refuse            answers the upgrade with 403 (the connection fails)
@@ -39,7 +39,7 @@ const server = createServer((req, res) => {
       next();
     }
     else if (p === '/slow') { const t = setTimeout(() => { res.writeHead(200, cors); res.end('late'); }, 10000); res.on('close', () => clearTimeout(t)); }
-    else if (p === '/json') { res.writeHead(200, { ...cors, 'Content-Type': 'application/json' }); res.end('{"name":"il2wasm","n":42}'); }
+    else if (p === '/json') { res.writeHead(200, { ...cors, 'Content-Type': 'application/json' }); res.end('{"name":"il2native","n":42}'); }
     else { res.writeHead(404, cors); res.end('not found'); }
   });
 });

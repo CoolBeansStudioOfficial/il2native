@@ -1,10 +1,10 @@
-# Self-hosting (SPEC 10, 13; docs/SELFHOST-IL.md): il2wasm compiles itself to WebAssembly, the self-hosted module
+# Self-hosting (SPEC 10, 13; docs/SELFHOST-IL.md): il2native compiles itself to WebAssembly, the self-hosted module
 # compiles the sample programs to the same bytes as the .NET build, and the compile time and peak memory are measured
-# against NativeAOT-LLVM's WebAssembly build of il2wasm in the same Node (proof 3; tools/selfhost-naot.mjs).
+# against NativeAOT-LLVM's WebAssembly build of il2native in the same Node (proof 3; tools/selfhost-naot.mjs).
 # Linux, 4 cores and 16 GB: the self-compile fits (docs/design/SHIFT-5.md 1.1 has the numbers of a container of that
 # shape). Every step has its own time limit, so a regression fails in minutes instead of running for hours. Runs on a
 # push to main that changes the compiler (a newer push cancels an older run: the latest main is the one to measure) and
-# by hand on a branch: gh workflow run selfhost.yml --ref work/<task> [-f env="IL2WASM_IL_THREADS_TRACE=1 ..."]
+# by hand on a branch: gh workflow run selfhost.yml --ref work/<task> [-f env="IL2NATIVE_IL_THREADS_TRACE=1 ..."]
 # [-f heap=0x380000000] [-f compile_only=true]. The compile's full output is the artifact selfhost (selfbuild.txt: traces,
 # phases and the "N of M constructed types shared" line, which need more memory than a cloud container has).
 name: selfhost
@@ -52,31 +52,31 @@ jobs:
           cd "$RUNNER_TEMP/emsdk" && ./emsdk install 3.1.56 && ./emsdk activate 3.1.56
       # (the self-compile's time limit: NativeAOT-LLVM's build of the same compiler on this runner, restore excluded. The
       # self-compile is faster or it fails; how much slower it would have been is not measured (the owner, 2026-12-07))
-      - name: NativeAOT-LLVM builds il2wasm (the self-compile's time limit)
+      - name: NativeAOT-LLVM builds il2native (the self-compile's time limit)
         timeout-minutes: 20
         run: |
           export EMSDK="$RUNNER_TEMP/emsdk" PATH="$RUNNER_TEMP/emsdk:$RUNNER_TEMP/emsdk/upstream/emscripten:$PATH"
-          dotnet restore tools/selfhost-naot/il2wasm-naot.csproj -v q --nologo
+          dotnet restore tools/selfhost-naot/il2native-naot.csproj -v q --nologo
           start=$(date +%s)
-          dotnet publish tools/selfhost-naot/il2wasm-naot.csproj -c Release --no-restore -o tests/out/selfhost-naot/naot -v q --nologo
+          dotnet publish tools/selfhost-naot/il2native-naot.csproj -c Release --no-restore -o tests/out/selfhost-naot/naot -v q --nologo
           secs=$(( $(date +%s) - start ))
           echo "NAOT_BUILD_S=$secs" >> "$GITHUB_ENV"
-          echo "NativeAOT-LLVM builds il2wasm in $secs s: the self-compile's limit" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: il2wasm compiles itself
+          echo "NativeAOT-LLVM builds il2native in $secs s: the self-compile's limit" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: il2native compiles itself
         timeout-minutes: 30
         env:
           DOTNET_GCHeapHardLimit: ${{ inputs.heap || '0x320000000' }}
           EXTRA: ${{ inputs.env }}
-          IL2WASM_MEM_TRACE: '1'
-          IL2WASM_GROUPS_TRACE: '1'
+          IL2NATIVE_MEM_TRACE: '1'
+          IL2NATIVE_GROUPS_TRACE: '1'
         run: |
           for kv in $EXTRA; do export "$kv"; done
           set +e
-          timeout -s KILL "${NAOT_BUILD_S}s" bash tools/peak-rss.sh dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll \
-            -o "$RUNNER_TEMP/il2wasm.self.wasm" --max-pages 65536 --framework artifacts/framework > "$RUNNER_TEMP/selfbuild.txt" 2>&1
+          timeout -s KILL "${NAOT_BUILD_S}s" bash tools/peak-rss.sh dotnet src/Il2Native.Cli/bin/Release/net11.0/il2native.dll src/Il2Native.Cli/bin/Release/net11.0/il2native.dll \
+            -o "$RUNNER_TEMP/il2native.self.wasm" --max-pages 65536 --framework artifacts/framework > "$RUNNER_TEMP/selfbuild.txt" 2>&1
           code=$?
-          if [ $code = 124 ] || [ $code = 137 ]; then echo "self-compile: slower than NativeAOT-LLVM's build of il2wasm ($NAOT_BUILD_S s): stopped" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
-          { echo "self-compile: exit $code, $(grep '^\[peak-rss\]' "$RUNNER_TEMP/selfbuild.txt"), $(stat -c %s "$RUNNER_TEMP/il2wasm.self.wasm" 2>/dev/null) bytes"
+          if [ $code = 124 ] || [ $code = 137 ]; then echo "self-compile: slower than NativeAOT-LLVM's build of il2native ($NAOT_BUILD_S s): stopped" | tee -a "$GITHUB_STEP_SUMMARY"; exit 1; fi
+          { echo "self-compile: exit $code, $(grep '^\[peak-rss\]' "$RUNNER_TEMP/selfbuild.txt"), $(stat -c %s "$RUNNER_TEMP/il2native.self.wasm" 2>/dev/null) bytes"
             echo '```'; grep -E '^(groups|mem):' "$RUNNER_TEMP/selfbuild.txt" | head -40; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           exit $code
       - name: The self-hosted compiler against NativeAOT-LLVM's build and the .NET build
@@ -85,7 +85,7 @@ jobs:
         run: |
           export EMSDK="$RUNNER_TEMP/emsdk"
           set +e
-          node tools/selfhost-naot.mjs --self "$RUNNER_TEMP/il2wasm.self.wasm" --json "$RUNNER_TEMP/selfhost.json" \
+          node tools/selfhost-naot.mjs --self "$RUNNER_TEMP/il2native.self.wasm" --json "$RUNNER_TEMP/selfhost.json" \
             tools/selfhost-il/Samples/hello.cs tools/selfhost-il/Samples/mix.cs 2>&1 | tee "$RUNNER_TEMP/selfhost.txt"
           code=${PIPESTATUS[0]}
           { echo '```'; cat "$RUNNER_TEMP/selfhost.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

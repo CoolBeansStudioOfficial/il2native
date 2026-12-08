@@ -10,7 +10,7 @@ using Microsoft.CodeAnalysis.Emit;
 using Microsoft.CodeAnalysis.Text;
 
 /// <summary>System.Private.CoreLib from the manifest, the way the compiler's Library builds it from source on every
-/// compile (src/Il2Wasm/Compiler/Library.cs: the same files, defines, edits, own files and parse options), emitted
+/// compile (src/Il2Native/Compiler/Library.cs: the same files, defines, edits, own files and parse options), emitted
 /// once to IL, deterministically, with the manifest's `substitute` lines applied to the source as bodies.</summary>
 static class Build
 {
@@ -28,9 +28,9 @@ static class Build
         .WithCryptoPublicKey(publicKey).WithPublicSign(true);
 
     public static string SourcesRoot =>
-        Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 } r ? r
-        : Path.Combine(Environment.GetEnvironmentVariable("IL2WASM_CACHE") is { Length: > 0 } c ? c
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "il2wasm"), "runtime-" + Tag);
+        Environment.GetEnvironmentVariable("IL2NATIVE_RUNTIME_SOURCES") is { Length: > 0 } r ? r
+        : Path.Combine(Environment.GetEnvironmentVariable("IL2NATIVE_CACHE") is { Length: > 0 } c ? c
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "il2native"), "runtime-" + Tag);
 
     /// <summary>CoreLib's ILLink substitution files as its project includes them for a 32-bit little-endian target
     /// with no Arm, x86 or WASM hardware intrinsics (System.Private.CoreLib.Shared.projitems). The build embeds them
@@ -49,7 +49,7 @@ static class Build
         return Encoding.UTF8.GetBytes(merged.ToString().Replace("\r\n", "\n"));
     }
 
-    public static string UpstreamDir => Path.Combine(Program.RepoRoot, "src", "Il2Wasm", "Upstream");
+    public static string UpstreamDir => Path.Combine(Program.RepoRoot, "src", "Il2Native", "Upstream");
 
     public static int Run(string outDir)
     {
@@ -84,8 +84,8 @@ static class Build
             return CSharpSyntaxTree.ParseText(SourceText.From(text, Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "dotnet/runtime/" + f);
         }).ToList();
         trees.AddRange(own.Where(f => f.Name.EndsWith(".cs")).AsParallel().AsOrdered()
-            .Select(f => CSharpSyntaxTree.ParseText(SourceText.From(f.Text, Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2wasm/" + f.Name)));
-        trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(AssemblyInfo(), Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2wasm/generated/AssemblyInfo.g.cs"));
+            .Select(f => CSharpSyntaxTree.ParseText(SourceText.From(f.Text, Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2native/" + f.Name)));
+        trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(AssemblyInfo(), Encoding.UTF8, SourceHashAlgorithm.Sha256), po, path: "il2native/generated/AssemblyInfo.g.cs"));
         Console.Error.WriteLine($"corelib: {sw.ElapsedMilliseconds,6} ms  parsed {trees.Count} trees");
 
         var publicKey = StockPublicKey();
@@ -115,17 +115,17 @@ static class Build
         }
         File.WriteAllBytes(dllPath, dll.ToArray());
         File.WriteAllBytes(pdbPath, pdb.ToArray());
-        Src.WriteLines(Path.Combine(outDir, "il2wasm.substitutions.txt"),
+        Src.WriteLines(Path.Combine(outDir, "il2native.substitutions.txt"),
             ["# the manifest's substitute lines (already applied to CoreLib's source as bodies; kept for call-site folding)", .. substitutions.Select(p => string.Join('\t', p))]);
 
         // the runtime's native bindings (docs/CORELIB.md section 7)
-        File.WriteAllText(Path.Combine(outDir, "il2wasm.natives.txt"), Src.Read(Path.Combine(UpstreamDir, Lib, "natives.txt")));
+        File.WriteAllText(Path.Combine(outDir, "il2native.natives.txt"), Src.Read(Path.Combine(UpstreamDir, Lib, "natives.txt")));
         Layout(outDir);
         Console.Error.WriteLine($"corelib: {sw.ElapsedMilliseconds,6} ms  framework laid out in {outDir}");
         return 0;
     }
 
-    /// <summary>il2wasm's own files of a library, named as the compiler's embedded resources are
+    /// <summary>il2native's own files of a library, named as the compiler's embedded resources are
     /// (upstream/&lt;Library&gt;/&lt;relative path&gt;, in ordinal order: Library.Resources).</summary>
     static List<(string Name, string Text)> OwnFiles(string lib)
     {
@@ -156,14 +156,14 @@ static class Build
             [assembly: System.Reflection.AssemblyProduct("Microsoft® .NET")]
             [assembly: System.Reflection.AssemblyCopyright("© Microsoft Corporation. All rights reserved.")]
             [assembly: System.Reflection.AssemblyTitle("System.Private.CoreLib")]
-            [assembly: System.Reflection.AssemblyDescription("System.Private.CoreLib for il2wasm")]
+            [assembly: System.Reflection.AssemblyDescription("System.Private.CoreLib for il2native")]
             [assembly: System.Reflection.AssemblyMetadata("IsTrimmable", "True")]
             [assembly: System.Runtime.CompilerServices.CompilationRelaxations(8)]
             [assembly: System.Runtime.CompilerServices.RuntimeCompatibility(WrapNonExceptionThrows = true)]
             """);
     }
 
-    /// <summary>The stock CoreLib's public key: the stock libraries reference System.Private.CoreLib by it, so il2wasm's
+    /// <summary>The stock CoreLib's public key: the stock libraries reference System.Private.CoreLib by it, so il2native's
     /// carries the same identity (public-signed; nothing verifies a strong-name signature on .NET Core).</summary>
     static ImmutableArray<byte> StockPublicKey()
     {
@@ -197,7 +197,7 @@ static class Build
             .Order(StringComparer.Ordinal)
             .Select(f => $"{Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(f)))}  {new FileInfo(f).Length,9}  {Path.GetFileName(f)}");
         Src.WriteLines(Path.Combine(outDir, "framework.txt"),
-            [$"# il2wasm framework: System.Private.CoreLib built by tools/BuildCoreLib from dotnet/runtime {Tag}; the rest is {Program.Meta("BrowserPackId")} {Program.Meta("BrowserPackVersion")} lib/net11.0, unmodified",
+            [$"# il2native framework: System.Private.CoreLib built by tools/BuildCoreLib from dotnet/runtime {Tag}; the rest is {Program.Meta("BrowserPackId")} {Program.Meta("BrowserPackVersion")} lib/net11.0, unmodified",
              .. list]);
         Console.Error.WriteLine($"corelib: {n} stock assemblies from {Program.PackLib}");
     }
@@ -223,7 +223,7 @@ static class Sources
     public static void EnsureDir(string root, string dir)
     {
         if (File.Exists(Path.Combine(root, dir, ".fetched"))) return;
-        if (Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 }) { if (Directory.Exists(Path.Combine(root, dir))) return; throw new ToolException($"{dir} is missing from IL2WASM_RUNTIME_SOURCES"); }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_RUNTIME_SOURCES") is { Length: > 0 }) { if (Directory.Exists(Path.Combine(root, dir))) return; throw new ToolException($"{dir} is missing from IL2NATIVE_RUNTIME_SOURCES"); }
         Directory.CreateDirectory(Path.GetDirectoryName(root)!);
         using var guard = Lock(root + ".lock");
         var patterns = "/" + dir.Replace('\\', '/').Trim('/') + "/\n";
@@ -246,8 +246,8 @@ static class Sources
     {
         var missing = files.Where(f => !File.Exists(Path.Combine(root, f))).ToList();
         if (missing.Count == 0) return;
-        if (Environment.GetEnvironmentVariable("IL2WASM_RUNTIME_SOURCES") is { Length: > 0 })
-            throw new ToolException($"{missing.Count} files missing from IL2WASM_RUNTIME_SOURCES, e.g. {missing[0]}");
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_RUNTIME_SOURCES") is { Length: > 0 })
+            throw new ToolException($"{missing.Count} files missing from IL2NATIVE_RUNTIME_SOURCES, e.g. {missing[0]}");
         // (one build at a time changes the clone's sparse list: concurrent builds, the compiler's own fetch and other agents' builds rewrote it under each other)
         Directory.CreateDirectory(Path.GetDirectoryName(root)!);
         using var guard = Lock(root + ".lock");

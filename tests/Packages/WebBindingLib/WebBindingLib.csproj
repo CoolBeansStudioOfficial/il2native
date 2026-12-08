@@ -3,6 +3,6 @@
        [WebMember] P/Invokes of every kind and marshalled type, wrapper classes that release their handles, and a
        [JSBody] import. The "web" it binds is the fake object model of tests/Packages/WebBindingProbe/fake-web.mjs. -->
   <ItemGroup>
-    <ProjectReference Include="../../../src/Il2Wasm.Interop/Il2Wasm.Interop.csproj" />
+    <ProjectReference Include="../../../src/Il2Native.Interop/Il2Native.Interop.csproj" />
   </ItemGroup>
 </Project>

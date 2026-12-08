@@ -3,14 +3,14 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
-/// <summary>The manifest's `substitute method` lines (the trimmer's substitutions for il2wasm's features), applied to
+/// <summary>The manifest's `substitute method` lines (the trimmer's substitutions for il2native's features), applied to
 /// the source: the method's body becomes what the compiler's FunctionCompiler.EmitSubstitutedBody emits for it.
 /// <list type="bullet">
 /// <item>`=>Type.Method`: a call to that boundary method with the same arguments, the instance first;</item>
 /// <item>`true`/`false`/a number: that constant returned;</item>
 /// <item>empty: an empty body (void), else `default`.</item>
 /// </list>
-/// `substitute field` lines are not source changes: they are kept in il2wasm.substitutions.txt for the front end's
+/// `substitute field` lines are not source changes: they are kept in il2native.substitutions.txt for the front end's
 /// folding (Folding.cs reads them for `static readonly` fields only).</summary>
 static class Substitute
 {

@@ -7,7 +7,7 @@
 // The control block (Int32 words), a slot of 8 words per pool worker: [state, sp, tls, id, arg, background]; state
 // 0 idle, 1 claimed by a spawner, 2 arguments written, 3 running, 4 not there yet.
 // The network (io, when the module uses it) is the page's I/O worker's control block (io-worker.mjs, host/io-core.mjs).
-import { webImports } from './il2wasm-web.mjs';
+import { webImports } from './il2native-web.mjs';
 import { vfsImports } from './vfs.mjs';
 import { netImports, ioCaller, completionImports } from '../io-core.mjs';
 
@@ -39,7 +39,7 @@ function setup(m, canWrite, fdBase) {
         Atomics.notify(ctl, at);
         return 0;
       }
-      out.writeError(`il2wasm threads: thread ${id} asked for, and all ${m.pool} workers of the pool are busy\n`);
+      out.writeError(`il2native threads: thread ${id} asked for, and all ${m.pool} workers of the pool are busy\n`);
       return -1;
     },
   };
@@ -47,7 +47,7 @@ function setup(m, canWrite, fdBase) {
   // thread takes (host/io-core.mjs); a module without it imports none of this
   let net;
   if (m.io) { const call = ioCaller(m.io); net = { ...netImports(call), ...completionImports(m.io, () => memory, call) }; }
-  const imports = { env: { memory }, il2wasm: webImports(module, () => memory, out, { args: m.args, env: m.env, epoch: m.epoch, fs: fs.imports, threads, net }) };
+  const imports = { env: { memory }, il2native: webImports(module, () => memory, out, { args: m.args, env: m.env, epoch: m.epoch, fs: fs.imports, threads, net }) };
   // any other import is an engine boundary this host does not have
   for (const imp of WebAssembly.Module.imports(module)) {
     if (imp.kind !== 'function') continue;

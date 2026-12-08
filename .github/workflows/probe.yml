@@ -1,6 +1,6 @@
 # A few IL test programs on a runner, for an agent or a person without a local build: the test runner's own prefixes
-# (f223, t035, c127, r01 ...), each run under .NET and through il2wasm, outputs compared and the heap checked at exit.
-#   gh workflow run probe.yml --ref work/<task> -f programs="f223 t035" [-f checked=true] [-f repeat=20] [-f env="IL2WASM_NO_X=1"] [-f os=windows-latest]
+# (f223, t035, c127, r01 ...), each run under .NET and through il2native, outputs compared and the heap checked at exit.
+#   gh workflow run probe.yml --ref work/<task> -f programs="f223 t035" [-f checked=true] [-f repeat=20] [-f env="IL2NATIVE_NO_X=1"] [-f os=windows-latest]
 name: probe
 
 on:
@@ -10,7 +10,7 @@ on:
         description: test program prefixes, space-separated (f223 t035 c127)
         required: true
       checked:
-        description: checked mode (IL2WASM_IL_CHECKED=1)
+        description: checked mode (IL2NATIVE_IL_CHECKED=1)
         type: boolean
         default: false
       repeat:
@@ -44,9 +44,9 @@ jobs:
           REPEAT: ${{ inputs.repeat }}
           CHECKED: ${{ inputs.checked }}
         run: |
-          [ "$CHECKED" = true ] && export IL2WASM_IL_CHECKED=1
+          [ "$CHECKED" = true ] && export IL2NATIVE_IL_CHECKED=1
           for kv in $EXTRA; do export "$kv"; done
-          dll=tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests.dll
+          dll=tests/Il2Native.IL.Tests/bin/Release/net11.0/Il2Native.IL.Tests.dll
           fail=0
           for p in $PROGRAMS; do
             for i in $(seq 1 "$REPEAT"); do

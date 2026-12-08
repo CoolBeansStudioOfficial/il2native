@@ -1,4 +1,4 @@
-// The engine's side of stock GodotSharp's boundary for a game compiled by il2wasm, over an engine that is not in the
+// The engine's side of stock GodotSharp's boundary for a game compiled by il2native, over an engine that is not in the
 // module's address space (SPEC section 10, proof 5). The game's project is compiled as it is (its assembly, stock
 // GodotSharp.dll from NuGet, Godot's source generators); the module starts as stock Godot starts a NativeAOT game:
 // godotsharp_game_main_init (the game assembly's generated GodotPlugins.Game.Main) is handed the engine's functions as
@@ -79,8 +79,8 @@ export class GodotBoundary {
     this.unmanaged = this.alloc(this.unmanagedSize);
     indices.forEach((ix, i) => dv(this.memory).setUint32(this.unmanaged + 4 * i, ix, true));
   }
-  alloc(n) { const p = this.x.il2wasm_native_alloc(n); if (!p) throw new Error('godot bridge: the module\'s heap is out of memory'); return p; }
-  free(p) { this.x.il2wasm_native_free(p); }
+  alloc(n) { const p = this.x.il2native_native_alloc(n); if (!p) throw new Error('godot bridge: the module\'s heap is out of memory'); return p; }
+  free(p) { this.x.il2native_native_free(p); }
   sig(key) { return (this.sigs instanceof Map ? this.sigs.get(key) : this.sigs[key]) ?? null; }
   object(obj) { let o = this.objects.get(obj); if (!o) this.objects.set(obj, o = {}); return o; }
 

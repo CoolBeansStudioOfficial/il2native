@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The front end (docs/IL-FRONTEND.md): NativeAOT's type system (TypeSystem/, MIT, see its README), the IL
+       importer to the SSA IR, structuring, and lowering to the back end's instruction lists (Wasm/Ir.cs). Roslyn is
+       referenced for one thing: the C# sources a plugin adds to the program (Plugins/Changes.cs, SPEC 11.1). -->
+  <PropertyGroup>
+    <RootNamespace>Il2Native.IL</RootNamespace>
+    <AssemblyName>Il2Native.IL</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);DISABLE_UNMANAGED_PDB_SYMBOLS</DefineConstants>
+    <!-- (the type system's own warnings: it is built as upstream builds it) -->
+    <NoWarn>$(NoWarn);CS1591;CS0618;CS8632;CA1859;CS0162;CS0219;CS0168;CS0649;CS0414;CS8981</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Update="TypeSystem/TypeSystem/Common/Properties/Resources.resx" LogicalName="Internal.TypeSystem.Strings.resources" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <ProjectReference Include="../Il2Native.csproj" />
+  </ItemGroup>
+</Project>

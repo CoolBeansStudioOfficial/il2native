@@ -1,5 +1,5 @@
 // Fails (exit 1) if the retired cs2wasm compiler comes back. cs2wasm compiled C# source (Roslyn syntax trees, the
-// "operation tree" front end) to WebAssembly; it was replaced by il2wasm's IL front end on 2026-11-23 and removed on
+// "operation tree" front end) to WebAssembly; it was replaced by il2native's IL front end on 2026-11-23 and removed on
 // 2026-12-04 (SPEC 12). It must not be revived, restored from history or used as a fallback: every fix goes into the
 // IL front end. See docs/STATUS.md, "The retired compiler". CI runs this first.
 // usage: node tools/retired-check.mjs
@@ -14,10 +14,10 @@ const files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' })
 // the retired compiler's projects and test runner, and the IL front end's old separate command line (the C# programs
 // of tests/selfhost/csc stay: they are programs to compile, not the compiler)
 const retiredPaths = [
-  /^src\/Cs2Wasm/i, /^tests\/Cs2Wasm/i, /^tests\/Il2Wasm\.Tests\//, /^src\/Il2Wasm\.IL\.Cli\//,
+  /^src\/Cs2Wasm/i, /^tests\/Cs2Wasm/i, /^tests\/Il2Native\.Tests\//, /^src\/Il2Native\.IL\.Cli\//,
 ];
 // code that would reach for it: a project or namespace named Cs2Wasm, or the switch that picked the front end
-const retiredCode = /\bCs2Wasm\b|IL2WASM_FRONTEND/;
+const retiredCode = /\bCs2Wasm\b|IL2NATIVE_FRONTEND/;
 const codeFile = /\.(cs|csproj|props|targets|sln|mjs|js|sh|ps1|yml)$/;
 
 const problems = [];

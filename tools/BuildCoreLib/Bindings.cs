@@ -4,7 +4,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 
-/// <summary>`bindings [DIR]`: il2wasm.natives.txt against the framework directory. Every row's target exists in
+/// <summary>`bindings [DIR]`: il2native.natives.txt against the framework directory. Every row's target exists in
 /// CoreLib with the same WASM signature as what it binds (pointers, byrefs, IntPtr and function pointers are i32;
 /// an enum is its underlying type), and every P/Invoke and internal call of the stock libraries is bound, or its
 /// library is one the runtime does not provide (reported: those throw DllNotFoundException when called).</summary>
@@ -109,7 +109,7 @@ static class Bindings
     public static int Run(string dir)
     {
         s_dir = dir;
-        var table = File.ReadAllLines(Path.Combine(dir, "il2wasm.natives.txt")).Where(l => l.Length > 0 && !l.StartsWith('#')).Select(l => l.Split('\t')).ToList();
+        var table = File.ReadAllLines(Path.Combine(dir, "il2native.natives.txt")).Where(l => l.Length > 0 && !l.StartsWith('#')).Select(l => l.Split('\t')).ToList();
         var libraries = table.Where(p => p[0] == "library").Select(p => p[1]).ToHashSet();
         var pinvokes = table.Where(p => p[0] == "pinvoke").ToDictionary(p => (p[1], p[2]), p => (p[3], p[4]));
         var icalls = table.Where(p => p[0] == "internalcall").ToDictionary(p => (p[1], p[2], p[3]), p => (p[4], p[5]));

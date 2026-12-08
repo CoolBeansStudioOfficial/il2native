@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Il2Native/IL/Il2Native.IL.csproj" />
+    <!-- the Invisible API sample's plugin (samples/invisible-api; PluginChecks.cs) -->
+    <Compile Include="../../samples/invisible-api/Plugin/*.cs" />
+    <!-- the stub CoreLib and the test programs are compiled by the tests (Roslyn), not into them -->
+    <Compile Remove="CoreLibStub/**;Programs/**;FrameworkPrograms/**;RuntimePrograms/**;CyclePrograms/**;PendingPrograms/**;ThreadPrograms/**" />
+    <None Include="CoreLibStub/**;Programs/**;FrameworkPrograms/**;RuntimePrograms/**;CyclePrograms/**;PendingPrograms/**;ThreadPrograms/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

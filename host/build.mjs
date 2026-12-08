@@ -1,17 +1,17 @@
 // Build a .NET project to a module with no .NET install (SPEC 10, proof 4; docs/SELFHOST-PROJECT.md): restore its
 // packages from nuget.org (host/nuget.mjs), compile its C# with Roslyn compiled to WebAssembly (tools/selfhost-il/Csc,
-// tools/selfhost-roslyn.sh), and compile the program's IL with il2wasm compiled to WebAssembly (docs/SELFHOST-IL.md).
+// tools/selfhost-roslyn.sh), and compile the program's IL with il2native compiled to WebAssembly (docs/SELFHOST-IL.md).
 //
-// usage: node host/build.mjs <project.csproj | directory> --csc <csc.wasm> --il2wasm <il2wasm.wasm> [-o out.wasm] [--run]
+// usage: node host/build.mjs <project.csproj | directory> --csc <csc.wasm> --il2native <il2native.wasm> [-o out.wasm] [--run]
 //        node host/build.mjs <project> --native [-o out.wasm] [--run]       (the same build by the .NET builds of both)
-//   --framework <dir>   il2wasm's framework (default $IL2WASM_FRAMEWORK, else artifacts/framework)
-//   --packages <dir>    the packages folder (default $IL2WASM_PACKAGES, else ~/.il2wasm/packages)
+//   --framework <dir>   il2native's framework (default $IL2NATIVE_FRAMEWORK, else artifacts/framework)
+//   --packages <dir>    the packages folder (default $IL2NATIVE_PACKAGES, else ~/.il2native/packages)
 //   --feed <url>        a NuGet V3 service index (default nuget.org)
 //   --no-lock           resolve again instead of taking packages.lock.json's versions (the lock file is rewritten)
 //   --restore-only      stop after the restore
 //   --run               run the module (host/run.mjs) when it is built; its exit code is this command's
-// The modules run under host/run.mjs with the machine's file system as theirs (IL2WASM_FS_ROOT) and one processor
-// (IL2WASM_PROCESSORS, default 1: docs/SELFHOST-IL.md). The obj/ and bin/ folders are the SDK's
+// The modules run under host/run.mjs with the machine's file system as theirs (IL2NATIVE_FS_ROOT) and one processor
+// (IL2NATIVE_PROCESSORS, default 1: docs/SELFHOST-IL.md). The obj/ and bin/ folders are the SDK's
 // (obj/<configuration>/<tfm>, bin/<configuration>/<tfm>), the module goes to bin/<configuration>/<tfm>/<name>.wasm.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -22,14 +22,14 @@ import { planBuild } from './project.mjs';
 
 const root = path.join(fileURLToPath(import.meta.url), '..', '..');
 const args = process.argv.slice(2);
-let project = null, csc = null, il2wasm = null, native = false, out = null, runIt = false, restoreOnly = false, useLock = true;
-let framework = process.env.IL2WASM_FRAMEWORK ?? path.join(root, 'artifacts', 'framework');
-let packages = process.env.IL2WASM_PACKAGES ?? path.join(os.homedir(), '.il2wasm', 'packages');
+let project = null, csc = null, il2native = null, native = false, out = null, runIt = false, restoreOnly = false, useLock = true;
+let framework = process.env.IL2NATIVE_FRAMEWORK ?? path.join(root, 'artifacts', 'framework');
+let packages = process.env.IL2NATIVE_PACKAGES ?? path.join(os.homedir(), '.il2native', 'packages');
 let feed;
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--csc') csc = path.resolve(args[++i]);
-  else if (a === '--il2wasm') il2wasm = path.resolve(args[++i]);
+  else if (a === '--il2native') il2native = path.resolve(args[++i]);
   else if (a === '--native') native = true;
   else if (a === '-o') out = path.resolve(args[++i]);
   else if (a === '--run') runIt = true;
@@ -41,8 +41,8 @@ for (let i = 0; i < args.length; i++) {
   else if (!a.startsWith('-') && !project) project = path.resolve(a);
   else { console.error(`build: unknown argument ${a}`); process.exit(2); }
 }
-if (!project || (!native && !restoreOnly && (!csc || !il2wasm))) {
-  console.error('usage: node host/build.mjs <project> (--csc csc.wasm --il2wasm il2wasm.wasm | --native) [-o out.wasm] [--run]');
+if (!project || (!native && !restoreOnly && (!csc || !il2native))) {
+  console.error('usage: node host/build.mjs <project> (--csc csc.wasm --il2native il2native.wasm | --native) [-o out.wasm] [--run]');
   process.exit(2);
 }
 if (fs.statSync(project).isDirectory()) {
@@ -77,7 +77,7 @@ const exe = (dir, name) => path.join(root, dir, 'bin', 'Release', 'net11.0', win
 const tool = (wasm, nativeExe, argv) => native
   ? [nativeExe, argv, {}]
   : [process.execPath, ['--stack-size=4000', path.join(root, 'host', 'run.mjs'), wasm, 'main', '--', ...argv],
-    { IL2WASM_FS_ROOT: fsRoot, IL2WASM_PROCESSORS: process.env.IL2WASM_PROCESSORS ?? '1' }];
+    { IL2NATIVE_FS_ROOT: fsRoot, IL2NATIVE_PROCESSORS: process.env.IL2NATIVE_PROCESSORS ?? '1' }];
 const step = (what, [cmd, argv, env]) => {
   const t = performance.now();
   const r = spawnSync(cmd, argv, { stdio: 'inherit', env: { ...process.env, ...env } });
@@ -87,7 +87,7 @@ const step = (what, [cmd, argv, env]) => {
 
 // C#: obj/<name>.dll (and its PDB), then bin/ with the packages' runtime assemblies and the runtime config
 const objDll = `${plan.obj}/${plan.name}.dll`;
-step(`csc${native ? ' (.NET)' : ' (wasm)'}`, tool(csc, exe('tools/selfhost-il/Csc', 'il2wasm-csc'), plan.cscArgs(objDll)));
+step(`csc${native ? ' (.NET)' : ' (wasm)'}`, tool(csc, exe('tools/selfhost-il/Csc', 'il2native-csc'), plan.cscArgs(objDll)));
 fs.mkdirSync(real(plan.binDir), { recursive: true });
 fs.copyFileSync(real(objDll), real(plan.dll));
 fs.copyFileSync(real(objDll.replace(/\.dll$/, '.pdb')), real(plan.dll.replace(/\.dll$/, '.pdb')));
@@ -97,7 +97,7 @@ fs.writeFileSync(real(`${plan.binDir}/${plan.name}.runtimeconfig.json`), plan.ru
 // IL: the module
 const wasm = out ?? real(`${plan.binDir}/${plan.name}.wasm`);
 fs.mkdirSync(path.dirname(wasm), { recursive: true });
-step(`il2wasm${native ? ' (.NET)' : ' (wasm)'}`, tool(il2wasm, exe('src/Il2Wasm.Cli', 'il2wasm'), [plan.dll, '-o', vpath(wasm), '--framework', vpath(framework)]));
+step(`il2native${native ? ' (.NET)' : ' (wasm)'}`, tool(il2native, exe('src/Il2Native.Cli', 'il2native'), [plan.dll, '-o', vpath(wasm), '--framework', vpath(framework)]));
 console.log(`built ${wasm} (${fs.statSync(wasm).size} bytes) in ${secs(t0)}`);
 if (runIt) {
   const r = spawnSync(process.execPath, [path.join(root, 'host', 'run.mjs'), wasm], { stdio: 'inherit' });

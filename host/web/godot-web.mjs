@@ -1,11 +1,11 @@
-// The page's end of the bridge between an il2wasm module and stock Godot's web export (SPEC section 10, proof 5): the
+// The page's end of the bridge between an il2native module and stock Godot's web export (SPEC section 10, proof 5): the
 // backend of host/godot-bridge.mjs on the real engine. The engine's functions the module is handed (stock GodotSharp's
-// NativeFuncs table, host/godot-bridge.mjs) reach the engine through the callback the exported project's autoload hands over (host/web/godot/il2wasm_bridge.gd, by JavaScriptBridge); the
-// engine's callbacks reach the module through window.il2wasmEngine. Everything is synchronous on the page's thread
+// NativeFuncs table, host/godot-bridge.mjs) reach the engine through the callback the exported project's autoload hands over (host/web/godot/il2native_bridge.gd, by JavaScriptBridge); the
+// engine's callbacks reach the module through window.il2nativeEngine. Everything is synchronous on the page's thread
 // (the export's build without threads), so a script's call of the engine returns its answer as under stock Godot.
 import { GodotBoundary, VARIANT } from '../godot-bridge.mjs';
 
-// extension_api.json types as the proxy's value codes (il2wasm_bridge.gd)
+// extension_api.json types as the proxy's value codes (il2native_bridge.gd)
 const CODES = { bool: 'b', int: 'i', float: 'f', String: 's', StringName: 'n', NodePath: 'p', Vector2: '2', Vector2i: 'I', Color: 'c', Rect2: 'r' };
 const notCarried = ['Variant', 'Array', 'Dictionary', 'Callable', 'Signal', 'RID'];
 function code(type) {
@@ -47,7 +47,7 @@ export class WebEngineBackend {
   printError(text) { this.out.printError(text); }
 }
 
-/** Sets up window.il2wasmEngine for a module before the engine starts. Returns { bridge, backend, log, frames }: log
+/** Sets up window.il2nativeEngine for a module before the engine starts. Returns { bridge, backend, log, frames }: log
  * is the engine-call log's lines; frames, per engine frame, the time the engine spent calling the scripts ({ total,
  * engine } in ms: the module's own time is total - engine, the engine's answers to the scripts' calls are engine). makeInstance() resolves with { instance, memory }; abi is tools/GodotAbi's godot-abi.json. */
 export async function attachGame(module, sigs, abi, out, makeInstance) {
@@ -59,7 +59,7 @@ export async function attachGame(module, sigs, abi, out, makeInstance) {
   bridge.attach(instance, memory);
   const variantOf = (kind, a, b) => (kind === 'b' ? { type: VARIANT.BOOL, value: !!a } : kind === 'i' ? { type: VARIANT.INT, value: a }
     : kind === 'f' ? { type: VARIANT.FLOAT, value: a } : kind === 's' ? { type: VARIANT.STRING, value: String(a) } : { type: VARIANT.VECTOR2, value: [a, b] });
-  const guard = (f) => (...a) => { try { return f(...a); } catch (e) { out.printError('il2wasm bridge: ' + (e?.stack ?? e)); out.failed?.(e); return 0; } };
+  const guard = (f) => (...a) => { try { return f(...a); } catch (e) { out.printError('il2native bridge: ' + (e?.stack ?? e)); out.failed?.(e); return 0; } };
   // the scripts' time per frame: each call from the engine timed; a frame ends at the frame callback (the autoload's
   // _process, the first of a frame's process callbacks: so a frame's entry holds the previous frame's _process calls
   // and this frame's _physics_process calls)
@@ -67,7 +67,7 @@ export async function attachGame(module, sigs, abi, out, makeInstance) {
   let total = 0, engine0 = 0;
   const timed = (f) => (...a) => { const t0 = performance.now(); try { return f(...a); } finally { total += performance.now() - t0; } };
   const frameEnd = () => { frames.push({ total, engine: backend.engineMs - engine0 }); total = 0; engine0 = backend.engineMs; };
-  globalThis.il2wasmEngine = {
+  globalThis.il2nativeEngine = {
     // the engine's autoload is up: the module's start (it asks the engine already)
     attach: guard((callback) => { backend.proxy = callback; bridge.initialize(); }),
     ret: (...values) => { backend.answer = values; },

@@ -84,14 +84,14 @@ static class Natives
                 if (m.RelativeVirtualAddress != 0 || (m.Attributes & MethodAttributes.Abstract) != 0) continue;
                 var attrs = m.GetCustomAttributes().Select(a => AttrName(cmd, a)).ToList();
                 string kind =
-                    attrs.Contains("Il2Wasm.Runtime.IntrinsicAttribute") ? "il2wasm intrinsic ([Il2Wasm.Runtime.Intrinsic])"
-                    : attrs.Contains("Il2Wasm.Runtime.ImportAttribute") ? "host import ([Il2Wasm.Runtime.Import])"
+                    attrs.Contains("Il2Native.Runtime.IntrinsicAttribute") ? "il2native intrinsic ([Il2Native.Runtime.Intrinsic])"
+                    : attrs.Contains("Il2Native.Runtime.ImportAttribute") ? "host import ([Il2Native.Runtime.Import])"
                     : !m.GetImport().Module.IsNil ? "platform invoke (ImplMap)"
                     : (m.ImplAttributes & MethodImplAttributes.InternalCall) != 0 ? "internal call (MethodImplOptions.InternalCall)"
                     : (m.ImplAttributes & MethodImplAttributes.Runtime) != 0 && isDelegate ? "delegate (runtime-implemented)"
                     : (m.ImplAttributes & MethodImplAttributes.Runtime) != 0 ? "runtime-implemented"
                     : attrs.Contains("System.Runtime.CompilerServices.UnsafeAccessorAttribute") ? "unsafe accessor"
-                    : attrs.Contains("Il2Wasm.Runtime.MissingCapabilityAttribute") ? "missing capability"
+                    : attrs.Contains("Il2Native.Runtime.MissingCapabilityAttribute") ? "missing capability"
                     : "other extern";
                 if (kind.StartsWith("delegate")) { kinds[kind] = kinds.GetValueOrDefault(kind) ?? []; kinds[kind].Add(""); continue; }
                 if (!kinds.TryGetValue(kind, out var list)) kinds[kind] = list = [];

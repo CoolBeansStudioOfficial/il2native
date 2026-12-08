@@ -1,11 +1,11 @@
 // Proof 4 (SPEC 10, 13; docs/SELFHOST-PROJECT.md): a project with NuGet packages built end to end with no .NET install,
 // against the same build by the .NET builds of the tools. Each project is copied twice; one copy is built by
-// `host/build.mjs --native` (the restore in JavaScript, Roslyn and il2wasm on .NET), the other by `host/build.mjs --csc
-// <csc.wasm> --il2wasm <il2wasm.wasm>` (Roslyn and il2wasm as WebAssembly, in Node). The lock files, the DLLs, the PDBs
+// `host/build.mjs --native` (the restore in JavaScript, Roslyn and il2native on .NET), the other by `host/build.mjs --csc
+// <csc.wasm> --il2native <il2native.wasm>` (Roslyn and il2native as WebAssembly, in Node). The lock files, the DLLs, the PDBs
 // and the modules must be equal byte for byte (the copies sit in different folders: the C# compiler maps the project's
 // folder to /_/), and the module's output must equal the project's expected.txt (what `dotnet run` printed) when it has
 // one. Exits 1 when anything differs or fails.
-// usage: node tools/selfhost-project.mjs --csc csc.wasm --il2wasm il2wasm.wasm [--out dir] [--packages dir] <project dir>...
+// usage: node tools/selfhost-project.mjs --csc csc.wasm --il2native il2native.wasm [--out dir] [--packages dir] <project dir>...
 //        node tools/selfhost-project.mjs --native-only <project dir>...      (the .NET-hosted build and its run alone)
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
@@ -14,18 +14,18 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(fileURLToPath(import.meta.url), '..', '..');
 const args = process.argv.slice(2);
-let csc = null, il2wasm = null, out = join(root, 'tests', 'out', 'selfhost-project'), packages = null, nativeOnly = false;
+let csc = null, il2native = null, out = join(root, 'tests', 'out', 'selfhost-project'), packages = null, nativeOnly = false;
 const projects = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--csc') csc = resolve(args[++i]);
-  else if (args[i] === '--il2wasm') il2wasm = resolve(args[++i]);
+  else if (args[i] === '--il2native') il2native = resolve(args[++i]);
   else if (args[i] === '--out') out = resolve(args[++i]);
   else if (args[i] === '--packages') packages = resolve(args[++i]);
   else if (args[i] === '--native-only') nativeOnly = true;
   else projects.push(resolve(args[i]));
 }
-if (!projects.length || (!nativeOnly && (!csc || !il2wasm))) {
-  console.error('usage: node tools/selfhost-project.mjs (--csc csc.wasm --il2wasm il2wasm.wasm | --native-only) <project dir>...');
+if (!projects.length || (!nativeOnly && (!csc || !il2native))) {
+  console.error('usage: node tools/selfhost-project.mjs (--csc csc.wasm --il2native il2native.wasm | --native-only) <project dir>...');
   process.exit(2);
 }
 let bad = 0;
@@ -58,7 +58,7 @@ for (const p of projects) {
   const sides = nativeOnly ? ['net'] : ['net', 'self'];
   const dirs = Object.fromEntries(sides.map((s) => [s, copy(s)]));
   if (!build(dirs.net, ['--native'])) { fail('the .NET-hosted build'); continue; }
-  if (!nativeOnly && !build(dirs.self, ['--csc', csc, '--il2wasm', il2wasm])) { fail('the wasm build'); continue; }
+  if (!nativeOnly && !build(dirs.self, ['--csc', csc, '--il2native', il2native])) { fail('the wasm build'); continue; }
   const proj = readdirSync(p).find((f) => f.endsWith('.csproj'));
   const xml = readFileSync(join(p, proj), 'utf8');
   const tfm = /<TargetFramework>([^<]+)</.exec(xml)[1];

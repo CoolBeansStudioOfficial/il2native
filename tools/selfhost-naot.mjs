@@ -1,10 +1,10 @@
-// SPEC 13, proof 3: the self-hosted il2wasm against NativeAOT-LLVM's WebAssembly build of il2wasm, on fixed programs,
+// SPEC 13, proof 3: the self-hosted il2native against NativeAOT-LLVM's WebAssembly build of il2native, on fixed programs,
 // in the same Node: wall time and peak memory of each compile, and the modules compared byte for byte. The .NET (JIT)
 // build is measured too, as a reference only.
-//   node tools/selfhost-naot.mjs [--self il2wasm.self.wasm] [--naot dir] [--runs n] [--json file] <program>...
+//   node tools/selfhost-naot.mjs [--self il2native.self.wasm] [--naot dir] [--runs n] [--json file] <program>...
 // A program is a C# file (compiled by Roslyn's .NET build, tools/selfhost-il/Csc, as tools/selfhost-il.mjs does) or a
 // project directory (dotnet build -c Release; its output assembly, with its package assemblies beside it).
-// --naot: the directory of `dotnet publish tools/selfhost-naot/il2wasm-naot.csproj -c Release -o <dir>` (EMSDK set to
+// --naot: the directory of `dotnet publish tools/selfhost-naot/il2native-naot.csproj -c Release -o <dir>` (EMSDK set to
 // the Emscripten SDK 3.1.56; default tests/out/selfhost-naot/naot, published when missing). --self: the self-hosted
 // module (docs/SELFHOST-IL.md); without it that column is left out. Each compile is the best of --runs (default 1).
 // Peak memory: the process's peak resident set (Linux VmHWM, Windows PeakWorkingSet64), and for the two WebAssembly
@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(fileURLToPath(import.meta.url), '..', '..');
 const args = process.argv.slice(2);
 let self = null, naotDir = join(root, 'tests', 'out', 'selfhost-naot', 'naot'), runs = 1, jsonOut = null;
-let framework = process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework');
+let framework = process.env.IL2NATIVE_FRAMEWORK ?? join(root, 'artifacts', 'framework');
 const programs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--self') self = resolve(args[++i]);
@@ -29,23 +29,23 @@ for (let i = 0; i < args.length; i++) {
 }
 const win = process.platform === 'win32';
 const exe = (dir, name) => join(root, dir, 'bin', 'Release', 'net11.0', win ? name + '.exe' : name);
-const nativeIl = exe('src/Il2Wasm.Cli', 'il2wasm'), nativeCsc = exe('tools/selfhost-il/Csc', 'il2wasm-csc');
+const nativeIl = exe('src/Il2Native.Cli', 'il2native'), nativeCsc = exe('tools/selfhost-il/Csc', 'il2native-csc');
 for (const f of [nativeIl, nativeCsc]) if (!existsSync(f)) { console.error(`selfhost-naot: no ${f} (dotnet build -c Release)`); process.exit(2); }
 const out = join(root, 'tests', 'out', 'selfhost-naot');
 
-// NativeAOT-LLVM's build of il2wasm
+// NativeAOT-LLVM's build of il2native
 // NativeAOT-LLVM's build is the reference for proof 3's numbers only: a failure there is reported (naotBad) and never sets
 // the exit code, which only the self-hosted build against the .NET build's modules does (SPEC 13).
-const naotJs = join(naotDir, 'il2wasm-naot.js');
+const naotJs = join(naotDir, 'il2native-naot.js');
 let naotOk = existsSync(naotJs), naotBad = 0;
 if (!naotOk) {
   const emsdk = process.env.EMSDK ?? (existsSync('C:/tools/emsdk') ? 'C:/tools/emsdk' : null);
   if (!emsdk) { console.error('selfhost-naot: NativeAOT-LLVM links with Emscripten 3.1.56: EMSDK is not set, so its build is left out'); naotBad++; }
   else {
-    console.error('publishing il2wasm with NativeAOT-LLVM for WebAssembly...');
+    console.error('publishing il2native with NativeAOT-LLVM for WebAssembly...');
     const sep = win ? ';' : ':';
     const env = { ...process.env, EMSDK: emsdk, PATH: [emsdk, join(emsdk, 'upstream', 'emscripten'), process.env.PATH].join(sep) };
-    const r = spawnSync('dotnet', ['publish', join(root, 'tools', 'selfhost-naot', 'il2wasm-naot.csproj'), '-c', 'Release', '-o', naotDir, '-v', 'q', '--nologo'], { stdio: 'inherit', env });
+    const r = spawnSync('dotnet', ['publish', join(root, 'tools', 'selfhost-naot', 'il2native-naot.csproj'), '-c', 'Release', '-o', naotDir, '-v', 'q', '--nologo'], { stdio: 'inherit', env });
     if (r.status === 0) naotOk = true;
     else { console.error(`selfhost-naot: publishing NativeAOT-LLVM's build failed (${r.status}), so its build is left out`); naotBad++; }
   }
@@ -92,7 +92,7 @@ function measure(cmd, argv, env, limitMs) {
 
 const builds = [
   { key: 'naot', name: 'NativeAOT-LLVM wasm', cmd: (dll, wasm) => ['node', ['--stack-size=4000', '-r', join(root, 'tools', 'bench-naot-wasm', 'peak.cjs'), naotJs, vpath(dll), '-o', vpath(wasm), '--framework', vpath(framework)], { PEAK_FILE: wasm + '.peak' }] },
-  ...(self ? [{ key: 'self', name: 'self-hosted', cmd: (dll, wasm) => ['node', ['--stack-size=4000', join(root, 'host', 'run.mjs'), self, 'main', '--', vpath(dll), '-o', vpath(wasm), '--framework', vpath(framework)], { IL2WASM_FS_ROOT: fsRoot, IL2WASM_PROCESSORS: '1', IL2WASM_PRINT_MEMORY: '1' }] }] : []),
+  ...(self ? [{ key: 'self', name: 'self-hosted', cmd: (dll, wasm) => ['node', ['--stack-size=4000', join(root, 'host', 'run.mjs'), self, 'main', '--', vpath(dll), '-o', vpath(wasm), '--framework', vpath(framework)], { IL2NATIVE_FS_ROOT: fsRoot, IL2NATIVE_PROCESSORS: '1', IL2NATIVE_PRINT_MEMORY: '1' }] }] : []),
   { key: 'net', name: '.NET JIT (reference)', cmd: (dll, wasm) => [nativeIl, [dll, '-o', wasm, '--framework', framework], {}] },
 ].filter((b) => b.key !== 'naot' || naotOk);
 // (NativeAOT-LLVM's build: the file peak.cjs wrote, as its process ends without Node's exit event)
@@ -146,7 +146,7 @@ for (const p of programs) {
   results.push(row);
 }
 const size = (f) => (existsSync(f) ? statSync(f).size : null);
-const summary = { naotWasmBytes: size(join(naotDir, 'il2wasm-naot.wasm')), naotJsBytes: size(naotJs), selfWasmBytes: self ? size(self) : null, results };
+const summary = { naotWasmBytes: size(join(naotDir, 'il2native-naot.wasm')), naotJsBytes: size(naotJs), selfWasmBytes: self ? size(self) : null, results };
 console.log(`modules: NativeAOT-LLVM ${mb(summary.naotWasmBytes)} + ${(summary.naotJsBytes / 1024).toFixed(0)} KB of JavaScript${self ? `, self-hosted ${mb(summary.selfWasmBytes)}` : ''}`);
 if (jsonOut) writeFileSync(jsonOut, JSON.stringify(summary, null, 2));
 if (naotBad) console.log(`NativeAOT-LLVM's build: ${naotBad} failed or differ (reported only: it does not set the exit code)`);

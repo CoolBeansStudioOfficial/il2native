@@ -13,21 +13,21 @@ You need the .NET SDK that `global.json` pins and Node 24. Building the framewor
 `git`.
 
 ```bash
-dotnet build il2wasm.sln -c Release
+dotnet build il2native.sln -c Release
 node tools/build-corelib.mjs
 ```
 
 Compile a program and run it:
 
 ```bash
-src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm path/to/app.dll -o out/app.wasm
+src/Il2Native.Cli/bin/Release/net11.0/il2native path/to/app.dll -o out/app.wasm
 node host/run.mjs out/app.wasm
 ```
 
 Run the tests (each program runs under .NET and through the compiler, and the outputs must match):
 
 ```bash
-tests/Il2Wasm.IL.Tests/bin/Release/net11.0/Il2Wasm.IL.Tests
+tests/Il2Native.IL.Tests/bin/Release/net11.0/Il2Native.IL.Tests
 ```
 
 Licence: MIT ([LICENSE](LICENSE)). Third-party sources built in are listed in

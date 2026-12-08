@@ -2,15 +2,15 @@
 // 5.5; docs/MEMORY-IR.md 9.1): each kernel of tools/bench/Programs.cs built alone (a Main that runs that one kernel
 // once), and the frames scenes (tools/frames/Frames.cs with 200 warm-up and 1,000 measured frames, one module whose
 // argument picks the scene, as tools/frames.mjs builds it), each built twice: as configured ("plan") and with
-// IL2WASM_MEM_NAIVE=1, both with IL2WASM_COUNT_RC=1 (Lower/RcStats.cs), run under host/run.mjs, and compared by
+// IL2NATIVE_MEM_NAIVE=1, both with IL2NATIVE_COUNT_RC=1 (Lower/RcStats.cs), run under host/run.mjs, and compared by
 // tools/il-rcstats.mjs:
 //   executed share   1 - executed count operations / the naive build's
 //   avoidable share  the same with the frees (releases of an object whose count was 1) taken out of both sides
 //   static share     1 - count call sites in the module / the naive module's; all, and without runtime and generated
-//                    code (Il2Wasm.Runtime's C#, rt.*, destroy, the struct helpers)
+//                    code (Il2Native.Runtime's C#, rt.*, destroy, the struct helpers)
 //   left             the plan's executed operations by category (the lowering's RcCategory tag), the largest first
 //
-//   node tools/rc-share.mjs [--kernels bench,frames | <kernel>...] [--switch IL2WASM_NO_X[=v]]... [--json out.json]
+//   node tools/rc-share.mjs [--kernels bench,frames | <kernel>...] [--switch IL2NATIVE_NO_X[=v]]... [--json out.json]
 //        [--baseline main.json] [--jobs N] [--top N] [--dir d] [--fw dir] [--no-build] [--fresh]
 //
 // <kernel>: a bench kernel or frames scene by name (dictionary, churn, ...), or bench:<name> / frames:<name>.
@@ -19,9 +19,9 @@
 // --baseline: a --json of an earlier run (main's): each share's difference from it, in points.
 // --json: every number, per kernel and configuration, with the categories.
 // The naive builds are cached by the compiler's commit (and a hash of any uncommitted change under src/ and of the
-// IL tests' driver, the framework's CoreLib, the kernel's source and the IL2WASM_ settings that are not switches), in
+// IL tests' driver, the framework's CoreLib, the kernel's source and the IL2NATIVE_ settings that are not switches), in
 // <dir>/naive (default tests/out/rc-share): they do not change while a shift works on the plan. --fresh rebuilds them.
-// The switches of the environment (IL2WASM_NO_..., IL2WASM_..._BREAK) go to the plan builds only.
+// The switches of the environment (IL2NATIVE_NO_..., IL2NATIVE_..._BREAK) go to the plan builds only.
 // Each process gets DOTNET_GCHeapHardLimit (3 GB unless set) so --jobs builds fit; --jobs defaults to the cores.
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
@@ -43,8 +43,8 @@ if (argv.includes('--help') || argv.includes('-h')) {
 }
 
 const dir = resolve(opt('--dir', join(root, 'tests', 'out', 'rc-share')));
-const fw = resolve(opt('--fw', process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework')));
-const tests = join(root, 'tests', 'Il2Wasm.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Wasm.IL.Tests.dll');
+const fw = resolve(opt('--fw', process.env.IL2NATIVE_FRAMEWORK ?? join(root, 'artifacts', 'framework')));
+const tests = join(root, 'tests', 'Il2Native.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Native.IL.Tests.dll');
 const jobs = Math.max(1, +opt('--jobs', cpus().length));
 const top = +opt('--top', 5);
 const switches = opts('--switch').map((s) => (s.includes('=') ? s : s + '=1'));
@@ -76,11 +76,11 @@ function programOf(k) {
 
 // ------------------------------------------------------------------ configurations and the naive cache
 
-const isSwitch = (k) => /^IL2WASM_(NO_|.*_BREAK$|MEM_NAIVE$)/.test(k);
+const isSwitch = (k) => /^IL2NATIVE_(NO_|.*_BREAK$|MEM_NAIVE$)/.test(k);
 const baseEnv = { ...process.env, DOTNET_GCHeapHardLimit: process.env.DOTNET_GCHeapHardLimit ?? '0xC0000000', DOTNET_CLI_TELEMETRY_OPTOUT: '1' };
-for (const k of ['IL2WASM_COUNT_RC', 'IL2WASM_COUNT_RC_SITES', 'IL2WASM_RCSTATS_OUT', 'IL2WASM_RCSTATS_PRINT']) delete baseEnv[k];
+for (const k of ['IL2NATIVE_COUNT_RC', 'IL2NATIVE_COUNT_RC_SITES', 'IL2NATIVE_RCSTATS_OUT', 'IL2NATIVE_RCSTATS_PRINT']) delete baseEnv[k];
 const naiveEnv = Object.fromEntries(Object.entries(baseEnv).filter(([k]) => !isSwitch(k)));
-naiveEnv.IL2WASM_MEM_NAIVE = '1';
+naiveEnv.IL2NATIVE_MEM_NAIVE = '1';
 const envSwitches = Object.entries(baseEnv).filter(([k]) => isSwitch(k)).map(([k, v]) => `${k}=${v}`);
 const configs = [{ name: 'plan', label: envSwitches.join(' ') || 'as configured', env: baseEnv }];
 for (const s of switches) { const [k, v] = s.split('='); configs.push({ name: s, label: s, env: { ...baseEnv, [k]: v } }); }
@@ -88,9 +88,9 @@ for (const s of switches) { const [k, v] = s.split('='); configs.push({ name: s,
 const git = (...a) => { try { return execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }).trim(); } catch { return ''; } };
 const commit = git('rev-parse', 'HEAD') || 'unknown';
 const sha = (s) => createHash('sha1').update(s).digest('hex');
-const dirty = git('diff', 'HEAD', '--', 'src', 'tests/Il2Wasm.IL.Tests/Program.cs', 'tests/Il2Wasm.IL.Tests/Build.cs', 'host');
+const dirty = git('diff', 'HEAD', '--', 'src', 'tests/Il2Native.IL.Tests/Program.cs', 'tests/Il2Native.IL.Tests/Build.cs', 'host');
 const stamp = (f) => { try { const s = statSync(f); return `${s.size}:${s.mtimeMs}`; } catch { return 'none'; } };
-const settings = Object.entries(naiveEnv).filter(([k]) => k.startsWith('IL2WASM_')).sort().map(([k, v]) => `${k}=${v}`).join(' ');
+const settings = Object.entries(naiveEnv).filter(([k]) => k.startsWith('IL2NATIVE_')).sort().map(([k, v]) => `${k}=${v}`).join(' ');
 const naiveKey = (p) => sha([commit, sha(dirty), stamp(join(fw, 'System.Private.CoreLib.dll')), fw, sha(p.text), settings].join('\n')).slice(0, 16);
 
 // ------------------------------------------------------------------ building and running
@@ -123,7 +123,7 @@ function build(p, cfg, naive) {
     writeFileSync(out + '.cs', p.text);
     rmSync(done, { force: true });
     const t0 = Date.now();
-    const r = await limited(() => exec('dotnet', [tests, 'framework', fw, out + '.cs', wasm], { ...(naive ? naiveEnv : cfg.env), IL2WASM_COUNT_RC: '1', IL2WASM_COUNT_RC_SITES: sites }, root));
+    const r = await limited(() => exec('dotnet', [tests, 'framework', fw, out + '.cs', wasm], { ...(naive ? naiveEnv : cfg.env), IL2NATIVE_COUNT_RC: '1', IL2NATIVE_COUNT_RC_SITES: sites }, root));
     if (r.status !== 0 || !existsSync(sites)) throw new Error(`compile failed (${p.id}, ${naive ? 'naive' : cfg.name}):\n${r.err}${r.out}`);
     if (naive) writeFileSync(done, `${commit}\n${settings}\n`);
     log(`built ${p.id} ${naive ? 'naive' : cfg.name} (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
@@ -139,7 +139,7 @@ async function run(k, p, cfg, naive) {
   const runFile = b.wasm.replace(/\.wasm$/, `.${k.name}.run.json`);
   if (!(b.cached && existsSync(runFile))) {
     rmSync(runFile, { force: true });
-    const r = await limited(() => exec(process.execPath, [join(root, 'host', 'run.mjs'), b.wasm, ...(p.args.length ? ['--', ...p.args] : [])], { ...baseEnv, IL2WASM_RCSTATS_OUT: runFile }, dirname(b.wasm)));
+    const r = await limited(() => exec(process.execPath, [join(root, 'host', 'run.mjs'), b.wasm, ...(p.args.length ? ['--', ...p.args] : [])], { ...baseEnv, IL2NATIVE_RCSTATS_OUT: runFile }, dirname(b.wasm)));
     if (!existsSync(runFile)) throw new Error(`no counts from ${k.suite} ${k.name} (${naive ? 'naive' : cfg.name}, exit ${r.status}):\n${r.err.slice(-4000)}`);
     const check = (r.out.match(new RegExp(`^check ${k.name} .*$`, 'm')) ?? [null])[0];
     writeFileSync(runFile + '.check', check ?? `(no checksum; exit ${r.status})`);
@@ -241,7 +241,7 @@ function tables(results, base) {
 const base = opt('--baseline') ? JSON.parse(readFileSync(opt('--baseline'), 'utf8')) : null;
 if (!argv.includes('--no-build')) {
   log('building the compiler and the IL tests');
-  execFileSync('dotnet', ['build', join(root, 'tests', 'Il2Wasm.IL.Tests'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'], env: baseEnv });
+  execFileSync('dotnet', ['build', join(root, 'tests', 'Il2Native.IL.Tests'), '-c', 'Release', '-v', 'q', '--nologo'], { stdio: ['ignore', 'ignore', 'inherit'], env: baseEnv });
 }
 if (!existsSync(join(fw, 'System.Private.CoreLib.dll'))) throw new Error(`no framework at ${fw}: node tools/build-corelib.mjs, or --fw <dir>`);
 log(`${kernels.length} kernels, ${configs.length} plan configuration(s) and naive, ${jobs} jobs; ${dir}`);

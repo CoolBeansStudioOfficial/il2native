@@ -1,12 +1,12 @@
 // The self-hosted IL toolchain against the .NET one (SPEC 10, 13): each C# program is compiled to a DLL by Roslyn and
-// the DLL to a module by il2wasm, once by the .NET builds (tools/selfhost-il/Csc, src/Il2Wasm.Cli) and once by
-// their WebAssembly builds (il2wasm compiling itself, docs/SELFHOST-IL.md; the C# compiler, tools/selfhost-roslyn.sh), and the DLLs
+// the DLL to a module by il2native, once by the .NET builds (tools/selfhost-il/Csc, src/Il2Native.Cli) and once by
+// their WebAssembly builds (il2native compiling itself, docs/SELFHOST-IL.md; the C# compiler, tools/selfhost-roslyn.sh), and the DLLs
 // and modules must be the same byte for byte. Exits 1 when any differs.
-// usage: node tools/selfhost-il.mjs [--il2wasm self.wasm] [--csc csc.wasm] [--framework dir] [--out dir] [--times]
+// usage: node tools/selfhost-il.mjs [--il2native self.wasm] [--csc csc.wasm] [--framework dir] [--out dir] [--times]
 //        <program.cs>...
-// Without --csc the .NET C# compiler's DLL is given to both il2wasm builds; without --il2wasm only the DLLs are
-// compared. The modules run with the host's file system rooted at the drive (IL2WASM_FS_ROOT), so a path is given to
-// them without the drive, as host/fs.mjs sees it, and are told they have one processor (IL2WASM_PROCESSORS=1: the
+// Without --csc the .NET C# compiler's DLL is given to both il2native builds; without --il2native only the DLLs are
+// compared. The modules run with the host's file system rooted at the drive (IL2NATIVE_FS_ROOT), so a path is given to
+// them without the drive, as host/fs.mjs sees it, and are told they have one processor (IL2NATIVE_PROCESSORS=1: the
 // self-hosted compilers have no threads yet, and the back end's passes then run in order).
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
@@ -15,11 +15,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(fileURLToPath(import.meta.url), '..', '..');
 const args = process.argv.slice(2);
-let selfIl = null, selfCsc = null, framework = process.env.IL2WASM_FRAMEWORK ?? join(root, 'artifacts', 'framework');
+let selfIl = null, selfCsc = null, framework = process.env.IL2NATIVE_FRAMEWORK ?? join(root, 'artifacts', 'framework');
 let out = join(root, 'tests', 'out', 'selfhost-il'), times = false;
 const programs = [];
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--il2wasm') selfIl = resolve(args[++i]);
+  if (args[i] === '--il2native') selfIl = resolve(args[++i]);
   else if (args[i] === '--csc') selfCsc = resolve(args[++i]);
   else if (args[i] === '--framework') framework = resolve(args[++i]);
   else if (args[i] === '--out') out = resolve(args[++i]);
@@ -28,7 +28,7 @@ for (let i = 0; i < args.length; i++) {
 }
 const win = process.platform === 'win32';
 const exe = (dir, name) => join(root, dir, 'bin', 'Release', 'net11.0', win ? name + '.exe' : name);
-const nativeIl = exe('src/Il2Wasm.Cli', 'il2wasm'), nativeCsc = exe('tools/selfhost-il/Csc', 'il2wasm-csc');
+const nativeIl = exe('src/Il2Native.Cli', 'il2native'), nativeCsc = exe('tools/selfhost-il/Csc', 'il2native-csc');
 for (const f of [nativeIl, nativeCsc]) if (!existsSync(f)) { console.error(`selfhost-il: no ${f} (dotnet build -c Release)`); process.exit(2); }
 // (the reference assemblies a C# program compiles against: the newest reference pack of the .NET install)
 const dn = process.env.DOTNET_ROOT ?? (win ? 'C:/Program Files/dotnet' : '/usr/share/dotnet');
@@ -49,7 +49,7 @@ const run = (what, cmd, argv, env = {}) => {
   if (r.stderr.trim()) console.error(r.stderr.trimEnd());
   return true;
 };
-const module = (wasm, argv) => ['node', ['--stack-size=4000', join(root, 'host', 'run.mjs'), wasm, 'main', '--', ...argv], { IL2WASM_FS_ROOT: fsRoot, IL2WASM_PROCESSORS: process.env.IL2WASM_PROCESSORS ?? '1' }];
+const module = (wasm, argv) => ['node', ['--stack-size=4000', join(root, 'host', 'run.mjs'), wasm, 'main', '--', ...argv], { IL2NATIVE_FS_ROOT: fsRoot, IL2NATIVE_PROCESSORS: process.env.IL2NATIVE_PROCESSORS ?? '1' }];
 mkdirSync(out, { recursive: true });
 let bad = 0;
 const same = (what, a, b) => {
@@ -77,10 +77,10 @@ for (const p of programs) {
     dllForSelf = selfDll;
   }
   const netWasm = join(dir, 'net', name + '.wasm'), selfWasm = join(dir, 'self', name + '.wasm');
-  if (!run('il2wasm (.NET)', nativeIl, [vpath(netDll), '-o', vpath(netWasm), '--framework', vpath(framework)])) { bad++; continue; }
+  if (!run('il2native (.NET)', nativeIl, [vpath(netDll), '-o', vpath(netWasm), '--framework', vpath(framework)])) { bad++; continue; }
   if (selfIl) {
     const [c, a, e] = module(selfIl, [vpath(dllForSelf), '-o', vpath(selfWasm), '--framework', vpath(framework)]);
-    if (!run('il2wasm (self)', c, a, e)) { bad++; continue; }
+    if (!run('il2native (self)', c, a, e)) { bad++; continue; }
     same('module', netWasm, selfWasm);
   }
 }

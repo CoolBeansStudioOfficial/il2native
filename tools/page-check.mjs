@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { serve } from '../host/web/server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const cli = join(root, 'src', 'Il2Wasm.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2wasm.exe' : 'il2wasm');
+const cli = join(root, 'src', 'Il2Native.Cli', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'il2native.exe' : 'il2native');
 const dir = join(root, 'tests', 'out', 'page-check');
 const c = spawnSync(cli, [join(root, 'tests', 'Packages', 'HostImportProbe'), '-o', join(dir, 'probe.wasm'), '--no-threads'], { encoding: 'utf8' });
 if (c.status !== 0) { console.error(c.stdout, c.stderr); process.exit(1); }

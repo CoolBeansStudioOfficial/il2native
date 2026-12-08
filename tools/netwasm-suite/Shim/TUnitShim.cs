@@ -1,5 +1,5 @@
-// il2wasm's stand-in for the part of TUnit's API that NetWasm's tests/libraries suites use (MIT, il2wasm's own code; not
-// TUnit's). The suites are compiled against it, not against TUnit, so a case is a plain console program that il2wasm
+// il2native's stand-in for the part of TUnit's API that NetWasm's tests/libraries suites use (MIT, il2native's own code; not
+// TUnit's). The suites are compiled against it, not against TUnit, so a case is a plain console program that il2native
 // can compile: the generated Main (tools/netwasm-suite/Extract) calls each [Test] method in order and prints whether it
 // passed. The .NET run and the module run the same IL, so what matters is that an assertion checks what it says, the
 // same way on both sides; its failure message names the values it compared.

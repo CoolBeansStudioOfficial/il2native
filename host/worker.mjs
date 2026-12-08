@@ -5,18 +5,18 @@ import { writeSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { linkNatives, bindNatives, loadHostImports } from './natives.mjs';
 import { pathToFileURL } from 'node:url';
-import { il2wasmImports, threadImports, writeAll } from './engine.mjs';
+import { il2nativeImports, threadImports, writeAll } from './engine.mjs';
 
 const { module, memory } = workerData;
-globalThis.__il2wasmFs = workerData.fs; // (the process's file system state: fs.mjs)
-globalThis.__il2wasmIo = workerData.io; // (and its I/O worker's: http.mjs)
-globalThis.__il2wasmArgs = workerData.argv; // (and its command line)
-globalThis.__il2wasmRing = workerData.ring; // (and the thread starter's requests: engine.mjs)
+globalThis.__il2nativeFs = workerData.fs; // (the process's file system state: fs.mjs)
+globalThis.__il2nativeIo = workerData.io; // (and its I/O worker's: http.mjs)
+globalThis.__il2nativeArgs = workerData.argv; // (and its command line)
+globalThis.__il2nativeRing = workerData.ring; // (and the thread starter's requests: engine.mjs)
 const out = {
   write: (s) => writeAll(1, s),
   error: (type, message, stack) => parentPort.postMessage({ unhandled: `Unhandled exception. ${type}: ${message}${stack ? '\n' + stack : ''}\n` }),
 };
-const imports = { env: { memory }, il2wasm: { ...il2wasmImports(module, () => memory, out), ...threadImports(module, memory, out) } };
+const imports = { env: { memory }, il2native: { ...il2nativeImports(module, () => memory, out), ...threadImports(module, memory, out) } };
 Object.assign(imports, linkNatives(module, memory, (f) => readFileSync(join(dirname(workerData.argv[0]), f)), { worker: true })); // (host/natives.mjs)
 Object.assign(imports, await loadHostImports(module, memory, (f) => pathToFileURL(join(dirname(workerData.argv[0]), f)).href));
 for (const imp of WebAssembly.Module.imports(module)) {
@@ -24,7 +24,7 @@ for (const imp of WebAssembly.Module.imports(module)) {
   imports[imp.module] ??= {};
   imports[imp.module][imp.name] ??= () => 0;
 }
-const trace = process.env.IL2WASM_TRACE_THREADS ? (m) => writeSync(2, `[worker ${m}]\n`) : () => {};
+const trace = process.env.IL2NATIVE_TRACE_THREADS ? (m) => writeSync(2, `[worker ${m}]\n`) : () => {};
 const instance = new WebAssembly.Instance(module, imports);
 bindNatives(instance.exports);
 function run({ args, background }) {

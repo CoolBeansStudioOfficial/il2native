@@ -1,8 +1,8 @@
-# Proof 4, self-hosting as a product (SPEC 10, 13; docs/SELFHOST-PROJECT.md): Roslyn and il2wasm compiled to
+# Proof 4, self-hosting as a product (SPEC 10, 13; docs/SELFHOST-PROJECT.md): Roslyn and il2native compiled to
 # WebAssembly build samples/selfhost-project (a .csproj with NuGet packages, restored from nuget.org by host/nuget.mjs)
 # in Node with no .NET in the build, and the lock file, DLL, PDB and module must equal the build by the tools' .NET
 # builds byte for byte; the module's output must equal what `dotnet run` printed (expected.txt). Heavy: the two
-# self-hosted builds run in parallel jobs (il2wasm's about 8.5 GB and tens of minutes on a 4-core runner, Roslyn's
+# self-hosted builds run in parallel jobs (il2native's about 8.5 GB and tens of minutes on a 4-core runner, Roslyn's
 # about twice the module and several times as long). By hand only:
 #   gh workflow run proof4.yml --ref work/<task>
 name: proof4
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        tool: [il2wasm, csc]
+        tool: [il2native, csc]
     runs-on: windows-latest
     timeout-minutes: 350
     env:
@@ -32,9 +32,9 @@ jobs:
         shell: bash
         run: |
           dotnet build -c Release tools/selfhost-il/Csc --nologo -v q
-          if [ "${{ matrix.tool }}" = il2wasm ]; then in=src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll; else in=tools/selfhost-il/Csc/bin/Release/net11.0/il2wasm-csc.dll; fi
+          if [ "${{ matrix.tool }}" = il2native ]; then in=src/Il2Native.Cli/bin/Release/net11.0/il2native.dll; else in=tools/selfhost-il/Csc/bin/Release/net11.0/il2native-csc.dll; fi
           start=$(date +%s)
-          dotnet src/Il2Wasm.Cli/bin/Release/net11.0/il2wasm.dll "$in" -o "$RUNNER_TEMP/${{ matrix.tool }}.wasm" --max-pages 65536 --framework artifacts/framework
+          dotnet src/Il2Native.Cli/bin/Release/net11.0/il2native.dll "$in" -o "$RUNNER_TEMP/${{ matrix.tool }}.wasm" --max-pages 65536 --framework artifacts/framework
           echo "${{ matrix.tool }}.wasm built in $(( $(date +%s) - start )) s, $(stat -c %s "$RUNNER_TEMP/${{ matrix.tool }}.wasm") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -62,7 +62,7 @@ jobs:
       - name: The project built by the WebAssembly toolchain against the .NET-hosted one
         shell: bash
         run: |
-          node tools/selfhost-project.mjs --csc "$RUNNER_TEMP/tools/csc.wasm" --il2wasm "$RUNNER_TEMP/tools/il2wasm.wasm" \
+          node tools/selfhost-project.mjs --csc "$RUNNER_TEMP/tools/csc.wasm" --il2native "$RUNNER_TEMP/tools/il2native.wasm" \
             --packages "$RUNNER_TEMP/packages" samples/selfhost-project 2>&1 | tee "$RUNNER_TEMP/proof4.txt"
           code=${PIPESTATUS[0]}
           { echo '```'; cat "$RUNNER_TEMP/proof4.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

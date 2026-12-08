@@ -1,7 +1,7 @@
 // A .NET project as the self-hosted toolchain builds it (SPEC 10; docs/SELFHOST-PROJECT.md): the part of MSBuild and the
 // .NET SDK a plain C# project needs, without MSBuild. It reads the .csproj, restores its packages (host/nuget.mjs),
 // writes the files the SDK generates (global usings, assembly attributes, the runtime config), and gives the C#
-// compiler's command line (tools/selfhost-il/Csc) and the output folder il2wasm compiles. Host-agnostic: the host
+// compiler's command line (tools/selfhost-il/Csc) and the output folder il2native compiles. Host-agnostic: the host
 // gives it files and fetch (`io`, as host/nuget.mjs takes it, plus list(dir) -> relative file paths).
 //
 // Read from the .csproj (Sdk="Microsoft.NET.Sdk"): OutputType, TargetFramework (net5.0 or later), AssemblyName,
@@ -102,7 +102,7 @@ export function generatedSources(project, name, tfm, configuration) {
   return out;
 }
 
-/** The runtime config the SDK writes next to the program (il2wasm reads its feature switches). */
+/** The runtime config the SDK writes next to the program (il2native reads its feature switches). */
 export function runtimeConfig(project, tfm, frameworkVersion) {
   const p = project.props, cfg = {};
   if (p.InvariantGlobalization === 'true') { cfg['System.Globalization.Invariant'] = true; cfg['System.Globalization.PredefinedCulturesOnly'] = true; }
@@ -145,7 +145,7 @@ export async function planBuild(projectFile, opts) {
   log(`restore: ${project.packages.map((x) => `${x.id} ${x.version}`).join(', ') || 'no packages'}${lock ? ' (lock file)' : ''}`);
   const localNuspec = async (id, version) => {
     const l = id.toLowerCase(), v = normalizeVersion(version).toLowerCase(), f = `${root}/${l}/${v}/${l}.nuspec`;
-    return (await io.exists(`${root}/${l}/${v}/.il2wasm.contenthash`)) ? new TextDecoder().decode(await io.readFile(f)) : null;
+    return (await io.exists(`${root}/${l}/${v}/.il2native.contenthash`)) ? new TextDecoder().decode(await io.readFile(f)) : null;
   };
   const graph = await resolve(feed, project.packages, tfm, { overrides, lock, localNuspec });
   for (const g of graph) if (g.direct) g.requested = project.packages.find((x) => x.id.toLowerCase() === g.id.toLowerCase()).version;

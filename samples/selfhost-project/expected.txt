@@ -3,7 +3,7 @@
 <ul>
 <li>restored from <em>nuget.org</em></li>
 <li>compiled by Roslyn as WebAssembly</li>
-<li>compiled by il2wasm as WebAssembly</li>
+<li>compiled by il2native as WebAssembly</li>
 </ul>
 <table>
 <thead>
@@ -19,7 +19,7 @@
 </tr>
 <tr>
 <td>IL</td>
-<td><code>il2wasm.wasm</code></td>
+<td><code>il2native.wasm</code></td>
 </tr>
 </tbody>
 </table>
