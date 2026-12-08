@@ -73,12 +73,18 @@ public sealed partial class Importer
             if (NoBoxFold || s_noBoxCastFold || o.Op != Opc.Box || o.X is not TypeDesc bt || bt.IsNullable || t.IsNullable) return null;
             if (bt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
             if (bt.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
-            return bt.CanCastTo(t);
+            return s_boxCastFoldBreak || bt.CanCastTo(t);
         }
         /// <summary>Casts the facts proved (ImportFacts.Casts), counted for the reports.</summary>
         internal static int CastsByFacts;
         static readonly bool s_noBoxCastFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOX_CAST_FOLD") == "1";
         static readonly bool s_noBoxCall = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOX_CALL") == "1";
+        /// <summary>IL2NATIVE_BOX_CAST_FOLD_BREAK=1 (test switch, the rule broken): a cast of a box to another type is known to
+        /// succeed without asking whether the boxed type converts to it.</summary>
+        static readonly bool s_boxCastFoldBreak = Environment.GetEnvironmentVariable("IL2NATIVE_BOX_CAST_FOLD_BREAK") == "1";
+        /// <summary>IL2NATIVE_BOX_CALL_BREAK=1 (test switch, the rule broken): a box used again after the call is called on a
+        /// copy too, so what the method writes is lost to the box.</summary>
+        static readonly bool s_boxCallBreak = Environment.GetEnvironmentVariable("IL2NATIVE_BOX_CALL_BREAK") == "1";
 
         /// <summary>A box that is never null compared with null (ceq, cgt.un, and the branches on it): a constant.</summary>
         Node? CompareBoxWithNull(CmpOp op, Node a, Node b)

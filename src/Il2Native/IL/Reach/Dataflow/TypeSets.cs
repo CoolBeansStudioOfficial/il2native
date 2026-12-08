@@ -26,6 +26,9 @@ public static class DispatchFacts
 {
     /// <summary>IL2NATIVE_NO_DISPATCH_FACTS=1: a dispatched method's arguments are unknown, as in the rounds.</summary>
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DISPATCH_FACTS") == "1";
+    /// <summary>IL2NATIVE_DISPATCH_FACTS_BREAK=1 (test switch, the rule broken): a ldvirtftn of a slot does not make its
+    /// arguments unknown, so its implementations get the recorded calls' arguments alone.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_DISPATCH_FACTS_BREAK") == "1";
 
     /// <summary>Set by MethodSource when it contributes the dispatch facts (core-dispatch.patch): until then no source
     /// contributes the receiver cells ('a', m, -1), so Sccp does not read them.</summary>
@@ -73,6 +76,7 @@ public static class DispatchFacts
         var calls = new Dictionary<MethodDesc, int>();
         foreach (var (slot, _, node) in s.SlotCalls)
         {
+            if (node < 0 && s_break) continue;
             if (node < 0) { sink.Contribute(Unknown(slot), Val.Bottom); if (Sccp.Trace) Console.Error.WriteLine($"values: {slot} dispatched unknown by a ldvirtftn in {s.Method}"); continue; }   // (a ldvirtftn)
             calls[slot] = calls.GetValueOrDefault(slot) + 1;
         }

@@ -7,6 +7,9 @@
     <IsPackable>false</IsPackable>
     <!-- (the compiler holds a heap of several gigabytes on a large program; the server collector marks it on every core) -->
     <ServerGarbageCollection>true</ServerGarbageCollection>
+    <!-- (no instrumented tier: a compile is one short process, and the profile-guided JIT's instrumented code costs more than
+         it gains back: hello 5.6 s against 3.7 s, a 10 s test program 9.9 s against 5.8 s, same bytes) -->
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Il2Native/Driver/Il2Native.Driver.csproj" />

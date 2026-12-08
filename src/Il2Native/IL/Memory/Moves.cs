@@ -405,7 +405,9 @@ public static class Moves
             {
                 var l = b.Code[i];
                 if (!IsSlotLoad(l) || Plan.IsInserted(l) || Shared(ctx, l)) continue;
-                var s2 = bo != null ? bo.TakeOverwrite(l) : OverwriteOf(l, stopAtRead: !Break);
+                // (IL2NATIVE_TAKES_BREAK=1: the local detector without its read stop, whatever the core answers: the core's own
+                // detection keeps the window rule)
+                var s2 = bo != null && !Break ? bo.TakeOverwrite(l) : OverwriteOf(l, stopAtRead: !Break);
                 if (s2 == null) { if (s_trace && OverwriteOf(l, false) is { } o) Trace(ctx, l, $"no take: the slot is read before its overwrite #{o.Id}, or the overwrite is off the straight line"); continue; }
                 if (!After(l).Contains(s2)) { Trace(ctx, l, $"no take: the overwrite #{s2.Id} is off the straight line"); continue; }
                 if (!Break && Window(l, s2, isInit) is { } why) { Trace(ctx, l, "no take: " + why); continue; }

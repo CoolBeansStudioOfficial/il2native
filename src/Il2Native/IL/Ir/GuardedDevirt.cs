@@ -34,6 +34,9 @@ static class GuardedDevirt
 
     /// <summary>IL2NATIVE_NO_ARM_MERGE=1: each call its own chain, as the first version did.</summary>
     static readonly bool s_noMerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARM_MERGE") == "1";
+    /// <summary>IL2NATIVE_ARM_MERGE_BREAK=1 (test switch, the rule broken): a second call is merged into the first's chain
+    /// on any receiver, not only the same one.</summary>
+    static readonly bool s_mergeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ARM_MERGE_BREAK") == "1";
     public static int Sites, Merged;
     /// <summary>The classes tested before the call that is the last case (the node itself: a copy of it elsewhere has no entry, and is the stub's call).</summary>
     public static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, TypeDesc[]> Tested = new();
@@ -156,7 +159,7 @@ static class GuardedDevirt
             var x = b.Code[j];
             if (x.Op == Opc.Call && x.A.Length > 0 && (CallKind)x.Sub != CallKind.Direct && x.A[0].Kind == VK.Ref && Eligible(x) && x.X is MethodDesc mb)
             {
-                if (!SameReceiver(body, sol, a, recv, x.A[0], stored)) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
+                if (!s_mergeBreak && !SameReceiver(body, sol, a, recv, x.A[0], stored)) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
                 // (every class of the first call answers the second slot with a method the inliner will take)
                 foreach (var (t, _) in targets)
                     if (sol.GuardImpl(t, mb) is not { } impl || !Usable(t, impl)) { if (s_trace) Console.Error.WriteLine("  no partner: impl not usable"); return -1; }
