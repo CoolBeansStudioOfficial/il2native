@@ -747,6 +747,9 @@ public static class Plan
     /// <summary>IL2NATIVE_NO_FORWARD_AS=1: Unsafe.As(object)'s result is counted as a call's (a retain, a release).</summary>
     static readonly bool s_noPersistent = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PERSISTENT_LOADS") == "1";
     static readonly bool s_noForwardAs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_AS") == "1";
+    /// <summary>IL2NATIVE_PERSISTENT_LOADS_BREAK=1 (test switch, the rule broken): every static's load is a persistent one (no count),
+    /// even of a static written again.</summary>
+    static readonly bool s_persistentBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PERSISTENT_LOADS_BREAK") == "1";
     /// <summary>IL2NATIVE_NO_CAST_FORWARD=1: a cast (castclass, isinst) of a value this body owns takes a count of its own.</summary>
     static readonly bool s_noCastForward = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CAST_FORWARD") == "1";
     /// <summary>IL2NATIVE_CAST_FORWARD_BREAK=1 (test switch, the rule broken): a cast of a handler's exception value forwards
@@ -845,7 +848,7 @@ public static class Plan
             if (!s_noPersistent)
                 foreach (var v in info.RefValues)
                 {
-                    if (v.Op == Opc.LdSFld && v.Kind == VK.Ref && v.X is FieldDesc sf && !sf.IsThreadStatic && _ctx.Solution.Persistent(sf))
+                    if (v.Op == Opc.LdSFld && v.Kind == VK.Ref && v.X is FieldDesc sf && !sf.IsThreadStatic && (_ctx.Solution.Persistent(sf) || s_persistentBreak))
                     { _kind[v] = OwnKind.Guaranteed; _path[v] = new BorrowPath(RootKind.Static, _ctx.Solution.Keys.Intern(MemKey.Static(sf))); }
                     else if (v.Op == Opc.Call && v.Kind == VK.Ref && DirectSite(v) && v.X is MethodDesc gm && _ctx.Solution.Covers(gm)
                         && Signatures.Demand(_ctx.Solution, gm).ReturnBorrow is { Root: RootKind.Static, Steps.Length: 0 } sp
