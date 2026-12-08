@@ -22,6 +22,10 @@ public static class Constants
     /// <summary>The program asks GC.GetGeneration (a program assembly refers to it): the allocator records each object's birth (Rt.GenTrack,
     /// Boundary/GenTable.cs). Set by IlCompiler.Compile.</summary>
     public static bool Generations;
+    /// <summary>Rt.ArrayMoveMode (Boundary/ArrayMoves.cs): 0, a growing collection moves its items into the new array; 1 with
+    /// IL2NATIVE_NO_ARRAY_MOVE=1, it copies them, as upstream; 2 with IL2NATIVE_ARRAY_MOVE_BREAK=1 (the rule's break twin, f608),
+    /// it moves them even when another reader holds the old array.</summary>
+    public static readonly int ArrayMoveMode = Environment.GetEnvironmentVariable("IL2NATIVE_ARRAY_MOVE_BREAK") == "1" ? 2 : Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARRAY_MOVE") == "1" ? 1 : 0;
     /// <summary>The program can add a handler to AppDomain.FirstChanceException (AppContext.add_FirstChanceException is reached):
     /// every throw and rethrow raises it (Rt.FirstChanceWanted 1, Boundary/Runtime.cs OnThrow; a rethrow's hook, FunctionLowering).
     /// Set by IlCompiler.Compile, as Generations is.</summary>
@@ -55,7 +59,8 @@ public static class Constants
             case "CanonOn": return Il2Native.IL.Types.IlContext.CanonEnabled ? 1 : 0; // (shared canonical code: Boundary/DynTypes.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2NATIVE_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
-            case "DeadlockDump": case "ArrayMoveMode":
+            case "ArrayMoveMode": return ArrayMoveMode;
+            case "DeadlockDump":
             // (Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
             // handle's target is the marks' answer, Rt.WeakAny, lowered)
             case "FusedDrop":

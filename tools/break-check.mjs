@@ -4,7 +4,9 @@
 // with --both, to pass without it.
 //   node tools/break-check.mjs [--both] [--list] [--jobs N] [name-prefix...]
 // Claims are found in tests/Il2Native.IL.Tests/{Programs,FrameworkPrograms,CyclePrograms,ThreadPrograms,RuntimePrograms}:
-// a program whose text has IL2NATIVE_..._BREAK=<value> claims that its run fails with it. (The checks groups that test a
+// a program whose text has IL2NATIVE_..._BREAK=<value> claims that its run fails with it (IL2NATIVE_NO_..._BREAK names a
+// switch that turns off a "break" of some kind, not a rule's break twin: not a claim). A claim whose switch the compiler and
+// the runtime no longer read is STALE: the break twin is gone and the rule has no test. (The checks groups that test a
 // break in-process, such as GroupChecks or BorrowChecks, set the switch themselves and are not run here.)
 // --list: the claims, and the IL2NATIVE_NO_* switches of the compiler and the runtime, with how many have a break claim
 // by name (IL2NATIVE_NO_X and IL2NATIVE_X_BREAK).
@@ -36,6 +38,7 @@ for (const [dir, suite] of Object.entries(suites)) {
     const text = readFileSync(join(d, f), 'utf8');
     const seen = new Set();
     for (const m of text.matchAll(/\b(IL2NATIVE_[A-Z0-9_]*BREAK[A-Z0-9_]*)(?:=([0-9A-Za-z_]+))?/g)) {
+      if (m[1].startsWith('IL2NATIVE_NO_')) continue;
       const value = m[2] && /^\d+$/.test(m[2]) ? m[2] : '1';
       const key = m[1] + '=' + value;
       if (seen.has(key)) continue;
@@ -44,10 +47,27 @@ for (const [dir, suite] of Object.entries(suites)) {
     }
   }
 }
+// the switches the compiler and the runtime read (a claim whose switch is not among them is stale)
+const read = new Set();
+{
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) { if (!['bin', 'obj'].includes(e.name)) walk(p); continue; }
+      if (!/\.(cs|mjs)$/.test(e.name)) continue;
+      const t = readFileSync(p, 'utf8');
+      for (const m of t.matchAll(/IL2NATIVE_([A-Z0-9_]+)/g)) read.add('IL2NATIVE_' + m[1]);
+      // (the runtime's switches, asked as Env("NAME") in Lower/Runtime2.cs)
+      for (const m of t.matchAll(/Env\("([A-Z0-9_]+)"\)/g)) read.add('IL2NATIVE_' + m[1]);
+    }
+  };
+  walk(join(root, 'src'));
+}
+for (const c of claims) c.stale = !read.has(c.sw);
 const chosen = claims.filter((c) => prefixes.length === 0 || prefixes.some((p) => c.name.startsWith(p) || c.sw.includes(p)));
 
 if (list) {
-  for (const c of chosen) console.log(`${c.name.padEnd(48)} ${c.sw}=${c.value}`);
+  for (const c of chosen) console.log(`${c.name.padEnd(48)} ${c.sw}=${c.value}${c.stale ? '  (STALE: no longer read)' : ''}`);
   // the switches that turn a transformation off, and which of them have a break claim by name
   const switches = new Map();
   const walk = (d) => {
@@ -97,6 +117,7 @@ const queue = chosen.slice();
 const results = [];
 async function worker() {
   for (let c; (c = queue.shift()); ) {
+    if (c.stale) { missed++; const line = `STALE   ${c.name.padEnd(48)} ${c.sw}=${c.value}  (the compiler and the runtime no longer read it)`; results.push(line); console.log(line); continue; }
     const b = await run(c, true);
     // (caught: the program ran and failed with the rule broken; a crash of the run is a failure too)
     const caught = b.code !== 0 && (b.failed > 0 || !b.ran);

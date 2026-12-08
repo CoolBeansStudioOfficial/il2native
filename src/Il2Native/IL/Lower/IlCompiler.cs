@@ -1381,7 +1381,7 @@ public sealed partial class IlCompiler
             case "Rt.PartUOff": if (Parts) e.Call(PartUOffFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.PartListInfo": if (Parts) e.Call(PartListInfoFn); else { e.Op(WOp.Drop); e.I32(0); } break;
             case "Rt.MemStatsHash": e.Op(WOp.Drop); break;
-            case "Rt.ArrayMoveMode": e.I32(0); break;
+            case "Rt.ArrayMoveMode": e.I32(Ir.Constants.ArrayMoveMode); break;
             case "Rt.MarkConstructed": Constructed(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             // (the delegate thunks: DelegateThunks.cs, the dispatch written once the types are final)
             case "Rt.ObjectArrayDelegate": _objectArrayUsed = true; e.Call(ObjectArrayDelegateFn); break;
