@@ -158,6 +158,10 @@ namespace Il2Native.Runtime
             return ran;
         }
 
+        /// <summary>In a build with one thread, inside a wait: runs what is due, and whether nothing could ever end the wait from here
+        /// (nothing ran, no timer is set, and the host drives nothing in).</summary>
+        public static bool NothingCanRun() => !HostDriven && !Pump(out long nextDueMs) && nextDueMs == long.MaxValue;
+
         /// <summary>Atomic.Wait32 in a build with one thread: 0 the location changed while it waited, 1 it differed at the start,
         /// 2 the time (nanoseconds; negative: none) is up.</summary>
         public static int Wait32(ref int location, int expected, long timeoutNs)
@@ -172,6 +176,9 @@ namespace Il2Native.Runtime
                 bool ran = pump && Pump(out nextDueMs);
                 if (Atomic.Load32(ref location) != expected) return 0;
                 if (ran) continue;
+                // (no limit, nothing ran and no timer is set: on the one thread nothing can change the word any more, so the wait
+                // would never end: reported, FinalizerThread.WaitNeverEnds. IL2NATIVE_NO_ENDLESS_WAIT_REPORT=1: it sleeps for ever)
+                if (pump && timeoutNs < 0 && nextDueMs == long.MaxValue && !Rt.NoEndlessWaitReport()) FinalizerThread.WaitNeverEnds();
                 long now = Platform.MonotonicNs();
                 if (now >= end) return 2;
                 // sleep until the next timer is due or the wait is over, whichever is first (at most a second at a time when there
