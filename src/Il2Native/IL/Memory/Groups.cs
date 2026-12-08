@@ -2380,6 +2380,57 @@ public sealed partial class ProgramSolution
         /// not seen: the table's insertion method has a key or value parameter with a type no seen site gives (an unseen
         /// caller: reflection, a delegate over the method), an insertion method is taken as a function (ldftn), or a method of
         /// the table or its Container is called from outside it other than these.</summary>
+        // (the calls in held bodies whose callee's or caller's type is nested in a definition, by its outermost type, in body order:
+        // InsertionPairs looks at no other call, and scanning every body once per table instantiation was most of its time on the
+        // self-compile. IL2NATIVE_NO_CWT_CALLS=1: every call of every body)
+        static readonly bool s_noCwtCalls = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CWT_CALLS") == "1";
+        Dictionary<TypeDesc, List<(MethodDesc, Node)>>? _callsNear;
+
+        static TypeDesc? OuterDef(TypeDesc t)
+        {
+            if (t is not MetadataType mt || mt.GetTypeDefinition() is not MetadataType d) return null;
+            while (d.ContainingType is MetadataType c) d = c;
+            return d;
+        }
+
+        IEnumerable<(MethodDesc, Node)> CallsNear(TypeDesc def)
+        {
+            if (s_noCwtCalls)
+            {
+                foreach (var m in S.Methods.Items)
+                {
+                    if (S.HeldBody(m) is not { } body) continue;
+                    foreach (var b in body.Blocks) foreach (var n in b.Code) if (n.X is MethodDesc) yield return (m, n);
+                }
+                yield break;
+            }
+            if (_callsNear == null)
+            {
+                var near = new Dictionary<TypeDesc, List<(MethodDesc, Node)>>();
+                void Add(TypeDesc? d, MethodDesc m, Node n)
+                {
+                    if (d == null) return;
+                    if (!near.TryGetValue(d, out var l)) near[d] = l = [];
+                    l.Add((m, n));
+                }
+                foreach (var m in S.Methods.Items)
+                {
+                    if (S.HeldBody(m) is not { } body) continue;
+                    var dm = OuterDef(m.OwningType);
+                    foreach (var b in body.Blocks)
+                        foreach (var n in b.Code)
+                        {
+                            if (n.X is not MethodDesc cm) continue;
+                            var dc = OuterDef(cm.OwningType);
+                            Add(dc, m, n);
+                            if (dm != dc) Add(dm, m, n);
+                        }
+                }
+                _callsNear = near;
+            }
+            if (OuterDef(def) is { } od && _callsNear.TryGetValue(od, out var list)) foreach (var x in list) yield return x;
+        }
+
         List<(IdSet? Keys, IdSet? Values)>? InsertionPairs(MetadataType cwt)
         {
             List<(IdSet? Keys, IdSet? Values)>? No(string why) { if (Groups.Trace != null) Console.Error.WriteLine($"groups: {StableKey.Of(cwt)}: one dependent hub: {why}"); return null; }
@@ -2414,14 +2465,11 @@ public sealed partial class ProgramSolution
             var sites = new List<(IdSet? K, IdSet? V, bool Factory)>();
             var keysBy = new Dictionary<MethodDesc, IdSet?>();
             var valuesBy = new Dictionary<MethodDesc, IdSet?>();
-            foreach (var m in S.Methods.Items)
+            foreach (var (m, n) in CallsNear(cwtDef0))
             {
-                if (S.HeldBody(m) is not { } body) continue;
                 bool mine = Mine(m);
-                foreach (var b in body.Blocks)
-                    foreach (var n in b.Code)
                     {
-                        if (n.X is not MethodDesc cm) continue;
+                        var cm = (MethodDesc)n.X!;
                         if (mine)
                         {
                             if (n.Op is Opc.Call or Opc.CallI && cm.GetName() == "Invoke" && cm.OwningType.IsDelegate && m.OwningType == cwt && m.GetName() is "GetOrAdd" or "GetValue")

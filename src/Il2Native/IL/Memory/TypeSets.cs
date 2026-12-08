@@ -921,6 +921,9 @@ public sealed partial class ProgramSolution
     static readonly bool s_noReinterpretIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REINTERPRET_INDEX") == "1";
     readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, (ulong[] From, ulong[] To)> _relMasks = new();
     (ulong[] From, ulong[] To)? _relAll;
+    // (the casts asked directly: each pair is asked once per container, and keeping every answer in the casts' memo was most of the
+    // groups step's alias checks on the self-compile. IL2NATIVE_NO_REL_DIRECT=1: through the memo)
+    static readonly bool s_noRelDirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REL_DIRECT") == "1";
 
     /// <summary>For a container (null: any), the pairs of the reinterpretation list whose From (To) side it may be: Rel's answers as bits.</summary>
     (ulong[] From, ulong[] To) RelMasks(TypeDesc? c, List<(TypeDesc From, TypeDesc To)> list, Il2Native.IL.Lower.DispatchIndex.Defs casts)
@@ -938,8 +941,8 @@ public sealed partial class ProgramSolution
         for (int i = 0; i < list.Count; i++)
         {
             var (f, t) = list[i];
-            if (casts.CanCast(c, f) || casts.CanCast(f, c)) from[i >> 6] |= 1UL << (i & 63);
-            if (casts.CanCast(c, t) || casts.CanCast(t, c)) to[i >> 6] |= 1UL << (i & 63);
+            if (s_noRelDirect ? casts.CanCast(c, f) || casts.CanCast(f, c) : c.CanCastTo(f) || f.CanCastTo(c)) from[i >> 6] |= 1UL << (i & 63);
+            if (s_noRelDirect ? casts.CanCast(c, t) || casts.CanCast(t, c) : c.CanCastTo(t) || t.CanCastTo(c)) to[i >> 6] |= 1UL << (i & 63);
         }
         return _relMasks[c] = (from, to);
     }

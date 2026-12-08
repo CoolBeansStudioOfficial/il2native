@@ -140,6 +140,8 @@ public sealed class MethodOwners
 /// <summary>The program's ownership facts, solved once in the solve phase.</summary>
 public sealed partial class OwnerFacts
 {
+    // (equal wild-key unions as one array: BodyFlow.Summarize)
+    internal readonly Dictionary<int[], int[]> Unions = new(new BodyFlow.KeysComparer());
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OWNERS") == "1";
     public static readonly bool Break = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_BREAK") == "1";
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_DUMP");
@@ -1989,6 +1991,74 @@ internal sealed class BodyFlow
         return true;
     }
 
+    // (the union of the wild keys: marks in a table kept per thread and cleared key by key, and a callee's array itself when the
+    // union is no larger (it then holds them all), where a hash set per summary was the groups step's largest allocation on the
+    // self-compile; the writes a view of the keys. IL2NATIVE_NO_WILD_UNION=1: a set and a list per summary)
+    static readonly bool s_noWildUnion = Environment.GetEnvironmentVariable("IL2NATIVE_NO_WILD_UNION") == "1";
+    [ThreadStatic] static bool[]? t_marks;
+    [ThreadStatic] static List<int>? t_touched;
+
+    static int[] WildUnionCore(HashSet<int> own, HashSet<int[]> wild)
+    {
+        var marks = t_marks ??= new bool[1024];
+        var touched = t_touched ??= [];
+        int[]? longest = null;
+        foreach (var wk in wild) if (longest == null || wk.Length > longest.Length) longest = wk;
+        longest ??= [];
+        // the keys outside the longest array (each found by a search from where the last one stopped: the arrays are sorted)
+        void Extra(int k)
+        {
+            if (k < 0) { touched.Add(k); return; }
+            if (k >= marks.Length) { Array.Resize(ref marks, Math.Max(k + 1, marks.Length * 2)); t_marks = marks; }
+            if (marks[k]) return;
+            marks[k] = true;
+            touched.Add(k);
+        }
+        foreach (var wk in wild)
+        {
+            if (ReferenceEquals(wk, longest)) continue;
+            int lo = 0;
+            foreach (int k in wk)
+            {
+                int step = 1, hi = lo;
+                while (hi < longest.Length && longest[hi] < k) { lo = hi + 1; hi += step; step <<= 1; }
+                int i = Array.BinarySearch(longest, lo, Math.Min(hi + 1, longest.Length) - lo, k);
+                if (i >= 0) lo = i + 1; else { lo = ~i; Extra(k); }
+            }
+        }
+        foreach (int k in own) if (Array.BinarySearch(longest, k) < 0) Extra(k);
+        foreach (int k in touched) if (k >= 0) marks[k] = false;
+        if (touched.Count == 0) return longest;
+        touched.Sort();
+        var result = new int[longest.Length + touched.Count];
+        int a = 0, b = 0, n = 0;
+        while (a < longest.Length || b < touched.Count)
+        {
+            if (b == touched.Count || a < longest.Length && longest[a] < touched[b]) result[n++] = longest[a++];
+            else if (n > 0 && result[n - 1] == touched[b]) b++;
+            else result[n++] = touched[b++];
+        }
+        touched.Clear();
+        if (n != result.Length) Array.Resize(ref result, n);
+        return result;
+    }
+
+    // (equal unions as one array, so a caller's set of callee arrays holds each once and the longest is more often the union)
+    internal sealed class KeysComparer : IEqualityComparer<int[]>
+    {
+        public bool Equals(int[]? x, int[]? y) => x.AsSpan().SequenceEqual(y);
+        public int GetHashCode(int[] k) { var h = new HashCode(); h.Add(k.Length); for (int i = 0; i < k.Length; i += 1 + k.Length / 64) h.Add(k[i]); return h.ToHashCode(); }
+    }
+
+    /// <summary>Writes past the cap as a view of their keys, sorted: one wild-container entry per key.</summary>
+    sealed class WildWrites(int[] keys) : IReadOnlyList<SlotRef>
+    {
+        public SlotRef this[int index] => new(AccessPath.AnyRoot, keys[index]);
+        public int Count => keys.Length;
+        public IEnumerator<SlotRef> GetEnumerator() { foreach (int k in keys) yield return new SlotRef(AccessPath.AnyRoot, k); }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     internal MethodOwners Summarize()
     {
         int np = M.Signature.Length + (M.Signature.IsStatic ? 0 : 1);
@@ -2023,18 +2093,26 @@ internal sealed class BodyFlow
         if (_writeKeys != null && _calleeWild.Count > 0)
         {
             // (the keys in order: Sorted's order for entries that differ only by key)
-            int max = -1;
-            foreach (int k in _writeKeys) max = Math.Max(max, k);
-            foreach (var wk in _calleeWild) if (wk.Length > 0) max = Math.Max(max, wk[^1]);
-            var bits = new bool[max + 2];
-            foreach (int k in _writeKeys) bits[k + 1] = true;
-            foreach (var wk in _calleeWild) foreach (int k in wk) bits[k + 1] = true;
-            var keys = new List<int>();
-            for (int i = 0; i < bits.Length; i++) if (bits[i]) keys.Add(i - 1);
-            var anyWrites = new List<SlotRef>(keys.Count);
-            foreach (int k in keys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
-            mo.Writes = anyWrites;
-            mo.WildKeys = keys.ToArray();
+            // (a set of the keys, sorted: a table of bits as long as the largest key id was a fresh 100 KB per summary on the
+            // self-compile, most of the ownership solve's time in zeroing pages)
+            if (s_noWildUnion)
+            {
+                var keySet = new HashSet<int>(_writeKeys);
+                foreach (var wk in _calleeWild) keySet.UnionWith(wk);
+                var keys = new List<int>(keySet);
+                keys.Sort();
+                var anyWrites = new List<SlotRef>(keys.Count);
+                foreach (int k in keys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
+                mo.Writes = anyWrites;
+                mo.WildKeys = keys.ToArray();
+            }
+            else
+            {
+                var keys = WildUnionCore(_writeKeys, _calleeWild);
+                lock (F.Unions) keys = F.Unions.TryGetValue(keys, out var same) ? same : F.Unions[keys] = keys;
+                mo.Writes = new WildWrites(keys);
+                mo.WildKeys = keys;
+            }
         }
         else if (_writeKeys != null)
         {
