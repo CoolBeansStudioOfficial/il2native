@@ -183,8 +183,63 @@ jobs:
             ${{ runner.temp }}/results-${{ matrix.suite }}-${{ matrix.shard }}.json
             ${{ runner.temp }}/oracle-${{ matrix.suite }}-${{ matrix.shard }}.tgz
           retention-days: 7
+  oracle-x86:
+    # SPEC 16: where a test's output depends on the pointer size, 32-bit .NET is the oracle. There is no Linux x86 .NET:
+    # Windows x86 runs every group, and a result that matches its output passes too (the summary compares again)
+    needs: [runtime-prepare, roslyn-prepare]
+    if: ${{ always() && (needs.runtime-prepare.result == 'success' || needs.roslyn-prepare.result == 'success') }}
+    runs-on: windows-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [runtime, roslyn]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+      - uses: actions/setup-node@v4
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        with:
+          node-version: 24
+      - name: x86 .NET 11
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+          ./dotnet-install.ps1 -Channel 11.0 -Runtime dotnet -Architecture x86 -InstallDir "$env:RUNNER_TEMP/dotnet-x86"
+          ./dotnet-install.ps1 -Channel 11.0 -Runtime aspnetcore -Architecture x86 -InstallDir "$env:RUNNER_TEMP/dotnet-x86"
+      - uses: actions/download-artifact@v4
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        with:
+          name: ${{ matrix.suite }}-work
+          path: ${{ runner.temp }}
+      - name: ${{ matrix.suite }} x86 oracle, shard ${{ matrix.shard }}/10
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          T86=$(cygpath -m "$RUNNER_TEMP")
+          export IL2NATIVE_CONFORMANCE_CACHE="$T86/cache"
+          mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE"
+          (cd "$RUNNER_TEMP" && tar -xzf "${{ matrix.suite }}-work.tgz" -C "$IL2NATIVE_CONFORMANCE_CACHE")
+          F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
+          T=tools/conformance/${{ matrix.suite }}-tests.mjs
+          export DOTNET_ROOT_X86="$T86/dotnet-x86" DOTNET_ROOT="$T86/dotnet-x86"
+          node $T oracle --oracle-arch x86 --dotnet "$T86/dotnet-x86/dotnet.exe" --oracle-heap 0 --runs 1 --shard ${{ matrix.shard }}/10 --par 2 --timeout 120 "${F[@]}" || true
+          W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
+          (cd "$RUNNER_TEMP" && tar -czf "oracle-x86-${{ matrix.suite }}-${{ matrix.shard }}.tgz" -C "$W" oracle-x86) || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        with:
+          name: oracle-x86-${{ matrix.suite }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/oracle-x86-${{ matrix.suite }}-${{ matrix.shard }}.tgz
+          retention-days: 7
   summary:
-    needs: run
+    needs: [run, oracle-x86]
     if: always()
     runs-on: ubuntu-latest
     strategy:
@@ -208,6 +263,13 @@ jobs:
           pattern: results-${{ matrix.suite }}-*
           path: ${{ runner.temp }}/results
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        if: ${{ steps.work.outcome == 'success' }}
+        continue-on-error: true
+        with:
+          pattern: oracle-x86-${{ matrix.suite }}-*
+          path: ${{ runner.temp }}/x86
+          merge-multiple: true
       - name: totals and triage
         if: ${{ steps.work.outcome == 'success' }}
         env:
@@ -218,7 +280,9 @@ jobs:
           T=tools/conformance/${{ matrix.suite }}-tests.mjs
           W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
           for f in "$RUNNER_TEMP"/results/oracle-*.tgz; do tar -xzf "$f" -C "$W" || true; done
+          for f in "$RUNNER_TEMP"/x86/*.tgz; do [ -f "$f" ] && tar -xzf "$f" -C "$W" || true; done
           node $T merge "$RUNNER_TEMP"/results/*.json
+          node $T recompare
           node $T report --modes "$MODES" | tee report.txt
           node $T triage --modes "$MODES" --top 60 | tee triage.txt
           W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)

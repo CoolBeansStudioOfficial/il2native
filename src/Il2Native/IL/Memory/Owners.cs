@@ -368,9 +368,57 @@ public sealed partial class OwnerFacts
     int[] AliasesOf(int slotKey)
     {
         if (_aliasesOfSlot.TryGetValue(slotKey, out var r)) return r;
+        if (!s_noAliasShapes) return _aliasesOfSlot[slotKey] = AliasesByShape(slotKey);
         var l = new List<int> { slotKey };
         for (int k = 0; k < _sol.Keys.Count; k++) if (k != slotKey && _sol.Keys[k].Kind is KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot && KeysMayAlias(k, slotKey)) l.Add(k);
         return _aliasesOfSlot[slotKey] = [.. l];
+    }
+
+    /// <summary>IL2NATIVE_NO_ALIAS_SHAPES=1: AliasesOf asks every key against the slot, one by one.</summary>
+    static readonly bool s_noAliasShapes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALIAS_SHAPES") == "1";
+
+    /// <summary>What KeysMayAlias reads of a canonical key besides its identity: its kind, the type its slot holds and the type
+    /// that contains it (TypeSets.KeysMayAlias0, ReinterpretAliases' ContainerOf). Keys of one shape alias the same keys.</summary>
+    readonly record struct AliasShape(KeyKind Kind, object? Held, object? Container);
+
+    static AliasShape ShapeOf(MemKey k) => k.Kind switch
+    {
+        KeyKind.Field or KeyKind.Static => new(k.Kind, ((FieldDesc)k.Target!).FieldType, ((FieldDesc)k.Target!).OwningType),
+        _ => new(k.Kind, k.Target, null),
+    };
+
+    // (the keys of AliasesOf's kinds by shape, in key order, extended as keys are added)
+    readonly Dictionary<AliasShape, List<int>> _keysByShape = new();
+    readonly List<MemKey> _canonOf = [];
+    int _shapedUpTo;
+
+    /// <summary>AliasesOf's answer by shapes (the same list): each shape of keys asked once, through a key of it, and the keys
+    /// whose canonical form is the slot's own (KeysMayAlias' identity) added whatever their shape says.</summary>
+    int[] AliasesByShape(int slotKey)
+    {
+        for (; _shapedUpTo < _sol.Keys.Count; _shapedUpTo++)
+        {
+            var mk = _sol.Keys[_shapedUpTo];
+            var c = CanonKey(mk);
+            _canonOf.Add(c);
+            if (mk.Kind is not (KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot)) continue;
+            var sh = ShapeOf(c);
+            if (!_keysByShape.TryGetValue(sh, out var l)) _keysByShape[sh] = l = [];
+            l.Add(_shapedUpTo);
+        }
+        var slotCanon = slotKey >= 0 && slotKey < _canonOf.Count ? _canonOf[slotKey] : default;
+        var r = new List<int>();
+        foreach (var (sh, keys) in _keysByShape)
+        {
+            int rep = -1;
+            foreach (int k in keys) if (k != slotKey && _canonOf[k] != slotCanon) { rep = k; break; }
+            bool shapeAliases = rep >= 0 && KeysMayAlias(rep, slotKey);
+            foreach (int k in keys)
+                if (k != slotKey && (shapeAliases || _canonOf[k] == slotCanon)) r.Add(k);
+        }
+        r.Sort();
+        r.Insert(0, slotKey);
+        return [.. r];
     }
 
     // ------------------------------------------------------------------------------------------------ the solve
