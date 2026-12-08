@@ -25,6 +25,9 @@ namespace Il2Native.IL.Opt;
 public static class FrameSlots
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRAME_SLOTS") == "1";
+    /// <summary>IL2NATIVE_FRAME_SLOTS_BREAK=1 (SPEC 7 break twin): an address that got away (into a call, say) does not
+    /// keep its slot in memory.</summary>
+    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_FRAME_SLOTS_BREAK") == "1";
     /// <summary>The nodes of a callee given a frame's address that is inlined for it (the back end's instructions were
     /// counted; a node is about one).</summary>
     const int MaxInlinedBody = 64;
@@ -203,7 +206,7 @@ public static class FrameSlots
         }
         int End(int s) => slots[s].off + slots[s].size;
         var poison = new bool[slots.Length];
-        foreach (var k in scan.Escaped) { int s = SlotOf(k); if (s < 0) return false; poison[s] = true; }
+        foreach (var k in scan.Escaped) { int s = SlotOf(k); if (s < 0) return false; poison[s] = !s_break; }
         foreach (var a in scan.Acc) if (SlotOf(a.off) < 0) return false;
         foreach (var c in scan.Copies) if (c.dst >= 0 && SlotOf(c.dst) < 0 || c.src >= 0 && SlotOf(c.src) < 0) return false;
         foreach (var c in scan.Fills) if (SlotOf(c.dst) < 0) return false;
