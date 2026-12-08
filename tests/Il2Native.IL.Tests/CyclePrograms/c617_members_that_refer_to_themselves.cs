@@ -2,6 +2,7 @@
 // A member of a living group that refers back to itself, or to a member above it, through an array's element or
 // through a field past the sixteenth word, goes when it is let go, as under .NET (it stayed until its whole group
 // went). A tree that lives on in a static while such nodes are cut from it.
+// IL2NATIVE_HELD_ADOPT_BREAK=1 and IL2NATIVE_ADOPT_CHECK_BREAK=1 (the turned-round ownership not checked) leave them.
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;

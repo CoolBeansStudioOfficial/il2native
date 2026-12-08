@@ -3532,6 +3532,10 @@ namespace Il2Native.Runtime
         /// <summary>IL2NATIVE_NO_HELD_ADOPT=1 (at compile time): Adopt makes a member that code refers to the property of
         /// its waiting container too.</summary>
         [Intrinsic] static extern bool NoHeldAdopt();
+        /// <summary>IL2NATIVE_HELD_ADOPT_BREAK=1 and IL2NATIVE_ADOPT_CHECK_BREAK=1 (at compile time, SPEC 7 twins, c617):
+        /// as NO_HELD_ADOPT and NO_ADOPT_CHECK, which are not output-neutral (members stay until their group goes).</summary>
+        [Intrinsic] static extern bool HeldAdoptBreak();
+        [Intrinsic] static extern bool AdoptCheckBreak();
 
         static void Adopt(int v)
         {
@@ -3551,7 +3555,7 @@ namespace Il2Native.Runtime
             // it, then by the next child at the first one's destruction, and the check at the drop of that child's
             // garbage failed by the root that code holds, test 247. It is checked as a top when code lets it go,
             // ArenaRelease)
-            if (Mem.LoadI32(v) < -2 && !NoHeldAdopt()) return;
+            if (Mem.LoadI32(v) < -2 && !NoHeldAdopt() && !HeldAdoptBreak()) return;
             // (as the first container to hold it would have: the ownership turns round where the member owns
             // what is above the container, a parent it referred to before it was in the parent's list)
             TakeOwnership(v, p);
@@ -5761,7 +5765,7 @@ namespace Il2Native.Runtime
                     // The ownership has turned round, the array is the top, nothing's, with no reference from
                     // outside, kept by what it owns alone: the check is the new top's. Without it the member
                     // stayed until its group went. IL2NATIVE_NO_ADOPT_CHECK=1: not asked)
-                    if (!died && adopted && !NoAdoptCheck())
+                    if (!died && adopted && !NoAdoptCheck() && !AdoptCheckBreak())
                     {
                         int t = Top(old);
                         if (t != 0 && t != old && t != back && (PLM(t) & 1) == 0 && DropCandidate(t)) died = Dropped(t);
@@ -5867,7 +5871,7 @@ namespace Il2Native.Runtime
                     // The ownership has turned round, the array is the top, nothing's, with no reference from
                     // outside, kept by what it owns alone: the check is the new top's. Without it the member
                     // stayed until its group went. IL2NATIVE_NO_ADOPT_CHECK=1: not asked)
-                    if (!died && adopted && !NoAdoptCheck())
+                    if (!died && adopted && !NoAdoptCheck() && !AdoptCheckBreak())
                     {
                         int t = Top(old);
                         if (t != 0 && t != old && t != back && (PLM(t) & 1) == 0 && DropCandidate(t)) died = Dropped(t);
