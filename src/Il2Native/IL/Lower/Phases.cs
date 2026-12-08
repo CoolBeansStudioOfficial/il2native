@@ -111,7 +111,7 @@ public sealed partial class IlCompiler : IReachHost
     MethodPlan PlanMethod(MethodDesc m, Body body, Variant entry = default)
     {
         // (a variant's plan is for its own entry: IlCompiler.VariantFor)
-        if (!Pipeline.Planned || Solution == null)
+        if (!Pipeline.Planned || Solution == null || Discovery)
         {
             var info0 = Ownership.Run(body);
             if (Borrows.Stats && Solution != null) Borrows.Analyze(new PlanContext(m, body, Solution, entry), info0);
@@ -122,12 +122,18 @@ public sealed partial class IlCompiler : IReachHost
         plan.Entry = entry;
         if (Pipeline.Inline && ctx.FinalRound)
         {
+            // (set around the inliner only: a closure left in the thread static held this whole compiler, and with it the round's
+            // lowering, through the next round's reach and solve (f449: ~0.3 GB more live per round))
             Inline.PreinitedType = s_noPreinitInline ? null : t => Preinit(t) != null;
-            for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
+            try
             {
-                Canon.Run(ctx, plan, site);
-                if (Pipeline.Verify) Verify.Check(ctx, plan);
+                for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
+                {
+                    Canon.Run(ctx, plan, site);
+                    if (Pipeline.Verify) Verify.Check(ctx, plan);
+                }
             }
+            finally { Inline.PreinitedType = null; }
             // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
             if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them)

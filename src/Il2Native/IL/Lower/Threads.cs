@@ -71,10 +71,14 @@ public sealed partial class IlCompiler
     /// <summary>The features (and "threads") turned on when the reach marked their method, in this top-level compile.</summary>
     static readonly List<string> s_early = [];
     static bool s_speculationOff;
+    /// <summary>This top-level compile's single-threaded build found the threads and was compiled again as the threaded one
+    /// (CompileCore): a feature restart after it is threaded from its start.</summary>
+    static bool s_threadsKnown;
+    static readonly bool s_noThreadedFeatureRestart = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADED_FEATURE_RESTART") == "1";
 
     (byte[] Bytes, List<string> Early) CompilePass(MethodDesc entry)
     {
-        if (!_keepGenerations) s_early.Clear();
+        if (!_keepGenerations) { s_early.Clear(); s_threadsKnown = false; }
         if (!_keepGenerations)
         {
             Ir.Constants.Generations = AsksGeneration();
@@ -102,12 +106,22 @@ public sealed partial class IlCompiler
         {
             if (!restart) return CompileCore(entry);
             // (the restart keeps what this attempt already was: a threaded build's restart for a feature is threaded from its
-            // first round, not single-threaded again until its solve finds the threads a second time)
-            var again = NewRestart(_restarted);
-            var bytes = again.Compile(entry);
-            Diagnostics.AddRange(again.Diagnostics);
-            FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
-            return bytes;
+            // first round, not single-threaded again until its solve finds the threads a second time. That holds too when the
+            // threaded build was this attempt's own restart (CompileCore) and the feature stopped it: a feature only adds to the
+            // reach, so the single-threaded build with the feature on reaches the threads again (the self-compile: a third
+            // restart, ~7 s of a reach thrown away). IL2NATIVE_NO_THREADED_FEATURE_RESTART=1: single-threaded again)
+            bool threaded = !_restarted && s_threadsKnown && !s_noThreadedFeatureRestart;
+            var again = NewRestart(_restarted || threaded);
+            bool wasThreads = Ir.Constants.Threads;
+            if (threaded) Ir.Constants.Threads = true;
+            try
+            {
+                var bytes = again.Compile(entry);
+                Diagnostics.AddRange(again.Diagnostics);
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
+                return bytes;
+            }
+            finally { if (threaded) Ir.Constants.Threads = wasThreads; }
         }
         catch (GenerationsSeen seen) when (!_keepGenerations)
         {
@@ -209,6 +223,7 @@ public sealed partial class IlCompiler
         catch (ThreadsSeen seen)
         {
             if (seen.Early) s_early.Add("threads");
+            s_threadsKnown = true;
             if (s_traceThreads) Console.Error.WriteLine($"threads: Threads.SpawnCore reached{(seen.Early ? " (marked by the reach)" : "")}, compiled again as the threaded build");
             Ir.Constants.Threads = true;
             try

@@ -64,7 +64,8 @@ public static class Il2NativeCompiler
         var mainPath = Path.GetFullPath(o.MainAssembly);
         if (!File.Exists(Path.Combine(o.Framework, "System.Private.CoreLib.dll")))
             return Failed("IL2N0003", $"no framework directory with System.Private.CoreLib.dll: {o.Framework}");
-        var ctx = new IlContext();
+        var backEnd = new Il2Native.Wasm.WasmTarget();
+        var ctx = new IlContext(backEnd);
         var appDir = Path.GetDirectoryName(mainPath)!;
         var frameworkFiles = Directory.GetFiles(o.Framework, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
         var names = frameworkFiles.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -80,7 +81,6 @@ public static class Il2NativeCompiler
         var entry = main.EntryPoint;
         // (the project's feature switches: its runtimeconfig.json's configProperties)
         Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
-        var backEnd = new Il2Native.Wasm.WasmTarget();
         if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
             return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
         var c = new IlCompiler(ctx) { BackEnd = backEnd, Checked = o.Checked, MaxPages = o.MaxPages, WebBackend = webBackend };

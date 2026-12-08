@@ -1,4 +1,5 @@
-// idiom: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default)
+// console text: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default, so they
+// are the platform's text writer, Upstream/System.Console/Boundary/EngineConsole.cs, which gives the bytes the stock writer would)
 // expect: e|😀|\n�|\n�ab\n
 // Console.Out and Console.Error are two writers with an encoder of their own each (the oracle's would be one): a high
 // surrogate held by Out is not touched by what Error writes, and the pair is whole when Out's low one comes. The

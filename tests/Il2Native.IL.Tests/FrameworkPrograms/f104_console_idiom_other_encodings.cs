@@ -1,4 +1,5 @@
 // idiom: off
+// console text: off
 // oracle: utf8-stream
 // A program with a StreamWriter of another encoding (UTF-8 that throws on a lone surrogate, UTF-16, Latin-1) takes the
 // stock path, for the console's writers too: the exact type of a writer's encoding is not the stock UTF-8's alone. Every

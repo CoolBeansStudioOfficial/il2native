@@ -111,7 +111,8 @@ static class IdiomDataflowChecks
         if (fw == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
 
         // 780: the UTF-8 encoder idiom on: Console's writer encodes through Utf8Encoder.GetBytes, the stock encoder is not reached
-        var on = Reach(fw, "i780", Hello);
+        // (Console's stock StreamWriter: the console text rule off, 780t)
+        var on = With(v => ConsoleIdiom.TextOff = v, true, ConsoleIdiom.TextOff, () => Reach(fw, "i780", Hello));
         c.True("780 encoder idiom on: Utf8Encoder.GetBytes is live", on.Live("Utf8Encoder.GetBytes"));
         c.True("780 encoder idiom on: the stock Encoder.GetBytes(ReadOnlySpan, Span, bool) is not marked", !on.Marked("]System.Text.Encoder.GetBytes(ReadOnlySpan`1<char>,Span`1<uint8>,bool)"));
         NoRuleViolations(c, "780", on);
@@ -121,7 +122,7 @@ static class IdiomDataflowChecks
         c.True($"780 encoder idiom on: the replaced Encoder.GetBytes's return is Bottom ({on.R.Value(new Cell('r', encoder))})", on.R.Value(new Cell('r', encoder)).State == Val.S.Bottom);
 
         // 781: the same program with the rule off (IL2NATIVE_NO_CONSOLE_IDIOM=1), and with every idiom off (NoIdioms)
-        var off = With(v => ConsoleIdiom.Off = v, true, ConsoleIdiom.Off, () => Reach(fw, "i781", Hello));
+        var off = With(v => ConsoleIdiom.TextOff = v, true, ConsoleIdiom.TextOff, () => With(v => ConsoleIdiom.Off = v, true, ConsoleIdiom.Off, () => Reach(fw, "i781", Hello)));
         c.True("781 encoder idiom off: Utf8Encoder.GetBytes is not marked", !off.Marked("Utf8Encoder.GetBytes"));
         c.True("781 encoder idiom off: the stock encoder is live", off.Live("]System.Text.Encoder.GetBytes(ReadOnlySpan`1<char>,Span`1<uint8>,bool)"));
         var none = Reach(fw, "i781b", Hello, idioms: false);
@@ -211,7 +212,8 @@ static class IdiomDataflowChecks
         // 787: the formatting web falls out with typed holes off: hello world reaches no string.Format (the web is entered only
         // through facts its own code produces: the rounds kept it, the engine never enters it), and marks what it marks with
         // typed holes on, but for FormatHole's instances
-        var webOff = With(v => Il2Native.IL.Ir.Importer.NoTypedHoles = v, true, Il2Native.IL.Ir.Importer.NoTypedHoles, () => Reach(fw, "i787", Hello));
+        // (with the console text rule off, as 780's reach it is compared with)
+        var webOff = With(v => ConsoleIdiom.TextOff = v, true, ConsoleIdiom.TextOff, () => With(v => Il2Native.IL.Ir.Importer.NoTypedHoles = v, true, Il2Native.IL.Ir.Importer.NoTypedHoles, () => Reach(fw, "i787", Hello)));
         c.True("787 typed holes off: hello world marks no string.Format", !webOff.Marked("string.Format("));
         c.True("787 typed holes off: no FormatInt32Slow, no ValueListBuilder, no ArrayPool's ThrowNegative", !webOff.Marked("FormatInt32Slow") && !webOff.Marked("ValueListBuilder") && !webOff.Marked("ThrowNegative"));
         // (the program's own methods are named by its assembly, i780 and i787: compared without it)
@@ -236,6 +238,19 @@ static class IdiomDataflowChecks
         NoRuleViolations(c, "788", srOn);
         var srOff = With(v => ResourceStrings.Off = v, true, ResourceStrings.Off, () => Reach(fw, "i788b", sr));
         c.True("788 SR folding off: System.Collections' SR.GetResourceString is live", srOff.R.LiveNodes.OfType<MethodNode>().Any(n => n.Method.ToString()!.Contains("[System.Collections]System.SR.GetResourceString", StringComparison.Ordinal)));
+
+        // 780t: the console text rule (ConsoleIdiom.ApplyText): with every encoding a plain UTF-8, Console's writers are the
+        // platform's text writer (System.Console's boundary, EngineTextWriter): the stock StreamWriter, its encoder and the
+        // console stream are not reached. Off (IL2NATIVE_NO_CONSOLE_TEXT=1): the stock writer is live, the text writer is not
+        var text = Reach(fw, "i780t", Hello);
+        c.True("780t console text rule on: the text writer's Write is live", text.Live("System.EngineTextWriter.WriteLine(string)") || text.Live("System.EngineTextWriter.Write("));
+        c.True("780t console text rule on: StreamWriter's flush is not marked", !text.Marked("System.IO.StreamWriter.Flush("));
+        c.True("780t console text rule on: the console stream's write is not marked", !text.Marked("BrowserConsoleStream.Write("));
+        NoRuleViolations(c, "780t", text);
+        var textOff = With(v => ConsoleIdiom.TextOff = v, true, ConsoleIdiom.TextOff, () => Reach(fw, "i780u", Hello));
+        c.True("780t console text rule off: StreamWriter's flush is live", textOff.Live("System.IO.StreamWriter.Flush("));
+        c.True("780t console text rule off: the text writer is not marked", !textOff.Marked("System.EngineTextWriter."));
+        NoRuleViolations(c, "780t off", textOff);
 
         // 789: substitutions on and off: a feature the browser target fixes (Avx2.IsSupported, stubbed false) folds its branch
         // away; a library SR's UsingResourceKeys() is stubbed false, so its switch is never read; with IL2NATIVE_NO_SUBSTITUTIONS=1

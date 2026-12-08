@@ -23,6 +23,8 @@ namespace Il2Native.IL.Memory;
 /// a plan treats such a callee as unknown).</para></summary>
 public sealed partial class Solver
 {
+    /// <summary>A discovery round's light solve (IlCompiler.LightSolve): no site tokens, groups or freeze.</summary>
+    public bool Discovery;
     readonly IReachHost _host;
     readonly Dictionary<MethodDesc, ImportedMethod?> _units = new();
     readonly List<MethodDesc> _order = [];
@@ -341,7 +343,7 @@ public sealed partial class Solver
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
         sol.PrepareAddressSites();
         // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets"); sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens"); }
+        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets"); if (!Discovery) sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens"); }
         _typeSets = sol.TypeSetsSolved;
         // (the released types before the groups: the groups' proofs (OwnedStores, through the owners' body flows) ask
         // for the solved facts, whose release effects are made from them once; asked before, every method released
@@ -357,11 +359,11 @@ public sealed partial class Solver
             }
         Il2Native.IL.Lower.PhaseLog.Mark("   released");
         sol.ReleasedSet = true;
-        sol.SolveGroups();
+        if (!Discovery) sol.SolveGroups();
         Il2Native.IL.Lower.PhaseLog.Mark("   groups");
         // (the freeze, last in the solve: every whole-program answer lowering reads, the ownership facts among them, is
         // computed here; lowering, parallel, only reads)
-        sol.Freeze();
+        if (!Discovery) sol.Freeze();
         Il2Native.IL.Lower.PhaseLog.Mark("   freeze");
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;

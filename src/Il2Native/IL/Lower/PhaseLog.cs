@@ -8,7 +8,8 @@ using System.Threading;
 namespace Il2Native.IL.Lower;
 
 /// <summary>The compiler's own cost per phase (IL2NATIVE_IL_PHASES=1: each phase's end on stderr with the time since the
-/// last mark, the process's private bytes now and at their peak, and the managed heap; =2 also the heap live after a
+/// last mark, the process's private bytes now and at their peak, the managed heap, and the bytes allocated and the
+/// collector's pauses since the last mark; =2 also the heap live after a
 /// full collection, which says what the phase left held; =3 also a progress line every 10 s). IL2NATIVE_IL_MEM_LIMIT=&lt;MB&gt;: a watchdog that ends the
 /// process with a message when its private bytes pass the limit (sampled every 250 ms).</summary>
 public static class PhaseLog
@@ -59,7 +60,7 @@ public static class PhaseLog
         // (a self-hosted compiler has no process to ask: its memory is the module's linear memory, its heap what is in use)
         try { using var p = Process.GetCurrentProcess(); priv = p.PrivateMemorySize64; peak = p.PeakPagedMemorySize64; }
         catch (PlatformNotSupportedException) { priv = peak = GC.GetGCMemoryInfo().TotalCommittedBytes; }
-        Console.Error.WriteLine($"phase {phase,-28} {now - s_last,7} ms  at {now / 1000.0,7:F1} s  private {priv >> 20,6} MB  peak {peak >> 20,6} MB  heap {GC.GetGCMemoryInfo().HeapSizeBytes >> 20,6} MB{(live >= 0 ? $"  live {live,6} MB  held {alive}" : "")}");
+        Console.Error.WriteLine($"phase {phase,-28} {now - s_last,7} ms  at {now / 1000.0,7:F1} s  private {priv >> 20,6} MB  peak {peak >> 20,6} MB  heap {GC.GetGCMemoryInfo().HeapSizeBytes >> 20,6} MB  allocated {(GC.GetTotalAllocatedBytes() - s_allocLast) >> 20,6} MB  gc pause {(GC.GetTotalPauseDuration() - s_pauseLast).TotalMilliseconds,6:F0} ms{(live >= 0 ? $"  live {live,6} MB  held {alive}" : "")}");
         // (IL2NATIVE_IL_PHASES_PAUSE=text: at the first mark whose name contains it, 30 s to take a dump of the process)
         if (s_pause != null && phase.Contains(s_pause, StringComparison.Ordinal))
         {
@@ -68,7 +69,13 @@ public static class PhaseLog
             Thread.Sleep(30_000);
         }
         s_last = s_clock.ElapsedMilliseconds;
+        s_allocLast = GC.GetTotalAllocatedBytes();
+        s_pauseLast = GC.GetTotalPauseDuration();
     }
+
+    // (the phase's allocations and collector pauses: the bytes are exact whatever else runs on the machine)
+    static long s_allocLast;
+    static TimeSpan s_pauseLast;
 
     static string? s_pause = Environment.GetEnvironmentVariable("IL2NATIVE_IL_PHASES_PAUSE") is { Length: > 0 } p ? p : null;
 

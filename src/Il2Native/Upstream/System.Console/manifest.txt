@@ -25,9 +25,8 @@ define TARGET_BROWSER
 reference System.Collections
 reference System.Memory
 reference System.Threading
-substitute	method	System.Console	System.IO.TextWriter CreateOutputWriter(System.IO.Stream)	=>System.Il2NativeConsole.CreateOutputWriter
-substitute	method	System.ConsolePal	System.IO.Stream OpenStandardOutput()	=>System.Il2NativeConsole.OpenStandardOutput
-substitute	method	System.ConsolePal	System.IO.Stream OpenStandardError()	=>System.Il2NativeConsole.OpenStandardError
+edit	src/libraries/System.Console/src/System/Console.cs	CreateOutputWriter(ConsolePal.OpenStandardOutput())	Il2NativeConsole.CreateOut()
+edit	src/libraries/System.Console/src/System/Console.cs	CreateOutputWriter(ConsolePal.OpenStandardError())	Il2NativeConsole.CreateError()
 file src/libraries/System.Console/src/System/Console.cs
 file src/libraries/System.Console/src/System/ConsoleCancelEventArgs.cs
 file src/libraries/System.Console/src/System/ConsoleColor.cs

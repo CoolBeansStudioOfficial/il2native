@@ -115,14 +115,18 @@ internal sealed class LowTranslation
         var w = t.Wasm;
         w.MemoryModule = m.MemoryModule; w.MemoryName = m.MemoryName;
         w.MemoryMinPages = m.MemoryMinPages; w.MemoryMaxPages = m.MemoryMaxPages; w.MemoryShared = m.MemoryShared;
-        w.TableExport = m.TableExport;
+        // (the function table and the stack pointer under the names WASM's dynamic-linking ABI gives them, as a side
+        // module and a host look for them)
+        w.TableExport = m.ExportTable ? "__indirect_function_table" : null;
         w.UsesThreads = m.UsesThreads;
         w.CountFastPaths = m.CountFastPaths;
         w.TypeIdMap = m.TypeIdMap;
         w.PosShown = m.PosShown;
         foreach (var g in m.Globals)
         {
-            var wg = new WasmGlobal(g.Name, Val(g.Kind), g.Mutable, g.Init) { Export = g.Export };
+            var wg = g.Role == LowGlobalRole.StackPointer
+                ? new WasmGlobal("__stack_pointer", Val(g.Kind), g.Mutable, g.Init) { Export = "__stack_pointer" }
+                : new WasmGlobal(g.Name, Val(g.Kind), g.Mutable, g.Init) { Export = g.Export };
             t.Globals[g] = wg;
             w.Globals.Add(wg);
         }
@@ -207,6 +211,9 @@ public sealed class WasmTarget : IBackEnd
 {
     public string Target => "wasm32";
     public int PointerSize => 4;
+    /// <summary>V8 refuses a br_table of more targets (kV8MaxWasmFunctionBrTableSize): the module always loads.</summary>
+    public int MaxBranchTableTargets => 65520;
+    public Internal.TypeSystem.TargetDetails TypeSystemTarget { get; } = new(Internal.TypeSystem.TargetArchitecture.Wasm32, Internal.TypeSystem.TargetOS.Browser, Internal.TypeSystem.TargetAbi.Unknown);
     public IReadOnlyList<string> HostGlues => ["js"];
     public IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
     public NativeLibraryFiles FindNativeLibraries(string dir) => NativeLibraries.Find(dir);

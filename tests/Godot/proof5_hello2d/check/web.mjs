@@ -13,8 +13,8 @@ import { join, relative } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { root, project, outDir, version, api, editor, run } from './common.mjs';
 import { compileGame, gameModule, abiFile, writeAbi } from './stub.mjs';
-import { parseScene } from '../../../../host/godot-replay.mjs';
-import { signatures } from '../../../../host/godot-bridge.mjs';
+import { parseScene } from '../../host/godot-replay.mjs';
+import { signatures } from '../../host/godot-bridge.mjs';
 
 export const site = join(outDir, 'site');
 const kb = (n) => `${n.toLocaleString('en-US')} bytes`;
@@ -82,7 +82,7 @@ export function webVariant(dir) {
   scene = out.join('\n');
   writeFileSync(join(dir, 'main.tscn'), scene);
   for (const f of ['driver.gd', 'icon.svg']) cpSync(join(project, f), join(dir, f));
-  for (const f of ['il2native_bridge.gd', 'il2native_node.gd']) cpSync(join(root, 'host', 'web', 'godot', f), join(dir, f));
+  for (const f of ['il2native_bridge.gd', 'il2native_node.gd']) cpSync(join(root, 'tests', 'Godot', 'host', 'web', 'godot', f), join(dir, f));
   writeFileSync(join(dir, 'export_presets.cfg'), `[preset.0]
 
 name="Web"
@@ -178,8 +178,10 @@ export async function web(args) {
   for (const f of ['oracle-calls.txt', 'oracle-calls-panic.txt']) cpSync(join(project, f), join(site, f)); // (the page compares with them too)
   rmSync(join(site, 'host'), { recursive: true, force: true });
   mkdirSync(join(site, 'host', 'web'), { recursive: true });
-  for (const f of ['godot-bridge.mjs', 'table.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
+  cpSync(join(root, 'tests', 'Godot', 'host', 'godot-bridge.mjs'), join(site, 'host', 'godot-bridge.mjs'));
+  cpSync(join(root, 'host', 'table.mjs'), join(site, 'host', 'table.mjs'));
   for (const f of readdirSync(join(root, 'host', 'web'))) if (f.endsWith('.mjs') && f !== 'server.mjs') cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
+  cpSync(join(root, 'tests', 'Godot', 'host', 'web', 'godot-web.mjs'), join(site, 'host', 'web', 'godot-web.mjs'));
   console.log(`web: the site is at ${site}; serve it with: node host/web/server.mjs ${relative(root, site)}`);
   return 0;
 }

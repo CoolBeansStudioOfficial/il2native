@@ -183,7 +183,12 @@ static class DataflowChecks
             c.True("755 an instance method called on null is imported (its `this` is Null, not Top)", cm != null && !r755d.NoReceiver(cm.Method) && Live(r755d, "P", "Side") != null);
             var f07Rel = System.IO.Path.Combine("tests", "Il2Native.IL.Tests", "FrameworkPrograms", "f07_boxed_structs.cs");
             var f07 = System.IO.File.ReadAllText(System.IO.File.Exists(f07Rel) ? f07Rel : System.IO.Path.Combine(EndToEnd.RepoRoot, f07Rel));
-            var r755e = OnFramework("df755e", f07);
+            // (with the console text rule off: the stock console's writer is what marks ManualResetEventSlim.Set, the method looked at)
+            var textOff = Il2Native.IL.Lower.ConsoleIdiom.TextOff;
+            Il2Native.IL.Lower.ConsoleIdiom.TextOff = true;
+            Result r755e;
+            try { r755e = OnFramework("df755e", f07); }
+            finally { Il2Native.IL.Lower.ConsoleIdiom.TextOff = textOff; }
             // (759: a value rise downstream of a lost replacement. f750's format hole holds a boxed int at first, so the format
             // lowering takes string.Format to Concat8, whose "" reaches the Concat after it; once a Point is stored the lowering
             // is given up and Format, its return still Top, comes back. The check accepts the rise and counts it: no node not

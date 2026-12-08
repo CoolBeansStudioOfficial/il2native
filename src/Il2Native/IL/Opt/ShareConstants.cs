@@ -57,14 +57,14 @@ public static class ShareConstants
 
     /// <summary>A body's nodes by their places: the arguments, then each block's phis and code.</summary>
     /// <summary>(Made once per run: a run's last steps change bodies, and the next run reads them as they are then.)</summary>
-    static readonly Dictionary<Body, List<Node>> s_order = [];
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<Body, List<Node>> s_order = new();
     static List<Node> Order(LowFunction f)
     {
         var b = f.Body!;
         if (s_order.TryGetValue(b, out var l)) return l;
         l = new List<Node>(b.Args);
         foreach (var x in b.Blocks) { l.AddRange(x.Phis); l.AddRange(x.Code); }
-        return s_order[b] = l;
+        return s_order.GetOrAdd(b, l);
     }
 
     static bool IsLoad(Node n) => n.Op == Opc.Lo && n.L is >= LOp.I32Load and <= LOp.I64Load32U;
@@ -85,9 +85,14 @@ public static class ShareConstants
         {
             var keys = new Dictionary<(ulong, ulong), int>();
             var next = new Dictionary<LowFunction, int>();
-            foreach (var f in live)
+            // (the hashes on every core, then numbered in order: lld's ICF rounds)
+            var hashes = new (ulong, ulong)[live.Count];
+            var prev = cls;
+            BodyKey.Each(live.Count, i => hashes[i] = Hash(live[i], prev, mayThrow, m.PosShown, lend, symbols));
+            for (int i = 0; i < live.Count; i++)
             {
-                var k = Hash(f, cls, mayThrow, m.PosShown, lend, symbols);
+                var f = live[i];
+                var k = hashes[i];
                 if (!keys.TryGetValue(k, out int id)) keys[k] = id = keys.Count;
                 next[f] = id;
             }
@@ -160,8 +165,9 @@ public static class ShareConstants
             o(r.Tag == null ? -1 : symbols.Of(r.Tag)); o(r.CatchRef ? 1 : 0);
             o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        var ni = new Dictionary<Node, int>();
-        foreach (var n in Order(f)) ni[n] = ni.Count;
+        var order = Order(f);
+        var ni = BodyKey.RentPlaces(order.Count);
+        foreach (var n in order) ni[n] = ni.Count;
         foreach (var b in body.Blocks)
         {
             o(-8); o(ri[b.Region]);

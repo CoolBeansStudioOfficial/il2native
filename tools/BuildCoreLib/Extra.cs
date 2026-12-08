@@ -10,11 +10,12 @@ using Microsoft.CodeAnalysis.Text;
 /// are PlatformNotSupported builds (a project with no platform identifier), and these have a managed implementation (the Unix build) that runs on
 /// il2native's file system, host and sandbox. Each is evaluated by tools/CoreLibManifest (Upstream/&lt;Library&gt;/manifest.txt, Generated/, and
 /// il2native's own files beside them), compiled here against the framework directory (the pack's IL and our CoreLib) with the pack's assembly
-/// identity (version and public key), and written over the pack's file.</summary>
+/// identity (version and public key), and written over the pack's file. System.Console is the pack's managed one built again for its runtime
+/// boundary: Console.Out and Console.Error are made by Upstream/System.Console/Boundary/EngineConsole.cs (SPEC 10).</summary>
 static class ExtraLibs
 {
     /// <summary>Libraries built from source. Each needs Upstream/&lt;Library&gt;/manifest.txt (CoreLibManifest lists them in Libraries.All).</summary>
-    public static readonly string[] Libraries = ["System.IO.IsolatedStorage", "System.Net.Requests", "System.Net.WebClient", "System.Net.NetworkInformation", "System.Net.Mail", "System.IO.Compression.Brotli", "System.Net.Http", "System.Net.WebSockets.Client", "System.Linq.Expressions"];
+    public static readonly string[] Libraries = ["System.IO.IsolatedStorage", "System.Net.Requests", "System.Net.WebClient", "System.Net.NetworkInformation", "System.Net.Mail", "System.IO.Compression.Brotli", "System.Net.Http", "System.Net.WebSockets.Client", "System.Linq.Expressions", "System.Console"];
 
     /// <summary>Builds every library but those in <paramref name="skip"/>, which keep the pack's own assembly (Layout copied it) and lose a pdb an
     /// earlier build left.</summary>

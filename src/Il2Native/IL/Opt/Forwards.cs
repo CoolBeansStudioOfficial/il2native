@@ -118,11 +118,16 @@ public static class Forwards
             var symbols = new BodyKey.Symbols();
             var seen = new Dictionary<(ulong, ulong), List<(LowFunction fn, List<long>? key)>>();
             int merged = 0;
-            foreach (var f in m.Functions)
+            // (the keys' hashes first, on every core: a merge in this round forwards a function, and names no callee
+            // differently (a callee is named by its creation order), so no later key changes)
+            var cands = m.Functions.Where(f => !(f.IsImport || f.Body == null || f.ForwardTo != null || f.Exports.Count > 0 || f.InTable)).ToList();
+            var hashes = new (ulong, ulong)[cands.Count];
+            BodyKey.Each(cands.Count, i => hashes[i] = BodyKey.Hash(cands[i], cands[i].FrameName != null && may.Contains(cands[i]), symbols));
+            for (int fi = 0; fi < cands.Count; fi++)
             {
-                if (f.IsImport || f.Body == null || f.ForwardTo != null || f.Exports.Count > 0 || f.InTable) continue;
+                var f = cands[fi];
                 bool framed = f.FrameName != null && may.Contains(f);
-                var h = BodyKey.Hash(f, framed, symbols);
+                var h = hashes[fi];
                 if (!seen.TryGetValue(h, out var bucket)) { seen[h] = [(f, null)]; continue; }
                 var key = BodyKey.Stream(f, framed, symbols);
                 LowFunction? other = null;
@@ -151,10 +156,13 @@ public static class Forwards
 public static class BodyKey
 {
     /// <summary>The numbers that stand for symbols, one table for every body compared.</summary>
+    /// <summary>(Safe on several threads, for the keys made in parallel (Each): a symbol's number is only ever compared for
+    /// equality, so which thread numbers it first changes nothing.)</summary>
     public sealed class Symbols
     {
-        readonly Dictionary<object, long> _ids = [];
-        readonly Dictionary<string, long> _names = [];
+        readonly System.Collections.Concurrent.ConcurrentDictionary<object, long> _ids = new();
+        readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _names = new(StringComparer.Ordinal);
+        int _nextId, _nextName;
         public long Of(object x)
         {
             switch (x)
@@ -163,14 +171,41 @@ public static class BodyKey
                 case LowFunction g: return Name(g.Name);
                 case TypeIdRef t: return 2L << 40 | (uint)t.Id;
             }
-            if (!_ids.TryGetValue(x, out long id)) _ids[x] = id = 3L << 40 | (uint)_ids.Count;
-            return id;
+            if (_ids.TryGetValue(x, out long id)) return id;
+            return _ids.GetOrAdd(x, _ => 3L << 40 | (uint)System.Threading.Interlocked.Increment(ref _nextId));
         }
         public long Name(string s)
         {
-            if (!_names.TryGetValue(s, out long id)) _names[s] = id = 4L << 40 | (uint)_names.Count;
-            return id;
+            if (_names.TryGetValue(s, out long id)) return id;
+            return _names.GetOrAdd(s, _ => 4L << 40 | (uint)System.Threading.Interlocked.Increment(ref _nextName));
         }
+    }
+
+    [ThreadStatic] static Dictionary<Node, int>? t_places;
+
+    /// <summary>A key's table of node places, one per thread and cleared for each key (as Roslyn pools its builders): a new
+    /// table per body per round was most of the merge's and the sharing's garbage (f449: 2.7 GB). A table grown far past
+    /// what this body needs is made again, so that clearing it stays cheap.</summary>
+    public static Dictionary<Node, int> RentPlaces(int n)
+    {
+        var d = t_places;
+        if (d == null || NoPool || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_places = new Dictionary<Node, int>(n);
+        d.Clear();
+        return d;
+    }
+
+    /// <summary>IL2NATIVE_NO_KEY_POOL=1: a new table per key.</summary>
+    public static readonly bool NoPool = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KEY_POOL") == "1";
+
+    /// <summary>IL2NATIVE_NO_PARALLEL_KEYS=1: the bodies' keys made on one thread (for measuring; the module is the same).</summary>
+    public static readonly bool NoParallel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_KEYS") == "1";
+
+    /// <summary>body(i) for i below n, on every core when n is large (as LLVM's and lld's passes hash functions: ICF's
+    /// parallelForEach). Each i writes only its own result; the callers then read the results in order.</summary>
+    public static void Each(int n, Action<int> body)
+    {
+        if (NoParallel || n < 256 || Environment.ProcessorCount < 2) { for (int i = 0; i < n; i++) body(i); return; }
+        System.Threading.Tasks.Parallel.For(0, n, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, body);
     }
 
     public static List<long> Stream(LowFunction f, bool framed, Symbols symbols)
@@ -209,7 +244,7 @@ public static class BodyKey
             o(r.Tag == null ? -1 : symbols.Of(r.Tag)); o(r.CatchRef ? 1 : 0);
             o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        var ni = new Dictionary<Node, int>();
+        var ni = RentPlaces(body.Args.Length + body.Blocks.Sum(b => b.Phis.Count + b.Code.Count));
         foreach (var a in body.Args) ni[a] = ni.Count;
         foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni[n] = ni.Count; foreach (var n in b.Code) ni[n] = ni.Count; }
         foreach (var b in body.Blocks)

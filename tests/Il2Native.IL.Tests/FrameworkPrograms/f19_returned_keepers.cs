@@ -3,7 +3,7 @@
 // is never freed (the weak reference stays alive); freed too early, the read through the byref sees poison. The
 // naive plan keeps such objects (a leak, its baseline), so this runs with the planner only (skipped under IL2NATIVE_MEM_NAIVE=1).
 // plan: only
-// live: 234
+// live: 218
 using System;
 using System.Runtime.CompilerServices;
 
