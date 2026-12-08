@@ -173,6 +173,30 @@ public static class Graph
         return any;
     }
 
+    /// <summary>Within each block, a variable's read after a store of it is the value stored (a variable is the
+    /// function's own: nothing between can change it but another store). Returns whether anything changed; the stores no
+    /// read is left for are RemoveDead's.</summary>
+    public static bool ForwardStores(Body body)
+    {
+        var repl = new Dictionary<Node, Node>();
+        var last = new Dictionary<long, Node>();
+        foreach (var b in body.Blocks)
+        {
+            last.Clear();
+            int w = 0;
+            for (int i = 0; i < b.Code.Count; i++)
+            {
+                var n = b.Code[i];
+                if (n.Op == Opc.VarSt) last[n.I] = n.A[0];
+                else if (n.Op == Opc.VarLd && last.TryGetValue(n.I, out var v)) { repl[n] = v; continue; }
+                b.Code[w++] = n;
+            }
+            b.Code.RemoveRange(w, b.Code.Count - w);
+        }
+        ReplaceUses(body, repl);
+        return repl.Count > 0;
+    }
+
     /// <summary>Every operand that names from names to instead.</summary>
     public static void ReplaceUses(Body body, Node from, Node to)
     {
