@@ -458,6 +458,12 @@ internal sealed class WasmModule
         // (the line table gives the last position at or before an offset: a function after one with lines starts with "no line",
         // so a library frame there is not shown at the program's last line)
         bool lineOpen = false;
+        // (IL2NATIVE_STORE_WATCH, a debugging aid: StoreWatch.cs)
+        if (StoreWatch.On)
+        {
+            var watched = StoreWatch.Words(defined, ins => ins.Ref is IAddress a ? a.Address + (int)ins.Imm : (int)ins.Imm);
+            foreach (var f in defined) StoreWatch.Instrument(f, watched);
+        }
         foreach (var f in defined)
         {
             var body = new Writer();

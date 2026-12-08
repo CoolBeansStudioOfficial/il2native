@@ -21,8 +21,19 @@ namespace Il2Native.Runtime
         // (set while the allocator stamps what it just allocated: the stamping itself allocates nothing here, but the flag keeps a
         // re-entrant call from stamping twice)
 
-        static void GenLock() { if (ShareCheck() || !SingleThreaded()) while (Atomic.CompareExchange32(ref GenState.Lock, 0, 1) != 0) { } }
-        static void GenUnlock() { if (ShareCheck() || !SingleThreaded()) Atomic.Store32(ref GenState.Lock, 0); }
+        // The table is re-entered on one thread: growing it allocates (GenGrow's Alloc), and an allocation can make an object
+        // (the heap's growth reserves its OutOfMemoryException, ThrowHelpers.ReserveOutOfMemory), which is stamped here
+        // too. So the lock is the thread's (its id + 1): the thread that holds it goes on (taken 0), another waits; and the
+        // table's state is whole at each allocation (GenGrow).
+        static int GenLock()
+        {
+            if (!ShareCheck() && SingleThreaded()) return 0;
+            int me = ThreadId() + 1;
+            if (Atomic.Load32(ref GenState.Lock) == me) return 0;
+            while (Atomic.CompareExchange32(ref GenState.Lock, 0, me) != 0) { }
+            return 1;
+        }
+        static void GenUnlock(int taken) { if (taken != 0) Atomic.Store32(ref GenState.Lock, 0); }
 
         static int GenSlot(int addr, int cap) => (int)((uint)(addr >> 3) * 2654435761u) & (cap - 1);
 
@@ -32,8 +43,9 @@ namespace Il2Native.Runtime
         /// <summary>Records that the object at addr was made when the collection count was `stamp`.</summary>
         public static void GenStamp(int addr, int stamp)
         {
-            GenLock();
-            if (GenState.Cap == 0 || GenState.Used * 2 >= GenState.Cap) GenGrow();
+            int taken = GenLock();
+            // (a loop: an object made while the table grew may have grown it again, or filled it)
+            while (GenState.Cap == 0 || GenState.Used * 2 >= GenState.Cap) GenGrow();
             int i = GenSlot(addr, GenState.Cap);
             while (true)
             {
@@ -43,16 +55,19 @@ namespace Il2Native.Runtime
                 i = (i + 1) & (GenState.Cap - 1);
             }
             Mem.StoreI32(GenState.Mem + 8 * i + 4, stamp);
-            GenUnlock();
+            GenUnlock(taken);
         }
 
-        // (the table doubles; deleted keys are the tombstone -1, which a rehash drops)
+        // (the table doubles; deleted keys are the tombstone -1, which a rehash drops. Each allocation here can stamp an
+        // object (GenLock): when the new block's Alloc grew the table under it, that table is the one kept; the old block is
+        // freed only once the new one is the table, so a stamp made by that free goes into the new one)
         static void GenGrow()
         {
             int oldCap = GenState.Cap, oldMem = GenState.Mem, live = 0;
             for (int j = 0; j < oldCap; j++) { int k = Mem.LoadI32(oldMem + 8 * j); if (k != 0 && k != -1) live++; }
             int cap = oldCap == 0 ? 256 : (live * 4 >= oldCap ? oldCap * 2 : oldCap);
             int mem = Alloc(cap * 8);
+            if (GenState.Mem != oldMem) { Free(mem, cap * 8); return; }
             Mem.Fill(mem, 0, cap * 8);
             int used = 0;
             for (int j = 0; j < oldCap; j++)
@@ -65,15 +80,15 @@ namespace Il2Native.Runtime
                 Mem.StoreI32(mem + 8 * i + 4, Mem.LoadI32(oldMem + 8 * j + 4));
                 used++;
             }
-            if (oldMem != 0) Free(oldMem, oldCap * 8);
             GenState.Mem = mem; GenState.Cap = cap; GenState.Used = used;
+            if (oldMem != 0) Free(oldMem, oldCap * 8);
         }
 
         /// <summary>The object at addr is gone: its entry is dropped (a tombstone: the probe sequences of others stay whole).</summary>
         public static void GenForget(int addr)
         {
             if (GenState.Cap == 0) return;
-            GenLock();
+            int taken = GenLock();
             int i = GenSlot(addr, GenState.Cap);
             while (true)
             {
@@ -82,14 +97,14 @@ namespace Il2Native.Runtime
                 if (k == addr) { Mem.StoreI32(GenState.Mem + 8 * i, -1); break; }
                 i = (i + 1) & (GenState.Cap - 1);
             }
-            GenUnlock();
+            GenUnlock(taken);
         }
 
         /// <summary>The collection count recorded for the object at addr, or -1 when none is.</summary>
         public static int GenStampOf(int addr)
         {
             if (GenState.Cap == 0) return -1;
-            GenLock();
+            int taken = GenLock();
             int r = -1;
             int i = GenSlot(addr, GenState.Cap);
             while (true)
@@ -99,7 +114,7 @@ namespace Il2Native.Runtime
                 if (k == addr) { r = Mem.LoadI32(GenState.Mem + 8 * i + 4); break; }
                 i = (i + 1) & (GenState.Cap - 1);
             }
-            GenUnlock();
+            GenUnlock(taken);
             return r;
         }
     }
