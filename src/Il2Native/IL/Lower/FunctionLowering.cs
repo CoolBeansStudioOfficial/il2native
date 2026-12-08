@@ -350,13 +350,22 @@ sealed partial class FunctionLowering
         public (int local, Label label, List<Block> exits)? Exit;
     }
 
+    bool? _loopSafePoints;
+
     /// <summary>A region's code as a graph (SPEC 2: the middle end leaves the structure to the back end): each node of
-    /// the level a block of the low stage in reverse postorder, each branch straight to its target's block.</summary>
+    /// the level a block of the low stage in reverse postorder, each branch straight to its target's block. A loop's
+    /// header (a node some branch reaches from at or after it in that order) starts with the loop's safe point when the
+    /// method has them (SPEC 12.2: StateExports.cs), so every turn of every loop passes one.</summary>
     void EmitLevel(Level lv, (int, Label, List<Block>)? exit)
     {
         var ctx = new Ctx { Level = lv, Exit = exit };
         foreach (var x in lv.Nodes) ctx.Labels[x] = E.FreeLabel(x.ToString());
-        foreach (var x in lv.Nodes) { E.Place(ctx.Labels[x]); EmitNode(x, ctx); }
+        foreach (var x in lv.Nodes)
+        {
+            E.Place(ctx.Labels[x]);
+            if (x.Preds.Any(p => p.Rpo >= x.Rpo) && (_loopSafePoints ??= C.LoopSafePoints(_body.Method))) C.EmitLoopSafePoint(E);
+            EmitNode(x, ctx);
+        }
     }
 
     void DoBranch(SNode from, SNode to, Ctx ctx)

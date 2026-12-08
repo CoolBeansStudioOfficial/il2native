@@ -201,6 +201,9 @@ public sealed class ProgramFacts : ISccpOracle
     /// rounds than the default six).</summary>
     public Func<MethodDesc, MethodDesc?>? Native;
     /// <summary>Native facts are on in the dataflow engine unless IL2NATIVE_NO_NATIVE_FACTS=1.</summary>
+    /// <summary>IL2NATIVE_DEVIRT_VALUES_BREAK=1 (test switch, the rule broken): a virtual call's value is its first
+    /// implementation's, not every implementation's met.</summary>
+    static readonly bool s_devirtValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DEVIRT_VALUES_BREAK") == "1";
     internal static readonly bool NoNativeFactsAtAll = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1";
     static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NATIVE_FACTS") != "1";
 
@@ -307,6 +310,7 @@ public sealed class ProgramFacts : ISccpOracle
                     return Val.Bottom;
                 }
                 r = Val.Meet(r, iv);
+                if (s_devirtValuesBreak) break;
             }
             return r;
         }

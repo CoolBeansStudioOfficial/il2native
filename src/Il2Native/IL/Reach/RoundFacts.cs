@@ -24,6 +24,12 @@ public sealed class RoundFacts
     public static readonly bool NoUnwrittenStatics = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNWRITTEN_STATICS") == "1";
     public static readonly bool NoConstantArgs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONSTANT_ARGS") == "1";
     public static readonly bool NoDevirtValues = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEVIRT_VALUES") == "1";
+    /// <summary>IL2NATIVE_FIELD_VALUES_BREAK=1 (test switch, the rule broken): an instance field's value is its stores'
+    /// alone, without the default every object starts with.</summary>
+    static readonly bool s_fieldValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_FIELD_VALUES_BREAK") == "1";
+    /// <summary>IL2NATIVE_EXACT_THIS_BREAK=1 (test switch, the rule broken): an instance method's this is an object of
+    /// exactly its owner (a class objects are made of) even when subclasses are constructed too.</summary>
+    static readonly bool s_exactThisBreak = Environment.GetEnvironmentVariable("IL2NATIVE_EXACT_THIS_BREAK") == "1";
 
     /// <summary>The live view of the dataflow engine (Reach/Dataflow/MethodSource.cs): the facts read as they stand while the program is still being
     /// reached, each starting from the optimistic end and only descending as more of the program is reached: an argument no
@@ -138,6 +144,7 @@ public sealed class RoundFacts
                 return Coarse.Single(two);
             }, AskHint.Single);
             if (one.Count == 0) return Val.Top;
+            if (s_exactThisBreak && !owner.IsAbstract && !v.Ask(AliasedCell, s => Coarse.Contains(s, owner), AskHint.Contains(owner))) return Val.Exact(owner);
             if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o), AskHint.Contains(o))) return Val.Exact(o);
             return Val.NonNull;
         }
@@ -211,7 +218,7 @@ public sealed class RoundFacts
         var k = Il2Native.IL.Ir.Kinds.Of(f.FieldType);
         var d = k == Il2Native.IL.Ir.VK.Ref ? Val.Null : k is Il2Native.IL.Ir.VK.I32 or Il2Native.IL.Ir.VK.I64 or Il2Native.IL.Ir.VK.Ptr ? Val.Of(0) : Val.Bottom;
         if (d.State == Val.S.Bottom) return d;
-        return Val.Meet(d, View.Value(new Cell('f', f)));
+        return s_fieldValuesBreak && View.Value(new Cell('f', f)) is { State: Val.S.Const } stored ? stored : Val.Meet(d, View.Value(new Cell('f', f)));
     }
 
     // (System.Delegate and System.MulticastDelegate are not IsDelegate, but their fields are a delegate's, which the compiler's

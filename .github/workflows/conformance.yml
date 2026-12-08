@@ -1,0 +1,214 @@
+# The SPEC 16 conformance suites, with .NET as the oracle: dotnet/runtime's runtime tests (src/tests, at the tag
+# CoreLib is built from) and Roslyn's executing tests (C# and Visual Basic, at the Roslyn the .NET SDK 11.0.100 ships).
+# tools/conformance/runtime-tests.mjs and roslyn-tests.mjs say how each is extracted, run and compared.
+# Nightly and by hand: gh workflow run conformance.yml [-f suite=runtime|roslyn|both] [-f filter=<regex>] [-f modes=shipped,checked]
+# Each suite is prepared once (its corpus extracted and built, the runners built, the oracle run under .NET on Linux),
+# kept as an artifact, then split over shards that compile and run every group with this commit's il2native; the
+# summary job merges the shards and writes the totals and the triage of failures by root cause.
+name: conformance
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: runtime, roslyn or both
+        default: both
+      filter:
+        description: only the cases whose id matches this regex (empty for all)
+        default: ''
+      modes:
+        description: shipped, checked, or shipped,checked
+        default: shipped
+concurrency:
+  group: conformance-${{ github.ref }}-${{ inputs.suite || 'both' }}
+  cancel-in-progress: true
+env:
+  IL2NATIVE_CONFORMANCE_CACHE: /home/runner/.cache/il2native/conformance
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+jobs:
+  runtime-prepare:
+    if: ${{ github.event_name == 'schedule' || inputs.suite != 'roslyn' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - run: rm -f global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: extract, build, runners, oracle
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
+          T=tools/conformance/runtime-tests.mjs
+          node $T fetch
+          node $T extract
+          node $T build --par 4
+          node $T runners --par 4
+          node $T oracle --par 4 "${F[@]}"
+      - name: pack the work directory
+        run: |
+          cd "$IL2NATIVE_CONFORMANCE_CACHE"
+          tar --exclude='*/obj' -czf "$RUNNER_TEMP/runtime-work.tgz" runtime-work-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-work
+          path: ${{ runner.temp }}/runtime-work.tgz
+          retention-days: 3
+  roslyn-corpus:
+    if: ${{ github.event_name == 'schedule' || inputs.suite != 'runtime' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [CSharp.CSharp15, CSharp.CommandLine, CSharp.Emit, CSharp.Emit2, CSharp.Emit3, CSharp.EndToEnd, CSharp.IOperation, CSharp.Semantic, CSharp.Symbol, CSharp.Syntax, VisualBasic.CommandLine, VisualBasic.Emit, VisualBasic.IOperation, VisualBasic.Semantic, VisualBasic.Symbol, VisualBasic.Syntax]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: the instrumented Roslyn test run of ${{ matrix.project }}
+        run: |
+          node tools/conformance/roslyn-tests.mjs fetch
+          node tools/conformance/roslyn-tests.mjs corpus --projects ${{ matrix.project }}
+      - name: pack the corpus
+        run: |
+          cd "$IL2NATIVE_CONFORMANCE_CACHE/roslyn-corpus"
+          tar -czf "$RUNNER_TEMP/roslyn-corpus-${{ matrix.project }}.tgz" ${{ matrix.project }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roslyn-corpus-${{ matrix.project }}
+          path: ${{ runner.temp }}/roslyn-corpus-${{ matrix.project }}.tgz
+          retention-days: 3
+  roslyn-prepare:
+    needs: roslyn-corpus
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.suite != 'runtime') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - run: rm -f global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: roslyn-corpus-*
+          path: ${{ runner.temp }}/corpus
+          merge-multiple: true
+      - name: runners, oracle
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE/roslyn-corpus"
+          for f in "$RUNNER_TEMP"/corpus/*.tgz; do tar -xzf "$f" -C "$IL2NATIVE_CONFORMANCE_CACHE/roslyn-corpus"; done
+          F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
+          node tools/conformance/roslyn-tests.mjs runners --par 4
+          node tools/conformance/roslyn-tests.mjs oracle --par 4 "${F[@]}"
+      - name: pack the work directory
+        run: |
+          cd "$IL2NATIVE_CONFORMANCE_CACHE"
+          tar --exclude='*/obj' -czf "$RUNNER_TEMP/roslyn-work.tgz" roslyn-work-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roslyn-work
+          path: ${{ runner.temp }}/roslyn-work.tgz
+          retention-days: 3
+  run:
+    needs: [runtime-prepare, roslyn-prepare]
+    if: ${{ always() && (needs.runtime-prepare.result == 'success' || needs.roslyn-prepare.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [runtime, roslyn]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+      - uses: ./.github/actions/setup
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+      - uses: actions/download-artifact@v4
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        with:
+          name: ${{ matrix.suite }}-work
+          path: ${{ runner.temp }}
+      - name: ${{ matrix.suite }} shard ${{ matrix.shard }}/8
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        env:
+          FILTER: ${{ inputs.filter }}
+          MODES: ${{ inputs.modes || 'shipped' }}
+        run: |
+          mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE"
+          tar -xzf "$RUNNER_TEMP/${{ matrix.suite }}-work.tgz" -C "$IL2NATIVE_CONFORMANCE_CACHE"
+          F=(); [ -n "$FILTER" ] && F=(--filter "$FILTER")
+          T=tools/conformance/${{ matrix.suite }}-tests.mjs
+          node $T run --shard ${{ matrix.shard }}/8 --par 3 --modes "$MODES" --heap 0x140000000 "${F[@]}" || true
+          cp "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*/results.json "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json" || echo '{}' > "$RUNNER_TEMP/results-${{ matrix.suite }}-${{ matrix.shard }}.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ (matrix.suite == 'runtime' && needs.runtime-prepare.result == 'success') || (matrix.suite == 'roslyn' && needs.roslyn-prepare.result == 'success') }}
+        with:
+          name: results-${{ matrix.suite }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/results-${{ matrix.suite }}-${{ matrix.shard }}.json
+          retention-days: 7
+  summary:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [runtime, roslyn]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        id: work
+        continue-on-error: true
+        with:
+          name: ${{ matrix.suite }}-work
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        if: ${{ steps.work.outcome == 'success' }}
+        with:
+          pattern: results-${{ matrix.suite }}-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+      - name: totals and triage
+        if: ${{ steps.work.outcome == 'success' }}
+        env:
+          MODES: ${{ inputs.modes || 'shipped' }}
+        run: |
+          mkdir -p "$IL2NATIVE_CONFORMANCE_CACHE"
+          tar -xzf "$RUNNER_TEMP/${{ matrix.suite }}-work.tgz" -C "$IL2NATIVE_CONFORMANCE_CACHE"
+          T=tools/conformance/${{ matrix.suite }}-tests.mjs
+          node $T merge "$RUNNER_TEMP"/results/*.json
+          node $T report --modes "$MODES" | tee report.txt
+          node $T triage --modes "$MODES" --top 60 | tee triage.txt
+          W=$(ls -d "$IL2NATIVE_CONFORMANCE_CACHE"/${{ matrix.suite }}-work-*)
+          cp "$W"/report.json "$W"/triage.md "$W"/triage.json "$W"/results.json . || true
+          { echo '```'; cat report.txt; echo; head -80 triage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.work.outcome == 'success' }}
+        with:
+          name: conformance-${{ matrix.suite }}
+          path: |
+            report.txt
+            triage.txt
+            report.json
+            triage.md
+            triage.json
+            results.json

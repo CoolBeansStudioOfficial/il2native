@@ -531,6 +531,7 @@ public sealed partial class IlCompiler
                 var bytes = c.Emit(c._main);
                 DataflowResumes = resume;
                 ReportMisses(c, entry);
+                c.ReportRequiresWarnings(r);
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
                 if (KeepLowerer) Lowerer = c;

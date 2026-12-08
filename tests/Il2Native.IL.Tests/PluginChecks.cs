@@ -44,6 +44,9 @@ static class PluginChecks
         {
             failure = State(dir, Path.Combine(EndToEnd.RepoRoot, "tests", "Il2Native.IL.Tests", "StateCheck", "ThreadGame.cs"), "thread_game", "state-check-threads.mjs");
             c.True("snapshot, restore and parking with a worker thread: a threaded module with state exports" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
+            // (a worker that only computes: parked at the safe point in its loop)
+            failure = State(dir, Path.Combine(EndToEnd.RepoRoot, "tests", "Il2Native.IL.Tests", "StateCheck", "SpinGame.cs"), "spin_game", "state-check-threads.mjs");
+            c.True("snapshot, restore and parking with a worker that only computes (a safe point in its loop)" + (failure != null ? "\n     " + failure.Replace("\n", "\n     ") : ""), failure == null);
         }
     }
 

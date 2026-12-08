@@ -1,0 +1,203 @@
+// The steps every conformance suite shares once its runners exist (tools/conformance/runtime-tests.mjs,
+// roslyn-tests.mjs): the oracle (each group program under .NET), the run (il2native's module of each group, test by
+// test against the oracle), the report and the triage of failures by root cause. A suite's work directory holds
+// groups.json (the group programs), tests.json (every test, callable or not, with notes) and runners.json (which
+// runners built); this module writes oracle/, modules/, results.json, report.json, triage.md and triage.json there.
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { readJson, writeJson, run, pool, template, runSegments, mainSegment, signature, normExit } from './lib.mjs';
+
+/**
+ * ctx: { label, work, root, par, runs, timeoutMs, compileTimeoutMs, filter (RegExp|null), shard "i/n", modes, force,
+ *        heap, compileCmd, preOutcomes(mode) -> entries for cases that never reached a runner (excluded, build failures) }
+ */
+export function harness(ctx) {
+  const { work } = ctx;
+  const hostRun = join(ctx.root, 'host', 'run.mjs');
+  const gfile = (g) => g.name.replaceAll('/', '_');
+  const dotnetEnv = (g) => ({ ...g.environment, DOTNET_GCHeapHardLimit: undefined, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_DbgEnableMiniDump: '0' });
+  const argWords = (s) => (String(s ?? '').match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"|"$/g, ''));
+
+  function loadGroups() {
+    const groups = readJson(join(work, 'groups.json'), null) ?? (console.error('run the runners step first'), process.exit(1));
+    const rs = readJson(join(work, 'runners.json'), {});
+    const [si, sn] = (ctx.shard ?? '0/1').split('/').map(Number);
+    return groups.filter((g, i) => i % sn === si && (!ctx.filter || g.cases.some((c) => ctx.filter.test(c))) && (g.kind === 'main' || rs[g.name]?.ok));
+  }
+
+  async function segmentsOf(g, startOne) {
+    if (g.kind === 'main') { const r = await startOne(null); return { segs: [mainSegment(r)], runs: [{ code: r.code, ms: r.ms, timedOut: r.timedOut, stderr: r.stderr.slice(-3000) }] }; }
+    return runSegments(g.tests.length, startOne);
+  }
+  const progArgs = (g, from) => g.kind === 'main' ? argWords(g.arguments) : [String(from)];
+
+  // a test that did not finish under .NET within the time limit has no expected output: never a pass
+  const oracleTimedOut = (e) => /=> (process ended[^\n]*: )?timeout$/.test(e ?? '');
+
+  async function oracle() {
+    const groups = loadGroups();
+    const todo = groups.filter((g) => ctx.force || !existsSync(join(work, 'oracle', gfile(g) + '.json')));
+    console.log(`${ctx.label} oracle: ${todo.length} groups x ${ctx.runs} runs under .NET (${ctx.par} at once)`);
+    await pool(todo, ctx.par, async (g) => {
+      const cwd = dirname(g.dll);
+      const all = [];
+      for (let k = 0; k < ctx.runs; k++) {
+        all.push(await segmentsOf(g, (from) => run('dotnet', [g.dll, ...progArgs(g, from)], { cwd, env: dotnetEnv(g), timeout: ctx.timeoutMs })));
+        // (a group that timed out under .NET is not run again: its timed-out tests have no expected output)
+        if (all[k].runs.some((r) => r.timedOut)) break;
+      }
+      const tests = g.tests.map((id, i) => {
+        const outs = all.map((a) => a.segs[i]);
+        return { id, expected: outs[0], stable: outs.every((o) => o === outs[0]), others: [...new Set(outs.slice(1).filter((o) => o !== outs[0]))] };
+      });
+      writeJson(join(work, 'oracle', gfile(g) + '.json'), { group: g.name, tests, runs: all.map((a) => a.runs) });
+    }, 'oracle ');
+  }
+
+  async function runModules() {
+    const groups = loadGroups();
+    const results = readJson(join(work, 'results.json'), {});
+    const todo = [];
+    for (const g of groups) {
+      const o = readJson(join(work, 'oracle', gfile(g) + '.json'), null);
+      if (!o) continue;
+      for (const mode of ctx.modes) if (ctx.force || !g.tests.every((id) => results[`${id}|${mode}`])) todo.push({ g, o, mode });
+    }
+    console.log(`${ctx.label} run: ${todo.length} group-modes, ${ctx.par} at once (${ctx.compileCmd})`);
+    let lastWrite = 0;
+    await pool(todo, ctx.par, async ({ g, o, mode }) => {
+      const out = join(work, 'modules', mode, gfile(g) + '.wasm');
+      mkdirSync(dirname(out), { recursive: true });
+      const words = template(ctx.compileCmd, { dll: g.dll, out, checked: mode === 'checked' ? '--checked' : '' });
+      const c = await run(words[0], words.slice(1), { cwd: ctx.root, timeout: ctx.compileTimeoutMs, env: { DOTNET_GCHeapHardLimit: ctx.heap } });
+      if (c.code !== 0 || !existsSync(out)) {
+        const detail = (c.stdout + c.stderr).slice(-3000) + `\n(exit ${c.code}${c.timedOut ? ', timed out' : ''}, ${Math.round(c.ms / 1000)} s)`;
+        for (const id of g.tests) results[`${id}|${mode}`] = { status: 'compile-fail', group: g.name, detail, compileMs: c.ms };
+      } else {
+        const cwd = dirname(g.dll);
+        const got = await segmentsOf(g, (from) => run('node', [hostRun, out, '--', ...progArgs(g, from)], { cwd, env: g.environment, timeout: ctx.timeoutMs }));
+        g.tests.forEach((id, i) => {
+          const exp = o.tests[i];
+          const actual = got.segs[i];
+          const pass = normExit(actual) === normExit(exp.expected) || exp.others.some((x) => normExit(x) === normExit(actual));
+          if (oracleTimedOut(exp.expected)) { results[`${id}|${mode}`] = { status: 'oracle-timeout', group: g.name, compileMs: c.ms, actual: actual?.slice(-500) }; return; }
+          results[`${id}|${mode}`] = pass
+            ? { status: 'pass', group: g.name, stable: exp.stable, compileMs: c.ms }
+            : { status: /=> (process ended[^\n]*timeout|timeout)$/.test(actual ?? '') ? 'timeout' : 'fail', group: g.name, stable: exp.stable, expected: exp.expected?.slice(-2000), actual: actual?.slice(-2000), stderr: got.runs.at(-1)?.stderr, compileMs: c.ms };
+        });
+      }
+      // (written now and then as groups finish: a run cut short keeps what it did)
+      if (Date.now() - lastWrite > 20000) { lastWrite = Date.now(); writeJson(join(work, 'results.json'), results); }
+    }, 'run ');
+    writeJson(join(work, 'results.json'), results);
+  }
+
+  /** Every test's outcome in a mode: excluded, or pass, or the step where it failed, with its detail. */
+  function outcomes(mode) {
+    const tests = readJson(join(work, 'tests.json'), []);
+    const groups = readJson(join(work, 'groups.json'), []);
+    const rs = readJson(join(work, 'runners.json'), {});
+    const results = readJson(join(work, 'results.json'), {});
+    const groupOf = {};
+    for (const g of groups) for (const t of g.tests) groupOf[t] = g;
+    const out = ctx.preOutcomes ? ctx.preOutcomes(mode, new Set(tests.map((t) => t.case))) : [];
+    for (const t of tests) {
+      if (ctx.filter && !ctx.filter.test(t.case)) continue;
+      if (t.excluded) { out.push({ id: t.id, case: t.case, status: 'excluded', detail: t.excluded }); continue; }
+      if (!t.call) { out.push({ id: t.id, case: t.case, status: 'not-callable', detail: (t.notes ?? []).join('; ') }); continue; }
+      const g = groupOf[t.id];
+      if (!g) { out.push({ id: t.id, case: t.case, status: 'not-grouped', detail: '' }); continue; }
+      if (g.kind === 'runner' && !rs[g.name]?.ok) { out.push({ id: t.id, case: t.case, status: 'runner-build-fail', detail: rs[g.name]?.reason ?? 'not built' }); continue; }
+      const r = results[`${t.id}|${mode}`];
+      if (!r) { out.push({ id: t.id, case: t.case, status: 'not-run', detail: '' }); continue; }
+      out.push({ id: t.id, case: t.case, status: r.status, detail: r.status === 'compile-fail' ? r.detail : r.status === 'pass' ? '' : `expected:\n${r.expected}\nactual:\n${r.actual}\nstderr:\n${r.stderr ?? ''}`, stable: r.stable });
+    }
+    return out;
+  }
+
+  function report(show = 0) {
+    const rep = { suite: ctx.label, date: new Date().toISOString(), modes: {} };
+    for (const mode of ctx.modes) {
+      const o = outcomes(mode);
+      const counts = {};
+      for (const x of o) counts[x.status] = (counts[x.status] ?? 0) + 1;
+      const cases = o.filter((x) => x.status !== 'excluded');
+      rep.modes[mode] = { entries: o.length, counts, passRate: cases.length ? +(100 * (counts.pass ?? 0) / cases.length).toFixed(2) : 0 };
+      console.log(`== ${ctx.label}, ${mode}: ${o.length} entries; ` + Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(', ') + ` (pass ${rep.modes[mode].passRate}% of the non-excluded)`);
+      for (const x of o.filter((x) => !['pass', 'excluded'].includes(x.status)).slice(0, show)) console.log(`FAIL ${mode} ${x.status} ${x.id}\n  ${String(x.detail).split('\n').slice(0, 6).join('\n  ')}`);
+    }
+    writeJson(join(work, 'report.json'), rep);
+    return rep;
+  }
+
+  /** The root cause of a failure as a short signature: the step, then the first meaningful line of what went wrong. */
+  function rootCause(x) {
+    const d = String(x.detail ?? '');
+    if (x.status === 'compile-fail') {
+      const lines = d.split('\n');
+      const line = lines.find((l) => /error|exception|unsupported|not supported|Unhandled|not implemented/i.test(l)) ?? lines.find((l) => l.trim());
+      return 'il2native compile: ' + signature(line);
+    }
+    if (x.status === 'fail' || x.status === 'timeout') {
+      const actual = /actual:\n([\s\S]*?)\nstderr:/.exec(d)?.[1] ?? '';
+      const expected = /expected:\n([\s\S]*?)\nactual:/.exec(d)?.[1] ?? '';
+      const stderr = d.split('\nstderr:\n')[1] ?? '';
+      const aEnd = actual.split('\n').at(-1) ?? '', eEnd = expected.split('\n').at(-1) ?? '';
+      if (/process ended/.test(aEnd)) {
+        const why = stderr.split('\n').find((l) => /RuntimeError|unreachable|trap|abort|Error:|exception|out of bounds/i.test(l));
+        return `run: process ended (${aEnd.replace(/^=> process ended[^:]*: /, '')})` + (why ? ': ' + signature(why) : '');
+      }
+      if (aEnd !== eEnd) return `run: result differs: expected ${signature(eEnd)}; got ${signature(aEnd)}`;
+      return 'run: output differs before the result';
+    }
+    if (x.status === 'case-build-fail' || x.status === 'runner-build-fail') return `${x.status}: ` + signature(d.split('\n')[0].replace(/^.*?: error /, 'error '));
+    if (x.status === 'not-callable') return 'not-callable: ' + signature(d);
+    return x.status;
+  }
+
+  function triage(top = 40) {
+    const mode = ctx.modes[0];
+    const o = outcomes(mode).filter((x) => !['pass', 'excluded'].includes(x.status));
+    const clusters = {};
+    for (const x of o) (clusters[rootCause(x)] ??= []).push(x);
+    const sorted = Object.entries(clusters).sort((a, b) => b[1].length - a[1].length);
+    const lines = [`# ${ctx.label} against il2native (${mode}): ${o.length} failing entries in ${sorted.length} clusters`, ''];
+    for (const [k, xs] of sorted) {
+      lines.push(`## ${xs.length} × ${k}`, '');
+      for (const x of xs.slice(0, 5)) lines.push(`- ${x.id}`);
+      const ex = xs[0].detail ? String(xs[0].detail).split('\n').slice(0, 14).join('\n') : '';
+      if (ex) lines.push('', '```', ex, '```');
+      lines.push('');
+    }
+    writeFileSync(join(work, 'triage.md'), lines.join('\n'));
+    writeJson(join(work, 'triage.json'), sorted.map(([k, xs]) => ({ cause: k, count: xs.length, tests: xs.map((x) => x.id) })));
+    console.log(lines[0]);
+    for (const [k, xs] of sorted.slice(0, top)) console.log(`${String(xs.length).padStart(6)}  ${k}`);
+    console.log(`(triage.md in ${work})`);
+  }
+
+  /** Compares recorded failures again (after a change to how outputs compare), from the oracle records. */
+  function recompare() {
+    const results = readJson(join(work, 'results.json'), {});
+    const groups = Object.fromEntries(readJson(join(work, 'groups.json'), []).map((g) => [g.name, g]));
+    let changed = 0;
+    for (const [k, r] of Object.entries(results)) {
+      if (r.status !== 'fail' || r.actual == null) continue;
+      const o = readJson(join(work, 'oracle', r.group.replaceAll('/', '_') + '.json'), null);
+      const exp = o?.tests.find((t) => t.id === k.slice(0, k.lastIndexOf('|')));
+      if (exp && r.actual.length < 2000 && (normExit(r.actual) === normExit(exp.expected) || exp.others.some((x) => normExit(x) === normExit(r.actual)))) { results[k] = { status: 'pass', group: r.group, stable: exp.stable, compileMs: r.compileMs }; changed++; }
+    }
+    writeJson(join(work, 'results.json'), results);
+    console.log(`${ctx.label}: ${changed} recorded failures pass when compared again`);
+  }
+
+  /** Merges results files (from CI shards) into the work directory's results.json. */
+  function merge(files) {
+    const results = readJson(join(work, 'results.json'), {});
+    for (const f of files) Object.assign(results, readJson(f, {}));
+    writeJson(join(work, 'results.json'), results);
+    console.log(`${ctx.label}: merged ${files.length} results files, ${Object.keys(results).length} results`);
+  }
+
+  return { oracle, run: runModules, report, triage, outcomes, merge, recompare };
+}

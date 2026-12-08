@@ -157,3 +157,19 @@ namespace Il2Native.IL.Lower
         }
     }
 }
+
+namespace Il2Native.IL.Lower
+{
+    public sealed partial class IlCompiler
+    {
+        /// <summary>The trimming analysis' warnings (SPEC 4.3) at the live methods' uses of members marked
+        /// [RequiresUnreferencedCode], [RequiresDynamicCode] or [RequiresAssemblyFiles] (Reach/RequiresWarnings.cs), each at
+        /// its source line.</summary>
+        void ReportRequiresWarnings(Il2Native.IL.Reach.Dataflow.Result r)
+        {
+            var live = r.LiveNodes.OfType<Il2Native.IL.Reach.Dataflow.MethodNode>().Select(n => n.Method);
+            foreach (var f in Il2Native.IL.Reach.RequiresWarnings.Find(live, m => m != _ctx.SystemModule && !IsFrameworkName(m.Assembly.GetName().Name ?? "")))
+                Warn(f.Id, f.Message, f.Caller, f.ILOffset);
+        }
+    }
+}

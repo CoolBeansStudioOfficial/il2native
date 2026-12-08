@@ -5,6 +5,7 @@ using System.Linq;
 using Il2Native.IL.Ir;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
+using Mem = Il2Native.IL.Memory;
 
 namespace Il2Native.IL.Plugins;
 
@@ -117,25 +118,41 @@ public sealed record LoopRule(Node Value, Loop Loop, UpdateKind Kind, Node? Fact
 public enum UpdateKind { Add, Multiply, Affine }
 
 /// <summary>Whether a value can be seen by another thread, and whether it can depend on how threads interleave (SPEC 6,
-/// 8). Until the IR's thread escape analysis (Memory/Threads.cs) is on main, a program that starts no thread has
-/// neither, and one that does is answered conservatively: statics and what can reach them are shared, and loads of
-/// shared places depend on scheduling.</summary>
+/// 8): the answers of the compile's thread escape analysis (Memory/Threads.cs, ThreadEscape), which decides the same
+/// things for lowering (atomic counts, locked slots). A program that starts no thread has neither.
+/// IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE=1: the conservative answers of interface version 8's first release (statics and
+/// what can reach them are shared, and every load of memory depends on scheduling).</summary>
 public sealed class ThreadInfo
 {
+    readonly bool _conservative;
     readonly PluginContext _c;
-    internal ThreadInfo(PluginContext c) { _c = c; }
+    internal ThreadInfo(PluginContext c) { _c = c; _conservative = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PLUGIN_THREAD_ESCAPE") == "1"; }
     /// <summary>The program can start a thread (Rt.SpawnCore is reached).</summary>
     public bool Threaded => _c.Solution.Threaded;
+    Mem.ThreadEscape Escape => _c.Solution.ThreadEscape;
+
     /// <summary>Whether the object a value names can be reached by another thread.</summary>
     public bool MayEscape(MethodDesc m, Node value)
     {
         if (!Threaded || value.Kind != VK.Ref) return false;
-        return !(value.Op == Opc.NewObj && _c.IsOwned(m, value));
+        if (_conservative) return !(value.Op == Opc.NewObj && _c.IsOwned(m, value));
+        if (value.Op == Opc.LdNull) return false;
+        return Escape.OfNode(m, value) != Mem.ThreadClass.Local;
     }
-    /// <summary>Whether the value can depend on scheduling: a load of a place another thread can write.</summary>
+
+    /// <summary>Whether a static can be read or stored by code a worker thread runs.</summary>
+    public bool WorkerTouches(FieldDesc staticField) => Threaded && staticField.IsStatic && !staticField.IsThreadStatic && (_conservative || Escape.WorkerStatic(staticField));
+
+    /// <summary>Whether a worker thread may run the method (always, when the analysis could not tell).</summary>
+    public bool WorkerRuns(MethodDesc m) => Threaded && (_conservative || Escape.All || Escape.WorkerRuns(m));
+
+    /// <summary>Whether the value can depend on scheduling: it is computed from a load of a place another thread can
+    /// write (a static a worker touches, a field or element of an object another thread can reach, memory through a
+    /// pointer), or from a call's result.</summary>
     public bool IsSchedulingDependent(MethodDesc m, Node value)
     {
         if (!Threaded) return false;
+        var du = _conservative ? null : _c.DefUseOf(m);
         var seen = new HashSet<Node>();
         var work = new Stack<Node>();
         work.Push(value);
@@ -145,8 +162,14 @@ public sealed class ThreadInfo
             if (!seen.Add(n)) continue;
             switch (n.Op)
             {
-                case Opc.LdSFld when !((FieldDesc)n.X!).IsInitOnly: return true;
-                case Opc.LdFld when !((FieldDesc)n.X!).IsInitOnly && MayEscape(m, n.A[0]): return true;
+                case Opc.LdSFld when n.X is FieldDesc sf && !sf.IsInitOnly && WorkerTouches(sf): return true;
+                case Opc.LdSFld: break;
+                case Opc.LdFld when n.X is FieldDesc f && !f.IsInitOnly && (n.A.Length == 0 || n.A[0].Kind == VK.Ptr || n.A[0].Kind == VK.Ref && MayEscape(m, n.A[0])): return true;
+                case Opc.LdFld: foreach (var a in n.A) work.Push(a); break;
+                case Opc.LdElem when !_conservative && n.A.Length > 0 && n.A[0].Kind == VK.Ref && !MayEscape(m, n.A[0]): foreach (var a in n.A) work.Push(a); break;
+                case Opc.VarLd when du != null && du.AddressesOf((int)n.I).Count == 0:
+                    foreach (var st in du.StoresOf((int)n.I)) work.Push(st.A[0]);
+                    break;
                 case Opc.LdElem or Opc.LdInd or Opc.LdObj or Opc.VarLd or Opc.Call: return true;
                 default: foreach (var a in n.A) work.Push(a); break;
             }

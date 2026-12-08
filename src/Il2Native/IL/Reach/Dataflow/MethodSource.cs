@@ -196,6 +196,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     static readonly bool s_noReplacedSlots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REPLACED_SLOTS") == "1";
     static readonly bool s_noReplacedSlotSets = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REPLACED_SLOT_SETS") == "1";
 
+    /// <summary>IL2NATIVE_CONSTANT_ARGS_BREAK=1 (test switch, the rule broken): a method whose address is taken (ldftn) is
+    /// not counted as reached other than by the calls seen, so its arguments are the direct calls' alone.</summary>
+    static readonly bool s_constantArgsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CONSTANT_ARGS_BREAK") == "1";
     static readonly bool s_noThunkArgs = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_THUNK_ARGS") == "1";
 
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
@@ -301,7 +304,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             sink.Contribute(new Cell('w', f), Val.Bottom);
             sink.Contribute(new Cell('w', f.GetTypicalFieldDefinition()), Val.Bottom);
         }
-        foreach (var fm in s.FunctionPointers) Unknown(fm, sink);
+        if (!s_constantArgsBreak) foreach (var fm in s.FunctionPointers) Unknown(fm, sink);
         foreach (var t in s.Aliased) sink.Add(RoundFacts.AliasedCell, t);
         sink.Contribute(new Cell('r', m), s.Return ?? Val.Bottom);
         sink.Contribute(new Cell('h', m), Val.Bottom);
