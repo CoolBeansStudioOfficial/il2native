@@ -25,6 +25,7 @@
          Il2NativeOutput         the module (default: $(PublishDir)$(AssemblyName).wasm)
          Il2NativeChecked        true: the checked build
          Il2NativeNoThreads      true: a module with one thread (a page's main thread without workers)
+         Il2NativeNoDeterminism  true: the run-time rules for bit-identical results across machines are off (SPEC 8)
          Il2NativeMaxPages       the module's largest memory in 64 KiB pages
          Il2NativeKeepMetadata   assemblies or types whose metadata is kept whole (semicolon-separated)
          Il2NativeSourceMapUrl   the sourceMappingURL the module names
@@ -54,6 +55,7 @@
       <_Il2NativeArgs>&quot;$(TargetPath)&quot; -o &quot;$(_Il2NativeOutput)&quot; --framework &quot;$(Il2NativeFramework)&quot;</_Il2NativeArgs>
       <_Il2NativeArgs Condition="'$(Il2NativeChecked)' == 'true'">$(_Il2NativeArgs) --checked</_Il2NativeArgs>
       <_Il2NativeArgs Condition="'$(Il2NativeNoThreads)' == 'true'">$(_Il2NativeArgs) --no-threads</_Il2NativeArgs>
+      <_Il2NativeArgs Condition="'$(Il2NativeNoDeterminism)' == 'true'">$(_Il2NativeArgs) --no-determinism</_Il2NativeArgs>
       <_Il2NativeArgs Condition="'$(Il2NativeStateExports)' == 'true'">$(_Il2NativeArgs) --state-exports</_Il2NativeArgs>
       <_Il2NativeArgs Condition="'$(Il2NativeMaxPages)' != ''">$(_Il2NativeArgs) --max-pages $(Il2NativeMaxPages)</_Il2NativeArgs>
       <_Il2NativeArgs Condition="'$(Il2NativeSourceMapUrl)' != ''">$(_Il2NativeArgs) --source-map-url &quot;$(Il2NativeSourceMapUrl)&quot;</_Il2NativeArgs>

@@ -79,7 +79,7 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
         "IL2NATIVE_SHARD", "IL2NATIVE_PARALLEL", "IL2NATIVE_IL_PHASES", "IL2NATIVE_IL_ROUNDS_TRACE", "IL2NATIVE_TIMES",
         // (locations; host and test variables the compiler never reads)
         "IL2NATIVE_FRAMEWORK", "IL2NATIVE_REPO", "IL2NATIVE_REFERENCE_DIR", "IL2NATIVE_NETWASM_CACHE", "IL2NATIVE_FS_ROOT", "IL2NATIVE_FS_NO_TMP",
-        "IL2NATIVE_PROCESSORS", "IL2NATIVE_LIVE_OUT", "IL2NATIVE_RCSTATS_OUT", "IL2NATIVE_IL_TESTS_DUMP", "IL2NATIVE_CACHECHECKS_CHILD",
+        "IL2NATIVE_PROCESSORS", "IL2NATIVE_RANDOM_SEED", "IL2NATIVE_LIVE_OUT", "IL2NATIVE_RCSTATS_OUT", "IL2NATIVE_IL_TESTS_DUMP", "IL2NATIVE_CACHECHECKS_CHILD",
     };
 
     /// <summary>Every IL2NATIVE_* environment variable that can change the output, as sorted "name=value" lines, followed

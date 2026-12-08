@@ -117,6 +117,9 @@ public sealed partial class IlCompiler
         // (the back end's frame promotion follows it: Wasm/FrameSlots.cs; FunctionLowering records each frame's places)
         Module.StackPointer = StackPointer;
         Rt = new RtFns(this);
+        // (SPEC 8: every float stored to memory that is a NaN is stored with .NET's NaN, Wasm/FloatStores.cs; --no-determinism,
+        // IL2NATIVE_NO_DETERMINISM=1, leaves the bits the arithmetic chose, and IL2NATIVE_NO_CANON=1 measures what the stores cost)
+        if (Il2Native.IL.Ir.Constants.Switch("NoDeterminism") != 1) Module.Canon = d => d ? Rt.CanonStoreF64 : Rt.CanonStoreF32;
         Facts.Resolve = Implementation;
         // (the manager is the compilation's, not the round's: the facts it answers go into RoundFacts, which outlive the round)
         if (!PreinitOff) { var pm = PreMgr; Facts.PreinitStatic = pm.StaticValue; }
@@ -2403,6 +2406,21 @@ public sealed partial class IlCompiler
         {
             e.Get(0); e.Get(0); e.Op(LOp.F64Ne);
             e.If(VK.F64); e.I64(0x7FF8000000000000L); e.Op(LOp.F64ReinterpretI64); e.Else(); e.Get(0); e.End();
+        });
+
+        /// <summary>(f64) -> the same, a NaN made .NET's (x64's default NaN, double.NaN's bits): what a float store stores
+        /// (SPEC 8).</summary>
+        public LowFunction CanonStoreF64 => Cached("rt.canon_store_f64", FT([VK.F64], [VK.F64]), e =>
+        {
+            e.Get(0); e.Get(0); e.Op(LOp.F64Ne);
+            e.If(VK.F64); e.I64(unchecked((long)0xFFF8000000000000UL)); e.Op(LOp.F64ReinterpretI64); e.Else(); e.Get(0); e.End();
+        });
+
+        /// <summary>(f32) -> the same, a NaN made .NET's (float.NaN's bits), as CanonStoreF64.</summary>
+        public LowFunction CanonStoreF32 => Cached("rt.canon_store_f32", FT([VK.F32], [VK.F32]), e =>
+        {
+            e.Get(0); e.Get(0); e.Op(LOp.F32Ne);
+            e.If(VK.F32); e.I32(unchecked((int)0xFFC00000)); e.Op(LOp.F32ReinterpretI32); e.Else(); e.Get(0); e.End();
         });
 
         LowFunction? _retainContents;

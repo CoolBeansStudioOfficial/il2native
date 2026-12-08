@@ -36,6 +36,8 @@ substitute	method	System.Reflection.Emit.DynamicMethod	System.Reflection.Module 
 substitute	method	System.Exception	System.String GetStackTrace()	=>Il2Native.Runtime.Rt.StackTraceOf
 substitute	method	System.String	System.String InternalIntern(System.String)	=>Il2Native.Runtime.InternPool.Intern
 substitute	method	System.String	System.String InternalIsInterned(System.String)	=>Il2Native.Runtime.InternPool.IsInterned
+substitute	method	System.Marvin	System.UInt64 GenerateSeed()	=>Il2Native.Runtime.Rt.StringHashSeed
+substitute	method	System.HashCode	System.UInt32 GenerateGlobalSeed()	=>Il2Native.Runtime.Rt.HashCodeSeed
 substitute	method	System.Diagnostics.StackTrace	System.String ToString(System.Diagnostics.StackTrace/TraceFormat)	=>Il2Native.Runtime.Rt.EmptyTrace
 substitute	method	System.Diagnostics.StackTrace	System.Void ToString(System.Diagnostics.StackTrace/TraceFormat,System.Text.StringBuilder)	=>Il2Native.Runtime.Rt.TraceTextInto
 substitute	method	System.Diagnostics.StackFrame	System.Reflection.MethodBase GetMethod()	=>Il2Native.Runtime.Meta.FrameMethodOf

@@ -334,7 +334,8 @@ export function il2nativeImports(module, getMemory, out) {
     js_cancel_promise: () => { throw new Error('il2native host: Mono\'s JavaScript interop is not implemented'); },
     js_resolve_or_reject_promise: () => { throw new Error('il2native host: Mono\'s JavaScript interop is not implemented'); },
     js_release_cs_owned_object: () => { throw new Error('il2native host: Mono\'s JavaScript interop is not implemented'); },
-    random_seed: () => 12345,
+    // (the platform's randomness, SPEC 8: fixed, so runs repeat; IL2NATIVE_RANDOM_SEED=n another, to test what follows it)
+    random_seed: () => (process.env.IL2NATIVE_RANDOM_SEED ? Number(process.env.IL2NATIVE_RANDOM_SEED) | 0 : 12345),
     utc_offset_minutes: () => 0,
     capture_stack: (ptr, cap) => {
       const text = visibleFrames().map(f => `   at ${f.name}` + (f.loc ? ` in ${f.loc.file}:line ${f.loc.line}` : '')).join('\n');

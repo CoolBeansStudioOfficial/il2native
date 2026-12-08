@@ -16,6 +16,9 @@
 //   --checked              the checked build (freed memory poisoned, never reused; counts verified)
 //   --max-pages <n>        the module's largest memory in 64 KiB pages (default 16384, 1 GiB; at most 65536)
 //   --gc-stress            GC.CollectionCount counts each allocation as a collection (a counter, no collector; NetWasm's stress cases)
+//   --no-determinism       turn off the run-time rules that cost speed for bit-identical results across machines (SPEC 8: NaN
+//                          canonicalization of float stores, fixed hash seeds); the output still behaves as .NET allows, and the
+//                          module itself is still byte-identical from the same inputs (as IL2NATIVE_NO_DETERMINISM=1)
 //   --no-threads           a module with one thread (as IL2NATIVE_NO_THREADS=1): timers and the pool's work run on it; on a host
 //                          whose main thread must not block (a browser page) the host's event loop drives it
 //   --framework <dir>      the framework directory
@@ -53,6 +56,8 @@ for (int i = 0; i < args.Length; i++)
         case "--max-pages": maxPages = int.Parse(args[++i]); break;
         // (collection stress: GC.CollectionCount counts each allocation as a collection, a counter and no collector: Rt.GcStress)
         case "--gc-stress": Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1"); break;
+        // (SPEC 8: read where each rule is made, Constants.Switch("NoDeterminism"), and a key of the compiler's cache as every switch is)
+        case "--no-determinism": Environment.SetEnvironmentVariable("IL2NATIVE_NO_DETERMINISM", "1"); break;
         case "--no-threads": Il2Native.IL.Lower.IlCompiler.NoThreads = true; break;
         case "--framework": framework = args[++i]; break;
         case "--plugin": plugins.Add(args[++i]); break;   // (SPEC 12.1: a .NET library, loaded in-process)
@@ -73,7 +78,7 @@ for (int i = 0; i < args.Length; i++)
 }
 if (input == null || output == null)
 {
-    Console.Error.WriteLine("usage: il2native <project | main assembly> -o <module.wasm> [--checked] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--web-binding js] [--source-map-url <url>]");
+    Console.Error.WriteLine("usage: il2native <project | main assembly> -o <module.wasm> [--checked] [--no-determinism] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--web-binding js] [--source-map-url <url>]");
     return 2;
 }
 framework ??= FindFramework();
