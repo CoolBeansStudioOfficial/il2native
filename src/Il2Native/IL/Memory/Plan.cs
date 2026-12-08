@@ -624,6 +624,9 @@ public static class Plan
     static readonly ConditionalWeakTable<ProgramSolution, HashSet<MethodDesc>> s_indirect = new();
     /// <summary>IL2NATIVE_NO_RELOAD=1: a returned address into a replaceable read is always held by the callee.</summary>
     static readonly bool s_noReload = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RELOAD") == "1";
+    /// <summary>IL2NATIVE_RELOAD_BREAK=1 (test switch, the rule broken): callers read the chain again even when the callee's own
+    /// effects may write it.</summary>
+    static readonly bool s_reloadBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RELOAD_BREAK") == "1";
     /// <summary>IL2NATIVE_RELOAD_TRACE=1: each ReloadPath decision, on stderr.</summary>
     static readonly bool s_reloadTrace = Environment.GetEnvironmentVariable("IL2NATIVE_RELOAD_TRACE") == "1";
 
@@ -663,7 +666,7 @@ public static class Plan
                 var alias = ProgramBorrows.Of(sol).Aliases(keys);
                 bool written = alias.Hits(facts.Mods) || alias.Hits(facts.ReleaseEffects);
                 bool shared = sol.Threaded && keys.Any(k => sol.ThreadEscape.KeyMayBeShared(k));
-                if (!written && !shared) r = path;
+                if ((!written || s_reloadBreak) && !shared) r = path;
                 if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: {(r != null ? "reloaded by callers" : written ? "held: its effects may write the chain" : "held: another thread may write the chain")}");
             }
             else if (s_reloadTrace) Console.Error.WriteLine($"reload: {m}: held: {(!viaPure ? "an address through a call that keeps or reads" : "virtual or its address taken")}");
