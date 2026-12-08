@@ -1463,7 +1463,7 @@ internal sealed class BodyFlow
                         }
                         break;
                     }
-                    case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], n.X as TypeDesc ?? n.A[1].Type); break;
+                    case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], MethodSummary.StoredType(n)); break;
                     case Opc.InitObj when n.A.Length > 0: AddressStore(n, n.A[0], null, n.X as TypeDesc); break;
                     case Opc.CpBlk: case Opc.InitBlk: AddWrite(AccessPath.AnyRoot, -1); break;
                     case Opc.Ret when n.A.Length > 0 && Tracked(n.A[0]): _rets.Add(n.A[0]); break;

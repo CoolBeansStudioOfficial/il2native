@@ -209,8 +209,49 @@ namespace Il2Native.Runtime
         // its size to be allocated: code that makes an object, uses it and lets it go, over and over, then reads and
         // writes that one word, and none of the page (each of which the next allocation would wait for: the
         // list of the page, its count of blocks in use). The page still counts the block as in use.
+        // Each size's word is the head of a list of such blocks (linked at 4, as a page's list), up to HotLimit bytes over all
+        // sizes (s_hotBytes): a structure let go in one go (a subtree, a list) goes onto the lists, a few stores a block, and the
+        // next ones made take them back in the same order, without going to the pages; past the limit a block goes to its page
+        // (FreeSmallOld), so the lists hold at most HotLimit bytes of freed memory. IL2NATIVE_NO_HOT_LISTS=1 (at compile time):
+        // one block a size, the one before going to its page.
         const int PageSize = 16384, PageHead = 24;
-        static int s_cur, s_avail, s_freePages, s_hot, s_takes, s_ringPages;
+        static int s_cur, s_avail, s_freePages, s_hot, s_takes, s_ringPages, s_hotBytes;
+        const int HotLimit = 64 * 1024;
+        [Intrinsic] static extern bool NoHotLists();
+        /// <summary>IL2NATIVE_HOT_LISTS_BREAK=1 (at compile time; the rule's break twin, SPEC 7): a block taken from a hot list stays at
+        /// its head, so the next allocation of the size gets the same block (r61).</summary>
+        [Intrinsic] static extern bool HotListsBreak();
+
+        /// <summary>A freed block of size class s (single-threaded; its count word set to zero here) onto its size's hot list.</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        static void HotFree(int blk, int s)
+        {
+            int hotSlot = s_hot + (s >> 2) * 4;
+            Mem.StoreI32(blk, 0);
+            if (NoHotLists())
+            {
+                int old = Mem.LoadI32(hotSlot);
+                Mem.StoreI32(hotSlot, blk);
+                if (old != 0) FreeSmallOld(old, s);
+                return;
+            }
+            int held = s_hotBytes;
+            if (held >= HotLimit) { FreeSmallOld(blk, s); return; }
+            s_hotBytes = held + s;
+            Mem.StoreI32(blk + 4, Mem.LoadI32(hotSlot));
+            Mem.StoreI32(hotSlot, blk);
+        }
+
+        /// <summary>The block at the head of a size's hot list (single-threaded), taken off it; 0 for none.</summary>
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        static int HotTake(int hotSlot, int s)
+        {
+            int head = Mem.LoadI32(hotSlot);
+            if (head == 0) return 0;
+            if (NoHotLists()) Mem.StoreI32(hotSlot, 0);
+            else if (!HotListsBreak()) { Mem.StoreI32(hotSlot, Mem.LoadI32(head + 4)); s_hotBytes -= s; }
+            return head;
+        }
 
         // ------------------------------------------------------------------
         // Which block an address is in. The heap is handed out in granules of 1 KiB: a page
@@ -2123,11 +2164,7 @@ namespace Il2Native.Runtime
                 if (WideSizes() && s > 128) s = RoundSmall(size);
                 if ((uint)s <= MaxSmall)
                 {
-                    int hotSlot = s_hot + (s >> 2) * 4;
-                    int old = Mem.LoadI32(hotSlot);
-                    Mem.StoreI32(hotSlot, addr);
-                    Mem.StoreI32(addr, 0);
-                    if (old != 0) FreeSmallOld(old, s);
+                    HotFree(addr, s);
                     return;
                 }
             }
@@ -2161,10 +2198,7 @@ namespace Il2Native.Runtime
         [DeclaredEffects]
         public static void FreeFixed(int addr, int s)
         {
-            int hotSlot = s_hot + s;
-            int old = Mem.LoadI32(hotSlot);
-            Mem.StoreI32(hotSlot, addr);
-            if (old != 0) FreeSmallOld(old, s);
+            HotFree(addr, s);
         }
 
         /// <summary>The block that was kept aside for its size (FreeObject, FreeCore) when another takes its place.</summary>
@@ -2261,11 +2295,21 @@ namespace Il2Native.Runtime
                 {
                     // (kept aside for the next allocation of the size; the one that was there goes to its page)
                     int hotSlot = s_hot + (size >> 2) * 4;
-                    int old = Mem.LoadI32(hotSlot);
-                    Mem.StoreI32(hotSlot, addr);
                     Mem.StoreI32(addr, 0);
-                    if (old == 0) return;
-                    addr = old;
+                    if (!NoHotLists() && s_hotBytes < HotLimit)
+                    {
+                        s_hotBytes += size;
+                        Mem.StoreI32(addr + 4, Mem.LoadI32(hotSlot));
+                        Mem.StoreI32(hotSlot, addr);
+                        return;
+                    }
+                    if (NoHotLists())
+                    {
+                        int old = Mem.LoadI32(hotSlot);
+                        Mem.StoreI32(hotSlot, addr);
+                        if (old == 0) return;
+                        addr = old;
+                    }
                     if (IsPage(addr)) { PageFree(addr); return; }
                 }
                 // the link is at 8: word 0 (an object's count) stays 0, dead, for a reference read just before the free
@@ -2352,10 +2396,9 @@ namespace Il2Native.Runtime
                 if ((uint)s <= MaxSmall && hot != 0)
                 {
                     int hotSlot = hot + (s >> 2) * 4;
-                    int head = Mem.LoadI32(hotSlot);
+                    int head = HotTake(hotSlot, s);
                     if (head != 0)
                     {
-                        Mem.StoreI32(hotSlot, 0);
                         for (int p = head + s - 8; (uint)p > (uint)head; p -= 8) Mem.StoreI64(p, 0);
                         Mem.StoreI32(head, 1);
                         Mem.StoreI32(head + 4, typeId);
@@ -2845,9 +2888,8 @@ namespace Il2Native.Runtime
                 if (s <= MaxSmall && s_table != 0)
                 {
                     int hotSlot = s_hot + (s >> 2) * 4;
-                    int head = Mem.LoadI32(hotSlot);
-                    if (head != 0) Mem.StoreI32(hotSlot, 0);
-                    else
+                    int head = HotTake(hotSlot, s);
+                    if (head == 0)
                     {
                         // (the next block of the size's run: memory never used, clear already)
                         int run = Mem.LoadI32(hotSlot + Classes * 4);
@@ -2921,12 +2963,7 @@ namespace Il2Native.Runtime
                 int s = RoundSmall(size + ArenaPrefix);
                 if ((uint)s <= MaxSmall)
                 {
-                    int blk = addr - ArenaPrefix;
-                    int hotSlot = s_hot + (s >> 2) * 4;
-                    int old = Mem.LoadI32(hotSlot);
-                    Mem.StoreI32(hotSlot, blk);
-                    Mem.StoreI32(blk, 0);
-                    if (old != 0) FreeSmallOld(old, s);
+                    HotFree(addr - ArenaPrefix, s);
                     return;
                 }
             }
@@ -6226,6 +6263,10 @@ namespace Il2Native.Runtime
         [Intrinsic] static extern int ArenaIsSlot(int obj, int offset);
         [Intrinsic] public static extern int LinkAt(int val, int slot);
         [Intrinsic] public static extern void UnlinkAt(int old, int slot);
+        /// <summary>UnlinkAt of a value that keeps another count past it (Interlocked's old value, counted for the result
+        /// first; its new value, which the caller holds): lowered as UnlinkAt, but its release never reaches zero, so it
+        /// runs no destroy and the memory model takes it as writing only count words (IntrinsicSignatures).</summary>
+        [Intrinsic] public static extern void UnlinkKept(int old, int slot);
         [Intrinsic] public static extern bool MoveRefs(int dst, int src, int count);
         /// <summary>A block of structs whose references may land in slots a cycle can close through, moved one by one
         /// as struct copies (the compiler's rt.move_structs, Lower/Groups.cs); false, nothing done, for any other T.</summary>
@@ -7492,6 +7533,9 @@ namespace Il2Native.Runtime
             }
             Platform.ReportException(StringData(type), type.Length, StringData(msg), msg.Length, StringData(stack), stack.Length);
         }
+
+        /// <summary>ReportUnhandled of an exception of this type name and message that was never thrown (no stack).</summary>
+        public static void ReportMessage(string type, string msg) => Platform.ReportException(StringData(type), type.Length, StringData(msg), msg.Length, StringData(""), 0);
 
         /// <summary>A C# throw: record the stack from the throwing frame outward (cost only when throwing).</summary>
         public static void OnThrow(object ex)

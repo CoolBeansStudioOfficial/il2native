@@ -45,6 +45,10 @@ substitute	method	System.Enum	System.Boolean AreSorted(TStorage[])	true
 substitute	method	System.RuntimeTypeHandle	System.RuntimeType GetTypeByName(System.String,System.Boolean,System.Boolean,System.Threading.StackCrawlMark&)	=>Il2Native.Runtime.TypeInfo.GetTypeByName
 edit	src/libraries/System.Private.CoreLib/src/System/Reflection/AssemblyName.cs	return GetAssemblyNameInternal(null, assemblyFile);	ArgumentNullException.ThrowIfNull(assemblyFile); throw new PlatformNotSupportedException(SR.PlatformNotSupported_AssemblyName_GetAssemblyName); /* il2native: no assembly files to read (the program is one module): NetWasm's answer */
 edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	#define RARE_ENUMS	#undef RARE_ENUMS
+# il2native: CompareExchange<T>/Exchange<T> of a reference T go through the boundary's ref T forms (Interlocked.Mono.cs), so the memory
+#   model sees a write of a T slot, not of every object slot (behaviour identical)
+edit	src/libraries/System.Private.CoreLib/src/System/Threading/Interlocked.cs	object? result = CompareExchange(ref Unsafe.As<T, object?>(ref location1), value, comparand);	object? result = CompareExchangeRef(ref location1, value, comparand);
+edit	src/libraries/System.Private.CoreLib/src/System/Threading/Interlocked.cs	object? result = Exchange(ref Unsafe.As<T, object?>(ref location1), value);	object? result = ExchangeRef(ref location1, value);
 # B11b: Enum.InternalBoxEnum boxes an enum's underlying value: its callers pass an enum's handle (ToObject's ValidateRuntimeType, the
 #   enum's own values), so Box's value branch alone runs for it: RuntimeHelpers.BoxValueType (behaviour identical)
 edit	src/libraries/System.Private.CoreLib/src/System/Enum.cs	return RuntimeHelpers.Box(ref MemoryMarshal.GetReference(rawData), type)!;	return RuntimeHelpers.BoxValueType(ref MemoryMarshal.GetReference(rawData), type);

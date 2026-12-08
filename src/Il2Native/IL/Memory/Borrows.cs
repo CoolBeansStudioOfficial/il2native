@@ -846,6 +846,15 @@ sealed class Analyzer
         return Release(g, alias, v.Type);
     }
 
+    /// <summary>For the trace: the keys of a call's effects that hit the path's alias set.</summary>
+    string HitKeys(KeySet e, AliasSet alias)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var k in e.Keys.Items)
+            if (alias.Ids.Contains(k)) sb.Append(sb.Length > 0 ? ", " : "").Append(_ctx.Solution.Keys[k]);
+        return sb.ToString();
+    }
+
     bool Release(Group g, AliasSet alias, TypeDesc? t)
     {
         var e = _pb.DestroyEffects(t);
@@ -880,7 +889,7 @@ sealed class Analyzer
             case Opc.StInd: case Opc.InitObj:
             {
                 var addr = n.A[0];
-                var t = n.X as TypeDesc ?? n.A.ElementAtOrDefault(1)?.Type;
+                var t = MethodSummary.StoredType(n);
                 extra = MethodSummary.Provenance(addr).ToList();
                 value = n.Op == Opc.StInd ? n.A.ElementAtOrDefault(1) : null; oldType = t;
                 switch (addr.Op)
@@ -922,7 +931,7 @@ sealed class Analyzer
                     if ((n.Moves & (1u << mk)) != 0 && Counted(n.A[mk]) && !members.Contains(n.A[mk]) && ReleaseOf(g, alias, n.A[mk])) return true;
                 var (e, intrinsic) = CallEffect(n, members);
                 if (alias.Hits(e) && CallClears(g, n, alias, intrinsic)) { Borrows.Count(Borrows.Stat.PathAliasSaved); e = KeySet.Empty; }
-                if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString() + (e.Wild && !intrinsic && ProgramBorrows.WildWhyOn && n.X is MethodDesc wm ? " [wild: " + _pb.WildWhy(wm) + "]" : ""); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
+                if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString() + (e.Wild && !intrinsic && ProgramBorrows.WildWhyOn && n.X is MethodDesc wm ? " [wild: " + _pb.WildWhyCall(n, _body.Method, wm) + "]" : "") + (!e.Wild && ProgramBorrows.WildWhyOn ? " [keys: " + HitKeys(e, alias) + "]" : ""); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
                 break;
             }
             case Opc.Release when n.A.Length > 0 && !members.Contains(n.A[0]) && Counted(n.A[0]):
@@ -1203,8 +1212,12 @@ sealed class ProgramBorrows
         if (a.IsValueType || b.IsValueType || a.IsPointer || b.IsPointer || a.IsByRef || b.IsByRef) return false;
         if (AnyUnsafeAs) return true;
         if (a.IsInterface || b.IsInterface || a.IsObject || b.IsObject || a.IsGenericParameter || b.IsGenericParameter) return true;
+        // (a field key's type is its typical definition's: List<T>._items is a T[], which may be any array of references)
+        if (OpenType(a) || OpenType(b)) return true;
         return a.CanCastTo(b) || b.CanCastTo(a);
     }
+
+    static bool OpenType(TypeDesc t) => t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
     /// <summary>The ids of every key a write to which may write one of these (the keys themselves; slot keys and, for
     /// an element key, element keys of a castable type).</summary>
@@ -1372,6 +1385,17 @@ sealed class ProgramBorrows
 
     internal static readonly bool WildWhyOn = Environment.GetEnvironmentVariable("IL2NATIVE_BORROW_WILD_WHY") == "1";
 
+    /// <summary>WildWhy of a call: of each target it may reach that is wild (a virtual call's, over the type sets).</summary>
+    internal string WildWhyCall(Node call, MethodDesc caller, MethodDesc m)
+    {
+        var typed = call.Op == Opc.Call && (CallKind)call.Sub != CallKind.Direct ? _s.CallTargetsOf(caller, call.Id) : null;
+        var targets = typed ?? _s.CallTargets(call);
+        if (targets.Count == 0) return WildWhy(m);
+        var r = new List<string>();
+        foreach (var t in targets) if (WildWhy(t) is var w && w != "not wild") r.Add(w);
+        return r.Count == 0 ? "no target wild" : string.Join(" | ", r);
+    }
+
     /// <summary>IL2NATIVE_BORROW_WILD_WHY=1: why a callee's effects are wild, the first chain of callees to a method that is wild
     /// by itself (a diagnostic: these are the calls no alias test can see through).</summary>
     internal string WildWhy(MethodDesc t)
@@ -1381,7 +1405,7 @@ sealed class ProgramBorrows
         string? Walk(MethodDesc m, int depth)
         {
             if (!seen.Add(m) || depth > 12) return null;
-            if (!_s.Covers(m)) return m + " (outside the solution)";
+            if (!_s.Covers(m)) return ProgramSolution.DeclaredImport(_s, m) != null ? null : m + " (outside the solution)";
             if (!_s.Facts(m).Mods.Wild) return null;
             var su = _s.Summary(m)!;
             if (su.WildStores) return m + " (a store through an unknown address)";

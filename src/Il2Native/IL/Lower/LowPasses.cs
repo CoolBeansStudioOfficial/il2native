@@ -31,6 +31,10 @@ static class LowPasses
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test
         // ending its entry block, are then where they look)
         Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => Graph.Simplify(f.Body!));
+        // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
+        // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.
+        // IL2NATIVE_NO_EARLY_CLEANUPS=1: they go later, with the frames, as before)
+        if (!s_noEarlyCleanups) { var withRegions = new System.Collections.Generic.List<LowFunction>(); foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && f.Body.Regions.Count > 1) withRegions.Add(f); Each(withRegions, f => CountPairs.EmptyCleanups(f.Body!)); }
         Forwards.ResolveForwards(m);
         Forwards.ForwardPureForwarders(m);
         // (identical bodies first: a merged function's call sites count as its callers)
@@ -136,6 +140,7 @@ static class LowPasses
         System.Threading.Tasks.Parallel.For(0, fs.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, i => pass(fs[i]));
     }
 
+    static readonly bool s_noEarlyCleanups = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EARLY_CLEANUPS") == "1";
     static readonly bool s_noParallel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_LOW") == "1";
 
     static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)
