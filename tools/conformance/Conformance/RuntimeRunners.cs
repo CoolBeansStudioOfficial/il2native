@@ -43,12 +43,16 @@ static class RuntimeRunners
         public string Arguments { get; set; } = "";
         public Dictionary<string, string> Environment { get; set; } = new();
         public string Dll { get; set; } = "";         // what runs under .NET and what il2native compiles
+        [JsonIgnore] public bool Alone { get; set; }
     }
 
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     public static int Run(string work, int groupSize)
     {
+        // cases whose runner did not build in a group: each gets a runner of its own (isolate.json, written by the harness)
+        var isolate = File.Exists(Path.Combine(work, "isolate.json"))
+            ? new HashSet<string>(JsonSerializer.Deserialize<List<string>>(File.ReadAllText(Path.Combine(work, "isolate.json")))!) : new HashSet<string>();
         var cases = JsonSerializer.Deserialize<List<RuntimeExtract.Case>>(File.ReadAllText(Path.Combine(work, "projects.json")), Json)!;
         var built = File.Exists(Path.Combine(work, "build.json"))
             ? JsonSerializer.Deserialize<Dictionary<string, BuildStatus>>(File.ReadAllText(Path.Combine(work, "build.json")), Json)! : new();
@@ -82,15 +86,15 @@ static class RuntimeRunners
         {
             var callable = found.Where(t => t.Call != null && t.Excluded == null).ToList();
             if (callable.Count == 0) continue;
-            bool alone = c.ProcessIsolation || c.Arguments.Length > 0 || c.Environment.Count > 0;
-            if (cur == null || alone || cur.Cases.Count >= groupSize || names.Contains(c.AssemblyName) || cur.Environment.Count > 0 || cur.Arguments.Length > 0)
+            bool alone = c.ProcessIsolation || c.Arguments.Length > 0 || c.Environment.Count > 0 || isolate.Contains(c.Id);
+            if (cur == null || alone || cur.Cases.Count >= groupSize || names.Contains(c.AssemblyName) || cur.Environment.Count > 0 || cur.Arguments.Length > 0 || cur.Alone)
             {
                 cur = new Group { Name = $"r/{gi++:D4}", Kind = "runner" };
                 groups.Add(cur); names.Clear();
             }
             cur.Cases.Add(c.Id); names.Add(c.AssemblyName);
             cur.Tests.AddRange(callable.Select(t => t.Id));
-            if (alone) { cur.Arguments = c.Arguments; cur.Environment = c.Environment; }
+            if (alone) { cur.Arguments = c.Arguments; cur.Environment = c.Environment; cur.Alone = true; }
         }
         var byId = tests.ToDictionary(t => t.Id);
         var caseById = cases.ToDictionary(c => c.Id);
