@@ -102,7 +102,7 @@ async function corpusStep() {
     const dump = join(corpus, p.name);
     mkdirSync(dump, { recursive: true });
     console.log(`running ${p.name} (${tfm}) with the dump into ${dump}`);
-    const r = await run(dotnet, ['test', p.path, '-c', 'Release', '-f', tfm, '--no-build', '--', 'RunConfiguration.TestSessionTimeout=10800000'], { cwd: checkout, env: { IL2NATIVE_ROSLYN_DUMP: dump, DOTNET_ROOT: dirname(dotnet) }, timeout: 4 * 3_600_000, maxOutput: 32 << 20 });
+    const r = await run(dotnet, ['test', p.path, '-c', 'Release', '-f', tfm, '--no-build', '--blame-hang-timeout', '15m', '--', 'RunConfiguration.TestSessionTimeout=7200000'], { cwd: checkout, env: { IL2NATIVE_ROSLYN_DUMP: dump, DOTNET_ROOT: dirname(dotnet) }, timeout: 4 * 3_600_000, maxOutput: 32 << 20 });
     writeFileSync(join(dump, 'test-run.log'), r.stdout.slice(-200_000) + '\n' + r.stderr.slice(-50_000));
     const n = readdirSync(dump).filter((d) => existsSync(join(dump, d, 'case.json'))).length;
     console.log(`  ${p.name}: ${n} programs dumped (test run exit ${r.code}${r.timedOut ? ', timed out' : ''}; summary: ${(/(Passed!|Failed!)[^\n]*/.exec(r.stdout) ?? [''])[0]})`);

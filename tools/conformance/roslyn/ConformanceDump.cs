@@ -44,8 +44,18 @@ namespace Microsoft.CodeAnalysis.Test.Utilities
                     if (!isMain && m.IsCorLib) { framework.Add(m.FullName); continue; }
                     var file = simple + (m.Kind == OutputKind.NetModule ? "" : m.Kind == OutputKind.ConsoleApplication || m.Kind == OutputKind.WindowsApplication ? ".exe" : ".dll");
                     if (m.Kind != OutputKind.NetModule && !file.EndsWith(".dll") && !file.EndsWith(".exe")) file += ".dll";
-                    File.WriteAllBytes(Path.Combine(dir, file), m.Image.ToArray());
-                    files.Add($"{{\"file\": {Str(file)}, \"identity\": {Str(m.FullName)}, \"kind\": {Str(m.Kind.ToString())}, \"main\": {(isMain ? "true" : "false")}, \"inMemory\": {(m.InMemoryModule ? "true" : "false")}}}");
+                    // (a reference is written once per dump directory, by its MVID: many tests share the same references)
+                    string rel;
+                    if (isMain) { rel = file; File.WriteAllBytes(Path.Combine(dir, file), m.Image.ToArray()); }
+                    else
+                    {
+                        var shared = Path.Combine(s_root, "_deps", m.Mvid.ToString("N"));
+                        Directory.CreateDirectory(shared);
+                        var to = Path.Combine(shared, file);
+                        if (!File.Exists(to)) File.WriteAllBytes(to, m.Image.ToArray());
+                        rel = "../_deps/" + m.Mvid.ToString("N") + "/" + file;
+                    }
+                    files.Add($"{{\"file\": {Str(rel)}, \"bytes\": {m.Image.Length}, \"identity\": {Str(m.FullName)}, \"kind\": {Str(m.Kind.ToString())}, \"main\": {(isMain ? "true" : "false")}, \"inMemory\": {(m.InMemoryModule ? "true" : "false")}}}");
                 }
                 var json = new StringBuilder("{\n");
                 json.Append("  \"test\": ").Append(Str(test)).Append(",\n");
