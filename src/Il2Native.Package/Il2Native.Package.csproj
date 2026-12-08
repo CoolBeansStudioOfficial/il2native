@@ -39,7 +39,7 @@
     <None Include="buildTransitive/Il2Native.props;buildTransitive/Il2Native.targets" Pack="true" PackagePath="buildTransitive/" />
     <None Include="$(Il2NativeRepo)LICENSE;$(Il2NativeRepo)THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="" />
     <!-- (the same files build/Il2Native.targets copies into a publish directory; pack keeps their folders under tools/host/) -->
-    <None Include="$(Il2NativeRepo)host/**/*.mjs" Exclude="$(Il2NativeRepo)host/**/godot*.mjs;$(Il2NativeRepo)host/build.mjs;$(Il2NativeRepo)host/project.mjs;$(Il2NativeRepo)host/nuget.mjs"
+    <None Include="$(Il2NativeRepo)host/**/*.mjs" Exclude="$(Il2NativeRepo)host/build.mjs;$(Il2NativeRepo)host/project.mjs;$(Il2NativeRepo)host/nuget.mjs"
           Pack="true" PackagePath="tools/host/" />
   </ItemGroup>
 

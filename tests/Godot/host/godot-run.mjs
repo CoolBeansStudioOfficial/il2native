@@ -1,5 +1,5 @@
-// Runs a module built from a Godot script on the stub engine (host/godot.mjs) and writes its engine-call log.
-// usage: node host/godot-run.mjs module.wasm extension_api.json res://Script.cs NativeClass [log.txt]
+// Runs a module built from a Godot script on the stub engine (tests/Godot/host/godot.mjs) and writes its engine-call log.
+// usage: node tests/Godot/host/godot-run.mjs module.wasm extension_api.json res://Script.cs NativeClass [log.txt]
 import { readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { il2nativeImports, threadImports, UnhandledExitCode } from './engine.mjs';
 import { startIo } from './http.mjs';

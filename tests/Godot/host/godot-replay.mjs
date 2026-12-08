@@ -1,4 +1,4 @@
-// A backend of host/godot-bridge.mjs with no engine: the oracle's call log replayed (SPEC section 16, proof 5, the
+// A backend of tests/Godot/host/godot-bridge.mjs with no engine: the oracle's call log replayed (SPEC section 16, proof 5, the
 // step before the browser). The module's calls must be the oracle's, one by one; each call's answer is the oracle's
 // (what stock Godot returned to the same script). So this checks what the compiled scripts ask of the engine given the
 // engine's answers, and isolates compiler and library gaps from the browser's part; it does not check an engine.

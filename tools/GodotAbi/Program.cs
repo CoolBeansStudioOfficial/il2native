@@ -1,5 +1,5 @@
 // GodotAbi <GodotSharp.dll> <out.json>: the engine's side of stock GodotSharp's boundary as a module compiled by il2native
-// sees it (proof 5, host/godot-bridge.mjs). Stock Godot starts a game's managed code through godotsharp_game_main_init
+// sees it (proof 5, tests/Godot/host/godot-bridge.mjs). Stock Godot starts a game's managed code through godotsharp_game_main_init
 // (the game assembly's GodotPluginsInitializer, the NativeAOT path): it hands GodotSharp a table of engine functions
 // (NativeFuncs.UnmanagedCallbacks, one function pointer per field, in field order) and gets back a table of managed
 // functions (Godot.Bridge.ManagedCallbacks). In a module a function pointer is an index into the module's function
