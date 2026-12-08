@@ -1,0 +1,221 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Il2Native.IL.Ir;
+
+namespace Il2Native.IL.Opt;
+
+/// <summary>The edits and facts every pass of the low stage (LowPasses) shares: blocks split, merged and cut off,
+/// uses counted, code no one needs taken out, dominators and loops. Each edit keeps the body one the verifier takes
+/// (Low/Verifier.cs): predecessors mirror successors, phis keep one operand per predecessor.</summary>
+public static class Graph
+{
+    // ------------------------------------------------------------------ edges
+
+    public static void Link(Block from, Block to) { from.Succs.Add(to); to.Preds.Add(from); }
+
+    /// <summary>The edge from its source's successor at index i taken away (the target's phis lose that operand).</summary>
+    public static void UnlinkAt(Block from, int i)
+    {
+        var to = from.Succs[i];
+        from.Succs.RemoveAt(i);
+        int pi = to.Preds.IndexOf(from);
+        to.Preds.RemoveAt(pi);
+        foreach (var p in to.Phis) p.A = [.. p.A.Take(pi), .. p.A.Skip(pi + 1)];
+    }
+
+    /// <summary>The block's terminator and its edges replaced.</summary>
+    public static void SetTerminator(Block b, Node t, params Block[] succs)
+    {
+        while (b.Succs.Count > 0) UnlinkAt(b, b.Succs.Count - 1);
+        if (b.Term != null) b.Code.RemoveAt(b.Code.Count - 1);
+        t.Block = b;
+        b.Code.Add(t);
+        foreach (var s in succs) Link(b, s);
+    }
+
+    /// <summary>A new block in the region, at the end of the body's list.</summary>
+    public static Block NewBlock(Body body, Region region)
+    {
+        var b = new Block { Id = body.Blocks.Count, Region = region };
+        body.Blocks.Add(b);
+        region.Blocks.Add(b);
+        return b;
+    }
+
+    /// <summary>The block split after the node at index i: the code after it, the terminator and the successors move to a
+    /// new block (in the same region), which the first falls into. Returns the new block.</summary>
+    public static Block SplitAfter(Body body, Block b, int i)
+    {
+        var nb = NewBlock(body, b.Region);
+        for (int k = i + 1; k < b.Code.Count; k++) { b.Code[k].Block = nb; nb.Code.Add(b.Code[k]); }
+        b.Code.RemoveRange(i + 1, b.Code.Count - i - 1);
+        foreach (var s in b.Succs)
+        {
+            nb.Succs.Add(s);
+            for (int k = 0; k < s.Preds.Count; k++) if (s.Preds[k] == b) { s.Preds[k] = nb; break; }
+        }
+        b.Succs.Clear();
+        b.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = b, Id = body.NextId() });
+        Link(b, nb);
+        return nb;
+    }
+
+    // ------------------------------------------------------------------ tidying
+
+    /// <summary>Blocks no path reaches taken out, then each block that only falls into a block nothing else reaches
+    /// merged with it (in one region, no phis). Returns whether anything changed.</summary>
+    public static bool Simplify(Body body)
+    {
+        int before = body.Blocks.Count;
+        LowBuilder.Prune(body);
+        bool merged = false;
+        for (bool again = true; again;)
+        {
+            again = false;
+            foreach (var b in body.Blocks)
+            {
+                if (b.Succs.Count != 1 || b.Term is not { Op: Opc.Br }) continue;
+                var s = b.Succs[0];
+                if (s == b || s.Preds.Count != 1 || s.Region != b.Region || s.Phis.Count > 0 || s == body.Blocks[0]) continue;
+                if (s.Region.Entry == s && s.Region.Kind != RegionKind.Root) continue;
+                b.Code.RemoveAt(b.Code.Count - 1);
+                foreach (var n in s.Code) { n.Block = b; b.Code.Add(n); }
+                s.Code.Clear();
+                b.Succs.Clear();
+                foreach (var x in s.Succs)
+                {
+                    b.Succs.Add(x);
+                    for (int k = 0; k < x.Preds.Count; k++) if (x.Preds[k] == s) { x.Preds[k] = b; break; }
+                }
+                s.Succs.Clear(); s.Preds.Clear();
+                body.Blocks.Remove(s);
+                s.Region.Blocks.Remove(s);
+                again = merged = true;
+                break;
+            }
+        }
+        for (int i = 0; i < body.Blocks.Count; i++) body.Blocks[i].Id = i;
+        return merged || body.Blocks.Count != before;
+    }
+
+    // ------------------------------------------------------------------ values
+
+    /// <summary>How many operands name each node.</summary>
+    public static Dictionary<Node, int> Uses(Body body)
+    {
+        var u = new Dictionary<Node, int>();
+        foreach (var n in body.Nodes()) foreach (var a in n.A) u[a] = u.GetValueOrDefault(a) + 1;
+        return u;
+    }
+
+    /// <summary>The node has no effect but its value: taking it out when no one uses the value changes nothing (it
+    /// cannot trap, write, call or branch).</summary>
+    public static bool IsPure(Node n)
+    {
+        switch (n.Op)
+        {
+            case Opc.Const: case Opc.VarLd: case Opc.Select: case Opc.Phi: return true;
+            case Opc.Lo:
+                if (n.L == LOp.GlobalGet) return true;
+                var e = LOps.Info(n.L).Effect;
+                return e == LOpEffect.None;
+            default: return false;
+        }
+    }
+
+    /// <summary>The pure nodes no one uses taken out, and the stores of variables nothing loads, until none is left.
+    /// Returns whether anything changed.</summary>
+    public static bool RemoveDead(Body body)
+    {
+        bool any = false;
+        for (bool again = true; again;)
+        {
+            again = false;
+            var uses = Uses(body);
+            var loaded = new HashSet<long>();
+            foreach (var n in body.Nodes()) if (n.Op == Opc.VarLd) loaded.Add(n.I);
+            foreach (var b in body.Blocks)
+            {
+                int w = 0;
+                for (int i = 0; i < b.Code.Count; i++)
+                {
+                    var n = b.Code[i];
+                    bool dead = !n.IsTerminator && (IsPure(n) && n.Op != Opc.Phi && !uses.ContainsKey(n) || n.Op == Opc.VarSt && !loaded.Contains(n.I));
+                    if (dead) { again = any = true; continue; }
+                    b.Code[w++] = n;
+                }
+                b.Code.RemoveRange(w, b.Code.Count - w);
+            }
+        }
+        return any;
+    }
+
+    /// <summary>Every operand that names from names to instead.</summary>
+    public static void ReplaceUses(Body body, Node from, Node to)
+    {
+        foreach (var n in body.Nodes())
+            for (int i = 0; i < n.A.Length; i++)
+                if (n.A[i] == from) n.A[i] = to;
+    }
+
+    // ------------------------------------------------------------------ dominators and loops
+
+    /// <summary>The immediate dominators (exception edges included: Low/Verifier.cs); the entry is its own.</summary>
+    public static Dictionary<Block, Block> Dominators(Body body) => LowVerifier.Dominators(body);
+
+    public static bool Dominates(Dictionary<Block, Block> idom, Block a, Block b)
+    {
+        for (var x = b; ; )
+        {
+            if (x == a) return true;
+            if (!idom.TryGetValue(x, out var d) || d == x) return false;
+            x = d;
+        }
+    }
+
+    /// <summary>A natural loop: its header and its blocks (the header's, and every block that reaches a back edge's
+    /// source without passing the header).</summary>
+    public sealed class Loop
+    {
+        public required Block Header;
+        public readonly HashSet<Block> Blocks = [];
+        public Loop? Parent;
+        public override string ToString() => $"loop {Header} ({Blocks.Count} blocks)";
+    }
+
+    /// <summary>The natural loops (one per header, its back edges' bodies merged), innermost last.</summary>
+    public static List<Loop> Loops(Body body, Dictionary<Block, Block>? idom = null)
+    {
+        idom ??= Dominators(body);
+        var byHeader = new Dictionary<Block, Loop>();
+        foreach (var b in body.Blocks)
+            foreach (var s in b.Succs)
+            {
+                if (!idom.ContainsKey(b) || !Dominates(idom, s, b)) continue;
+                if (!byHeader.TryGetValue(s, out var l)) byHeader[s] = l = new Loop { Header = s };
+                l.Blocks.Add(s);
+                var work = new Stack<Block>();
+                if (l.Blocks.Add(b)) work.Push(b);
+                while (work.Count > 0)
+                {
+                    var x = work.Pop();
+                    foreach (var p in x.Preds) if (idom.ContainsKey(p) && l.Blocks.Add(p)) work.Push(p);
+                }
+            }
+        var loops = byHeader.Values.OrderByDescending(l => l.Blocks.Count).ToList();
+        for (int i = 0; i < loops.Count; i++)
+            for (int j = i - 1; j >= 0; j--)
+                if (loops[j].Blocks.Contains(loops[i].Header) && loops[j].Blocks.Count > loops[i].Blocks.Count) { loops[i].Parent = loops[j]; break; }
+        return loops;
+    }
+
+    /// <summary>The innermost loop each block is in.</summary>
+    public static Dictionary<Block, Loop> LoopOf(List<Loop> loops)
+    {
+        var of = new Dictionary<Block, Loop>();
+        foreach (var l in loops) foreach (var b in l.Blocks) of[b] = l; // (innermost last: it wins)
+        return of;
+    }
+}
