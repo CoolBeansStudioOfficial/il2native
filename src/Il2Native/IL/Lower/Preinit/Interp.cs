@@ -202,7 +202,7 @@ internal sealed class Interp
                     if (a[0] == null) throw Fail("null this");
                     result = StrEq(a[0], a[1]);
                     return true;
-                case "Concat" when m.Signature.IsStatic && m.Signature.Length is 2 or 3 && Enumerable.Range(0, m.Signature.Length).All(i => m.Signature[i].IsString):
+                case "Concat" when m.Signature.IsStatic && m.Signature.Length is 2 or 3 && m.Signature[0].IsString && m.Signature[1].IsString && (m.Signature.Length == 2 || m.Signature[2].IsString):
                 {
                     var sb = new System.Text.StringBuilder();
                     foreach (var x in a) if (x is PStr xs) sb.Append(xs.S); else if (x != null) throw Fail("concat");
