@@ -40,6 +40,15 @@ static class ValuesDataflowChecks
         public List<bool> CastsIn(string method) => Casts.Where(kv => kv.Key.Method.Contains(method, StringComparison.Ordinal)).OrderBy(kv => kv.Key.Offset).Select(kv => kv.Value).ToList();
     }
 
+    /// <summary>A reach with the console text rule off (Console's stock StreamWriter), and the switch put back.</summary>
+    static T With<T>(Func<T> f)
+    {
+        bool old = ConsoleIdiom.TextOff;
+        ConsoleIdiom.TextOff = true;
+        try { return f(); }
+        finally { ConsoleIdiom.TextOff = old; }
+    }
+
     /// <summary>The program reached by the engine (as IL2NATIVE_DATAFLOW=1 reaches it), its check in log mode.</summary>
     static Reached Reach(string fw, string name, string source)
     {
@@ -84,7 +93,8 @@ static class ValuesDataflowChecks
         c.True("770 a constant through nine returns: the error path behind it (FailA) is not marked", !chain.Marked("Program.FailA("));
         c.True("771 twin: an input-dependent return keeps the error path (FailB is marked)", chain.Marked("Program.FailB("));
         Clean(c, "770", chain);
-        var hello = Reach(fw, "v770h", "static class Program { static void Main() { System.Console.WriteLine(42); } }");
+        // (Console's stock writer, whose stream write has the errno path: the console text rule off, IdiomDataflowChecks 780t)
+        var hello = With(() => Reach(fw, "v770h", "static class Program { static void Main() { System.Console.WriteLine(42); } }"));
         c.True("770 hello world: the console's errno exception (Interop.GetIOException) is not marked", !hello.Marked("Interop.GetIOException("));
         c.True("770 hello world: the write itself is live", hello.Live("Interop+Sys.Write("));
         c.True("770 hello world: 42's culture path (NumberFormatInfo.GetInstance) is not marked", !hello.Marked("NumberFormatInfo.GetInstance("));

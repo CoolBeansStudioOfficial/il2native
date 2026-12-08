@@ -27,7 +27,7 @@ public sealed partial class IlCompiler
     internal readonly LowModule Module = new();
     internal readonly RtFns Rt;
     internal readonly LowTag ExceptionTag = new("cs_exception", new LowSig([VK.I32], []));
-    internal readonly LowGlobal StackPointer = new("__stack_pointer", VK.I32, true, 0) { Export = "__stack_pointer" };
+    internal readonly LowGlobal StackPointer = new("stack_pointer", VK.I32, true, 0) { Role = LowGlobalRole.StackPointer };
     /// <summary>The shadow stack's size (the operation-tree front end's default).</summary>
     public int StackSize = 1 << 20;
     /// <summary>The module's largest memory in pages (0: the default, 1 GiB); a compiler that compiles large programs asks for up to 65536 (4 GiB).</summary>
@@ -417,7 +417,7 @@ public sealed partial class IlCompiler
         // library's start may take an engine's functions as a table of function pointers), and the heap, for the
         // data it hands the program by address.
         bool embedded = main == null && HasExports(entry);
-        if (embedded) Module.TableExport = "__indirect_function_table";
+        if (embedded) Module.ExportTable = true;
         // (a native library shipped as WASM allocates from the module's heap: NativeLibraries.cs, Boundary/NativeHeap.cs)
         if (_nativeSection || embedded)
         {

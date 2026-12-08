@@ -7,7 +7,7 @@
 //   alive).
 // The naive plan has no variants, so this runs with the planner only (skipped under IL2NATIVE_MEM_NAIVE=1).
 // plan: only
-// live: 53
+// live: 37
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;

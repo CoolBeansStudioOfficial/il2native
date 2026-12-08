@@ -1,16 +1,8 @@
 namespace Il2Native.Wasm;
 
-/// <summary>Final cleanup over emitted instructions (section 5): redundant local traffic, dead pushes.</summary>
-/// <summary>The counts' functions by what they do: a retain or a release is rt.retain / rt.release, the plain ones of
-/// a program with threads, or (until the counts are resolved, TypedCounts.cs) a placeholder for a static type's.</summary>
-static class Rc
-{
-    public static bool IsRetain(WasmFunction g) => g.Name is "rt.retain" or "rt.retain_plain" || g.Name.StartsWith("count Retain ", StringComparison.Ordinal);
-    public static bool IsRelease(WasmFunction g) => g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal);
-    public static bool IsRetain(in Instr i) => i.Op == Op.Call && i.Ref is WasmFunction g && IsRetain(g);
-    public static bool IsRelease(in Instr i) => i.Op == Op.Call && i.Ref is WasmFunction g && IsRelease(g);
-}
-
+/// <summary>Final cleanup over emitted instructions (section 5): the stack machine's own redundancies (local traffic,
+/// dead pushes, branches to where the code falls through). What is known of values and of the runtime's calls is the
+/// middle end's (IL/Opt: ConstBranches, CountConstants).</summary>
 static class Peephole
 {
     public static void Run(WasmFunction f)
@@ -27,13 +19,6 @@ static class Peephole
                 {
                     prev.Op = Op.LocalTee; dst[^1] = prev; continue;
                 }
-                // an immortal object (a string literal): retain gives it back, release does nothing
-                // (and null: a moved local's release, its local cleared, is a release of 0)
-                if (ins.Op == Op.Call && prev.Op == Op.I32Const && (prev.Ref is IAddress { Immortal: true } || prev.Ref == null && prev.Imm == 0) && ins.Ref is WasmFunction rf && (Rc.IsRetain(rf) || Rc.IsRelease(rf)))
-                {
-                    if (Rc.IsRelease(rf)) dst.RemoveAt(dst.Count - 1);
-                    continue;
-                }
                 // pure push ; drop  =>  nothing
                 if (ins.Op == Op.Drop && prev.Op is Op.LocalGet or Op.I32Const or Op.I64Const or Op.F32Const or Op.F64Const or Op.GlobalGet)
                 {
@@ -49,59 +34,11 @@ static class Peephole
                 {
                     prev.Op = Op.LocalSet; dst[^1] = prev; continue;
                 }
-                // const ; const ; op  =>  const   (sizeof(T) * 2 once T is known)
-                if (prev.Op == Op.I32Const && prev.Ref == null && dst.Count > 1 && dst[^2].Op == Op.I32Const && dst[^2].Ref == null
-                    && ins.Op is Op.I32Add or Op.I32Sub or Op.I32Mul or Op.I32Shl or Op.I32And or Op.I32Or or Op.I32Xor)
-                {
-                    int x = (int)dst[^2].Imm, y = (int)prev.Imm;
-                    int r = ins.Op switch { Op.I32Add => x + y, Op.I32Sub => x - y, Op.I32Mul => x * y, Op.I32Shl => x << y, Op.I32And => x & y, Op.I32Or => x | y, _ => x ^ y };
-                    dst.RemoveAt(dst.Count - 1);
-                    dst[^1] = dst[^1] with { Imm = r };
-                    continue;
-                }
-                // const ; const ; compare  =>  const   (a switch on a constant local: ConstBranches.ConstLocals)
-                if (prev.Op == Op.I32Const && prev.Ref == null && dst.Count > 1 && dst[^2].Op == Op.I32Const && dst[^2].Ref == null
-                    && ins.Op >= Op.I32Eq && ins.Op <= Op.I32GeU)
-                {
-                    int x = (int)dst[^2].Imm, y = (int)prev.Imm;
-                    bool r = ins.Op switch
-                    {
-                        Op.I32Eq => x == y, Op.I32Ne => x != y, Op.I32LtS => x < y, Op.I32LtU => (uint)x < (uint)y, Op.I32GtS => x > y,
-                        Op.I32GtU => (uint)x > (uint)y, Op.I32LeS => x <= y, Op.I32LeU => (uint)x <= (uint)y, Op.I32GeS => x >= y, _ => (uint)x >= (uint)y,
-                    };
-                    dst.RemoveAt(dst.Count - 1);
-                    dst[^1] = dst[^1] with { Imm = r ? 1 : 0 };
-                    continue;
-                }
-                // a division by a constant that is neither 0 nor -1 cannot fail: the instruction, not the checked helper
-                if (ins.Op == Op.Call && ins.Ref is WasmFunction { Name: var dn } && dn.StartsWith("rt.", StringComparison.Ordinal) && dn.Length == 10
-                    && (dn.StartsWith("rt.div_", StringComparison.Ordinal) || dn.StartsWith("rt.rem_", StringComparison.Ordinal))
-                    && prev.Ref == null && prev.Imm != 0 && (prev.Op == Op.I32Const && dn.EndsWith("32", StringComparison.Ordinal) && (int)prev.Imm != -1
-                        || prev.Op == Op.I64Const && dn.EndsWith("64", StringComparison.Ordinal) && prev.Imm != -1))
-                {
-                    bool div = dn[3] == 'd', sg = dn[7] == 's', l = prev.Op == Op.I64Const;
-                    dst.Add(ins with
-                    {
-                        Ref = null,
-                        Op = (div, l, sg) switch
-                        {
-                            (true, false, true) => Op.I32DivS, (true, false, false) => Op.I32DivU, (true, true, true) => Op.I64DivS, (true, true, false) => Op.I64DivU,
-                            (false, false, true) => Op.I32RemS, (false, false, false) => Op.I32RemU, (false, true, true) => Op.I64RemS, _ => Op.I64RemU,
-                        },
-                    });
-                    continue;
-                }
                 // i32.const 0 ; i32.ne ; i32.eqz  =>  i32.eqz   (`while (x != null)`: leave when x is null)
                 if (ins.Op == Op.I32Eqz && prev.Op == Op.I32Ne && dst.Count > 1 && dst[^2].Op == Op.I32Const && dst[^2].Imm == 0 && dst[^2].Ref == null)
                 {
                     dst.RemoveAt(dst.Count - 1);
                     dst[^1] = ins;
-                    continue;
-                }
-                // i32.const k ; i64.extend_i32_u (or _s)  =>  i64.const k   (a shift count of a long)
-                if (prev.Op == Op.I32Const && prev.Ref == null && ins.Op is Op.I64ExtendI32U or Op.I64ExtendI32S)
-                {
-                    dst[^1] = prev with { Op = Op.I64Const, Imm = ins.Op == Op.I64ExtendI32U ? (long)(uint)(int)prev.Imm : (long)(int)prev.Imm };
                     continue;
                 }
                 // i32.eqz ; i32.eqz ; br_if  =>  br_if   (only when followed by a branch/if: value used as condition)

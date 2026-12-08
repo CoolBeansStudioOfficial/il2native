@@ -40,7 +40,7 @@ const timesFile = join(root, 'tests', 'out', 'il-times.json');
 const peaksFile = join(root, 'tests', 'out', 'il-peaks.json');
 
 // the programs that use up to 8 GB: alone, in a fresh process each
-const HEAVY = ['f218', 'f448', 'f449', 'f451', 'f501'];   // (f218_dynamic_binder: ~260 s on the desk too)
+const HEAVY = ['f218', 'f448', 'f449', 'f451', 'f501', 'f199', 'f219', 't483'];   // (f218_dynamic_binder: ~260 s on the desk too; f199, f219, t483: out of memory in a shared worker on the homelab, 2026-12-08)
 
 const argv = process.argv.slice(2);
 const opt = (name, def) => { const i = argv.indexOf(name); if (i < 0) return def; const v = argv[i + 1]; argv.splice(i, 2); return v; };

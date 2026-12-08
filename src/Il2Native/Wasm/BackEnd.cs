@@ -115,14 +115,18 @@ internal sealed class LowTranslation
         var w = t.Wasm;
         w.MemoryModule = m.MemoryModule; w.MemoryName = m.MemoryName;
         w.MemoryMinPages = m.MemoryMinPages; w.MemoryMaxPages = m.MemoryMaxPages; w.MemoryShared = m.MemoryShared;
-        w.TableExport = m.TableExport;
+        // (the function table and the stack pointer under the names WASM's dynamic-linking ABI gives them, as a side
+        // module and a host look for them)
+        w.TableExport = m.ExportTable ? "__indirect_function_table" : null;
         w.UsesThreads = m.UsesThreads;
         w.CountFastPaths = m.CountFastPaths;
         w.TypeIdMap = m.TypeIdMap;
         w.PosShown = m.PosShown;
         foreach (var g in m.Globals)
         {
-            var wg = new WasmGlobal(g.Name, Val(g.Kind), g.Mutable, g.Init) { Export = g.Export };
+            var wg = g.Role == LowGlobalRole.StackPointer
+                ? new WasmGlobal("__stack_pointer", Val(g.Kind), g.Mutable, g.Init) { Export = "__stack_pointer" }
+                : new WasmGlobal(g.Name, Val(g.Kind), g.Mutable, g.Init) { Export = g.Export };
             t.Globals[g] = wg;
             w.Globals.Add(wg);
         }

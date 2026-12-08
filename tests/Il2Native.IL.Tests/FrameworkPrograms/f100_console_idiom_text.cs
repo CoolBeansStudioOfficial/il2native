@@ -1,7 +1,8 @@
-// idiom: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default)
+// console text: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default, so they
+// are the platform's text writer, Upstream/System.Console/Boundary/EngineConsole.cs, which gives the bytes the stock writer would)
 // oracle: utf8-stream
-// The console idiom (Lower/ConsoleIdiom.cs): Console.Out and Console.Error are the only
-// StreamWriters, over the stock UTF-8 encoding, so StreamWriter.Flush is lowered to the in-place transcoder. The output
+// The console text rule (Lower/ConsoleIdiom.cs): Console.Out and Console.Error, over the stock UTF-8 encoding, write
+// their text to the platform as the stock StreamWriter's bytes would give it. The output
 // bytes are .NET's: text beyond ASCII (2, 3 and 4 byte sequences), lines past the writer's 256-char buffer with a
 // multi-byte char or a surrogate pair on its edge, numbers, and the two streams in order (the oracle's own Console.Out
 // and Console.Error are one StreamWriter over a stream, as the host's two are one console).
@@ -37,5 +38,8 @@ static class Program
         Console.Out.WriteLine(new ReadOnlySpan<char>(new[] { 's', 'p', 'a', 'n' }));
         Console.Out.Write("a\nb\r\nc");
         Console.Out.WriteLine();
+        // (the writer's encoding, made the first time it is read: UTF-8 without a preamble, the same object each time)
+        var enc = Console.Out.Encoding;
+        Console.WriteLine(enc.WebName + " " + enc.GetPreamble().Length + " " + ReferenceEquals(enc, Console.Out.Encoding) + " " + ReferenceEquals(Console.Error.Encoding, Console.Error.Encoding));
     }
 }

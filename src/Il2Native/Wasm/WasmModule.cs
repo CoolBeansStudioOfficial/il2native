@@ -90,7 +90,6 @@ internal sealed class WasmModule
 
     static readonly List<string>? s_sizesFile = Environment.GetEnvironmentVariable("IL2NATIVE_SIZES_FILE") is { Length: > 0 } ? [] : null;
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_DUMP") is { Length: > 0 } d ? d : null;
-    /// <summary>The fields each loop and each call can store (Wasm/FieldLoads.cs); null: that pass is off.</summary>
     /// <summary>The module's number for each internal type id (Driver.AssignTypeIds).</summary>
     public Func<int, int>? TypeIdMap;
     readonly HashSet<int> _deadTable = [];
@@ -299,7 +298,7 @@ internal sealed class WasmModule
                 // (the null checks once more, and those left written out where they run often, are the middle end's:
                 // IL/Opt/NullChecks.cs)
             }
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_IF_CONVERT") != "1") EachFunction(f => IfConvert.Run(f));
+            // (a conditional step without a branch is the middle end's: IL/Opt/IfConvert.cs)
             Step("if convert");
             if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_COPIES") != "1") SmallBlocks.Variable(this);
             Step("small copies");
@@ -459,6 +458,12 @@ internal sealed class WasmModule
         // (the line table gives the last position at or before an offset: a function after one with lines starts with "no line",
         // so a library frame there is not shown at the program's last line)
         bool lineOpen = false;
+        // (IL2NATIVE_STORE_WATCH, a debugging aid: StoreWatch.cs)
+        if (StoreWatch.On)
+        {
+            var watched = StoreWatch.Words(defined, ins => ins.Ref is IAddress a ? a.Address + (int)ins.Imm : (int)ins.Imm);
+            foreach (var f in defined) StoreWatch.Instrument(f, watched);
+        }
         foreach (var f in defined)
         {
             var body = new Writer();

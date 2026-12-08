@@ -322,6 +322,9 @@ static class EndToEnd
             // ("// decoder idiom: on|off": the UTF-8 decoder idiom, the same)
             if (!Il2Native.IL.Lower.ConsoleIdiom.DecoderOff && lines.FirstOrDefault(l => l.StartsWith("// decoder idiom: ")) is { } dl && dl[18..].Trim().Split(' ')[0] is var dwant and ("on" or "off"))
                 c.Eq($"{name}: the UTF-8 decoder idiom is {dwant}", Il2Native.IL.Lower.ConsoleIdiom.DecoderApplied ? "on" : "off", dwant);
+            // ("// console text: on|off": the console's writers are the platform's text writer (ConsoleIdiom.ApplyText), or the stock StreamWriter)
+            if (!Il2Native.IL.Lower.ConsoleIdiom.TextOff && lines.FirstOrDefault(l => l.StartsWith("// console text: ")) is { } ctl && ctl[17..].Trim().Split(" ")[0] is var ctwant and ("on" or "off"))
+                c.Eq($"{name}: the console text rule is {ctwant}", Il2Native.IL.Lower.ConsoleIdiom.TextApplied ? "on" : "off", ctwant);
             // ("// typed holes: on|off": the format lowering took a boxed integer or char hole in the program's own code)
             if (!Il2Native.IL.Ir.Importer.NoTypedHoles && lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
                 c.Eq($"{name}: typed holes are {twant}", Il2Native.IL.Ir.Importer.ProgramTypedHole ? "on" : "off", twant);

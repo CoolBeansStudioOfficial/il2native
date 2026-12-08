@@ -15,7 +15,7 @@
 //   backend.print(text), backend.printError(text)
 //
 // An object is a number the backend chose (never 0). The backends: the real engine in a browser page, through
-// JavaScriptBridge and a GDScript proxy (host/web/godot-web.mjs), and the oracle's log replayed (host/godot-replay.mjs).
+// JavaScriptBridge and a GDScript proxy (tests/Godot/host/web/godot-web.mjs), and the oracle's log replayed (tests/Godot/host/godot-replay.mjs).
 // Each ptrcall and print is logged as the oracle's call log has it (tests/Godot/proof5_hello2d/Oracle/CallLog.cs).
 // No Node or browser API is used here: the file loads in both.
 

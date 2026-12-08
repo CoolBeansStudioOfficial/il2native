@@ -1,6 +1,7 @@
-// idiom: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default)
+// console text: on (the proof holds: Console.Out and Console.Error take the non-throwing UTF-8 of Encoding.Default, so they
+// are the platform's text writer, Upstream/System.Console/Boundary/EngineConsole.cs, which gives the bytes the stock writer would)
 // oracle: utf8-stream
-// Surrogates through the console idiom's transcoder (Lower/ConsoleIdiom.cs): a pair written whole, a pair split across
+// Surrogates through the console's text writer (the console text rule, Lower/ConsoleIdiom.cs): a pair written whole, a pair split across
 // Write calls (the encoder holds the high surrogate between the flushes AutoFlush makes), a lone one, the held one lost
 // to an explicit Flush() (which ends the encoder's state: the next low surrogate is alone), and a long run of them past
 // the 256-char buffer. The oracle writes through .NET's own StreamWriter over a stream, so the bytes are the stock encoder's.

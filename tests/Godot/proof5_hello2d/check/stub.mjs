@@ -1,6 +1,6 @@
 // Proof 5, the step before the engine (node tools/proof5.mjs stub [--module game.wasm] [--panic]): the game's project
 // compiled by il2native as it is (its assembly, stock GodotSharp from NuGet, Godot's source generators), run in Node on
-// host/godot-bridge.mjs with the oracle's log replayed (host/godot-replay.mjs). The module's engine calls must be the
+// tests/Godot/host/godot-bridge.mjs with the oracle's log replayed (tests/Godot/host/godot-replay.mjs). The module's engine calls must be the
 // oracle's, line for line.
 import { existsSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,8 +8,8 @@ import { root, project, outDir, api, run, frames } from './common.mjs';
 import { il2nativeImports, threadImports } from '../../../../host/engine.mjs';
 import { startIo } from '../../../../host/http.mjs';
 import { memoryLimits } from '../../../../host/web/il2native-web.mjs';
-import { GodotBoundary, signatures, comparable } from '../../../../host/godot-bridge.mjs';
-import { ReplayBackend, ReplayMismatch, parseScene, playScene } from '../../../../host/godot-replay.mjs';
+import { GodotBoundary, signatures, comparable } from '../../host/godot-bridge.mjs';
+import { ReplayBackend, ReplayMismatch, parseScene, playScene } from '../../host/godot-replay.mjs';
 
 export const ticks = 170; // (the driver's last tick: driver.gd)
 export const gameModule = join(outDir, 'game-net.wasm');
@@ -87,6 +87,6 @@ export async function stub(args) {
   failure ||= compareLogs(expected, lines);
   console.log(`stub: ${wasm} (${readFileSync(wasm).length.toLocaleString('en-US')} bytes): ${lines.length} log lines (${bridge.calls} engine calls) in ${ms.toFixed(0)} ms, the oracle has ${expected.length}; log at ${log}`);
   if (failure) { console.log('stub: FAILED\n' + failure); return 1; }
-  console.log('stub: the engine-call log equals the oracle\'s (compared as host/godot-bridge.mjs comparable() has it)');
+  console.log('stub: the engine-call log equals the oracle\'s (compared as tests/Godot/host/godot-bridge.mjs comparable() has it)');
   return 0;
 }

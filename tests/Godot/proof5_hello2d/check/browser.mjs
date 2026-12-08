@@ -65,8 +65,11 @@ export async function check(args) {
   // (the page's copies of host files are the tree's: a site made before an edit would test the old ones)
   for (const f of ['index.html', 'main.mjs']) cpSync(join(project, 'web', f), join(site, f));
   for (const f of ['oracle-calls.txt', 'oracle-calls-panic.txt']) cpSync(join(project, f), join(site, f)); // (the page compares with them too)
-  for (const f of ['godot-bridge.mjs', 'io-core.mjs', 'table.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
-  for (const f of ['il2native-web.mjs', 'debuginfo.mjs', 'godot-web.mjs', 'module-worker.mjs', 'run-module.mjs', 'vfs.mjs', 'io-worker.mjs']) cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
+  // (the Godot bridge is the proofs' own, tests/Godot/host; the rest is the repository's host)
+  cpSync(join(root, 'tests', 'Godot', 'host', 'godot-bridge.mjs'), join(site, 'host', 'godot-bridge.mjs'));
+  cpSync(join(root, 'tests', 'Godot', 'host', 'web', 'godot-web.mjs'), join(site, 'host', 'web', 'godot-web.mjs'));
+  for (const f of ['io-core.mjs', 'table.mjs']) cpSync(join(root, 'host', f), join(site, 'host', f));
+  for (const f of ['il2native-web.mjs', 'debuginfo.mjs', 'module-worker.mjs', 'run-module.mjs', 'vfs.mjs', 'io-worker.mjs']) cpSync(join(root, 'host', 'web', f), join(site, 'host', 'web', f));
   // host/web/debuginfo.mjs is host/engine.mjs's reader of the debug sections: the two must not drift
   {
     const norm = (s) => s.replaceAll('\r\n', '\n');
@@ -184,7 +187,7 @@ export async function check(args) {
       if (expected.at(-1) === '') expected.pop();
       writeFileSync(join(outDir, 'browser-calls.txt'), r.log.join('\n') + '\n');
       if (r.frames?.length) {
-        // the scripts' time per engine frame (host/web/godot-web.mjs): the module's own and the engine's answers
+        // the scripts' time per engine frame (tests/Godot/host/web/godot-web.mjs): the module's own and the engine's answers
         writeFileSync(join(outDir, 'browser-frames.json'), JSON.stringify(r.frames));
         const st = (xs) => { const v = [...xs].sort((a, b) => a - b); const q = (p) => v[Math.min(v.length - 1, Math.floor(p * v.length))]; return `mean ${(v.reduce((a, b) => a + b, 0) / v.length).toFixed(3)}, median ${q(0.5).toFixed(3)}, p99 ${q(0.99).toFixed(3)}, worst ${v.at(-1).toFixed(3)} ms`; };
         console.log(`check: the scripts' time per frame over ${r.frames.length} frames: all ${st(r.frames.map((f) => f.total))}; the module's own (less the engine's answers) ${st(r.frames.map((f) => f.total - f.engine))}`);

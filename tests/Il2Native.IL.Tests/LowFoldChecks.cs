@@ -27,6 +27,10 @@ static class LowFoldChecks
         NoReturnCheck(c);
         LowBackEndChecks.RunModule(c, NoReturnModule);
         LowBackEndChecks.RunModule(c, () => { var (m, calls) = NoReturnModule(); NoReturn.Run(m); return (m, calls); });
+        c.Section("low passes: a conditional step without a branch");
+        IfCheck(c);
+        LowBackEndChecks.RunModule(c, IfModule);
+        LowBackEndChecks.RunModule(c, () => { var (m, calls) = IfModule(); foreach (var f in Bodies(m)) IfConvert.Run(f.Body!); return (m, calls); });
         c.Section("low stage: values carried past a try go through variables");
         SpillCheck(c);
         LowBackEndChecks.RunModule(c, () => { var (m, calls) = SpillModule(); foreach (var f in Bodies(m)) Graph.SpillTryExits(f.Body!); return (m, calls); });
@@ -339,5 +343,108 @@ static class LowFoldChecks
         c.True("one variable more, one store and one load of it", f.Body!.Vars.Count == 2 && Count(f, n => n.Op == Opc.VarSt && n.I == 1) == 1 && Count(f, n => n.Op == Opc.VarLd && n.I == 1) == 1);
         c.True("a phi's operand from the end of a block of the try is left as it is", Count(f, n => n.IsPhi && n.A[0].Op != Opc.VarLd) == 1);
         c.True("nothing more to spill", !Graph.SpillTryExits(f.Body!));
+    }
+
+    // ------------------------------------------------------------------ if conversion
+
+    static (LowModule, List<(string, double[], string)>) IfModule()
+    {
+        var m = new LowModule { UsesThreads = false };
+        // `if (a < b) x += 5;` on a variable
+        LowMemChecks.Fn(m, """
+            func $var (i32 i32) -> (i32)
+              var i32
+              var i32
+              var i32
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = arg 1
+              v2:i32 = const 100
+              varst 2 v2
+              v3:i32 = lo I32LtS v0 v1
+              brif v3 b1 b2
+            b1 in r0 preds(b0):
+              v4:i32 = varld 2
+              v5:i32 = const 5
+              v6:i32 = lo I32Add v4 v5
+              varst 2 v6
+              br b2
+            b2 in r0 preds(b0,b1):
+              v7:i32 = varld 2
+              ret v7
+            """, export: true);
+        // `if (a != 0) n -= 3;`, the value a phi takes where the sides meet
+        LowMemChecks.Fn(m, """
+            func $phi (i32 i32) -> (i32)
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = arg 1
+              v2:i32 = const 0
+              v3:i32 = lo I32Ne v0 v2
+              brif v3 b1 b2
+            b1 in r0 preds(b0):
+              v4:i32 = const 3
+              v5:i32 = lo I32Sub v1 v4
+              br b2
+            b2 in r0 preds(b0,b1):
+              v6:i32 = phi v1 v5
+              ret v6
+            """, export: true);
+        // `if (a > b) n += 1;` on a long variable (the comparison's 0 or 1 widened)
+        LowMemChecks.Fn(m, """
+            func $wide (i32 i32) -> (i32)
+              var i32
+              var i32
+              var i64
+            b0 in r0:
+              v0:i32 = arg 0
+              v1:i32 = arg 1
+              v2:i64 = const 41
+              varst 2 v2
+              v3:i32 = lo I32GtU v0 v1
+              brif v3 b1 b2
+            b1 in r0 preds(b0):
+              v4:i64 = varld 2
+              v5:i64 = const 1
+              v6:i64 = lo I64Add v4 v5
+              varst 2 v6
+              br b2
+            b2 in r0 preds(b0,b1):
+              v7:i64 = varld 2
+              v8:i32 = lo I32WrapI64 v7
+              ret v8
+            """, export: true);
+        // not a comparison: the branch stays
+        LowMemChecks.Fn(m, """
+            func $notcmp (i32) -> (i32)
+              var i32
+              var i32
+            b0 in r0:
+              v0:i32 = arg 0
+              v2:i32 = const 1
+              varst 1 v2
+              brif v0 b1 b2
+            b1 in r0 preds(b0):
+              v4:i32 = varld 1
+              v5:i32 = const 5
+              v6:i32 = lo I32Add v4 v5
+              varst 1 v6
+              br b2
+            b2 in r0 preds(b0,b1):
+              v7:i32 = varld 1
+              ret v7
+            """, export: true);
+        return (m, [("var", [1, 2], "105"), ("var", [2, 1], "100"), ("phi", [1, 10], "7"), ("phi", [0, 10], "10"), ("wide", [3, 2], "42"), ("wide", [2, 3], "41"), ("notcmp", [3], "6"), ("notcmp", [0], "1")]);
+    }
+
+    static void IfCheck(Checks c)
+    {
+        var (m, _) = IfModule();
+        foreach (var f in Bodies(m)) IfConvert.Run(f.Body!);
+        Valid(c, m, "if conversion");
+        c.True("a step on a variable under a comparison has no branch", Count(Get(m, "var"), n => n.Op == Opc.BrIf) == 0);
+        c.True("a step a phi takes under a comparison has no branch", Count(Get(m, "phi"), n => n.Op == Opc.BrIf) == 0);
+        c.True("a step on a long variable under a comparison has no branch", Count(Get(m, "wide"), n => n.Op == Opc.BrIf) == 0);
+        c.True("a test that is not a comparison keeps its branch", Count(Get(m, "notcmp"), n => n.Op == Opc.BrIf) == 1);
     }
 }
