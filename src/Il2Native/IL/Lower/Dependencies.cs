@@ -601,7 +601,9 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The engine's resumes after the memory solve.</summary>
-    const int MaxResumes = 4;
+    /// (5: with the console text rule, object[] is cycle-capable in reflection-heavy programs, and their preinit refusals come in waves:
+    /// f503 took plan, refused+boxes, boxes, refused again (63 types), then needed a last one for its late imports)
+    const int MaxResumes = 5;
     static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_ROUNDS") != "1";
     /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery
     /// round: after a discovery round, while it still finds any; after a full one, when it found many (a program that reflection
