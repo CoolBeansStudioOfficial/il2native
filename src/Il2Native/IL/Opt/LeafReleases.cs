@@ -16,28 +16,17 @@ namespace Il2Native.IL.Opt;
 /// in place: a class's own destruction is a function of a few nodes with few callers, which the engine's baseline code
 /// runs for its first several hundred thousand calls, slower than the shared rt.release, which every release of the
 /// program has made hot (tools/kernels/colstr-parts.cs "(100 objects alone)": 568 ns to 757 with the call). Runs when
-/// the module names its release function and leaf destructions (a program without threads); IL2NATIVE_NO_LEAF_RELEASES=1
-/// turns it off.
+/// the module names its release function and leaf destructions (a program without threads).
 /// </summary>
 public static class LeafReleases
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LEAF_RELEASES") == "1";
     /// <summary>A flat class's destruction is written in place outside loops too in a function of no more than this
     /// many nodes (IL2NATIVE_IN_PLACE_SMALL=n, 0 for none): an accessor the engine puts into its callers' loops,
     /// List&lt;T&gt;'s indexer compiled for a sealed class above all (tools/kernels/alloc-parts.cs through a List: made
     /// over old ones 600 ns to 400, let go 700 to 570-600; modules 0.3% larger).</summary>
     static readonly int s_inPlaceSmall = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_IN_PLACE_SMALL"), out var ips) ? ips : 60;
-    /// <summary>IL2NATIVE_NO_DESTROY_IN_PLACE=1: in a loop a release that names its class calls the class's destruction,
-    /// and a flat class's goes through rt.release.</summary>
-    static readonly bool s_noDestroyInPlace = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_IN_PLACE") == "1";
-    /// <summary>IL2NATIVE_DESTROY_IN_PLACE_BREAK=1 (the proof that the copy written in place is the destruction): the copy
-    /// leaves out the releases of the object's fields.</summary>
-    static readonly bool s_destroyInPlaceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DESTROY_IN_PLACE_BREAK") == "1";
     /// <summary>IL2NATIVE_COUNT_RC: a call in loops too, where the site counters see it.</summary>
     static readonly bool s_countRc = Environment.GetEnvironmentVariable("IL2NATIVE_COUNT_RC") == "1";
-    /// <summary>IL2NATIVE_NO_HINT_CLEAR=1: the class's name stays on the releases left (without it the bodies that differ
-    /// by nothing else are the same again for the merge).</summary>
-    static readonly bool s_noHintClear = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HINT_CLEAR") == "1";
 
     sealed class State
     {
@@ -52,7 +41,7 @@ public static class LeafReleases
     public static HashSet<LowFunction> Run(LowModule m)
     {
         var changed = new HashSet<LowFunction>();
-        if (Off || m.ReleaseFn == null || m.LeafDestroy == null) return changed;
+        if (m.ReleaseFn == null || m.LeafDestroy == null) return changed;
         var st = new State { M = m };
         foreach (var f in m.Functions.ToList())
         {
@@ -88,11 +77,10 @@ public static class LeafReleases
             }
             if (any) { Graph.Simplify(f.Body); changed.Add(f); }
         }
-        if (!s_noHintClear)
-            foreach (var f in m.Functions)
-                if (f.Body != null)
-                    foreach (var n in f.Body.Nodes())
-                        if (IsHinted(m, n)) n.I = 0;
+        foreach (var f in m.Functions)
+            if (f.Body != null)
+                foreach (var n in f.Body.Nodes())
+                    if (IsHinted(m, n)) n.I = 0;
         return changed;
     }
 
@@ -106,7 +94,7 @@ public static class LeafReleases
 
     static LowFunction? FlatOf(State st, long hint)
     {
-        if (s_noDestroyInPlace || st.M.FlatDestroy == null) return null;
+        if (st.M.FlatDestroy == null) return null;
         if (!st.FlatOf.TryGetValue(hint, out var d)) st.FlatOf[hint] = d = st.M.FlatDestroy((int)hint - 1);
         return d;
     }
@@ -115,7 +103,6 @@ public static class LeafReleases
     /// few nodes (loads, constants, adds and multiplies of addresses, calls).</summary>
     static bool InPlace(State st, LowFunction destroy)
     {
-        if (s_noDestroyInPlace) return false;
         if (st.InPlace.TryGetValue(destroy, out bool ok)) return ok;
         var b = destroy.Body;
         ok = b != null && destroy.Sig.Params.Length == 1 && destroy.Sig.Results.Length == 0 && b.Vars.Count <= 1 && b.Regions.Count == 1;
@@ -205,7 +192,6 @@ public static class LeafReleases
                 {
                     bool hinted = callee == m.ReleaseFn && x.I != 0;
                     st.LeafOfRelease.TryGetValue(callee, out var leafDone);
-                    if (s_destroyInPlaceBreak && !nested && (hinted || leafDone != null)) continue;
                     if (hinted && DestroyOf(st, x.I) is { } leaf)
                     {
                         if (!nested) at = Sequence(st, body, at, a[0], leaf, pos, scope, true, true);

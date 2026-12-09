@@ -25,15 +25,10 @@ namespace Il2Native.IL.Opt;
 /// effects (there are none in between: nothing outside the function can tell the order of the variables' values and
 /// the initialization). A header that is itself the check, after such code, gives it to the loop's preheader as it
 /// is. Inside the loop it was then one that follows another, and goes: the loop calls nothing for it, and the passes
-/// that need a loop without calls (LoopLoads) see one. IL2NATIVE_NO_INIT_CHECKS=1 turns it off.
+/// that need a loop without calls (LoopLoads) see one.
 /// </summary>
 public static class InitChecks
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INIT_CHECKS") == "1";
-    /// <summary>IL2NATIVE_INIT_CHECKS_BREAK=1 (the break twin, f992): a type checked on some path into a block taken as
-    /// initialized there (the union over the predecessors, not the intersection).</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_INIT_CHECKS_BREAK") == "1";
-
     static bool IsInit(LowFunction g) => g.Name.StartsWith("static init ", StringComparison.Ordinal);
 
     /// <summary>The check that ends block b, if it is one: its initializer, the flag's load, the block that calls the
@@ -59,7 +54,7 @@ public static class InitChecks
     /// <summary>Returns whether the function changed.</summary>
     public static bool Run(LowFunction f)
     {
-        if (Off || f.Body is not { } body || f.ForwardTo != null) return false;
+        if (f.Body is not { } body || f.ForwardTo != null) return false;
         bool any = false;
         foreach (var n in body.Nodes()) if (n.Op == Opc.Call && n.X is LowFunction g && IsInit(g)) { any = true; break; }
         if (!any) return false;
@@ -219,7 +214,7 @@ public static class InitChecks
                 var e = new HashSet<LowFunction>(po);
                 // (the edge on which the flag was found set)
                 if (CheckAt(p, out _, out _, out _) is { } g && p.Succs[1] == b) e.Add(g);
-                if (r == null) r = e; else if (s_break) r.UnionWith(e); else r.IntersectWith(e);
+                if (r == null) r = e; else r.IntersectWith(e);
             }
             return r ?? [];
         }

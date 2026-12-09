@@ -16,11 +16,9 @@ namespace Il2Native.IL.Opt;
 /// callee never writes the call's operand itself, the others stored from it, the variables a read may find unwritten
 /// set to zero first (as a call would), and each return a branch to the rest of the call's block, its value the call's.
 /// Sizes are counted in nodes, as the WASM back end's instructions were (a node is about one instruction).
-/// IL2NATIVE_NO_INLINE=1 turns it off.
 /// </summary>
 public static class Inliner
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE") == "1";
     static int Env(string name, int dflt) => int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : dflt;
     static readonly int SmallBody = Env("IL2NATIVE_SMALL_BODY", 12);     // nodes of the inlined copy; inlined at every call site (12: a call costs more than that in the baseline tier; hello world 34 bytes smaller than at 7, at 16 it grows by 1.6 KB)
     static readonly bool s_inlineDebug = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_DEBUG") == "1";
@@ -161,7 +159,6 @@ public static class Inliner
     public static HashSet<LowFunction> Run(LowModule m, HashSet<LowFunction> mayThrow, bool tiny = false, bool fastPaths = false)
     {
         var changed = new HashSet<LowFunction>();
-        if (Off) return changed;
         s_handlerUses.Clear();
         var callers = Graph.CallCounts(m);
         // (a generic family's members are counted alike, by the most called of them: the rules that look at the

@@ -11,12 +11,10 @@ namespace Il2Native.IL.Opt;
 /// some property). A comparison's result is 0 or 1, so the same value is `x + c * k`, computed without a branch: the
 /// block that ends in the test does the step itself and goes on where the then-side went. Nothing else changes: the
 /// arithmetic wraps as the addition did, and none of it can fail. The step is to a variable (load, add, store) or to a
-/// value a phi takes where the sides meet. IL2NATIVE_NO_IF_CONVERT=1: none of it.
+/// value a phi takes where the sides meet.
 /// </summary>
 public static class IfConvert
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IF_CONVERT") == "1";
-
     static bool Compare(Node c) => c.Op == Opc.Lo && c.L is
         LOp.I32Eqz or LOp.I32Eq or LOp.I32Ne or LOp.I32LtS or LOp.I32LtU or LOp.I32GtS or LOp.I32GtU or LOp.I32LeS or LOp.I32LeU or LOp.I32GeS or LOp.I32GeU
         or LOp.I64Eqz or LOp.I64Eq or LOp.I64Ne or LOp.I64LtS or LOp.I64LtU or LOp.I64GtS or LOp.I64GtU or LOp.I64LeS or LOp.I64LeU or LOp.I64GeS or LOp.I64GeU;
@@ -36,7 +34,6 @@ public static class IfConvert
     /// <summary>Returns whether the body changed.</summary>
     public static bool Run(Body body)
     {
-        if (Off) return false;
         bool any = false;
         foreach (var b in body.Blocks.ToArray())
         {
