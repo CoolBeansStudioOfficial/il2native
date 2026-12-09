@@ -10,12 +10,10 @@ namespace Il2Native.IL.Opt;
 /// is never counted, so a retain of its address is that address and a release of it does nothing; a retain or a
 /// release of null (a moved local's release, its variable cleared) is the same. The integer operations on constants
 /// the passes since the constant branches made (an inlined size, an offset) are computed once more
-/// (ConstBranches.Fold). IL2NATIVE_NO_COUNT_CONSTANTS=1: neither.
+/// (ConstBranches.Fold).
 /// </summary>
 public static class CountConstants
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_COUNT_CONSTANTS") == "1";
-
     static bool IsRetain(LowFunction g) => g.Name is "rt.retain" or "rt.retain_plain" || g.Name.StartsWith("count Retain ", StringComparison.Ordinal);
     static bool IsRelease(LowFunction g) => g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal);
 
@@ -25,7 +23,6 @@ public static class CountConstants
     /// <summary>Returns whether the body changed.</summary>
     public static bool Run(Body body)
     {
-        if (Off) return false;
         Dictionary<Node, Node>? repl = null;
         foreach (var b in body.Blocks)
             for (int i = 0; i < b.Code.Count; i++)
@@ -38,7 +35,7 @@ public static class CountConstants
                 b.Code.RemoveAt(i--);
             }
         if (repl != null) Graph.ReplaceUses(body, repl);
-        bool folded = ConstBranches.Off ? false : ConstBranches.Fold(body);
+        bool folded = ConstBranches.Fold(body);
         if (folded) Graph.RemoveDead(body);
         return repl != null || folded;
     }

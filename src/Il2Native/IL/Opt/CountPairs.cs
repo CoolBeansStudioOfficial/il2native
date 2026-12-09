@@ -17,12 +17,9 @@ namespace Il2Native.IL.Opt;
 ///   drop the owner's reference meanwhile: the count keeps the value alive);
 /// - a try whose one handler is left with nothing to do but throw the exception again (catch everything, rethrow) goes,
 ///   its code in the region around.
-/// IL2NATIVE_NO_COUNT_PAIRS=1 turns it off.
 /// </summary>
 public static class CountPairs
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_COUNT_PAIRS") == "1";
-    static readonly bool s_noTransfers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TRANSFERS") == "1";
 
     static bool IsRetain(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.retain" or "rt.retain_plain" || g.Name.StartsWith("count Retain ", StringComparison.Ordinal)) && n.A.Length == 1 && n.Kind == VK.I32;
     static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal)) && n.A.Length == 1;
@@ -30,10 +27,10 @@ public static class CountPairs
     /// <summary>Returns whether the function changed.</summary>
     public static bool Run(LowFunction f, bool threads)
     {
-        if (Off || f.Body == null || f.ForwardTo != null) return false;
+        if (f.Body == null || f.ForwardTo != null) return false;
         var body = f.Body;
         bool any = Pairs(body);
-        if (!s_noTransfers) any |= Transfers(body);
+        any |= Transfers(body);
         any |= ZeroReleases(body);
         if (!threads) any |= Borrows(body);
         // (the reads the releases that went leave are taken out first: a handler is empty only without them)
@@ -84,7 +81,7 @@ public static class CountPairs
     /// p's new count and the release of n's old one cancel, n's count becomes p's. From `r = retain(n); [release(p);]
     /// p = r; ...; release(n); n = x` to `p = n; ...; n = x`, with nothing in between that reads n, writes p or n or
     /// releases p's value (p holds the object all the way, so it is destroyed no earlier than before), nothing that can
-    /// throw (the handler would release n) and no other block. IL2NATIVE_NO_TRANSFERS=1: not.</summary>
+    /// throw (the handler would release n) and no other block.</summary>
     static bool Transfers(Body body)
     {
         var repl = new Dictionary<Node, Node>();

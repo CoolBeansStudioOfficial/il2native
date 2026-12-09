@@ -10,30 +10,18 @@ namespace Il2Native.IL.Opt;
 /// only once the whole program is (Rt.SingleThreaded), or once the passes before put constants in (a generic method's
 /// Unsafe.SizeOf&lt;T&gt;, an inlined callee's argument): the integer operations on constants are computed, a select or a
 /// branch on a constant takes its one side, and the code only the other side reached goes, with the calls only it made.
-/// A variable that holds one constant wherever it is read is that constant first (Graph.ConstLocals). IL2NATIVE_NO_CONST_BRANCHES=1:
-/// none of it (IL2NATIVE_NO_CONST_LOCALS=1: no variables made constants).
+/// A variable that holds one constant wherever it is read is that constant first (Graph.ConstLocals).
 /// </summary>
 public static class ConstBranches
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_BRANCHES") == "1";
-    static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_LOCALS") == "1";
-    /// <summary>IL2NATIVE_CONST_BRANCHES_BREAK=1 (the break twin, f993): a select or a branch on a constant takes the other
-    /// side.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_CONST_BRANCHES_BREAK") == "1";
-
     /// <summary>Returns whether the body changed.</summary>
     public static bool Run(Body body)
     {
-        if (Off) return false;
         bool any = false;
         for (int round = 0; round < 4; round++)
         {
-            bool changed = !s_noConstLocals && Graph.ConstLocals(body);
+            bool changed = Graph.ConstLocals(body);
             changed |= Fold(body);
-            if (s_break)
-                foreach (var b in body.Blocks)
-                    if (b.Term is { Op: Opc.BrIf } t && t.A[0] is { Op: Opc.Const, X: null } c && b.Succs.Count == 2)
-                        t.A[0] = new Node { Op = Opc.Const, Kind = c.Kind, I = c.I != 0 ? 0 : 1, Id = body.NextId(), Pos = -1 };
             changed |= Graph.FoldConstBranches(body);
             if (!changed) break;
             any = true;
@@ -57,7 +45,7 @@ public static class ConstBranches
                 for (int i = 0; i < n.A.Length; i++) if (repl != null && repl.TryGetValue(n.A[i], out var r)) n.A[i] = r;
                 if (n.Op == Opc.Select && Plain(n.A[2]))
                 {
-                    (repl ??= [])[n] = (n.A[2].I != 0) != s_break ? n.A[0] : n.A[1];
+                    (repl ??= [])[n] = n.A[2].I != 0 ? n.A[0] : n.A[1];
                     any = true;
                     continue;
                 }
