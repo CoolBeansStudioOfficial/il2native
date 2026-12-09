@@ -362,14 +362,12 @@ static class EndToEnd
                 }
             }
             // ("// thread-class: sendable Job, Result" (or local, shared): the class of the program's class by its allocation sites, the
-            // join over them (Sendable objects move between threads only through a proven handoff slot);
-            // IL2NATIVE_NO_SITE_TOKENS=1: sendable reads as shared)
+            // join over them (Sendable objects move between threads only through a proven handoff slot)
             foreach (var cl in lines.Where(l => l.StartsWith("// thread-class: ")))
             {
                 var words = cl[17..].Split(' ', 2);
                 // (and while the escape is built after lowering took bodies, HandoffBlind: until ProgramSolution.Freeze builds it first)
-                bool noHandoff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1"
-                    || info.Escape is { HandoffBlind: true };
+                bool noHandoff = info.Escape is { HandoffBlind: true };
                 if (info.Escape is { HandoffBlind: true } && words[0] == "sendable") c.Info($"{name}: the handoff proof is blind (the escape was built after lowering took bodies): sendable reads as shared");
                 var wantClass = words[0] == "sendable" && noHandoff ? "shared" : words[0];
                 foreach (var tn in words[1].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
@@ -402,14 +400,13 @@ static class EndToEnd
                 c.True($"{name}: the group of {words[1].Trim()} is {(wantLocal ? "local" : "shared")} to threads (lowering says {(said == true ? "local" : "shared")})", t != null && (said == true) == wantLocal);
             }
             // ("// tokens: Counter 1/3": the allocation-site tokens of the program's class that may be shared, and how many it has,
-            // by the site-token solve: the sites of a type are told apart; IL2NATIVE_NO_SITE_TOKENS=1: all of them)
+            // by the site-token solve: the sites of a type are told apart)
             foreach (var tl in lines.Where(l => l.StartsWith("// tokens: ")))
             {
                 var words = tl[11..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 var t = info.Types.Values.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == words[0] && x.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && ReferenceEquals(et.Module, info.Program));
                 var (sh, tot) = t != null && info.Escape != null ? info.Escape.TokenReport(t) : (-1, -1);
-                bool off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1";
-                c.True($"{name}: {words[0]} has {(off ? "all" : words[1])} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && (off ? sh == tot : $"{sh}/{tot}" == words[1]));
+                c.True($"{name}: {words[0]} has {words[1]} of its allocation sites shared (the analysis says {sh}/{tot})", t != null && $"{sh}/{tot}" == words[1]);
             }
             // ("// worker-statics: System.RuntimeType.s_byId, ...": statics of any module's types, by namespace, type and field name,
             // that the analysis takes for a worker's (what they hold is counted atomically): the statics of code no summary names, as

@@ -11,8 +11,7 @@ namespace Il2Native.IL.Memory;
 // The roots of Top memory type sets that a later analysis replaces with proven sets. Each rule is
 // called by TypeSets.cs where the root was made, answers what it can prove or null (unknown, as before), and is monotone: it
 // reads the solve's variables through ReadVar/ReadKey (the asking method is registered as a reader, so it runs again when they
-// grow) and writes through Write/WriteAddr. It decides nothing from the order of the solve. Switches: IL2NATIVE_NO_TYPE_ROOTS=1
-// (every rule off: the rules before), IL2NATIVE_NO_ROOT_SPANS, IL2NATIVE_NO_ROOT_REFLECT, IL2NATIVE_NO_ROOT_DELEGATES (one rule each).
+// grow) and writes through Write/WriteAddr. It decides nothing from the order of the solve.
 // IL2NATIVE_TYPEROOTS_TRACE=1 prints what each rule found per solve.
 //
 // 1. Element addresses (SpanElementAddress, LocalAddress). A span's element address is Unsafe.Add over Span._reference, whose
@@ -59,13 +58,6 @@ namespace Il2Native.IL.Memory;
 //    delegate can be invoked by its arguments' array (DynamicInvoke: Rt.DynamicInvokeRaw) or BeginInvoke is reached.
 public sealed partial class ProgramSolution
 {
-    static readonly bool s_noTypeRoots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_ROOTS") == "1";
-    static readonly bool s_noRootSpans = s_noTypeRoots || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ROOT_SPANS") == "1";
-    /// <summary>IL2NATIVE_ROOT_SPANS_BREAK=1 (SPEC 7 twin, the rule broken): an element move names only the block its ref
-    /// started at, not the block's other slots (c745's span over two fields fails).</summary>
-    static readonly bool s_rootSpansBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ROOT_SPANS_BREAK") == "1";
-    static readonly bool s_noRootReflect = s_noTypeRoots || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ROOT_REFLECT") == "1";
-    static readonly bool s_noRootDelegates = s_noTypeRoots || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ROOT_DELEGATES") == "1";
     static readonly bool s_typeRootsTrace = Environment.GetEnvironmentVariable("IL2NATIVE_TYPEROOTS_TRACE") == "1";
 
     // ------------------------------------------------------------------ 1. element addresses
@@ -74,7 +66,7 @@ public sealed partial class ProgramSolution
     /// element field's key (shared by every buffer of that struct type). Null: not one (the frame's one key, as before).</summary>
     internal IdSet? LocalAddress(MethodDesc m, Node loca)
     {
-        if (s_noRootSpans || _tokMode || loca.Type is not ByRefType { ParameterType: var lt }) return null;
+        if (_tokMode || loca.Type is not ByRefType { ParameterType: var lt }) return null;
         return InlineElementField(lt) is { } ef ? Pool.Of(Keys.Intern(FKey(ef))) : null;
     }
 
@@ -96,20 +88,18 @@ public sealed partial class ProgramSolution
     /// such a call, or an operand the solve cannot place).</summary>
     internal IdSet? SpanElementAddress(MethodDesc callee, Node call, Func<Node, IdSet?> addrOf)
     {
-        if (s_noRootSpans || _tokMode || call.A.Length == 0 || !IsRef(call.A[0])) return null;
+        if (_tokMode || call.A.Length == 0 || !IsRef(call.A[0])) return null;
         if (!ElementArithmetic(callee, callee) || callee.Signature[0] is not ByRefType { ParameterType: var et } || Kinds.Of(et) != VK.Ref) return null;
-        return addrOf(call.A[0]) is { } inner ? s_rootSpansBreak ? inner : BlockKeys(inner, ForwardMove(callee, call)) : null;
+        return addrOf(call.A[0]) is { } inner ? BlockKeys(inner, ForwardMove(callee, call)) : null;
     }
-
-    static readonly bool s_noForwardSiblings = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_SIBLINGS") == "1";
 
     /// <summary>An element move that can only go forward from its ref: Unsafe.Add or AddByteOffset whose ref is a span's start
     /// (a load of Span&lt;T&gt;._reference or ReadOnlySpan&lt;T&gt;._reference: a span's index and its slices' starts are unsigned, never
     /// below the start), or whose offset is a constant of 0 or more. Subtract, a negative or unknown offset from any other ref: not
-    /// forward. IL2NATIVE_NO_FORWARD_SIBLINGS=1: never forward (the full set of same-typed fields, the rule before).</summary>
+    /// forward.</summary>
     static bool ForwardMove(MethodDesc callee, Node call)
     {
-        if (s_noForwardSiblings || callee.GetName() is not ("Add" or "AddByteOffset") || call.A.Length != 2) return false;
+        if (callee.GetName() is not ("Add" or "AddByteOffset") || call.A.Length != 2) return false;
         if (call.A[0] is { Op: Opc.LdFld, X: FieldDesc rf } && rf.GetName() == "_reference" && rf.OwningType is MetadataType st
             && st.GetName() is "Span`1" or "ReadOnlySpan`1" && st.GetNamespace() == "System") return true;
         var off = call.A[1];
@@ -156,16 +146,12 @@ public sealed partial class ProgramSolution
     /// argument. Any other failure of the layout is the layout's error and is not caught.</summary>
     static int OffsetOrMinus(FieldDesc f) => f.Offset is var o && o.IsIndeterminate ? -1 : o.AsInt;
 
-    static readonly bool s_noEscapeSiblings = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ESCAPE_SIBLINGS") == "1";
-
     /// <summary>The keys that escape with an escaping address set: with each reference-typed field or static, the owner's other
     /// fields of the same type and staticness. Element arithmetic the solve does not follow, from one field's address, reaches
     /// them (a span made over the first of a struct's same-typed fields: CoreLib's TwoObjects, CreateReadOnlySpan(ref two.Arg0, 2)),
-    /// so their memory is read and written through the Slot keys as well. A larger escape set: sound. IL2NATIVE_NO_ESCAPE_SIBLINGS=1:
-    /// the named keys alone, the rule before.</summary>
+    /// so their memory is read and written through the Slot keys as well. A larger escape set: sound.</summary>
     internal IdSet EscapeSiblings(IdSet keys)
     {
-        if (s_noEscapeSiblings || s_noRootSpans) return keys;
         List<int>? more = null;
         foreach (int k in keys.Items)
         {
@@ -184,7 +170,7 @@ public sealed partial class ProgramSolution
     /// result (a thunk's result), from the thunks the records keep (see the file's header). Null: not such a call, or unknown.</summary>
     internal IdSet? ReflectionInvokeResult(MethodDesc callee, Node call)
     {
-        if (s_noRootReflect || _tokMode || _ts is not { } st || _curMethod is not { } m || !TypeSetsSolving) return null;
+        if (_tokMode || _ts is not { } st || _curMethod is not { } m || !TypeSetsSolving) return null;
         if (IsBorrowObject(callee) && m.OwningType is MetadataType mo && mo.GetName() == "Meta" && mo.GetNamespace() == "Il2Native.Runtime" && m.GetName() == "ArgsFrom")
             return Join(ThunkArgumentBoxes(), ReadKey(st, MemKey.Elem(_all![0].Context.GetWellKnownType(WellKnownType.Object)), null, m));
         if (callee.GetName() == "Invoke" && callee.Signature.IsStatic && callee.Signature.Length == 3 && callee.OwningType is MetadataType ti && ti.GetName() == "TypeInfo" && ti.GetNamespace() == "Il2Native.Runtime")
@@ -266,7 +252,7 @@ public sealed partial class ProgramSolution
         RootsBegin();
         if (_dlgOnly != null) return _dlgOnly;
         _dlgOnly = new(); _dlgBy = new();
-        _dlgOff = s_noRootDelegates ? "switched off" : _tokMode ? "the token solve" : s_noDelegateModel ? "no delegate model" : _dlgDynamic ? "a delegate is made dynamically" : null;
+        _dlgOff = _tokMode ? "the token solve" : s_noDelegateModel ? "no delegate model" : _dlgDynamic ? "a delegate is made dynamically" : null;
         if (_dlgOff == null)
             foreach (var m in Methods.Items)
             {
@@ -316,7 +302,7 @@ public sealed partial class ProgramSolution
     /// into a closed delegate's parameter 0 (see the file's header). Called by TypeSets.cs's Sinks for every call and newobj.</summary>
     internal void DelegateParamWrites(MethodDesc caller, Node n, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {
-        if (s_noRootDelegates || _tokMode || _ts is not { } st || n.X is not MethodDesc cm || !cm.OwningType.IsDelegate) return;
+        if (_tokMode || _ts is not { } st || n.X is not MethodDesc cm || !cm.OwningType.IsDelegate) return;
         var only = DelegateOnly();
         if (only.Count == 0) return;
         if (n.Op == Opc.NewObj)

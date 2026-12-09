@@ -67,22 +67,15 @@ public interface IThreadFacts
 /// </list>
 /// <para>[ThreadStatic] statics and the runtime's [Intrinsic] statics are each thread's own and never roots. Without
 /// solved type sets (the first round) every object may be shared. Context-insensitive and by type (6.3's allocation
-/// sites with context are a refinement this does not make yet). IL2NATIVE_NO_THREAD_ESCAPE=1: every object may be shared
-/// (the threaded build's conservative start).</para></summary>
+/// sites with context are a refinement this does not make yet).</para></summary>
 public sealed class ThreadEscape : IThreadFacts
 {
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREAD_ESCAPE") == "1";
-    static readonly bool s_noFreshTakes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH_TAKES") == "1";
-    static readonly bool s_noEmpty = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EMPTY_ARRAY_STATICS") == "1";
-    static readonly bool s_noImmortalEmpty = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMMORTAL_EMPTY") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREADS_TRACE") == "1";
 
     /// <summary>Every object may be shared and every static is a worker's (no precision).</summary>
     public readonly bool All;
     readonly HashSet<TypeDesc> _shared = [];
     readonly HashSet<FieldDesc> _workerStatics = [];
-    /// <summary>Types shared for their counts only (the empty array a static readonly holds): their elements are not.</summary>
-    readonly HashSet<TypeDesc> _open = [];
     /// <summary>The struct types (by definition) that sit in a slot of a shared container or a worker's static.</summary>
     readonly HashSet<TypeDesc> _sharedStructs = [];
     HashSet<FieldDesc>? _workerStaticDefs;
@@ -111,7 +104,7 @@ public sealed class ThreadEscape : IThreadFacts
         _sol = sol;
         _constructed = sol.Threaded ? sol.Constructed.ToArray() : [];
         if (!sol.Threaded) return;
-        if (s_off || !sol.TypeSetsSolved) { All = true; Trace(s_off ? "off (IL2NATIVE_NO_THREAD_ESCAPE=1)" : "no type sets yet: every object may be shared"); return; }
+        if (!sol.TypeSetsSolved) { All = true; Trace("no type sets yet: every object may be shared"); return; }
         All = !Solve();
     }
 
@@ -197,15 +190,13 @@ public sealed class ThreadEscape : IThreadFacts
     /// (lowering's Place: the locked load and store of its fields, an address of one) it is what its tokens say.</summary>
     bool ImmortalInstanceToken(int t) => _sol.IsImmortalInstanceType(_sol.TokenType(t));
 
-    static readonly bool s_noImmortalLiterals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMMORTAL_LITERALS") == "1";
     HashSet<int>? _immortal;
 
     /// <summary>A string literal's token (SiteTokens' literal tokens: one per literal text, made only by ldstr, so no built string
     /// holds it): the object is immortal (count -1, which EmitRetainPlain and ReleasePlain leave alone), so a plain count of it is
-    /// exact on any thread, and a string has no reference slot a place could write. IL2NATIVE_NO_IMMORTAL_LITERALS=1: none.</summary>
+    /// exact on any thread, and a string has no reference slot a place could write.</summary>
     bool ImmortalToken(int t)
     {
-        if (s_noImmortalLiterals) return false;
         var set = LazyInitializer.EnsureInitialized(ref _immortal, () => new HashSet<int>(_sol.LiteralTokenIds()));
         return set.Contains(t);
     }
@@ -261,7 +252,7 @@ public sealed class ThreadEscape : IThreadFacts
             case KeyKind.Field:
             {
                 var def = ((FieldDesc)k.Target!).OwningType.GetTypeDefinition();
-                if (def.IsValueType) return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def) || (!s_noEmbeddedStructs && EmbeddedShared().Contains(def));
+                if (def.IsValueType) return _sharedStructs.Contains(def) || _shared.Any(t => t.IsValueType && t.GetTypeDefinition() == def) || EmbeddedShared().Contains(def);
                 foreach (var t in _shared)
                     for (var c = t; c != null; c = c.BaseType)
                         if (c.GetTypeDefinition() == def) return true;
@@ -282,7 +273,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// shared class, of a shared array's struct elements, of a shared struct, and so on down (ConcurrentQueueSegment's
     /// PaddedHeadAndTail: ints only, so never a shared struct for the counts, but its Head is the word every dequeuer's
     /// Interlocked.CompareExchange races on: a plain compare-exchange there took items twice, t601). For KeyMayBeShared, the
-    /// address of a field. IL2NATIVE_NO_EMBEDDED_SHARED_STRUCTS=1: the shared structs alone, as before.</summary>
+    /// address of a field.</summary>
     HashSet<TypeDesc> EmbeddedShared()
     {
         if (_embeddedShared is { } done) return done;
@@ -304,7 +295,6 @@ public sealed class ThreadEscape : IThreadFacts
         return _embeddedShared = r;
     }
     HashSet<TypeDesc>? _embeddedShared;
-    static readonly bool s_noEmbeddedStructs = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_EMBEDDED_SHARED_STRUCTS") == "1";
 
     /// <summary>The static may be read or stored by a worker thread.</summary>
     public bool WorkerStatic(FieldDesc f) => _sol.Threaded && (All || Il2Native.IL.Types.IlContext.CanonEnabled && f.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || _workerStatics.Contains(f)); // (the statics of shared canonical code are those of every instance a worker may reach: always shared)
@@ -423,11 +413,11 @@ public sealed class ThreadEscape : IThreadFacts
                     foreach (var f in s.StaticsRead) if (!IsThreadLocalStatic(f)) _workerStatics.Add(f);
 
             // the shared types: the roots, then what their slots hold
-            _shared.Clear(); _open.Clear(); _sharedStructs.Clear(); _workerStaticDefs = null; _embeddedShared = null;
+            _shared.Clear(); _sharedStructs.Clear(); _workerStaticDefs = null; _embeddedShared = null;
             saturated = false;
             var work = new Queue<TypeDesc>();
             string via = "root";
-            void Share(TypeDesc t) { if (_shared.Add(t) || _open.Remove(t)) { work.Enqueue(t); if (s_trace) _why[t] = via; } }
+            void Share(TypeDesc t) { if (_shared.Add(t)) { work.Enqueue(t); if (s_trace) _why[t] = via; } }
             void ShareAll(IEnumerable<TypeDesc>? exact, TypeDesc declared)
             {
                 if (exact == null)
@@ -477,9 +467,6 @@ public sealed class ThreadEscape : IThreadFacts
                 {
                     // (immortal in the threaded build: its count word is never written, so every thread may count it plainly and
                     // its type is not shared for that; ImmortalEmptyStatic, the store's lowering)
-                    if (!s_noImmortalEmpty) continue;
-                    // (the one empty array a static readonly holds: counted by every thread, but it has no elements to share)
-                    foreach (var t in _sol.FieldHolds(f) ?? Cone(f.FieldType)) if (_shared.Add(t)) { _open.Add(t); if (s_trace) _why[t] = "empty array of " + f; }
                     continue;
                 }
                 if (Kinds.Of(f.FieldType) == VK.Ref) ShareField(f);
@@ -570,7 +557,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// statics a worker touches), then what the slots of a shared object hold, by the token solve's sets. The worker methods, the
     /// worker statics and the delegate sites a worker invokes are the type-level fixed point's (it shares at least what this does, so
     /// they are a superset). When it is done the shared types are those with a shared token: a refinement of the type-level answer,
-    /// which the field and element queries use. IL2NATIVE_NO_SITE_TOKENS=1: the type-level answer.</summary>
+    /// which the field and element queries use.</summary>
     void SolveTokens(TypeDesc? thread, List<TypeDesc> takes, List<Site> sites, HashSet<int> invokable)
     {
         var swTokens = System.Diagnostics.Stopwatch.StartNew();
@@ -644,13 +631,8 @@ public sealed class ThreadEscape : IThreadFacts
         foreach (var f in _workerStatics)
         {
             if (f.IsLiteral || f.HasRva || !Kinds.Counted(f.FieldType)) continue;
-            if (Kinds.Of(f.FieldType) == VK.Ref && EmptyArrayStatic(f))
-            {
-                if (!s_noImmortalEmpty) continue;
-                // (counted by every thread, but with no elements to share: its tokens are shared for their counts only)
-                foreach (int c in _sol.TokFieldHolds(f)?.Items.ToArray() ?? _sol.TokenCone(f.FieldType)) cls.TryAdd(c, ThreadClass.Shared);
-                continue;
-            }
+            // (an empty array static readonly: immortal, counted by every thread, with no elements to share: not a root)
+            if (Kinds.Of(f.FieldType) == VK.Ref && EmptyArrayStatic(f)) continue;
             cause = "worker static " + f;
             if (Kinds.Of(f.FieldType) == VK.Ref) ShareSet(_sol.TokFieldHolds(f), f.FieldType, f);
             else ShareStruct(f.FieldType);
@@ -856,10 +838,10 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>Lock elision's whole-program condition (Lower/MonitorElision.cs): the lock argument of the
     /// Rt.LocalLock site (an inlined copy resolved to its origin, so every copy of a site and the site itself answer alike, whether or
     /// not a call is inlined) has a token set, and every token of it is monitor-local (<see cref="MonitorLocalTokens"/>).
-    /// IL2NATIVE_NO_MONITOR_LOCAL=1: false everywhere.</summary>
+    /// </summary>
     public bool MonitorLocal(MethodDesc m, Node lockArg)
     {
-        if (!_sol.Threaded || All || s_noMonitorLocal) return false;
+        if (!_sol.Threaded || All) return false;
         var ml = MonitorLocalTokens();
         if (ml == null) return false;
         var (om, on) = Origin(m, lockArg);
@@ -868,7 +850,6 @@ public sealed class ThreadEscape : IThreadFacts
         return true;
     }
 
-    static readonly bool s_noMonitorLocal = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MONITOR_LOCAL") == "1";
     static readonly bool s_monitorWhy = Environment.GetEnvironmentVariable("IL2NATIVE_MONITOR_LOCAL_WHY") == "1";
     readonly object _monitorGate = new();
     HashSet<int>? _monitorLocal;
@@ -923,7 +904,7 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>For the tests: whether some allocation site of the program's class (by definition) makes a monitor-local token.</summary>
     public bool MonitorLocalReport(TypeDesc def)
     {
-        if (!_sol.Threaded || All || s_noMonitorLocal || MonitorLocalTokens() is not { } ml) return false;
+        if (!_sol.Threaded || All || MonitorLocalTokens() is not { } ml) return false;
         var (_, ids) = _sol.SiteTokensOfDefinition(def);
         foreach (int t in ids) if (ml.Contains(t)) return true;
         return false;
@@ -984,16 +965,14 @@ public sealed class ThreadEscape : IThreadFacts
 
     /// <summary>The static holds the one empty array its type's static constructor makes (List's, Dictionary's, Array.Empty's):
     /// the threaded build makes that array immortal (count -1) where it stores it, so counting it takes no lock or atomic
-    /// instruction on any thread. IL2NATIVE_NO_IMMORTAL_EMPTY=1: its type is shared for counts instead.</summary>
-    public bool ImmortalEmptyStatic(FieldDesc f) => _sol.Threaded && !s_noImmortalEmpty && EmptyArrayStatic(f);
+    /// instruction on any thread.</summary>
+    public bool ImmortalEmptyStatic(FieldDesc f) => _sol.Threaded && EmptyArrayStatic(f);
 
     /// <summary>A static readonly array whose every store, in its type's static constructor, is a new array of length 0
-    /// (Array.Empty's, List's and Dictionary's shared empty arrays): the object has no element another thread could reach.
-    /// IL2NATIVE_NO_EMPTY_ARRAY_STATICS=1: off.</summary>
+    /// (Array.Empty's, List's and Dictionary's shared empty arrays): the object has no element another thread could reach.</summary>
     public bool EmptyArrayStatic(FieldDesc f)
     {
-        if (s_noEmpty) return false;
-        f = f.GetTypicalFieldDefinition();
+        f =f.GetTypicalFieldDefinition();
         if (_emptyArrayStatic.TryGetValue(f, out var r)) return r;
         r = false;
         try
@@ -1042,10 +1021,9 @@ public sealed class ThreadEscape : IThreadFacts
 
     /// <summary>Every Rt.Take of the method is of a fresh allocation (the argument is a call of Rt.Alloc*: AllocString,
     /// AllocArray, AllocObject): no other thread has its address. Only a Take of an address that came from elsewhere (a
-    /// thread's start) makes the type shared. IL2NATIVE_NO_FRESH_TAKES=1: every Take is a root.</summary>
+    /// thread's start) makes the type shared.</summary>
     bool FreshTakes(MethodDesc m, MethodDesc take)
     {
-        if (s_noFreshTakes) return false;
         try
         {
             var body = _sol.HeldBody(m) ?? _sol.BodyOf(m);
