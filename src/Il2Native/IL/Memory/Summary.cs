@@ -370,13 +370,13 @@ public sealed class MethodSummary
                             {
                                 if (n.A.Length > 0 && AddressKey(n.A[0]) is { } ak) { Stores.Add(ak); if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m); }
                                 else { _unaddressed.Add(m); IntrinsicsByAddress.Remove(m); }
-                                if (n.A.Length > 0 && !Borrows.NoProvenance) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
+                                if (n.A.Length > 0) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
                             }
                             else if (IntrinsicSignatures.IsRawBlockWrite(m) || IntrinsicSignatures.IsBlockWrite(m))
                             {
                                 // (a block move or fill of memory that holds no reference (Buffer.Memmove<char>: `Unsafe.As<char, byte>(ref destination)`):
                                 // it writes what the ref names and no reference, so the summary says that, not every key)
-                                if (IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && !Borrows.NoProvenance && !Borrows.NoRawBlock && WritesNoReferences(n.A[0]))
+                                if (IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && WritesNoReferences(n.A[0]))
                                 {
                                     foreach (var pk in WrittenKeys(n.A[0])) Stores.Add(pk);
                                     if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
@@ -456,7 +456,7 @@ public sealed class MethodSummary
                     case Opc.StFld when n.X is FieldDesc f:
                         Stores.Add(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f));
                         // (a field of a struct reached through a ref a reinterpreting call made: the location of the original ref)
-                        if (n.A.Length > 0 && n.A[0].Kind != VK.Ref && !Borrows.NoProvenance) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
+                        if (n.A.Length > 0 && n.A[0].Kind != VK.Ref) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
                         break;
                     case Opc.StElem:
                         Stores.Add(n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A[2].Type ?? body.Method.Context.GetWellKnownType(WellKnownType.Object)));
@@ -618,7 +618,7 @@ public sealed class MethodSummary
     /// address names that key; any other ref T names every slot of type T; a raw pointer names anything).</summary>
     void AddressStore(Body body, Node addr, TypeDesc? stored)
     {
-        if (!Borrows.NoProvenance) foreach (var k in Provenance(addr)) Stores.Add(k);
+        foreach (var k in Provenance(addr)) Stores.Add(k);
         switch (addr.Op)
         {
             case Opc.LdFldA when addr.X is FieldDesc f: Stores.Add(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f)); return;

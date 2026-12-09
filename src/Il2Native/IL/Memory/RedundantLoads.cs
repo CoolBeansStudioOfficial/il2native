@@ -125,7 +125,7 @@ public static class RedundantLoads
                     case Opc.Call when s_break && n.X is MethodDesc { IsIntrinsic: false } bk && !IntrinsicSignatures.Known(bk):
                         break;
                     case Opc.Call or Opc.NewObj or Opc.CallI:
-                        if (n.Op == Opc.Call && n.X is MethodDesc bm && !Borrows.NoRawBlock && IntrinsicSignatures.IsRawBlockWrite(bm) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
+                        if (n.Op == Opc.Call && n.X is MethodDesc bm && IntrinsicSignatures.IsRawBlockWrite(bm) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
                         { foreach (var pk in MethodSummary.WrittenKeys(n.A[0])) Kill(pk); break; }
                         if (n.Op == Opc.Call && n.X is MethodDesc cm && (intrinsics.Contains(cm) || IntrinsicSignatures.Known(cm))) { KillAll(); break; }
                         KillSet(pb.CallEffects(n, true, ctx.Method));

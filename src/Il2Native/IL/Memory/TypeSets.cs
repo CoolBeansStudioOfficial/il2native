@@ -2007,7 +2007,7 @@ public sealed partial class ProgramSolution
                 var fieldRead = ReadSite(st, FKey(f), n.A.Length > 0 ? n.A[0] : null, of, m) is { } sr ? Filter(sr.Value, n.Type) : ReadKey(st, FKey(f), n.Type, m);
                 // (a field read through an address a reinterpreting call made, `Unsafe.As<T, VolatileObject>(ref location).Value`: the field named is the helper's, the memory
                 // is the ref's, so what is read is also what the location it names holds, the stores' own provenance)
-                if (fieldRead != null && n.A.Length > 0 && n.A[0].Kind != VK.Ref && n.Kind == VK.Ref && !Borrows.NoProvenance)
+                if (fieldRead != null && n.A.Length > 0 && n.A[0].Kind != VK.Ref && n.Kind == VK.Ref)
                     foreach (var pk in MethodSummary.Provenance(n.A[0]))
                     {
                         fieldRead = Join(fieldRead, ReadKey(st, pk, n.Type, m));

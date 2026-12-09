@@ -46,68 +46,10 @@ public sealed class BorrowFacts
 /// <para>Otherwise every member flips to Owned (one Retain at its definition). A path is at most three steps; anything
 /// else is generic and Owned (Lobster's generic borrow is unsound). A Guaranteed value's interval includes every call
 /// it is an argument of, so a Guaranteed argument never needs a KeepAlive.</para>
-/// <para>Switches: IL2NATIVE_NO_SPEC_BORROWS (all), IL2NATIVE_NO_FIELD_BORROWS, IL2NATIVE_NO_ELEM_BORROWS,
-/// IL2NATIVE_NO_STATIC_BORROWS, IL2NATIVE_NO_VAR_BORROWS, IL2NATIVE_NO_LOCAL_BORROWS (phi groups), IL2NATIVE_NO_INIT_ONLY,
-/// IL2NATIVE_NO_SELF_STORES; the break twins IL2NATIVE_SPEC_BORROWS_BREAK (proof 1 ignores the body's own stores),
-/// IL2NATIVE_INIT_ONLY_BREAK (every field init-only), IL2NATIVE_SELF_STORES_BREAK (every store a self-store).
-/// IL2NATIVE_BORROW_STATS=1: counts per program on stderr at exit; IL2NATIVE_BORROW_TRACE=1: each flip.</para></summary>
+/// <para>IL2NATIVE_BORROW_STATS=1: counts per program on stderr at exit; IL2NATIVE_BORROW_TRACE=1: each flip.</para></summary>
 public static class Borrows
 {
     static bool Env(string n) => Environment.GetEnvironmentVariable(n) == "1";
-    internal static readonly bool NoSpec = Env("IL2NATIVE_NO_SPEC_BORROWS");
-    internal static readonly bool NoField = Env("IL2NATIVE_NO_FIELD_BORROWS");
-    internal static readonly bool NoElem = Env("IL2NATIVE_NO_ELEM_BORROWS");
-    internal static readonly bool NoStatic = Env("IL2NATIVE_NO_STATIC_BORROWS");
-    internal static readonly bool NoVar = Env("IL2NATIVE_NO_VAR_BORROWS");
-    internal static readonly bool NoThreadBorrows = Env("IL2NATIVE_NO_THREAD_BORROWS");
-    /// <summary>IL2NATIVE_NO_TOKEN_BORROWS=1: proof 2 asks only the type-level KeyMayBeShared, not the containers' tokens
-    /// (Analyzer.ContainersLocal).</summary>
-    internal static readonly bool NoTokenBorrows = Env("IL2NATIVE_NO_TOKEN_BORROWS");
-    /// <summary>IL2NATIVE_NO_STRUCT_FIELD_BORROWS=1: a reference read out of a field of a struct variable whose address is
-    /// taken (a List's enumerator's _current) is counted, as before.</summary>
-    internal static readonly bool NoStructField = Env("IL2NATIVE_NO_STRUCT_FIELD_BORROWS");
-    /// <summary>IL2NATIVE_NO_ROOT_EXTEND=1: a borrow whose root value is not live over the borrow's whole interval is counted (as before); otherwise the plan keeps the root alive to the borrow's last use (Plan.Keep) and the borrow holds.</summary>
-    internal static readonly bool NoRootExtend = Env("IL2NATIVE_NO_ROOT_EXTEND");
-    internal static readonly bool NoLocal = Env("IL2NATIVE_NO_LOCAL_BORROWS");
-    internal static readonly bool NoInitOnly = Env("IL2NATIVE_NO_INIT_ONLY");
-    internal static readonly bool NoCctorStatics = Env("IL2NATIVE_NO_CCTOR_STATICS");
-    internal static readonly bool NoSelfStores = Env("IL2NATIVE_NO_SELF_STORES");
-    /// <summary>IL2NATIVE_NO_PROVENANCE=1: a store through a reinterpreted ref names only its own shape's key, as before.</summary>
-    internal static readonly bool NoProvenance = Env("IL2NATIVE_NO_PROVENANCE");
-    /// <summary>IL2NATIVE_NO_STRICT_BORROWS=1: a reference read out of a field of a struct a ref argument names is counted, as before.</summary>
-    internal static readonly bool NoStrictBorrows = Env("IL2NATIVE_NO_STRICT_BORROWS");
-    /// <summary>IL2NATIVE_NO_RAW_BLOCK_EFFECTS=1: a byte block move (SpanHelpers.Memmove, memset) is Wild again, whatever it writes over.</summary>
-    internal static readonly bool NoRawBlock = Env("IL2NATIVE_NO_RAW_BLOCK_EFFECTS");
-    internal static readonly bool NoReturnMods = Env("IL2NATIVE_NO_RETURN_MODS");
-    /// <summary>IL2NATIVE_NO_REF_LOCAL_BORROWS=1: a reference read through a field's or an element's address is generic (counted), as before.</summary>
-    internal static readonly bool NoRefLocal = Env("IL2NATIVE_NO_REF_LOCAL_BORROWS");
-    /// <summary>IL2NATIVE_NO_RESULT_PATHS=1: a getter's borrowed result with steps is counted at the call, as before.</summary>
-    internal static readonly bool NoResultPaths = Env("IL2NATIVE_NO_RESULT_PATHS");
-    /// <summary>IL2NATIVE_STRUCT_FIELD_BORROWS_BREAK / _REF_LOCAL_BORROWS_BREAK / _RESULT_PATHS_BREAK=1 (SPEC 7 twins, the rule
-    /// broken): such a borrow names no key, so no store ends it (f72_foreach_borrow, f579_paths_for_generic fail).</summary>
-    internal static readonly bool BreakStructField = Env("IL2NATIVE_STRUCT_FIELD_BORROWS_BREAK");
-    internal static readonly bool BreakRefLocal = Env("IL2NATIVE_REF_LOCAL_BORROWS_BREAK");
-    internal static readonly bool BreakResultPaths = Env("IL2NATIVE_RESULT_PATHS_BREAK");
-    internal static readonly bool BreakSpec = Env("IL2NATIVE_SPEC_BORROWS_BREAK");
-    internal static readonly bool BreakInitOnly = Env("IL2NATIVE_INIT_ONLY_BREAK");
-    internal static readonly bool BreakSelfStores = Env("IL2NATIVE_SELF_STORES_BREAK");
-    /// <summary>IL2NATIVE_FIELD_BORROWS_BREAK / _ELEM_ / _STATIC_ / _VAR_BORROWS_BREAK=1 (test switches, the rule broken): proof 1
-    /// ignores the body's stores to a key of that kind (a field, an element, a static, a frame variable).</summary>
-    internal static readonly bool BreakField = Env("IL2NATIVE_FIELD_BORROWS_BREAK");
-    /// <summary>IL2NATIVE_CCTOR_STATICS_BREAK=1 (test switch, the rule broken): every static is taken as written only by its own type's
-    /// static constructor (its key needs no write check).</summary>
-    internal static readonly bool BreakCctorStatics = Env("IL2NATIVE_CCTOR_STATICS_BREAK");
-    /// <summary>IL2NATIVE_ROOT_EXTEND_BREAK=1 (test switch, the rule broken): a use of a borrow does not keep its root value alive
-    /// (Plan.KeepInto).</summary>
-    internal static readonly bool BreakRootExtend = Env("IL2NATIVE_ROOT_EXTEND_BREAK");
-    internal static readonly bool BreakElem = Env("IL2NATIVE_ELEM_BORROWS_BREAK");
-    internal static readonly bool BreakStatic = Env("IL2NATIVE_STATIC_BORROWS_BREAK");
-    internal static readonly bool BreakVar = Env("IL2NATIVE_VAR_BORROWS_BREAK");
-    /// <summary>IL2NATIVE_NO_PATH_ALIAS=1: proof 1 decides by key types alone (the type-based test), paths of three steps; else, once
-    /// OwnerFacts is solved, a store or call the type test flags breaks a borrow only if OwnerFacts.Conflicts agrees.
-    /// IL2NATIVE_PATH_ALIAS_BREAK=1: the break twin, every store or call the alias test is asked about clears (the tests must fail).</summary>
-    internal static readonly bool NoPathAlias = Env("IL2NATIVE_NO_PATH_ALIAS");
-    internal static readonly bool BreakPathAlias = Env("IL2NATIVE_PATH_ALIAS_BREAK");
     /// <summary>IL2NATIVE_BORROW_STATS=1: the program's counts (loads, borrowed, flips by reason) on stderr at exit.</summary>
     public static readonly bool Stats = Env("IL2NATIVE_BORROW_STATS");
     internal static readonly bool Trace = Env("IL2NATIVE_BORROW_TRACE");
@@ -261,7 +203,7 @@ sealed class Analyzer
     {
         var esc = _ctx.Solution.ThreadEscape;
         if (g.Path.Root == RootKind.Static && esc.KeyMayBeShared(_ctx.Solution.Keys[g.Path.Index])) return true;
-        if (!Borrows.NoTokenBorrows && ContainersLocal(g, esc)) return false;
+        if (ContainersLocal(g, esc)) return false;
         foreach (var k in keys) if (k.Kind != KeyKind.Var && esc.KeyMayBeShared(k)) return true;
         return false;
     }
@@ -322,7 +264,7 @@ sealed class Analyzer
         _ctx = ctx; _body = ctx.Body; _info = info; _decide = decide && info != null;
         _pb = ProgramBorrows.Of(ctx.Solution);
         _owners = OwnerFacts.Of(ctx.Solution);
-        _paths = !Borrows.NoPathAlias && (!_owners.IsTop || Borrows.BreakPathAlias);
+        _paths = !_owners.IsTop;
         _intrinsics = ctx.Summary is { } s ? [.. s.Intrinsics] : [];
     }
 
@@ -441,7 +383,6 @@ sealed class Analyzer
     {
         if (n.Kind != VK.Ref) return PInfo.None;
         if (n.Op is Opc.LdNull or Opc.LdStr) return PInfo.Trivial;
-        if (Borrows.NoSpec) return RootOf(n);
         switch (n.Op)
         {
             case Opc.Arg:
@@ -453,7 +394,7 @@ sealed class Analyzer
             }
             case Opc.LdSFld when n.X is FieldDesc sf:
             {
-                if (Borrows.NoStatic || sf.IsThreadStatic) return RootOf(n);
+                if (sf.IsThreadStatic) return RootOf(n);
                 var key = MemKey.Static(sf);
                 int id = _pb.Id(key);
                 return Member(NewGroup(n, new BorrowPath(RootKind.Static, id), [key], null));
@@ -461,24 +402,24 @@ sealed class Analyzer
             case Opc.VarLd:
             {
                 int slot = (int)n.I;
-                if (Borrows.NoVar || _addressTakenVars.Contains(slot) || _filterWrittenVars.Contains(slot)) return RootOf(n);
+                if (_addressTakenVars.Contains(slot) || _filterWrittenVars.Contains(slot)) return RootOf(n);
                 return Member(NewGroup(n, new BorrowPath(RootKind.Var, slot), [MemKey.Var(slot)], null));
             }
-            case Opc.LdFld when n.X is FieldDesc sf2 && !sf2.IsStatic && n.A.Length > 0 && n.A[0].Op == Opc.LocA && !Borrows.NoStructField && !Borrows.NoField && !Borrows.NoVar:
+            case Opc.LdFld when n.X is FieldDesc sf2 && !sf2.IsStatic && n.A.Length > 0 && n.A[0].Op == Opc.LocA:
             {
                 // (a field of a struct variable in the frame: the variable holds the count, and the borrow lasts until the
                 // variable or the field is written; a call that takes the variable's address writes the field's key)
                 int slot = (int)n.A[0].I;
                 if (_filterWrittenVars.Contains(slot) || slot >= _body.Vars.Count || _body.Vars[slot].ArgIndex >= 0) return RootOf(n);
-                if (!Borrows.BreakStructField && !IsolatedVar(slot)) return RootOf(n);
+                if (!IsolatedVar(slot)) return RootOf(n);
                 var key = MemKey.Field(sf2);
                 var path = new BorrowPath(RootKind.Var, slot, [new PathStep(_pb.Id(key), false)]);
-                var fg = NewGroup(n, path, Borrows.BreakStructField ? [] : [MemKey.Var(slot)], null);
-                if (!Borrows.BreakStructField) fg.FieldVar = slot;
+                var fg = NewGroup(n, path, [MemKey.Var(slot)], null);
+                fg.FieldVar = slot;
                 return Member(fg);
             }
             case Opc.LdFld when n.X is FieldDesc pf && !pf.IsStatic && n.A.Length > 0 && n.A[0] is { Op: Opc.Arg, Kind: VK.Ptr, Type: ByRefType { ParameterType.IsValueType: true } } pa
-                && !Borrows.NoStrictBorrows && !Borrows.NoField && !_ctx.Threaded:
+                && !_ctx.Threaded:
             {
                 var pkey = MemKey.Field(pf);
                 var ppath = new BorrowPath(RootKind.Arg, (int)pa.I, [new PathStep(_pb.Id(pkey), false)]);
@@ -487,23 +428,19 @@ sealed class Analyzer
                 return Member(sg);
             }
             case Opc.LdFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref:
-                if (Borrows.NoField) return RootOf(n);
                 return Step(n, n.A[0], MemKey.Field(f), false);
             case Opc.LdElem when n.A.Length > 0 && n.A[0].Kind == VK.Ref && n.A[0].Type is ArrayType { IsSzArray: true } at:
-                if (Borrows.NoElem) return RootOf(n);
                 return Step(n, n.A[0], MemKey.Elem(at.ElementType), true);
             // (a load through the address of a field or an element, a `ref` local: `ref Entry e = ref entries[i]; ... e.key`: the slot a
-            // field or element load reads: ref-local forwarding. IL2NATIVE_NO_REF_LOCAL_BORROWS=1: generic, as before)
-            case Opc.LdInd when !Borrows.NoRefLocal && n.A.Length == 1 && n.A[0] is { Op: Opc.LdFldA, X: FieldDesc { IsStatic: false } af } fa
+            // field or element load reads: ref-local forwarding)
+            case Opc.LdInd when n.A.Length == 1 && n.A[0] is { Op: Opc.LdFldA, X: FieldDesc { IsStatic: false } af } fa
                 && fa.A.Length == 1 && fa.A[0].Kind == VK.Ref && !af.FieldType.IsValueType && !af.FieldType.IsPointer && !af.FieldType.IsByRef:
-                if (Borrows.NoField) return RootOf(n);
                 Borrows.Count(Borrows.Stat.RefLocal);
-                return Steps(n, fa.A[0], [(MemKey.Field(af), false)], Borrows.BreakRefLocal);
-            case Opc.LdInd when !Borrows.NoRefLocal && n.A.Length == 1 && n.A[0] is { Op: Opc.LdElemA } ea && ea.A.Length >= 1 && ea.A[0].Kind == VK.Ref
+                return Steps(n, fa.A[0], [(MemKey.Field(af), false)]);
+            case Opc.LdInd when n.A.Length == 1 && n.A[0] is { Op: Opc.LdElemA } ea && ea.A.Length >= 1 && ea.A[0].Kind == VK.Ref
                 && ea.A[0].Type is ArrayType { IsSzArray: true } eat && !eat.ElementType.IsValueType && !eat.ElementType.IsPointer:
-                if (Borrows.NoElem) return RootOf(n);
                 Borrows.Count(Borrows.Stat.RefLocal);
-                return Steps(n, ea.A[0], [(MemKey.Elem(eat.ElementType), true)], Borrows.BreakRefLocal);
+                return Steps(n, ea.A[0], [(MemKey.Elem(eat.ElementType), true)]);
             case Opc.Phi:
                 return Phi(n);
         }
@@ -549,7 +486,7 @@ sealed class Analyzer
     /// <summary>A value read out of <paramref name="baseNode"/> through one or more field or element steps: a load (one step), a load
     /// through a field's or an element's address, or a getter's borrowed result (its callee's path with the argument's path in front:
     /// ResultPath forwarding).</summary>
-    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps, bool keyless = false)
+    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps)
     {
         var b = Info(baseNode);
         BorrowPath? Extend(BorrowPath? p)
@@ -579,7 +516,7 @@ sealed class Analyzer
                 }
                 var gk = new List<MemKey>(pg.Keys.Count + keys.Count);
                 gk.AddRange(pg.Keys); gk.AddRange(keys);
-                var g = NewGroup(n, p, keyless ? [] : gk, pg);
+                var g = NewGroup(n, p, gk, pg);
                 g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 if (pg.Path.Root == RootKind.Val) g.RootNode = pg.RootNode;
                 return Member(g);
@@ -588,7 +525,7 @@ sealed class Analyzer
             {
                 var p = Extend(b.Path);
                 if (p == null) return RootOf(n);
-                var g = NewGroup(n, p, keyless ? [] : keys, null);
+                var g = NewGroup(n, p, keys, null);
                 g.Origin = n; g.OriginBase = baseNode; g.OriginSteps = keys.Count;
                 g.RootNode = baseNode;
                 return Member(g);
@@ -600,10 +537,10 @@ sealed class Analyzer
     /// <summary>A direct call of a getter whose borrowed-return entry gives a path with steps from one of its parameters
     /// (Signatures' ReturnBorrow: <c>get_Current => _current</c>, <c>list[i]</c>): its result is read out of the argument through
     /// those steps, as a load chain would be (the plan keeps it borrowed only where it calls that entry, Plan.Call). A path from a
-    /// whole parameter or a persistent static is the plan's own (Plan.Kinds). IL2NATIVE_NO_RESULT_PATHS=1: counted, as before.</summary>
+    /// whole parameter or a persistent static is the plan's own (Plan.Kinds).</summary>
     PInfo? CallResult(Node n)
     {
-        if (Borrows.NoResultPaths || n.Op != Opc.Call || (CallKind)n.Sub != CallKind.Direct || n.X is not MethodDesc m || n.Kind != VK.Ref) return null;
+        if (n.Op != Opc.Call || (CallKind)n.Sub != CallKind.Direct || n.X is not MethodDesc m || n.Kind != VK.Ref) return null;
         var sol = _ctx.Solution;
         if (!sol.Covers(m) || _intrinsics.Contains(m)) return null;
         if (Signatures.Demand(sol, m).ReturnBorrow is not { Root: RootKind.Arg, Steps.Length: > 0 } rb) return null;
@@ -618,7 +555,7 @@ sealed class Analyzer
             if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return null;
             steps.Add((key, s.Elem));
         }
-        var r = Steps(n, n.A[k], steps, Borrows.BreakResultPaths);
+        var r = Steps(n, n.A[k], steps);
         if (r.Kind == PK.Member) Borrows.Count(Borrows.Stat.ResultPath);
         return r;
     }
@@ -633,7 +570,6 @@ sealed class Analyzer
     /// the phi itself through at most three steps.</summary>
     PInfo Phi(Node p)
     {
-        if (Borrows.NoLocal) return RootOf(p);
         _inProgress.Add(p);
         var infos = p.A.Select(Info).ToList();
         _inProgress.Remove(p);
@@ -772,15 +708,14 @@ sealed class Analyzer
         if (initOnly > 0) Borrows.Count(Borrows.Stat.InitOnlyUse);
         // proof 2: no other thread
         // (a path over memory no other thread can write is as safe as without threads: the keys' containers are
-        // unshared by the thread escape analysis, Memory/Threads.cs. IL2NATIVE_NO_THREAD_BORROWS=1: every path through
-        // memory fails in a threaded build, as before)
-        if (_ctx.Threaded && (Borrows.NoThreadBorrows ? g.Path.Root == RootKind.Static || keys.Any(k => k.Kind != KeyKind.Var) : PathMayBeShared(g, keys)))
+        // unshared by the thread escape analysis, Memory/Threads.cs)
+        if (_ctx.Threaded && PathMayBeShared(g, keys))
         { Fail(g, Borrows.Stat.FlipThread, new BorrowEvidence(KeySet.Empty, false, true)); return; }
         // the root alive
         if (g.Path.Root == RootKind.Val)
         {
             var rootNode = g.RootNode;
-            if (rootNode == null || (Borrows.NoRootExtend || ListSlotPath(g) || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
+            if (rootNode == null || (ListSlotPath(g) || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);
@@ -950,22 +885,20 @@ sealed class Analyzer
         // a static constructor this node may start
         var cc = _pb.CctorEffects(_body.Method, n);
         if (!cc.IsEmpty && alias.Hits(cc)) { Fail(g, Borrows.Stat.FlipCctor, new BorrowEvidence(cc, false, false)); return true; }
-        if (Borrows.BreakSpec) return false;
-        if (wild && (alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
+        if (wild &&(alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
         // (a store through a ref a reinterpreting call made writes the location of the original ref too: Summary.Provenance)
         // (a block write through a typed raw pointer: MethodSummary.TypedBlockKeys)
         if (typed != null)
             foreach (var tk in typed)
                 if (alias.Hits(tk)) { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(new KeySet(_ctx.Solution.Pool.Of(_pb.Id(tk)), false), false, false)); return true; }
-        if (extra != null && !Borrows.NoProvenance)
+        if (extra != null)
             foreach (var ek in extra)
                 if (ek.Kind != KeyKind.Var && alias.Hits(ek)) { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ek)), false), false, false)); return true; }
         if (stored is not { } k) return false;
-        bool self = !Borrows.NoSelfStores && (Borrows.BreakSelfStores || value != null && members.Contains(value) && StoresOwnSlot(n, value, members));
+        bool self = value != null && members.Contains(value) && StoresOwnSlot(n, value, members);
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
         // (another object's slot of the same key: the suffix test of the container's path against the borrow's)
         if (hit && !self && k.Kind != KeyKind.Var && container != null && StoreClears(g, container, k)) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
-        if (hit && k.Kind switch { KeyKind.Field => Borrows.BreakField, KeyKind.Elem => Borrows.BreakElem, KeyKind.Static => Borrows.BreakStatic, KeyKind.Var => Borrows.BreakVar, _ => false }) return false;
         if (hit)
         {
             if (self) Borrows.Count(Borrows.Stat.SelfStore);
@@ -1037,7 +970,6 @@ sealed class Analyzer
     bool StoreClears(Group g, Node container, MemKey k)
     {
         if (!AskPaths(g)) return false;
-        if (Borrows.BreakPathAlias) return true;
         if (Where(container) is not { } c) return false;
         _bo ??= _owners.Body(_ctx);
         return !_owners.Conflicts(new SlotRef(c, _pb.Id(k)), Access(g.Path), _bo, out _);
@@ -1050,7 +982,6 @@ sealed class Analyzer
     bool CallClears(Group g, Node n, AliasSet alias, bool intrinsic)
     {
         if (!AskPaths(g) || intrinsic || n.Op == Opc.CallI || n.X is not MethodDesc) return false;
-        if (Borrows.BreakPathAlias) return true;
         var typed = n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct ? _ctx.Solution.CallTargetsOf(_ctx.Method, n.Id) : null;
         var targets = typed ?? _ctx.Solution.CallTargets(n);
         if (targets.Count == 0) return false;
@@ -1079,7 +1010,7 @@ sealed class Analyzer
     /// <summary>A call's effects on a group: the callees' whole Mods when the group is live into a handler the call's
     /// exception can reach (the callee may write on its way out, and the handler uses the borrow), else only what the
     /// callees may write on the runs that return (ProgramSolution.ReturnMods: a throw helper's work is then none of
-    /// the group's business, since the group is dead if it throws). IL2NATIVE_NO_RETURN_MODS=1: always the whole Mods.</summary>
+    /// the group's business, since the group is dead if it throws).</summary>
     (KeySet Effects, bool Intrinsic) CallEffect(Node n, HashSet<Node> members)
     {
         if (n.Op == Opc.CallI || n.X is not MethodDesc m) return (KeySet.All, false);
@@ -1089,7 +1020,7 @@ sealed class Analyzer
             if (IntrinsicSignatures.WritesThroughFirstRef(m) && n.A.Length > 0 && MethodSummary.AddressKey(n.A[0]) is { } ak)
                 return (new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ak)), false), true);
             // (a block move of memory that holds no reference: what its ref names, and no reference)
-            if (!Borrows.NoProvenance && !Borrows.NoRawBlock && IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
+            if (IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
                 return (new KeySet(_ctx.Solution.Pool.Of(MethodSummary.WrittenKeys(n.A[0]).Select(pk => _pb.Id(pk)).Distinct().ToList()), false), true);
             // (a block copy or fill into the body's stackalloc buffer (nothing) or an array's elements: MethodSummary.RawTargetOf)
             if ((IntrinsicSignatures.IsBlockWrite(m) || IntrinsicSignatures.IsRawBlockWrite(m)) && n.A.Length > 0 && MethodSummary.RawTargetOf(n.A[0]) is { Proven: true } bt)
@@ -1099,7 +1030,7 @@ sealed class Analyzer
                 return (new KeySet(_ctx.Solution.Pool.Of(tk.Select(k => _pb.Id(k)).Distinct().ToList()), false), true);
             return (ProgramSolution.IntrinsicEffects(_ctx.Solution, _ctx.Method, m), true);
         }
-        bool full = Borrows.NoReturnMods || Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));
+        bool full = Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));
         return (_pb.CallEffects(n, full, _ctx.Method), false);
     }
 
@@ -1166,11 +1097,10 @@ sealed class Analyzer
 
     /// <summary>A static only its own type's static constructor stores (ProgramSolution.WrittenOnlyByOwnCctor), read
     /// anywhere but in that constructor: no call or store of this body can write it, so its key needs no write check
-    /// (the object it holds keeps the static's count). IL2NATIVE_NO_CCTOR_STATICS=1: off.</summary>
+    /// (the object it holds keeps the static's count).</summary>
     bool CctorOnlyStatic(MemKey k)
     {
-        if (k.Kind != KeyKind.Static || Borrows.NoCctorStatics || k.Target is not FieldDesc f) return false;
-        if (Borrows.BreakCctorStatics) return true;
+        if (k.Kind != KeyKind.Static || k.Target is not FieldDesc f) return false;
         if (_ctx.Method.IsStaticConstructor && _ctx.Method.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) return false;
         return _ctx.Solution.WrittenOnlyByOwnCctor(f);
     }
@@ -1191,7 +1121,6 @@ sealed class AliasSet(IdSet ids, bool any, Func<MemKey, bool> contains)
 /// keys, destroy effects per type, the static constructors a call may start, FilterMods.</summary>
 sealed class ProgramBorrows
 {
-    static readonly bool s_noEmptyTargets = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EMPTY_TARGETS") == "1";
     static readonly ConditionalWeakTable<ProgramSolution, ProgramBorrows> s_of = new();
     public static ProgramBorrows Of(ProgramSolution s) { lock (s_of) return s_of.GetValue(s, x => new ProgramBorrows(x)); }
 
@@ -1219,8 +1148,7 @@ sealed class ProgramBorrows
         // (__UniversalCanon stands for any type, reference or value)
         if (a == a.Context.UniversalCanonType || b == b.Context.UniversalCanonType) return true;
         if (a.IsValueType || b.IsValueType || a.IsPointer || b.IsPointer || a.IsByRef || b.IsByRef) return false;
-        if (byRef && s_refInvarianceBreak) return false;
-        if (byRef && !s_noRefInvariance) return SameLocationType(a, b) || SameLocationType(b, a) || RefCastTarget(a) || RefCastTarget(b);
+        if (byRef) return SameLocationType(a, b) || SameLocationType(b, a) || RefCastTarget(a) || RefCastTarget(b);
         if (AnyUnsafeAs) return true;
         if (a.IsInterface || b.IsInterface || a.IsObject || b.IsObject || a.IsGenericParameter || b.IsGenericParameter) return true;
         // (a field key's type is its typical definition's: List<T>._items is a T[], which may be any array of references)
@@ -1228,15 +1156,12 @@ sealed class ProgramBorrows
         return a.CanCastTo(b) || b.CanCastTo(a);
     }
 
-    /// <summary>IL2NATIVE_NO_REF_INVARIANCE=1: a write through an address (a slot key) may write any location of a type
-    /// castable to or from its own, as any other key. By default byrefs are invariant (ECMA-335 III.1.8.1.2.2: a ref T
-    /// points at a location declared T): a slot of a reference type aliases only a field or static of that type (or of an
-    /// open type that may be it), unless Unsafe.As reinterprets something as it (RefCastTarget). Array elements keep the
-    /// castability test: covariance and GetArrayDataReference give a ref T into an array of another element type. So Dictionary's _entries (an Entry[]) is not written by the array
-    /// pool's ref Array writes (word_count's FindValue keeper). IL2NATIVE_REF_INVARIANCE_BREAK=1, the break twin (f999):
-    /// a slot aliases nothing of another type, Unsafe.As ignored.</summary>
-    static readonly bool s_noRefInvariance = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REF_INVARIANCE") == "1";
-    static readonly bool s_refInvarianceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_REF_INVARIANCE_BREAK") == "1";
+    /// <summary>A write through an address (a slot key) may write only a location of its own type (byrefs are invariant,
+    /// ECMA-335 III.1.8.1.2.2: a ref T points at a location declared T): a slot of a reference type aliases only a field or
+    /// static of that type (or of an open type that may be it), unless Unsafe.As reinterprets something as it (RefCastTarget).
+    /// Array elements keep the castability test: covariance and GetArrayDataReference give a ref T into an array of another
+    /// element type. So Dictionary's _entries (an Entry[]) is not written by the array pool's ref Array writes (word_count's
+    /// FindValue keeper).</summary>
 
     /// <summary>A location declared <paramref name="decl"/> (open: the typical definition's type, any instantiation of it)
     /// may be one declared <paramref name="t"/>.</summary>
@@ -1320,22 +1245,20 @@ sealed class ProgramBorrows
     public bool InitOnly(MemKey k)
     {
         if (k.Kind != KeyKind.Field) return false;
-        if (Borrows.BreakInitOnly) return true;
-        if (Borrows.NoInitOnly) return false;
         var f = (FieldDesc)k.Target!;
         if (_initOnly.TryGetValue(f, out var r)) return r;
         return _initOnly[f] = ComputeInitOnly(f);
     }
 
     /// <summary>The field is `initonly`, of a class; no code takes its address (the constant propagation's field
-    /// addresses: without it, IL2NATIVE_NO_SCCP, nothing is init-only), reflection cannot set it (no FieldInfo.SetValue
+    /// addresses), reflection cannot set it (no FieldInfo.SetValue
     /// reached), and every store to it is in a constructor of its own type, at most one per constructor, on `this`, in
     /// no loop, in a constructor that does not chain to another of its type that stores it too.</summary>
     bool ComputeInitOnly(FieldDesc f)
     {
         // (a field of a list, `Children = new()`: not declared initonly, but stored by nothing except the constructors of its own
         // type, once each on `this` (the checks below), it never changes once the object is made, as an initonly field never does: a
-        // part list's slot is such a field. IL2NATIVE_NO_INIT_ONLY_LISTS=1: initonly fields only, as before)
+        // part list's slot is such a field)
         if (!(f.IsInitOnly || IsListField(f)) || f.IsStatic || f.OwningType.IsValueType || f.IsThreadStatic) return false;
         _initOnlyOff ??= Reach.ProgramFacts.Off || _s.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
         if (_initOnlyOff == true) return false;
@@ -1356,8 +1279,7 @@ sealed class ProgramBorrows
     }
 
 
-    static readonly bool s_noInitOnlyLists = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INIT_ONLY_LISTS") == "1";
-    internal static bool IsListField(FieldDesc f) => !s_noInitOnlyLists && f.FieldType is MetadataType { IsInterface: false } lt && lt.GetName() == "List`1" && lt.GetNamespace() == "System.Collections.Generic";
+    internal static bool IsListField(FieldDesc f) => f.FieldType is MetadataType { IsInterface: false } lt && lt.GetName() == "List`1" && lt.GetNamespace() == "System.Collections.Generic";
 
     static bool DerivesFrom(TypeDesc? t, string ns, string name)
     {
@@ -1433,9 +1355,8 @@ sealed class ProgramBorrows
         var typed = caller != null && call.Op == Opc.Call && (CallKind)call.Sub != CallKind.Direct ? _s.CallTargetsOf(caller, call.Id) : null;
         var targets = typed ?? _s.CallTargets(call);
         // (no target: over the type sets, a receiver that can only be null, `_comparer` of a HashSet<long> made with
-        // the default comparer: the call can only throw, it writes nothing. IL2NATIVE_NO_EMPTY_TARGETS=1: Wild. Else a
-        // call the solve cannot see through)
-        if (targets.Count == 0) return typed != null && !s_noEmptyTargets && call.X is MethodDesc { OwningType.IsDelegate: false } ? KeySet.Empty : KeySet.All;
+        // the default comparer: the call can only throw, it writes nothing. Else a call the solve cannot see through)
+        if (targets.Count == 0) return typed != null && call.X is MethodDesc { OwningType.IsDelegate: false } ? KeySet.Empty : KeySet.All;
         var e = KeySet.Empty;
         foreach (var t in targets)
         {
