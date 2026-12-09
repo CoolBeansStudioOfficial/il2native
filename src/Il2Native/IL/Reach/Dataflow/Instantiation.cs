@@ -31,11 +31,14 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     /// <summary>Only the runtime helpers a lookup calls are declared, not the records, specs and templates it names (the engine's default:
     /// declared for every shared method the engine imports, the records made types reflectable lowering never asked for, f210 +41 KB).</summary>
     public bool HelpersOnly;
+    /// <summary>With HelpersOnly: the templates a lookup constructs too (NodeNeeds' newobj and statics owners).</summary>
+    public bool WithTemplates;
 
-    sealed class HelperSink(IDepSink inner) : IDepSink
+    sealed class HelperSink(IDepSink inner, bool templates) : IDepSink
     {
-        public void Static(DepNode target, string reason) { if (target is RuntimeHelperNode) inner.Static(target, reason); }
-        public void Conditional(DepNode condition, DepNode target, string reason) { if (target is RuntimeHelperNode) inner.Conditional(condition, target, reason); }
+        bool Keeps(DepNode t) => t is RuntimeHelperNode || templates && t is ConstructedNode;
+        public void Static(DepNode target, string reason) { if (Keeps(target)) inner.Static(target, reason); }
+        public void Conditional(DepNode condition, DepNode target, string reason) { if (Keeps(target)) inner.Conditional(condition, target, reason); }
         public void Contribute(Cell c, Val v) => inner.Contribute(c, v);
         public void ContributeTypes(Cell c, TypeSet t) => inner.ContributeTypes(c, t);
         public void Add(Cell c, object member) => inner.Add(c, member);
@@ -160,7 +163,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
             Console.Error.WriteLine($"inst: {m}: shared {IsShared(m)}, body {(tb != null)}, tagged {tagged}, lookups {rd}");
         }
         if (!IsShared(m) || _import(m) is not { } body) return;
-        if (HelpersOnly) sink = new HelperSink(sink);
+        if (HelpersOnly) sink = new HelperSink(sink, WithTemplates);
         var ctx = m.Context;
         var delegateLdFtns = new HashSet<Node>();
         foreach (var b in body.Blocks)

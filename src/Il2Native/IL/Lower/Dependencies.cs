@@ -62,6 +62,15 @@ sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 /// the union over every import of the method, so the method's processing stays monotone when a later import's shape (under
 /// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
 /// <summary>A marked instance method's receiver is unknown (ScanRoots): no way in passed one, yet lowering lowers its body.</summary>
+sealed class CollectSink(List<DepNode> into) : IDepSink
+{
+    public void Static(DepNode target, string reason) => into.Add(target);
+    public void Conditional(DepNode condition, DepNode target, string reason) => into.Add(target);
+    public void Contribute(Cell c, Val v) { }
+    public void ContributeTypes(Cell c, TypeSet t) { }
+    public void Add(Cell c, object member) { }
+}
+
 public sealed record ReceiverUnknownNode(MethodDesc Method) : DepNode { public override string ToString() => "receiver unknown " + Method; }
 
 sealed class ShapeFacet(IlCompiler c) : IImportFacet
@@ -306,6 +315,8 @@ public sealed partial class IlCompiler
     internal const string PlanThreads = "plan: threads", PlanThreadGroups = "plan: threaded groups";
     static readonly bool s_noScanAsyncCatch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_ASYNC_CATCH") == "1";
     static readonly bool s_noScanDict = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DICT") == "1";
+    static readonly bool s_noScanLookups = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_LOOKUPS") == "1";
+    static readonly bool s_noScanFRem = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_FREM") == "1";
     static readonly bool s_noScanThreads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_THREADS") == "1";
     internal const string PlanParts = "plan: parts";
     static readonly bool s_noScanParts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_PARTS") == "1";
@@ -387,6 +398,10 @@ public sealed partial class IlCompiler
                         H("Il2Native.Runtime", "ThrowHelpers", "IndexOutOfRange", "rt.elem_addr");
                         if (n.Op == Il2Native.IL.Ir.Opc.StElem && n.A.Length > 2 && n.A[2].Kind == Il2Native.IL.Ir.VK.Ref) H("Il2Native.Runtime", "Rt", "StoreCheck", "stelem.ref");
                         if (n.Op == Il2Native.IL.Ir.Opc.LdElemA) H("System", "ThrowHelper", "ThrowArrayTypeMismatchException", "ldelema");
+                        break;
+                    // (a floating remainder is the runtime's Rt.FMod: Rt.FRem)
+                    case Il2Native.IL.Ir.Opc.Bin when n.Kind is Il2Native.IL.Ir.VK.F32 or Il2Native.IL.Ir.VK.F64 && (Il2Native.IL.Ir.BinOp)n.Sub is Il2Native.IL.Ir.BinOp.Rem && !s_noScanFRem:
+                        H("Il2Native.Runtime", "Rt", "FMod", "rem.f");
                         break;
                     case Il2Native.IL.Ir.Opc.Bin when n.Kind is Il2Native.IL.Ir.VK.I32 or Il2Native.IL.Ir.VK.I64 or Il2Native.IL.Ir.VK.Ptr:
                         if ((Il2Native.IL.Ir.BinOp)n.Sub is Il2Native.IL.Ir.BinOp.Div or Il2Native.IL.Ir.BinOp.DivUn or Il2Native.IL.Ir.BinOp.Rem or Il2Native.IL.Ir.BinOp.RemUn)
@@ -829,6 +844,17 @@ public sealed partial class IlCompiler
             }
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {CanonActive} enabled {Il2Native.IL.Types.IlContext.CanonEnabled} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()} makes solution {Solution != null}");
+        // (shared code's lookups (InstantiationSource's helpers, HelpersOnly): over the solve's reach, which is lowering's, rather than every
+        // shared method the engine imports (opt-in there: f210 +41 KB). IL2NATIVE_NO_SCAN_LOOKUPS=1: lowering asks for them)
+        if (!s_noScanLookups && Solution is { } lsol && _solver != null && Il2Native.IL.Types.IlContext.CanonEnabled)
+        {
+            var collected = new List<DepNode>();
+            var src = new InstantiationSource(lsol.BodyOf) { HelpersOnly = true, WithTemplates = true };
+            var sink = new CollectSink(collected);
+            foreach (var sm in _solver.ReachedSummaries())
+                if (InstantiationSource.IsShared(sm.Method) && !NeverMade(sm.Method)) src.Dependencies(sm.Method, null!, sink);
+            foreach (var n in collected) Add(n, "scanner: shared code's lookups");
+        }
         if (!s_noScanDynTypes && CanonActive)
         {
             foreach (var name in s_dynTypesHelpers) if (HelperMethod("Il2Native.Runtime", "DynTypes", name) is { } hm) Add(new RuntimeHelperNode(hm), "scanner: made types' runtime");
