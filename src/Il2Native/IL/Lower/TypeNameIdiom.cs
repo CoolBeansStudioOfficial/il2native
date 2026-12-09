@@ -12,14 +12,11 @@ namespace Il2Native.IL.Lower;
 /// (RuntimeType.ToString is that name: RuntimeType.Mono.cs SimpleFullName, never a by-ref for an object's type) and throws the
 /// same NullReferenceException for a null o (Rt.TypeId's null check, as GetType's). The RuntimeType object, its cache and
 /// Type.FromId are not reached for it: Exception.GetClassName, the default Message of every exception, is
-/// GetType().ToString(). IL2NATIVE_NO_TYPE_NAME_IDIOM=1: not.</summary>
+/// GetType().ToString().</summary>
 public static class TypeNameIdiom
 {
-    public static bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_NAME_IDIOM") == "1";
-
     public static void Apply(Body body)
     {
-        if (Off) return;
         List<(Node Outer, Node Get, Block B)>? found = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)

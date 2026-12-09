@@ -64,14 +64,6 @@ static class ValuesDataflowChecks
         finally { Sccp.NoTypeEqualityFold = old; }
     }
 
-    static T WithNoTypeNameIdiom<T>(Func<T> f)
-    {
-        bool old = TypeNameIdiom.Off;
-        TypeNameIdiom.Off = true;
-        try { return f(); }
-        finally { TypeNameIdiom.Off = old; }
-    }
-
     static T WithNoImplReceivers<T>(Func<T> f)
     {
         bool old = DispatchFacts.NoImplReceivers;
@@ -198,16 +190,11 @@ static class ValuesDataflowChecks
         Clean(c, "767", dvt);
         c.True("767 Speak on an exact Dog: Dog.Speak live, Cat.Speak not marked", dvt.Live("Dog.Speak(") && !dvt.Marked("Cat.Speak(") && dvt.Live("Cat..ctor("));
         c.True("767 twin: Eat on a Dog or a Cat keeps both", dvt.Live("Dog.Eat(") && dvt.Live("Cat.Eat("));
-        // (with the type name idiom the RuntimeType's ToString becomes TypeInfo.ObjectTypeName: the devirtualization is seen without it)
-        var dvtNames = WithNoTypeNameIdiom(() => Reach(fw, "v767t", Program("f767_values_exact_devirt.cs")));
-        c.True("767 GetType() is a RuntimeType: Noisy.ToString is not marked, RuntimeType.ToString is live", !dvtNames.Marked("Noisy.ToString(") && dvtNames.Live("RuntimeType.ToString("));
         c.True("769 GetType().ToString() is the type's name: Noisy.ToString and RuntimeType.ToString are not marked, TypeInfo.ObjectTypeName is live",
             !dvt.Marked("Noisy.ToString(") && !dvt.Marked("RuntimeType.ToString(") && dvt.Live("TypeInfo.ObjectTypeName("));
         var names = Reach(fw, "v769", Program("f769_type_name_idiom.cs"));
         Clean(c, "769", names);
         c.True("769 every GetType().ToString() goes by the name table: RuntimeType.ToString is not marked", !names.Marked("RuntimeType.ToString(") && names.Live("TypeInfo.ObjectTypeName("));
-        var namesOff = WithNoTypeNameIdiom(() => Reach(fw, "v769n", Program("f769_type_name_idiom.cs")));
-        c.True("769 IL2NATIVE_NO_TYPE_NAME_IDIOM: RuntimeType.ToString is live", namesOff.Live("RuntimeType.ToString("));
         // 768: an implementation's receiver from the constructed types the slot resolves to it on (DispatchFacts.Arguments)
         var recvImpl = Reach(fw, "v768", Program("f768_values_impl_receivers.cs"));
         Clean(c, "768", recvImpl);

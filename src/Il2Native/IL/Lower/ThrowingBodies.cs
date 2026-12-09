@@ -7,15 +7,12 @@ namespace Il2Native.IL.Lower;
 /// <summary>A method whose IL .NET itself refuses (an invalid program, a vararg call, a type, member or assembly that does
 /// not load) compiles to a body that throws .NET's exception for it when called, as CoreCLR's JIT throws it the first
 /// time the method runs and NativeAOT compiles such a method (TypeSystemThrowingILEmitter): the rest of the program is
-/// unaffected. The compile warns (IL2N3006) with the reason. IL2NATIVE_NO_THROWING_BODIES=1: the compile fails, as
-/// before.</summary>
+/// unaffected. The compile warns (IL2N3006) with the reason.</summary>
 static class ThrowingBodies
 {
-    public static readonly bool Off = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_THROWING_BODIES") == "1";
-
     /// <summary>The import failed with an exception .NET throws at run time for the same IL (not a limit of this compiler:
     /// those are NotSupportedException, and stay compile errors).</summary>
-    public static bool Applies(System.Exception e) => !Off && e is System.InvalidProgramException or System.BadImageFormatException or TypeSystemException;
+    public static bool Applies(System.Exception e) => e is System.InvalidProgramException or System.BadImageFormatException or TypeSystemException;
 
     /// <summary>The body: `newobj Exception(message); throw` of the exception .NET throws (InvalidProgramException's own
     /// message, as CoreCLR's; a load failure's message as the type system formats it, which follows CoreCLR's).</summary>

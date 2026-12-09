@@ -41,14 +41,13 @@ public sealed partial class IlCompiler
     // With state exports, each loop of a method a worker may run (ThreadEscape.WorkerRuns; every method when the analysis
     // could not tell) tests the park flag at its head and, when it is set, calls il2native.loop_safepoint, which parks as
     // Rt.ParkHere does: not the main thread, not while the runtime's lock is held. Without state exports nothing is
-    // emitted. IL2NATIVE_NO_LOOP_SAFEPOINTS=1: none (a worker that only computes cannot be parked).
-    static readonly bool s_noLoopSafePoints = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOP_SAFEPOINTS") == "1";
+    // emitted.
     LowFunction? _loopSafePoint;
 
     /// <summary>Whether the loops of the method get a safe point (see above).</summary>
     internal bool LoopSafePoints(Internal.TypeSystem.MethodDesc m)
     {
-        if (!WantsState || s_noLoopSafePoints || !ThreadBuild) return false;
+        if (!WantsState || !ThreadBuild) return false;
         if (Solution is not { } sol || !sol.Threaded) return !(Solution is { Threaded: false });
         var esc = sol.ThreadEscape;
         return esc.All || esc.WorkerRuns(m) || esc.WorkerMethods == 0;

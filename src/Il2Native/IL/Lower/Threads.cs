@@ -83,7 +83,6 @@ public sealed partial class IlCompiler
     /// <summary>This top-level compile's single-threaded build found the threads and was compiled again as the threaded one
     /// (CompileCore): a feature restart after it is threaded from its start.</summary>
     static bool s_threadsKnown;
-    static readonly bool s_noThreadedFeatureRestart = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADED_FEATURE_RESTART") == "1";
 
     /// <summary>The modules loaded when the top-level compile began, which RefersTo reads in a pass compiled again (Compile):
     /// the pass before loaded more, and a fresh compile would not have seen their references.</summary>
@@ -139,8 +138,8 @@ public sealed partial class IlCompiler
             // first round, not single-threaded again until its solve finds the threads a second time. That holds too when the
             // threaded build was this attempt's own restart (CompileCore) and the feature stopped it: a feature only adds to the
             // reach, so the single-threaded build with the feature on reaches the threads again (the self-compile: a third
-            // restart, ~7 s of a reach thrown away). IL2NATIVE_NO_THREADED_FEATURE_RESTART=1: single-threaded again)
-            bool threaded = !_restarted && s_threadsKnown && !s_noThreadedFeatureRestart;
+            // restart, ~7 s of a reach thrown away))
+            bool threaded = !_restarted && s_threadsKnown;
             var again = NewRestart(_restarted || threaded);
             bool wasThreads = Ir.Constants.Threads;
             if (threaded) Ir.Constants.Threads = true;
@@ -316,18 +315,16 @@ public sealed partial class IlCompiler
         }
     }
 
-    static readonly bool s_noEarlyStops = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EARLY_STOPS") == "1";
     /// <summary>A solve of this top-level compile found the program threaded (CheckThreadsSeen).</summary>
     static bool s_threadedSolve;
 
     /// <summary>The compile is stopped when the reach marks the method that makes it compiled again (Threads.SpawnCore in the
     /// single-threaded build's first compile, GC.GetGeneration, AppContext.add_FirstChanceException and Meta.FrameMethod when their
     /// feature is off), not at the solve after the whole reach and lowering's reach (the self-compile: two minutes of a reach
-    /// thrown away). Compile checks that a solve found each such one reached, else compiles again with no early stop.
-    /// IL2NATIVE_NO_EARLY_STOPS=1: stopped at the solve only.</summary>
+    /// thrown away). Compile checks that a solve found each such one reached, else compiles again with no early stop.</summary>
     Action<Il2Native.IL.Reach.Dataflow.DepNode>? EarlyStop()
     {
-        if (s_noEarlyStops || s_speculationOff) return null;
+        if (s_speculationOff) return null;
         bool threads = _round == 0 && !_restarted && !ThreadBuild && !NoThreads;
         return n =>
         {
@@ -1045,28 +1042,20 @@ public sealed partial class IlCompiler
         // (the same for objects no other thread can reach, Memory/Threads.cs: the word read and written plainly; a group's
         // member's first and last outside references still under its group's lock, which other members' threads share)
         // (a body with no loop, as the unthreaded build's rt.retain and rt.release are, so that V8 inlines it into the caller;
-        // what is not a plain count goes to the loops, as before. IL2NATIVE_NO_STRAIGHT_PLAIN=1: the loop bodies)
+        // what is not a plain count goes to the loops, as before)
         if (_retainAdd != null) EmitRetainAdd(_retainAdd);
         if (_releaseSub != null) EmitReleaseSub(_releaseSub);
         if (_retainPlain != null)
         {
-            if (s_noStraightPlain) EmitRetain(_retainPlain, false, retainSlow);
-            else
-            {
-                var slow = Module.AddFunction("rt.retain_plain_slow", new LowSig([VK.I32], [VK.I32]));
-                EmitRetain(slow, false, retainSlow);
-                EmitRetainPlain(_retainPlain, slow);
-            }
+            var slow = Module.AddFunction("rt.retain_plain_slow", new LowSig([VK.I32], [VK.I32]));
+            EmitRetain(slow, false, retainSlow);
+            EmitRetainPlain(_retainPlain, slow);
         }
         if (_releasePlain != null)
         {
-            if (s_noStraightPlain) EmitRelease(_releasePlain, false, releaseSlow);
-            else
-            {
-                var slow = Module.AddFunction("rt.release_plain_slow", new LowSig([VK.I32], []));
-                EmitRelease(slow, false, releaseSlow);
-                EmitReleasePlain(_releasePlain, slow);
-            }
+            var slow = Module.AddFunction("rt.release_plain_slow", new LowSig([VK.I32], []));
+            EmitRelease(slow, false, releaseSlow);
+            EmitReleasePlain(_releasePlain, slow);
         }
     }
 
@@ -1092,8 +1081,6 @@ public sealed partial class IlCompiler
         if (atomic) { e.Get(0); e.Get(r); value(); e.Load(LOp.I32AtomicRmwCmpxchg); e.Get(r); e.Op(LOp.I32Eq); e.BrIf(done); }
         else { e.Get(0); value(); e.Store(LOp.I32Store); e.Br(done); }
     }
-
-    static readonly bool s_noStraightPlain = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_STRAIGHT_PLAIN") == "1";
 
     /// <summary>The part-or-member branch of the plain counts' slow case as a function of its own: the plain bodies stay as small as the
     /// unthreaded rt.retain and rt.release, which the engine puts into its callers (a program with a part pair somewhere paid the
@@ -1238,13 +1225,9 @@ public sealed partial class IlCompiler
     /// <summary>Piece counts' fact, which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
     /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
     /// them, else its static type's cone, hold no cycle-capable, part or part-list type.</summary>
-    /// <summary>IL2NATIVE_LOOPFREE_COUNTS_BREAK=1 (SPEC 7 twin): every value's count taken as loop-free, cycle groups'
-    /// members' too, whose count words below -1 the plain add then corrupts (t286 fails).</summary>
-    static readonly bool s_loopFreeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOOPFREE_COUNTS_BREAK") == "1";
     internal bool CountWithoutLoopAt(MethodDesc m, Il2Native.IL.Ir.Node v)
     {
         // (an empty set is no evidence, t649's lesson: a shared canonical method's values have none; then the static type's cone)
-        if (s_loopFreeBreak) return true;
         if (Solution?.ExactTypes(m, v) is { } exact && exact.Any())
         {
             foreach (var t in exact) if (!CountsWithoutLoop(t)) return false;
