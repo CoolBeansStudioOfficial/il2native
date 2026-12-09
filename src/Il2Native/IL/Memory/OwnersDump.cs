@@ -51,7 +51,7 @@ public sealed partial class OwnerFacts
     public string Dump(MethodDesc? m = null)
     {
         EnsureSolved();
-        if (_top) return "owners: top" + (Off ? " (IL2NATIVE_NO_OWNERS=1)" : " (the type sets are not solved)");
+        if (_top) return "owners: top (the type sets are not solved)";
         var sb = new System.Text.StringBuilder();
         if (m != null) { DumpMethod(sb, m); return sb.ToString(); }
         int shared = 0;

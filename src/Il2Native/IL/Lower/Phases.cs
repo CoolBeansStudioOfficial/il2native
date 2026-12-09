@@ -128,7 +128,7 @@ public sealed partial class IlCompiler : IReachHost
         var ctx = new PlanContext(m, body, Solution, entry) { FinalRound = FinalRound };
         var plan = Plan.Build(ctx);
         plan.Entry = entry;
-        if (Pipeline.Inline && ctx.FinalRound)
+        if (Pipeline.Planned && ctx.FinalRound)
         {
             // (set around the inliner only: a closure left in the thread static held this whole compiler, and with it the round's
             // lowering, through the next round's reach and solve (f449: ~0.3 GB more live per round))

@@ -13,8 +13,6 @@ public static class Pipeline
     public static readonly bool Naive = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_NAIVE") == "1";
     /// <summary>Plan.Build (and Signatures.Compute after the solve) replace Ownership.Run. On unless IL2NATIVE_MEM_NAIVE=1.</summary>
     public static readonly bool Planned = !Naive;
-    /// <summary>The IR inliner with Canon after each step (IL2NATIVE_NO_IR_INLINE=1: none).</summary>
-    public static readonly bool Inline = Planned && Environment.GetEnvironmentVariable("IL2NATIVE_NO_IR_INLINE") != "1";
     /// <summary>The pairing verifier: always in a Debug build of the compiler, else with IL2NATIVE_VERIFY=1.</summary>
     public static readonly bool Verify = Planned && (Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY") == "1" || IsDebugBuild);
 #if DEBUG

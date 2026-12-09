@@ -22,9 +22,8 @@ namespace Il2Native.IL.Memory;
 // through a pointer makes every key Shared, reflection's FieldInfo.SetValue every field key, and every key written by a
 // late import of an earlier round (a seed), or by a covered method whose body is not held, is Shared.
 //
-// Nothing reads it yet (piece 1 lands with no consumer: modules are byte-identical). Switches: IL2NATIVE_NO_OWNERS=1 (Top:
-// every key Shared, every Prov Unknown, no paths), IL2NATIVE_OWNERS_BREAK=1 (every key Unique: the negative tests),
-// IL2NATIVE_OWNERS_DUMP=file (every key with the first site that made it Shared, every method summary, sorted),
+// Nothing reads it yet (piece 1 lands with no consumer: modules are byte-identical). Switches: IL2NATIVE_OWNERS_DUMP=file
+// (every key with the first site that made it Shared, every method summary, sorted),
 // IL2NATIVE_OWNERS_TRACE=1 (sizes, time and memory of the solve). With DUMP or TRACE the solve runs in the solve phase
 // (Solver.Solve), otherwise when a consumer first asks.
 
@@ -142,12 +141,10 @@ public sealed partial class OwnerFacts
 {
     // (equal wild-key unions as one array: BodyFlow.Summarize)
     internal readonly Dictionary<int[], int[]> Unions = new(new BodyFlow.KeysComparer());
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OWNERS") == "1";
-    public static readonly bool Break = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_BREAK") == "1";
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_DUMP");
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_TRACE") == "1";
     /// <summary>The solve phase solves the facts itself (a dump or a trace was asked for); otherwise the first consumer does.</summary>
-    internal static bool Eager => !Off && (s_trace || !string.IsNullOrEmpty(s_dump) || KeepLast);
+    internal static bool Eager => s_trace || !string.IsNullOrEmpty(s_dump) || KeepLast;
 
     /// <summary>For the tests ("// owners:" lines, EndToEnd): solve every round's facts and keep the last round's in Last.</summary>
     public static bool KeepLast;
@@ -162,7 +159,7 @@ public sealed partial class OwnerFacts
 
     OwnerFacts(ProgramSolution sol) { _sol = sol; }
 
-    /// <summary>The facts of a solution, solved on first use (Top when switched off or before the type sets are solved).</summary>
+    /// <summary>The facts of a solution, solved on first use (Top before the type sets are solved).</summary>
     public static OwnerFacts Of(ProgramSolution sol)
     {
         OwnerFacts f;
@@ -171,7 +168,7 @@ public sealed partial class OwnerFacts
         return f;
     }
 
-    /// <summary>True while every answer is the top (IL2NATIVE_NO_OWNERS=1, a solve without the type sets: round 0): a
+    /// <summary>True while every answer is the top (a solve without the type sets: round 0): a
     /// consumer keeps its old rule.</summary>
     public bool IsTop { get { EnsureSolved(); return _top; } }
 
@@ -181,7 +178,7 @@ public sealed partial class OwnerFacts
         lock (this)
         {
             if (_solved) return;
-            if (!Off && _sol.TypeSetsSolved) { Solve(); _top = false; }
+            if (_sol.TypeSetsSolved) { Solve(); _top = false; }
             _solved = true;
             if (!_top && !string.IsNullOrEmpty(s_dump)) System.IO.File.WriteAllText(s_dump, Dump());
         }
@@ -214,7 +211,6 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) return false;
-        if (Break) return true;
         key = CanonKey(key);
         return key >= 0 && (key >= _sharedWhy.Length ? !NewKeyShared(key) : _sharedWhy[key] == null);
     }
@@ -370,14 +366,8 @@ public sealed partial class OwnerFacts
     int[] AliasesOf(int slotKey)
     {
         if (_aliasesOfSlot.TryGetValue(slotKey, out var r)) return r;
-        if (!s_noAliasShapes) return _aliasesOfSlot[slotKey] = AliasesByShape(slotKey);
-        var l = new List<int> { slotKey };
-        for (int k = 0; k < _sol.Keys.Count; k++) if (k != slotKey && _sol.Keys[k].Kind is KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot && KeysMayAlias(k, slotKey)) l.Add(k);
-        return _aliasesOfSlot[slotKey] = [.. l];
+        return _aliasesOfSlot[slotKey] = AliasesByShape(slotKey);
     }
-
-    /// <summary>IL2NATIVE_NO_ALIAS_SHAPES=1: AliasesOf asks every key against the slot, one by one.</summary>
-    static readonly bool s_noAliasShapes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALIAS_SHAPES") == "1";
 
     /// <summary>What KeysMayAlias reads of a canonical key besides its identity: its kind, the type its slot holds and the type
     /// that contains it (TypeSets.KeysMayAlias0, ReinterpretAliases' ContainerOf). Keys of one shape alias the same keys.</summary>
@@ -723,7 +713,6 @@ public sealed partial class OwnerFacts
         }
         // (every key interned by now has an entry)
         while (why.Count < S.Keys.Count) why.Add(null);
-        if (Break) for (int k = 0; k < why.Count; k++) why[k] = null;
         var text = new string?[why.Count];
         for (int k = 0; k < why.Count; k++) text[k] = why[k]?.ToString();
         return text;
@@ -738,17 +727,12 @@ public sealed partial class OwnerFacts
     /// <summary>Writes: the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
     /// cap, one Any entry per key: today's Mods); then every key of its Mods no entry names, as an Any entry, so that the
     /// projection on keys always holds Mods.</summary>
-    /// <summary>IL2NATIVE_NO_FAST_WRITES=1: FinishWrites builds the whole set of entries before the cap (the same list).</summary>
-    static readonly bool s_noFastWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FAST_WRITES") == "1";
-
-    static readonly bool s_noSharedWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARED_WRITES") == "1";
-
     IReadOnlyList<SlotRef> FinishWrites(MethodDesc m, IReadOnlyList<SlotRef> writes)
     {
         var facts = _sol.Facts(m);
         // (the keys alone first: past 64 of them the set is past the cap whatever its containers, and the answer is one
         // wild entry per key, made with no set of entries (f449: 1.7 GB of sets for methods with hundreds of Mods))
-        if (!s_noFastWrites && writes.Count + facts.Mods.Keys.Count > 64)
+        if (writes.Count + facts.Mods.Keys.Count > 64)
         {
             var keys = new HashSet<int>();
             foreach (var w in writes) keys.Add(w.Key);
@@ -760,11 +744,9 @@ public sealed partial class OwnerFacts
                 keys.CopyTo(sorted);
                 Array.Sort(sorted);
                 // (a view of the keys, equal key lists one array: methods past the cap mostly share their Mods, and a list of entries
-                // per method was 0.85 GB live through the self-compile's lowering. IL2NATIVE_NO_SHARED_WRITES=1: a list each)
-                if (!s_noSharedWrites) { lock (Unions) sorted = Unions.TryGetValue(sorted, out var same) ? same : Unions[sorted] = sorted; return new BodyFlow.WildWrites(sorted); }
-                var r = new List<SlotRef>(sorted.Length);
-                foreach (int k in sorted) r.Add(new SlotRef(AccessPath.AnyRoot, k));
-                return r;
+                // per method was 0.85 GB live through the self-compile's lowering)
+                lock (Unions) sorted = Unions.TryGetValue(sorted, out var same) ? same : Unions[sorted] = sorted;
+                return new BodyFlow.WildWrites(sorted);
             }
         }
         var set = new HashSet<SlotRef>(writes);
@@ -965,7 +947,6 @@ internal sealed record PassEv(Node Call, MethodDesc[] Callees, int Param, Node A
 /// iterated to its fixed point; made once per held body in the solve and once per plan for a consumer.</summary>
 internal sealed class BodyFlow
 {
-    static readonly bool s_noAddressedVarStores = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ADDRESSED_VAR_STORES") == "1";
     readonly OwnerFacts F;
     readonly ProgramSolution S;
     public readonly MethodDesc M;
@@ -1138,9 +1119,7 @@ internal sealed class BodyFlow
             {
                 // (an address-taken variable may hold what a callee wrote through its address, and what the body stored, the
                 // parameter it started as included: f555, RuntimeFieldInfo.SetValue's value after CheckValue(ref value) is the
-                // caller's object, so the key it was read from is shared by the store SetValueInternal makes.
-                // IL2NATIVE_NO_ADDRESSED_VAR_STORES=1: unknown alone)
-                if (_addressedVars.Contains((int)n.I) && s_noAddressedVarStores) return Prov.Top;
+                // caller's object, so the key it was read from is shared by the store SetValueInternal makes)
                 var r = _addressedVars.Contains((int)n.I) ? Prov.Top : Prov.Detached;
                 if (_varStores.TryGetValue((int)n.I, out var l)) foreach (var a in l) if (Tracked(a)) r = r.Join(P(a), S.Pool);
                 return r;
@@ -1580,15 +1559,14 @@ internal sealed class BodyFlow
     }
 
     // (the callees' Writes past the cap, each joined whole: Summarize unions their keys once, where adding each key at each call
-    // made the owners' solve most of the self-compile's memory solve. IL2NATIVE_NO_WILD_JOIN=1: key by key)
-    static readonly bool s_noWildJoin = Environment.GetEnvironmentVariable("IL2NATIVE_NO_WILD_JOIN") == "1";
+    // made the owners' solve most of the self-compile's memory solve)
     readonly HashSet<int[]> _calleeWild = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>A callee's Writes joined whole when they are past the cap and so are (or will be, with them) the body's: the same
     /// keys AddWrite would add one by one, and over 64 of them, so the body's writes fall to their keys too.</summary>
     bool JoinedWild(MethodOwners mo)
     {
-        if (s_noWildJoin || mo._finish != null || mo.WildKeys is not { } wk || _writeKeys == null && wk.Length <= 64) return false;
+        if (mo._finish != null || mo.WildKeys is not { } wk || _writeKeys == null && wk.Length <= 64) return false;
         if (_writeKeys == null)
         {
             _writeKeys = [];
@@ -1998,8 +1976,7 @@ internal sealed class BodyFlow
 
     // (the union of the wild keys: marks in a table kept per thread and cleared key by key, and a callee's array itself when the
     // union is no larger (it then holds them all), where a hash set per summary was the groups step's largest allocation on the
-    // self-compile; the writes a view of the keys. IL2NATIVE_NO_WILD_UNION=1: a set and a list per summary)
-    static readonly bool s_noWildUnion = Environment.GetEnvironmentVariable("IL2NATIVE_NO_WILD_UNION") == "1";
+    // self-compile; the writes a view of the keys)
     [ThreadStatic] static bool[]? t_marks;
     [ThreadStatic] static List<int>? t_touched;
 
@@ -2100,24 +2077,10 @@ internal sealed class BodyFlow
             // (the keys in order: Sorted's order for entries that differ only by key)
             // (a set of the keys, sorted: a table of bits as long as the largest key id was a fresh 100 KB per summary on the
             // self-compile, most of the ownership solve's time in zeroing pages)
-            if (s_noWildUnion)
-            {
-                var keySet = new HashSet<int>(_writeKeys);
-                foreach (var wk in _calleeWild) keySet.UnionWith(wk);
-                var keys = new List<int>(keySet);
-                keys.Sort();
-                var anyWrites = new List<SlotRef>(keys.Count);
-                foreach (int k in keys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
-                mo.Writes = anyWrites;
-                mo.WildKeys = keys.ToArray();
-            }
-            else
-            {
-                var keys = WildUnionCore(_writeKeys, _calleeWild);
-                lock (F.Unions) keys = F.Unions.TryGetValue(keys, out var same) ? same : F.Unions[keys] = keys;
-                mo.Writes = new WildWrites(keys);
-                mo.WildKeys = keys;
-            }
+            var keys = WildUnionCore(_writeKeys, _calleeWild);
+            lock (F.Unions) keys = F.Unions.TryGetValue(keys, out var same) ? same : F.Unions[keys] = keys;
+            mo.Writes = new WildWrites(keys);
+            mo.WildKeys = keys;
         }
         else if (_writeKeys != null)
         {

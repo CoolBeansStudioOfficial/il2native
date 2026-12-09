@@ -33,17 +33,12 @@ namespace Il2Native.IL.Memory;
 // a back edge elsewhere cannot close a cycle through v's structure). Tree needs no such care: v's structure holds only
 // fresh or frozen values.
 //
-// While OwnerFacts.IsTop (the core's stub, IL2NATIVE_NO_OWNERS=1) only the first four cases fire, exactly the old reasons'
-// sites, so the modules are the same as before. Switches: IL2NATIVE_NO_OWNED_STORES=1 (only the four detached cases: main's
-// coverage), IL2NATIVE_OWNED_STORES_BREAK=1 (every store of a value that is not the container, that no earlier rule proves,
-// is taken as Owned by Root: the cycles suite's negatives leak). IL2NATIVE_GROUPS_TRACE reports the cases.
+// While OwnerFacts.IsTop (the type sets are not solved) only the first four cases fire, exactly the old reasons'
+// sites, so the modules are the same as before. IL2NATIVE_GROUPS_TRACE reports the cases.
 public sealed partial class ProgramSolution
 {
     sealed partial class GroupBuilder
     {
-        static readonly bool s_noOwnedStores = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OWNED_STORES") == "1";
-        static readonly bool s_ownedStoresBreak = Environment.GetEnvironmentVariable("IL2NATIVE_OWNED_STORES_BREAK") == "1";
-
         OwnerFacts? _owners;
         readonly Dictionary<TypeDesc, bool> _backBelow = new();
 
@@ -109,7 +104,7 @@ public sealed partial class ProgramSolution
             /// proven otherwise.</summary>
             OwnedBy OwnedSteps(Site s, Node? bo, Node? v, Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite)
             {
-                if (s_noOwnedStores || s.Shape != Shape.Direct || bo == null || v == null || v == bo || v.Kind != VK.Ref || bo.Kind != VK.Ref) return OwnedBy.None;
+                if (s.Shape != Shape.Direct || bo == null || v == null || v == bo || v.Kind != VK.Ref || bo.Kind != VK.Ref) return OwnedBy.None;
                 if (s.N.Op is not (Opc.StFld or Opc.StElem)) return OwnedBy.None;
                 // (the ownership facts' cases shape the encoded module only: its round alone solves them, as Moves' takes are
                 // made in it alone. An earlier round's groups prove its stores by the other cases; the owners' whole-program
@@ -117,7 +112,6 @@ public sealed partial class ProgramSolution
                 // (conservative), and no round facts read OwnedBy: the rounds and their facts are the same with the owners in
                 // every round, and so is the module (hello, bench, threads)
                 if (!G.S.FinalRound) return OwnedBy.None;
-                if (s_ownedStoresBreak) return OwnedBy.Root;
                 var o = G.Owners;
                 if (o.IsTop) return OwnedBy.None;
                 int k = StoreKey(s.N);

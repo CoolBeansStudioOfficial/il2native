@@ -230,7 +230,7 @@ public static class Signatures
     /// AggressiveInlining up to the large cap): then the call is not a further call (Q8).</summary>
     static bool ShortInline(ProgramSolution sol, State st, MethodDesc c)
     {
-        if (!Pipeline.Inline || !st.Locals.TryGetValue(c, out var l) || st.Long.Contains(c)) return false;
+        if (!Pipeline.Planned || !st.Locals.TryGetValue(c, out var l) || st.Long.Contains(c)) return false;
         return l.Size <= Inline.Budget || c.GetTypicalMethodDefinition() is EcmaMethod { IsAggressiveInlining: true } && l.Size <= LargeMethod;
     }
 
