@@ -1751,8 +1751,8 @@ public sealed partial class Importer
             for (int i = 0; i < sig.Length; i++) args[i + (sig.IsStatic ? 0 : 1)] = Coerce(args[i + (sig.IsStatic ? 0 : 1)], sig[i]);
             // (`((ISpanFormattable)value).TryFormat(...)` of a generic T that is a value type: a box made for one call, the
             // JIT's and NativeAOT's box-then-interface-call: the value's own method, on a copy of the value in the frame)
-            if (_constrained == null && virt && !NoBoxFold && !s_noBoxCall && !sig.IsStatic && args[0].Op == Opc.Box && args[0].X is TypeDesc cbt
-                && cbt.IsValueType && !cbt.IsNullable && m.IsVirtual && !cbt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !cbt.IsCanonicalSubtype(CanonicalFormKind.Any) && (Unused(args[0]) || s_boxCallBreak))
+            if (_constrained == null && virt && !sig.IsStatic && args[0].Op == Opc.Box && args[0].X is TypeDesc cbt
+                && cbt.IsValueType && !cbt.IsNullable && m.IsVirtual && !cbt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !cbt.IsCanonicalSubtype(CanonicalFormKind.Any) && Unused(args[0]))
             {
                 var impl = ResolveOn(cbt, m, false);
                 if (impl != null && impl.OwningType == cbt && !impl.Signature.IsStatic && impl.Signature.Length == sig.Length)
