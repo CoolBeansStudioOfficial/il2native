@@ -104,8 +104,6 @@ public sealed class MethodSummary
     /// <summary>The value at every return that can run (null: void or opaque, nothing recorded).</summary>
     public Val? Return;
     public readonly List<FieldDesc> StaticsWritten = [];
-    static readonly bool s_returnValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETURN_VALUES_BREAK") == "1";
-    static readonly bool s_unwrittenStaticsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_UNWRITTEN_STATICS_BREAK") == "1";
     public readonly List<TypeDesc> TypeObjects = [];
     public readonly List<MethodDesc> FunctionPointers = [];
     public readonly List<TypeDesc> ArrayElementTypes = [];
@@ -274,8 +272,6 @@ public sealed class MethodSummary
             if (a.Op == Opc.TypeOf && a.X is TypeDesc tt && !tt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) EmitTypes.Add(tt);
     }
 
-    static readonly bool s_noFlow = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_FLOW") == "1";
-
     void ConstantFacts(Body body, Sccp s)
     {
         var ret = Val.Top;
@@ -297,13 +293,11 @@ public sealed class MethodSummary
                         // (a parameter dereferenced on every path to this return is not null here: Reach/NonNullReturns.cs)
                         var rv = s.Operand(n, 0);
                         if (rv.State == Val.S.Bottom && NonNullReturns.Returns(body, n, derefCache)) rv = Val.NonNull;
-                        // (IL2NATIVE_RETURN_VALUES_BREAK=1, the rule broken: the first return's value is the method's)
-                        ret = s_returnValuesBreak && ret.State != Val.S.Top ? ret : Val.Meet(ret, rv);
+                        ret = Val.Meet(ret, rv);
                     }
                         break;
                     case Opc.StSFld: case Opc.LdSFldA:
-                        // (IL2NATIVE_UNWRITTEN_STATICS_BREAK=1, the rule broken: a static whose address is taken is not counted as written)
-                        if (n.X is FieldDesc f && !(s_unwrittenStaticsBreak && n.Op == Opc.LdSFldA)) StaticsWritten.Add(f);
+                        if (n.X is FieldDesc f) StaticsWritten.Add(f);
                         break;
                     case Opc.TypeOf: case Opc.LdToken: case Opc.MkRefAny: // (__reftype gives a TypedReference's type object)
                         if (n.X is TypeDesc tt) TypeObjects.Add(tt);
@@ -349,7 +343,7 @@ public sealed class MethodSummary
                 }
             }
         if (!body.Method.Signature.ReturnType.IsVoid && !ProgramFacts.Opaque(body.Method)) Return = ret;
-        if (!s_noFlow && !ProgramFacts.Opaque(body.Method) && new Il2Native.IL.Reach.FlowBuilder(body, s).Build() is { Any: true } flow) Flow = flow;
+        if (!ProgramFacts.Opaque(body.Method) && new Il2Native.IL.Reach.FlowBuilder(body, s).Build() is { Any: true } flow) Flow = flow;
     }
 
     void Edges(Body body, IReachHost host)
@@ -494,8 +488,7 @@ public sealed class MethodSummary
         // Only when the program can add a first-chance handler (Ir.Constants.FirstChance, the one fact FunctionLowering's rethrow and Rt.OnThrow's
         // FirstChanceWanted fold from): the handlers are program code, so Wild for a method that may throw is the true answer there; without one,
         // OnThrow's own writes (class 1) are not covered yet, with t805 and t808 as tests.
-        // IL2NATIVE_NO_THROW_EDGES=1: none, as before)
-        if (!NoThrowEdges && Ir.Constants.FirstChance && (throwSite || rethrowSite || implicitSite))
+        if (Ir.Constants.FirstChance && (throwSite || rethrowSite || implicitSite))
         {
             var te = ThrowEdgesOf(body.Method.Context);
             if (throwSite && te.OnThrow != null) Calls.Add(te.OnThrow);
@@ -509,7 +502,6 @@ public sealed class MethodSummary
     static bool CannotThrowByItself(Opc op) => op is Opc.Const or Opc.Arg or Opc.Phi or Opc.LdNull or Opc.VarLd or Opc.VarSt or Opc.LocA
         or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Ret or Opc.Leave or Opc.EndFinally or Opc.EndFilter or Opc.Throw or Opc.Rethrow;
 
-    public static readonly bool NoThrowEdges = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THROW_EDGES") == "1";
     /// <summary>The methods a throw's lowering calls (Summary.Edges' throw edges), per type system context.</summary>
     internal sealed record ThrowEdges(MethodDesc? OnThrow, MethodDesc? RaiseFirstChance, List<MethodDesc> Helpers);
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TypeSystemContext, ThrowEdges> s_throwEdges = new();
@@ -633,8 +625,7 @@ public sealed class MethodSummary
         // (a raw store of a primitive value, a char written into a string being made: it writes memory of that type and
         // no reference, as a store through a ref of that type does (IntrinsicSignatures' Chars, NoReferences). Not a
         // native int, nor in the runtime's own code: those may write an object's address as a number.
-        // IL2NATIVE_NO_RAW_PRIMITIVE_STORES=1: anything)
-        if (!s_noRawPrimitive && stored is { IsPrimitive: true } && stored.Category is not (TypeFlags.IntPtr or TypeFlags.UIntPtr)
+        if (stored is { IsPrimitive: true } && stored.Category is not (TypeFlags.IntPtr or TypeFlags.UIntPtr)
             && body.Method.OwningType is MetadataType ot && !(ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Native", StringComparison.Ordinal)))
         {
             // (stind.i2 writes a char as an Int16: every primitive of the width, as a slot and as an element)
@@ -644,13 +635,9 @@ public sealed class MethodSummary
         WildStores = true;
     }
 
-    /// <summary>IL2NATIVE_NO_STIND_TYPE=1: a StInd's stored type is its value's type only (null for a computed number, so a
-    /// raw store of it is a store through an unknown address), as before.</summary>
-    internal static readonly bool s_noStindType = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STIND_TYPE") == "1";
-
     /// <summary>The type a StInd or InitObj stores: its own (stind.i2 stores an Int16, whatever number the value is), else its value's.</summary>
     internal static TypeDesc? StoredType(Node n) =>
-        n.X as TypeDesc ?? (!s_noStindType && n.Op == Opc.StInd && n.Type is { IsPrimitive: true } pt ? pt : null) ?? (n.A.Length > 1 ? n.A[1].Type : null);
+        n.X as TypeDesc ?? (n.Op == Opc.StInd && n.Type is { IsPrimitive: true } pt ? pt : null) ?? (n.A.Length > 1 ? n.A[1].Type : null);
 
     internal static WellKnownType[] SameWidth(TypeDesc t) => t.Category switch
     {
@@ -659,10 +646,6 @@ public sealed class MethodSummary
         TypeFlags.Int32 or TypeFlags.UInt32 or TypeFlags.Single => [WellKnownType.Int32, WellKnownType.UInt32, WellKnownType.Single],
         _ => [WellKnownType.Int64, WellKnownType.UInt64, WellKnownType.Double],
     };
-
-    /// <summary>IL2NATIVE_NO_RAW_FRAME_WRITES=1: a raw store into the method's own stackalloc buffer or into an array's elements
-    /// through a pointer is a store through an unknown address, as before.</summary>
-    public static readonly bool NoRawFrameWrites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RAW_FRAME_WRITES") == "1";
 
     internal enum RawPlace : byte { Pending, Null, Frame, Elements, Unknown }
 
@@ -684,7 +667,6 @@ public sealed class MethodSummary
 
     internal static RawTarget RawTargetOf(Node addr)
     {
-        if (NoRawFrameWrites) return new(RawPlace.Unknown, null);
         var r = Raw(addr, [], 0);
         return r.Proven ? r : new(RawPlace.Unknown, null);
     }
@@ -731,9 +713,6 @@ public sealed class MethodSummary
         return unknown;
     }
 
-    /// <summary>IL2NATIVE_NO_TYPED_RAW_BLOCKS=1: a block copy or fill through a typed raw pointer is a store through an unknown address, as before.</summary>
-    public static readonly bool NoTypedRawBlocks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPED_RAW_BLOCKS") == "1";
-
     /// <summary>The keys a block copy or fill through a typed raw pointer writes. This is the
     /// raw primitive store rule (AddressStore) extended from stind to the block intrinsics, with the same assumption: the code's
     /// own pointer type says the memory is T. T is the declared element type at the pointer's source: a T* parameter, local or
@@ -744,7 +723,7 @@ public sealed class MethodSummary
     /// address as a number. Null: not such a pointer.</summary>
     internal static List<MemKey>? TypedBlockKeys(Node addr, MethodDesc method)
     {
-        if (NoTypedRawBlocks || method.OwningType is MetadataType ot && ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Native", StringComparison.Ordinal)) return null;
+        if (method.OwningType is MetadataType ot && ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Native", StringComparison.Ordinal)) return null;
         TypeDesc? t = null;
         if (!TypedSource(addr, [], 0, ref t) || t == null) return null;
         var keys = new List<MemKey>();
@@ -792,5 +771,4 @@ public sealed class MethodSummary
         return x.Kind is VK.I32 or VK.I64;
     }
 
-    internal static readonly bool s_noRawPrimitive = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RAW_PRIMITIVE_STORES") == "1";
 }

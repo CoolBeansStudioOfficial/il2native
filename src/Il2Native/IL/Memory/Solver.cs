@@ -139,11 +139,10 @@ public sealed partial class Solver
 
     /// <summary>Once a mark can be set (ObjectMarks.SetAt reached), every destroy calls ObjectMarks.OnDestroy and a
     /// finalizable one OnFinalize (Lower/Finalizers.cs: generated code, which no IR edge shows): they are rooted, so
-    /// that their facts are solved; out of the solution, every destroy's effects were Wild. True when they were new.
-    /// IL2NATIVE_NO_MARKS_ROOTS=1: not rooted.</summary>
+    /// that their facts are solved; out of the solution, every destroy's effects were Wild. True when they were new.</summary>
     bool MarksReached()
     {
-        if (s_noMarksRoots || _marksRooted) return false;
+        if (_marksRooted) return false;
         var setAt = _units.Keys.FirstOrDefault(m => m.GetName() == "SetAt" && m.OwningType is MetadataType mt && mt.GetName() == "ObjectMarks" && mt.GetNamespace() == "Il2Native.Runtime");
         if (setAt == null) return false;
         _marksRooted = true;
@@ -154,8 +153,6 @@ public sealed partial class Solver
     }
 
     bool _marksRooted;
-    static readonly bool s_noMarksRoots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MARKS_ROOTS") == "1";
-    static readonly bool s_noStubSummaries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STUB_SUMMARIES") == "1";
 
     void Construct(TypeDesc t)
     {
@@ -330,8 +327,8 @@ public sealed partial class Solver
         {
             // (an ILLink substitution's stub: it returns its constant and does nothing else, so it is in the solution with
             // no effects; out of it, every call of it was a call the solve cannot see, Wild. EventSource.IsEnabled is
-            // one, on ArrayPool's paths. IL2NATIVE_NO_STUB_SUMMARIES=1: left out)
-            if (_units[m] is { Summary: null, Substituted: true, Error: null } su && !s_noStubSummaries) su.Summary = new MethodSummary(m) { MayReturn = true };
+            // one, on ArrayPool's paths)
+            if (_units[m] is { Summary: null, Substituted: true, Error: null } su) su.Summary = new MethodSummary(m) { MayReturn = true };
             if (_units[m] is { Summary: { } s } u) sol.AddMethod(m, s, null, null,
                 u.Body is { } tb ? CalledInTry(tb) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null);
         }
@@ -468,8 +465,6 @@ public sealed partial class ProgramSolution
     /// (ElementsClearedIn).</summary>
     KeySet?[]? _retExtra;
 
-    static readonly bool s_noSiteEffects = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_EFFECTS") == "1";
-
     /// <summary>Array.Clear(Array), Array.Clear(Array, int, int) and Il2NativeArrays.ClearCounted: on the runs that
     /// return, each writes only the elements of the array it is given, zeros over them, and releases their old values
     /// (Array.Mono.cs, Boundary/Arrays.cs: ClearCounted's ClearElements when the elements hold counts, else the raw
@@ -479,10 +474,10 @@ public sealed partial class ProgramSolution
 
     /// <summary>A clear's effects at a call site (ClearsElements), on its returning runs, when the type sets know the
     /// array and no element type it can be holds a count: the elements' keys, nothing released. Null: not such a call,
-    /// or not known (the callee's own effects). IL2NATIVE_NO_SITE_EFFECTS=1: never.</summary>
+    /// or not known (the callee's own effects).</summary>
     public KeySet? ElementsClearedAt(MethodDesc caller, Il2Native.IL.Ir.Node call)
     {
-        if (s_noSiteEffects || !TypeSetsSolved || call.Op != Il2Native.IL.Ir.Opc.Call || call.X is not MethodDesc c || !ClearsElements(c) || call.A.Length == 0) return null;
+        if (!TypeSetsSolved || call.Op != Il2Native.IL.Ir.Opc.Call || call.X is not MethodDesc c || !ClearsElements(c) || call.A.Length == 0) return null;
         if (ExactTypes(caller, call.A[0]) is not { } ts) return null;
         var keys = new List<int>();
         foreach (var t in ts)
@@ -496,7 +491,7 @@ public sealed partial class ProgramSolution
     /// <summary>ElementsClearedAt joined over every call of the callee in the caller's body; null when one is not known.</summary>
     KeySet? ElementsClearedIn(MethodDesc caller, MethodDesc callee)
     {
-        if (s_noSiteEffects || !TypeSetsSolved || !ClearsElements(callee) || HeldBody(caller) is not { } body) return null;
+        if (!TypeSetsSolved || !ClearsElements(callee) || HeldBody(caller) is not { } body) return null;
         KeySet? r = null;
         foreach (var b in body.Blocks)
             foreach (var x in b.Code)
@@ -645,64 +640,20 @@ public sealed partial class ProgramSolution
     }
 
 
-    /// <summary>IL2NATIVE_NO_STOREIDX=1: every question is answered by the scan of all summaries it replaced (an A/B switch).</summary>
-    static readonly bool s_noStoreIdx = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STOREIDX") == "1";
-
     /// <summary>The methods that store the static (its key or its StaticsWritten), in method order.</summary>
-    internal List<MethodDesc> StaticWritersOf(FieldDesc f)
-    {
-        if (!s_noStoreIdx) return StoreIdx.StaticWriters.GetValueOrDefault(f) ?? [];
-        var key = MemKey.Static(f);
-        var slow = new List<MethodDesc>();
-        foreach (var m in Methods.Items)
-            if (_summaries.TryGetValue(m, out var su) && su != null && (su.Stores.Contains(key) || su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f))) slow.Add(m);
-        return slow;
-    }
+    internal List<MethodDesc> StaticWritersOf(FieldDesc f) => StoreIdx.StaticWriters.GetValueOrDefault(f) ?? [];
 
     /// <summary>Some method has no summary (it could store anything).</summary>
-    internal bool AnyMissingSummary
-    {
-        get
-        {
-            if (!s_noStoreIdx) return StoreIdx.AnyMissing;
-            foreach (var m in Methods.Items) if (!_summaries.TryGetValue(m, out var su) || su == null) return true;
-            return false;
-        }
-    }
+    internal bool AnyMissingSummary => StoreIdx.AnyMissing;
 
     /// <summary>The methods whose StaticsWritten has the static, in method order.</summary>
-    internal List<MethodDesc> StaticsWrittenByOf(FieldDesc f)
-    {
-        if (!s_noStoreIdx) return StoreIdx.StaticsWrittenBy.GetValueOrDefault(f) ?? [];
-        var slow = new List<MethodDesc>();
-        foreach (var m in Methods.Items)
-            if (Summary(m) is { } su && su.StaticsWritten.Any(x => x.GetTypicalFieldDefinition() == f)) slow.Add(m);
-        return slow;
-    }
+    internal List<MethodDesc> StaticsWrittenByOf(FieldDesc f) => StoreIdx.StaticsWrittenBy.GetValueOrDefault(f) ?? [];
 
     /// <summary>The methods that store the key and how many times each, in method order.</summary>
-    internal List<(MethodDesc M, int N)> StoresOfKey(MemKey key)
-    {
-        if (!s_noStoreIdx) return StoreIdx.Stores.GetValueOrDefault(key) ?? [];
-        var slow = new List<(MethodDesc, int)>();
-        foreach (var m in Methods.Items)
-        {
-            if (Summary(m) is not { } su) continue;
-            int n = su.Stores.Count(x => x == key);
-            if (n > 0) slow.Add((m, n));
-        }
-        return slow;
-    }
+    internal List<(MethodDesc M, int N)> StoresOfKey(MemKey key) => StoreIdx.Stores.GetValueOrDefault(key) ?? [];
 
     /// <summary>Some method takes the address of the field.</summary>
-    internal bool AddressTaken(MemKey fieldKey)
-    {
-        if (!s_noStoreIdx) return StoreIdx.AddrFields.Contains(fieldKey);
-        foreach (var m in Methods.Items)
-            if (Summary(m) is { } su)
-                foreach (var (sf, _, a) in su.FieldStores) if (a && MemKey.Field(sf) == fieldKey) return true;
-        return false;
-    }
+    internal bool AddressTaken(MemKey fieldKey) => StoreIdx.AddrFields.Contains(fieldKey);
 
     StoreIndexData? _storeIdx;
 
@@ -865,8 +816,8 @@ public sealed partial class ProgramSolution
     internal static TypeDesc[] ReleasedTypes(Il2Native.IL.Ir.Body body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<Il2Native.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
     {
         // (holds: the solution whose type sets say what a field or an element can hold, for the old value a store of a
-        // reference into one releases; IL2NATIVE_NO_DESTROY_FIELD_SETS=1, or not solved: the declared type's cone)
-        if (s_noDestroyFieldSets || holds is { TypeSetsSolved: false }) holds = null;
+        // reference into one releases; not solved: the declared type's cone)
+        if (holds is { TypeSetsSolved: false }) holds = null;
         // (onlyReturning: the blocks from which a return is reachable, through branches and handlers; a block that can
         // only end in a throw releases on the way out by its exception)
         HashSet<Il2Native.IL.Ir.Block>? returning = null;
@@ -1041,7 +992,7 @@ public sealed partial class ProgramSolution
     /// memos (Persistent, WrittenOnlyByOwnCctor, PersistentGetter, Targets by receiver, cones, DestroyTargets) are
     /// ConcurrentDictionary GetOrAdd of a pure function of the key. The
     /// ownership facts (Memory/Owners.cs) are solved here once the type sets are; before them (round 0) they are the top
-    /// and cost nothing. IL2NATIVE_NO_OWNERS=1: not solved.</summary>
+    /// and cost nothing.</summary>
     internal void Freeze()
     {
         _ = Threaded;
@@ -1063,10 +1014,9 @@ public sealed partial class ProgramSolution
         // (the thread escape analysis (ThreadEscape.Freeze), here: it reads the bodies the solve holds, and lowering takes a method's
         // body when it lowers it, so made on first use it missed the methods lowered before (an escape it did not see: a plain count where a
         // shared one is needed), and F2's waves, which make it before the first wave, gave another module (the cache job's parallel mode,
-        // t282). IL2NATIVE_NO_ESCAPE_AT_FREEZE=1: on first use)
-        if (Threaded && !s_noEscapeAtFreeze) _ = ThreadEscape;
+        // t282)
+        if (Threaded) _ = ThreadEscape;
     }
-    static readonly bool s_noEscapeAtFreeze = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ESCAPE_AT_FREEZE") == "1";
 
     bool _ids;
 
@@ -1683,25 +1633,21 @@ public sealed partial class ProgramSolution
         _carriers = Enumerable.Range(0, all.Length).Where(i => _val[i].Any(w => w != 0)).Select(i => all[i]).ToList();
     }
 
-    static readonly bool s_noDestroyFieldSets = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_FIELD_SETS") == "1";
-    static readonly bool s_noHeldCastFilter = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HELD_CAST_FILTER") == "1";
-
     /// <summary>What a constructed type's destroy can release: its counted children (ChildTypes), with a reference field
     /// of a class, or an array's reference elements, narrowed to the types the type sets say a load of it gives
     /// (FieldHolds, ElementsHold: what was stored into it, or into the slots it may alias), when they are solved and know it. A destroy releases what a load would see:
-    /// Exception._data, an IDictionary, is null or a ListDictionaryInternal, not every finalizable type there is.
-    /// IL2NATIVE_NO_DESTROY_FIELD_SETS=1: the declared types.</summary>
+    /// Exception._data, an IDictionary, is null or a ListDictionaryInternal, not every finalizable type there is.</summary>
     IEnumerable<TypeDesc> HeldTypes(TypeDesc x)
     {
-        if (s_noDestroyFieldSets || !TypeSetsSolved) { foreach (var c in ChildTypes(x)) yield return c; yield break; }
+        if (!TypeSetsSolved) { foreach (var c in ChildTypes(x)) yield return c; yield break; }
         if (x is ArrayType at)
         {
             if (!Il2Native.IL.Ir.Kinds.Counted(at.ElementType)) yield break;
             // (an array's elements are of its element type: a store through a covariant view, an object[] that is a
             // string[], is checked against the array's own element type, so the element key's other types, which a store
             // into an aliasing key adds, are never in this array: ElementsHoldExact. A field holds values of its type, as
-            // a load of it reads them, ReadKey. IL2NATIVE_NO_HELD_CAST_FILTER=1: all of the keys' types)
-            if (!at.ElementType.IsValueType && (s_noHeldCastFilter ? ElementsHold(at.ElementType) : ElementsHoldExact(at.ElementType)) is { } eh) { foreach (var h in eh) yield return h; }
+            // a load of it reads them, ReadKey)
+            if (!at.ElementType.IsValueType && ElementsHoldExact(at.ElementType) is { } eh) { foreach (var h in eh) yield return h; }
             else yield return at.ElementType;
             yield break;
         }
@@ -1709,7 +1655,7 @@ public sealed partial class ProgramSolution
             foreach (var f in t.GetFields())
             {
                 if (f.IsStatic || f.FieldType.IsPointer || f.FieldType.IsByRef || f.FieldType.IsFunctionPointer || f.FieldType.IsGenericParameter || !Il2Native.IL.Ir.Kinds.Counted(f.FieldType)) continue;
-                if (!f.FieldType.IsValueType && FieldHolds(f) is { } held) { foreach (var h in held) if (s_noHeldCastFilter || h.CanCastTo(f.FieldType)) yield return h; }
+                if (!f.FieldType.IsValueType && FieldHolds(f) is { } held) { foreach (var h in held) if (h.CanCastTo(f.FieldType)) yield return h; }
                 else yield return f.FieldType;
             }
     }
@@ -1735,21 +1681,17 @@ public sealed partial class ProgramSolution
         int j = Methods.IdOf(c);
         if (j >= 0) { callees.Add(j); return; }
         // (a host import marked [DeclaredEffects]: its declared keys, as a declared method inside the solution has; it may
-        // throw a fresh exception, runs no program code and releases nothing. IL2NATIVE_NO_DECLARED_IMPORTS=1: outside the
-        // solution as any other.)
+        // throw a fresh exception, runs no program code and releases nothing.)
         if (DeclaredImport(this, c) is { } declared) { foreach (int k in declared.Keys.Items) keys.Add(k); f.MayThrow = true; return; }
         // (a callee outside the solution: an import, a P/Invoke, a late import, a runtime helper)
         wild = true; f.MayThrow = true; f.ObservesLifetime = true;
     }
 
-    /// <summary>IL2NATIVE_NO_DECLARED_IMPORTS=1: a host import's [DeclaredEffects] is not read (outside the solution: Wild).</summary>
-    static readonly bool s_noDeclaredImports = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DECLARED_IMPORTS") == "1";
-
     /// <summary>A callee outside the solution that is a host import ([Il2Native.Runtime.Import], no body) marked
     /// [DeclaredEffects]: its declared effects (not Wild); else null.</summary>
     internal static KeySet? DeclaredImport(ProgramSolution solution, MethodDesc c)
     {
-        if (s_noDeclaredImports || c.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em
+        if (c.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod em
             || !em.HasCustomAttribute("Il2Native.Runtime", "ImportAttribute")) return null;
         return DeclaredEffects(solution, c) is { Wild: false } d ? d : null;
     }

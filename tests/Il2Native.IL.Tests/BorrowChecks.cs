@@ -200,16 +200,14 @@ static class BorrowChecks
             else c.True("a field of a call's result that dies at once: borrowed, the root kept alive to its last use", AllBorrowed("RootDies"));
             c.True("a field of a value live over the borrow: borrowed", AllBorrowed("RootLives"));
             c.True("a cast of a borrowed field: borrowed with it", AllBorrowed("Cast"));
-            // (a raw store places by MethodSummary.RawTargetOf; IL2NATIVE_NO_RAW_FRAME_WRITES=1: each is Wild and flips)
-            bool frame = !MethodSummary.NoRawFrameWrites;
-            c.True("raw stores into a stackalloc buffer while a field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("Stack") : AnyFlipped("Stack"));
-            c.True("Unsafe.InitBlock of a stackalloc buffer while a field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("StackBytes") : AnyFlipped("StackBytes"));
-            c.True("raw stores through `fixed` over a char[] while an object field is borrowed: " + (frame ? "borrowed" : "flips (switched off)"), frame ? AllBorrowed("FreshArray") : AnyFlipped("FreshArray"));
+            // (a raw store places by MethodSummary.RawTargetOf)
+            c.True("raw stores into a stackalloc buffer while a field is borrowed: borrowed", AllBorrowed("Stack"));
+            c.True("Unsafe.InitBlock of a stackalloc buffer while a field is borrowed: borrowed", AllBorrowed("StackBytes"));
+            c.True("raw stores through `fixed` over a char[] while an object field is borrowed: borrowed", AllBorrowed("FreshArray"));
             c.True("a raw store through a pointer parameter while a field is borrowed: flips", AnyFlipped("RawParam"));
-            // (the typed raw block rule, MethodSummary.TypedBlockKeys; IL2NATIVE_NO_TYPED_RAW_BLOCKS=1: Wild, flips)
-            bool typed = !MethodSummary.NoTypedRawBlocks;
-            c.True("Unsafe.CopyBlock through char* parameters while an object field is borrowed: " + (typed ? "borrowed" : "flips (switched off)"), typed ? AllBorrowed("TypedCopy") : AnyFlipped("TypedCopy"));
-            c.True("a callee's InitBlock through its char* parameter: " + (typed ? "borrowed" : "flips (switched off)"), typed ? AllBorrowed("TypedViaCallee") : AnyFlipped("TypedViaCallee"));
+            // (the typed raw block rule, MethodSummary.TypedBlockKeys)
+            c.True("Unsafe.CopyBlock through char* parameters while an object field is borrowed: borrowed", AllBorrowed("TypedCopy"));
+            c.True("a callee's InitBlock through its char* parameter: borrowed", AllBorrowed("TypedViaCallee"));
             c.True("Unsafe.CopyBlock through byte* (a generic pointer): flips", AnyFlipped("ByteCopy"));
             c.True("Unsafe.CopyBlock through void*: flips", AnyFlipped("VoidCopy"));
             c.True("a callee's InitBlock through its byte* parameter: flips", AnyFlipped("BytesViaCallee"));

@@ -71,16 +71,14 @@ public interface IGroupFacts
 }
 
 /// <summary>The store kinds' entry point: the facts for a round (made once from its solution), the hook Groups.cs sets,
-/// and the switch. IL2NATIVE_NO_GROUPS=1: no type is cycle-capable (cycles leak, as before the group machinery).</summary>
+/// and the default below.</summary>
 public static class StoreKinds
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GROUPS") == "1";
-
     /// <summary>Groups.cs's facts for a round's solution and its constructed types (null: the default below).</summary>
     public static Func<ProgramSolution?, IReadOnlyList<TypeDesc>, IGroupFacts>? Provider;
 
     public static IGroupFacts For(ProgramSolution? sol, IReadOnlyList<TypeDesc> constructed) =>
-        Off ? NoGroups.Instance : Provider != null ? Provider(sol, constructed) : SimpleGroups.Build(sol, constructed);
+        Provider != null ? Provider(sol, constructed) : SimpleGroups.Build(sol, constructed);
 
     /// <summary>A store of a reference value at this node (the value stored, and the slot's type); null when the node is
     /// no such store.</summary>
@@ -133,7 +131,6 @@ sealed partial class SimpleGroups : IGroupFacts
     readonly List<TypeDesc> _cycleTypes = [];
     readonly ConcurrentDictionary<TypeDesc, bool> _addrLinks = new();   // (read on several lowering threads: a pure function of its key)
     readonly HashSet<TypeDesc> _visitsDependents = new();
-    static readonly bool s_noDependentEdges = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEPENDENT_EDGES") == "1";
     public bool VisitsDependents(TypeDesc t) => _visitsDependents.Contains(t);
     public bool AnyParts => false;
     public FieldDesc? UpOfSlot(FieldDesc slot) => null;
@@ -229,11 +226,9 @@ sealed partial class SimpleGroups : IGroupFacts
             foreach (var f in RefFields(t)) l.Add((f, Kinds.Of(f.FieldType) == VK.Ref ? Targets(sol?.FieldHolds(f), f.FieldType) : LeafTargets(f.FieldType)));
         }
         // (5.5: a ConditionalWeakTable<K, V>'s entries are key-to-value edges, a pseudo-hub on each type a K can be,
-        // to the types a V can be: a dependent handle's slot, which the solve does not see; IL2NATIVE_NO_DEPENDENT_EDGES=1:
-        // none, a value that holds its key keeps both as before)
+        // to the types a V can be: a dependent handle's slot, which the solve does not see)
         var dependentFrom = new HashSet<int>();
-        if (!s_noDependentEdges)
-            foreach (var cwt in constructed)
+        foreach (var cwt in constructed)
             {
                 if (cwt is not MetadataType { HasInstantiation: true } mt || mt.Instantiation.Length != 2) continue;
                 var def = (MetadataType)mt.GetTypeDefinition();
@@ -324,10 +319,9 @@ sealed partial class SimpleGroups : IGroupFacts
     /// single-dimension array of references.</summary>
     static bool IsNode(TypeDesc t) =>
         t is ArrayType at ? at.IsSzArray && Kinds.Counted(at.ElementType)
-        // (a box of a struct with references: its contents are its slots; IL2NATIVE_NO_BOX_SLOTS=1: no node)
-        : t is DefType { IsValueType: true } && !t.IsNullable && !t.IsGenericDefinition && Kinds.Counted(t) ? !s_noBoxSlots
-        : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString && !t.IsGenericDefinition;
-    internal static readonly bool s_noBoxSlots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOX_SLOTS") == "1";
+        // (a box of a struct with references: its contents are its slots)
+        : t is DefType { IsValueType: true } && !t.IsNullable && !t.IsGenericDefinition && Kinds.Counted(t)
+        || t is DefType { IsValueType: false, IsInterface: false } && !t.IsString && !t.IsGenericDefinition;
 
     /// <summary>The instance fields of a class that hold references (reference fields and structs with references),
     /// its bases' too.</summary>

@@ -1475,7 +1475,7 @@ internal sealed class BodyFlow
         }
         // (a raw store of a primitive, not a native int nor in the runtime's own code: the slots and elements of its width, as
         // the summaries read it (MethodSummary.AddressStore, rc-elision's port); no reference is stored)
-        if (type is { IsPrimitive: true } && type.Category is not (TypeFlags.IntPtr or TypeFlags.UIntPtr) && !MethodSummary.s_noRawPrimitive && addr.Type is not ByRefType
+        if (type is { IsPrimitive: true } && type.Category is not (TypeFlags.IntPtr or TypeFlags.UIntPtr) && addr.Type is not ByRefType
             && M.OwningType is MetadataType ot && !(ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Native", StringComparison.Ordinal)))
         {
             foreach (var w in MethodSummary.SameWidth(type)) { var pt = type.Context.GetWellKnownType(w); Write(null, S.Keys.Intern(MemKey.Slot(pt))); Write(null, ElemKey(pt)); }

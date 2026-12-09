@@ -3603,8 +3603,8 @@ public sealed class GroupFactsAdapter : IGroupFacts
 
     // (a multi-dimensional array is a member as a vector is: its Set accessor links, Lower/MdArrays.cs)
     static bool IsMemberType(TypeDesc t) => t is ArrayType at ? Il2Native.IL.Ir.Kinds.Counted(at.ElementType)
-        : t is DefType { IsValueType: true } && !t.IsNullable && Il2Native.IL.Ir.Kinds.Counted(t) ? !SimpleGroups.s_noBoxSlots
-        : t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
+        : t is DefType { IsValueType: true } && !t.IsNullable && Il2Native.IL.Ir.Kinds.Counted(t)
+        || t is DefType { IsValueType: false, IsInterface: false } && !t.IsString;
 
     public bool Any => _cycleTypes.Count > 0;
     public bool AnyParts => _g.PartUp.Count > 0 || _g.PartLists.Count > 0;
