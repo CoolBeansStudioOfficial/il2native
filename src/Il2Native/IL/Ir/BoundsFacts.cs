@@ -17,16 +17,11 @@ namespace Il2Native.IL.Ir;
 /// <item>the array is a <c>newarr</c> of constant length and the index is a constant or is compared with a constant
 /// that is within it.</item>
 /// </list>
-/// Nothing here can change what a program does: an access that can fail keeps its checks. IL2NATIVE_NO_BOUNDS_FACTS=1
-/// turns it off. The facts are over SSA values, so they hold wherever the branch's edge dominates.
+/// Nothing here can change what a program does: an access that can fail keeps its checks. The facts are over SSA values,
+/// so they hold wherever the branch's edge dominates.
 /// </summary>
 public static class BoundsFacts
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOUNDS_FACTS") == "1";
-    /// <summary>IL2NATIVE_BOUNDS_FACTS_BREAK=1 (test switch, the rule broken): a constant index up to the constant length,
-    /// the length included, is in range.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_BOUNDS_FACTS_BREAK") == "1";
-
     /// <summary>x &lt; y (signed, or unsigned), or when Y is null: x is not negative.</summary>
     readonly record struct Fact(Node X, Node? Y, bool Unsigned);
 
@@ -36,7 +31,7 @@ public static class BoundsFacts
     public static HashSet<Node> InBounds(Body body)
     {
         var result = new HashSet<Node>();
-        if (Off || body.Blocks.Count == 0) return result;
+        if (body.Blocks.Count == 0) return result;
         bool any = false;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code) if (n.Op is Opc.LdElem or Opc.StElem or Opc.LdElemA) { any = true; break; }
@@ -196,7 +191,7 @@ public static class BoundsFacts
             var arr = Resolve(arrNode);
             var idx = Resolve(idxNode);
             int len = ConstLength(arr);
-            if (idx.Op == Opc.Const) return len >= 0 && idx.I >= 0 && (idx.I < len || s_break && idx.I == len);
+            if (idx.Op == Opc.Const) return len >= 0 && idx.I >= 0 && idx.I < len;
             for (var c = facts; c != null; c = c.Next)
             {
                 var f = c.F;

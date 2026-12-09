@@ -1023,7 +1023,7 @@ sealed partial class FunctionLowering
             }
             case Opc.LdLen:
                 // (a new array of constant length: its length, as the program wrote it)
-                if (!BoundsFacts.Off && BoundsFacts.ConstLength(n.A[0]) is var cl and >= 0) { E.I32(cl); Set(n); return; }
+                if (BoundsFacts.ConstLength(n.A[0]) is var cl and >= 0) { E.I32(cl); Set(n); return; }
                 Get(n.A[0]); if (!NonNullAccess(n)) E.Call(C.Rt.NonNull); E.Load(LOp.I32Load, 12); Set(n); return;
             case Opc.LdElem:
             {

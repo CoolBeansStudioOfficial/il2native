@@ -194,25 +194,18 @@ public sealed class LowModule
     public readonly List<(int parent, LowFunction fn, int pos)> InlineScopes = [default];
     readonly Dictionary<(int, object, int), int> _inlineScopeIds = [];
     readonly Dictionary<(string, bool), LowFunction> _scopeHolders = [];
-    static readonly bool s_scopePerFunction = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_INSTANCES") == "1";
 
     /// <summary>A scope for code of <paramref name="fn"/> inlined at <paramref name="pos"/> inside <paramref name="parent"/>.
-    /// The exact instances of one generic definition share a holder by frame name, so their bodies stay alike for shared code
-    /// (IL2NATIVE_NO_SHARE_INSTANCES=1: a scope per function).</summary>
+    /// The exact instances of one generic definition share a holder by frame name, so their bodies stay alike for shared code.</summary>
     public int InlineScope(int parent, LowFunction fn, int pos)
     {
         SerialOnly("an inline scope");
-        object key = s_scopePerFunction ? fn : (fn.FrameName ?? fn.Name, fn.ProgramCode);
-        if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
-        if (!s_scopePerFunction)
-        {
-            var hk = ((string, bool))key;
-            if (!_scopeHolders.TryGetValue(hk, out var holder))
-                _scopeHolders[hk] = holder = new LowFunction("inline frame " + hk.Item1, new LowSig([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
-            fn = holder;
-        }
-        InlineScopes.Add((parent, fn, pos));
-        return _inlineScopeIds[(parent, key, pos)] = InlineScopes.Count - 1;
+        var hk = (fn.FrameName ?? fn.Name, fn.ProgramCode);
+        if (_inlineScopeIds.TryGetValue((parent, hk, pos), out int id)) return id;
+        if (!_scopeHolders.TryGetValue(hk, out var holder))
+            _scopeHolders[hk] = holder = new LowFunction("inline frame " + hk.Item1, new LowSig([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
+        InlineScopes.Add((parent, holder, pos));
+        return _inlineScopeIds[(parent, hk, pos)] = InlineScopes.Count - 1;
     }
 
     /// <summary>The module's number for each internal type id.</summary>

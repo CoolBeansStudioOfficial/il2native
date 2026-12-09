@@ -18,17 +18,11 @@ namespace Il2Native.IL.Ir;
 /// test of it (comparisons and operators over the phi and constants, used only there) ending in the branch: for each predecessor
 /// whose input is a constant, the branch's way is computed and the edge is made to go to it. Nothing else of the program changes
 /// (a value the phi has, no one else sees; the other blocks' dominance holds, the new edge's source dominated M).
-/// IL2NATIVE_NO_BOOL_THREADING=1: off.
 /// </summary>
 static class BoolThreading
 {
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOOL_THREADING") == "1";
-    /// <summary>IL2NATIVE_BOOL_THREADING_BREAK=1 (test switch, the rule broken): the edge goes the way the branch does not.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_BOOL_THREADING_BREAK") == "1";
-
     public static void Run(Body body)
     {
-        if (s_off) return;
         // (the blocks a pass takes away leave the list at the pass's end: a test of the list for each block was quadratic)
         var gone = new HashSet<Block>();
         for (bool changed = true; changed;)
@@ -70,7 +64,7 @@ static class BoolThreading
             var q = m.Preds[k];
             if (p.A[k] is not { Op: Opc.Const, Kind: VK.I32 } c || q.Succs.Count(s => s == m) != 1 || q == m) continue;
             if (Eval(term.A[0], p, c.I) is not { } taken) continue;
-            var t = m.Succs[(taken != 0) != s_break ? 0 : 1];
+            var t = m.Succs[taken != 0 ? 0 : 1];
             if (t == m || t.Preds.Contains(q) || q.Region != t.Region || q.Region != m.Region) continue;
             // (the edge Q → M becomes Q → T; T's phis get Q's input: what they have from M)
             int im = t.Preds.IndexOf(m);

@@ -59,14 +59,13 @@ public sealed record InlineFrame(Internal.TypeSystem.MethodDesc Method, int Call
 static class HashSeq
 {
     [System.ThreadStatic] static int t_next;
-    public static readonly bool Off = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_HASHSEQ") == "1";
-    public static int Next() => Off ? 0 : unchecked(++t_next * -1640531535);
+    public static int Next() => unchecked(++t_next * -1640531535);
 }
 
 public sealed class Node
 {
     readonly int _hash = HashSeq.Next();
-    public override int GetHashCode() => HashSeq.Off ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this) : _hash;
+    public override int GetHashCode() => _hash;
     public Opc Op;
     public VK Kind;
     public StackType SType;
@@ -153,7 +152,7 @@ public sealed class Region
 public sealed class Block
 {
     readonly int _hash = HashSeq.Next();
-    public override int GetHashCode() => HashSeq.Off ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this) : _hash;
+    public override int GetHashCode() => _hash;
     public int Id;
     public int ILStart;
     /// <summary>BoolThreading took a way into this block (its branch decided by the value it was entered with): what the constant propagation finds of its branch holds for the ways left, not for the IL's, so it is no fact for the next import (ImportFacts.BranchTo).</summary>
