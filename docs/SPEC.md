@@ -135,6 +135,59 @@ IL assemblies + portable PDBs
   field, a method is an async state machine) is recovered from IL patterns, compiler-generated attributes and names,
   and the PDB, never by decompiling to a source language.
 
+### 2.1 The middle end
+
+The middle end runs four stages in a fixed order. Each stage is a function of the frozen result of the stage before
+it. Nothing runs twice, and no stage sends work back to an earlier one.
+
+```
+scan ──> freeze ──> solve ──> plan, lower, encode
+```
+
+- **Scan: the program is built once.**
+  - Each method is imported from IL to the IR exactly once. Import depends only on the IL and the type system, never
+    on a fact, a feature or a build mode, so it runs on every core and its result can be kept between builds.
+  - Reachability and the facts that change it are one fixed point, after NativeAOT's dependency analysis, Dart's type
+    flow analysis and GraalVM Native Image's points-to analysis. A method is evaluated again when a fact it read
+    changes; the evaluation walks its kept IR and never returns to the IL.
+  - Only facts that change what is reached are in this fixed point: constructed types, exact receivers, constant
+    statics, feature switches, preinitialized values. Large sets saturate to "unknown" instead of growing.
+  - A feature of the build (threads, generations, first-chance handlers, frames) is a fact of this fixed point. It is
+    never a global setting found late, and it never restarts a compile.
+  - Everything a later stage may ask for is declared here, by the same code that later asks for it: one function
+    decides a need, and both the scan and lowering call it. A second, approximate copy of lowering's rules is a defect.
+- **Freeze: the program is closed.**
+  - After the scan the set of methods, types and dispatch slots is immutable, with dense ids in a stable order
+    (by name and token, never by the order work finished in).
+  - After the freeze the program only shrinks. A later stage may find code dead; it may never find code, a type or a
+    helper the scan did not mark. A request for something unmarked is a compiler bug that fails the build. It is
+    never a resume, a round or a restart.
+  - **Helpers may be over-marked; constructed types never.** Where the scan cannot know which runtime helper the
+    memory plan will pick, it marks the candidates, with their argument facts declared by the compiler. Only what
+    lowering asks for is emitted, so an unused helper costs no output. A constructed type is declared exactly: an
+    extra one adds dispatch cases, defeats devirtualization and weakens the memory proofs.
+- **Solve: the memory model, once.** Section 5 defines what is proved. The solve is layered, cheapest first, and each
+  layer works only on what the layers before it left open:
+  1. signatures and per-method ownership (after Lobster and Lean 4: owned or borrowed, per parameter and result);
+  2. type-level facts for the whole program (which types can form a cycle, which can reach another thread);
+  3. site-level proofs for what remains. This layer is required: the goal of section 5 is not traded for build time.
+
+  The whole-program part reads per-method summaries, bottom-up over the call graph's components (after Go's escape
+  analysis and LLVM's ThinLTO), so summaries are made in parallel and can be kept between builds.
+- **Plan, lower, encode: per method.** A method's plan, its optimization and its lowering are a function of its IR
+  and the frozen solution. Methods are processed on every core, and their output is placed by id. Facts that cannot
+  change reachability (ranges, null facts, bounds) are computed here, after the freeze.
+- **State.** One compilation object owns all state of a compile. The compiler has no mutable static state; a stage
+  hands the next one frozen data. This is what makes the stages parallel, and what lets two compiles share a process.
+- **Storage.** Method bodies are flat arrays addressed by ids, not object graphs with back-pointers (after Zig and
+  Cranelift): less build memory, frozen data shared across threads without copying, and a compiler that its own
+  memory model compiles well (section 14).
+- **Gates.** A change to the middle end is measured on the benchmarks and the frames programs against the compiler
+  before it: the share of count operations removed, peak memory, the worst frame, output size, and build time and
+  build memory. A change that passes the tests and loses a proof is not done.
+- **Determinism (section 8) is of one compiler version:** the same inputs and the same compiler give the same bytes,
+  on every machine and with any number of threads. Two versions of the compiler need not give the same bytes.
+
 ---
 
 ## 3. Coverage
@@ -350,9 +403,9 @@ Threads are how a program gets the most out of a device, so programs have real o
 
   No external optimizer is required. On WASM, the engine's optimizing tier does register allocation.
 - **Size matters as much as speed:** users download every module, so only what the roots reach is emitted.
-- **Every optimization has a switch and a test.**
-  - Each can be turned off by an `IL2NATIVE_NO_*` switch.
-  - Each has a test whose output changes when the rule it relies on is deliberately broken.
+- **Optimizations have no switches of their own.** The compiler's switches are its build options (section 13) and
+  diagnostics (traces, dumps, statistics). An optimization is tested by programs whose behaviour or measured numbers
+  depend on it, not by a switch that turns it off.
 - **No optimization may change behaviour** (section 4).
 
 ---
@@ -664,7 +717,8 @@ project and no code changes. That is the demo.
 
 - **Fix forward, fix first.** A change that gains but has a flaw is fixed, not abandoned or reverted. The fix must
   exist before the change reaches main: nothing known to be broken lands on main.
-- **Every new transformation** gets an `IL2NATIVE_NO_*` switch (section 7).
+- **No new switch for a transformation** (section 7), and no second path kept beside a new one: the old path is
+  deleted in the change that replaces it.
 - **Heavy runs go on CI**: suites, benchmarks, the self-host. Local runs are small repros, one heavy job at a time,
   with a capped heap.
 - **Port solved work.** Port from NativeAOT, ILLink and RyuJIT (MIT). NetWasm's code may be read; it is never pasted.
