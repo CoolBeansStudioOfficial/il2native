@@ -21,14 +21,10 @@ namespace Il2Native.IL.Opt;
 /// check is not inside the loop it was made before the loop, or the code is the initializer's own; so the initializer
 /// has run, or is running further up the stack, and stores nothing while the loop runs. A loop that refers to the type's
 /// initialization flag at all (a check that stayed in it, an initializer inlined there) is left. The value holds no
-/// count: the static holds its object for as long as the function runs. IL2NATIVE_NO_STATIC_LOADS=1 turns it off.
+/// count: the static holds its object for as long as the function runs.
 /// </summary>
 public static class StaticLoads
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_LOADS") == "1";
-    /// <summary>IL2NATIVE_STATIC_LOADS_BREAK=1 (the break twin, f990): every static's slot taken as stable, also one the loop
-    /// stores.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_LOADS_BREAK") == "1";
 
     /// <summary>A read of a static's slot: a word loaded from the slot's address (a symbol, no offset).</summary>
     static bool IsRead(Node n, out object slot)
@@ -43,8 +39,7 @@ public static class StaticLoads
     public static bool Run(LowFunction f)
     {
         var stable = f.StableStatics;
-        if (s_break) stable ??= new(ReferenceEqualityComparer.Instance);
-        if (Off || stable is not { Count: > 0 } && !s_break || f.Body == null) return false;
+        if (stable is not { Count: > 0 } || f.Body == null) return false;
         var body = f.Body;
         var loops = Graph.Loops(body);
         bool changed = false;
@@ -57,12 +52,12 @@ public static class StaticLoads
                 foreach (var n in b.Code)
                 {
                     if (n.X != null) refers.Add(n.X);
-                    if (IsRead(n, out var slot) && (stable!.ContainsKey(slot) || s_break)) { if (!reads.TryGetValue(slot, out var l)) reads[slot] = l = []; l.Add(n); }
+                    if (IsRead(n, out var slot) && stable.ContainsKey(slot)) { if (!reads.TryGetValue(slot, out var l)) reads[slot] = l = []; l.Add(n); }
                 }
             Block? pre = null;
             foreach (var (slot, list) in reads)
             {
-                if (stable!.GetValueOrDefault(slot) is { } flag && refers.Contains(flag)) continue;
+                if (stable.GetValueOrDefault(slot) is { } flag && refers.Contains(flag)) continue;
                 pre ??= Graph.Preheader(body, loop);
                 if (pre == null) break;
                 var first = list[0];

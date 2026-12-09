@@ -16,7 +16,7 @@ namespace Il2Native.IL.Opt;
 /// through any other address (another value may be the same object, or a place inside it), or to bytes that overlap;
 /// a call; a copy, a fill, an atomic or vector store; the block's end (only straight-line code is looked at). A field
 /// another thread writes between the two reads has no promised value there (a volatile field is read with other
-/// operations, and is never one of these loads). IL2NATIVE_NO_SAME_BASE_LOADS=1: off. The churn scene's loop without
+/// operations, and is never one of these loads). The churn scene's loop without
 /// its store, tools/kernels/churn-raw.cs: 33.0 us a frame to 30.0 with p.Vy read once by hand.
 /// Floats only once the stores of floats are .NET's NaN already (FloatStores before this): a float read back or read
 /// again and then stored must be what memory held, not the value a machine's arithmetic made, which FloatStores would
@@ -24,18 +24,10 @@ namespace Il2Native.IL.Opt;
 /// </summary>
 public static class SameBaseLoads
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SAME_BASE_LOADS") == "1";
     // A value stored and read back (`--p.Life > 0`: the store, then the place read for the test): the read is the
     // value that was stored, by the same proof (the same address value plus the same constant; every store between to
     // other bytes of that object). Only a store of the place's whole width, read with the load of the same type (a
-    // narrower store keeps part of the value: left as it is). IL2NATIVE_NO_STORE_FORWARD=1: off.
-    // IL2NATIVE_SAME_BASE_WITHOUT=overlap|other|calls|assigned: one of the pass's rules taken out (the bytes' overlap, a
-    // store through another address, a call, the variable's assignment): f591 then prints something else. (The back
-    // end's version had two more, value and address, for a variable assigned inside the stored value's own code and a
-    // store whose address was no local: an address here is always a value of its own, and they have nothing to take out.)
-    static readonly bool s_noForward = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STORE_FORWARD") == "1";
-    // (IL2NATIVE_SAME_BASE_LOADS_BREAK=<rule>, the break twin's name for the same, f591)
-    static readonly string s_without = Environment.GetEnvironmentVariable("IL2NATIVE_SAME_BASE_WITHOUT") ?? Environment.GetEnvironmentVariable("IL2NATIVE_SAME_BASE_LOADS_BREAK") ?? "";
+    // narrower store keeps part of the value: left as it is).
 
     /// <summary>The load that reads back what a store of the whole place wrote; None: none.</summary>
     static LOp LoadOf(LOp store) => store switch
@@ -54,7 +46,7 @@ public static class SameBaseLoads
     /// <summary>Returns whether the function changed. floats: the float stores are .NET's NaN already (see above).</summary>
     public static bool Run(LowFunction f, bool floats)
     {
-        if (Off || f.Body is not { } body || f.ForwardTo != null) return false;
+        if (f.Body is not { } body || f.ForwardTo != null) return false;
         var repl = new Dictionary<Node, Node>();
         var canon = new Dictionary<Node, Node>();
         Node Canon(Node n) => canon.TryGetValue(n, out var c) ? c : repl.TryGetValue(n, out c) ? Canon(c) : n;
@@ -74,11 +66,10 @@ public static class SameBaseLoads
                         if (holds.TryGetValue(n.I, out var h)) canon[n] = h; else holds[n.I] = n;
                         continue;
                     case Opc.VarSt:
-                        // (IL2NATIVE_SAME_BASE_WITHOUT=assigned: a variable's reads after a store taken for the same value as before it)
-                        if (s_without != "assigned" || !holds.ContainsKey(n.I)) holds[n.I] = Canon(n.A[0]);
+                        holds[n.I] = Canon(n.A[0]);
                         continue;
                     case Opc.Call or Opc.CallI:
-                        if (s_without != "calls") avail.Clear();
+                        avail.Clear();
                         continue;
                     case Opc.Lo:
                         break;
@@ -100,10 +91,10 @@ public static class SameBaseLoads
                     long lo = n.I, hi = lo + LOps.AccessSize(op);
                     drop.Clear();
                     foreach (var key in avail.Keys)
-                        if (key.addr != addr && s_without != "other" || key.addr == addr && (s_without == "overlap" ? key.off == lo : key.off < hi && lo < key.off + LOps.AccessSize(key.op))) drop.Add(key);
+                        if (key.addr != addr || key.off < hi && lo < key.off + LOps.AccessSize(key.op)) drop.Add(key);
                     foreach (var key in drop) avail.Remove(key);
                     // (what was stored is what the place holds now)
-                    if (!s_noForward && !n.Volatile && LoadOf(op) is var back and not LOp.None && (floats || !IsFloat(op))) avail[(addr, back, lo)] = n.A[1];
+                    if (!n.Volatile && LoadOf(op) is var back and not LOp.None && (floats || !IsFloat(op))) avail[(addr, back, lo)] = n.A[1];
                     continue;
                 }
                 // anything else that may write memory: nothing is known after it (a global is not memory)

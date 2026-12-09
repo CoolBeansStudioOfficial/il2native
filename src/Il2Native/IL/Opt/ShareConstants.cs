@@ -16,38 +16,25 @@ namespace Il2Native.IL.Opt;
 /// a stub every call goes through, and the shared body lends its place (lines, inlined calls) to the stub's frame
 /// (il2native.frames lists such bodies; host/engine.mjs). Positions in the library's files are not compared: a trace
 /// shows no lines there. Two members' bodies are the same graph, so their nodes correspond by their places (arguments,
-/// then each block's phis and code in order). IL2NATIVE_SHARE=0 turns it off, IL2NATIVE_SHARE_LEND=0 the second pass,
-/// IL2NATIVE_SHARE_STATS=1 prints what is shared, IL2NATIVE_SHARE_WHY=1 the families still apart and why.
+/// then each block's phis and code in order). IL2NATIVE_SHARE_STATS=1 prints what is shared, IL2NATIVE_SHARE_WHY=1 the
+/// families still apart and why.
 /// </summary>
 public static class ShareConstants
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE") == "0";
-    public static readonly bool NoLend = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_LEND") == "0";
     public static readonly bool StatsOn = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_STATS") == "1";
     public static readonly bool WhyOn = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_WHY") == "1";
-    /// <summary>IL2NATIVE_SHARE_INDIRECT=0: members of a family share only when they call members of one shared group.</summary>
-    static readonly bool s_indirect = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_INDIRECT") != "0";
-    static readonly bool s_ignoreFrames = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_IGNORE_FRAMES") == "1";
-    static readonly bool s_ignorePos = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_IGNORE_POS") == "1";
-    static readonly int MaxSlots = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_MAX"), out var sm) ? sm : 6;
+    const int MaxSlots = 6;
     /// <summary>A generic family's hidden parameters (its dictionary, as .NET's shared code has one): more than other
     /// groups may have (128: a generic method of the program over a dozen collections, p3's Use&lt;T&gt;, takes 39,
-    /// f687's 88; the hidden parameters cost only at the calls, which Pays counts. IL2NATIVE_NO_SHARE_INSTANCES=1: 24).</summary>
-    static readonly int MaxFamilySlots = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_MAX_FAMILY"), out var smf) ? smf
-        : Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_INSTANCES") == "1" ? 24 : 128;
-    /// <summary>IL2NATIVE_SHARE_COUNT_ONLY=1: a change of a group's columns is told by their number alone, as once.</summary>
-    static readonly bool s_countOnly = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_COUNT_ONLY") == "1";
+    /// f687's 88; the hidden parameters cost only at the calls, which Pays counts).</summary>
+    const int MaxFamilySlots = 128;
     /// <summary>A family's body shorter than this (nodes), a member of which is called from inside a loop, is not shared
     /// where its members call different functions: the call through the table is then made every turn, and the engine's
     /// optimizing tier inlines neither the body into the loop nor the callee into the body (a dictionary's TryGetValue
     /// over its FindValue: 2.2 ns a lookup, tools/kernels/colstr-parts.cs), for a body's length saved a member. One called
     /// from no loop stays shared (a list's Grow over its Capacity's setter: direct, the engine inlines the setter up the
-    /// chain into whatever adds; tools/kernels/tree-parts.cs, the build 4% slower otherwise). IL2NATIVE_NO_DIRECT_SMALL=1:
-    /// shared whatever their length (IL2NATIVE_SHARE_INDIRECT_MIN=n: the length).</summary>
-    static readonly int s_indirectMin = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DIRECT_SMALL") == "1" ? 0
-        : int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_INDIRECT_MIN"), out var im) ? im : 32;
-    /// <summary>IL2NATIVE_SHARE_INDIRECT_LOOPS=0: no call through the table inside a loop (a group with one is not shared).</summary>
-    static readonly bool s_indirectLoops = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_INDIRECT_LOOPS") != "0";
+    /// chain into whatever adds; tools/kernels/tree-parts.cs, the build 4% slower otherwise).</summary>
+    const int IndirectMin = 32;
 
     /// <summary>A constant's value: its number and its symbol (an address, a type id, a function's table slot).</summary>
     readonly record struct Val(long I, object? X)
@@ -149,10 +136,10 @@ public static class ShareConstants
         o(-1); foreach (var p in f.Sig.Params) o((long)p);
         o(-2); foreach (var r in f.Sig.Results) o((long)r);
         o(-3); foreach (var v in body.Vars) o((long)v.Kind);
-        bool framed = f.FrameName != null && mayThrow.Contains(f) && !s_ignoreFrames;
+        bool framed = f.FrameName != null && mayThrow.Contains(f);
         if (framed) { o(-4); if (!lend) o(symbols.Name(f.FrameName!)); }
         if (f.Exports.Count > 0) { o(-5); o(f.Order); }
-        bool fam = f.Family != null && s_indirect;
+        bool fam = f.Family != null;
         if (fam) { o(-6); o(symbols.Name(f.Family!)); }
         var ri = new Dictionary<Region, int>();
         foreach (var r in body.Regions) ri[r] = ri.Count;
@@ -184,7 +171,7 @@ public static class ShareConstants
             foreach (var a in n.A) o(ni.TryGetValue(a, out int k) ? k : -11);
             if (n.Scope != 0) { o(-12); o(n.Scope); }
             if (n.Probes != 0) { o(-13); o(n.Probes); }
-            if (framed && !s_ignorePos && n.Pos >= 0 && (posShown == null || posShown(n.Pos))) { o(-14); o(n.Pos); }
+            if (framed && n.Pos >= 0 && (posShown == null || posShown(n.Pos))) { o(-14); o(n.Pos); }
             if (n.Op == Opc.Const && n.Kind == VK.I32) return;
             if (fam && IsLoad(n)) return;
             o(n.I); o(BitConverter.DoubleToInt64Bits(n.D));
@@ -221,7 +208,7 @@ public static class ShareConstants
         public bool Lend;   // the members' frame names differ: each stays a frame (a stub that every call goes through)
     }
 
-    static int Max(Plan pl) => pl.Members[0].Family != null && s_indirect ? MaxFamilySlots : MaxSlots;
+    static int Max(Plan pl) => pl.Members[0].Family != null ? MaxFamilySlots : MaxSlots;
 
     /// <summary>Shares the groups. Returns the number of members made stubs.</summary>
     public static int Run(LowModule m, HashSet<LowFunction> mayThrow, bool lend)
@@ -259,14 +246,14 @@ public static class ShareConstants
                     // columns, and a callee whose columns changed order kept the count, so its callers passed their
                     // constants in the wrong places, c712)
                     int before = pl.Columns.Count;
-                    string? beforeKey = s_countOnly ? null : ColumnsKey(pl.Columns, symbols);
+                    string? beforeKey = ColumnsKey(pl.Columns, symbols);
                     if (!Slots(pl, plans, loopCalled, symbols)) { pl.Dead = true; Died(pl, "slots"); changed = true; continue; }
-                    if (pl.Columns.Count != before || !s_countOnly && ColumnsKey(pl.Columns, symbols) != beforeKey) changed = true;
+                    if (pl.Columns.Count != before || ColumnsKey(pl.Columns, symbols) != beforeKey) changed = true;
                 }
             }
             bool died = false;
             foreach (var pl in all) if (!pl.Dead && (pl.Columns.Count > Max(pl) || !Pays(pl, calls))) { pl.Dead = true; Died(pl, pl.Columns.Count > Max(pl) ? "max-slots " + pl.Columns.Count : "pays"); died = true; }
-            if (!died || !s_indirect) break;
+            if (!died) break;
         }
         // (a group that calls members of an unshared group at differing places is not shared either)
         for (bool again = true; again;)
@@ -470,7 +457,6 @@ public static class ShareConstants
             return s;
         }
         var constSlot = new Dictionary<int, int>(); var callSlots = new Dictionary<int, int[]>(); var callConsts = new Dictionary<int, Val[]>(); var indirect = new Dictionary<int, int>(); var offsetSlot = new Dictionary<int, int>();
-        HashSet<Block>? loops = null;
         for (int i = 0; i < ro.Count; i++)
         {
             var ri = ro[i];
@@ -483,7 +469,7 @@ public static class ShareConstants
             else if (IsLoad(ri))
             {
                 if (orders.All(o => o[i].I == ri.I)) continue;
-                if (r.Family == null || !s_indirect || orders.Any(o => o[i].I < 0)) return false;
+                if (r.Family == null || orders.Any(o => o[i].I < 0)) return false;
                 offsetSlot[i] = SlotOf([.. orders.Select(o => new Val(o[i].I, null))]);
             }
             else if (ri.Op == Opc.Call && ri.X is LowFunction)
@@ -497,9 +483,8 @@ public static class ShareConstants
                 {
                     // (a family's members calling functions that are not one shared group, of one signature: through
                     // the table, each member's callee's index a slot)
-                    if (!s_indirect || r.Family == null || targets.Any(t => !t.Sig.Equals(targets[0].Sig))) return false;
-                    if (!s_indirectLoops && (loops ??= Graph.LoopBlocks(r.Body!)).Contains(ri.Block)) return false;
-                    if (Inliner.Size(r.Body!) < s_indirectMin && g.Any(loopCalled.Contains))
+                    if (r.Family == null || targets.Any(t => !t.Sig.Equals(targets[0].Sig))) return false;
+                    if (Inliner.Size(r.Body!) < IndirectMin && g.Any(loopCalled.Contains))
                     {
                         if (StatsOn) Console.Error.WriteLine($"share: short, not through the table: {g.Count} of {Inliner.Size(r.Body!)} nodes, {string.Join(" | ", g.Select(x => x.Name))} calling {targets[0].Name}");
                         return false;
@@ -526,7 +511,6 @@ public static class ShareConstants
     static HashSet<LowFunction> LoopCalled(LowModule m)
     {
         var r = new HashSet<LowFunction>();
-        if (s_indirectMin <= 0) return r;
         foreach (var f in m.Functions)
         {
             if (f.Body == null) continue;
@@ -628,8 +612,8 @@ public static class ShareConstants
                     if (x.Op != y.Op || x.L != y.L) { why = "op " + (x.Op == Opc.Lo ? x.L.ToString() : x.Op.ToString()) + "/" + (y.Op == Opc.Lo ? y.L.ToString() : y.Op.ToString()); break; }
                     if (x.Op == Opc.Const && x.Kind == VK.I32) continue;
                     if (x.I != y.I) { why = "imm " + x.Op; break; }
-                    if (x.Op == Opc.Call && x.X is LowFunction cx && y.X is LowFunction cy && cx.Sig.Equals(cy.Sig) && s_indirect) { }
-                    else if (!LowCompare.SameSymbol(x.X, y.X))
+                    if (!(x.Op == Opc.Call && x.X is LowFunction cx && y.X is LowFunction cy && cx.Sig.Equals(cy.Sig))
+                        && !LowCompare.SameSymbol(x.X, y.X))
                     {
                         why = x.X is LowFunction g && y.X is LowFunction h ? "call " + Strip(g.Name).Split(' ')[0] + " / " + Strip(h.Name).Split(' ')[0] : "ref " + x.Op; break;
                     }

@@ -68,16 +68,13 @@ static class LowPasses
         Forwards.MergeIdenticalBodies(m);
         Forwards.ResolveForwards(m);
         Step("merge again");
-        if (ShareConstants.StatsOn) ShareConstants.Stats(m, Graph.MayThrow(m), Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_LEND") == "1");
+        if (ShareConstants.StatsOn) ShareConstants.Stats(m, Graph.MayThrow(m), false);
         // (bodies that differ only in constants and in which of such bodies they call: one, the constants its last
         // parameters, ShareConstants.cs. First the groups of one frame name; then, over what is left, those whose names
         // differ: their members stay frames, which would keep a group of one name from going to its shared body directly)
-        if (!ShareConstants.Off)
-        {
-            int n = ShareConstants.Run(m, Graph.MayThrow(m), false);
-            int n2 = ShareConstants.NoLend ? 0 : ShareConstants.Run(m, Graph.MayThrow(m), true);
-            if (ShareConstants.StatsOn) Console.Error.WriteLine($"share: {n} functions now call a shared body, then {n2} lend");
-        }
+        int shared = ShareConstants.Run(m, Graph.MayThrow(m), false);
+        int lent = ShareConstants.Run(m, Graph.MayThrow(m), true);
+        if (ShareConstants.StatsOn) Console.Error.WriteLine($"share: {shared} functions now call a shared body, then {lent} lend");
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
         Step("share constants");
         MemoryAndLoops(m, Step);

@@ -9,13 +9,12 @@ namespace Il2Native.IL.Opt;
 /// Section 5: a struct's copy and a frame's clearing are a memory copy and fill of a few bytes, a size known when
 /// compiling. Engines run those operations as calls into their runtime, far slower than the loads and stores they stand
 /// for, so a small one of constant size becomes the loads and stores: a copy reads every word before it writes any (the
-/// same result as the copy when the two overlap), a fill of zero stores zero words. IL2NATIVE_NO_SMALL_BLOCKS=1: none.
+/// same result as the copy when the two overlap), a fill of zero stores zero words.
 /// (A copy whose size is known only at run time stays one; the back end may give it a helper of its own:
 /// Wasm/SmallBlocks.cs.)
 /// </summary>
 public static class SmallBlocks
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_BLOCKS") == "1";
     const int MaxCopy = 64, MaxFill = 128;
 
     static bool Size(Node n, int max, out int size)
@@ -27,7 +26,6 @@ public static class SmallBlocks
     /// <summary>Returns whether the body changed.</summary>
     public static bool Run(Body body)
     {
-        if (Off) return false;
         bool any = false;
         foreach (var b in body.Blocks)
             for (int i = 0; i < b.Code.Count; i++)
