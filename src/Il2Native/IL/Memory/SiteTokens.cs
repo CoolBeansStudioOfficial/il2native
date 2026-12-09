@@ -313,7 +313,7 @@ public sealed partial class ProgramSolution
     {
         SiteTokensSolved = false;
         _tokFieldMemo.Clear(); _tokElemExactMemo.Clear(); _tokElemMemo.Clear();
-        if (!Threaded && !SiteGroupsRequested || !TypeSetsSolved || s_noTypeSets) return;
+        if (!Threaded && !SiteGroupsRequested || !TypeSetsSolved) return;
         var clock = Stopwatch.StartNew();
         long allocated0 = s_siteTrace ? GC.GetTotalAllocatedBytes() : 0;
         EnsureIndex();

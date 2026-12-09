@@ -252,7 +252,7 @@ public sealed partial class ProgramSolution
         RootsBegin();
         if (_dlgOnly != null) return _dlgOnly;
         _dlgOnly = new(); _dlgBy = new();
-        _dlgOff = _tokMode ? "the token solve" : s_noDelegateModel ? "no delegate model" : _dlgDynamic ? "a delegate is made dynamically" : null;
+        _dlgOff = _tokMode ? "the token solve" : _dlgDynamic ? "a delegate is made dynamically" : null;
         if (_dlgOff == null)
             foreach (var m in Methods.Items)
             {

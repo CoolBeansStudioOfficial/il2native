@@ -930,7 +930,7 @@ public sealed partial class ProgramSolution
         return KeysMayAlias(a, b) || KeysMayAlias(b, a);
     }
     internal static TypeDesc? OwnersArrayDataReference(MethodDesc m) => IsArrayDataReference(m);
-    internal string? OwnersRawStores(MethodDesc m) => s_noRawStores ? null : RawStoresOf(m);
+    internal string? OwnersRawStores(MethodDesc m) => RawStoresOf(m);
     internal static List<int[]> OwnersComponents(List<int>[] succ) => Components(succ);
 }
 

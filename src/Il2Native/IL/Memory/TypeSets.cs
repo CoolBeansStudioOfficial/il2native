@@ -25,21 +25,15 @@ namespace Il2Native.IL.Memory;
 /// <para>Reads see the keys a write may have reached (an element key: every element and slot key of a type that may
 /// alias; a field or static: the slot keys) and keep the types the read's static type admits (static types are
 /// truthful, as the cones assume). Used from round 1 on (ProgramState.Solves > 0): a round whose lowering imports a
-/// method late (its stores unseen) needs another round (Solver.NeedsAnotherRound). IL2NATIVE_NO_TYPESETS=1: off.</para></summary>
+/// method late (its stores unseen) needs another round (Solver.NeedsAnotherRound).</para></summary>
 public sealed partial class ProgramSolution
 {
     public const int Cap = TypeSet.Cap;
     // IL2NATIVE_TYPESETS_CAP=n (a diagnosis, not sound for the later passes that assume the cap): the type sets' cap.
     static readonly int s_cap = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_CAP"), out int capEnv) ? capEnv : Cap;
-    static readonly bool s_noTypeSets = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPESETS") == "1";
     static readonly bool s_typeSetsTrace = Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_TRACE") == "1";
-    /// <summary>IL2NATIVE_NO_PREINIT_SEEDS=1: a key starts empty however static constructors run at compile time filled it, as
-    /// before; that is not sound (a virtual call on such a static has no target, so it is taken to write nothing, and a borrow
-    /// across it reads a freed object: f996), so IL2NATIVE_PREINIT_SEEDS_BREAK=1, its break twin, is the same.</summary>
-    static readonly bool s_noPreinitSeeds = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_SEEDS") == "1"
-        || Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_SEEDS_BREAK") == "1";
 
-    /// <summary>The type sets were solved for this round (from round 1 on, and not switched off).</summary>
+    /// <summary>The type sets were solved for this round (from round 1 on).</summary>
     public bool TypeSetsSolved { get; private set; }
     internal (long Ms, int Methods, int Evaluations, int Vars, int TopVars) TypeSetsTime;
 
@@ -81,7 +75,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>What the elements of an array object whose exact type is e[] can be: its own key, and the views of it as an array of
     /// a wider element type (an object[] store into a string[]), kept to what e admits; not the elements of arrays of
-    /// narrower types that a read of the wider type may also see (ElementsHold). IL2NATIVE_NO_EXACT_ELEMENTS=1: ElementsHold.</summary>
+    /// narrower types that a read of the wider type may also see (ElementsHold).</summary>
     /// <summary>A key that may alias the elements of an array whose exact element type is e matters for them: the element or
     /// ref-slot key of a wider type (a view of the array as one of those), or a reinterpretation; any other kind of key does.</summary>
     bool ViewOfExactElements(TypeDesc e, MemKey own, MemKey k)
@@ -95,14 +89,13 @@ public sealed partial class ProgramSolution
         // this keeps it without leaning on that)
         if (e.CanCastTo((TypeDesc)k.Target!)) return true;
         if (k.Kind == KeyKind.Slot && ((TypeDesc)k.Target!).CanCastTo(e)) return true;
-        return !s_noAliasPairs && ReinterpretAliases(own, k) || s_noAliasPairs;
+        return ReinterpretAliases(own, k);
     }
 
     /// <summary>A read of the elements of arrays whose exact element type is e (the type sets' value of an element read of such
     /// an array), registering the reading method: ReadKey without the aliases that are other arrays' elements.</summary>
     IdSet? ReadElemsExact(State st, TypeDesc e, MethodDesc reader)
     {
-        if (s_noExactElements) return ReadKey(st, MemKey.Elem(e), e, reader);
         var own = MemKey.Elem(e);
         int id = VarId(st, new Var(VarKind.Key, null, 0, own));
         st.Readers[id].Add(ReaderState(reader));
@@ -120,13 +113,11 @@ public sealed partial class ProgramSolution
         return Filter(acc, e);
     }
 
-    static readonly bool s_noExactReads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_READS") == "1";
-
     /// <summary>an element read through a receiver whose set is known and holds only single-dimensional arrays of a
     /// reference element type reads, for each such array type e[], what the elements of an array whose exact type is e[] can
     /// be (ReadElemsExact): not the covariant join of the static key with the elements of every narrower array type, which
     /// an object of exact type e[] never holds. Any other receiver set (unknown, empty, a non-array, a value-type element)
-    /// reads the key as before (ReadKey). IL2NATIVE_NO_EXACT_READS=1 (or IL2NATIVE_NO_EXACT_ELEMENTS=1): ReadKey.
+    /// reads the key as before (ReadKey).
     /// Sound because ReadElemsExact keeps every key an exact e[]'s elements are written through:
     /// - the wider views by the type system's own cast test (e.CanCastTo, ViewOfExactElements): array covariance over base
     ///   classes and interfaces (string[] as IComparable[] or object[]) and variance in the element (IEnumerable&lt;string&gt;[]
@@ -142,15 +133,14 @@ public sealed partial class ProgramSolution
     /// Pseudo-type ids (hook E) are mapped by Real first: they are delegates, so such a set reads the key.</summary>
     IdSet? ReadElemsOf(State st, MemKey k, IdSet? receivers, TypeDesc? staticType, MethodDesc reader)
     {
-        if (s_noExactReads || s_noExactElements || Real(receivers) is not { } rs || rs.Count == 0) return ReadKey(st, k, staticType, reader);
+        if (Real(receivers) is not { } rs || rs.Count == 0) return ReadKey(st, k, staticType, reader);
         // (outside the token solve, a set mapped by Real holds constructed types only: an id past them is a site token read in
         // the wrong mode, the c553 class TargetsOver guards too)
         if (!_tokMode && rs.Items[^1] >= _all!.Length)
             throw new InvalidOperationException($"type sets: an element read in {reader} saw id {rs.Items[^1]} past the {_all.Length} constructed types outside the token solve");
         // (the element types a receiver set's arrays have, in the set's order, once per set and solve: the scan was a fifth of f449's
-        // compile, with List.Contains over thousands of arrays. null: a receiver that is no such array, which reads the key.
-        // IL2NATIVE_NO_ELEMS_MEMO=1: scanned at each read)
-        if (s_noElemsMemo || !_elemsOfSet.TryGetValue(rs, out var elems))
+        // compile, with List.Contains over thousands of arrays. null: a receiver that is no such array, which reads the key.)
+        if (!_elemsOfSet.TryGetValue(rs, out var elems))
         {
             List<TypeDesc>? found = new(2);
             HashSet<TypeDesc>? seen = rs.Count > 8 ? new() : null;
@@ -161,7 +151,7 @@ public sealed partial class ProgramSolution
                 if (seen != null ? seen.Add(a.ElementType) : !found.Contains(a.ElementType)) found.Add(a.ElementType);
             }
             elems = found?.ToArray();
-            if (!s_noElemsMemo) _elemsOfSet[rs] = elems;
+            _elemsOfSet[rs] = elems;
         }
         if (elems == null) return ReadKey(st, k, staticType, reader);
         IdSet? acc = IdSet.Empty;
@@ -177,7 +167,7 @@ public sealed partial class ProgramSolution
 
     IdSet? ElementsHoldExactSet(TypeDesc e)
     {
-        if (s_noExactElements || e.IsValueType || e.IsPointer || e.IsByRef) return HoldsSet(MemKey.Elem(e));
+        if (e.IsValueType || e.IsPointer || e.IsByRef) return HoldsSet(MemKey.Elem(e));
         if (!TypeSetsSolved || _ts is not { } st) return null;
         if (IsFrozen(st)) return FrozenRead(_frozenExact, MemKey.Elem(e), () => FrozenExactElements(st, e));
         var own = MemKey.Elem(e);
@@ -192,7 +182,6 @@ public sealed partial class ProgramSolution
         }
         return Real(acc);
     }
-    static readonly bool s_noExactElements = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_ELEMENTS") == "1";
 
     IEnumerable<TypeDesc>? Holds(MemKey k) => HoldsSet(k) is { } set ? set.Items.ToArray().Select(i => _all![i]) : null;
 
@@ -286,9 +275,6 @@ public sealed partial class ProgramSolution
     // name. A delegate's Invoke returns what those methods return (Value, below), over the receiver's exact types. A type with a
     // creation the sites do not show (a newobj of a pointer that is no ldftn or ldvirtftn), or any delegate made by reflection
     // (CreateDelegate, a function pointer's delegate, the object-array thunks), is unknown: its Invoke's result is Top, as before.
-    // IL2NATIVE_NO_DELEGATE_MODEL=1: no model.
-    static readonly bool s_noDelegateModel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_MODEL") == "1";
-    static readonly bool s_noDelegateVirt = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_VIRT") == "1";
     readonly Dictionary<TypeDesc, List<MethodDesc>> _dlgMethods = new();
     readonly HashSet<TypeDesc> _dlgUnknown = new();
     bool _dlgDynamic;
@@ -298,11 +284,11 @@ public sealed partial class ProgramSolution
     /// made by reflection, an unsolved round, a site whose target's set is Top. (WithList, MemberwiseClone: the same
     /// type's targets.)</summary>
     /// <summary>The delegate model is on for the groups (the sets solved, no delegate made by reflection or the object-array thunks).</summary>
-    internal bool DelegateModelOn => !s_noDelegateModel && TypeSetsSolved && !_dlgDynamic;
+    internal bool DelegateModelOn => TypeSetsSolved && !_dlgDynamic;
 
     internal IdSet? DelegateTargetSet(TypeDesc d)
     {
-        if (s_noDelegateModel || !TypeSetsSolved || _dlgDynamic || _dlgUnknown.Contains(d) || !_dlgMethods.ContainsKey(d)) return null;
+        if (!TypeSetsSolved || _dlgDynamic || _dlgUnknown.Contains(d) || !_dlgMethods.ContainsKey(d)) return null;
         if (_dlgTargets.TryGetValue(d, out var known)) return known;
         if (_dlgSites == null)
         {
@@ -339,7 +325,6 @@ public sealed partial class ProgramSolution
     /// <summary>Solves the type sets over the held bodies (Solver.Solve, before the released types are taken).</summary>
     internal void SolveTypeSets(IReadOnlyCollection<MethodDesc> externalRoots)
     {
-        if (s_noTypeSets) return;
         // (the constructed types' index, which the released types and the cones need anyway: not timed as the solve's)
         EnsureIndex();
         SolveTypeSetsOnce(externalRoots);
@@ -394,7 +379,7 @@ public sealed partial class ProgramSolution
             if (m.OwningType is MetadataType ot && (ot.GetNamespace() == "Il2Native.Runtime" || m.IsConstructor && DerivesFrom(ot, "System", "Attribute"))) ext.Add(m);
         foreach (var x in _all!) if (FinalizerOf(x) is { } fin) ext.Add(fin);
         _dlgMethods.Clear(); _dlgUnknown.Clear();
-        _dlgDynamic = s_noDelegateModel || Methods.Items.Any(dm0 => dm0.OwningType is MetadataType dt0 && (dm0.GetName() is "CreateDelegate" or "CreateDelegateInternal" or "GetDelegateForFunctionPointer" or "CreateObjectArrayDelegate" or "ObjectArrayDelegate" && dt0.GetNamespace() is "System" or "System.Reflection" or "System.Runtime.InteropServices" or "Internal.Runtime.Augments" or "Il2Native.Runtime"));
+        _dlgDynamic = Methods.Items.Any(dm0 => dm0.OwningType is MetadataType dt0 && (dm0.GetName() is "CreateDelegate" or "CreateDelegateInternal" or "GetDelegateForFunctionPointer" or "CreateObjectArrayDelegate" or "ObjectArrayDelegate" && dt0.GetNamespace() is "System" or "System.Reflection" or "System.Runtime.InteropServices" or "Internal.Runtime.Augments" or "Il2Native.Runtime"));
         foreach (var b in bodies.Values)
             foreach (var bl in b.Blocks)
                 foreach (var n in bl.Code)
@@ -409,9 +394,8 @@ public sealed partial class ProgramSolution
                         }
                         // (a virtual method's delegate, newobj D(x, ldvirtftn m): it runs m's implementation on x's exact type, which
                         // Targets(m) holds, since it is m's implementations over every constructed type of m's owner's cone and x is one
-                        // of those. So D's methods take all of them, as the ldvirtftn's external roots below do. IL2NATIVE_NO_DELEGATE_VIRT=1:
-                        // the type is unknown, as before)
-                        else if (!s_noDelegateVirt && dctor.Signature.Length == 2 && n.A.Length == 2 && n.A[1].Op == Opc.LdVirtFtn && n.A[1].X is MethodDesc dvm)
+                        // of those. So D's methods take all of them, as the ldvirtftn's external roots below do.)
+                        else if (dctor.Signature.Length == 2 && n.A.Length == 2 && n.A[1].Op == Opc.LdVirtFtn && n.A[1].X is MethodDesc dvm)
                         {
                             if (!_dlgMethods.TryGetValue(dtype, out var dl)) _dlgMethods[dtype] = dl = [];
                             foreach (var dt in Targets(dvm)) if (!dl.Contains(dt)) dl.Add(dt);
@@ -493,7 +477,7 @@ public sealed partial class ProgramSolution
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } ot && IsDelegateBase(ot)) init = null;
         if (v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot && st.RawRefStore) init = null;
         // (what the compile-time run of static constructors left there: data, no store in the IR)
-        if (init != null && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Static or KeyKind.Field or KeyKind.Elem && !s_noPreinitSeeds)
+        if (init != null && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Static or KeyKind.Field or KeyKind.Elem)
         {
             var pk = v.Key.Index != 0 ? v.Key with { Index = 0 } : v.Key;
             if (_host.PreinitHolds(pk) is not { } held) init = null;
@@ -564,15 +548,12 @@ public sealed partial class ProgramSolution
         if (w.Kind == KeyKind.Var) return r.Kind == KeyKind.Slot && r.Target is TypeDesc { IsValueType: false };
         if (r.Kind == KeyKind.Var) return false;
         if (w.Kind == KeyKind.Elem && r.Kind is KeyKind.Field or KeyKind.Static) return false;
-        if (!s_noFieldEscapes)
-        {
-            bool rf = r.Kind is KeyKind.Field or KeyKind.Static, wf = w.Kind is KeyKind.Field or KeyKind.Static;
-            if (rf && wf) return false;
-            if (rf && w.Kind == KeyKind.Slot) return false;
-            if (wf && r.Kind == KeyKind.Elem) return false;
-            // (an element key that is no variable never escaped either)
-            if (!s_noElemEscapes && r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot) return false;
-        }
+        bool rf = r.Kind is KeyKind.Field or KeyKind.Static, wf = w.Kind is KeyKind.Field or KeyKind.Static;
+        if (rf && wf) return false;
+        if (rf && w.Kind == KeyKind.Slot) return false;
+        if (wf && r.Kind == KeyKind.Elem) return false;
+        // (an element key that is no variable never escaped either)
+        if (r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot) return false;
         return KeysMayAlias(r, w);
     }
 
@@ -749,18 +730,11 @@ public sealed partial class ProgramSolution
     }
 
     static readonly string? s_whyTop = Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_WHYTOP") is { Length: > 0 } w ? w : null;
-    static readonly bool s_noFieldEscapes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FIELD_ESCAPES") == "1";
-    /// <summary>IL2NATIVE_NO_ELEM_ESCAPES=1 (or IL2NATIVE_NO_FIELD_ESCAPES=1): element keys stay out of EscapeKeys and alias every Slot
-    /// of a type they can hold, as before.</summary>
-    static readonly bool s_noElemEscapes = s_noFieldEscapes || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ELEM_ESCAPES") == "1";
-    static readonly bool s_noParamFilter = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARAM_FILTER") == "1";
 
     /// <summary>A field's or a static's address reached what the solve cannot follow (an intrinsic's arithmetic, a span
     /// made over it, a pointer, a method whose address parameter is unknown): its memory may be read and written
     /// through references the solve cannot place, the Slot keys. From now on its reads see the Slots' stores and the
-    /// Slot reads see its stores. IL2NATIVE_NO_FIELD_ESCAPES=1: every field and static is taken as escaped (the rule
-    /// before: a field's read saw every Slot's stores of a type it can hold).
-    /// element keys escape the same way (IL2NATIVE_NO_ELEM_ESCAPES=1: not). Every way an
+    /// Slot reads see its stores. Element keys escape the same way. Every way an
     /// element address is made or moves, followed (the address set keeps Elem(e)) or escaping Elem(e) at the operand:
     ///   followed: ldelema and stelem/ldelem (AddrOf's element case); MemoryMarshal.GetArrayDataReference and the array-model
     ///     intrinsics (Elem keys); Unsafe.As/AsRef over an element ref (a forward); a ref stored into a ref field (Span's and
@@ -786,7 +760,7 @@ public sealed partial class ProgramSolution
             // (a frame variable's key, with the per-local keys: its memory may be read through a reference the solve
             // cannot place, a Slot read, which from now on sees its stores; its own reads see the Slots and the frame
             // slot already, ReadLocal)
-            if (key.Kind is not (KeyKind.Field or KeyKind.Static) && !(!s_noElemEscapes && key.Kind == KeyKind.Elem) && !(!s_noLocalKeys && IsLocalVarKey(key))) continue;
+            if (key.Kind is not (KeyKind.Field or KeyKind.Static) && key.Kind != KeyKind.Elem && !(!s_noLocalKeys && IsLocalVarKey(key))) continue;
             int id = VarId(st, new Var(VarKind.Key, null, 0, key));
             if (!st.Escaped.Add(id)) continue;
             // (it aliases the Slots now: its own alias list is made again, the Slots' writers' lists too, and it joins
@@ -812,7 +786,7 @@ public sealed partial class ProgramSolution
             case Opc.LdFldA or Opc.LdFld when k == 0: return true;
             case Opc.StFld when k == 0: return true;
             // (a reference stored into a ref field: the field's address set takes it)
-            case Opc.StFld when k == 1 && !s_noRefFields && n.X is FieldDesc rf && rf.FieldType is ByRefType: return true;
+            case Opc.StFld when k == 1 && n.X is FieldDesc rf && rf.FieldType is ByRefType: return true;
             case Opc.NewObj: return true;
             case Opc.Call when n.X is MethodDesc cm:
             {
@@ -861,26 +835,19 @@ public sealed partial class ProgramSolution
         if (r.Kind == KeyKind.Var) return false;
         if (w.Kind == KeyKind.Elem && r.Kind is KeyKind.Field or KeyKind.Static) return false;
         // (a field or a static and a Slot: the same memory only once the field's address escaped; two fields never)
-        if (!s_noFieldEscapes)
-        {
-            bool rf = r.Kind is KeyKind.Field or KeyKind.Static, wf = w.Kind is KeyKind.Field or KeyKind.Static;
-            if (rf && wf) return false;
-            if (rf && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
-            if (wf && r.Kind == KeyKind.Elem) return false;
-            // (an element and a Slot, the same memory only once the element's address escaped; a Slot read still sees
-            // every element write, an over-approximation of reads)
-            if (!s_noElemEscapes && r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
-        }
+        bool rf = r.Kind is KeyKind.Field or KeyKind.Static, wf = w.Kind is KeyKind.Field or KeyKind.Static;
+        if (rf && wf) return false;
+        if (rf && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
+        if (wf && r.Kind == KeyKind.Elem) return false;
+        // (an element and a Slot, the same memory only once the element's address escaped; a Slot read still sees
+        // every element write, an over-approximation of reads)
+        if (r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
         long k = (long)rid << 32 | (uint)wid;
         if (_aliasById.TryGetValue(k, out var known)) return known;
         return _aliasById[k] = KeysMayAlias(r, w);
     }
 
-    static readonly bool s_noAliasPairs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALIAS_PAIRS") == "1";
-    static readonly bool s_noArrayModel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARRAY_MODEL") == "1";
-    static readonly bool s_noElemsMemo = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ELEMS_MEMO") == "1";
     readonly Dictionary<IdSet, TypeDesc[]?> _elemsOfSet = new();
-    static readonly bool s_noCopyUnion =Environment.GetEnvironmentVariable("IL2NATIVE_NO_COPY_UNION") == "1";
     List<(TypeDesc From, TypeDesc To)>? _reinterpretations;
 
     List<(TypeDesc From, TypeDesc To)> Reinterpretations()
@@ -915,28 +882,18 @@ public sealed partial class ProgramSolution
         var cr = ContainerOf(r); var cw = ContainerOf(w);
         var casts = _host.DispatchDefs;
         // (each container's relation to every pair's two sides, as bit masks over the list, made once per container: the same answer as
-        // the loop below without its casts per pair of keys; IL2NATIVE_NO_REINTERPRET_INDEX=1: the loop)
-        if (!s_noReinterpretIndex)
-        {
-            var (rFrom, rTo) = RelMasks(cr, list, casts);
-            var (wFrom, wTo) = RelMasks(cw, list, casts);
-            for (int i = 0; i < rFrom.Length; i++)
-                if ((rFrom[i] & wTo[i]) != 0 || (rTo[i] & wFrom[i]) != 0) return true;
-            return false;
-        }
-        bool Rel(TypeDesc? a, TypeDesc b) => a == null || casts.CanCast(a, b) || casts.CanCast(b, a);
-        foreach (var (from, to) in list)
-            if (Rel(cr, from) && Rel(cw, to) || Rel(cr, to) && Rel(cw, from)) return true;
+        // (each container's relation to every pair's two sides, as bit masks over the list, made once per container)
+        var (rFrom, rTo) = RelMasks(cr, list, casts);
+        var (wFrom, wTo) = RelMasks(cw, list, casts);
+        for (int i = 0; i < rFrom.Length; i++)
+            if ((rFrom[i] & wTo[i]) != 0 || (rTo[i] & wFrom[i]) != 0) return true;
         return false;
     }
 
-    static readonly bool s_noReinterpretFieldReads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REINTERPRET_FIELD_READS") == "1";
-    static readonly bool s_noReinterpretIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REINTERPRET_INDEX") == "1";
     readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, (ulong[] From, ulong[] To)> _relMasks = new();
     (ulong[] From, ulong[] To)? _relAll;
     // (the casts asked directly: each pair is asked once per container, and keeping every answer in the casts' memo was most of the
-    // groups step's alias checks on the self-compile. IL2NATIVE_NO_REL_DIRECT=1: through the memo)
-    static readonly bool s_noRelDirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REL_DIRECT") == "1";
+    // groups step's alias checks on the self-compile)
 
     /// <summary>For a container (null: any), the pairs of the reinterpretation list whose From (To) side it may be: Rel's answers as bits.</summary>
     (ulong[] From, ulong[] To) RelMasks(TypeDesc? c, List<(TypeDesc From, TypeDesc To)> list, Il2Native.IL.Lower.DispatchIndex.Defs casts)
@@ -954,8 +911,8 @@ public sealed partial class ProgramSolution
         for (int i = 0; i < list.Count; i++)
         {
             var (f, t) = list[i];
-            if (s_noRelDirect ? casts.CanCast(c, f) || casts.CanCast(f, c) : c.CanCastTo(f) || f.CanCastTo(c)) from[i >> 6] |= 1UL << (i & 63);
-            if (s_noRelDirect ? casts.CanCast(c, t) || casts.CanCast(t, c) : c.CanCastTo(t) || t.CanCastTo(c)) to[i >> 6] |= 1UL << (i & 63);
+            if (c.CanCastTo(f) || f.CanCastTo(c)) from[i >> 6] |= 1UL << (i & 63);
+            if (c.CanCastTo(t) || t.CanCastTo(c)) to[i >> 6] |= 1UL << (i & 63);
         }
         return _relMasks[c] = (from, to);
     }
@@ -975,8 +932,8 @@ public sealed partial class ProgramSolution
         // (Unsafe.As: before, every reference key aliased every other once the program had one. Now only the keys of
         // the objects a reinterpretation joins: a view of an object as a class that no object has or no object of the
         // operand's type is, Array as RawData. A downcast to a type with instances is a cast the code trusts, as the
-        // sets' flow through Unsafe.As does. IL2NATIVE_NO_ALIAS_PAIRS=1: the old rule)
-        if (_anyUnsafeAs == true && (s_noAliasPairs || ReinterpretAliases(r, w))) return true;
+        // sets' flow through Unsafe.As does)
+        if (_anyUnsafeAs == true && ReinterpretAliases(r, w)) return true;
         if (rt.IsInterface || wt.IsInterface || rt.IsObject || wt.IsObject || rt.IsGenericParameter || wt.IsGenericParameter) return true;
         var casts = _host.DispatchDefs;
         return casts.CanCast(rt, wt) || casts.CanCast(wt, rt);
@@ -1067,8 +1024,6 @@ public sealed partial class ProgramSolution
     // every caller. The field's own key (FKey) still takes every store, so the readers that ask it (FieldHolds, the threads' sharing)
     // see what they saw. The keys are the field's typical definition and the holder's type index: the canonical code of a generic class
     // (Container<__Canon, __Canon>) writes the key of the instantiated holder its receiver is, which is the one the groups read.
-    // IL2NATIVE_NO_HOLDER_KEYS=1 (or the old IL2NATIVE_NO_CTOR_INIT=1): no field is split.
-    static readonly bool s_noHolderKeys = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HOLDER_KEYS") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NO_CTOR_INIT") == "1";
     static readonly string? s_holderTrace = Environment.GetEnvironmentVariable("IL2NATIVE_HOLDER_TRACE") is { Length: > 0 } ht ? ht : null;
     readonly Dictionary<MethodDesc, (FieldDesc F, int P)[]> _paramStores = new();
     readonly Dictionary<FieldDesc, bool> _splitField = new();
@@ -1091,7 +1046,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>(Groups.cs's setter sites) The method's parameter stores are applied at its calls: something outside the IR
     /// cannot call it (no ldftn, no runtime entry, no finalizer), so every call is one the IR shows.</summary>
-    internal bool ParamStoresAtCalls(MethodDesc m) => !s_noHolderKeys && !_tokMode && _externalParams != null && !_externalParams.Contains(m);
+    internal bool ParamStoresAtCalls(MethodDesc m) => !_tokMode && _externalParams != null && !_externalParams.Contains(m);
 
     /// <summary><see cref="ParamStores"/> for Groups.cs.</summary>
     internal (FieldDesc F, int P)[] ParamStoresOf(MethodDesc m) => ParamStores(m);
@@ -1111,7 +1066,7 @@ public sealed partial class ProgramSolution
     /// "constructor init pattern", which Groups.cs asks to build one hub per holder type.)</summary>
     internal bool InitPatternField(FieldDesc f)
     {
-        if (s_noHolderKeys || _tokMode) return false;
+        if (_tokMode) return false;
         if (_splitField.TryGetValue(f, out bool known)) return known;
         bool ok = false;
         string why = "";
@@ -1192,7 +1147,7 @@ public sealed partial class ProgramSolution
     /// the allocated type; a virtual call: the receiver's types that dispatch to this target) with this call's argument.</summary>
     void WriteParamStores(State st, Node n, MethodDesc target, IdSet? holders, int argShift, Action<MethodDesc> enqueue, Func<Node, IdSet?> of)
     {
-        if (s_noHolderKeys || _tokMode) return;
+        if (_tokMode) return;
         var stores = ParamStores(target);
         if (stores.Length == 0) return;
         foreach (var (f, p) in stores)
@@ -1212,36 +1167,27 @@ public sealed partial class ProgramSolution
         return keep.Count == rs.Count ? rs : Pool.Of(keep);
     }
 
-    // IL2NATIVE_NO_REF_FIELDS=1: a ref field (Span<T>._reference) has no address set: what a load of it points at is unknown, as before.
-    static readonly bool s_noRefFields = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REF_FIELDS") == "1";
-    static readonly bool s_noElementAddresses = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ELEMENT_ADDRESSES") == "1";
-
-    /// <summary>An array element's address the solve can place (IL2NATIVE_NO_ELEMENT_ADDRESSES=1: none, the rule before):
+    /// <summary>An array element's address the solve can place:
     /// MemoryMarshal.GetArrayDataReference&lt;T&gt;(T[]) is element 0 of the array, Elem(T). Its IL goes through
     /// Array.RawData's byte field, whose key no element read sees, so a write through it was missed by the element
     /// reads (seen only through the Slot keys that field's escape joins). Null: not one.</summary>
     IdSet? ElementAddress(MethodDesc m, Node a, MethodDesc cm, State st, Dictionary<int, IdSet?> addrs)
     {
-        if (s_noElementAddresses) return null;
         if (IsArrayDataReference(cm) is { } et) return Pool.Of(Keys.Intern(MemKey.Elem(et)));
-        if (!s_noElementArithmetic && ElementArithmetic(m, cm) && a.A.Length > 0 && IsRef(a.A[0]) && AddrOf(m, a.A[0], st, addrs) is { } inner)
+        if (ElementArithmetic(m, cm) && a.A.Length > 0 && IsRef(a.A[0]) && AddrOf(m, a.A[0], st, addrs) is { } inner)
         {
             // (the address of an [InlineArray] struct field moved on to one of its elements, which the compiler writes as
             // Unsafe.Add(ref Unsafe.As<TBuffer, TElement>(ref buffer), i): the struct's one declared field, whichever element)
-            if (!s_noInlineArrays && InlineElements(inner) is { } ie) return ie;
+            if (InlineElements(inner) is { } ie) return ie;
         }
         return null;
     }
 
-    static readonly bool s_noElementArithmetic = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ELEMENT_ARITHMETIC") == "1";
-
     /// <summary>Unsafe.Add, Subtract, AddByteOffset and SubtractByteOffset on a ref T (intrinsics or calls): of an address that
     /// is only array elements, the same arrays' elements (an array is one block; a field's address moved on could be
-    /// another field's, so only elements). IL2NATIVE_NO_ELEMENT_ARITHMETIC=1: unknown, as before.</summary>
+    /// another field's, so only elements).</summary>
     bool ElementArithmetic(MethodDesc m, MethodDesc cm) => cm.OwningType is MetadataType { } ut && ut.GetName() == "Unsafe" && ut.GetNamespace() == "System.Runtime.CompilerServices"
         && cm.GetName() is "Add" or "Subtract" or "AddByteOffset" or "SubtractByteOffset" && cm.Signature.Length == 2 && cm.Signature[0] is ByRefType;
-
-    static readonly bool s_noInlineArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_ARRAY_KEYS") == "1";
 
     /// <summary>Every key of the set is an array element or the field of a struct marked [InlineArray] (one declared field, repeated
     /// Length times): the keys of the elements they name (an element's own; the struct's declared field for the field), else null.</summary>
@@ -1363,7 +1309,7 @@ public sealed partial class ProgramSolution
             case Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA when AddressKeyOf(a) is { } k: r = Pool.Of(Keys.Intern(k)); break;
             case Opc.LocA: r = LocalAddress(m, a) ?? (s_noLocalKeys ? Pool.Of(LocalKey) : Pool.Of(LocalVarKey(m, (int)a.I, (a.Type as ByRefType)?.ParameterType))); break;
             // (a ref field's value: the addresses stored into that field, whichever span or struct holds it)
-            case Opc.LdFld when !s_noRefFields && IsRef(a) && a.X is FieldDesc rf && rf.FieldType is ByRefType: r = ReadVar(st, new Var(VarKind.Key, null, 0, FKey(rf)), m); break;
+            case Opc.LdFld when IsRef(a) && a.X is FieldDesc rf && rf.FieldType is ByRefType: r = ReadVar(st, new Var(VarKind.Key, null, 0, FKey(rf)), m); break;
             case Opc.Arg when IsRef(a): r = ReadVar(st, new Var(VarKind.AddrParam, m, (int)a.I, default), m); break;
             case Opc.Call when a.X is MethodDesc cm && IsRef(a) && ElementAddress(m, a, cm, st, addrs) is { } ea: r = ea; break;
             case Opc.Call when a.X is MethodDesc cm && IsRef(a) && SpanElementAddress(cm, a, x => AddrOf(m, x, st, addrs)) is { } sa: r = sa; break;
@@ -1414,13 +1360,13 @@ public sealed partial class ProgramSolution
         int id = VarId(st, v);
         var old = st.Sets[id];
         // (into a parameter or a result whose addresses are unknown: what it gets goes where the solve cannot follow)
-        if (old == null) { if (!s_noFieldEscapes) EscapeKeys(st, add, enqueue); return; }
+        if (old == null) { EscapeKeys(st, add, enqueue); return; }
         if (s_topRoots) _capped = false;
         var nw = JoinKeys(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
         // (with the per-local keys: the addresses it held so far go where the solve cannot follow now, as an unknown
         // parameter's or result's do)
-        if (nw == null && !s_noLocalKeys && !s_noFieldEscapes) EscapeKeys(st, old, enqueue);
+        if (nw == null && !s_noLocalKeys) EscapeKeys(st, old, enqueue);
         if (s_topRoots && nw == null && !_varTop.ContainsKey(id)) _varTop[id] = NewCause("addr-unknown", st.Vars[id].ToString() + " by " + _curNode?.Op + " " + _curNode?.X + " of " + (_curNode != null && _curNode.A.Length > 0 ? _curNode.A[0].Op + " " + _curNode.A[0].X + (_curNode.A[0].A.Length > 0 ? " <- " + _curNode.A[0].A[0].Op + " " + _curNode.A[0].A[0].X : "") : "") + " in " + _curMethod);
         st.Sets[id] = nw;
         Notify(st, id, enqueue);
@@ -1447,10 +1393,6 @@ public sealed partial class ProgramSolution
         return addr.Type is ByRefType br ? ReadKey(st, MemKey.Slot(br.ParameterType), staticType, m) : null;
     }
 
-    /// <summary>IL2NATIVE_NO_SOLVED_PLACEMENT=1: a store through an address of unknown origin is unplaced (KeyWrittenThrough closes its
-    /// keys' hubs wholesale), as before.</summary>
-    public static readonly bool NoSolvedPlacement = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SOLVED_PLACEMENT") == "1";
-
     /// <summary>A solved address set Groups may place a store on: known and not empty, every key a
     /// field or an element key whose address never escaped (no Slot, no static, no frame or per-local key).</summary>
     bool SolvedQualifies(State st, IdSet keys)
@@ -1461,7 +1403,6 @@ public sealed partial class ProgramSolution
             if (k == LocalKey) return false;
             var key = Keys[k];
             if (key.Kind is not (KeyKind.Field or KeyKind.Elem)) return false;
-            if (key.Kind == KeyKind.Elem && s_noElemEscapes) return false;
             // (a field of a struct lives inside its containers (an [InlineArray]'s declared field: Unsafe.Add over Node.Slots' Four.E,
             // c208), whose slot hubs only the unplaced store closes (Groups.LeafWrittenThrough))
             if (key.Kind == KeyKind.Field && key.Target is FieldDesc { OwningType.IsValueType: true }) return false;
@@ -1485,7 +1426,7 @@ public sealed partial class ProgramSolution
     /// on their hubs); null when it is unplaced.</summary>
     internal List<MemKey>? SolvedAddressKeys(Node addr)
     {
-        if (NoSolvedPlacement || !TypeSetsSolved || _ts is not { } st) return null;
+        if (!TypeSetsSolved || _ts is not { } st) return null;
         SettleSolvedPlacement(st);
         if (!st.SolvedThrough.TryGetValue(addr, out var keys) || !SolvedQualifies(st, keys)) return null;
         var l = new List<MemKey>();
@@ -1513,14 +1454,13 @@ public sealed partial class ProgramSolution
             bool placed = cls is { Kind: AddrKind.Param, At: { } pa } && AddressSiteOf(m, (int)pa.I).Placed;
             // (an address of unknown origin whose solved set Groups can place: not unplaced until SettleSolvedPlacement says
             // the final set doesn't qualify)
-            if (!placed && !NoSolvedPlacement && cls.Kind == AddrKind.Unknown) { st.SolvedThrough[addr] = keys; placed = true; }
+            if (!placed && cls.Kind == AddrKind.Unknown) { st.SolvedThrough[addr] = keys; placed = true; }
             foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); AddWrittenThrough(st, VarId(st, new Var(VarKind.Key, null, 0, Keys[k])), placed); }
             return;
         }
         // (a method's [RawStores] contract, the trust boundary: "frame", a caller's frame variable whose address it was
-        // handed, which the type sets read as unknown already; "elements", an array's element. IL2NATIVE_NO_RAW_STORES=1:
-        // no contract, every such store into the slots of its type)
-        var into = s_noRawStores ? null : RawStoresOf(m);
+        // handed, which the type sets read as unknown already; "elements", an array's element.)
+        var into = RawStoresOf(m);
         if (into == "frame" && !s_noLocalKeys) { Write(st, new Var(VarKind.Key, null, 0, Keys[FrameKey]), of(value), enqueue); return; }
         if (into is "frame" or "modeled") return;
         if (s_slotsTrace && addr.Type is ByRefType sb && of(value) == null) Console.Error.WriteLine($"typesets: unknown into {(into == "elements" ? "Elem" : "Slot")} {sb.ParameterType} from {m} (address {addr.Op} {addr.X})");
@@ -1528,7 +1468,6 @@ public sealed partial class ProgramSolution
         // (a raw pointer: RawRefStore made every slot unknown)
     }
 
-    static readonly bool s_noRawStores = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RAW_STORES") == "1";
     readonly Dictionary<MethodDesc, string?> _rawStores = new();
 
     /// <summary>A method's [Il2Native.Runtime.RawStores] contract ("elements", "frame"), or null..</summary>
@@ -1677,7 +1616,7 @@ public sealed partial class ProgramSolution
         // (only a reference value or a virtual call computes anything here, and only a store, a return, an allocation or a
         // call flows into a variable: the others are neither run nor sunk)
         void Push(Node n) { if (!queued[n.Id] && (n.Kind == VK.Ref || n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct)) { queued[n.Id] = true; work.Enqueue(n); } }
-        void Sink(Node n) { if (!isSink[n.Id] && (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.Ret or Opc.NewObj or Opc.Call || !s_noFieldEscapes && HasByRef(n) || !s_noLocalKeys && n.Op is Opc.VarSt or Opc.LocA && ms.Taken.Contains((int)n.I))) { isSink[n.Id] = true; sinks.Add(n); } }
+        void Sink(Node n) { if (!isSink[n.Id] && (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.Ret or Opc.NewObj or Opc.Call || HasByRef(n) || !s_noLocalKeys && n.Op is Opc.VarSt or Opc.LocA && ms.Taken.Contains((int)n.I))) { isSink[n.Id] = true; sinks.Add(n); } }
         if (first)
             foreach (var bl in ms.Blocks)
             {
@@ -1738,7 +1677,7 @@ public sealed partial class ProgramSolution
         _nSinks += sinks.Count;
         foreach (var n in sinks) { _curNode = n; isSink[n.Id] = false; Sinks(m, n, st, of, enqueue, addrs); }
         _curNode = null;
-        if (_lostAddrs.Count > 0) { if (!s_noFieldEscapes) foreach (var lost in _lostAddrs) EscapeKeys(st, lost, enqueue); _lostAddrs.Clear(); }
+        if (_lostAddrs.Count > 0) { foreach (var lost in _lostAddrs) EscapeKeys(st, lost, enqueue); _lostAddrs.Clear(); }
         _curState = null;
         _tSinks += System.Diagnostics.Stopwatch.GetTimestamp() - ts;
         if (s_bodyDump is { } dm && m.ToString()!.Contains(dm, StringComparison.Ordinal))
@@ -1798,7 +1737,6 @@ public sealed partial class ProgramSolution
         return null;
     }
 
-    static readonly bool s_noStringCtorResult = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STRING_CTOR_RESULT") == "1";
     // ---- the site heap (prototype, IL2NATIVE_SITE_HEAP=N): in the token solve, a field or element read and written through
     // objects that are all site tokens of types with at most N sites sees only those objects' own slots (and what was written
     // through an object it cannot place: the wild variable), not every object of the type. Soundness holes of the prototype: a
@@ -1884,20 +1822,15 @@ public sealed partial class ProgramSolution
         return _siteRead;
     }
 
-    static readonly bool s_noPassThrough = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PASS_THROUGH") == "1";
-    /// <summary>IL2NATIVE_PASS_THROUGH_BREAK=1: of the parameters a method may return, only the first is seen (f983 calls the
-    /// wrong override).</summary>
-    static readonly bool s_passThroughBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PASS_THROUGH_BREAK") == "1";
     readonly Dictionary<MethodDesc, int[]?> _passThrough = new();
 
     /// <summary>The parameters a method may return as they came in (the leaves of its Ret operands that are Arg nodes, through phis),
     /// or null: none, or the method is not analyzed (a call's result is then the method's return set). The rest of what it returns is
     /// its RetOther variable (Ret, index 1). A call's result is the actual arguments' sets for these parameters (this call's, not every
     /// caller's) and what the method returns of its own: the one-call-site context where the result is a
-    /// parameter. IL2NATIVE_NO_PASS_THROUGH=1: off.</summary>
+    /// parameter.</summary>
     int[]? PassThrough(MethodDesc m)
     {
-        if (s_noPassThrough) return null;
         if (_passThrough.TryGetValue(m, out var r)) return r;
         r = null;
         if (Covers(m) && HeldBody(m) is { } body)
@@ -1911,7 +1844,7 @@ public sealed partial class ProgramSolution
                         refs = true;
                         CollectArgs(n.A[0], ps, new HashSet<Node>());
                     }
-            if (refs && ps.Count > 0) r = s_passThroughBreak ? [ps.Min] : [.. ps];
+            if (refs && ps.Count > 0) r = [.. ps];
         }
         return _passThrough[m] = r;
     }
@@ -1976,12 +1909,12 @@ public sealed partial class ProgramSolution
             case Opc.NewArr: return _tokMode && SiteToken(m, n) is int at0 ? Pool.Of(at0) : Exact(n.Type);
             case Opc.Box: return _tokMode && SiteToken(m, n) is int bt0 ? Pool.Of(bt0) : Exact(n.X as TypeDesc ?? n.Type);
             // (string's constructors are static factories that return the string: what they return, not any string)
-            case Opc.NewObj when n.X is MethodDesc sctor && !s_noStringCtorResult && _host.ConstructorTarget(sctor) is { } stgt && stgt != sctor && !stgt.OwningType.IsValueType && stgt.Signature.ReturnType.IsString:
+            case Opc.NewObj when n.X is MethodDesc sctor && _host.ConstructorTarget(sctor) is { } stgt && stgt != sctor && !stgt.OwningType.IsValueType && stgt.Signature.ReturnType.IsString:
                 return CallResult(st, m, stgt, n, of);
             case Opc.NewObj when n.X is MethodDesc ctor: return _tokMode && SiteToken(m, n) is int nt0 ? Pool.Of(nt0) : DelegateCreated(n, of) ?? Exact(ctor.OwningType);
             // (as its static type admits, as a key's read is: a parameter of type char[] holds no Array[] whatever the
-            // callers' sets say, Unsafe.As's results among them; IL2NATIVE_NO_PARAM_FILTER=1: unfiltered)
-            case Opc.Arg: return s_noParamFilter ? ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m) : Filter(ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m), n.Type);
+            // callers' sets say, Unsafe.As's results among them)
+            case Opc.Arg: return Filter(ReadVar(st, new Var(VarKind.Param, m, (int)n.I, default), m), n.Type);
             case Opc.Phi:
             {
                 IdSet? acc = IdSet.Empty;
@@ -2016,8 +1949,8 @@ public sealed partial class ProgramSolution
                 // (and what the ref itself is the address of, through the callers when it is a parameter: Volatile.Read<T>(ref location)'s
                 // `Unsafe.As<T, VolatileObject>(ref location).Value` reads what each caller's location holds (Console.s_out's writer), which the
                 // provenance above, a Slot, does not hold. Without it the read was only what other instantiations stored in VolatileObject.Value,
-                // a RuntimeType, and the writer's counts were elided as an immortal instance's. IL2NATIVE_NO_REINTERPRET_FIELD_READS=1: off)
-                if (fieldRead != null && !s_noReinterpretFieldReads && n.Kind == VK.Ref && n.A.Length > 0 && n.A[0].Kind != VK.Ref
+                // a RuntimeType, and the writer's counts were elided as an immortal instance's)
+                if (fieldRead != null && n.Kind == VK.Ref && n.A.Length > 0 && n.A[0].Kind != VK.Ref
                     && n.A[0] is { Op: Opc.Call, X: MethodDesc rm } && MethodSummary.IsReinterpret(rm))
                     fieldRead = Join(fieldRead, ReadThrough(m, n.A[0], n.Type, st, addrs));
                 return fieldRead;
@@ -2034,9 +1967,9 @@ public sealed partial class ProgramSolution
                 // (Interlocked.Exchange/CompareExchange and Volatile.Read of a reference, whatever their IL does with
                 // addresses: the slot's value)
                 if (RefSlotApi(cm) is "exchange" or "read" && n.A.Length > 0 && IsRef(n.A[0])) return ReadThrough(m, n.A[0], n.Type, st, addrs);
-                if (!s_noArrayModel && ArraysApi(cm) == "get" && n.A.Length > 0 && !InCopySlow(m)) return BoxedElements(st, of(n.A[0]), m);
+                if (ArraysApi(cm) == "get" && n.A.Length > 0 && !InCopySlow(m)) return BoxedElements(st, of(n.A[0]), m);
                 if (ReflectionInvokeResult(cm, n) is { } rr) return rr;
-                if (!s_noReflectRules && !_tokMode && IsBorrowObject(cm) && ReflectBorrow(st, m) is { } rb) return rb.Set;
+                if (!_tokMode && IsBorrowObject(cm) && ReflectBorrow(st, m) is { } rb) return rb.Set;
                 var su = Summary(m);
                 if (IsIntrinsic(m, cm))
                 {
@@ -2060,7 +1993,7 @@ public sealed partial class ProgramSolution
                     }
                     if (dacc != null) return Filter(dacc, n.Type);
                 }
-                if ((CallKind)n.Sub == CallKind.Direct) return DelegateCombined(cm, n, of, s_noParamFilter ? CallResult(st, m, cm, n, of) : Filter(CallResult(st, m, cm, n, of), n.Type));
+                if ((CallKind)n.Sub == CallKind.Direct) return DelegateCombined(cm, n, of, Filter(CallResult(st, m, cm, n, of), n.Type));
                 // (a virtual call: the results of the targets over the receiver's types)
                 IdSet? acc = IdSet.Empty;
                 foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) { acc = Join(acc, CallResult(st, m, t, n, of)); if (acc == null) break; }
@@ -2070,8 +2003,6 @@ public sealed partial class ProgramSolution
         }
     }
 
-    // IL2NATIVE_NO_REFLECT_RULES=1: Rt.Borrow<object> in the reflection argument unpacking and in ValueType's field-by-field walks is unknown, as before.
-    static readonly bool s_noReflectRules = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECT_RULES") == "1";
 
     static readonly HashSet<string> s_dbg = new();
     static bool IsBorrowObject(MethodDesc cm) => cm.HasInstantiation && cm.Instantiation.Length == 1 && cm.Instantiation[0].IsObject && cm.GetName() == "Borrow"
@@ -2122,8 +2053,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>Il2NativeArrays.GetBoxed / SetBoxed (Array.GetValue, SetValue and Array.Copy's slow path), whose element
     /// accesses are raw: "get", "set" or null. The type sets model them by the array types they are given, element
-    /// key to element key, instead of a store of an unknown value into every reference element (IL2NATIVE_NO_ARRAY_MODEL=1: the
-    /// old way).</summary>
+    /// key to element key, instead of a store of an unknown value into every reference element.</summary>
     readonly Dictionary<MethodDesc, string?> _arraysApi = new();
     string? ArraysApi(MethodDesc m)
     {
@@ -2226,44 +2156,27 @@ public sealed partial class ProgramSolution
             AddWrittenThrough(st, VarId(st, k), false);
         }
         if (Real(from) is not { } src || Real(to) is not { } dst) { Put(obj, null); return; }
-        if (!s_noCopyUnion)
+        // (each source's elements once, joined, then one write per destination element type: a write is a join and Filter keeps
+        // item by item, so the keys end as the pairs' writes leave them; an unknown source is its own write (Filter's cone).
+        // f449: the pairs were a quarter of the compile)
+        IdSet? union = null; bool any = false, unknown = false;
+        foreach (int i in src.Items)
         {
-            // (each source's elements once, joined, then one write per destination element type: a write is a join and Filter keeps
-            // item by item, so the keys end as the pairs' writes leave them; an unknown source is its own write (Filter's cone).
-            // f449: the pairs were a quarter of the compile. IL2NATIVE_NO_COPY_UNION=1: each pair)
-            IdSet? union = null; bool any = false, unknown = false;
-            foreach (int i in src.Items)
-            {
-                if (TypeOfId(i) is not ArrayType stt) continue;
-                if (stt.ElementType.IsPointer || stt.ElementType.IsByRef) continue;
-                var v = stt.ElementType.IsValueType ? Exact(stt.ElementType) : ReadElemsExact(st, stt.ElementType, reader);
-                if (v is not { } vs) { unknown = true; continue; }
-                union = any ? Pool.Join(union!.Value, vs) : vs; any = true;
-            }
-            if (!any && !unknown) { foreach (int j in dst.Items) if (TypeOfId(j) is not ArrayType) { Put(obj, null); break; } return; }
-            var done = new HashSet<TypeDesc>();
-            bool objDone = false;
-            foreach (int j in dst.Items)
-            {
-                if (TypeOfId(j) is not ArrayType dt) { if (!objDone) { Put(obj, null); objDone = true; } continue; }
-                if (dt.ElementType.IsValueType || dt.ElementType.IsPointer || dt.ElementType.IsByRef || !done.Add(dt.ElementType)) continue;
-                if (unknown) Put(dt.ElementType, null);
-                if (any) Put(dt.ElementType, union);
-            }
-            return;
+            if (TypeOfId(i) is not ArrayType stt) continue;
+            if (stt.ElementType.IsPointer || stt.ElementType.IsByRef) continue;
+            var v = stt.ElementType.IsValueType ? Exact(stt.ElementType) : ReadElemsExact(st, stt.ElementType, reader);
+            if (v is not { } vs) { unknown = true; continue; }
+            union = any ? Pool.Join(union!.Value, vs) : vs; any = true;
         }
+        if (!any && !unknown) { foreach (int j in dst.Items) if (TypeOfId(j) is not ArrayType) { Put(obj, null); break; } return; }
+        var done = new HashSet<TypeDesc>();
+        bool objDone = false;
         foreach (int j in dst.Items)
         {
-            if (TypeOfId(j) is not ArrayType dt) { Put(obj, null); continue; }
-            if (dt.ElementType.IsValueType || dt.ElementType.IsPointer || dt.ElementType.IsByRef) continue;
-            foreach (int i in src.Items)
-            {
-                if (TypeOfId(i) is not ArrayType stt) continue;
-                if (stt.ElementType.IsPointer || stt.ElementType.IsByRef) continue;
-                // (a value element goes into a reference array as its box)
-                if (stt.ElementType.IsValueType) { Put(dt.ElementType, Exact(stt.ElementType)); continue; }
-                Put(dt.ElementType, ReadElemsExact(st, stt.ElementType, reader));
-            }
+            if (TypeOfId(j) is not ArrayType dt) { if (!objDone) { Put(obj, null); objDone = true; } continue; }
+            if (dt.ElementType.IsValueType || dt.ElementType.IsPointer || dt.ElementType.IsByRef || !done.Add(dt.ElementType)) continue;
+            if (unknown) Put(dt.ElementType, null);
+            if (any) Put(dt.ElementType, union);
         }
     }
 
@@ -2339,9 +2252,8 @@ public sealed partial class ProgramSolution
             if (CloneStore(st, m, n, k, v, recv, of, enqueue)) return;
             Write(st, new Var(VarKind.Key, null, 0, k), of(v), enqueue, v);   // leaf-top: the value moved
         }
-        if (!s_noFieldEscapes)
-            for (int k = 0; k < n.A.Length; k++)
-                if (IsRef(n.A[k]) && !Follows(m, n, k)) EscapeKeys(st, AddrOf(m, n.A[k], st, addrs), enqueue);
+        for (int k = 0; k < n.A.Length; k++)
+            if (IsRef(n.A[k]) && !Follows(m, n, k)) EscapeKeys(st, AddrOf(m, n.A[k], st, addrs), enqueue);
         void Args(MethodDesc target, Node call, int skip, IdSet? self)
         {
             if (self != null || skip == 1 && call.Op == Opc.NewObj) Write(st, new Var(VarKind.Param, target, 0, default), self, enqueue);
@@ -2367,7 +2279,7 @@ public sealed partial class ProgramSolution
             case Opc.LocA when !s_noLocalKeys && ReaderState(m).Body is var pb && pb.Vars[(int)n.I] is { ArgIndex: >= 0 } pv && pv.Type is { } lpt && Kinds.Of(lpt) == VK.Ref:
                 Write(st, new Var(VarKind.Key, null, 0, Keys[LocalVarKey(m, (int)n.I, lpt)]), ReadVar(st, new Var(VarKind.Param, m, pv.ArgIndex, default), m), enqueue);
                 break;
-            case Opc.StFld when !s_noRefFields && n.X is FieldDesc rf && rf.FieldType is ByRefType && n.A.Length > 1 && IsRef(n.A[1]): WriteAddr(st, new Var(VarKind.Key, null, 0, FKey(rf)), AddrOf(m, n.A[1], st, addrs), enqueue); break;
+            case Opc.StFld when n.X is FieldDesc rf && rf.FieldType is ByRefType && n.A.Length > 1 && IsRef(n.A[1]): WriteAddr(st, new Var(VarKind.Key, null, 0, FKey(rf)), AddrOf(m, n.A[1], st, addrs), enqueue); break;
             case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1: Key(FKey(f), n.A[1], n.A[0]); WriteFieldHolders(st, m, n, of, enqueue); break;
             case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0: Key(FKey(sf), n.A[0]); break;
             case Opc.StElem when n.A.Length > 2:
@@ -2396,12 +2308,12 @@ public sealed partial class ProgramSolution
                 // (Interlocked.Exchange/CompareExchange, Volatile.Write of a reference: the value goes into the slot; the
                 // callee's own IL works on raw addresses, and the slot's readers see the value from here)
                 if (RefSlotApi(cm) is "exchange" or "write" && n.A.Length > 1 && IsRef(n.A[0])) { WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue); break; }
-                if (!s_noArrayModel && ArraysApi(cm) == "set" && n.A.Length > 2 && n.A[2].Kind == VK.Ref && !InCopySlow(m)) ModelSetBoxed(st, of(n.A[0]), of(n.A[2]), enqueue);
+                if (ArraysApi(cm) == "set" && n.A.Length > 2 && n.A[2].Kind == VK.Ref && !InCopySlow(m)) ModelSetBoxed(st, of(n.A[0]), of(n.A[2]), enqueue);
                 // (Array.Copy and CopyTo: the elements of the source arrays' types into the destination's, by what this call
                 // is given. Not the calls inside System.Array itself, which pass their own parameters on, the union over all
                 // callers: those the public calls model; CopyElements is raw and models nothing)
-                if (!s_noArrayModel && ArrayCopyOperands(m, cm, n) is { } ops) ModelCopyElements(st, of(ops.Src), of(ops.Dst), m, enqueue);
-                else if (!s_noArrayModel && ArraysApi(cm) == "copy") ModelCopyElements(st, null, null, m, enqueue);
+                if (ArrayCopyOperands(m, cm, n) is { } ops) ModelCopyElements(st, of(ops.Src), of(ops.Dst), m, enqueue);
+                else if (ArraysApi(cm) == "copy") ModelCopyElements(st, null, null, m, enqueue);
                 var su = Summary(m);
                 if (IsIntrinsic(m, cm))
                 {
