@@ -40,8 +40,9 @@ Vocabulary used below:
 
 ## 2. Rules for every agent
 
-1. **One task, one branch, one worktree.** Work on branch `me/<task-id>` in your own git worktree. Never work in
-   another agent's worktree. Never push. Never touch `main`.
+1. **One worktree, one branch, one task at a time.** All work happens in the worktree the orchestrator names, on
+   branch `middle-end`, and tasks run one after another, also the ones marked parallel. Commit directly on
+   `middle-end`. Never push. Never touch `main` or the owner's checkout.
 2. **Touch only the files your task names**, plus files you must change to keep the build green. If a task needs a
    file another running task owns, stop and park (rule 8).
 3. **Do not redesign.** The design is SPEC 2.1 and this file. If the task as written cannot work, park it; do not
@@ -303,14 +304,11 @@ back end's reader. It needs its own plan, written after phases 1 to 3 have lande
 
 ## 5. Orchestration
 
-- **Integration branch**: `middle-end`, cut from `main` at the start. Task branches are cut from its tip and merged
-  back into it by the integrator, in task order, only after their gates pass. `main` is not touched; the owner
-  merges `middle-end`.
-- **The integrator** is an agent whose only job, after each task or parallel batch, is: merge the finished
-  `me/<task-id>` branches into `middle-end` (parallel tasks touch disjoint directories; a merge conflict means a
-  task broke rule 2: do not resolve it, park the later task), run **build** and **quick**, and report. At a phase's
-  end it runs **full** and **numbers**. If a phase-end gate fails it does not fix anything: it writes the failure to
-  `tests/out/middle/parked.md` and the run stops.
+- **Branch**: `middle-end`, in a worktree of its own. Every task commits on it in turn. `main` is not touched; the
+  owner merges `middle-end`.
+- **The verifier** is an agent that runs after each task: it checks the task's commit is there, runs the task's
+  gates again, and reports pass or fail. A task that fails twice is undone (`git reset --hard` to the commit before
+  it) and parked. At a phase's end the verifier runs **full** and **numbers**; if they fail the run stops.
 - **Order**: phases 0, 1, 2, 3 in sequence; phase 5 may run after phase 1 in parallel with phases 2 and 3 only on
   directories those phases are not touching at that moment (simplest: run it after phase 3). Phases 4 and 6 are not
   started by this plan beyond ME-4.1.
@@ -326,7 +324,6 @@ back end's reader. It needs its own plan, written after phases 1 to 3 have lande
 
 ```
 You are working in the il2native repository. Read docs/MIDDLE-END-PLAN.md sections 1, 2 and 3 completely, then do
-task <ID> from section 4, and only that task. Work in your own git worktree on branch me/<ID>, cut from the tip of
-branch middle-end. Follow the rules of section 2 exactly: do not redesign, do not weaken tests, park after three
+task <ID> from section 4, and only that task. Work in the worktree you are given, on branch middle-end, and commit there. Follow the rules of section 2 exactly: do not redesign, do not weaken tests, park after three
 failed attempts. Finish with the five-line report of rule 10.
 ```
