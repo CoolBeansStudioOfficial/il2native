@@ -19,7 +19,7 @@ namespace Il2Native.IL.Lower;
 //   - the sealed tail: a sealed class without a finalizer whose field holds its own type (a list's node and its
 //     next) holds null or an object of exactly that class there, so when this object's reference is the last, its
 //     destruction is this case again: a loop, not a call. That field is let go of last, after the memory is freed
-//     (any order C# allows). IL2NATIVE_NO_SEALED_TAIL=1: off (the queue alone).
+//     (any order C# allows).
 // The depth's prologue is in rt.destroy itself, before its dispatch on the type, and each type's case ends with a call
 // of rt.destroy_done (the epilogue) and a return (the old front end's were a small rt.destroy around rt.destroy_now):
 //   - a small rt.destroy is inlined by V8 into rt.release, which is then too large for V8 to inline where it is called
@@ -33,11 +33,10 @@ namespace Il2Native.IL.Lower;
 // anything added to that function showed in the kernels that let go of many objects. A leaf (a destruction that
 // releases nothing and runs no finalizer: a string, an array of numbers) is dispatched to before the depth count and
 // returns without it, as the old front end's leaf types did (Linq under naive counting and the plan, homelab: +3-6%
-// with every destruction counted). IL2NATIVE_NO_DESTROY_SWITCH=1: the chain of tests, every case counted.
+// with every destruction counted).
 public sealed partial class IlCompiler
 {
     const int MaxDestroyNesting = 48;
-    static readonly bool s_noSealedTail = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SEALED_TAIL") == "1";
     LowGlobal? _destroyDepth, _destroyPending;
 
     /// <summary>rt.destroy's start: an object too deep goes on the list (and the function returns); otherwise the
@@ -79,13 +78,6 @@ public sealed partial class IlCompiler
     }
 
     LowFunction? _destroyDone;
-    static readonly bool s_noDestroyCases = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_CASES") == "1";
-    static readonly bool s_noDestroySwitch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DESTROY_SWITCH") == "1";
-    /// <summary>SPEC 7 twins (f1001), the rules broken: IL2NATIVE_DESTROY_SWITCH_BREAK=1 takes every
-    /// class without a finalizer as a leaf (its destruction nests uncounted: a long chain runs out of stack);
-    /// IL2NATIVE_DESTROY_CASES_BREAK=1 takes every case body as the first one's.</summary>
-    static readonly bool s_destroySwitchBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DESTROY_SWITCH_BREAK") == "1";
-    static readonly bool s_destroyCasesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DESTROY_CASES_BREAK") == "1";
 
     /// <summary>A destruction that releases nothing and runs no finalizer (the weak handles' OnDestroy aside, as the
     /// old front end's leaves, RuntimeGen.IsLeafDestroy): it nests nothing, so it needs no depth count.</summary>
@@ -95,7 +87,6 @@ public sealed partial class IlCompiler
         if (x is ArrayType at) return !Kinds.Counted(at.ElementType);
         if (x.IsValueType) return !Kinds.Counted(x);
         if (FinalizerOf(x) != null) return false;
-        if (s_destroySwitchBreak) return true;
         for (TypeDesc? c = x; c != null; c = c.BaseType)
             foreach (var fd in c.GetFields())
                 if (!fd.IsStatic && Kinds.Counted(fd.FieldType)) return false;
@@ -107,12 +98,6 @@ public sealed partial class IlCompiler
     /// id with no case falls through, past the prologue.</summary>
     void EmitDestroySwitch(LowBuilder e, int tid, List<(int id, bool leaf, Action body)> cases, int idCount)
     {
-        if (s_noDestroySwitch)
-        {
-            EmitDestroyPrologue(e);
-            foreach (var (id, _, body) in cases) { e.Get(tid); e.I32(id); e.Op(LOp.I32Eq); e.If(); body(); e.End(); }
-            return;
-        }
         var leaves = cases.Where(c => c.leaf).ToList();
         var others = cases.Where(c => !c.leaf).ToList();
         void Table(List<(int id, bool leaf, Action body)> cs, Label? rest)
@@ -148,12 +133,10 @@ public sealed partial class IlCompiler
     /// <summary>The class of each case body (numbered in order of first appearance): bodies that emit the same
     /// instructions are one class. Each body is emitted once to be compared, then taken back out (with the locals it
     /// added); what it asks of the compiler on the way (the functions it calls) it asks again when emitted for real.
-    /// IL2NATIVE_NO_SHARE_INSTANCES=1 or IL2NATIVE_NO_DESTROY_CASES=1: a class per case, as before.</summary>
+    /// </summary>
     static int[] SameCases(LowBuilder e, List<Action> bodies, out int classes)
     {
         var cls = new int[bodies.Count];
-        if (s_noShareInstances || s_noDestroyCases) { for (int k = 0; k < cls.Length; k++) cls[k] = k; classes = cls.Length; return cls; }
-        if (s_destroyCasesBreak && bodies.Count > 0) { classes = 1; return cls; }
         var seen = new Dictionary<LowTrial, int>();
         classes = 0;
         for (int k = 0; k < bodies.Count; k++)
@@ -173,7 +156,7 @@ public sealed partial class IlCompiler
     FieldDesc? SealedTail(TypeDesc x)
     {
         // (IL2NATIVE_IL_WATCH: every release of the watched object goes through rt.release)
-        if (s_noSealedTail || s_watch != null) return null;
+        if (s_watch != null) return null;
         // (threads: the next object's count is taken plainly here, so only where no other thread can reach it)
         if (ThreadBuild && SharesType(x)) return null;
         if (x is not MetadataType { IsValueType: false, IsSealed: true, IsInterface: false } || x.IsArray || x.IsString || FinalizerOf(x) != null) return null;

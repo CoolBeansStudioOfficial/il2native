@@ -23,15 +23,13 @@ interface IDispatchCases
 /// reference types, List&lt;A&gt;.GetEnumerator and List&lt;B&gt;.GetEnumerator when their code names no type of its own):
 /// one test over all their type ids, a call of the first. Calling either is the same program; a trace names the same
 /// frame. Bodies are compared as lowered (after the queue is drained, before the module's passes); a body still empty
-/// (an import, a function not lowered yet) is only ever its own class. IL2NATIVE_NO_SHARE_INSTANCES=1: by implementation
-/// only, as before. The universal part adds the universal templates' adapter cases here.</summary>
+/// (an import, a function not lowered yet) is only ever its own class. The universal part adds the universal templates' adapter cases here.</summary>
 sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, LowFunction> fnOf, IlCompiler compiler) : IDispatchCases
 {
     /// <summary>The compilation the cases are for (part reads its universal templates through it; a primary
     /// constructor's parameter is not in scope in another part of the class).</summary>
     internal IlCompiler Compiler { get; } = compiler;
 
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_INSTANCES") == "1";
     static readonly bool s_stats = Environment.GetEnvironmentVariable("IL2NATIVE_DISPATCH_CASES_STATS") == "1";
 
     public IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates)
@@ -45,9 +43,8 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Lo
             if (!byFn.TryGetValue(fn, out int k))
             {
                 k = -1;
-                if (!s_off)
-                    for (int j = 0; j < cases.Count && k < 0; j++)
-                        if (cases[j].valueThis == valueThis && Same(cases[j].fn, fn)) k = j;
+                for (int j = 0; j < cases.Count && k < 0; j++)
+                    if (cases[j].valueThis == valueThis && Same(cases[j].fn, fn)) k = j;
                 if (k < 0) { k = cases.Count; cases.Add(([], fn, valueThis)); }
                 byFn[fn] = k;
             }

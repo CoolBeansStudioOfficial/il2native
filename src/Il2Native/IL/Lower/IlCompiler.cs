@@ -1908,7 +1908,7 @@ public sealed partial class IlCompiler
                 }
                 e.Call(FreeFor(x));
                 // (a leaf is destroyed outside the depth count: EmitDestroySwitch)
-                if (IsLeafDestroy(x) && !s_noDestroySwitch) e.Return(); else EmitDestroyLeave(e);
+                if (IsLeafDestroy(x)) e.Return(); else EmitDestroyLeave(e);
             }
             bool UniversalDestroy(TypeDesc x) { bool d = false; UniversalDestroyHook(e, x, ref d); return d; }
             EmitDestroySwitch(e, tid, _constructedOrder.Select(x => (Final(x), IsLeafDestroy(x), (Action)(() => Case(x)))).ToList(), _types.Count + 2);

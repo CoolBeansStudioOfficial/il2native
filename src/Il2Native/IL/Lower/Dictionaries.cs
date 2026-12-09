@@ -13,7 +13,7 @@ namespace Il2Native.IL.Lower;
 // and Contributors): each canonical owner has a layout, an ordered list of slots fixed at compile time; each instance the shared code runs
 // for has a dictionary (Boundary/DynDict.cs), one exact type id per slot, made once and filled lazily. A shared method finds its dictionary
 // once at entry (DynDict.Of over its context) and each lookup is a load of a slot, where it called DynTypes.Lookup* at every entry before
-// (an interpreted walk of the spec expression, an allocation and the interner's scans per lookup). IL2NATIVE_NO_DICT=1: the lookups as before.
+// (an interpreted walk of the spec expression, an allocation and the interner's scans per lookup).
 // il2native's code, written to that design.
 
 /// <summary>What a slot holds. The dictionaries use TypeId; the other kinds are the universal pieces'.</summary>
@@ -56,9 +56,6 @@ public sealed class DictionaryLayout
 
 public sealed partial class IlCompiler
 {
-    /// <summary>IL2NATIVE_NO_DICT=1: shared code calls the DynTypes lookups at every entry (the code before dictionaries).</summary>
-    internal static readonly bool DictEnabled = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_DICT") != "1";
-
     readonly Dictionary<(int, TypeDesc?, int), DictionaryLayout> _dictLayouts = new();
     readonly List<DictionaryLayout> _dictLayoutOrder = [];
 
@@ -102,14 +99,13 @@ public sealed partial class IlCompiler
 
 sealed partial class FunctionLowering
 {
-    /// <summary>The local holding the method's dictionary (-1: none: the method makes no lookup, or IL2NATIVE_NO_DICT).</summary>
+    /// <summary>The local holding the method's dictionary (-1: none: the method makes no lookup).</summary>
     int _dict = -1;
     DictionaryLayout? _dictLayout;
 
     /// <summary>At entry: the dictionary of the instance the method runs for (DynDict.Of over the context the lookups read before).</summary>
     void PrepareDict()
     {
-        if (!IlCompiler.DictEnabled) return;
         var m = _body.Method;
         var layout = C.DictLayoutOf(m);
         _dictLayout = layout;

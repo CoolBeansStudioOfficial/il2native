@@ -155,13 +155,9 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
                     // (the owner's definition names the instance a lookup walks to: RdTidNow)
                     var def = m.OwningType.GetTypeDefinition();
                     sink.Static(Record(def), "lookup owner of " + m);
-                    if (Il2Native.IL.Lower.IlCompiler.DictEnabled)
-                    {
-                        // (the dictionary: found at entry, a slot filled by the old lookup the first time: Lower/Dictionaries.cs)
-                        sink.Static(Helper(ctx, "DynDict", "Of"), "dictionary of " + m);
-                        sink.Static(Helper(ctx, "DynDict", "Fill"), "dictionary of " + m);
-                    }
-                    else sink.Static(Helper(ctx, "DynTypes", LookupHelper(m)), "lookup of " + m);
+                    // (the dictionary: found at entry, a slot filled by the first lookup: Lower/Dictionaries.cs)
+                    sink.Static(Helper(ctx, "DynDict", "Of"), "dictionary of " + m);
+                    sink.Static(Helper(ctx, "DynDict", "Fill"), "dictionary of " + m);
                 }
                 foreach (var t in LoadedTypes(m, n, Expressible)) ExpressionNeeds(t, sink, "lookup in " + m);
                 // (a static generic method of a made instance: the record carries the instance, looked up where the call is)
@@ -170,9 +166,6 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
                 NodeNeeds(m, n, owner, delegateLdFtns.Contains(n), sink);
             }
     }
-
-    /// <summary>The DynTypes function a method's lookups call (CanonicalLookups' RdTidNow).</summary>
-    static string LookupHelper(MethodDesc m) => IsStructCtx(m) || IsGenericCtx(m) ? "LookupGM" : ReadsContextGlobal(m) ? "LookupOn" : "Lookup";
 
     /// <summary>What lowering a lookup node calls and makes (CanonicalLookups: TryRdOp, TryRdStaticAddr, PushContextValue;
     /// FunctionLowering's newobj and delegate creation of a looked-up type).</summary>

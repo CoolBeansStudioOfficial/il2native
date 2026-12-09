@@ -22,19 +22,11 @@ public sealed class DispatchIndex
     {
         readonly Dictionary<TypeDesc, TypeDesc[]?> _of = new();
         readonly System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, TypeDesc), bool> _casts = new();
-        static readonly bool s_noCastMemo = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CAST_MEMO") == "1";
-        /// <summary>SPEC 7 twins (f999), the rules broken: IL2NATIVE_CAST_MEMO_BREAK=1 keys the memo by the two types'
-        /// definitions; IL2NATIVE_ARRAY_DEFS_BREAK=1 leaves an array's interfaces out of its definitions;
-        /// IL2NATIVE_DISPATCH_INDEX_BREAK=1 leaves a class's interfaces' definitions out of its own (variance lost).</summary>
-        static readonly bool s_castMemoBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CAST_MEMO_BREAK") == "1";
-        static readonly bool s_arrayDefsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ARRAY_DEFS_BREAK") == "1";
-        static readonly bool s_dispatchIndexBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DISPATCH_INDEX_BREAK") == "1";
 
         /// <summary>a.CanCastTo(b), kept for the rounds of the compilation (a function of the two types).</summary>
         public bool CanCast(TypeDesc a, TypeDesc b)
         {
-            if (s_noCastMemo) return a.CanCastTo(b);
-            var key = s_castMemoBreak ? (a.GetTypeDefinition(), b.GetTypeDefinition()) : (a, b);
+            var key = (a, b);
             if (_casts.TryGetValue(key, out var r)) return r;
             bool v = a.CanCastTo(b);
             _casts[key] = v;
@@ -56,21 +48,20 @@ public sealed class DispatchIndex
 
         /// <summary>An array's definitions: its base chain's and its interfaces' (IList`1, IEnumerable`1...), each by definition
         /// alone, since array covariance casts string[] to IList&lt;object&gt; (the owner is looked up by its definition), or null
-        /// when it is a candidate of every slot (not an array, or IL2NATIVE_NO_ARRAY_DEFS=1).</summary>
+        /// when it is a candidate of every slot (not an array).</summary>
         public TypeDesc[]? ArrayDefs(TypeDesc x)
         {
-            if (s_noArrayDefs || x is not ArrayType) return null;
+            if (x is not ArrayType) return null;
             lock (_arrays) if (_arrays.TryGetValue(x, out var r)) return r;
             var set = new HashSet<TypeDesc>();
             for (var c = x.BaseType; c != null; c = c.BaseType) set.Add(c.GetTypeDefinition());
-            if (!s_arrayDefsBreak) foreach (var i in x.RuntimeInterfaces) set.Add(i.GetTypeDefinition());
+            foreach (var i in x.RuntimeInterfaces) set.Add(i.GetTypeDefinition());
             var a = new TypeDesc[set.Count];
             set.CopyTo(a);
             lock (_arrays) _arrays[x] = a;
             return a;
         }
         readonly Dictionary<TypeDesc, TypeDesc[]> _arrays = new();
-        static readonly bool s_noArrayDefs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARRAY_DEFS") == "1";
 
         static TypeDesc[]? Compute(TypeDesc x)
         {
@@ -79,7 +70,7 @@ public sealed class DispatchIndex
             // (an owner without variance is matched by the very type, so that the instantiations of a generic interface are
             // not each other's candidates; one with variance by its definition)
             for (var c = x; c != null; c = c.BaseType) { set.Add(c); set.Add(c.GetTypeDefinition()); }
-            foreach (var i in x.RuntimeInterfaces) { set.Add(i); if (!s_dispatchIndexBreak) set.Add(i.GetTypeDefinition()); }
+            foreach (var i in x.RuntimeInterfaces) { set.Add(i); set.Add(i.GetTypeDefinition()); }
             var r = new TypeDesc[set.Count];
             set.CopyTo(r);
             return r;
@@ -93,7 +84,6 @@ public sealed class DispatchIndex
     readonly List<int> _always = [];
     int _synced;
     static readonly List<int> s_none = [];
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DISPATCH_INDEX") == "1";
     public static readonly bool Verify = Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY_DISPATCH") == "1";
 
     public DispatchIndex(Defs defs) { _defs = defs; }
@@ -128,7 +118,7 @@ public sealed class DispatchIndex
     /// <paramref name="to"/>, of the types that may be cast to the slot's owner, in order.</summary>
     public IEnumerable<int> Candidates(List<TypeDesc> constructed, TypeDesc owner, int from, int to)
     {
-        if (!Verify) return Off || EverythingCasts(owner) ? Find(constructed, owner, from, to) : Related(constructed, owner, from, to);
+        if (!Verify) return EverythingCasts(owner) ? Find(constructed, owner, from, to) : Related(constructed, owner, from, to);
         var got = Related(constructed, owner, from, to).ToList();
         var set = new HashSet<int>(got);
         for (int i = from; i < to; i++)
@@ -155,7 +145,7 @@ public sealed class DispatchIndex
 
     IEnumerable<int> Find(List<TypeDesc> constructed, TypeDesc owner, int from, int to)
     {
-        if (Off || EverythingCasts(owner)) { for (int i = from; i < to; i++) yield return i; yield break; }
+        if (EverythingCasts(owner)) { for (int i = from; i < to; i++) yield return i; yield break; }
         Sync(constructed);
         var a = _byDef.GetValueOrDefault(owner.HasVariance ? owner.GetTypeDefinition() : owner) ?? s_none;
         var b = _always;
