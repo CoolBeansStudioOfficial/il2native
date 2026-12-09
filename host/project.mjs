@@ -8,35 +8,53 @@
 // RootNamespace, Nullable, ImplicitUsings, LangVersion, AllowUnsafeBlocks, DefineConstants, NoWarn (CS codes), InvariantGlobalization,
 // Version, Company, Product, Title, Configuration; PackageReference (Include, Version as an attribute or element),
 // Using (Include, Alias, Static), Compile Remove. Sources are **/*.cs outside bin/ and obj/, as the SDK globs them.
-// Not read: Directory.Build.props/targets, imports, conditions, ProjectReference, other SDKs (Web, Razor), MSBuild
-// tasks and targets in packages, analyzers and source generators.
+// Godot.NET.Sdk/<version> is read as Microsoft.NET.Sdk plus what it adds: its implicit GodotSharp and Godot.SourceGenerators
+// packages, GodotProjectDir (the project's directory), and its define constants (GODOT, the target platform's, default web, and
+// the version's). A condition of the form '$(Name)' == 'value' (or !=) is evaluated over the global properties (opts.properties,
+// MSBuild's -p:) and the project's own. Source generators run only where the C# compiler has them linked in
+// (tools/selfhost-il/Csc: Godot.SourceGenerators), with the properties their package's build props make compiler-visible.
+// Not read: Directory.Build.props/targets, imports, other conditions, ProjectReference, other SDKs (Web, Razor), MSBuild
+// tasks and targets in packages, other analyzers and source generators.
 import { Feed, resolve, extract, makeLock, readLock, parseOverrides, assetsFor, normalizeVersion } from './nuget.mjs';
 
 /** The project's properties and items from the .csproj's text. */
-export function parseProject(xml, fileName) {
+export function parseProject(xml, fileName, globals = {}) {
   xml = xml.replace(/<!--[\s\S]*?-->/g, '');
-  const sdk = /<Project\b[^>]*\bSdk\s*=\s*"([^"]+)"/i.exec(xml)?.[1];
-  if (sdk !== 'Microsoft.NET.Sdk') throw new Error(`project: ${fileName}: only Sdk="Microsoft.NET.Sdk" projects are read (this one is ${sdk ?? 'not an SDK project'})`);
+  const sdkAttr = /<Project\b[^>]*\bSdk\s*=\s*"([^"]+)"/i.exec(xml)?.[1];
+  const godot = /^Godot\.NET\.Sdk\/(\d+\.\d+\.\d+)$/.exec(sdkAttr ?? '');
+  if (sdkAttr !== 'Microsoft.NET.Sdk' && !godot) throw new Error(`project: ${fileName}: only Sdk="Microsoft.NET.Sdk" and Godot.NET.Sdk projects are read (this one is ${sdkAttr ?? 'not an SDK project'})`);
   const props = {};
+  // (a condition: '$(Name)' == 'value' or !=, over the global properties and the project's own so far; any other is refused)
+  const holds = (attrs, what) => {
+    const c = /\bCondition\s*=\s*"([^"]*)"/i.exec(attrs)?.[1];
+    if (c == null) return true;
+    const m = /^\s*'\$\((\w+)\)'\s*(==|!=)\s*'([^']*)'\s*$/.exec(c);
+    if (!m) throw new Error(`project: ${fileName}: the condition of ${what} is not read: ${c}`);
+    const v = (globals[m[1]] ?? props[m[1]] ?? '').toLowerCase(), want = m[3].toLowerCase();
+    return m[2] === '==' ? v === want : v !== want;
+  };
   for (const g of xml.matchAll(/<PropertyGroup\b([^>]*)>([\s\S]*?)<\/PropertyGroup>/gi)) {
-    if (/Condition/i.test(g[1])) throw new Error(`project: ${fileName}: conditions are not read`);
+    if (!holds(g[1], 'a PropertyGroup')) continue;
     for (const p of g[2].matchAll(/<(\w+)\b([^>]*)>([^<]*)<\/\1>/g)) {
-      if (/Condition/i.test(p[2])) throw new Error(`project: ${fileName}: conditions are not read (${p[1]})`);
+      if (!holds(p[2], p[1])) continue;
       props[p[1]] = p[3].trim();
     }
   }
+  for (const [k, v] of Object.entries(globals)) props[k] = v;
   if (props.TargetFrameworks) throw new Error(`project: ${fileName}: one TargetFramework, not TargetFrameworks`);
   const attr = (tag, name) => new RegExp(`\\s${name}\\s*=\\s*"([^"]*)"`, 'i').exec(tag)?.[1] ?? null;
-  const items = (name) => [...xml.matchAll(new RegExp(`<${name}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${name}>)`, 'g'))].map((m) => {
+  const items = (name) => [...xml.matchAll(new RegExp(`<${name}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${name}>)`, 'g'))].filter((m) => holds(m[1], name)).map((m) => {
     const o = {};
     for (const a of ['Include', 'Remove', 'Version', 'Alias', 'Static', 'Update']) { const v = attr(m[1], a); if (v != null) o[a] = v; }
     for (const c of (m[2] ?? '').matchAll(/<(\w+)>([^<]*)<\/\1>/g)) o[c[1]] = c[2].trim();
     return o;
   });
+  if (/<ItemGroup\b[^>]*\bCondition/i.test(xml)) throw new Error(`project: ${fileName}: an ItemGroup's condition is not read`);
   const bad = /<(ProjectReference|Reference|Import|Target)\b/.exec(xml);
   if (bad) throw new Error(`project: ${fileName}: ${bad[1]} is not read`);
   return {
     props,
+    sdk: godot ? { name: 'Godot.NET.Sdk', version: godot[1] } : { name: 'Microsoft.NET.Sdk' },
     packages: items('PackageReference').map((p) => {
       if (!p.Include || !p.Version) throw new Error(`project: ${fileName}: a PackageReference needs Include and Version`);
       return { id: p.Include, version: p.Version };
@@ -111,7 +129,23 @@ export function runtimeConfig(project, tfm, frameworkVersion) {
   return JSON.stringify({ runtimeOptions: { tfm, framework: { name: 'Microsoft.NETCore.App', version: frameworkVersion }, configProperties: cfg } }, null, 2) + '\n';
 }
 
-const globToRegex = (g) => new RegExp('^' + g.replace(/\\/g, '/').replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*\*\//g, '(?:.*/)?').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '$');
+/** The source generators tools/selfhost-il/Csc has linked in (a module loads no analyzer assembly at run time). */
+export const LINKED_GENERATORS = ['Godot.SourceGenerators'];
+
+/** Godot.NET.Sdk's define constants (its Sdk.props and SdkPackageVersions.props): GODOT, the platform's, the version's. */
+export function godotDefines(version, platform) {
+  const platforms = { windows: 'GODOT_WINDOWS;GODOT_PC', linuxbsd: 'GODOT_LINUXBSD;GODOT_PC', macos: 'GODOT_OSX;GODOT_MACOS;GODOT_PC',
+    android: 'GODOT_ANDROID;GODOT_MOBILE', ios: 'GODOT_IPHONE;GODOT_IOS;GODOT_MOBILE', web: 'GODOT_JAVASCRIPT;GODOT_HTML5;GODOT_WASM;GODOT_WEB' };
+  const [ma, mi, pa] = version.split('.').map(Number);
+  const d = ['GODOT', ...(platforms[platform] ?? '').split(';').filter(Boolean), `GODOT${ma}`, `GODOT${ma}_${mi}`, `GODOT${ma}_${mi}_${pa}`, `GODOT${ma}_OR_GREATER`];
+  for (let i = 0; i <= mi; i++) d.push(`GODOT${ma}_${i}_OR_GREATER`);
+  for (let i = 0; i <= pa; i++) d.push(`GODOT${ma}_${mi}_${i}_OR_GREATER`);
+  return d;
+}
+
+// (MSBuild's: ** is any number of folders, * and ? stay within one name; a trailing ** is everything below)
+const globToRegex = (g) => new RegExp('^' + g.replace(/\\/g, '/').replace(/[.+^${}()|[\]]/g, '\\$&').replace(/\*\*\//g, '\u0001').replace(/\*\*$/, '\u0002')
+  .replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\u0001/g, '(?:.*/)?').replace(/\u0002/g, '.*') + '$');
 
 /**
  * Restore a project and lay out its build: returns the plan
@@ -124,8 +158,17 @@ export async function planBuild(projectFile, opts) {
   const io = opts.io, log = opts.log ?? (() => {});
   const dir = projectFile.slice(0, projectFile.lastIndexOf('/'));
   const fileName = projectFile.slice(dir.length + 1);
-  const project = parseProject(new TextDecoder().decode(await io.readFile(projectFile)), fileName);
+  const project = parseProject(new TextDecoder().decode(await io.readFile(projectFile)), fileName, opts.properties ?? {});
   const p = project.props;
+  // Godot.NET.Sdk: its implicit packages, the project's directory, and the platform the build is for (web, by default)
+  if (project.sdk.name === 'Godot.NET.Sdk') {
+    const v = project.sdk.version;
+    for (const id of ['Godot.SourceGenerators', 'GodotSharp'])
+      if (!project.packages.some((x) => x.id.toLowerCase() === id.toLowerCase())) project.packages.push({ id, version: v });
+    p.GodotProjectDir ??= dir + '/';
+    p.GodotProjectDirBase64 ??= btoa(String.fromCharCode(...new TextEncoder().encode(p.GodotProjectDir)));
+    p.GodotTargetPlatform ??= 'web';
+  }
   const tfm = p.TargetFramework;
   if (!tfm) throw new Error(`project: ${fileName}: no TargetFramework`);
   const name = p.AssemblyName ?? fileName.replace(/\.csproj$/i, '');
@@ -184,6 +227,16 @@ export async function planBuild(projectFile, opts) {
   }
   const outputKind = (p.OutputType ?? 'Library').toLowerCase() === 'exe' ? 'exe' : 'library';
   const defines = ['TRACE', configuration.toUpperCase(), ...frameworkDefines(tfm), ...(p.DefineConstants ?? '').split(';').map((x) => x.trim()).filter(Boolean)];
+  if (project.sdk.name === 'Godot.NET.Sdk') defines.push(...godotDefines(project.sdk.version, p.GodotTargetPlatform));
+  // the source generators the C# compiler has linked in, from the packages that ship them, with their compiler-visible properties
+  const generatorArgs = [];
+  for (const g of graph) {
+    if (!LINKED_GENERATORS.includes(g.id)) continue;
+    generatorArgs.push(`-generators:${g.id}`);
+    const props = `${g.dir}/build/${g.id}.props`;
+    const visible = (await io.exists(props)) ? [...new TextDecoder().decode(await io.readFile(props)).matchAll(/<CompilerVisibleProperty\s+Include="([^"]+)"/g)].map((m) => m[1]) : [];
+    for (const name of visible) generatorArgs.push(`-property:${name}=${p[name] ?? ''}`);
+  }
   const nullable = p.Nullable ?? 'disable';
   let langversion = p.LangVersion ?? LANG_FOR[major] ?? 'latest';
   const binDir = `${dir}/bin/${configuration}/${tfm}`;
@@ -191,10 +244,12 @@ export async function planBuild(projectFile, opts) {
   const sources = [...own, ...generated];
   const cscArgs = (outDll) => [...sources, '-r', ...references.flatMap((r, i) => (i ? ['-r', r] : [r])), '-out', outDll,
     '-target', outputKind, `-define:${defines.join(';')}`, `-nullable:${nullable}`, `-langversion:${langversion}`,
-    p.AllowUnsafeBlocks === 'true' ? '-unsafe+' : '-unsafe-', `-nowarn:${['1701', '1702', ...(p.NoWarn ?? '').split(/[;,]/).map((x) => x.trim().replace(/^CS/i, '')).filter((x) => /^\d+$/.test(x))].join(';')}`,
+    p.AllowUnsafeBlocks === 'true' ? '-unsafe+' : '-unsafe-', ...generatorArgs, `-nowarn:${['1701', '1702', ...(p.NoWarn ?? '').split(/[;,]/).map((x) => x.trim().replace(/^CS/i, '')).filter((x) => /^\d+$/.test(x))].join(';')}`,
     '-pathmap', `${dir}/=/_/`];
   return {
     name, tfm, configuration, outputKind, dir, obj, binDir, dll, sources, references, runtimeFiles, packages: graph, cscArgs,
+    // (il2native's own project properties: Il2NativeKeepMetadata, as the CLI reads it from a project)
+    il2nativeArgs: (p.Il2NativeKeepMetadata ?? '').split(';').map((x) => x.trim()).filter(Boolean).flatMap((x) => ['--keep-metadata', x]),
     runtimeConfig: runtimeConfig(project, tfm, opts.frameworkVersion ?? refPackVersion),
   };
 }

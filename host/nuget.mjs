@@ -415,10 +415,11 @@ export async function extract(feed, graph, io, root, lock = null) {
       for (const e of readZip(bytes)) {
         if (e.name.endsWith('/')) continue;
         // (what a build reads: the nuspec, the assemblies of lib/ and ref/, the browser-wasm runtime assets, the build's
-        // own data such as a ref pack's PackageOverrides.txt and FrameworkList.xml)
+        // own data such as a ref pack's PackageOverrides.txt and FrameworkList.xml, and build/<id>.props, which names a source
+        // generator's compiler-visible properties)
         const n = e.name;
         const lower = n.toLowerCase();
-        if (!(lower.endsWith('.nuspec') && !n.includes('/')) && !/^(lib|ref|data|runtimes\/browser-wasm)\//.test(lower)) continue;
+        if (!(lower.endsWith('.nuspec') && !n.includes('/')) && !/^(lib|ref|data|runtimes\/browser-wasm)\//.test(lower) && !/^build\/[^/]+\.props$/.test(lower)) continue;
         if (n.includes('..') || n.startsWith('/')) throw new Error(`nuget: ${p.id}: bad entry name ${n}`);
         const target = `${dir}/${lower.endsWith('.nuspec') ? `${l}.nuspec` : decodeURIComponent(n)}`;
         await io.mkdir(target.slice(0, target.lastIndexOf('/')));

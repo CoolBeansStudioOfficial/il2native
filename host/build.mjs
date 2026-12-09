@@ -10,6 +10,7 @@
 //   --no-lock           resolve again instead of taking packages.lock.json's versions (the lock file is rewritten)
 //   --restore-only      stop after the restore
 //   --run               run the module (host/run.mjs) when it is built; its exit code is this command's
+//   -p:<name>=<value>   a global property (as MSBuild's): read by the project's conditions
 // The modules run under host/run.mjs with the machine's file system as theirs (IL2NATIVE_FS_ROOT) and one processor
 // (IL2NATIVE_PROCESSORS, default 1). The obj/ and bin/ folders are the SDK's
 // (obj/<configuration>/<tfm>, bin/<configuration>/<tfm>), the module goes to bin/<configuration>/<tfm>/<name>.wasm.
@@ -26,6 +27,7 @@ let project = null, csc = null, il2native = null, native = false, out = null, ru
 let framework = process.env.IL2NATIVE_FRAMEWORK ?? path.join(root, 'artifacts', 'framework');
 let packages = process.env.IL2NATIVE_PACKAGES ?? path.join(os.homedir(), '.il2native', 'packages');
 let feed;
+const properties = {};
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '--csc') csc = path.resolve(args[++i]);
@@ -38,6 +40,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--feed') feed = args[++i];
   else if (a === '--no-lock') useLock = false;
   else if (a === '--restore-only') restoreOnly = true;
+  else if (a.startsWith('-p:') && a.includes('=')) properties[a.slice(3, a.indexOf('='))] = a.slice(a.indexOf('=') + 1);
   else if (!a.startsWith('-') && !project) project = path.resolve(a);
   else { console.error(`build: unknown argument ${a}`); process.exit(2); }
 }
@@ -68,7 +71,7 @@ const io = {
 const t0 = performance.now();
 const secs = (t) => ((performance.now() - t) / 1000).toFixed(2) + ' s';
 const plan = await planBuild(vpath(project), {
-  io, feed, packagesRoot: vpath(packages), useLock, log: (s) => console.log(s),
+  io, feed, packagesRoot: vpath(packages), useLock, properties, log: (s) => console.log(s),
 });
 console.log(`restore: ${secs(t0)}`);
 if (restoreOnly) process.exit(0);
@@ -97,7 +100,7 @@ fs.writeFileSync(real(`${plan.binDir}/${plan.name}.runtimeconfig.json`), plan.ru
 // IL: the module
 const wasm = out ?? real(`${plan.binDir}/${plan.name}.wasm`);
 fs.mkdirSync(path.dirname(wasm), { recursive: true });
-step(`il2native${native ? ' (.NET)' : ' (wasm)'}`, tool(il2native, exe('src/Il2Native.Cli', 'il2native'), [plan.dll, '-o', vpath(wasm), '--framework', vpath(framework)]));
+step(`il2native${native ? ' (.NET)' : ' (wasm)'}`, tool(il2native, exe('src/Il2Native.Cli', 'il2native'), [plan.dll, '-o', vpath(wasm), '--framework', vpath(framework), ...plan.il2nativeArgs]));
 console.log(`built ${wasm} (${fs.statSync(wasm).size} bytes) in ${secs(t0)}`);
 if (runIt) {
   const r = spawnSync(process.execPath, [path.join(root, 'host', 'run.mjs'), wasm], { stdio: 'inherit' });
