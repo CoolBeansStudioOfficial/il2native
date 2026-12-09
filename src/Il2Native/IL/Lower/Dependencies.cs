@@ -824,6 +824,20 @@ public sealed partial class IlCompiler
             foreach (var n in r.LiveNodes)
                 if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
                     roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
+        // (CanonicalSpecs.cs RequestDynTypes: the static constructors the made types' generated parts run, each constructed template's and those
+        // of the program's instances of a template's definition)
+        if (!s_noScanDynTypes && CanonActive)
+        {
+            var constructed = new List<TypeDesc>();
+            foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) constructed.Add(cn.Type);
+            var templates = constructed.Where(t => Il2Native.IL.Types.IlContext.IsCanonTemplate(t) || Il2Native.IL.Types.IlContext.IsUniversalTemplate(t)).ToList();
+            var defs = templates.Select(t => t.GetTypeDefinition()).ToHashSet();
+            foreach (var t in templates) if (t.GetStaticConstructor() is { } cc) Add(new RuntimeHelperNode(cc), "scanner: a template's static constructor");
+            foreach (var t in constructed)
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !Il2Native.IL.Types.IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
+                    && defs.Contains(t.GetTypeDefinition()) && t.GetStaticConstructor() is { } sc)
+                    Add(new RuntimeHelperNode(sc), "scanner: a made type's instance's static constructor");
+        }
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
         if (!s_noScanDynTypes && Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
