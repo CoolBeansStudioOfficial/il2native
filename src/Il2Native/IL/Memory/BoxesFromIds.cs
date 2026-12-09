@@ -14,7 +14,7 @@ namespace Il2Native.IL.Memory;
 // constructed. "A type object can exist for T" is the closure of the reached methods' type objects (typeof, ldtoken, mkrefany,
 // a constant Type.GetType name) and the constructed types (GetType), over the relations lowering's reflectable types are
 // closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). With every type reflectable
-// (IL2NATIVE_NO_REFLECTABLE_TYPES=1, no constant propagation) it is seeded too with the value types of the reached methods'
+// (AllReflectable: no constant propagation) it is seeded too with the value types of the reached methods'
 // signatures and locals and of the constructed types' fields, the types lowering gives ids to. It grows with the reach (new
 // type objects, new constructed types) and is run to a fixed point in Reach's loop; a pass seeds in a stable order.
 // Lowering makes more types reflectable than the reach sees (attribute data, member records, canonical lookups, ...): those are
@@ -55,10 +55,8 @@ public sealed partial class Solver
         // (__UniversalCanon, a value type the universal array makes reflectable, is a placeholder of shared code: no object is of it)
         && !t.Context.IsCanonicalDefinitionType(t, CanonicalFormKind.Any)
         // (and a value type over it, a universal template (t483: List<__UniversalCanon>.Enumerator, a type object of shared code):
-        // it has no layout of its own, a box of one is of a made instance, a type of its own at run time.
-        // IL2NATIVE_NO_BOXID_UNIVERSAL_SKIP=1: not)
-        && (s_noBoxIdUniversalSkip || !t.IsCanonicalSubtype(CanonicalFormKind.Universal));
-    static readonly bool s_noBoxIdUniversalSkip = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOXID_UNIVERSAL_SKIP") == "1";
+        // it has no layout of its own, a box of one is of a made instance, a type of its own at run time).
+        && !t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
     void AddTypeObject(TypeDesc t)
     {

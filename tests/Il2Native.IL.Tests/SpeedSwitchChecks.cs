@@ -8,8 +8,7 @@ namespace Il2Native.IL.Tests;
 /// (this binary's "framework" mode) with its own environment. The rules: the pure calls' memo keyed by the arguments' values
 /// rather than their joined text (PureCalls.ArgsKey), a feature's restart that stays threaded (Threads.cs), the bodies' keys hashed on every core
 /// (Forwards.cs BodyKey.Each), the reflectable closure's
-/// the keys' pooled place tables (BodyKey.RentPlaces) and the memoized
-/// unions of interned sets (Memory/Facts.cs SetPool.Join) and the dataflow engine's pooled read and op lists (Engine.cs) and the
+/// the keys' pooled place tables (BodyKey.RentPlaces) and the dataflow engine's pooled read and op lists (Engine.cs) and the
 /// write sets past the cap made from their keys alone (Memory/Owners.cs FinishWrites), and the engine's set cells answering
 /// membership from their hash sets (Engine.MemberList).
 /// (The discovery rounds, IL2NATIVE_DISCOVERY_ROUNDS=1, are not among them: they change the module.)
@@ -20,7 +19,7 @@ static class SpeedSwitchChecks
     static readonly string[] s_switches =
     [
         "IL2NATIVE_NO_PURE_ARG_KEYS",
-        "IL2NATIVE_NO_PARALLEL_KEYS", "IL2NATIVE_NO_KEY_POOL", "IL2NATIVE_NO_JOIN_MEMO", "IL2NATIVE_NO_CTX_POOL", "IL2NATIVE_NO_FAST_WRITES", "IL2NATIVE_NO_SET_INDEX", "IL2NATIVE_NO_ALIAS_SHAPES", "IL2NATIVE_NO_WILD_UNION", "IL2NATIVE_NO_REL_DIRECT", "IL2NATIVE_NO_CWT_CALLS", "IL2NATIVE_NO_SHARED_WRITES",
+        "IL2NATIVE_NO_PARALLEL_KEYS", "IL2NATIVE_NO_KEY_POOL", "IL2NATIVE_NO_CTX_POOL", "IL2NATIVE_NO_FAST_WRITES", "IL2NATIVE_NO_SET_INDEX", "IL2NATIVE_NO_ALIAS_SHAPES", "IL2NATIVE_NO_WILD_UNION", "IL2NATIVE_NO_REL_DIRECT", "IL2NATIVE_NO_CWT_CALLS", "IL2NATIVE_NO_SHARED_WRITES",
     ];
 
     const string Threaded = """

@@ -28,13 +28,9 @@ namespace Il2Native.IL.Memory;
 /// fresh array), or passed to helpers that do the same; members are used only by their store. After the solve an audit turns a
 /// clone off, and the solve runs again, when the clone's roots reach an address (an element's or a field's address, a span, a
 /// raw intrinsic) or the array model (Array.Copy, GetValue/SetValue), where the solve would read or write its slots by type.
-/// <para>IL2NATIVE_NO_CLONE_TOKENS=1: none (FreshInfo's call tokens over the type's keys, as before). IL2NATIVE_CLONE_TOKENS_TRACE=1:
-/// what was made and why a clone was turned off. IL2NATIVE_NO_CLONE_PREDICT=1: no prediction before the solve (PredictOffs; the
-/// audit alone, which then runs the solve again; the module is the same). Bounded by IL2NATIVE_SITE_TOKEN_MAX with the other tokens.</para></summary>
+/// <para>IL2NATIVE_CLONE_TOKENS_TRACE=1: what was made and why a clone was turned off. Bounded by IL2NATIVE_SITE_TOKEN_MAX with the other tokens.</para></summary>
 public sealed partial class ProgramSolution
 {
-    static readonly bool s_noCloneTokens = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLONE_TOKENS") == "1";
-    static readonly bool s_noClonePredict = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLONE_PREDICT") == "1";
     static readonly bool s_cloneTrace = Environment.GetEnvironmentVariable("IL2NATIVE_CLONE_TOKENS_TRACE") == "1";
     static readonly bool s_cloneMemberTrace = Environment.GetEnvironmentVariable("IL2NATIVE_CLONE_TOKENS_TRACE") == "2";
     readonly HashSet<int> _memberIds = new();
@@ -151,7 +147,7 @@ public sealed partial class ProgramSolution
     {
         foreach (var lit in _literalTokens.Values) _literalIds.Add(lit);
         // (IL2NATIVE_SITE_HEAP: the stores of the site heap take the element writes before the clones' hook sees them)
-        if (s_noCloneTokens || s_siteHeap > 0) return true;
+        if (s_siteHeap > 0) return true;
         foreach (var (caller, call, callee) in _freshCalls)
         {
             if (!_callTok.TryGetValue((caller, call.Id), out var roots) || ShapeOf(callee, 0) is not { } top || !HasSlots(top, 0)) continue;
@@ -635,7 +631,6 @@ public sealed partial class ProgramSolution
     /// so the audit would fire there; what the prediction misses, the audit still finds.</summary>
     void PredictOffs()
     {
-        if (s_noClonePredict) return;
         var memo = new Dictionary<(MethodDesc, int), bool>();
         foreach (var c in _clones)
         {

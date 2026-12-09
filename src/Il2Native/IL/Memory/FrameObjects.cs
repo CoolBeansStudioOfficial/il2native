@@ -12,13 +12,9 @@ namespace Il2Native.IL.Memory;
 /// field loads and stores, in comparisons, branches and its own counts, never stored, passed, returned, thrown, cast or
 /// carried by a phi. Nothing but this frame can reach it, so lowering makes it in the frame (Rt.InitFrameObject, an
 /// immortal header) and the plan's release of it at its last use releases its children (SPEC 5.1: never later than
-/// the object's last use). IL2NATIVE_NO_FRAME_OBJECTS=1 turns it off. IL2NATIVE_FRAME_OBJECTS_BREAK=1 (the rule's break twin,
-/// SPEC 7): an object stored into a field still counts as the frame's, so the field is left pointing at a frame that has
-/// returned (f929).</summary>
+/// the object's last use).</summary>
 public static class FrameObjects
 {
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRAME_OBJECTS") == "1";
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_FRAME_OBJECTS_BREAK") == "1";
     const int MaxSize = 256;
 
     /// <summary>Frame objects found (all plans of the process), for IL2NATIVE_PLAN_STATS.</summary>
@@ -27,7 +23,7 @@ public static class FrameObjects
     public static List<Node> Find(PlanContext ctx)
     {
         var r = new List<Node>();
-        if (s_off || !HasFrameRuntime(ctx.Method.Context)) return r;
+        if (!HasFrameRuntime(ctx.Method.Context)) return r;
         var body = ctx.Body;
         Dictionary<Node, bool>? ok = null;
         foreach (var b in body.Blocks)
@@ -46,7 +42,7 @@ public static class FrameObjects
                     bool fine = n.Op switch
                     {
                         Opc.LdFld => j == 0,
-                        Opc.StFld => j == 0 && n.A[1] != o || s_break,
+                        Opc.StFld => j == 0 && n.A[1] != o,
                         Opc.Cmp or Opc.BrIf or Opc.Retain or Opc.Release => true,
                         _ => false,
                     };

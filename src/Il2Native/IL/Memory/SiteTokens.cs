@@ -288,7 +288,7 @@ public sealed partial class ProgramSolution
                                 case Opc.Call when IsTakeOfNewString(leaf): lt = [leaf.Type ?? ((MethodDesc)leaf.X!).Instantiation[0]]; break;
                                 case Opc.Call when leaf.X is MethodDesc fc && (CallKind)leaf.Sub == CallKind.Direct && leaf.Kind == VK.Ref && FreshInfo(fc) is { } inner: lt = inner.Types; break;
                                 // (a local that holds only fresh arrays, trimmed by Array.Resize: CloneTokens.RootSlot)
-                                case Opc.VarLd when !s_noCloneTokens && leaf.Kind == VK.Ref && FreshSlotTypes(m, body, (int)leaf.I, users) is { } slt: lt = slt; break;
+                                case Opc.VarLd when leaf.Kind == VK.Ref && FreshSlotTypes(m, body, (int)leaf.I, users) is { } slt: lt = slt; break;
                             }
                             if (lt == null || !OnlyBenign(m, users, leaf, true, 3)) continue;
                             leaves.Add(leaf);

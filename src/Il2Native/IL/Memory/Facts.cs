@@ -176,15 +176,13 @@ public sealed class SetPool
         // (a union already made is made once: the sets are interned, so the pair of arrays names it (hash-consed sets'
         // memoized union, as BDD packages and points-to solvers keep it); f449 made 1.9 GB of unions it already had)
         var key = new PairKey(a.Array_!, b.Array_!);
-        if (!s_noJoinMemo && _joins.TryGetValue(key, out var hit)) return hit;
+        if (_joins.TryGetValue(key, out var hit)) return hit;
         var u = JoinCore(a, b);
-        if (!s_noJoinMemo) _joins[key] = u;
+        _joins[key] = u;
         return u;
     }
 
     readonly Dictionary<PairKey, IdSet> _joins = [];
-    /// <summary>IL2NATIVE_NO_JOIN_MEMO=1: every union made again (for measuring; the sets are the same).</summary>
-    static readonly bool s_noJoinMemo = Environment.GetEnvironmentVariable("IL2NATIVE_NO_JOIN_MEMO") == "1";
 
     readonly struct PairKey(int[] a, int[] b) : IEquatable<PairKey>
     {
