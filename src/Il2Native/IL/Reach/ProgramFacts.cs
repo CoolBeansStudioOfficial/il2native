@@ -299,7 +299,6 @@ public sealed class ProgramFacts : ISccpOracle
             if (Previous != null && Opaque(m) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
             return Previous != null && !Opaque(m) ? Previous.Return(m) : Val.Bottom;
         }
-        if (RoundFacts.NoDevirtValues) return Val.Bottom;
         // (the live view: a virtual call on a receiver that is null now never returns, which is Top; a later receiver of a type is below it)
         if (Previous is { Optimistic: true } && args.Length > 0 && args[0].Equals(Val.Null)) return Val.Top;
         // (devirtualized by exact type: a direct call of the one implementation, which the import's edge reaches)

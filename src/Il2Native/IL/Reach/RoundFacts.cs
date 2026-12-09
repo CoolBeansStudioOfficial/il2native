@@ -12,24 +12,14 @@ namespace Il2Native.IL.Reach;
 /// for the import cache too. Every fact only removes code:
 /// <list type="bullet">
 /// <item>the static fields some reached code writes (stsfld, or their address taken): every other one reads as its
-/// default (IL2NATIVE_NO_UNWRITTEN_STATICS=1: none);</item>
+/// default;</item>
 /// <item>each method's arguments, met over all the calls the constant propagation saw, for methods reached by no other
-/// way (a dispatch, ldftn, the entry, the runtime's generated code): a constant at every call is a constant in the body
-/// (IL2NATIVE_NO_CONSTANT_ARGS=1: none);</item>
+/// way (a dispatch, ldftn, the entry, the runtime's generated code): a constant at every call is a constant in the body;</item>
 /// <item>each dispatch slot's implementations over the types constructed: a virtual call whose every
-/// implementation has the same constant value has that value (IL2NATIVE_NO_DEVIRT_VALUES=1: none).</item>
+/// implementation has the same constant value has that value.</item>
 /// </list></summary>
 public sealed class RoundFacts
 {
-    public static readonly bool NoUnwrittenStatics = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNWRITTEN_STATICS") == "1";
-    public static readonly bool NoConstantArgs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONSTANT_ARGS") == "1";
-    public static readonly bool NoDevirtValues = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEVIRT_VALUES") == "1";
-    /// <summary>IL2NATIVE_FIELD_VALUES_BREAK=1 (test switch, the rule broken): an instance field's value is its stores'
-    /// alone, without the default every object starts with.</summary>
-    static readonly bool s_fieldValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_FIELD_VALUES_BREAK") == "1";
-    /// <summary>IL2NATIVE_EXACT_THIS_BREAK=1 (test switch, the rule broken): an instance method's this is an object of
-    /// exactly its owner (a class objects are made of) even when subclasses are constructed too.</summary>
-    static readonly bool s_exactThisBreak = Environment.GetEnvironmentVariable("IL2NATIVE_EXACT_THIS_BREAK") == "1";
 
     /// <summary>The live view of the dataflow engine (Reach/Dataflow/MethodSource.cs): the facts read as they stand while the program is still being
     /// reached, each starting from the optimistic end and only descending as more of the program is reached: an argument no
@@ -76,12 +66,9 @@ public sealed class RoundFacts
 
     /// <summary>The engine's implementations of a slot, as an array and as the import cache's text, made once per size of the
     /// slot's set: the engine's sets only grow, in order (Engine.SetOf, an append-only list; its own reads record the count),
-    /// so a set of the same list and count is the same set, and a larger one extends the text of a smaller one. Before
-    /// (IL2NATIVE_NO_IMPLS_MEMO=1) every read made a new array, and every recorded read the whole text: a third of the
-    /// self-compile's reach went to joining the names of a large slot's implementations.</summary>
+    /// so a set of the same list and count is the same set, and a larger one extends the text of a smaller one.</summary>
     sealed class EngineImplsMemo { public IReadOnlyCollection<object>? List; public int N; public MethodDesc[] Arr = []; public string? Text; public int TextN; }
     readonly Dictionary<MethodDesc, EngineImplsMemo> _engineImpls = new();
-    static readonly bool s_noImplsMemo = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMPLS_MEMO") == "1";
 
     EngineImplsMemo EngineImpls(MethodDesc slot, IReadOnlyCollection<object> set)
     {
@@ -101,7 +88,6 @@ public sealed class RoundFacts
     /// <summary>ImplsText of the engine's implementations of a slot (the memo's text, extended by the names added since).</summary>
     string EngineImplsText(MethodDesc slot)
     {
-        if (s_noImplsMemo) return ImplsText(ImplsCore(slot));
         var c = EngineImpls(slot, View.Set(new Cell('i', slot)));
         lock (_engineImpls)
         {
@@ -113,11 +99,8 @@ public sealed class RoundFacts
         }
     }
 
-    static string ImplsText(MethodDesc[]? impls) => impls == null ? "-" : string.Join(";", impls.Select(x => x.ToString()));
-
     /// <summary>Per slot, an implementation whose value under this view is Bottom for any arguments (ProgramFacts.Call).</summary>
     internal readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, MethodDesc> BottomImpls = new();
-    public static readonly bool NoExactThis = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_THIS") == "1";
 
     /// <summary>The value of a method's argument at every call, or Bottom.</summary>
     public Val Arg(MethodDesc m, int i)
@@ -132,7 +115,7 @@ public sealed class RoundFacts
     Val ArgCore(MethodDesc m, int i)
     {
         var v = View;
-        if (i == 0 && !NoExactThis && !m.Signature.IsStatic && m.OwningType is MetadataType owner && !owner.IsValueType && !owner.IsInterface && !owner.IsCanonicalSubtype(CanonicalFormKind.Any)
+        if (i == 0 && !m.Signature.IsStatic && m.OwningType is MetadataType owner && !owner.IsValueType && !owner.IsInterface && !owner.IsCanonicalSubtype(CanonicalFormKind.Any)
             && !(owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String"))
         {
             // (the receiver's own cell, the meet of every way in (a direct call's receiver, the constructed types a slot resolves to this
@@ -151,12 +134,11 @@ public sealed class RoundFacts
                 return Coarse.Single(two);
             }, AskHint.Single);
             if (one.Count == 0) return Val.Top;
-            if (s_exactThisBreak && !owner.IsAbstract && !v.Ask(AliasedCell, s => Coarse.Contains(s, owner), AskHint.Contains(owner))) return Val.Exact(owner);
             if (one is { Count: 1, One: MetadataType { IsDelegate: false } o } && !o.IsString && !v.Ask(AliasedCell, s => Coarse.Contains(s, o), AskHint.Contains(o))) return Val.Exact(o);
             return Val.NonNull;
         }
         // (a native server's arguments are the P/Invoke calls' (MethodSource contributes them), as ProgramFacts.Close's rule with native facts)
-        if (NoConstantArgs || RuntimeOwned(m) && !(m.OwningType is MetadataType nt && nt.GetNamespace() == "Il2Native.Runtime.Natives")) return Val.Bottom;
+        if (RuntimeOwned(m) &&!(m.OwningType is MetadataType nt && nt.GetNamespace() == "Il2Native.Runtime.Natives")) return Val.Bottom;
         if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;
         return v.Arg(m, i);
     }
@@ -165,7 +147,7 @@ public sealed class RoundFacts
     internal static bool RuntimeOwned(MethodDesc m) => m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)
         || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal));
 
-    /// <summary>A method's value at every return (IL2NATIVE_NO_RETURN_VALUES=1: none), or Bottom.</summary>
+    /// <summary>A method's value at every return, or Bottom.</summary>
     public Val Return(MethodDesc m)
     {
         var v = ReturnCore(m);
@@ -184,27 +166,17 @@ public sealed class RoundFacts
     MethodDesc[]? ImplsCore(MethodDesc slot)
     {
         var set = View.Set(new Cell('i', slot));
-        if (s_noImplsMemo)
-        {
-            var impls = new MethodDesc[set.Count];
-            int k = 0;
-            foreach (var x in set) impls[k++] = (MethodDesc)x;
-            return impls;
-        }
         return EngineImpls(slot, set).Arr;
     }
 
     Val ReturnCore(MethodDesc m)
     {
-        if (NoReturnValues) return Val.Bottom;
         var ev = View.Return(m);
         return ev.State is Val.S.Const or Val.S.NonNull or Val.S.Typed or Val.S.Range or Val.S.Top ? ev : Val.Bottom;
     }
 
     /// <summary>A static's value after its type's static constructor ran at compile time (Lower/Preinit), or null.</summary>
     public Func<FieldDesc, Val?>? PreinitValue;
-    static readonly bool s_noUnmadeFieldsTop = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNMADE_FIELDS_TOP") == "1";
-    public static readonly bool NoFieldValues = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FIELD_VALUES") == "1";
 
     /// <summary>A class instance field's value: its default (every object starts zeroed) met with every store
     /// reached; Bottom for a field of a value type, a delegate, a string or an array (their storage is written by more
@@ -218,35 +190,31 @@ public sealed class RoundFacts
 
     Val FieldCore(FieldDesc f)
     {
-        if (NoFieldValues || f.IsStatic || !FieldTracked(f)) return Val.Bottom;
+        if (f.IsStatic || !FieldTracked(f)) return Val.Bottom;
         // (only a field of a class some made object is: a class no object is made of is only ever a view of other
         // objects, Unsafe.As<RawArrayData>(array), whose memory stfld never wrote; nor of a class Unsafe.As names)
         if (View.Ask(AliasedCell, s => Coarse.Contains(s, f.OwningType), AskHint.Contains(f.OwningType))) return Val.Bottom;
         // (lowering's final view too: code that reads a field of a class no object is made of cannot run, as the engine read it when it
         // left that code's calls unmarked; a canonical template's fields are not (made types' objects run its code). Constructions outside
-        // the engine's are lowering's misses, which resume it. IL2NATIVE_NO_UNMADE_FIELDS_TOP=1: Bottom for lowering)
+        // the engine's are lowering's misses, which resume it.)
         if (!View.Ask(new Cell('c', f.OwningType), s => new Coarse.YesNo(s.Count > 0), AskHint.YesStays))
-            return Optimistic || !s_noUnmadeFieldsTop && !f.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) ? Val.Top : Val.Bottom;
+            return Optimistic || !f.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) ? Val.Top : Val.Bottom;
         var k = Il2Native.IL.Ir.Kinds.Of(f.FieldType);
         var d = k == Il2Native.IL.Ir.VK.Ref ? Val.Null : k is Il2Native.IL.Ir.VK.I32 or Il2Native.IL.Ir.VK.I64 or Il2Native.IL.Ir.VK.Ptr ? Val.Of(0) : Val.Bottom;
         if (d.State == Val.S.Bottom) return d;
-        return s_fieldValuesBreak && View.Value(new Cell('f', f)) is { State: Val.S.Const } stored ? stored : Val.Meet(d, View.Value(new Cell('f', f)));
+        return Val.Meet(d, View.Value(new Cell('f', f)));
     }
 
     // (System.Delegate and System.MulticastDelegate are not IsDelegate, but their fields are a delegate's, which the compiler's
-    // generated construction writes (_target, _fn) where no import sees a store: never a fact. IL2NATIVE_NO_DELEGATE_BASE_FIELDS=1:
-    // tracked as before)
+    // generated construction writes (_target, _fn) where no import sees a store: never a fact.)
     public static bool FieldTracked(FieldDesc f) => f.OwningType is MetadataType { IsValueType: false, IsDelegate: false, IsString: false } ot && !ot.IsArray
         && !ot.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal) && f.FieldType.Category is not TypeFlags.Single and not TypeFlags.Double
-        && (s_noDelegateBaseFields || !IsDelegateBase(ot))
-        && (s_noAttributeFields || !IsAttribute(ot));
-
-    static readonly bool s_noDelegateBaseFields = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_BASE_FIELDS") == "1";
+        && !IsDelegateBase(ot)
+        && !IsAttribute(ot);
 
     // (an attribute object is made by lowering's generated factory (Lower/Assemblies.cs AttributeFactory), which calls its constructor
     // with the blob's arguments and writes its named fields where no import sees a call or a store: its fields are never a fact
-    // (f467: HasScriptsAttribute's ScriptTypes folded to null). IL2NATIVE_NO_ATTRIBUTE_FIELDS=1: tracked as before)
-    static readonly bool s_noAttributeFields = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ATTRIBUTE_FIELDS") == "1";
+    // (f467: HasScriptsAttribute's ScriptTypes folded to null).)
     static bool IsAttribute(MetadataType t)
     {
         for (var b = t.BaseType; b != null; b = b.BaseType)
@@ -256,8 +224,6 @@ public sealed class RoundFacts
     static bool IsDelegateBase(MetadataType t) => t.GetName() is "Delegate" or "MulticastDelegate" && t.GetNamespace() == "System" && t.Module == t.Context.SystemModule;
 
     static readonly string? s_argsOnly = Environment.GetEnvironmentVariable("IL2NATIVE_IL_ARGS_ONLY") is { Length: > 0 } ao ? ao : null;
-
-    public static readonly bool NoReturnValues = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_VALUES") == "1";
 
     /// <summary>The types constructed that are of a class or derive from it (itself included), in a fixed order.</summary>
     public TypeDesc[] ConstructedOf(TypeDesc b)
@@ -314,5 +280,5 @@ public sealed class RoundFacts
         return v;
     }
 
-    bool WrittenCore(FieldDesc f) => NoUnwrittenStatics || View.Written(f.GetTypicalFieldDefinition()) || View.Written(f);
+    bool WrittenCore(FieldDesc f) => View.Written(f.GetTypicalFieldDefinition()) || View.Written(f);
 }
