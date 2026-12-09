@@ -22,10 +22,6 @@ public static class Constants
     /// <summary>The program asks GC.GetGeneration (a program assembly refers to it): the allocator records each object's birth (Rt.GenTrack,
     /// Boundary/GenTable.cs). Set by IlCompiler.Compile.</summary>
     public static bool Generations;
-    /// <summary>Rt.ArrayMoveMode (Boundary/ArrayMoves.cs): 0, a growing collection moves its items into the new array; 1 with
-    /// IL2NATIVE_NO_ARRAY_MOVE=1, it copies them, as upstream; 2 with IL2NATIVE_ARRAY_MOVE_BREAK=1 (the rule's break twin, f608),
-    /// it moves them even when another reader holds the old array.</summary>
-    public static readonly int ArrayMoveMode = Environment.GetEnvironmentVariable("IL2NATIVE_ARRAY_MOVE_BREAK") == "1" ? 2 : Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARRAY_MOVE") == "1" ? 1 : 0;
     /// <summary>The program can add a handler to AppDomain.FirstChanceException (AppContext.add_FirstChanceException is reached):
     /// every throw and rethrow raises it (Rt.FirstChanceWanted 1, Boundary/Runtime.cs OnThrow; a rethrow's hook, FunctionLowering).
     /// Set by IlCompiler.Compile, as Generations is.</summary>
@@ -58,8 +54,8 @@ public static class Constants
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
             case "CanonOn": return Il2Native.IL.Types.IlContext.CanonEnabled ? 1 : 0; // (shared canonical code: Boundary/DynTypes.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2NATIVE_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
-            case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld":
-            case "ArrayMoveMode": return ArrayMoveMode;
+            // (ArrayMoveMode, Boundary/ArrayMoves.cs: 0, a growing collection moves its items into the new array)
+            case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld": case "ArrayMoveMode":
             case "DeadlockDump":
             // (Lower/Groups.cs: a group's members are let go in the three passes; whether any object is a weak
             // handle's target is the marks' answer, Rt.WeakAny, lowered)
@@ -94,36 +90,33 @@ public static class Constants
         return null;
     }
 
-    /// <summary>Rt.No*, the *Break test hooks and the reports: IL2NATIVE_* at compile time (0 when unset).</summary>
+    /// <summary>Rt.No*, the *Break test hooks and the reports, at compile time: the answer the target builds with. The
+    /// optimizations have no switches (SPEC 7), so each Rt.No* and *Break reads its unset answer; the diagnostics read IL2NATIVE_*.</summary>
     public static long? Switch(string name)
     {
         static string Snake(string s) => string.Concat(s.Select((c, i) => i > 0 && char.IsUpper(c) ? "_" + c : char.ToUpperInvariant(c).ToString()));
         static string? Env(string s) => Environment.GetEnvironmentVariable("IL2NATIVE_" + s);
         // (the same answer as the solver's: IL2NATIVE_NO_THREADS=1, or what a test set before the compile)
         if (name == "NoThreads") return Il2Native.IL.Lower.IlCompiler.NoThreads ? 1 : 0;
-        if (name == "NoPlainParts")
-            return Env("NO_PLAIN_PARTS") == "1" || Env("PLAIN_PARTS") != "1" && string.IsNullOrEmpty(Env("PLAIN_PARTS_BREAK")) ? 1 : 0;
-        // (the group fallback: the drop check stays, the run-time
-        // owner-chain search (at most 8 steps) stays, and a subtree cut from a living structure is destroyed at the store that
-        // cuts it. All on; IL2NATIVE_NO_DROP_CHECK=1, IL2NATIVE_NO_OWNED_CHAIN=1, IL2NATIVE_NO_CHAIN_WALK=1 and IL2NATIVE_NO_NODE_PATH=1
-        // turn each off, to measure)
-        // (IL2NATIVE_OWNED_CHAIN_BREAK=1, its break twin, is the same: c567 keeps a replaced subtree)
-        if (name == "NoOwnedChain") return Env("NO_OWNED_CHAIN") == "1" || Env("OWNED_CHAIN_BREAK") == "1" ? 1 : 0;
-        // (the walk up the owner chain for up-references, Rt.OnChain)
-        // (IL2NATIVE_CHAIN_WALK_BREAK=1, its break twin, is the same: c567 keeps a replaced subtree)
-        if (name == "ChainWalk") return Env("NO_CHAIN_WALK") == "1" || Env("CHAIN_WALK_BREAK") == "1" ? 0 : 1;
-        if (name == "NoNodePath") return Env("NO_NODE_PATH") == "1" ? 1 : 0;
+        // (the plain parts are on; IL2NATIVE_PLAIN_PARTS=1 turns them off)
+        if (name == "NoPlainParts") return Env("PLAIN_PARTS") == "1" ? 0 : 1;
+        // (the walk up the owner chain for up-references, Rt.OnChain, is on)
+        if (name == "ChainWalk") return 1;
         // (a list's larger array over its array in one step, Rt.ReplaceArray: off, correct before clever; with no
         // up-references it left an arena an outside count it never gave back, c017; IL2NATIVE_ARRAY_REPLACE=1 turns it on)
         if (name == "NoArrayReplace") return Env("ARRAY_REPLACE") == "1" ? 0 : 1;
         // (a build that counts its objects frees a group's members through Rt.FreeObjectArena, which counts)
-        if (name == "NoFreeList" && ObjectsCounted) return 1;
-        if (name == "NoDropCheck") return Env("NO_DROP_CHECK") == "1" ? 1 : 0;
+        if (name == "NoFreeList") return ObjectsCounted ? 1 : 0;
         // (the threaded build's Monitor: Monitor.Mono.cs)
         if (name == "OldMonitor") return Env("OLD_MONITOR") == "1" ? 1 : 0;
-        if (name is "NodePathBreak" or "PlainPartsBreak") return int.TryParse(Env(Snake(name)), out var v) ? v : 0;
-        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2]) || name is "SlotWalkBreak" or "HotListsBreak" or "DropCheckBreak" or "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress")
-            return Env(Snake(name)) == "1" ? 1 : 0;
+        // (SPEC 8: the build option --no-determinism, not an optimization's switch)
+        if (name == "NoDeterminism") return Env("NO_DETERMINISM") == "1" ? 1 : 0;
+        if (name is "DropStats" or "StaleHolds" or "ArenaReport" or "GcStress") return Env(Snake(name)) == "1" ? 1 : 0;
+        // (the group fallback keeps its drop check, its run-time owner-chain search (at most 8 steps) and the destruction of a
+        // subtree cut from a living structure at the store that cuts it; the node path, the break twins and the rest read 0)
+        if (name.StartsWith("No") && name.Length > 2 && char.IsUpper(name[2])
+            || name is "NodePathBreak" or "PlainPartsBreak" or "SlotWalkBreak" or "HotListsBreak" or "DropCheckBreak")
+            return 0;
         return null;
     }
 }
