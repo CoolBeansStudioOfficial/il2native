@@ -352,11 +352,11 @@ public sealed partial class IlCompiler
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
     /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
     /// IL2NATIVE_NO_LITERAL_MEMBERS=1: none, as before.</summary>
-    LiteralScope? LiteralNames()
+    LiteralScope? LiteralNames(IEnumerable<MethodDesc>? sinks = null)
     {
         if (s_noLiteralMembers) return null;
         var mods = new HashSet<EcmaModule>();
-        foreach (var m in Facts.Flow.UnknownUnnamedSinks)
+        foreach (var m in sinks ?? Facts.Flow.UnknownUnnamedSinks)
         {
             var d = m.GetTypicalMethodDefinition();
             bool ruc = d is EcmaMethod em && em.HasCustomAttribute("System.Diagnostics.CodeAnalysis", "RequiresUnreferencedCodeAttribute");

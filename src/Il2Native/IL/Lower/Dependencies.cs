@@ -299,6 +299,17 @@ public sealed partial class IlCompiler
         }
         foreach (var bl in b.Blocks)
             foreach (var n in bl.Code)
+            {
+                // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
+                // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate. IL2NATIVE_NO_SCAN_DELEGATE_NULL=1: not declared)
+                if (n.Op == Il2Native.IL.Ir.Opc.NewObj && !s_noScanDelegateNull && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2
+                    && n.A[1].Op == Il2Native.IL.Ir.Opc.LdFtn && n.A[1].X is MethodDesc { Signature.IsStatic: false } dfm && n.A[0].Kind == Il2Native.IL.Ir.VK.Ref
+                    && !IsOpenInstanceDelegate(dfm, dctor.OwningType) && _ctx.SystemModule.GetType("System"u8, "ArgumentException"u8, throwIfNotFound: false) is DefType ae
+                    && ae.GetMethods().FirstOrDefault(x => x.IsConstructor && x.Signature.Length == 1 && x.Signature[0].IsString) is { } aec && seen.Add(new RuntimeHelperNode(aec)))
+                {
+                    r.Add((new ConstructedNode(ae), "rt.delegate_null_this"));
+                    r.Add((new RuntimeHelperNode(aec), "rt.delegate_null_this"));
+                }
                 switch (n.Op)
                 {
                     case Il2Native.IL.Ir.Opc.LdElem or Il2Native.IL.Ir.Opc.LdElemA or Il2Native.IL.Ir.Opc.StElem:
@@ -353,9 +364,11 @@ public sealed partial class IlCompiler
                         H("Il2Native.Runtime", "ThrowHelpers", "TypeInitFailed", "static constructor check (Statics.cs)");
                         break;
                 }
+            }
         return r;
     }
 
+    static readonly bool s_noScanDelegateNull = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DELEGATE_NULL") == "1";
     static readonly bool s_noLoweredConstructed = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOWERED_CONSTRUCTED") == "1";
     static readonly bool s_noLateWithBoxes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LATE_WITH_BOXES") == "1";
     static readonly bool s_noRefusedResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFUSED_PREINIT_RESUME") == "1";
@@ -433,7 +446,7 @@ public sealed partial class IlCompiler
         // Their resumes do not count against MaxResumes. Off unless IL2NATIVE_DISCOVERY_ROUNDS=1: a naive plan's lowering asks
         // for some constructions the planned one would not, and the module grows (15 of the suite's 860; f551 +7%))
         bool discoverNext = false, lastDiscovery = false, keysSettled = false;
-        int discCount = 0;
+        int discCount = 0, scanResumes = 0;
         for (int resume = 0; ; resume++)
         {
             if (lastDiscovery) discCount++;
@@ -486,6 +499,8 @@ public sealed partial class IlCompiler
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
                     r = e.Run();
                     if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
+                    // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
+                    if (e.NodeCount != marked && keys.Count == 0 && scanResumes < 3) { scanResumes++; discCount++; }
                     if (e.NodeCount != marked) continue;
                 }
                 c._main = c.LowerPhase(entry);
@@ -642,7 +657,57 @@ public sealed partial class IlCompiler
         var roots = new List<(DepNode, string)>();
         void Add(DepNode n, string why) { if (!r.IsMarked(n)) roots.Add((n, why)); }
         // (the reflection facts as lowering's request loop reads them, from the solved type sets: MakeGenericType's definitions)
-        if (!s_noScanDynTypes && Solution != null) { if (!s_noPremerge) PremergeFlags(); _ = ResolveMemberQueries(); }
+        List<MemberQuery>? queries = null;
+        if (!s_noScanDynTypes && Solution != null) { if (!s_noPremerge) PremergeFlags(); queries = ResolveMemberQueries(); }
+        // (the members a library that needs unreferenced code finds by a name it or the program holds as a string literal, on the framework
+        // types the program constructs or names (MemberRecords.LiteralNames, the record's rule): reflected by name, so the engine marks their
+        // bodies and thunks as it does any named query's. IL2NATIVE_NO_SCAN_LITERALS=1: lowering's records ask for them)
+        // (lowering's own flow facts grow as it merges the methods it lowers: the scan resolves the flows of every method the reach imported)
+        FlowSolver? scanFlow = null;
+        List<MemberQuery>? scanQueries = null;
+        if (!s_noScanLiterals && queries != null && _solver != null)
+        {
+            scanFlow = new FlowSolver();
+            var indirect = new HashSet<MethodDesc>();
+            foreach (var s in _solver.ReachedSummaries()) { if (s.Flow != null) scanFlow.Add(s.Flow); foreach (var fm in s.FunctionPointers) indirect.Add(fm); }
+            scanFlow.MakeType = Facts.Flow.MakeType; scanFlow.MakeMethod = Facts.Flow.MakeMethod; scanFlow.GenericMethods = Facts.Flow.GenericMethods;
+            scanFlow.ExactTypes = Facts.Flow.ExactTypes; scanFlow.TypeSetsReady = Facts.Flow.TypeSetsReady;
+            var constructed = new List<TypeDesc>();
+            foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) constructed.Add(cn.Type);
+            IEnumerable<TypeDesc> derived(TypeDesc st)
+            {
+                foreach (var t in constructed)
+                    if (t == st || t is not ParameterizedType && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
+            }
+            scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
+            // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
+            if (!s_noScanQueries)
+                foreach (var q in scanQueries.Distinct())
+                {
+                    if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
+                    int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
+                    Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "scanner: a query the records answer");
+                }
+        }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: queries {scanQueries?.Count} sinks {scanFlow?.UnknownUnnamedSinks.Count}");
+        if (scanFlow != null && scanQueries != null && LiteralNames(scanFlow.UnknownUnnamedSinks) is { } lit)
+        {
+            var unnamed = scanQueries.Where(q => q.Target == null && q.Name == null && q.Kind is not (QKind.Ctor or QKind.Array)).Distinct().ToList();
+            if (unnamed.Count > 0)
+            {
+                var targets = new HashSet<TypeDesc>();
+                foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) targets.Add(cn.Type);
+                targets.UnionWith(Facts.TypeObjects);
+                foreach (var t in targets.OrderBy(t => t.ToString(), StringComparer.Ordinal))
+                {
+                    if (t is not MetadataType mt || mt.IsGenericDefinition || mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !NotCanon(mt) || !IsFrameworkModule(mt)) continue;
+                    var indexer = DefaultMemberName(mt);
+                    foreach (var nm in MemberNamesOf(mt))
+                        if (lit.Has(mt, nm) || nm == indexer)
+                            foreach (var q in unnamed) Add(new ReflectedNode(mt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity) | ReflectionSource.FromAny, nm), "scanner: a member a literal names");
+                }
+            }
+        }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {CanonActive} enabled {Il2Native.IL.Types.IlContext.CanonEnabled} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()} makes solution {Solution != null}");
         if (!s_noScanDynTypes && CanonActive)
         {
@@ -659,6 +724,8 @@ public sealed partial class IlCompiler
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
     static readonly bool s_noMergedResumes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGED_RESUMES") == "1";
+    static readonly bool s_noScanQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_QUERIES") == "1";
+    static readonly bool s_noScanLiterals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_LITERALS") == "1";
     static readonly bool s_noScanDynTypes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DYNTYPES") == "1";
     static readonly string[] s_dynTypesHelpers = ["Entry", "Forward", "IsInstance", "Unsupported", "StaticBase", "EnsureStatics", "LookupOn", "ArrayStore", "NewDynArray", "CloneArray", "ArrayFor"];
     static readonly string[] s_univArrayHelpers = ["UnivTypeElemSizeImpl", "UnivRetainContents", "UnivRankCode", "UnivNoteImpl", "UnivExactId", "UnivElemSize", "UnivDestroy", "UnivCounted", "UnivCopy", "UnivClear", "UnivAssign", "UnivArenaVisit", "UnivArenaIsSlot", "UnivArenaClear"];
