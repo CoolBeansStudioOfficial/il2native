@@ -179,24 +179,19 @@ internal sealed class WasmModule
     /// A scope is what a trace shows of it, the frame name (taken when the scope is made, on a holder of its own: a
     /// function made a stub later loses its name) at a position: the exact instances of one generic definition inline
     /// their siblings under one name (.NET prints `List`1.Grow`, not the type arguments), so their bodies carry the same
-    /// scopes and stay alike for ShareConstants (IL2NATIVE_NO_SHARE_INSTANCES=1: a scope per function, as before).</summary>
+    /// scopes and stay alike for ShareConstants.</summary>
     public readonly List<(int parent, WasmFunction fn, int pos)> InlineScopes = [default];
-    readonly Dictionary<(int, object, int), int> _inlineScopeIds = [];
+    readonly Dictionary<(int, (string, bool), int), int> _inlineScopeIds = [];
     readonly Dictionary<(string, bool), WasmFunction> _scopeHolders = [];
-    static readonly bool s_scopePerFunction = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_INSTANCES") == "1";
     public int InlineScope(int parent, WasmFunction fn, int pos)
     {
         SerialOnly("an inline scope");
         // (a frame name and whether it is the program's: one method name in the program and in a library, two holders)
-        object key = s_scopePerFunction ? fn : (fn.FrameName ?? fn.Name, fn.ProgramCode);
+        var key = (fn.FrameName ?? fn.Name, fn.ProgramCode);
         if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
-        if (!s_scopePerFunction)
-        {
-            var hk = ((string, bool))key;
-            if (!_scopeHolders.TryGetValue(hk, out var holder))
-                _scopeHolders[hk] = holder = new WasmFunction("inline frame " + hk.Item1, new FuncType([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
-            fn = holder;
-        }
+        if (!_scopeHolders.TryGetValue(key, out var holder))
+            _scopeHolders[key] = holder = new WasmFunction("inline frame " + key.Item1, new FuncType([], [])) { FrameName = key.Item1, ProgramCode = key.Item2 };
+        fn = holder;
         InlineScopes.Add((parent, fn, pos));
         return _inlineScopeIds[(parent, key, pos)] = InlineScopes.Count - 1;
     }
@@ -270,37 +265,34 @@ internal sealed class WasmModule
             Step("peephole");
             // (the checks of a type's initialization and the null checks that follow another are the middle end's:
             // IL/Opt/InitChecks.cs, NullChecks.cs)
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCALS") != "1")
+            Locals.MayThrow = ComputeMayThrow();
+            Locals.Threads = UsesThreads;
+            try
             {
-                Locals.MayThrow = ComputeMayThrow();
-                Locals.Threads = UsesThreads;
-                try
+                foreach (var f in Functions)
                 {
-                    foreach (var f in Functions)
-                    {
-                        if (f.IsImport) continue;
-                        try { Locals.Run(f); }
-                        catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
-                        // (the variables that hold one constant, and the branches on them, are the middle end's:
-                        // Graph.ConstLocals, IL/Opt/ConstBranches.cs)
-                        // (the index checks a loop's own condition has made are the middle end's: IL/Ir/BoundsFacts.cs, on
-                        // the high stage, which proves an access in range before lowering writes its check)
-                    }
+                    if (f.IsImport) continue;
+                    try { Locals.Run(f); }
+                    catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
+                    // (the variables that hold one constant, and the branches on them, are the middle end's:
+                    // Graph.ConstLocals, IL/Opt/ConstBranches.cs)
+                    // (the index checks a loop's own condition has made are the middle end's: IL/Ir/BoundsFacts.cs, on
+                    // the high stage, which proves an access in range before lowering writes its check)
                 }
-                finally { Locals.MayThrow = null; }
-                Step("locals, const locals, loops");
-                // (the inliner's later rounds, the releases written out, the stores into fresh objects and the frames'
-                // second round are the middle end's, IL/Opt: what they put into a function had the passes above)
-                Step("locals again");
-                // (the copies and fills of constant size are loads and stores in the middle end: IL/Opt/SmallBlocks.cs)
-                // (the loads a loop repeats and a static's reference read once before a loop are the middle end's:
-                // IL/Opt/LoopLoads.cs, StaticLoads.cs)
-                // (the null checks once more, and those left written out where they run often, are the middle end's:
-                // IL/Opt/NullChecks.cs)
             }
+            finally { Locals.MayThrow = null; }
+            Step("locals, const locals, loops");
+            // (the inliner's later rounds, the releases written out, the stores into fresh objects and the frames'
+            // second round are the middle end's, IL/Opt: what they put into a function had the passes above)
+            Step("locals again");
+            // (the copies and fills of constant size are loads and stores in the middle end: IL/Opt/SmallBlocks.cs)
+            // (the loads a loop repeats and a static's reference read once before a loop are the middle end's:
+            // IL/Opt/LoopLoads.cs, StaticLoads.cs)
+            // (the null checks once more, and those left written out where they run often, are the middle end's:
+            // IL/Opt/NullChecks.cs)
             // (a conditional step without a branch is the middle end's: IL/Opt/IfConvert.cs)
             Step("if convert");
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SMALL_COPIES") != "1") SmallBlocks.Variable(this);
+            SmallBlocks.Variable(this);
             Step("small copies");
             // (the float stores' NaN, a load repeated across stores to other bytes of the same object and the calls that
             // never come back are the middle end's: IL/Opt/FloatStores.cs, SameBaseLoads.cs, NoReturn.cs)
@@ -313,7 +305,7 @@ internal sealed class WasmModule
             if (validate) Validate("after optimization");
         }
 
-        if (optimize && Environment.GetEnvironmentVariable("IL2NATIVE_NO_FINAL_TIDY") != "1") EachFunction(f => { if (f.ForwardTo == null) Peephole.FinalTidy(f); });
+        if (optimize) EachFunction(f => { if (f.ForwardTo == null) Peephole.FinalTidy(f); });
         Step("final tidy");
         // (locals that are never live at once share one: Locals.Coalesce)
         if (optimize) EachFunction(f => { if (f.ForwardTo == null) Locals.Final(f); });

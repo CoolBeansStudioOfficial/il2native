@@ -49,8 +49,6 @@ internal static class WasmDebugSections
         return seen;
     }
 
-    static readonly bool s_noLibraryLineFix = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINED_LIBRARY_LINES_FIX") == "1";
-
     static string JsonQuote(string s) => "\"" + System.Text.Json.JsonEncodedText.Encode(Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(s))).ToString() + "\"";
 
     static string BuildSourceMap(List<(int off, int file, int line)> entries, List<string> files)
@@ -129,8 +127,8 @@ internal static class WasmDebugSections
         }
         // (a call or a throw whose innermost frame is library code inlined into program code has no line of its own: the library
         // has none, and the offset would otherwise read the program's line around it, so a trace showed "List`1.get_Item(Int32
-        // index) in Program.cs:line 8". A position of none at that offset, the program's back after it. IL2NATIVE_NO_INLINED_LIBRARY_LINES_FIX=1: not)
-        if (!s_noLibraryLineFix && enc.Inlines.Count > 0)
+        // index) in Program.cs:line 8". A position of none at that offset, the program's back after it.)
+        if (enc.Inlines.Count > 0)
         {
             var none = new SortedSet<int>();
             foreach (var x in enc.Inlines) if (x.Scope > 0 && x.Scope < w.InlineScopes.Count && !w.InlineScopes[x.Scope].fn.ProgramCode) none.Add(x.Offset);
