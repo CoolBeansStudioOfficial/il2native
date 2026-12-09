@@ -104,7 +104,7 @@ static class LowPasses
         Each(m, f => SmallBlocks.Run(f.Body!));
         step("small blocks");
         Each(m, f => NullChecks.Run(f));
-        // the checks left, written out where they run often (IL2NATIVE_NO_NONNULL_INLINE=1: as calls, for measuring)
+        // the checks left, written out where they run often
         NullChecks.ExpandAll(m);
         step("null checks again");
         // the stores of floats .NET's NaN (SPEC 8), then a load repeated across stores to other bytes of the same object

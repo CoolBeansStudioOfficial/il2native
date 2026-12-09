@@ -21,8 +21,7 @@ namespace Il2Native.IL.Opt;
 /// </summary>
 public static class RcFastPaths
 {
-    /// <summary>A retain or release of a count of -1 (immortal) is no call (IL2NATIVE_NO_RC_IMMORTAL=1: the call).</summary>
-    static readonly bool s_immortal = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RC_IMMORTAL") != "1";
+    /// <summary>A retain or release of a count of -1 (immortal) is no call.</summary>
     static readonly bool s_debug = Environment.GetEnvironmentVariable("IL2NATIVE_RC_FAST_DEBUG") == "1";
     static readonly bool s_noPlain = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RC_FAST_PLAIN") == "1";
     static readonly bool s_destroys = Environment.GetEnvironmentVariable("IL2NATIVE_RC_FAST_DESTROY") == "1";
@@ -147,13 +146,12 @@ public static class RcFastPaths
             dc.X = destroy;
             Br(last, cont);
             // (an immortal object, count -1, a string literal or a static's: nothing to do, as rt.release does)
-            if (s_immortal) BrIf(notLast, Lo(notLast, LOp.I32Ne, VK.I32, c, K(notLast, -1)), slow, cont);
-            else Br(notLast, slow);
+            BrIf(notLast, Lo(notLast, LOp.I32Ne, VK.I32, c, K(notLast, -1)), slow, cont);
         }
-        else if (!isRetain && s_immortal) BrIf(other, Lo(other, LOp.I32Ne, VK.I32, c, K(other, -1)), slow, cont);
+        else if (!isRetain) BrIf(other, Lo(other, LOp.I32Ne, VK.I32, c, K(other, -1)), slow, cont);
         // (a retain of an immortal object: nothing to do, as rt.retain does; -1 stays immortal. Threaded builds only:
         // without threads the extra test costs more than the call it skips, bench word_count 3.20 -> 3.49 ms)
-        else if (isRetain && s_immortal && threads) BrIf(other, Lo(other, LOp.I32Ne, VK.I32, c, K(other, -1)), slow, cont);
+        else if (isRetain && threads) BrIf(other, Lo(other, LOp.I32Ne, VK.I32, c, K(other, -1)), slow, cont);
         else Br(other, slow);
         // (a retain's value is the object it was given; the call keeps its own, as a new node: the uses of the old one
         // go to the object, and the call's own operand may be such a use)

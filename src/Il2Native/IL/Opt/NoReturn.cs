@@ -13,18 +13,12 @@ namespace Il2Native.IL.Opt;
 /// across it, in memory, which puts a store and a load into loops whose values would otherwise stay in registers. Here
 /// a function no path of which returns is known as one, and its calls end their blocks with `unreachable`: the code
 /// after them goes, and the back end writes the one byte that says so. A function whose calls of such functions were
-/// cut may in turn return no more: again until nothing changes. IL2NATIVE_NO_NORETURN=1: none of it.
+/// cut may in turn return no more: again until nothing changes.
 /// </summary>
 public static class NoReturn
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NORETURN") == "1";
-    /// <summary>IL2NATIVE_NORETURN_BREAK=1 (the break twin, f994): a function some path of which throws taken as one that
-    /// never returns.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_NORETURN_BREAK") == "1";
-
     public static void Run(LowModule m)
     {
-        if (Off) return;
         var never = new HashSet<LowFunction>();
         for (bool changed = true; changed;)
         {
@@ -43,7 +37,6 @@ public static class NoReturn
 
     static bool Returns(Body body)
     {
-        if (s_break && body.Blocks.Any(b => b.Term is { Op: Opc.Unreachable or Opc.Throw })) return false;
         foreach (var b in body.Blocks) if (b.Term is { Op: Opc.Ret }) return true;
         return false;
     }

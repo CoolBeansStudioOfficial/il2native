@@ -19,14 +19,10 @@ namespace Il2Native.IL.Opt;
 /// Nothing a program can observe changes: no exception moves, and a field another thread writes meanwhile has no
 /// promised value in a loop that does not synchronize (volatile fields are read with atomic operations).
 /// An address is a value: an SSA node defined before the loop, or a variable the loop does not store (read again before
-/// the loop), through the null check that hands its operand on (rt.nonnull). IL2NATIVE_NO_LOOP_LOADS=1 turns it off.
+/// the loop), through the null check that hands its operand on (rt.nonnull).
 /// </summary>
 public static class LoopLoads
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOOP_LOADS") == "1";
-    /// <summary>IL2NATIVE_LOOP_LOADS_BREAK=1 (the break twin, f991): a loop's stores to memory are not looked at.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_LOOP_LOADS_BREAK") == "1";
-
     static bool Throws(LowFunction g) => g.Name.Contains("ThrowHelpers.", StringComparison.Ordinal);
     static bool IsNonNull(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
     static bool IsPlainLoad(Node n) => n.Op == Opc.Lo && n.L is >= LOp.I32Load and <= LOp.I64Load32U;
@@ -48,7 +44,7 @@ public static class LoopLoads
                     case Opc.Call when n.X is LowFunction g && (Throws(g) || IsNonNull(n)): continue;
                     case Opc.Call: return false;
                     case Opc.Lo:
-                        if (!s_break && LOps.Info(n.L).Effect.HasFlag(LOpEffect.Writes) || LOps.Info(n.L).Effect.HasFlag(LOpEffect.Ordered)) return false;
+                        if (LOps.Info(n.L).Effect.HasFlag(LOpEffect.Writes) || LOps.Info(n.L).Effect.HasFlag(LOpEffect.Ordered)) return false;
                         continue;
                 }
             }
@@ -59,7 +55,7 @@ public static class LoopLoads
     /// <summary>Returns whether the function changed.</summary>
     public static bool Run(LowFunction f)
     {
-        if (Off || f.Body == null) return false;
+        if (f.Body == null) return false;
         var body = f.Body;
         var idom = Graph.Dominators(body);
         var loops = Graph.Loops(body, idom);
