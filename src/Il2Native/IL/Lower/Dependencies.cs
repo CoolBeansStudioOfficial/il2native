@@ -722,6 +722,32 @@ public sealed partial class IlCompiler
                     if (t == st || t is not ParameterizedType && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
             }
             scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
+            // (the methods MakeGenericMethod makes over the solved type sets, which the records list with their invoke thunks
+            // (MemberRecords AddExtra): the thunk once RuntimeMethodInfo.InternalInvoke is marked, which calls the method with Invoke's arguments)
+            if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: made methods {scanFlow.MadeMethods.Count}: {string.Join("; ", scanFlow.MadeMethods.Take(8))}; lowering's {Facts.Flow.MadeMethods.Count}");
+            if (!s_noScanQueries && _ctx.SystemModule.GetType("System.Reflection"u8, "RuntimeMethodInfo"u8, throwIfNotFound: false) is MetadataType rmi
+                && rmi.GetMethods().Any(x => x.GetName() == "InternalInvoke" && r.IsMarked(new MethodNode(x))))
+                foreach (var mm in scanFlow.MadeMethods.Distinct())
+                    if (!mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && ((Il2Native.IL.Memory.IReachHost)this).ReflectionThunkOf(mm) is { } mt)
+                        Add(new MethodNode(mt), "scanner: a made method's invoke thunk");
+            // (Delegate.Method (Delegate.GetMethodImpl's Rt.DelegateMethodEntry) lists the methods the program's delegates are over, by name, and
+            // a generic one's instance itself (DelegateMethods.cs DelegateMethodQueries): the reach's ldftn targets stand for them)
+            if (!s_noScanQueries && _ctx.SystemModule.GetType("System"u8, "Delegate"u8, throwIfNotFound: false) is MetadataType dlg
+                && dlg.GetMethods().Any(x => x.GetName() == "GetMethodImpl" && r.IsMarked(new MethodNode(x))))
+            {
+                bool invoker = _ctx.SystemModule.GetType("System.Reflection"u8, "RuntimeMethodInfo"u8, throwIfNotFound: false) is MetadataType rmi2
+                    && rmi2.GetMethods().Any(x => x.GetName() == "InternalInvoke" && r.IsMarked(new MethodNode(x)));
+                var fps = new HashSet<MethodDesc>();
+                foreach (var sm in _solver.ReachedSummaries()) foreach (var fm in sm.FunctionPointers) fps.Add(fm);
+                foreach (var fm in fps.OrderBy(x => x.ToString(), StringComparer.Ordinal))
+                {
+                    if (fm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || fm.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+                    int scope = (fm.Signature.IsStatic ? 8 : 4) | (fm.GetTypicalMethodDefinition() is EcmaMethod fem && (fem.Attributes & System.Reflection.MethodAttributes.MemberAccessMask) == System.Reflection.MethodAttributes.Public ? 16 : 32);
+                    Add(new ReflectedNode(fm.OwningType, ReflectionSource.Members(QKind.Method, scope), fm.GetName()), "scanner: a delegate's method");
+                    if (invoker && fm.HasInstantiation && !fm.IsGenericMethodDefinition && !fm.IsCanonicalMethod(CanonicalFormKind.Any) && ((Il2Native.IL.Memory.IReachHost)this).ReflectionThunkOf(fm) is { } ft)
+                        Add(new MethodNode(ft), "scanner: a delegate's generic method's invoke thunk");
+                }
+            }
             // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
             if (!s_noScanQueries)
                 foreach (var q in scanQueries.Distinct())
@@ -739,6 +765,8 @@ public sealed partial class IlCompiler
             {
                 var targets = new HashSet<TypeDesc>();
                 foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) targets.Add(cn.Type);
+                // (the Type objects the engine's imports name: lowering's own Facts.TypeObjects fill only as it merges what it lowers)
+                foreach (var o in r.Set(ReflectionSource.TypeObjects)) if (o is TypeDesc tt) targets.Add(tt);
                 targets.UnionWith(Facts.TypeObjects);
                 foreach (var t in targets.OrderBy(t => t.ToString(), StringComparer.Ordinal))
                 {
