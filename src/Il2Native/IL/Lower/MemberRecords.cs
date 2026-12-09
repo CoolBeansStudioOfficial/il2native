@@ -774,6 +774,9 @@ public sealed partial class IlCompiler
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(MethodDesc m)
         => s_noScanThunks || m.IsStaticConstructor ? null : m.IsConstructor ? (CtorThunkable(m) ? ReflectionThunk.ForCtor(m) : null) : MethodThunkable(m) ? ReflectionThunk.ForMethod(m) : null;
 
+    MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(FieldDesc f)
+        => s_noScanThunks || f.OwningType.IsGenericDefinition || !ReflectionThunk.CanAccess(f) ? null : ReflectionThunk.ForField(f);
+
     CtorRecord MakeCtor(MethodDesc c, EcmaMethod em)
     {
         Reflectable(c.OwningType);

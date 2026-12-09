@@ -172,6 +172,10 @@ public sealed partial class IlCompiler
                 // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
                 foreach (var name in new[] { "Hold", "HoldFrom", "Take" }) Helper(sink, "Il2Native.Runtime", "Rt+ReturnKeepers", name, "the plan's keepers");
                 break;
+            case ConstructedNode { Type: ArrayType { IsSzArray: true } ua } when !s_noScanDynTypes && ua.ElementType == ua.Context.UniversalCanonType:
+                // (the universal array is constructed: its run time, UniversalArrays.cs UnivArrayConstructed)
+                foreach (var name in s_univArrayHelpers) Helper(sink, "Il2Native.Runtime", "DynTypes", name, "the universal array's run time");
+                break;
             case ConstructedNode { Type: ArrayType { ElementType.IsValueType: true } at }:
                 // (a value element's box is made by the runtime: Constructed's rule)
                 sink.Static(new ConstructedNode(at.ElementType), "element box");
@@ -471,13 +475,17 @@ public sealed partial class IlCompiler
                 // the marked set changed, 2.5)
                 var keys = new List<DepNode>();
                 foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
+                // (the scanner's rules over the solved program's facts (ScanRoots): what lowering's round steps will ask for, roots of the same
+                // resume as the plan's keys, before anything is lowered)
+                var scanRoots = c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
                 if (!c.LightSolve) keysSettled = keys.Count == 0;
-                if (!c.LightSolve && keys.Count > 0 && resume - discCount < MaxResumes)
+                if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
                 {
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");
+                    foreach (var (sn, why) in scanRoots) e.Root(sn, why);
                     r = e.Run();
-                    if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)})");
+                    if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
                     if (e.NodeCount != marked) continue;
                 }
                 c._main = c.LowerPhase(entry);
@@ -522,7 +530,7 @@ public sealed partial class IlCompiler
                 univMade.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
                 // (IL2NATIVE_DATAFLOW_MISSES=file: each lowered construction with the request that made it, for the scanner work)
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } missFile)
-                    System.IO.File.AppendAllLines(missFile, c.FlowMisses.Select(x => $"{resume}\t{x.Node.GetType().Name}\t{x.Primary}\t{x.What}\t{x.By}\t{x.Node}".Replace('\n', ' ')));
+                    System.IO.File.AppendAllLines(missFile, c.FlowMisses.Select(x => $"{Program(entry)}\t{resume}\t{x.Node.GetType().Name}\t{x.Primary}\t{x.What}\t{x.By}\t{x.Node}".Replace('\n', ' ')));
                 // (a core method the generated code calls with arguments no seen call gives (IlCompiler.CoreCalled: a dynamic argument
                 // thunk's typeCode into Delegate.DynamicValueArgument) is a root of the same resume, so that the engine takes its
                 // arguments for any (f138: WidenedPrimitive's return folded to null from the seen calls' arguments, and the
@@ -625,9 +633,35 @@ public sealed partial class IlCompiler
     /// round: after a discovery round, while it still finds any; after a full one, when it found many (a program that reflection
     /// makes types for: f449 857); a few (f110's 6) the next full lowering seldom adds to.
     /// IL2NATIVE_DISCOVERY_AFTER=n: after a full one that found n or more (default 50; the tests' 1).</summary>
+    /// <summary>The scanner's rules over whole-program facts (2.4, lowering once): the nodes lowering's round steps will ask for that the fixed
+    /// point has not marked, from the facts ReachPhase made of it. The made-types runtime: once shared code can serve instances made at run
+    /// time (CanonActive), RequestDynTypes and UnivArrayConstructed's DynTypes entry points and template arrays (37 of 102 programs in f1 asked
+    /// for them after the reach). IL2NATIVE_NO_SCAN_DYNTYPES=1: not.</summary>
+    internal List<(DepNode, string)> ScanRoots(Result r)
+    {
+        var roots = new List<(DepNode, string)>();
+        void Add(DepNode n, string why) { if (!r.IsMarked(n)) roots.Add((n, why)); }
+        // (the reflection facts as lowering's request loop reads them, from the solved type sets: MakeGenericType's definitions)
+        if (!s_noScanDynTypes && Solution != null) { if (!s_noPremerge) PremergeFlags(); _ = ResolveMemberQueries(); }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {CanonActive} enabled {Il2Native.IL.Types.IlContext.CanonEnabled} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()} makes solution {Solution != null}");
+        if (!s_noScanDynTypes && CanonActive)
+        {
+            foreach (var name in s_dynTypesHelpers) if (HelperMethod("Il2Native.Runtime", "DynTypes", name) is { } hm) Add(new RuntimeHelperNode(hm), "scanner: made types' runtime");
+            Add(new ConstructedNode(_ctx.CanonType.MakeArrayType()), "scanner: made arrays' template");
+            Add(new ConstructedNode(_ctx.CanonType.MakePointerType().MakeArrayType()), "scanner: made pointer vectors' template");
+        }
+        // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
+        if (!s_noScanDynTypes && Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
+            Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
+        return roots;
+    }
+
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
     static readonly bool s_noMergedResumes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGED_RESUMES") == "1";
+    static readonly bool s_noScanDynTypes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DYNTYPES") == "1";
+    static readonly string[] s_dynTypesHelpers = ["Entry", "Forward", "IsInstance", "Unsupported", "StaticBase", "EnsureStatics", "LookupOn", "ArrayStore", "NewDynArray", "CloneArray", "ArrayFor"];
+    static readonly string[] s_univArrayHelpers = ["UnivTypeElemSizeImpl", "UnivRetainContents", "UnivRankCode", "UnivNoteImpl", "UnivExactId", "UnivElemSize", "UnivDestroy", "UnivCounted", "UnivCopy", "UnivClear", "UnivAssign", "UnivArenaVisit", "UnivArenaIsSlot", "UnivArenaClear"];
     static readonly bool s_noHelperMissResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HELPER_MISS_RESUME") == "1";
 
     /// <summary>Lowering's requests outside the fixed point (2.4): a hard error under IL2NATIVE_DATAFLOW_CHECK=1, listed with

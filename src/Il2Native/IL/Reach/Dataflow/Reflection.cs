@@ -514,7 +514,10 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             if (want(QKind.Field))
                 foreach (var fd in b.GetFields())
                 {
-                    if (fd.IsLiteral || !Named(fd.GetName()) || !InScope(fd.IsStatic, IsPublic(fd))) continue;
+                    if (!Named(fd.GetName()) || !InScope(fd.IsStatic, IsPublic(fd))) continue;
+                    // (the record's get and set thunk, which lowering makes once FieldInfo's GetValue or SetValue is reached: marked with them)
+                    if (_host.ReflectionThunkOf(fd) is { } fthunk) foreach (var fi in FieldInvokers()) sink.Conditional(fi, new MethodNode(fthunk), "reflected field (its thunk)");
+                    if (fd.IsLiteral) continue;
                     matched++;
                     // (FieldInfo.SetValue writes it: its value is not known)
                     if (fd.IsStatic) { sink.Contribute(new Cell('w', fd), Val.Bottom); sink.Contribute(new Cell('w', fd.GetTypicalFieldDefinition()), Val.Bottom); sink.Static(new InitNode(fd.OwningType), "reflected static field"); }
@@ -593,6 +596,20 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     static readonly bool s_noReflectCanon = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECT_CANON") == "1";
     static readonly bool s_noInvokerGate = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECT_INVOKER_GATE") == "1";
     MethodNode? _methodInvoker, _ctorInvoker;
+    List<MethodNode>? _fieldInvokers;
+
+    /// <summary>RuntimeFieldInfo's GetValueInternal and SetValueInternal (MemberRecords.InvokerReached's for a field's thunk).</summary>
+    List<MethodNode> FieldInvokers()
+    {
+        lock (_invokersLock)
+        {
+            if (_fieldInvokers != null) return _fieldInvokers;
+            var l = new List<MethodNode>();
+            if (_ctx.SystemModule.GetType("System.Reflection"u8, "RuntimeFieldInfo"u8, throwIfNotFound: false) is MetadataType t)
+                foreach (var x in t.GetMethods()) if (x.GetName() is "GetValueInternal" or "SetValueInternal") l.Add(new MethodNode(x));
+            return _fieldInvokers = l;
+        }
+    }
     bool _invokersFound;
     List<MethodNode>? _pointerGetters;
 

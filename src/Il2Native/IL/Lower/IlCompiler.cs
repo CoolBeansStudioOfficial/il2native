@@ -374,6 +374,16 @@ public sealed partial class IlCompiler
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Native.IL.Memory.ProgramSolution? Solution;
 
+    /// <summary>The program-wide "unknown" flags from every method the reach imported (LowerPhase; the scanner's rules read them too).</summary>
+    internal void PremergeFlags()
+    {
+        foreach (var s in _solver!.ReachedSummaries())
+        {
+            Facts.ArrayElementUnknown |= s.ArrayElementUnknown; Facts.MarshalUnknown |= s.MarshalUnknown;
+            Facts.AttributeQueryUnknownTarget |= s.AttributeQueryUnknownTarget; Facts.AttributeQueryUnknownType |= s.AttributeQueryUnknownType;
+        }
+    }
+
     /// <summary>Phase 3: every method reached from main lowered (and the generated parts, and what they reach).</summary>
     LowFunction? LowerPhase(MethodDesc? entry)
     {
@@ -382,12 +392,7 @@ public sealed partial class IlCompiler
         // imported, before the first method is lowered, so that a method's lowering does not depend on which methods merged before it:
         // a wave method lowered again serially came after its wave's later methods merged (t483's parallel mode).
         // IL2NATIVE_NO_PREMERGE=1: each flag as the merges at the methods' turns set it)
-        if (!s_noPremerge)
-            foreach (var s in _solver!.ReachedSummaries())
-            {
-                Facts.ArrayElementUnknown |= s.ArrayElementUnknown; Facts.MarshalUnknown |= s.MarshalUnknown;
-                Facts.AttributeQueryUnknownTarget |= s.AttributeQueryUnknownTarget; Facts.AttributeQueryUnknownType |= s.AttributeQueryUnknownType;
-            }
+        if (!s_noPremerge) PremergeFlags();
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var (name, m) in AllExports(entry)) Export(name, m);

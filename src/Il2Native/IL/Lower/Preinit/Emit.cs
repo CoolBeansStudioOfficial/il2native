@@ -42,6 +42,12 @@ public sealed partial class IlCompiler
     readonly List<PObj> _preObjects = [];
     readonly Dictionary<int, (TypeResult Result, int Kind)> _preBlocks = new();
     readonly Dictionary<PObj, Blob> _preBlobs = new(ReferenceEqualityComparer.Instance);
+    readonly HashSet<PObj> _preArena = new(ReferenceEqualityComparer.Instance);
+    readonly Dictionary<PObj, IAddress> _preArenaAddr = new(ReferenceEqualityComparer.Instance);
+    static readonly bool s_noArenaData = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_ARENA_DATA") == "1";
+    /// <summary>The words before a cycle-capable object's header (Runtime.cs ArenaPrefix: 40 with threads, else 32).</summary>
+    static int PreArenaPrefix => Il2Native.IL.Ir.Constants.Threads ? 40 : 32;
+    sealed class OffsetAddress(IAddress b, int k) : IAddress { public int Address => b.Address + k; public bool Immortal => true; }
     readonly Dictionary<int, Blob> _preBlockBlobs = new();
 
     /// <summary>The type's static constructor, interpreted at compile time: its statics as it leaves them, which become
@@ -114,7 +120,15 @@ public sealed partial class IlCompiler
                 foreach (var o in found)
                 {
                     var ot = o switch { PCls c => (TypeDesc)c.Type, PArr a => a.Type, PBox b => b.Type, _ => null };
-                    if (ot != null && g.SccOf(ot) != 0) { why = "an object of the cycle-capable type " + ot; break; }
+                    if (ot != null && g.SccOf(ot) != 0)
+                    {
+                        // (made in data with the arena's words before its header, as a member's block starts: the tag of no side words and
+                        // zeros (no arena, no slot bits), its count the immortal one, so it never joins an arena; refusing it made the engine
+                        // resume and the whole program lower again (Array.Empty<object>'s array, List<object>'s empty array: 46 of 146
+                        // programs in f1-f3). IL2NATIVE_NO_PREINIT_ARENA_DATA=1: refused)
+                        if (!s_noArenaData) { _preArena.Add(o); continue; }
+                        why = "an object of the cycle-capable type " + ot; break;
+                    }
                 }
         }
         if (why != null) { PreMgr.Refuse(t, why); return null; }
@@ -156,30 +170,37 @@ public sealed partial class IlCompiler
     void BuildPreinitData()
     {
         if (_preObjects.Count == 0 && _preBlocks.Count == 0) return;
-        foreach (var o in _preObjects) _preBlobs[o] = DataBlob(new byte[PreObjectSize(o)], 8);
+        foreach (var o in _preObjects)
+        {
+            int pre = _preArena.Contains(o) ? PreArenaPrefix : 0;
+            var blob = DataBlob(new byte[pre + PreObjectSize(o)], 8);
+            _preBlobs[o] = blob;
+            if (pre > 0) { Put(blob.Bytes, 0, -2); _preArenaAddr[o] = new OffsetAddress(blob, pre); } // (the tag: PrefixMark, no side words)
+        }
         foreach (var o in _preObjects)
         {
             var b = _preBlobs[o];
             var d = b.Bytes;
-            Put(d, 0, -1);
+            int o0 = _preArena.Contains(o) ? PreArenaPrefix : 0;
+            Put(d, o0, -1);
             switch (o)
             {
                 case PCls c:
-                    Put(d, 4, _finalIds[_typeIds[c.Type]]);
-                    foreach (var (f, v) in c.F) WriteValue(b, IlContext.FieldOffset(f), f.FieldType, v);
+                    Put(d, o0 + 4, _finalIds[_typeIds[c.Type]]);
+                    foreach (var (f, v) in c.F) WriteValue(b, o0 + IlContext.FieldOffset(f), f.FieldType, v);
                     break;
                 case PArr a:
                 {
-                    Put(d, 4, _finalIds[_typeIds[a.Type]]);
-                    Put(d, 12, a.E.Length);
+                    Put(d, o0 + 4, _finalIds[_typeIds[a.Type]]);
+                    Put(d, o0 + 12, a.E.Length);
                     var et = a.Type.ElementType;
                     int es = SizeOfAny(et);
-                    for (int i = 0; i < a.E.Length; i++) WriteValue(b, ArrayDataOffset(a.Type) + i * es, et, a.E[i]);
+                    for (int i = 0; i < a.E.Length; i++) WriteValue(b, o0 + ArrayDataOffset(a.Type) + i * es, et, a.E[i]);
                     break;
                 }
                 case PBox bx:
-                    Put(d, 4, _finalIds[_typeIds[bx.Type]]);
-                    WriteValue(b, IlContext.ObjectHeader, bx.Type, bx.V);
+                    Put(d, o0 + 4, _finalIds[_typeIds[bx.Type]]);
+                    WriteValue(b, o0 + IlContext.ObjectHeader, bx.Type, bx.V);
                     break;
                 case PStr s:
                     Put(d, 4, 1);
@@ -216,7 +237,7 @@ public sealed partial class IlCompiler
     {
         PStr { Literal: true } s => StringLiteral(s.S),
         PTypeObj to => RtEntry(s_preinitTypeofBreak ? BrokenTypeOf(to.T) : to.T),
-        _ => _preBlobs[o],
+        _ => _preArenaAddr.TryGetValue(o, out var ao) ? ao : _preBlobs[o],
     };
 
     /// <summary>A value of the type at an offset of a blob (a field, an element, a static): its bytes, and a relocation
