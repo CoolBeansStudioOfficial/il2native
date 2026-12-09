@@ -22,13 +22,12 @@ namespace Il2Native.IL.Memory;
 /// worker's error path and its own scenes). Sound by the ordinary solve's soundness: every flow it follows carries the tokens,
 /// and what it does not follow is Top.</para>
 /// <para>Bounded: more than IL2NATIVE_SITE_TOKEN_MAX sites (default 60000) and the solve is not made (the type-level analysis
-/// answers; one stderr line says so). IL2NATIVE_NO_SITE_TOKENS=1: not made. IL2NATIVE_SITE_TOKENS_TRACE=1 reports it. The cap is
+/// answers; one stderr line says so). IL2NATIVE_SITE_TOKENS_TRACE=1 reports it. The cap is
 /// not raised for the self-compile (about 100k sites): there the solve costs about twice the ordinary type
 /// sets per round (20.7 s against 9.7 s in round 1, 3.5 GB allocated, about 1 GB held through lowering), far past the 3%
 /// compile-time budget (the site-token cap).</para></summary>
 public sealed partial class ProgramSolution
 {
-    static readonly bool s_noSiteTokens = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1";
     static readonly bool s_siteTrace = Environment.GetEnvironmentVariable("IL2NATIVE_SITE_TOKENS_TRACE") == "1";
     static readonly int s_tokenMax = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_SITE_TOKEN_MAX"), out int tm) ? tm : 60000;
     static int s_capReported;
@@ -148,13 +147,13 @@ public sealed partial class ProgramSolution
                         case Opc.Box: ti = IndexOf(n.X as TypeDesc ?? n.Type); break;
                         case Opc.NewObj when n.X is MethodDesc ctor && _host.ConstructorTarget(ctor) == ctor: ti = IndexOf(ctor.OwningType); break;
                         // (and where the runtime wraps its own fresh string: Take<string>(AllocString(n)), inlined or not)
-                        case Opc.Call when !s_noStringSites && stringIndex >= 0 && IsTakeOfNewString(n): ti = stringIndex; break;
+                        case Opc.Call when stringIndex >= 0 && IsTakeOfNewString(n): ti = stringIndex; break;
                         case Opc.LdStr when n.X is string lit && stringIndex >= 0:
                             if (!_literalTokens.ContainsKey(lit)) _literalTokens[lit] = NewToken(stringIndex);
                             continue;
                     }
                     // (a call of a method whose result is a fresh allocation: a token of its own for each call, FreshInfo)
-                    if (ti < 0 && !s_noFreshTokens && n.Kind == VK.Ref && (n.Op == Opc.Call && n.X is MethodDesc fcm0 && (CallKind)n.Sub == CallKind.Direct ? fcm0 : n.Op == Opc.NewObj && n.X is MethodDesc fctor && _host.ConstructorTarget(fctor) is { } ftgt && ftgt != fctor ? ftgt : null) is { } fcm && FreshInfo(fcm) is { } fr)
+                    if (ti < 0 && n.Kind == VK.Ref && (n.Op == Opc.Call && n.X is MethodDesc fcm0 && (CallKind)n.Sub == CallKind.Direct ? fcm0 : n.Op == Opc.NewObj && n.X is MethodDesc fctor && _host.ConstructorTarget(fctor) is { } ftgt && ftgt != fctor ? ftgt : null) is { } fcm && FreshInfo(fcm) is { } fr)
                     {
                         var ids = new List<int>();
                         foreach (var ft in fr.Types) if (IndexOf(ft) is var fi and >= 0) ids.Add(NewToken(fi));
@@ -177,7 +176,6 @@ public sealed partial class ProgramSolution
         n.Op == Opc.Call && n.X is MethodDesc { HasInstantiation: true } t && t.GetName() == "Take" && t.OwningType is MetadataType { } o && o.GetName() == "Rt" && o.GetNamespace() == "Il2Native.Runtime"
         && t.Instantiation[0].IsString && n.A.Length == 1;
 
-    static readonly bool s_noFreshTokens = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH_TOKENS") == "1";
     static readonly bool s_freshTrace = Environment.GetEnvironmentVariable("IL2NATIVE_FRESH_TRACE") == "1";
 
     /// <summary>The tokens of a call node of a method that returns fresh allocations: one for each type it allocates.</summary>
@@ -261,10 +259,9 @@ public sealed partial class ProgramSolution
 
     /// <summary>The allocations a method returns that nothing else can reach, or null: none (or not analyzed). Syntactic, from the
     /// held body, so it is made before the token solve: an allocation (new, newarr, box, the runtime's new string) or a call of such a
-    /// method (one level: the outer call's token stands for it) that is a leaf of a Ret operand and passes OnlyBenign. IL2NATIVE_NO_FRESH_TOKENS=1: none.</summary>
+    /// method (one level: the outer call's token stands for it) that is a leaf of a Ret operand and passes OnlyBenign.</summary>
     FreshRet? FreshInfo(MethodDesc m)
     {
-        if (s_noFreshTokens) return null;
         if (_fresh.TryGetValue(m, out var known)) return known;
         if (!Covers(m) || HeldBody(m) is not { } body || !_freshBusy.Add(m)) return null;
         FreshRet? res = null;
@@ -304,8 +301,6 @@ public sealed partial class ProgramSolution
     /// <summary>The tokens of this call node (a direct call of a method with fresh results), or null.</summary>
     int[]? CallTokens(MethodDesc caller, Node call) => _tokMode && _callTok.TryGetValue((caller, call.Id), out var t) ? t : null;
 
-    static readonly bool s_noStringSites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STRING_SITES") == "1";
-
     Dictionary<TypeDesc, int> BuildAllIndex()
     {
         var d = new Dictionary<TypeDesc, int>();
@@ -318,7 +313,7 @@ public sealed partial class ProgramSolution
     {
         SiteTokensSolved = false;
         _tokFieldMemo.Clear(); _tokElemExactMemo.Clear(); _tokElemMemo.Clear();
-        if (s_noSiteTokens || !Threaded && !SiteGroupsRequested || !TypeSetsSolved || s_noTypeSets) return;
+        if (!Threaded && !SiteGroupsRequested || !TypeSetsSolved || s_noTypeSets) return;
         var clock = Stopwatch.StartNew();
         long allocated0 = s_siteTrace ? GC.GetTotalAllocatedBytes() : 0;
         EnsureIndex();

@@ -30,10 +30,6 @@ namespace Il2Native.IL.Memory;
 // field is settable as soon as a setter is reached (the rule before this piece).
 public sealed partial class ProgramSolution
 {
-    static readonly bool s_noReflectScope = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECT_SCOPE") == "1";
-    /// <summary>IL2NATIVE_REFLECT_SCOPE_BREAK=1 (SPEC 7 twin, the rule broken): the scope is empty, so no field is taken as
-    /// settable by reflection (f997 fails).</summary>
-    static readonly bool s_reflectScopeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_REFLECT_SCOPE_BREAK") == "1";
     static readonly bool s_reflectTrace = Environment.GetEnvironmentVariable("IL2NATIVE_REFLECT_TRACE") == "1";
 
     bool? _reflectionSetsFields;
@@ -48,11 +44,10 @@ public sealed partial class ProgramSolution
 
     /// <summary>Reflection can set this field: a setter is reached and the field can have a FieldInfo whose record keeps a
     /// field thunk (the records' rule, from the type flow's resolved queries, read from the thunks the solve covers).
-    /// Every instantiation of a settable field is settable. IL2NATIVE_NO_REFLECT_SCOPE=1: every field as soon as a setter is
-    /// reached.</summary>
+    /// Every instantiation of a settable field is settable.</summary>
     public bool ReflectionSettable(FieldDesc f) => ReflectionSetsFields && (ReflectScope() is not { } s || s.Contains(f.GetTypicalFieldDefinition()));
 
-    /// <summary>Whether the reflection scope is the records' (false: every field, round 0 or IL2NATIVE_NO_REFLECT_SCOPE).</summary>
+    /// <summary>Whether the reflection scope is the records' (false: every field, round 0).</summary>
     internal bool ReflectionScoped => ReflectionSetsFields && ReflectScope() != null;
 
     /// <summary>The settable fields, decided once per solve: the records' fields when the solve covers the round before's
@@ -65,7 +60,7 @@ public sealed partial class ProgramSolution
         foreach (var m in Methods.Items)
             if (m is ReflectionThunk { What: ReflectionThunk.Kind.Field, Field: { } f }) thunks.Add(f);
         _reflectThunkFields = thunks;
-        _reflectScope = s_noReflectScope || _ts == null ? null : s_reflectScopeBreak ? new HashSet<FieldDesc>() : thunks.Select(f => f.GetTypicalFieldDefinition()).ToHashSet();
+        _reflectScope = _ts == null ? null : thunks.Select(f => f.GetTypicalFieldDefinition()).ToHashSet();
         if (s_reflectTrace) ReflectTrace();
         return _reflectScope;
     }
@@ -126,7 +121,7 @@ public sealed partial class ProgramSolution
     void ReflectTrace()
     {
         var setters = Methods.Items.Where(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo")).ToList();
-        Console.Error.WriteLine($"reflect: {setters.Count} setters reached; scope {(_reflectScope == null ? "every field (" + (s_noReflectScope ? "IL2NATIVE_NO_REFLECT_SCOPE" : "no type sets: round 0") + ")" : _reflectScope.Count + " fields")}; {_reflectThunkFields!.Count} field thunks covered");
+        Console.Error.WriteLine($"reflect: {setters.Count} setters reached; scope {(_reflectScope == null ? "every field (no type sets: round 0)" : _reflectScope.Count + " fields")}; {_reflectThunkFields!.Count} field thunks covered");
         if (setters.Count == 0) return;
         // (callers: direct calls, and slot calls by the slot and the methods of the same name and signature they override)
         var callers = new Dictionary<MethodDesc, List<MethodDesc>>();

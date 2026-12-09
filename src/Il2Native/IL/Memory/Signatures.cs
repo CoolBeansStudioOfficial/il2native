@@ -28,31 +28,6 @@ namespace Il2Native.IL.Memory;
 /// 4.3). It is a least fixed point over the call graph: demand only grows.</para></summary>
 public static class Signatures
 {
-    /// <summary>IL2NATIVE_NO_HANDOVER=1: the call rule never hands over (every parameter Lend; no owned variant).</summary>
-    static readonly bool s_noHandOver = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HANDOVER") == "1";
-    /// <summary>IL2NATIVE_NO_OWNED_ENTRY=1: no owned variant (every call at the Entry, so nothing is handed over either:
-    /// a HandOver exists only through a variant).</summary>
-    static readonly bool s_noOwnedEntry = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OWNED_ENTRY") == "1";
-    /// <summary>IL2NATIVE_NO_BORROW_RETURN=1: no borrowed-return variant.</summary>
-    static readonly bool s_noBorrowReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BORROW_RETURN") == "1";
-    static readonly bool s_noReturnThisThroughCalls = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS") == "1";
-    /// <summary>IL2NATIVE_RETURN_THIS_THROUGH_CALLS_BREAK=1: a path with steps returned borrowed through calls and stores too, not
-    /// only a whole parameter or static (f985).</summary>
-    static readonly bool s_returnThisBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETURN_THIS_THROUGH_CALLS_BREAK") == "1";
-    static readonly bool s_noStaticReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_RETBORROW") == "1";
-    /// <summary>IL2NATIVE_STATIC_RETBORROW_BREAK=1: a getter of any static returns it borrowed, persistent or not (f985).</summary>
-    static readonly bool s_staticReturnBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_RETBORROW_BREAK") == "1";
-    /// <summary>IL2NATIVE_RETBORROW_THROWS_BREAK=1: every direct call taken as one that never returns, so none blocks a
-    /// borrowed return (f985).</summary>
-    static readonly bool s_retBorrowThrowsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RETBORROW_THROWS_BREAK") == "1";
-    /// <summary>IL2NATIVE_HANDOVER_BREAK=1 (the rule's test): the call rule hands a last-use argument over, but the call
-    /// goes to the Entry, which lends: the count handed over is never released (a leak the live-object check shows: f986).
-    /// The plan hands it over by BreakHandsOver.</summary>
-    static readonly bool s_handOverBreak = Environment.GetEnvironmentVariable("IL2NATIVE_HANDOVER_BREAK") == "1";
-    /// <summary>IL2NATIVE_BORROW_RETURN_BREAK=1 (the rule's test): a method whose result is read from a parameter's path
-    /// returns it borrowed even when the method writes or calls before it returns.</summary>
-    static readonly bool s_noRetBorrowThrows = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETBORROW_THROWS") == "1";
-    static readonly bool s_borrowReturnBreak =Environment.GetEnvironmentVariable("IL2NATIVE_BORROW_RETURN_BREAK") == "1";
     /// <summary>IL2NATIVE_SIG_STATS=1 (or IL2NATIVE_MEM_TRACE=1): the measurements of Compute on stderr.</summary>
     static readonly bool s_stats = Environment.GetEnvironmentVariable("IL2NATIVE_SIG_STATS") is "1" or "2" || Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE") == "1";
     /// <summary>IL2NATIVE_SIG_DUMP=name: every analyzed method whose name contains it, with its demand signature.</summary>
@@ -154,7 +129,7 @@ public static class Signatures
             var m = solution.Methods[id];
             var sig = OwnershipSignature.Bottom(m);
             demand[m] = sig;
-            if (s_noHandOver || s_noOwnedEntry || !st.Locals.TryGetValue(m, out var l)) continue;
+            if (!st.Locals.TryGetValue(m, out var l)) continue;
             for (int i = 0; i < sig.Params.Length && i < MaxParams; i++)
             {
                 uint bit = 1u << i;
@@ -209,7 +184,7 @@ public static class Signatures
             var m = solution.Methods[id];
             var f = solution.Facts(m);
             var sig = demand[m];
-            if (!s_noBorrowReturn && st.Locals.TryGetValue(m, out var l) && l.ReturnBorrow != null) { sig.ReturnBorrow = l.ReturnBorrow; f.BorrowReturn = l.ReturnBorrow; }
+            if (st.Locals.TryGetValue(m, out var l) && l.ReturnBorrow != null) { sig.ReturnBorrow = l.ReturnBorrow; f.BorrowReturn = l.ReturnBorrow; }
             f.Signature = sig;
             if (s_dump != null && m.ToString()!.Contains(s_dump)) Console.Error.WriteLine($"sig: {m} {sig} reasons({string.Join(",", sig.Reasons)}) size {(st.Locals.TryGetValue(m, out var dl) ? dl.Size : -1)} variants [{string.Join(",", VariantsOf(solution, m).Select(v => v.Suffix))}]");
         }
@@ -434,7 +409,6 @@ public static class Signatures
     /// <summary>The borrowed return of 4.4 (getters, <c>return this</c>, an element of a field's array): every return
     /// gives the same path from one reference parameter, at most three field or element steps, and nothing in the
     /// method writes or calls (so the path holds from the load to the return; the caller's proofs take it from there).</summary>
-    static readonly bool s_noCastBlocksBorrow = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CAST_BLOCKS_BORROW") == "1";
 
     static BorrowPath? ReturnPath(ProgramSolution sol, MethodDesc m, Body body)
     {
@@ -456,28 +430,27 @@ public static class Signatures
                     }
                     // (a throw, or a direct call of a method that never returns (a throw helper: List<T>'s indexer
                     // checks its index with ThrowHelper.ThrowArgumentOutOfRange...), ends its path by an exception:
-                    // nothing it does runs before a return. IL2NATIVE_NO_RETBORROW_THROWS=1: they block, as any call)
-                    case Opc.Throw or Opc.Rethrow when !s_noRetBorrowThrows:
+                    // nothing it does runs before a return)
+                    case Opc.Throw or Opc.Rethrow:
                         break;
-                    case Opc.Call when !s_noRetBorrowThrows && (CallKind)x.Sub == CallKind.Direct && x.X is MethodDesc tc
-                        && sol.Covers(tc) && (s_retBorrowThrowsBreak || sol.Summary(tc) is { MayReturn: false } && ProgramSolution.DeclaredEffects(sol, tc) == null):
+                    case Opc.Call when (CallKind)x.Sub == CallKind.Direct && x.X is MethodDesc tc
+                        && sol.Covers(tc) && sol.Summary(tc) is { MayReturn: false } && ProgramSolution.DeclaredEffects(sol, tc) == null:
                         break;
                     case Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.Box or Opc.Throw or Opc.Rethrow or Opc.LocAlloc:
                     case Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitBlk or Opc.InitObj:
-                        if (!s_borrowReturnBreak) blocked = true;
+                        blocked = true;
                         break;
                 }
             }
         // (a call or a store could let a field's object go, so a path with steps needs none; a whole parameter, which
-        // the caller holds over the call, or a persistent static, survives them: StringBuilder.Append's `return this`.
-        // IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS=1: any call or store keeps the Entry only)
+        // the caller holds over the call, or a persistent static, survives them: StringBuilder.Append's `return this`.)
         // (only the parameter or the static itself: a cast of it, as Enum.ValidateRuntimeType returns, is a value of its own
         // that the plan counts, so its entry cannot return it as a borrow)
         // (a cast of the parameter is a value of its own that the plan counts, with or without a call in the way, so the entry cannot
         // return it as a borrow: the verifier's check of a borrowed-return entry, RuntimeModuleBuilder.GetRuntimeModuleFromModule's `m as RuntimeModule`)
-        if (viaCast && !s_noCastBlocksBorrow) return null;
+        if (viaCast) return null;
         // (a returned borrow is rooted in an argument or a static only, never Next: a Next borrow's one use is an intrinsic with no result)
-        if (blocked && !(path is { Root: RootKind.Arg or RootKind.Static } && (path.Steps.Length == 0 || s_returnThisBreak) && !viaCast && !s_noReturnThisThroughCalls)) return null;
+        if (blocked && !(path is { Root: RootKind.Arg or RootKind.Static } && path.Steps.Length == 0 && !viaCast)) return null;
         return path;
     }
 
@@ -490,9 +463,8 @@ public static class Signatures
             switch (v.Op)
             {
                 // (a getter of a persistent static: the object is held for the program's life by a static
-                // nothing writes again, so the caller's borrow needs no proof; its fields can change, so no steps.
-                // IL2NATIVE_NO_STATIC_RETBORROW=1: off)
-                case Opc.LdSFld when !s_noStaticReturn && steps.Count == 0 && v.Kind == VK.Ref && v.X is FieldDesc sf && (s_staticReturnBreak || sol.Persistent(sf)):
+                // nothing writes again, so the caller's borrow needs no proof; its fields can change, so no steps.)
+                case Opc.LdSFld when steps.Count == 0 && v.Kind == VK.Ref && v.X is FieldDesc sf && sol.Persistent(sf):
                     return new BorrowPath(RootKind.Static, sol.Keys.Intern(MemKey.Static(sf)));
                 case Opc.Arg when v.Kind == VK.Ref:
                     if (steps.Count > BorrowPath.MaxSteps) return null;
@@ -575,11 +547,11 @@ public static class Signatures
     /// otherwise), else Lend.</summary>
     public static ArgConv CallRule(PlanContext ctx, Node call, int arg, bool lastUse, bool owned)
     {
-        if (s_noHandOver || s_noOwnedEntry || DirectSite(call) is not { } callee || !ctx.Solution.Covers(callee)) return ArgConv.Lend;
+        if (DirectSite(call) is not { } callee || !ctx.Solution.Covers(callee)) return ArgConv.Lend;
         int p = ParamOf(call, arg);
         var d = Demand(ctx.Solution, callee);
         if (p < 0 || p >= d.Params.Length || p >= MaxParams || d.Params[p] != ParamConv.HandOver) return ArgConv.Lend;
-        return lastUse && (owned || s_variantAlways) ? ArgConv.HandOver : ArgConv.Lend;
+        return lastUse && owned ? ArgConv.HandOver : ArgConv.Lend;
     }
 
     /// <summary>KeepsRunningAfter(m, i) (Q8): a path from a last use of parameter i to an exit passes a loop header
@@ -596,10 +568,6 @@ public static class Signatures
 
     static int SizeOf(ProgramSolution sol, MethodDesc m) => StateOf(sol).Locals.TryGetValue(m, out var l) ? l.Size : int.MaxValue;
 
-    /// <summary>IL2NATIVE_OWNED_VARIANT_ALWAYS=1 (the cost rule's test): the old choice, an owned variant for any last
-    /// use (borrowed or loaded too), and a medium or large callee's all-HandOver variant whatever it costs the caller.</summary>
-    static readonly bool s_variantAlways = Environment.GetEnvironmentVariable("IL2NATIVE_OWNED_VARIANT_ALWAYS") == "1";
-
     /// <summary>The callee entry a call uses, for the parameters handed over at their last use
     /// (<paramref name="handedOverMask"/>, bit i = parameter i, only operands the caller holds Owned): with none, the
     /// borrowed-return variant when the method has one, else the Entry. Else a small method's owned variant for
@@ -615,18 +583,17 @@ public static class Signatures
         if (vs.Count == 0) return Variant.Entry;
         uint all = HandOverMask(Demand(ctx.Solution, callee));
         uint mask = handedOverMask & all;
-        if (mask != 0 && s_handOverBreak) return Variant.Entry;
         int size = SizeOf(ctx.Solution, callee);
         // (a NewObj's this is the new object: the caller holds its only count and no operand passes it, so no count
         // could be handed over for it; a variant that owns it would release the caller's count. Such a site takes a
         // variant without this, or the Entry)
         bool thisFree = call.Op == Opc.NewObj;
-        if (s_variantAlways ? mask != 0 || size > LargeMethod && all != 0 : mask != 0)
+        if (mask != 0)
         {
             var want = new Variant(VariantKind.Owned, size <= SmallMethod && mask != 0 ? mask : all);
-            if (vs.Contains(want) && !(thisFree && Owns(want, 0)) && (s_variantAlways || Pays(ctx, call, want.Mask, mask))) return want;
+            if (vs.Contains(want) && !(thisFree && Owns(want, 0)) && Pays(ctx, call, want.Mask, mask)) return want;
             var full = new Variant(VariantKind.Owned, all);
-            if (vs.Contains(full) && !(thisFree && Owns(full, 0)) && (s_variantAlways || Pays(ctx, call, all, mask))) return full;
+            if (vs.Contains(full) && !(thisFree && Owns(full, 0)) && Pays(ctx, call, all, mask)) return full;
         }
         var br = new Variant(VariantKind.BorrowReturn);
         return mask == 0 && vs.Contains(br) ? br : Variant.Entry;
@@ -650,11 +617,6 @@ public static class Signatures
         return saves >= adds;
     }
 
-    /// <summary>IL2NATIVE_HANDOVER_BREAK=1: parameter i of the direct call's callee is one its demand hands over, so the
-    /// broken plan moves the caller's count in although the call goes to the Entry.</summary>
-    internal static bool BreakHandsOver(ProgramSolution sol, Node call, int i)
-        => s_handOverBreak && i >= 0 && i < 32 && DirectSite(call) is { } callee && sol.Covers(callee) && (HandOverMask(Demand(sol, callee)) & (1u << i)) != 0;
-
     static uint HandOverMask(OwnershipSignature d)
     {
         uint all = 0;
@@ -676,7 +638,7 @@ public static class Signatures
         // (no owned variants for the runtime's own methods: their C# was written for callers that keep every argument
         // alive over the call, and it reads objects through raw addresses (Rt.AddressOf(v) + offset) that the plan does
         // not follow, so an argument handed over was freed before Il2NativeArrays.SetBoxed copied from it)
-        uint all = s_noHandOver || s_noOwnedEntry || IsRuntimeMethod(m) ? 0 : HandOverMask(d);
+        uint all = IsRuntimeMethod(m) ? 0 : HandOverMask(d);
         if (all != 0)
         {
             if (SizeOf(solution, m) <= SmallMethod)
@@ -694,7 +656,7 @@ public static class Signatures
             }
             else r.Add(new Variant(VariantKind.Owned, all));
         }
-        if (!s_noBorrowReturn && d.ReturnBorrow != null) r.Add(new Variant(VariantKind.BorrowReturn));
+        if (d.ReturnBorrow != null) r.Add(new Variant(VariantKind.BorrowReturn));
         return r;
     }
 
