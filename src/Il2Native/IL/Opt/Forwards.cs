@@ -13,11 +13,6 @@ namespace Il2Native.IL.Opt;
 /// table and without exports become forwarders here).</summary>
 public static class Forwards
 {
-    /// <summary>IL2NATIVE_NO_MERGE=1: identical bodies stay apart (measurement: each site keeps its own name).</summary>
-    public static readonly bool NoMerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGE") == "1";
-    /// <summary>IL2NATIVE_NO_FORWARD_PURE=1: a function that only passes its arguments on stays a function of its own.</summary>
-    public static readonly bool NoForwardPure = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORWARD_PURE") == "1";
-
     /// <summary>Every call of a forwarder names the function at the end of its chain of forwarders.</summary>
     public static void ResolveForwards(LowModule m)
     {
@@ -46,7 +41,6 @@ public static class Forwards
     /// what that returns, and is no frame of a trace: every call of it is a call of the other.</summary>
     public static int ForwardPureForwarders(LowModule m)
     {
-        if (NoForwardPure) return 0;
         int n = 0;
         foreach (var f in m.Functions)
         {
@@ -110,7 +104,6 @@ public static class Forwards
     /// be the same now. Returns the number of functions merged.</summary>
     public static int MergeIdenticalBodies(LowModule m)
     {
-        if (NoMerge) return 0;
         int total = 0;
         for (int round = 0; round < 4; round++)
         {
@@ -189,22 +182,16 @@ public static class BodyKey
     public static Dictionary<Node, int> RentPlaces(int n)
     {
         var d = t_places;
-        if (d == null || NoPool || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_places = new Dictionary<Node, int>(n);
+        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_places = new Dictionary<Node, int>(n);
         d.Clear();
         return d;
     }
-
-    /// <summary>IL2NATIVE_NO_KEY_POOL=1: a new table per key.</summary>
-    public static readonly bool NoPool = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KEY_POOL") == "1";
-
-    /// <summary>IL2NATIVE_NO_PARALLEL_KEYS=1: the bodies' keys made on one thread (for measuring; the module is the same).</summary>
-    public static readonly bool NoParallel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_KEYS") == "1";
 
     /// <summary>body(i) for i below n, on every core when n is large (as LLVM's and lld's passes hash functions: ICF's
     /// parallelForEach). Each i writes only its own result; the callers then read the results in order.</summary>
     public static void Each(int n, Action<int> body)
     {
-        if (NoParallel || n < 256 || Environment.ProcessorCount < 2) { for (int i = 0; i < n; i++) body(i); return; }
+        if (n < 256 || Environment.ProcessorCount < 2) { for (int i = 0; i < n; i++) body(i); return; }
         System.Threading.Tasks.Parallel.For(0, n, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, body);
     }
 

@@ -12,17 +12,14 @@ namespace Il2Native.IL.Opt;
 /// and its release go (and an exchange of the field, rt.store_ref, is a plain store). Followed through the allocation's
 /// block from the allocation, through the variables the object is stored in, while the object goes nowhere else (a call
 /// that gets it as its first argument may write the fields that function's summary names: the field offsets it can
-/// store through its first parameter, or any when it lets the parameter go elsewhere). IL2NATIVE_NO_FRESH=1 turns it off.
+/// store through its first parameter, or any when it lets the parameter go elsewhere).
 /// </summary>
 public static class Fresh
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH") == "1";
-
     /// <summary>Returns the functions it changed.</summary>
     public static HashSet<LowFunction> Run(LowModule m)
     {
         var changed = new HashSet<LowFunction>();
-        if (Off) return changed;
         var alloc = m.Functions.FirstOrDefault(f => Inliner.RuntimeNamed(f.Name, "Il2Native.Runtime.Rt.AllocObject("));
         if (alloc == null) return changed;
         // summaries to a fixpoint (optimistic: start from nothing written, grow; null: may write anything)

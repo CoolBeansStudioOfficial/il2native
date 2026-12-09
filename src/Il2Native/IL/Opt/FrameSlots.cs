@@ -20,11 +20,9 @@ namespace Il2Native.IL.Opt;
 /// variables lowering keeps those in (stored once, before every read: Graph.SingleStores; a variable stored twice is an
 /// address that got away). An address that reaches anything else (a call, a store as a value, arithmetic with a
 /// variable, a phi) takes its slot out; one outside every slot takes the whole frame out.
-/// IL2NATIVE_NO_FRAME_SLOTS=1 turns it off.
 /// </summary>
 public static class FrameSlots
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRAME_SLOTS") == "1";
     /// <summary>The nodes of a callee given a frame's address that is inlined for it (the back end's instructions were
     /// counted; a node is about one).</summary>
     const int MaxInlinedBody = 64;
@@ -46,11 +44,11 @@ public static class FrameSlots
     /// <summary>The prologue lowering writes: `g = sp; entry = g; base = g - size; sp = base; fill(base, 0, size)`.</summary>
     sealed record Prologue(Node Get, Node Base, Node SetSp, Node? Fill, int Size);
 
-    /// <summary>Every function's frame (IL2NATIVE_NO_FRAME_SLOTS=1: none). Returns the functions it changed.</summary>
+    /// <summary>Every function's frame. Returns the functions it changed.</summary>
     public static HashSet<LowFunction> Run(LowModule m, HashSet<LowFunction> mayThrow)
     {
         var changed = new HashSet<LowFunction>();
-        if (Off || m.StackPointer == null) return changed;
+        if (m.StackPointer == null) return changed;
         foreach (var f in m.Functions)
         {
             if (f.Body == null || f.ForwardTo != null || f.IsImport) continue;

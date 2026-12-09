@@ -13,15 +13,13 @@ namespace Il2Native.IL.Opt;
 /// went into variables (FrameSlots.cs): a value that stays in variables is never in memory and pays nothing. In a loop
 /// the test is written out (`x == x ? x : NaN`; a call there makes the engine keep the loop's values in memory);
 /// elsewhere it is a call of a small helper (LowModule.Canon). It runs in every build, optimized or not: it is the
-/// program's meaning, not an optimization. IL2NATIVE_NO_CANON=1 (measurement only): what the stores cost.
+/// program's meaning, not an optimization.
 /// </summary>
 public static class FloatStores
 {
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CANON") == "1";
-
     public static void Run(LowModule m)
     {
-        if (s_off || m.Canon is not { } canon) return;
+        if (m.Canon is not { } canon) return;
         foreach (var f in m.Functions.ToArray())
         {
             if (f.IsImport || f.ForwardTo != null || f.Body == null || f.Name.StartsWith("rt.canon_", StringComparison.Ordinal)) continue;
