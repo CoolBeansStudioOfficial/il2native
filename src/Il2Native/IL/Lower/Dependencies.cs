@@ -33,11 +33,22 @@ namespace Il2Native.IL.Lower;
 sealed class FinalView(Result r) : IFactView
 {
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1";
+    static readonly bool s_noArgTop = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARG_TOP") == "1";
+    static readonly bool s_noTrapNoReturn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TRAP_NO_RETURN") == "1";
     public Val Value(Cell c)
     {
         var v = r.Value(c);
         // (a return that is Top for a method that was imported: no return of it can run (it always throws), as the engine read it)
         if (v.State == Val.S.Top && c.Kind == 'r' && c.Key is MethodDesc rm && r.Value(new Cell('h', rm)).State != Val.S.Top) return v;
+        // (the return of a method lowering makes a trap because no receiver reaches it (Result.NoReceiver): no call of it returns, as the engine
+        // read it, so lowering does not lower the code after such a call, which the engine never found executable (its slots and constructions
+        // were lowering's misses: CompileListInit's ICollection<ElementInit>.Count in f134, f218, f449). IL2NATIVE_NO_TRAP_NO_RETURN=1: Bottom)
+        if (v.State == Val.S.Top && c.Kind == 'r' && c.Key is MethodDesc tm && !s_noTrapNoReturn && r.NoReceiver(tm)) return v;
+        // (an argument of a marked method that no executable call passes a value to (not the receiver: NoReceiver's trap has it): the engine
+        // imported the body with it Top, so the code that depends on it is dead to the engine, which declared nothing for it; lowering reads it
+        // the same, rather than lowering that code and asking for what it calls (the expression programs' misses: CompileListInit's
+        // initializers). IL2NATIVE_NO_ARG_TOP=1: Bottom)
+        if (v.State == Val.S.Top && c.Kind == 'a' && !s_noArgTop && c.Key is MethodDesc am && (c.Index >= 1 || am.Signature.IsStatic) && r.IsMarked(new MethodNode(am))) return v;
         if (v.State == Val.S.Top && c.Kind is 'a' or 'r')
         {
             if (s_trace && r.IsMarked(c.Key is MethodDesc m ? new MethodNode(m) : new KeyNode("-"))) Console.Error.WriteLine($"dataflow: lowering reads Top as Bottom: {c}");
