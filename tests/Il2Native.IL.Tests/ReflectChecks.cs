@@ -131,14 +131,13 @@ static class ReflectChecks
 
         {
             // (typeof's FromId argument is Range[0, Meta.ByRef-1]: with Sccp's mask fold the by-ref test in FromId folds, so a program
-            // that only takes typeof never reaches ByRefOf; IL2NATIVE_NO_MASK_FOLD=1 gives the branch back)
+            // that only takes typeof never reaches ByRefOf)
             var x = ReachText(fw, "static class Program { static int Main() => typeof(Program).Name.Length + typeof(int).Name.Length; }", "r798b");
             var rt = x.Ctx.SystemModule.GetType("System"u8, "RuntimeType"u8)!;
             var fromId = M(rt, "FromId");
             var arg = x.R.Value(new Cell('a', fromId, 0));
             c.True($"798 typeof's FromId argument is a range below Meta.ByRef ({arg})", arg.ToString() == "0..1073741823");
-            bool maskFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MASK_FOLD") != "1";
-            c.True($"798 its by-ref branch folds: ByRefOf is {(Marked(x, M(rt, "ByRefOf")) ? "" : "not ")}marked", Marked(x, M(rt, "ByRefOf")) != maskFold);
+            c.True($"798 its by-ref branch folds: ByRefOf is {(Marked(x, M(rt, "ByRefOf")) ? "" : "not ")}marked", !Marked(x, M(rt, "ByRefOf")));
         }
 
         {

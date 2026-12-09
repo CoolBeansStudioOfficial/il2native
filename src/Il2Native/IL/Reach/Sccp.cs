@@ -30,15 +30,12 @@ public readonly struct Val : IEquatable<Val>
     public static Val Of(long v) => new(S.Const, v);
     public static Val Exact(Internal.TypeSystem.TypeDesc t) => new(S.NonNull, 0, t);
     /// <summary>An integer from lo to hi (a constant when they are one). Off by default, IL2NATIVE_RANGES=1 to turn on (with
-    /// branch refinement and variable values): at six rounds they save under 50 B of hello world and cost compile time
-    ///; IL2NATIVE_NO_RANGES=1 keeps them off.</summary>
+    /// branch refinement and variable values): at six rounds they save under 50 B of hello world and cost compile time.</summary>
     public static Val Between(long lo, long hi) => lo == hi ? Of(lo) : NoRanges ? Bottom : new(S.Range, lo, null, hi);
     /// <summary>Ranges are off for the rounds unless IL2NATIVE_RANGES=1; inside the dataflow engine they are on
     /// (4.4: their cost was rounds, not the analysis): on a thread processing a node
-    /// (RoundFacts.Current) or marked as the engine's (<see cref="EngineThread"/>, its replay). IL2NATIVE_NO_RANGES=1: off
-    /// everywhere.</summary>
-    public static bool NoRanges => s_noRanges || s_roundsNoRanges && !t_engine && RoundFacts.Current == null;
-    static readonly bool s_noRanges = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RANGES") == "1";
+    /// (RoundFacts.Current) or marked as the engine's (<see cref="EngineThread"/>, its replay).</summary>
+    public static bool NoRanges => s_roundsNoRanges && !t_engine && RoundFacts.Current == null;
     static readonly bool s_roundsNoRanges = Environment.GetEnvironmentVariable("IL2NATIVE_RANGES") != "1";
     [ThreadStatic] static bool t_engine;
     /// <summary>This thread meets the dataflow engine's cells (Engine.Run sets it around its loop), so ranges are on.</summary>
@@ -91,7 +88,6 @@ public interface ISccpOracle
 /// and each static call that is pure under its constant arguments.</summary>
 public sealed class Sccp
 {
-    static readonly bool s_phiBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SCCP_PHI_BREAK") == "1";
     readonly Body _body;
     readonly ISccpOracle _oracle;
     readonly Dictionary<Node, Val> _val;
@@ -107,28 +103,10 @@ public sealed class Sccp
     /// <summary>Each variable's loads (VarLd), and the stores that can run (VarSt), by slot: a load's value is every
     /// store's met, with the zero a local starts with (flow-insensitive: an exception may leave a protected region
     /// between any two instructions, so any store may be the one a load sees). A variable whose address is taken (in
-    /// the frame) or a struct argument's storage: anything. IL2NATIVE_NO_VAR_VALUES=1: anything.</summary>
+    /// the frame) or a struct argument's storage: anything.</summary>
     readonly Dictionary<int, List<Node>> _varLoads = new();
     readonly Dictionary<int, List<Node>> _varStores = new();
-    readonly bool _noVarValues = Val.NoRanges || s_noVarValuesEnv;
-    static readonly bool s_noVarValuesEnv = Environment.GetEnvironmentVariable("IL2NATIVE_NO_VAR_VALUES") == "1";
-
-    static readonly bool s_noExactBox = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_BOX") == "1";
-    /// <summary>IL2NATIVE_EXACT_BOX_BREAK=1 (test switch, the rule broken): a Nullable's box, which is null without a value,
-    /// is taken as an object of exactly the Nullable's type.</summary>
-    static readonly bool s_exactBoxBreak = Environment.GetEnvironmentVariable("IL2NATIVE_EXACT_BOX_BREAK") == "1";
-    /// <summary>IL2NATIVE_VAR_VALUES_BREAK=1 (test switch, the rule broken): a load sees only the first store that can run,
-    /// not every store met.</summary>
-    static readonly bool s_varValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_VAR_VALUES_BREAK") == "1";
-    /// <summary>IL2NATIVE_BRANCH_REFINE_BREAK=1 (test switch, the rule broken): the edge a branch does not take is narrowed
-    /// by the condition as if taken.</summary>
-    static readonly bool s_refineBreak = Environment.GetEnvironmentVariable("IL2NATIVE_BRANCH_REFINE_BREAK") == "1";
-    /// <summary>IL2NATIVE_CAST_FACTS_BREAK=1 (test switch, the rule broken): a cast of a value of a known type is proven
-    /// without asking whether that type converts to the target.</summary>
-    static readonly bool s_castFactsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CAST_FACTS_BREAK") == "1";
-    /// <summary>IL2NATIVE_RANGES_BREAK=1 (test switch, the rule broken): a difference's upper end is taken as the upper
-    /// ends' difference, not the first upper end less the second lower end.</summary>
-    static readonly bool s_rangesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_RANGES_BREAK") == "1";
+    readonly bool _noVarValues = Val.NoRanges;
 
     Sccp(Body body, ISccpOracle oracle)
     {
@@ -159,17 +137,13 @@ public sealed class Sccp
         return b.Preds.Count == 1 ? Refined(x, v, b.Preds[0], b) : v;
     }
 
-    /// <summary>IL2NATIVE_NO_TYPE_OBJECTS=1: a Type object or a literal is only a non-null reference (no GetType and
-    /// FullName folds).</summary>
-    internal static readonly bool s_noTypeObjects = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_OBJECTS") == "1";
-    readonly bool _noRefine = Val.NoRanges || s_noRefineEnv;
-    static readonly bool s_noRefineEnv = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BRANCH_REFINE") == "1";
+    readonly bool _noRefine = Val.NoRanges;
     HashSet<Block>? _regionEntries;
 
     /// <summary>Branch refinement (the π-nodes of e-SSA, without renaming): an integer x reaching a block through the
     /// edge from..to, and through each single-predecessor edge above it, is narrowed by every conditional branch on
     /// those edges that compares x with a constant (`if (n &lt;= 0) return 0; ... return n`: n is 1 or more after it).
-    /// A handler's entry, whose predecessors are not its only way in, stops the walk. IL2NATIVE_NO_BRANCH_REFINE=1: off.</summary>
+    /// A handler's entry, whose predecessors are not its only way in, stops the walk.</summary>
     Val Refined(Node x, Val v, Block from, Block to)
     {
         if (x.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return v;
@@ -216,7 +190,7 @@ public sealed class Sccp
         long min = w32 ? int.MinValue : long.MinValue, max = w32 ? int.MaxValue : long.MaxValue;
         // (the constraint the edge gives, as a range; none when it says nothing a range can hold)
         long cl = min, ch = max;
-        if (!taken && !s_refineBreak) op = op switch
+        if (!taken) op = op switch
         {
             CmpOp.Lt => CmpOp.Ge, CmpOp.Ge => CmpOp.Lt, CmpOp.Gt => CmpOp.Le, CmpOp.Le => CmpOp.Gt,
             CmpOp.Eq => CmpOp.Ne, CmpOp.Ne => CmpOp.Eq,
@@ -245,7 +219,7 @@ public sealed class Sccp
     public static ImportFacts? Facts(Body body, Sccp s)
     {
         var f = new ImportFacts();
-        bool engine = RoundFacts.Current != null && !s_noCastFacts;
+        bool engine = RoundFacts.Current != null;
         bool sites = RoundFacts.Current != null;
         foreach (var b in body.Blocks)
         {
@@ -312,8 +286,6 @@ public sealed class Sccp
     /// <summary>Tests (ValuesDataflowChecks): each engine solve's verdict on a castclass/isinst, (method, IL offset, proved).</summary>
     public static Action<MethodDesc, int, bool>? CastObserver;
     internal static readonly bool Trace = Environment.GetEnvironmentVariable("IL2NATIVE_VALUES_TRACE") == "1";
-    /// <summary>IL2NATIVE_NO_CAST_FACTS=1: the engine proves no cast.</summary>
-    static readonly bool s_noCastFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CAST_FACTS") == "1";
 
     /// <summary>A cast to t of a value with this fact succeeds without a test: the value is null, or an object of a type
     /// that converts to t (an exact type, or null-or-that-type); or Top, read as the optimistic end (no value has reached
@@ -325,7 +297,7 @@ public sealed class Sccp
         if (v.Type is not { } vt || v.State is not (Val.S.NonNull or Val.S.Typed) || v.Obj != null) return false;
         if (t.IsNullable || vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return false;
         if (vt.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
-        return s_castFactsBreak || vt.CanCastTo(t);
+        return vt.CanCastTo(t);
     }
 
     /// <summary>An instance method of a primitive (int, char, bool, ...: readonly structs, whose methods never write their
@@ -502,12 +474,12 @@ public sealed class Sccp
             case Opc.Const: return n.Kind is VK.I32 or VK.Ptr ? Val.Of((int)n.I) : n.Kind == VK.I64 ? Val.Of(n.I) : Val.Bottom;
             case Opc.LdNull: return Val.Null;
             // (a box of a Nullable<T> without a value is null)
-            // (a box of a value type is an object of exactly that type; IL2NATIVE_NO_EXACT_BOX=1: only not null)
+            // (a box of a value type is an object of exactly that type)
             // (a universal value's box may be null, like a Nullable's: Kinds.BoxMayBeNull)
-            case Opc.Box: return (n.X is TypeDesc bt && Kinds.BoxMayBeNull(bt) || n.Type is { IsNullable: true }) && !(s_exactBoxBreak && n.X is TypeDesc { IsNullable: true }) ? Val.Bottom
-                : !s_noExactBox && n.X is TypeDesc { IsValueType: true } vt && !vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? Val.Exact(vt) : Val.NonNull;
-            case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && n.I == 0 && !s_noTypeObjects ? Val.Object(tt, null) : Val.NonNull;
-            case Opc.LdStr when n.X is string lit && !s_noTypeObjects: return Val.Object(lit, n.Type);
+            case Opc.Box: return (n.X is TypeDesc bt && Kinds.BoxMayBeNull(bt) || n.Type is { IsNullable: true }) ? Val.Bottom
+                : n.X is TypeDesc { IsValueType: true } vt && !vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? Val.Exact(vt) : Val.NonNull;
+            case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && n.I == 0 ? Val.Object(tt, null) : Val.NonNull;
+            case Opc.LdStr when n.X is string lit: return Val.Object(lit, n.Type);
             case Opc.LdStr: case Opc.NewArr: return n.Type is { } st ? Val.Exact(st) : Val.NonNull;
             case Opc.NewObj: return n.Kind == VK.Ref ? (n.Type is { } nt ? Val.Exact(nt) : Val.NonNull) : Val.Bottom;
             case Opc.Arg: return _oracle.Arg(_body, (int)n.I);
@@ -519,9 +491,6 @@ public sealed class Sccp
                     if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b)))
                     {
                         v = Val.Meet(v, Operand(n, i));
-                        // (the rule's break twin, IL2NATIVE_SCCP_PHI_BREAK=1: the first executable edge's value is the phi's, the others
-                        // not met, SPEC 7; f930)
-                        if (s_phiBreak && v.State != Val.S.Top) break;
                     }
                 return v;
             }
@@ -565,23 +534,17 @@ public sealed class Sccp
         }
     }
 
-    /// <summary>IL2NATIVE_NO_TYPE_EQUALITY_FOLD=1: Type's == and != of two known type objects stay calls.</summary>
-    public static bool NoTypeEqualityFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_EQUALITY_FOLD") == "1";
-    /// <summary>IL2NATIVE_TYPE_EQUALITY_FOLD_BREAK=1 (SPEC 7 twin, the rule broken): two known type objects always taken as two
-    /// objects, the same type's too (f766 fails).</summary>
-    static readonly bool s_typeEqualityFoldBreak = Environment.GetEnvironmentVariable("IL2NATIVE_TYPE_EQUALITY_FOLD_BREAK") == "1";
-
     /// <summary>Type.op_Equality and op_Inequality of two type objects the values know (typeof, through arguments and
     /// variables: CultureInfo.GetFormat(typeof(NumberFormatInfo)) never reaches its DateTimeFormat): a constant, as the importer
     /// folds two typeof operands next to the call. Each exact type has one type object, so the same type is the same object
     /// and two types are two objects. Null: not such a call.</summary>
     static Val? TypeEquality(Node n, Val[] args)
     {
-        if (NoTypeEqualityFold || args.Length != 2 || n.X is not MethodDesc m || m.GetName() is not ("op_Equality" or "op_Inequality")
+        if (args.Length != 2 || n.X is not MethodDesc m || m.GetName() is not ("op_Equality" or "op_Inequality")
             || m.OwningType is not Internal.TypeSystem.MetadataType mt || mt.GetName() != "Type" || mt.GetNamespace() != "System") return null;
         if (args[0].Obj is not Internal.TypeSystem.TypeDesc a || args[1].Obj is not Internal.TypeSystem.TypeDesc b) return null;
         if (a.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || b.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any)) return null;
-        bool same = !s_typeEqualityFoldBreak && a == b;
+        bool same = a == b;
         return Val.Of((m.GetName() == "op_Equality") == same ? 1 : 0);
     }
 
@@ -598,42 +561,25 @@ public sealed class Sccp
         var v = isArg || RoundFacts.Current != null && StoredFirst(slot, Opc.VarLd) ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
         if (_varStores.TryGetValue(slot, out var sts))
             foreach (var st in sts)
-                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0)
-                {
-                    v = Val.Meet(v, Operand(st, 0));
-                    if (s_varValuesBreak) { v = Operand(st, 0); break; }
-                }
+                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) v = Val.Meet(v, Operand(st, 0));
         return v;
     }
 
     static bool Is32(VK k) => k is VK.I32 or VK.Ptr;
     static long Narrow(long v, VK k) => Is32(k) ? (int)v : v;
 
-    /// <summary>IL2NATIVE_NO_ABSORBING_FOLDS=1: no absorbing element folds an unknown operand (Bin: x and 0, x or all ones, x
-    /// times 0).</summary>
-    static readonly bool s_noAbsorbingFolds = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ABSORBING_FOLDS") == "1";
-    /// <summary>IL2NATIVE_NO_MASK_FOLD=1: an and of a non-negative range with a mask above it is only bounded (BinRange), not 0.</summary>
-    static readonly bool s_noMaskFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MASK_FOLD") == "1";
-    /// <summary>IL2NATIVE_ABSORBING_FOLDS_BREAK=1 (test switch, the rule broken): or with 0 is taken as absorbing too, so it
-    /// folds to 0 whatever the other operand is.</summary>
-    static readonly bool s_absorbingBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ABSORBING_FOLDS_BREAK") == "1";
-    /// <summary>IL2NATIVE_MASK_FOLD_BREAK=1 (test switch, the rule broken): a range below the mask's value, not below its
-    /// lowest set bit, folds the and to 0.</summary>
-    static readonly bool s_maskBreak = Environment.GetEnvironmentVariable("IL2NATIVE_MASK_FOLD_BREAK") == "1";
-
     /// <summary>The operation's absorbing element as one operand gives the result whatever the other one is: x and 0 is 0, x
     /// or all ones is all ones, x times 0 is 0 (not the checked form). Roslyn compiles `Switch() &amp;&amp; local` with a
     /// compile-time switch to a bitwise and. Null: no such operand.</summary>
     static Val? Absorbed(Node n, Val a, Val b)
     {
-        if (s_noAbsorbingFolds || n.Kind is not (VK.I32 or VK.I64 or VK.Ptr) || n.Ovf) return null;
+        if (n.Kind is not (VK.I32 or VK.I64 or VK.Ptr) || n.Ovf) return null;
         bool w32 = Is32(n.Kind);
         bool Is(Val v, long k) => v.IsConst && (w32 ? (int)v.V == (int)k : v.V == k);
         switch ((BinOp)n.Sub)
         {
             case BinOp.And when Is(a, 0) || Is(b, 0): return Val.Of(0);
             case BinOp.Or when Is(a, -1) || Is(b, -1): return Val.Of(-1);
-            case BinOp.Or when s_absorbingBreak && (Is(a, 0) || Is(b, 0)): return Val.Of(0);
             case BinOp.Mul when Is(a, 0) || Is(b, 0): return Val.Of(0);
             default: return null;
         }
@@ -702,11 +648,11 @@ public sealed class Sccp
         switch ((BinOp)n.Sub)
         {
             case BinOp.Add: lo = (Int128)al + bl; hi = (Int128)ah + bh; break;
-            case BinOp.Sub: lo = (Int128)al - bh; hi = (Int128)ah - (s_rangesBreak ? bh : bl); break;
+            case BinOp.Sub: lo = (Int128)al - bh; hi = (Int128)ah - bl; break;
             // (a non-negative range below the mask's lowest set bit: none of its values has a bit of the mask, so 0;
             // Unsigned, so a sign-bit mask counts as the highest bit.)
-            case BinOp.And when !n.Ovf && !s_noMaskFold && bl == bh && al >= 0 && BelowMask(ah, bl, w32): return Val.Of(0);
-            case BinOp.And when !n.Ovf && !s_noMaskFold && al == ah && bl >= 0 && BelowMask(bh, al, w32): return Val.Of(0);
+            case BinOp.And when !n.Ovf && bl == bh && al >= 0 && BelowMask(ah, bl, w32): return Val.Of(0);
+            case BinOp.And when !n.Ovf && al == ah && bl >= 0 && BelowMask(bh, al, w32): return Val.Of(0);
             case BinOp.And when !n.Ovf && bl == bh && bl >= 0: lo = 0; hi = al >= 0 ? Math.Min(ah, bl) : bl; break;
             case BinOp.And when !n.Ovf && al == ah && al >= 0: lo = 0; hi = bl >= 0 ? Math.Min(bh, al) : al; break;
             default: return Val.Bottom;
@@ -719,7 +665,7 @@ public sealed class Sccp
     static bool BelowMask(long hi, long mask, bool w32)
     {
         ulong m = w32 ? (uint)mask : (ulong)mask;
-        return m != 0 && (ulong)hi < (s_maskBreak ? m : m & (~m + 1));
+        return m != 0 && (ulong)hi < (m & (~m + 1));
     }
 
     /// <summary>A comparison of two integer ranges: decided when it holds for every pair of their values or for none

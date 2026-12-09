@@ -293,7 +293,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         // (GetType() of any object: its Type object, always a RuntimeType, never null; the call stays (a null receiver throws))
-        if (!Sccp.s_noTypeObjects && RoundFacts.Current != null && IsObjectGetType(m) && RuntimeTypeOf(m.Context) is { } rtt) return Val.Exact(rtt);
+        if (RoundFacts.Current != null && IsObjectGetType(m) && RuntimeTypeOf(m.Context) is { } rtt) return Val.Exact(rtt);
         if ((CallKind)call.Sub == CallKind.Direct)
         {
             if (Previous != null && Opaque(m) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
@@ -343,13 +343,13 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>GetType() of an object of a known exact type is that type's Type object; FullName, Name and Namespace of
     /// the Type object of a type whose name is plain (not generic, not an array, a pointer or a by-ref: the namespace,
     /// the containing types joined with '+', the name, as .NET's RuntimeType gives them) are its text. Both calls have
-    /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects; IL2NATIVE_NO_TYPE_OBJECTS=1: not).</summary>
+    /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects).</summary>
     static bool IsObjectGetType(MethodDesc m) => m.GetName() == "GetType" && m.Signature.Length == 0 && !m.Signature.IsStatic && m.OwningType.IsObject;
 
     static Val? TypeObjectCall(MethodDesc m, Val[] args)
     {
-        if (!Sccp.s_noTypeObjects && GetTypeOfConstantName(m, args) is { } named) return named;
-        if (Sccp.s_noTypeObjects || args.Length != 1 || m.Signature.Length != 0 || m.Signature.IsStatic) return null;
+        if (GetTypeOfConstantName(m, args) is { } named) return named;
+        if (args.Length != 1 || m.Signature.Length != 0 || m.Signature.IsStatic) return null;
         if (m.OwningType is not MetadataType ot) return null;
         string owner = ot.GetNamespace() + "." + ot.GetName();
         if (owner == "System.Object" && m.GetName() == "GetType" && args[0].State == Val.S.NonNull && args[0].Type is MetadataType exact && args[0].Obj == null

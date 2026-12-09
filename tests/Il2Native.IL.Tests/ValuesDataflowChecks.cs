@@ -55,15 +55,6 @@ static class ValuesDataflowChecks
         finally { ConsoleIdiom.TextOff = old; }
     }
 
-    /// <summary>A reach with Sccp's type equality fold off, and the switch put back.</summary>
-    static T WithNoTypeEquality<T>(Func<T> f)
-    {
-        bool old = Sccp.NoTypeEqualityFold;
-        Sccp.NoTypeEqualityFold = true;
-        try { return f(); }
-        finally { Sccp.NoTypeEqualityFold = old; }
-    }
-
     /// <summary>The program reached by the engine (as IL2NATIVE_DATAFLOW=1 reaches it), its check in log mode.</summary>
     static Reached Reach(string fw, string name, string source)
     {
@@ -166,8 +157,6 @@ static class ValuesDataflowChecks
         Clean(c, "766", teq);
         c.True("766 typeof(A) == typeof(B) through an argument folds: B.Boom and C.Other are not marked", !teq.Marked("B.Boom(") && !teq.Marked("C.Other(") && teq.Live("Program.Pick("));
         c.True("766 twin: Either is called with both types, both paths stay (D.NotA is live)", teq.Live("Program.Either(") && teq.Live("D.NotA("));
-        var teqOff = WithNoTypeEquality(() => Reach(fw, "v766n", Program("f766_values_type_equality.cs")));
-        c.True("766 IL2NATIVE_NO_TYPE_EQUALITY_FOLD: B.Boom is marked", teqOff.Marked("B.Boom("));
         // 767: devirtualization by exact type (ProgramFacts.Devirtualize): every Speak receiver is a Dog, so Cat.Speak is never marked
         // though Cat is constructed; Eat's receiver is a Dog or a Cat (the twin: both live); GetType().ToString() is RuntimeType's
         var dvt = Reach(fw, "v767", Program("f767_values_exact_devirt.cs"));
