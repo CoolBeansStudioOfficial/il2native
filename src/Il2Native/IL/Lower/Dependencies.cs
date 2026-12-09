@@ -785,6 +785,39 @@ public sealed partial class IlCompiler
             Add(new ConstructedNode(_ctx.CanonType.MakeArrayType()), "scanner: made arrays' template");
             Add(new ConstructedNode(_ctx.CanonType.MakePointerType().MakeArrayType()), "scanner: made pointer vectors' template");
         }
+        // (Assemblies.cs RequestArrayTypes over the reach's facts: once TypeInfo.ArrayOf is called, the arrays reflection can make (of the element
+        // types the code makes arrays of, Reflection.Emit's, the attribute types queries ask for) and each constructed delegate type's invocation-list
+        // array. IL2NATIVE_NO_SCAN_ARRAYS=1: lowering's constructions)
+        if (!s_noScanArrays && _solver != null)
+        {
+            var sums = _solver.ReachedSummaries().ToList();
+            bool arrayOf = sums.Any(sm => sm.Intrinsics.Any(im => im.GetName() == "ArrayOf" && im.OwningType is MetadataType tim && tim.GetName() == "TypeInfo"));
+            if (arrayOf)
+            {
+                var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
+                var elements = new List<TypeDesc>();
+                bool unknownAttr = false;
+                foreach (var sm in sums)
+                {
+                    elements.AddRange(sm.ArrayElementTypes); elements.AddRange(sm.EmitTypes);
+                    if (attributeType != null) elements.AddRange(sm.AttributeQueryTypes.Where(x => IsSubclassOf(x, attributeType)));
+                    unknownAttr |= sm.AttributeQueryUnknownType;
+                }
+                if (unknownAttr && attributeType != null)
+                    foreach (var o in r.Set(ReflectionSource.TypeObjects)) if (o is TypeDesc ot && IsSubclassOf(ot, attributeType)) elements.Add(ot);
+                var built = new HashSet<TypeDesc>();
+                foreach (var t in elements)
+                {
+                    if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
+                        || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any) || !built.Add(t)) continue;
+                    Add(new ConstructedNode(t.MakeArrayType()), "scanner: an array reflection can make");
+                }
+                if (!s_noDelegateLists && TryCoreMethod("System", "Delegate", "NewList") is not null)
+                    foreach (var n in r.LiveNodes)
+                        if (n is ConstructedNode { Type: var dt } && dt is not ArrayType && dt.IsDelegate && !dt.IsGenericDefinition && !dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !dt.IsCanonicalSubtype(CanonicalFormKind.Any))
+                            Add(new ConstructedNode(dt.MakeArrayType()), "scanner: a delegate type's invocation list");
+            }
+        }
         // (the marked instance methods no receiver reached, which the engine did not import but lowering lowers (their facts' Top read as
         // Bottom): their receiver unknown, so the engine reaches what their bodies call. IL2NATIVE_NO_SCAN_RECEIVERS=1: lowering asks for it)
         if (!s_noScanReceivers)
@@ -800,6 +833,7 @@ public sealed partial class IlCompiler
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
     static readonly bool s_noMergedResumes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGED_RESUMES") == "1";
+    static readonly bool s_noScanArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_ARRAYS") == "1";
     static readonly bool s_noScanReceivers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_RECEIVERS") == "1";
     static readonly bool s_noScanQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_QUERIES") == "1";
     static readonly bool s_noScanLiterals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_LITERALS") == "1";
