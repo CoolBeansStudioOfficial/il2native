@@ -29,8 +29,7 @@ namespace Il2Native.IL.Lower;
 //
 // On only with IL2NATIVE_PARALLEL (more than one worker), on the dataflow engine (the only path),
 // and never in the measuring modes that read the emitting thread (IL2NATIVE_COUNT_RC, IL2NATIVE_STATS, the rcstats mode).
-// IL2NATIVE_NO_PARALLEL_LOWERING=1: the serial loop. The test of the shift: every suite's module byte-identical with and
-// without IL2NATIVE_PARALLEL.
+// The test of the shift: every suite's module byte-identical with and without IL2NATIVE_PARALLEL.
 public sealed partial class IlCompiler
 {
     /// <summary>The wave log of the calling thread, when it lowers a method of a parallel wave (null: the serial loop).</summary>
@@ -42,10 +41,7 @@ public sealed partial class IlCompiler
     /// <summary>A function lowering fills itself (a filter): added to the module, or in a wave at its place in queue order.</summary>
     internal LowFunction OwnFunction(string name, LowSig type) => Wave is { } w ? w.OwnFunction(name, type) : Module.AddFunction(name, type);
 
-    static readonly bool s_noParallelLowering = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_LOWERING") == "1";
     static readonly bool s_waveStats = Environment.GetEnvironmentVariable("IL2NATIVE_WAVE_STATS") == "1";
-    /// <summary>IL2NATIVE_WAVE_FORCE_FALLBACK=1 (a check of the fallback path): every wave method is lowered again serially.</summary>
-    static readonly bool s_waveForceFallback = Environment.GetEnvironmentVariable("IL2NATIVE_WAVE_FORCE_FALLBACK") == "1";
     /// <summary>The most methods in one wave (a bound on the memory the plans of a wave hold at once).</summary>
     const int MaxWave = 256;
 
@@ -57,7 +53,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether this round lowers in waves (read once per round: the switches are the compile's).</summary>
     bool WavesOn()
     {
-        if (s_noParallelLowering || _flow == null || RcStats != null || CountRc.Sites != null || CountRc.On) return false;
+        if (_flow == null || RcStats != null || CountRc.Sites != null || CountRc.On) return false;
         int workers = CacheSettings.ParallelWorkers(Environment.GetEnvironmentVariable("IL2NATIVE_PARALLEL"));
         if (workers <= 1) return false;
         // (the per-key memos lowering reads are concurrent; the whole-program ones are made once here, before any wave)
@@ -252,7 +248,6 @@ public sealed partial class IlCompiler
                     try
                     {
                         item.Body ??= TakeShaped(item);
-                        if (s_waveForceFallback) throw new WaveSerialOnlyException("IL2NATIVE_WAVE_FORCE_FALLBACK");
                         BoxFromIdConstructed(item.M);
                         item.Plan ??= PlanMethod(item.M, item.Body);
                     }

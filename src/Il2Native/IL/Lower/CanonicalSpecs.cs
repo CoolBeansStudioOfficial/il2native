@@ -54,7 +54,7 @@ public sealed partial class IlCompiler
     {
         get
         {
-            if (!IlContext.CanonEnabled || s_noOpenGenerics) return false;
+            if (!IlContext.CanonEnabled) return false;
             if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) { NoteCanon(0, true); return true; }
             return s_canonKnown;
         }

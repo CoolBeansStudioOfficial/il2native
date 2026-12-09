@@ -27,9 +27,6 @@ public sealed partial class IlCompiler
         }
     }
 
-    static readonly bool s_noWrittenCheck = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_WRITTEN_CHECK") == "1";
-    static readonly bool s_noPreinitInline = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_INLINE") == "1";
-    static readonly bool s_noPreinitFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_FACTS") == "1";
     static readonly bool s_preinitStats = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_STATS") == "1";
 
     readonly Dictionary<TypeDesc, TypeResult?> _preInfo = new();
@@ -44,7 +41,6 @@ public sealed partial class IlCompiler
     readonly Dictionary<PObj, Blob> _preBlobs = new(ReferenceEqualityComparer.Instance);
     readonly HashSet<PObj> _preArena = new(ReferenceEqualityComparer.Instance);
     readonly Dictionary<PObj, IAddress> _preArenaAddr = new(ReferenceEqualityComparer.Instance);
-    static readonly bool s_noArenaData = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_ARENA_DATA") == "1";
     /// <summary>The words before a cycle-capable object's header (Runtime.cs ArenaPrefix: 40 with threads, else 32).</summary>
     static int PreArenaPrefix => Il2Native.IL.Ir.Constants.Threads ? 40 : 32;
     sealed class OffsetAddress(IAddress b, int k) : IAddress { public int Address => b.Address + k; public bool Immortal => true; }
@@ -102,8 +98,8 @@ public sealed partial class IlCompiler
         // (an object a static holds, replaced by code that runs later, would stay as data after .NET frees it: a leak by the
         // bar. So only a type none of whose reference statics lowered code writes is preinitialized: the round before's
         // facts know (none in round 0, which is never the last of several; the constructor, not lowered when preinitialized, is no
-        // writer. IL2NATIVE_NO_PREINIT_WRITTEN_CHECK=1: off)
-        if (why == null && !s_noWrittenCheck)
+        // writer)
+        if (why == null)
         {
             var prev = Facts.Previous;
             if (prev != null)
@@ -125,9 +121,8 @@ public sealed partial class IlCompiler
                         // (made in data with the arena's words before its header, as a member's block starts: the tag of no side words and
                         // zeros (no arena, no slot bits), its count the immortal one, so it never joins an arena; refusing it made the engine
                         // resume and the whole program lower again (Array.Empty<object>'s array, List<object>'s empty array: 46 of 146
-                        // programs in f1-f3). IL2NATIVE_NO_PREINIT_ARENA_DATA=1: refused)
-                        if (!s_noArenaData) { _preArena.Add(o); continue; }
-                        why = "an object of the cycle-capable type " + ot; break;
+                        // programs in f1-f3)
+                        _preArena.Add(o); continue;
                     }
                 }
         }
@@ -146,9 +141,8 @@ public sealed partial class IlCompiler
             {
                 case PCls c:
                     Constructed(c.Type);
-                    if (!s_noPreinitFacts)
-                        foreach (var (f, v) in c.F)
-                            if (RoundFacts.FieldTracked(f) && PreMgr.ValOf(v, f.FieldType) is { } fv) Facts.NotePreinitStore(f, fv);
+                    foreach (var (f, v) in c.F)
+                        if (RoundFacts.FieldTracked(f) && PreMgr.ValOf(v, f.FieldType) is { } fv) Facts.NotePreinitStore(f, fv);
                     break;
                 case PArr a: Constructed(a.Type); break;
                 case PBox b: Boxed(b.Type); break;

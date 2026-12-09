@@ -132,7 +132,7 @@ public sealed partial class IlCompiler : IReachHost
         {
             // (set around the inliner only: a closure left in the thread static held this whole compiler, and with it the round's
             // lowering, through the next round's reach and solve (f449: ~0.3 GB more live per round))
-            Inline.PreinitedType = s_noPreinitInline ? null : t => Preinit(t) != null;
+            Inline.PreinitedType = t => Preinit(t) != null;
             try
             {
                 for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)

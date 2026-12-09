@@ -13,18 +13,17 @@ namespace Il2Native.IL.Lower;
 /// cannot be made at run time. Each such definition (FlowSolver.OpenDefs) is therefore instantiated here over the reference types that name it:
 /// an instance of it is made when one of its interfaces or its base is an instance the program names (the request's service type: a `typeof` or a
 /// type argument of the code that asks), with the argument that instance has. A request for a service type the program never names finds no
-/// instance, as before. Value-type arguments are never made. IL2NATIVE_NO_OPEN_GENERICS=1: none.
+/// instance, as before. Value-type arguments are never made.
 /// </summary>
 public sealed partial class IlCompiler
 {
     static readonly bool s_canonical = IlContext.CanonEnabled;
     static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1";
-    static readonly bool s_noOpenGenerics = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_GENERICS") == "1";
 
     List<TypeDesc> OpenGenericInstances()
     {
         var made = new List<TypeDesc>();
-        if (s_noOpenGenerics || Facts.Flow.OpenDefs.Count == 0 && !Facts.Flow.OpenUnknownDef) return made;
+        if (Facts.Flow.OpenDefs.Count == 0 && !Facts.Flow.OpenUnknownDef) return made;
         var defs = new HashSet<TypeDesc>(Facts.Flow.OpenDefs);
         if (Facts.Flow.OpenUnknownDef) foreach (var t in Facts.TypeObjects) if (t is MetadataType { IsGenericDefinition: true, IsInterface: false, IsValueType: false }) defs.Add(t);
         // (the generic instances the program names, and the reference types that are their arguments)
@@ -123,8 +122,6 @@ public sealed partial class IlCompiler
         return made;
     }
 
-    static readonly bool s_noOpenUnknownMethods = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_UNKNOWN_METHODS") == "1";
-
     /// <summary>Each generic method definition a MakeGenericMethod call may be made on over arguments the analysis cannot follow, instantiated over __Canon (up to three
     /// arguments): the one body every reference-type instantiation shares, its type context passed in the context global (Boundary/DynTypes.cs MethodContext).</summary>
     List<MethodDesc> OpenGenericMethodInstances()
@@ -133,7 +130,7 @@ public sealed partial class IlCompiler
         if (!CanonActive || Facts.Flow.OpenMethodDefs.Count == 0 && !Facts.Flow.OpenUnknownMethod) return made;
         var defs = new HashSet<MethodDesc>(Facts.Flow.OpenMethodDefs);
         // (a MethodInfo the flow cannot follow comes from a record: the generic methods the records list)
-        if (Facts.Flow.OpenUnknownMethod && !s_noOpenUnknownMethods)
+        if (Facts.Flow.OpenUnknownMethod)
             foreach (var members in _typeMembers.Values) foreach (var r in members.Methods) if (r.Method.IsGenericMethodDefinition && CanonConstraintsOk(r.Method)) defs.Add(r.Method);
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
@@ -190,8 +187,6 @@ public sealed partial class IlCompiler
     List<MethodDesc> QueryableCounterparts()
     {
         var made = new List<MethodDesc>();
-        // (IL2NATIVE_NO_QUERYABLE_COUNTERPARTS=1: none, the reflection of the rewriter then runs over the shared canonical instances alone)
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_QUERYABLE_COUNTERPARTS") == "1") return made;
         var seen = new HashSet<MethodDesc>();
         foreach (var m in _functions.Keys.ToList())
         {
