@@ -35,7 +35,7 @@ public sealed partial class IlCompiler
         {
             if (_staticLocalComponents != null) return _staticLocalComponents;
             var local = new HashSet<int>();
-            if (ThreadBuild && !NoStaticLocalGroups && !s_noLocalGroups && Solution is { } sol && Groups.Any)
+            if (ThreadBuild && !NoStaticLocalGroups && Solution is { } sol && Groups.Any)
             {
                 var esc = sol.ThreadEscape;
                 var shared = new HashSet<int>();

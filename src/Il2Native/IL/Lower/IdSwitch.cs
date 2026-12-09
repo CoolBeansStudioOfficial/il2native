@@ -18,17 +18,8 @@ namespace Il2Native.IL.Lower;
 // does; an id no case owns, and any id outside the table, falls through past the switch to what follows, as past the
 // chain. A short chain stays a chain (a table must not cost small programs), and so does a sparse one (the table's
 // size is its span) unless it is long (256 ranges or more: then the table, whatever its span, up to V8's limit).
-// IL2NATIVE_NO_ID_SWITCH=1: always the chain; IL2NATIVE_ID_SWITCH_ALWAYS=1: the table wherever it fits.
 public sealed partial class IlCompiler
 {
-    static readonly bool s_noIdSwitch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ID_SWITCH") == "1";
-    /// <summary>IL2NATIVE_ID_SWITCH_BREAK=1 (SPEC 7 twin, the rule broken): the table's ids are not taken relative to its
-    /// lowest, so each id branches to the case of the id that many above it (t684 fails).</summary>
-    static readonly bool s_idSwitchBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ID_SWITCH_BREAK") == "1";
-    /// <summary>IL2NATIVE_ID_SWITCH_ALWAYS=1: the table for every switch the size limit allows (a check that the small
-    /// programs' switches mean the same as tables; not a default).</summary>
-    static readonly bool s_idSwitchAlways = Environment.GetEnvironmentVariable("IL2NATIVE_ID_SWITCH_ALWAYS") == "1";
-
     /// <summary>A table is used from this many id ranges in all (fewer: the chain, at most this many compares).</summary>
     const int IdSwitchMinRanges = 6;
     /// <summary>... and while its span is at most this many entries per range (a sparse switch keeps the chain).</summary>
@@ -50,7 +41,7 @@ public sealed partial class IlCompiler
         // the first case that lists an id owns it
         var owner = new Dictionary<int, int>();
         for (int k = 0; k < cases.Count; k++) foreach (var id in cases[k].Ids) owner.TryAdd(id, k);
-        bool table = owner.Count > 0 && (force ?? !s_noIdSwitch) && IdSwitchWorth(owner.Keys, cases, out int ranges, out long span, maxTargets, force == true);
+        bool table = owner.Count > 0 && (force ?? true) &&IdSwitchWorth(owner.Keys, cases, out int ranges, out long span, maxTargets, force == true);
         if (s_idSwitchTrace)
         {
             IdSwitchRanges(cases, out ranges); span = owner.Count == 0 ? 0 : (long)MaxOf(owner.Keys) - MinOf(owner.Keys) + 1;
@@ -69,7 +60,7 @@ public sealed partial class IlCompiler
         Array.Fill(targets, dflt);
         foreach (var (id, k) in owner) targets[id - lo] = labels[k];
         // (unsigned: an id below lo wraps past the table, to the default)
-        e.Get(tid); if (lo != 0 && !s_idSwitchBreak) { e.I32(lo); e.Op(LOp.I32Sub); }
+        e.Get(tid); if (lo != 0) { e.I32(lo); e.Op(LOp.I32Sub); }
         e.BrTable(targets, dflt);
         // (a case that owns no id keeps its body, unreached, so what it calls is still asked for; after each body a trap,
         // dead when the body leaves as it must, so one that fell through would trap rather than run the next case's body)
@@ -87,7 +78,7 @@ public sealed partial class IlCompiler
         IdSwitchRanges(cases, out ranges);
         span = (long)MaxOf(owned) - MinOf(owned) + 1;
         if (span > maxTargets) return false;
-        return always || s_idSwitchAlways || ranges >= IdSwitchMinRanges && (span <= (long)IdSwitchSpanPerRange * ranges || ranges >= IdSwitchLongRanges);
+        return always || ranges >= IdSwitchMinRanges && (span <= (long)IdSwitchSpanPerRange * ranges || ranges >= IdSwitchLongRanges);
     }
 
     /// <summary>The chain's tests: the ranges of consecutive ids EmitIdTest compares, over every case.</summary>

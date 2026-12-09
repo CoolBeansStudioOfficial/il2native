@@ -63,20 +63,17 @@ public sealed partial class IlCompiler
     internal LowFunction ArenaPinFn => ArenaRt("ArenaPin");
     /// <summary>A static readonly array of objects that can be on a cycle: its elements, as stored, are pinned too.</summary>
     internal bool PinsStaticElements(FieldDesc f) =>
-        !NoPinElements && !s_noStaticPin && f.IsInitOnly && Groups.Any && f.FieldType is ArrayType { IsSzArray: true } at && Kinds.Of(at.ElementType) == VK.Ref && Groups.AddressStoreMayLink(at.ElementType);
+        f.IsInitOnly && Groups.Any && f.FieldType is ArrayType { IsSzArray: true } at && Kinds.Of(at.ElementType) == VK.Ref && Groups.AddressStoreMayLink(at.ElementType);
     internal LowFunction ArenaPinElementsFn => ArenaRt("ArenaPinElements");
-    /// <summary>IL2NATIVE_NO_PIN_ELEMENTS=1: a static readonly array's elements join groups as any.</summary>
-    internal static readonly bool NoPinElements = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PIN_ELEMENTS") == "1";
     /// <summary>A store into a container the analysis proved fresh (StoreKind.Fresh): a plain counted store while the
     /// container is a plain object, else the general link (Rt.ArenaLinkFresh, ArenaUnlinkFresh).</summary>
     internal LowFunction ArenaLinkFreshFn => ArenaRt("ArenaLinkFresh");
     internal LowFunction ArenaUnlinkFreshFn => ArenaRt("ArenaUnlinkFresh");
 
     /// <summary>A store into this static pins its object (Rt.ArenaPin): a static readonly field that can hold a
-    /// cycle-capable type. IL2NATIVE_NO_STATIC_PIN=1: never (such an object joins groups as any).</summary>
+    /// cycle-capable type.</summary>
     internal bool PinsStatic(FieldDesc f) =>
-        !s_noStaticPin && f.IsInitOnly && Kinds.Of(f.FieldType) == VK.Ref && Groups.Any && Groups.AddressStoreMayLink(f.FieldType);
-    static readonly bool s_noStaticPin = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_PIN") == "1";
+        f.IsInitOnly && Kinds.Of(f.FieldType) == VK.Ref && Groups.Any && Groups.AddressStoreMayLink(f.FieldType);
 
     LowFunction? _linkAt, _unlinkAt, _sccOfFn, _localTypeFn, _finTypeFn, _slotsFn, _clearDisp, _finDisp, _freeDisp, _visitDisp, _isSlotDisp, _weakAnyFn, _weakDyingFn;
 
@@ -274,11 +271,6 @@ public sealed partial class IlCompiler
         });
     }
 
-    static readonly bool s_noLocalGroups = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCAL_GROUPS") == "1";
-    /// <summary>IL2NATIVE_LOCAL_GROUPS_BREAK=1 (SPEC 7 twin): every cycle component taken as local to one thread, the
-    /// shared ones too (their groups take no lock).</summary>
-    static readonly bool s_localGroupsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_LOCAL_GROUPS_BREAK") == "1";
-
     /// <summary>The components (Rt.SccOf numbers) of cycle-capable types none of whose types may be reached by two threads (thread escape,
     /// by the types' site tokens): the arenas of such a component are made of objects one thread alone touches, so their stripe is
     /// LocalStripe and no lock is taken for them (GroupLocks.cs). The component is all of its types' answer: its arenas are made of
@@ -286,7 +278,7 @@ public sealed partial class IlCompiler
     HashSet<int> LocalGroupComponents(IGroupFacts g, List<TypeDesc> cycle)
     {
         var local = new HashSet<int>();
-        if (!ThreadBuild || s_noLocalGroups || Solution is not { } sol) return local;
+        if (!ThreadBuild || Solution is not { } sol) return local;
         var esc = sol.ThreadEscape;
         var shared = new HashSet<int>();
         bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREADS_TRACE") == "1";
@@ -296,7 +288,7 @@ public sealed partial class IlCompiler
                 local.Add(n);
                 if (esc.MayShare(null, t)) { shared.Add(n); if (trace) Console.Error.WriteLine($"threads: the group {n} is shared: {t}"); }
             }
-        if (!s_localGroupsBreak) local.ExceptWith(shared);
+        local.ExceptWith(shared);
         if (trace) Console.Error.WriteLine($"threads: {local.Count} of {local.Count + shared.Count} cycle components local to one thread: " + string.Join(", ", cycle.Where(t => local.Contains(g.SccOf(t))).Take(20)));
         foreach (var t in cycle) esc.NoteGroupLocal(t, local.Contains(g.SccOf(t)));
         VerifyStaticLocal(local, cycle);
@@ -360,30 +352,26 @@ public sealed partial class IlCompiler
 
     /// <summary>A struct some reference of which a copy of it can store into an Inside slot (the struct is in a class's
     /// Inside field, an array's Inside elements, wherever it is copied to): its stores go through arena.link at, leaf
-    /// by leaf. IL2NATIVE_NO_STRUCT_LINKS=1: never (a cycle through a struct is not collected).</summary>
+    /// by leaf.</summary>
     internal bool LinksLeaves(TypeDesc st)
     {
-        if (s_noStructLinks || !Groups.Any || Kinds.Of(st) != VK.Struct || !Kinds.Counted(st)) return false;
+        if (!Groups.Any || Kinds.Of(st) != VK.Struct || !Kinds.Counted(st)) return false;
         if (_linksLeaves.TryGetValue(st, out var r)) return r;
         r = ReferenceLeaves(st).Any(l => Groups.AddressStoreMayLink(l.Type));
         return _linksLeaves[st] = r;
     }
-    static readonly bool s_noStructLinks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STRUCT_LINKS") == "1";
-
     /// <summary>(dst, src): a struct copied over another in place, each reference stored as a store through its
     /// address (counted, linked at its slot, the old one unlinked), then the bytes.</summary>
     internal LowFunction CopyAssignFn(TypeDesc st) => LinkedStructFn("rt.copy_assign_linked ", st, true);
     /// <summary>(dst): a struct's references let go as stores of null through their addresses, then its bytes zeroed.</summary>
     internal LowFunction ClearLinkedFn(TypeDesc st) => LinkedStructFn("rt.clear_linked ", st, false);
 
-    static readonly bool s_noLocalStructLinks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCAL_STRUCT_LINKS") == "1";
-
     /// <summary>Every reference a struct holds (and its nested structs') is of a kind no other thread can reach (thread escape, by the field's
     /// key), and the struct sits in no slot another thread can reach: a copy of it into a linked place needs no place lock nor store region,
-    /// the unthreaded copy is right. IL2NATIVE_NO_LOCAL_STRUCT_LINKS=1: never.</summary>
+    /// the unthreaded copy is right.</summary>
     bool LeavesLocal(TypeDesc st)
     {
-        if (!ThreadBuild || s_noLocalStructLinks || Solution is not { } sol) return false;
+        if (!ThreadBuild || Solution is not { } sol) return false;
         var esc = sol.ThreadEscape;
         if (esc.StructMayBeShared(st)) return false;
         bool ok = true;
@@ -722,9 +710,8 @@ public sealed partial class IlCompiler
         pre.Finish();
         // (where the allocating code names the type, which of the two it is is known here: its call goes straight to
         // the one, AllocObjectArena or the plain allocation without the question, as the operation-tree front end did.
-        // Not in a counting build, whose counters are AllocObject's own; IL2NATIVE_NO_ALLOC_REDIRECT=1: the question at
-        // every allocation)
-        if (CountObjects || RcStats != null || s_noAllocRedirect) return;
+        // Not in a counting build, whose counters are AllocObject's own)
+        if (CountObjects || RcStats != null) return;
         _plainAlloc = plain;
         var arena = ArenaRt("AllocObjectArena");
         var g = Groups;
@@ -736,7 +723,6 @@ public sealed partial class IlCompiler
                     n.X = g.SccOf(_types[t.Id]) != 0 ? arena : plain;
         }
     }
-    static readonly bool s_noAllocRedirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_REDIRECT") == "1";
 
     readonly Dictionary<MethodDesc, LowFunction> _countInner = new();
 }
