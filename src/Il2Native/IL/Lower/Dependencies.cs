@@ -184,7 +184,7 @@ public sealed partial class IlCompiler
                 // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
                 foreach (var name in new[] { "Hold", "HoldFrom", "Take" }) Helper(sink, "Il2Native.Runtime", "Rt+ReturnKeepers", name, "the plan's keepers");
                 break;
-            case ConstructedNode { Type: ArrayType { IsSzArray: true } ua } when !s_noScanDynTypes && ua.ElementType == ua.Context.UniversalCanonType:
+            case ConstructedNode { Type: ArrayType { IsSzArray: true } ua } when ua.ElementType == ua.Context.UniversalCanonType:
                 // (the universal array is constructed: its run time, UniversalArrays.cs UnivArrayConstructed)
                 foreach (var name in s_univArrayHelpers) Helper(sink, "Il2Native.Runtime", "DynTypes", name, "the universal array's run time");
                 break;
@@ -223,11 +223,11 @@ public sealed partial class IlCompiler
     /// its body cannot run, as the engine reads it (RoundFacts.ArgCore: `this` Top; its fields Top), though lowering's view reads those Top as
     /// Bottom and would lower its calls, which the engine never marked. Constructions outside the engine's are lowering's misses, which
     /// resume it (or fail the compile when the resumes run out), so the final round's set is whole. Not a canonical template's (made types
-    /// run its code), nor a value type's, an interface's or the core's base classes'. IL2NATIVE_NO_UNMADE_TRAP=1: lowered.</summary>
+    /// run its code), nor a value type's, an interface's or the core's base classes'.</summary>
     internal bool NeverMade(MethodDesc m)
     {
         if (s_unmadeTrace != null && m.ToString()!.Contains(s_unmadeTrace)) Console.Error.WriteLine($"unmade0 {m} flow {_flow != null}");
-        if (s_noUnmadeTrap || _flow == null || m.Signature.IsStatic || m.OwningType is not MetadataType owner || owner.IsValueType || owner.IsInterface
+        if (_flow == null || m.Signature.IsStatic || m.OwningType is not MetadataType owner || owner.IsValueType || owner.IsInterface
             || owner.IsCanonicalSubtype(CanonicalFormKind.Any) || owner.IsDelegate || owner.IsString || owner.IsArray
             || owner.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)
             || owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String")
@@ -239,13 +239,10 @@ public sealed partial class IlCompiler
         return true;
     }
     static readonly string? s_unmadeTrace = Environment.GetEnvironmentVariable("IL2NATIVE_UNMADE_TRACE") is { Length: > 0 } ut ? ut : null;
-    static readonly bool s_noUnmadeTrap = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNMADE_TRAP") == "1";
 
     /// <summary>Off until core's half is in (every way in contributes `this`, Result.NoReceiver): read from the cell alone it is
     /// unsound, a method reached by reflection, a thunk or canonical code having its `this` Top (7,530 traps, 40 more failures
     /// in the default suite). IL2NATIVE_DATAFLOW_NORECEIVER=1 turns it on.</summary>
-    // (IL2NATIVE_NO_GETTYPE_NEED=1: object.GetType() declares no Type.FromId need, ShapeNeeds)
-    static readonly bool s_noGetTypeNeed = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GETTYPE_NEED") == "1";
     static readonly bool s_noReceiverTrap = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_NORECEIVER") == "1";
 
     /// <summary>The body of a method no receiver reaches: unreachable, and with IL2NATIVE_DATAFLOW_CHECK=1 a report first
@@ -288,12 +285,10 @@ public sealed partial class IlCompiler
     {
         if (Groups.Any) yield return new KeyNode(PlanGroups);
         if (Il2Native.IL.Memory.Pipeline.Planned) yield return new KeyNode(PlanKeepers);
-        // (the plan has part pairs: Parts.cs's runtime. IL2NATIVE_NO_SCAN_PARTS=1: lowering asks for it)
-        if (!s_noScanParts && Groups.AnyParts) yield return new KeyNode(PlanParts);
+        // (the plan has part pairs: Parts.cs's runtime)
+        if (Groups.AnyParts) yield return new KeyNode(PlanParts);
     }
     internal const string PlanParts = "plan: parts";
-    static readonly bool s_noScanParts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_PARTS") == "1";
-    static readonly bool s_noScanFrameObjects = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_FRAME_OBJECTS") == "1";
 
     /// <summary>The entry of the program the engine reaches (its host's), for the main export's needs.</summary>
     MethodDesc? _flowEntry;
@@ -340,8 +335,8 @@ public sealed partial class IlCompiler
             foreach (var n in bl.Code)
             {
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
-                // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate. IL2NATIVE_NO_SCAN_DELEGATE_NULL=1: not declared)
-                if (n.Op == Il2Native.IL.Ir.Opc.NewObj && !s_noScanDelegateNull && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2
+                // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate)
+                if (n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2
                     && n.A[1].Op == Il2Native.IL.Ir.Opc.LdFtn && n.A[1].X is MethodDesc { Signature.IsStatic: false } dfm && n.A[0].Kind == Il2Native.IL.Ir.VK.Ref
                     && !IsOpenInstanceDelegate(dfm, dctor.OwningType) && _ctx.SystemModule.GetType("System"u8, "ArgumentException"u8, throwIfNotFound: false) is DefType ae
                     && ae.GetMethods().FirstOrDefault(x => x.IsConstructor && x.Signature.Length == 1 && x.Signature[0].IsString) is { } aec && seen.Add(new RuntimeHelperNode(aec)))
@@ -369,12 +364,12 @@ public sealed partial class IlCompiler
                         break;
                     case Il2Native.IL.Ir.Opc.NewArr:
                         H("Il2Native.Runtime", "Rt", "AllocArray", "newarr");
-                        // (the plan may put the object in the frame: FunctionLowering.Plan.cs AllocFrame. IL2NATIVE_NO_SCAN_FRAME_OBJECTS=1: not declared)
-                        if (!s_noScanFrameObjects) H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
+                        // (the plan may put the object in the frame: FunctionLowering.Plan.cs AllocFrame)
+                        H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
                         break;
                     case Il2Native.IL.Ir.Opc.NewObj or Il2Native.IL.Ir.Opc.Box:
                         H("Il2Native.Runtime", "Rt", "AllocObject", "allocation");
-                        if (!s_noScanFrameObjects) H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
+                        H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
                         break;
                     case Il2Native.IL.Ir.Opc.TypeOf:
                         H("System", "Type", "FromId", "typeof");
@@ -383,7 +378,7 @@ public sealed partial class IlCompiler
                     // call gives; undeclared, the first lowering lowered FromId and RuntimeType's names outside the fixed point, with no
                     // facts, and the types that code constructs (CultureNotFoundException from a culture-aware StartsWith) stayed roots
                     // of every later resume: Console.WriteLine(42) kept the whole custom number formatter)
-                    case Il2Native.IL.Ir.Opc.Call when !s_noGetTypeNeed && n.X is MethodDesc { Signature.IsStatic: false, Signature.Length: 0 } gm && gm.OwningType.IsObject && gm.GetName() == "GetType":
+                    case Il2Native.IL.Ir.Opc.Call when n.X is MethodDesc { Signature.IsStatic: false, Signature.Length: 0 } gm && gm.OwningType.IsObject && gm.GetName() == "GetType":
                         H("System", "Type", "FromId", "GetType");
                         break;
                     case Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.UnboxAny or Il2Native.IL.Ir.Opc.Unbox:
@@ -410,10 +405,6 @@ public sealed partial class IlCompiler
         return r;
     }
 
-    static readonly bool s_noScanDelegateNull = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DELEGATE_NULL") == "1";
-    static readonly bool s_noLoweredConstructed = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOWERED_CONSTRUCTED") == "1";
-    static readonly bool s_noLateWithBoxes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LATE_WITH_BOXES") == "1";
-    static readonly bool s_noRefusedResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFUSED_PREINIT_RESUME") == "1";
 
     /// <summary>The static constructors of the types the engine's host answered as preinitialized and the preinit manager
     /// refused since, which the engine has not marked; sorted by name (lowering's refusals may come from parallel waves).</summary>
@@ -458,19 +449,15 @@ public sealed partial class IlCompiler
         if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
         src.Facets.Add(new ShapeFacet(x));
         var sources = new List<IDependencySource> { src, new LoweringNeedsSource(x) };
-        // (reflection's sources and facet: what reflection asks of a type is part of the fixed point lowering reads;
-        // IL2NATIVE_NO_DATAFLOW_REFLECTION=1: not)
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATAFLOW_REFLECTION") != "1")
-        {
-            var rf = new ReflectionSource(h, h.TypeSystem);
-            src.Facets.Add(rf);
-            sources.AddRange(rf.Sources);
-        }
+        // (reflection's sources and facet: what reflection asks of a type is part of the fixed point lowering reads)
+        var rf = new ReflectionSource(h, h.TypeSystem);
+        src.Facets.Add(rf);
+        sources.AddRange(rf.Sources);
         // (the single-threaded build is compiled again as the threaded one once Threads.SpawnCore is reached: the engine stops when
         // it marks it rather than at the solve after it; so for the features, Threads.cs EarlyStop)
         o.OnMarked = EarlyStop();
         // (the batch's imports on several threads, their results applied in node-id order as before: the fixed point and the module do not
-        // depend on it; IL2NATIVE_ENGINE_WORKERS=n that many, IL2NATIVE_NO_ENGINE_WORKERS=1: one after the other)
+        // depend on it; IL2NATIVE_ENGINE_WORKERS=n that many)
         o.Executor = EngineExecutor();
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
@@ -549,24 +536,15 @@ public sealed partial class IlCompiler
                 // (a type the engine took as preinitialized that lowering's checks refused (Lower/Preinit/Emit.cs: a cycle-capable
                 // object, a written reference static) keeps its constructor, which writes its statics: the engine resumes from the
                 // constructors, so that no fact reads them as unwritten defaults (c205: Array.Empty<Node>() lowered as null).
-                // IL2NATIVE_NO_REFUSED_PREINIT_RESUME=1: not)
                 // (the refused constructors go into one resume with what the rest of this lowering asks below (its boxes from type
                 // ids, its constructions, its helpers, its late imports), rather than a resume of their own and a whole lowering
-                // more only to find those again: f110 lowered three times, now twice. IL2NATIVE_NO_MERGED_RESUMES=1: a resume
-                // of their own, as before)
+                // more only to find those again: f110 lowered three times, now twice.)
                 int mergedMarked = e.NodeCount;
                 string? mergedWhy = null;
-                if (!s_noRefusedResume && resume - discCount < MaxResumes && RefusedCctors(x, r) is { Count: > 0 } refused)
+                if (resume - discCount < MaxResumes && RefusedCctors(x, r) is { Count: > 0 } refused)
                 {
-                    int marked = e.NodeCount;
                     foreach (var cc in refused) e.Root(new MethodNode(cc), "lowering: preinit refused");
-                    if (s_noMergedResumes)
-                    {
-                        r = e.Run();
-                        if (trace) Report($"resume {resume + 1} (preinit refused: {refused.Count} types)");
-                        if (e.NodeCount != marked) continue;
-                    }
-                    else mergedWhy = $"preinit refused: {refused.Count} types";
+                    mergedWhy = $"preinit refused: {refused.Count} types";
                 }
                 // (the box-from-id round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
                 // nothing constructed are constructed, and are roots below)
@@ -578,11 +556,11 @@ public sealed partial class IlCompiler
                 // (a type lowering constructed that the fixed point did not mark is a root of the same resume, so that the engine
                 // and the solve see its objects: a universal template (UniversalLowering.cs NoteUniversalTemplate, c660), the arrays
                 // reflection makes (Assemblies.cs RequestArrayTypes: Array.CreateInstance(typeof(IPlugin), n), f174), the other
-                // Request* rounds' types. IL2NATIVE_NO_LOWERED_CONSTRUCTED=1: universal templates only)
+                // Request* rounds' types)
                 var univMade = new List<TypeDesc>();
                 var univSeen = new HashSet<TypeDesc>();
                 foreach (var (mn0, _, _, _) in c.FlowMisses)
-                    if (mn0 is ConstructedNode { Type: var ut } && (!s_noLoweredConstructed || Il2Native.IL.Types.IlContext.IsUniversalTemplate(ut)) && univSeen.Add(ut)) univMade.Add(ut);
+                    if (mn0 is ConstructedNode { Type: var ut } && univSeen.Add(ut)) univMade.Add(ut);
                 if (trace) foreach (var (mn0, by, what, _) in c.FlowMisses) Report($"  lowering miss: {mn0} <- {by} {what}");
                 univMade.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
                 // (IL2NATIVE_DATAFLOW_MISSES=file: each lowered construction with the request that made it, for the scanner work)
@@ -591,15 +569,12 @@ public sealed partial class IlCompiler
                 // (a core method the generated code calls with arguments no seen call gives (IlCompiler.CoreCalled: a dynamic argument
                 // thunk's typeCode into Delegate.DynamicValueArgument) is a root of the same resume, so that the engine takes its
                 // arguments for any (f138: WidenedPrimitive's return folded to null from the seen calls' arguments, and the
-                // ArgumentException after it lowered as unreachable). IL2NATIVE_NO_HELPER_MISS_RESUME=1: not)
+                // ArgumentException after it lowered as unreachable))
                 var helpers = new List<MethodDesc>();
-                if (!s_noHelperMissResume)
-                {
-                    var helperSeen = new HashSet<MethodDesc>();
-                    foreach (var (mn0, _, _, _) in c.FlowMisses)
-                        if (mn0 is RuntimeHelperNode { Helper: var hm } && helperSeen.Add(hm)) helpers.Add(hm);
-                    helpers.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
-                }
+                var helperSeen = new HashSet<MethodDesc>();
+                foreach (var (mn0, _, _, _) in c.FlowMisses)
+                    if (mn0 is RuntimeHelperNode { Helper: var hm } && helperSeen.Add(hm)) helpers.Add(hm);
+                helpers.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
                 if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && resume - discCount < MaxResumes)
                 {
                     var boxSeeds = c.BoxFromIdSeeds ?? [];
@@ -615,8 +590,8 @@ public sealed partial class IlCompiler
                     }
                     // (this lowering's late imports are roots of the same resume: the next lowering is a fresh compiler, which would
                     // import them late again, one resume each (f125: three box resumes, each dropping ~3,200 late methods, left none
-                    // for the late step). IL2NATIVE_NO_LATE_WITH_BOXES=1: not)
-                    if (!s_noLateWithBoxes && c._solver?.NeedsAnotherRound == true)
+                    // for the late step))
+                    if (c._solver?.NeedsAnotherRound == true)
                         foreach (var m in c._solver.LateMethods) { var mn = new MethodNode(m); if (!r.IsMarked(mn)) newLive = true; e.Root(mn, "lowering: late import"); }
                     if (mergedWhy != null)
                     {
@@ -693,21 +668,21 @@ public sealed partial class IlCompiler
     /// <summary>The scanner's rules over whole-program facts (2.4, lowering once): the nodes lowering's round steps will ask for that the fixed
     /// point has not marked, from the facts ReachPhase made of it. The made-types runtime: once shared code can serve instances made at run
     /// time (CanonActive), RequestDynTypes and UnivArrayConstructed's DynTypes entry points and template arrays (37 of 102 programs in f1 asked
-    /// for them after the reach). IL2NATIVE_NO_SCAN_DYNTYPES=1: not.</summary>
+    /// for them after the reach).</summary>
     internal List<(DepNode, string)> ScanRoots(Result r)
     {
         var roots = new List<(DepNode, string)>();
         void Add(DepNode n, string why) { if (!r.IsMarked(n)) roots.Add((n, why)); }
         // (the reflection facts as lowering's request loop reads them, from the solved type sets: MakeGenericType's definitions)
         List<MemberQuery>? queries = null;
-        if (!s_noScanDynTypes && Solution != null) { if (!s_noPremerge) PremergeFlags(); queries = ResolveMemberQueries(); }
+        if (Solution != null) { if (!s_noPremerge) PremergeFlags(); queries = ResolveMemberQueries(); }
         // (the members a library that needs unreferenced code finds by a name it or the program holds as a string literal, on the framework
         // types the program constructs or names (MemberRecords.LiteralNames, the record's rule): reflected by name, so the engine marks their
-        // bodies and thunks as it does any named query's. IL2NATIVE_NO_SCAN_LITERALS=1: lowering's records ask for them)
+        // bodies and thunks as it does any named query's)
         // (lowering's own flow facts grow as it merges the methods it lowers: the scan resolves the flows of every method the reach imported)
         FlowSolver? scanFlow = null;
         List<MemberQuery>? scanQueries = null;
-        if (!s_noScanLiterals && queries != null && _solver != null)
+        if (queries != null && _solver != null)
         {
             scanFlow = new FlowSolver();
             var indirect = new HashSet<MethodDesc>();
@@ -723,13 +698,12 @@ public sealed partial class IlCompiler
             }
             scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
             // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
-            if (!s_noScanQueries)
-                foreach (var q in scanQueries.Distinct())
-                {
-                    if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
-                    int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
-                    Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "scanner: a query the records answer");
-                }
+            foreach (var q in scanQueries.Distinct())
+            {
+                if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
+                int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
+                Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "scanner: a query the records answer");
+            }
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: queries {scanQueries?.Count} sinks {scanFlow?.UnknownUnnamedSinks.Count}");
         if (scanFlow != null && scanQueries != null && LiteralNames(scanFlow.UnknownUnnamedSinks) is { } lit)
@@ -751,34 +725,27 @@ public sealed partial class IlCompiler
             }
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {CanonActive} enabled {Il2Native.IL.Types.IlContext.CanonEnabled} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()} makes solution {Solution != null}");
-        if (!s_noScanDynTypes && CanonActive)
+        if (CanonActive)
         {
             foreach (var name in s_dynTypesHelpers) if (HelperMethod("Il2Native.Runtime", "DynTypes", name) is { } hm) Add(new RuntimeHelperNode(hm), "scanner: made types' runtime");
             Add(new ConstructedNode(_ctx.CanonType.MakeArrayType()), "scanner: made arrays' template");
             Add(new ConstructedNode(_ctx.CanonType.MakePointerType().MakeArrayType()), "scanner: made pointer vectors' template");
         }
         // (the marked instance methods no receiver reached, which the engine did not import but lowering lowers (their facts' Top read as
-        // Bottom): their receiver unknown, so the engine reaches what their bodies call. IL2NATIVE_NO_SCAN_RECEIVERS=1: lowering asks for it)
-        if (!s_noScanReceivers)
-            foreach (var n in r.LiveNodes)
+        // Bottom): their receiver unknown, so the engine reaches what their bodies call)
+        foreach (var n in r.LiveNodes)
                 if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
                     roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
-        if (!s_noScanDynTypes && Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
+        if (Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
         return roots;
     }
 
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
-    static readonly bool s_noMergedResumes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGED_RESUMES") == "1";
-    static readonly bool s_noScanReceivers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_RECEIVERS") == "1";
-    static readonly bool s_noScanQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_QUERIES") == "1";
-    static readonly bool s_noScanLiterals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_LITERALS") == "1";
-    static readonly bool s_noScanDynTypes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DYNTYPES") == "1";
     static readonly string[] s_dynTypesHelpers = ["Entry", "Forward", "IsInstance", "Unsupported", "StaticBase", "EnsureStatics", "LookupOn", "ArrayStore", "NewDynArray", "CloneArray", "ArrayFor"];
     static readonly string[] s_univArrayHelpers = ["UnivTypeElemSizeImpl", "UnivRetainContents", "UnivRankCode", "UnivNoteImpl", "UnivExactId", "UnivElemSize", "UnivDestroy", "UnivCounted", "UnivCopy", "UnivClear", "UnivAssign", "UnivArenaVisit", "UnivArenaIsSlot", "UnivArenaClear"];
-    static readonly bool s_noHelperMissResume = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HELPER_MISS_RESUME") == "1";
 
     /// <summary>Lowering's requests outside the fixed point (2.4): a hard error under IL2NATIVE_DATAFLOW_CHECK=1, listed with
     /// =log; counted on stderr and in IL2NATIVE_DATAFLOW_REQUIRE_LOG (one line per compile).</summary>
@@ -817,7 +784,6 @@ public sealed partial class IlCompiler
     /// collection changed concurrently; f208: an invalid module; wrong output in f197, f504 and others).</summary>
     static Il2Native.IL.Reach.Dataflow.IImportExecutor? EngineExecutor()
     {
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_ENGINE_WORKERS") == "1") return null;
         int n = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_ENGINE_WORKERS"), out int w) && w > 0 ? w : 0;
         if (n < 2) return null;
         lock (s_requireLogLock)
@@ -828,10 +794,10 @@ public sealed partial class IlCompiler
     }
     static EngineImports? s_engineExec;
 
-    /// <summary>Lowering's reach (Solver.Reach): a queue's imports on the engine's threads, IL2NATIVE_NO_REACH_WORKERS=1: one after the other.</summary>
+    /// <summary>Lowering's reach (Solver.Reach): a queue's imports on the engine's threads.</summary>
     Action<IReadOnlyList<int>, Action<int>>? ReachImports()
     {
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_REACH_WORKERS") == "1" || EngineExecutor() is not EngineImports ex) return null;
+        if (EngineExecutor() is not EngineImports ex) return null;
         return (items, one) => ex.RunAny(items, one);
     }
 
