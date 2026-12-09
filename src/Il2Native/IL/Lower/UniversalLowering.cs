@@ -97,8 +97,6 @@ public sealed partial class IlCompiler
     internal const int DescRefCount = 20, DescRefs = 24, DescFRef = 1, DescFHasRefs = 2;
 
     /// <summary>A universal template joins the program: its definition's field specs and the descriptors of the value types it may run over.</summary>
-    static readonly bool s_noUnivConstructed = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_CONSTRUCTED") == "1";
-
     internal void NoteUniversalTemplate(TypeDesc t)
     {
         if (!_univTemplateSet.Add(t)) return;
@@ -111,9 +109,8 @@ public sealed partial class IlCompiler
         if (!t.IsValueType) { FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", "ReleaseFields")); FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", "InstanceSize")); FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", "RetainFields")); }
         TypeId(t); Reflectable(t); TypeId(t.GetTypeDefinition()); Reflectable(t.GetTypeDefinition());
         // (a class template's objects are made at run time (Activator, a made type's constructor): a constructed type, so that
-        // dispatch, destroy and the cycle analysis see it (c660: Node -> Holder<__UniversalCanon> -> Pair.Ref -> Node).
-        // IL2NATIVE_NO_UNIVERSAL_CONSTRUCTED=1: not)
-        if (!t.IsValueType && !s_noUnivConstructed) Constructed(t);
+        // dispatch, destroy and the cycle analysis see it (c660: Node -> Holder<__UniversalCanon> -> Pair.Ref -> Node)).
+        if (!t.IsValueType) Constructed(t);
         TypeId(_ctx.UniversalCanonType); Reflectable(_ctx.UniversalCanonType);
         // (every primitive, and every value type the program has a Type object of: what a MakeGenericType over a found type can name)
         foreach (var wk in s_primitives) NoteUniversalValue(_ctx.GetWellKnownType(wk));
@@ -708,12 +705,10 @@ sealed partial class FunctionLowering
 
     /// <summary>The gate: a universal template's body is lowered only if universal lowering handles every node of it. The first
     /// operation it refuses (a reason, for the method's PlatformNotSupportedException), or null. A vector of the universal type itself (its
-    /// element's access, address or creation) is made by the universal array code (Lower/UniversalArrays.cs, Boundary/DynArrays.cs) unless
-    /// IL2NATIVE_NO_UNIVERSAL_ARRAYS is set; an array whose element is only built over it (a U[][] element, a U[,], a Pair&lt;U&gt;[]) is refused.</summary>
+    /// element's access, address or creation) is made by the universal array code (Lower/UniversalArrays.cs, Boundary/DynArrays.cs); an array whose element is only built over it (a U[][] element, a U[,], a Pair&lt;U&gt;[]) is refused.</summary>
     string? UniversalRefusal(TypeDesc u)
     {
-        bool made = !IlCompiler.s_noUnivArrays;
-        bool Made(TypeDesc? e) => made && e == u;
+        bool Made(TypeDesc? e) => e == u;
         bool UnivArray(TypeDesc? t) => t is ArrayType at && Kinds.IsUniversal(at.ElementType) && !(at.IsSzArray && Made(at.ElementType));
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
@@ -732,7 +727,7 @@ sealed partial class FunctionLowering
                         && ct.InstanceByteCount.IsIndeterminate:
                         return "an object of a type made over a type argument";
                     // (a generic virtual method over the argument: its targets' method-level contexts are not made by the dispatch)
-                    case Opc.Call when !s_noUnivMethods && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc { HasInstantiation: true } gm && IlCompiler.AnyUniversalArgument(gm):
+                    case Opc.Call when (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc { HasInstantiation: true } gm && IlCompiler.AnyUniversalArgument(gm):
                         return "a generic virtual method over a type argument";
                 }
         return null;
@@ -782,15 +777,11 @@ sealed partial class FunctionLowering
         done = true;
     }
 
-    /// <summary>IL2NATIVE_NO_UNIVERSAL_METHODS=1: a generic method over the type argument of universal code (M&lt;__UniversalCanon&gt;, its
-    /// callee) is not universal code: it throws PlatformNotSupportedException at entry when it holds a universal value, as before.</summary>
-    internal static readonly bool s_noUnivMethods = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_METHODS") == "1";
-
     /// <summary>A generic method over one type argument, __UniversalCanon itself, of an owner with no shared argument (Array.Empty&lt;U&gt;,
     /// ThrowHelper.IfNullAndNullsAreIllegalThenThrow&lt;U&gt;): universal code whose descriptor comes from its own instantiation, the record
     /// DynTypes.MethodContext made that its caller (universal code, PushContextValue) left in the context global.</summary>
     bool UniversalMethodLevel =>
-        !s_noUnivMethods && IlContext.UniversalActive && _body.Method is not ReflectionThunk && _body.Method.HasInstantiation && !_body.Method.IsGenericMethodDefinition
+        IlContext.UniversalActive && _body.Method is not ReflectionThunk && _body.Method.HasInstantiation && !_body.Method.IsGenericMethodDefinition
         && _body.Method.Instantiation.Length == 1 && _body.Method.Instantiation[0] == _body.Method.Context.UniversalCanonType
         && !_body.Method.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any);
 

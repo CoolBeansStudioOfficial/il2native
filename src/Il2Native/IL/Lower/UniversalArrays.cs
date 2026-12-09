@@ -16,23 +16,17 @@ namespace Il2Native.IL.Lower;
 // - Universal code's newarr T, ldelema, ldelem and stelem over T[] go through the method's descriptor (any T[] there: the program's own
 //   array of the type, or a made one; both have their elements at 16).
 // - The universal array's cases in the run-time functions over types (destroy, retain_contents, rt.exact_tid, rt.array_*) call DynArrays'.
-// IL2NATIVE_NO_UNIVERSAL_ARRAYS=1: no universal array; a universal body that makes or accesses a T[]'s element is not lowered (it throws
-// PlatformNotSupportedException at run time, as main's programs over such a type do).
 
 public sealed partial class IlCompiler
 {
-    internal static readonly bool s_noUnivArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_ARRAYS") == "1";
-    /// <summary>IL2NATIVE_NO_UNIVERSAL_MD_ARRAYS=1: no universal md template (__UniversalCanon[*], [,], ...): a made md array of a value type throws
-    /// PlatformNotSupportedException, as before.</summary>
-    internal static readonly bool s_noUnivMdArrays = s_noUnivArrays || Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL_MD_ARRAYS") == "1";
 
     ArrayType? _univArrayType;
     bool _univArrayFns;
 
-    /// <summary>The program's universal array, made at the first ask (null: IL2NATIVE_NO_UNIVERSAL_ARRAYS, or universal code is off).</summary>
+    /// <summary>The program's universal array, made at the first ask (null: universal code is off).</summary>
     internal ArrayType? RequestUnivArray()
     {
-        if (s_noUnivArrays || !IlContext.UniversalActive) return null;
+        if (!IlContext.UniversalActive) return null;
         var at = _ctx.UniversalCanonType.MakeArrayType();
         Constructed(at); Reflectable(at);
         return at;
@@ -90,7 +84,7 @@ public sealed partial class IlCompiler
     /// run time whose arrays are universal, so rt.univ_made_desc calls DynLayout.DescOf.</summary>
     void UnivArraysOfMadeValues()
     {
-        if (_univMadeDescFn || s_noUnivArrays || !IlContext.UniversalActive) return;
+        if (_univMadeDescFn || !IlContext.UniversalActive) return;
         _univMadeDescFn = true;
         FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", "DescOf"));
     }
@@ -98,11 +92,9 @@ public sealed partial class IlCompiler
     /// <summary>A round step (CanonicalArrays.cs RequestArrayTemplates): an array creator over an element the flow does not follow, with universal
     /// code on, makes the universal array and the descriptors of the value types such a Type can be (every primitive, and each value type the
     /// program has a Type object of, as a universal template's arguments). True: something was constructed or noted.</summary>
-    static readonly bool s_noUnivNamedValues = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIV_NAMED_VALUES") == "1";
-
     bool UnivArraysForCreators()
     {
-        if (!Facts.ArrayElementUnknown || s_noUnivArrays || !IlContext.UniversalActive) return false;
+        if (!Facts.ArrayElementUnknown || !IlContext.UniversalActive) return false;
         bool made = _univArrayType == null;
         RequestUnivArray();
         int before = _univValueTypes.Count;
@@ -110,12 +102,9 @@ public sealed partial class IlCompiler
         foreach (var vt in new List<TypeDesc>(Facts.TypeObjects)) NoteUniversalValue(vt);
         // (and every value type a name finds (Type.GetType("Pt"), the reflectable ones) or the program boxes: a Type the flow does not follow
         // can be any of them, and its made array needs its descriptor (c927: Pt named only by a string, Array.CreateInstance(pt, 2, 2) threw
-        // NotSupportedException). IL2NATIVE_NO_UNIV_NAMED_VALUES=1: typeof's only, as before)
-        if (!s_noUnivNamedValues)
-        {
-            foreach (var vt in new List<TypeDesc>(_reflectableOrder)) if (vt.IsValueType) NoteUniversalValue(vt);
-            foreach (var vt in new List<TypeDesc>(_constructedOrder)) if (vt.IsValueType) NoteUniversalValue(vt);
-        }
+        // NotSupportedException))
+        foreach (var vt in new List<TypeDesc>(_reflectableOrder)) if (vt.IsValueType) NoteUniversalValue(vt);
+        foreach (var vt in new List<TypeDesc>(_constructedOrder)) if (vt.IsValueType) NoteUniversalValue(vt);
         return made || _univValueTypes.Count != before;
     }
 
@@ -130,7 +119,7 @@ public sealed partial class IlCompiler
     /// program's creators can ask for (every rank when one is not known); true: one was constructed.</summary>
     bool UnivMdTemplatesFor(IEnumerable<int> ranks)
     {
-        if (s_noUnivMdArrays || _univArrayType == null || !_typeIds.ContainsKey(_univArrayType)) return false;
+        if (_univArrayType == null || !_typeIds.ContainsKey(_univArrayType)) return false;
         bool made = false;
         foreach (int r in ranks)
         {
@@ -191,7 +180,7 @@ sealed partial class FunctionLowering
         if (!IlContext.UniversalActive || n.X is not TypeDesc et || et != et.Context.UniversalCanonType) return;
         if (n.Op is not (Opc.NewArr or Opc.LdElemA or Opc.LdElem or Opc.StElem)) return;
         done = true;
-        if (C.RequestUnivArray() == null) { UniversalTrap("an array of a universal type argument (IL2NATIVE_NO_UNIVERSAL_ARRAYS)"); return; }
+        C.RequestUnivArray();
         switch (n.Op)
         {
             case Opc.NewArr:

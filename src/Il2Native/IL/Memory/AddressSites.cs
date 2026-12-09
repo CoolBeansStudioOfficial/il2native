@@ -17,9 +17,6 @@
 // The predicate reads only the IR (the calls, the parameter's uses, the address's opcodes), so Groups (OriginOf) and the type
 // sets give one answer. Calls are keyed by the method they name, as TypeSets' AddrParam variables are, so a shared canonical
 // body's callers are the calls that name it, on both sides alike.
-//
-// IL2NATIVE_NO_ADDRESS_SITES=1: no parameter is placed (the stores through parameters are nothing-places, as before).
-// IL2NATIVE_ADDRESS_SITES_BREAK=1: every placed parameter's origin taken as a frame (the negative tests leak).
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -42,8 +39,6 @@ public sealed record AddressSite(bool Placed, string Why, IReadOnlyList<(MethodD
 
 public sealed partial class ProgramSolution
 {
-    public static readonly bool NoAddressSites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ADDRESS_SITES") == "1";
-    public static readonly bool AddressSitesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ADDRESS_SITES_BREAK") == "1";
     const int AddressSitesDepth = 3;
 
     /// <summary>The address's kind, the switch Groups.OriginOf reads too. Heap's node is the access that names the slot;
@@ -124,11 +119,10 @@ public sealed partial class ProgramSolution
 
     Dictionary<Node, MethodDesc>? _addrCallerOf;
 
-    /// <summary>The parameter's address site (see the file's header). Not placed until PrepareAddressSites ran, and under
-    /// IL2NATIVE_NO_ADDRESS_SITES=1.</summary>
+    /// <summary>The parameter's address site (see the file's header). Not placed until PrepareAddressSites ran.</summary>
     public AddressSite AddressSiteOf(MethodDesc m, int index)
     {
-        if (NoAddressSites || _addrCallers == null) return AddressSite.None;
+        if (_addrCallers == null) return AddressSite.None;
         return _addrSites.TryGetValue((m, index), out var s) ? s : _addrSites.GetOrAdd((m, index), k => Site(k.Item1, k.Item2, 0, []));
     }
 
@@ -158,7 +152,6 @@ public sealed partial class ProgramSolution
             if (call.Op != Opc.Call || call.Sub != (byte)CallKind.Direct) return new(false, call.Op == Opc.Call ? "dispatched" : "address taken (" + call.Op + ")", []);
             if (!SiteArg(call, index, caller, up, seen, heap, out var why)) return new(false, why, []);
         }
-        if (AddressSitesBreak) heap.Clear();
         return new(true, heap.Count == 0 ? "frame" : "heap", heap);
     }
 

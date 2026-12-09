@@ -737,7 +737,7 @@ public sealed partial class IlCompiler
                 if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
                     roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
-        if (Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
+        if (Facts.ArrayElementUnknown && Il2Native.IL.Types.IlContext.UniversalActive)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
         return roots;
     }

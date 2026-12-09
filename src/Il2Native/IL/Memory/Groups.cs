@@ -1532,8 +1532,8 @@ public sealed partial class ProgramSolution
             void Through(Node n, Node addr, Node? value, TypeDesc vt, TypeDesc? structType)
             {
                 // (R1, address sites: a reference-slot writer's own store through its parameter is each call's store, which
-                // the callers place, Call below; IL2NATIVE_NO_ADDRESS_SITES=1: counted here too, as before)
-                if (!ProgramSolution.NoAddressSites && ProgramSolution.IsRefSlotWriter(M) && ProgramSolution.ClassifyAddress(addr).Kind == AddrKind.Param) { System.Threading.Interlocked.Increment(ref G._addrRefSlotBodies); return; }
+                // the callers place, Call below)
+                if (ProgramSolution.IsRefSlotWriter(M) && ProgramSolution.ClassifyAddress(addr).Kind == AddrKind.Param) { System.Threading.Interlocked.Increment(ref G._addrRefSlotBodies); return; }
                 if (Groups.Trace != null) G.CountAddressSite(M, addr);
                 var o = G.OriginOf(addr, M);
                 if (o.Kind == Origin.Frame) return;
@@ -3607,7 +3607,7 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: {Sealed.Count} owned array fields sealed of {_fieldHubs.Keys.Count(IsOwnedCandidate)} candidates ({_unsealed} unsealed: their arrays were on a capable component)\n");
             sb.Append($"groups: {_solvePlacedStores} stores through addresses of unknown origin placed by the solve (B9 rule 2)\n");
             sb.Append($"groups: {_unknownAddressStores} stores through addresses nothing places ({_wildStructStores} of structs), {_hubs.Count(h => h.AddressEscaped)} slots with escaped addresses; reflection sets fields: {_reflectionSets}\n");
-            sb.Append($"groups: address sites: stores through parameters: {string.Join(", ", _addrSiteCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + " " + kv.Value))}; reference-slot writers' own stores left to their calls: {_addrRefSlotBodies}{(ProgramSolution.NoAddressSites ? " (off)" : ProgramSolution.AddressSitesBreak ? " (break: every origin a frame)" : "")}\n");
+            sb.Append($"groups: address sites: stores through parameters: {string.Join(", ", _addrSiteCounts.OrderByDescending(kv => kv.Value).ThenBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => kv.Key + " " + kv.Value))}; reference-slot writers' own stores left to their calls: {_addrRefSlotBodies}\n");
             var why = _hubs.Where(h => h.Closing && HubCapable(h)).GroupBy(h => WhyClass(h.Why)).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}");
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
             // (what the unproven stores on capable components store, by the value's source; the stores through addresses
