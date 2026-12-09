@@ -27,9 +27,6 @@ internal sealed class Interp
     readonly Dictionary<FieldDesc, object?> _statics;
     int _count, _depth;
     const int MaxInstructions = 200_000, MaxDepth = 64, MaxArray = 1 << 14;
-    /// <summary>IL2NATIVE_NO_PREINIT_GENERICS=1: the Generics intrinsics stop the interpreter, as before (a static
-    /// constructor that asks them, EqualityComparer&lt;T&gt;'s, stays lazy).</summary>
-    static readonly bool s_noGenerics = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_GENERICS") == "1";
 
     /// <summary>The generic definition in CoreLib a Generics intrinsic's literal names ("System.Collections.Generic.X`1"),
     /// or null (Runtime2.GenericDefinition's lookup).</summary>
@@ -184,7 +181,7 @@ internal sealed class Interp
         var name = m.GetName();
         // (Generics.IsNullable/IsEnum/Implements/New/NewOfNullableArg over a known T: decided by the instantiation, as
         // lowering decides them (IlCompiler.cs), so EqualityComparer<T>.Default's constructor runs at compile time)
-        if (ns == "Il2Native.Runtime" && tn == "Generics" && !s_noGenerics && m.HasInstantiation && !m.Instantiation[0].IsCanonicalSubtype(CanonicalFormKind.Any))
+        if (ns == "Il2Native.Runtime" && tn == "Generics" && m.HasInstantiation && !m.Instantiation[0].IsCanonicalSubtype(CanonicalFormKind.Any))
         {
             var t0 = m.Instantiation[0];
             switch (name)

@@ -456,8 +456,6 @@ public sealed partial class IlCompiler
     /// of the program's module): [count], then (token, handle) for each method, constructor and field of the program's assembly, by
     /// token; the handle is the member's record entry, as ldtoken's (TokenAddress), 0 when it has none.</summary>
     internal Blob MemberTokensBlob => _memberTokens ??= DataBlob(new byte[4], 4);
-    /// <summary>IL2NATIVE_NO_MEMBER_TOKENS=1: the table stays empty (Module.ResolveMethod and ResolveField throw).</summary>
-    static readonly bool s_noMemberTokens = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MEMBER_TOKENS") == "1";
     readonly List<(int Token, object Member)> _tokenTable = new();
     /// <summary>The static constructors the token table lists: their records are made (a type's records leave them out otherwise,
     /// MemberRecords.cs), as .cctor with no invoke thunk.</summary>
@@ -469,7 +467,7 @@ public sealed partial class IlCompiler
     /// generic type's definition has no record of its own and is left out. True when any is new.</summary>
     bool RequestMemberTokens()
     {
-        if (_memberTokens == null || s_noMemberTokens || _tokenTable.Count > 0 || (_programModule ?? ProgramModule) is not { } pm) return false;
+        if (_memberTokens == null || _tokenTable.Count > 0 || (_programModule ?? ProgramModule) is not { } pm) return false;
         foreach (var t in pm.GetAllTypes())
         {
             if (t is not Internal.TypeSystem.Ecma.EcmaType et || et.HasInstantiation) continue;
@@ -509,7 +507,6 @@ public sealed partial class IlCompiler
         _memberTokens.Relocs = relocs;
     }
 
-    static readonly bool s_noOpenInstanceEntries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_OPEN_INSTANCE_ENTRIES") == "1";
     Blob? _instances;
     /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
     /// [count] then per instance of a type the program names [definition id, instance id, argument count, argument ids...].
@@ -529,8 +526,6 @@ public sealed partial class IlCompiler
     internal bool TryTypeInfo(LowBuilder e, string name)
     {
         if (name == "MdArrays") { e.I32Addr(MdArraysTable); return true; }
-        // (IL2NATIVE_NO_MADE_POINTERS=1: no table; every answer is -2, and DynTypes.PointerFor throws as before)
-        if (name == "PointerOf" && s_noMadePointers) { e.Drop(); e.I32(-2); return true; }
         string? kind = name switch
         {
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
@@ -551,8 +546,7 @@ public sealed partial class IlCompiler
     {
         // (the types a Type object, an object's GetType() or a type name can be of: the objects' types, typeof's,
         // handles', Rt.TypeIdOf's, then what the tables lead to from those; other ids only serve casts and dispatch,
-        // and have no names and empty table entries. IL2NATIVE_NO_REFLECTABLE_TYPES=1, or without the constant
-        // propagation that sees typeof: every type)
+        // and have no names and empty table entries. Without the constant propagation that sees typeof: every type)
         bool all = AllReflectable;
         ReflectableClosure(commit: true);
         _allTypesReflectable = all;
@@ -596,7 +590,7 @@ public sealed partial class IlCompiler
         for (int i = 0; i < list.Count; i++)
         {
             var t = list[i];
-            TypeObjectRelations(t, table, _instances != null, s_noKnownIndex ? () => new List<TypeDesc>(types) : () => Known(t), Add);
+            TypeObjectRelations(t, table, _instances != null, () => Known(t), Add);
         }
         return list;
     }
@@ -606,10 +600,6 @@ public sealed partial class IlCompiler
     /// arrays and the pointer types of it among `known()` (each by its table: `table(name)`). One relation, two users: CloseTypeIds (lowering's
     /// reflectable types, by the tables the program reads) and the reach's "a type object of T can exist" (Memory/Solver.cs,
     /// BoxesFromIds: every relation, a superset).</summary>
-    /// <summary>IL2NATIVE_NO_KNOWN_INDEX=1: ReflectableClosure copies the whole type list for each type's arrays and pointers
-    /// (for measuring; the module is the same).</summary>
-    static readonly bool s_noKnownIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_KNOWN_INDEX") == "1";
-
     internal static void TypeObjectRelations(TypeDesc t, Func<string, bool> table, bool definitions, Func<IEnumerable<TypeDesc>> known, Action<TypeDesc> add)
     {
         if (table("base") && t.BaseType is { } b) add(b);
@@ -695,9 +685,8 @@ public sealed partial class IlCompiler
     /// <summary>On the dataflow path, whether the engine has a resume left after this lowering (CompileDataflow); null on the rounds.</summary>
     internal bool? _resumeLeft;
 
-    static readonly bool s_allReflectable = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECTABLE_TYPES") == "1";
-    /// <summary>Every type with an id is reflectable (IL2NATIVE_NO_REFLECTABLE_TYPES=1, or no constant propagation): CloseTypeIds's `all`.</summary>
-    internal static bool AllReflectable => s_allReflectable || Il2Native.IL.Reach.ProgramFacts.Off;
+    /// <summary>Every type with an id is reflectable (no constant propagation): CloseTypeIds's `all`.</summary>
+    internal static bool AllReflectable => Il2Native.IL.Reach.ProgramFacts.Off;
     readonly HashSet<TypeDesc> _reflectable = [];
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;
@@ -875,9 +864,6 @@ public sealed partial class IlCompiler
     }
     Dictionary<TypeDesc, TypeDesc>? _pointerOf;
     int _pointerOfCount;
-    /// <summary>IL2NATIVE_NO_MADE_POINTERS=1: MakePointerType of a type whose pointer type the program does not name throws NotSupportedException, as before
-    /// (TypeInfo.PointerOf answers -2; no __Canon* template).</summary>
-    internal static readonly bool s_noMadePointers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MADE_POINTERS") == "1";
     Dictionary<TypeDesc, TypeDesc>? _arrayOf;
     int _arrayOfCount;
 
@@ -931,7 +917,7 @@ public sealed partial class IlCompiler
             foreach (var t in _types)
             {
                 // (an instance over a generic method's own parameters, IEnumerable<!!0> as a made method's parameter type, has its definition too: GetGenericTypeDefinition)
-                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } it || (s_noOpenInstanceEntries && it.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !IsReflectable(t)) continue;
+                if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } it || !IsReflectable(t)) continue;
                 var def = it.GetTypeDefinition();
                 if (!_typeIds.ContainsKey(def) || Enumerable.Range(0, it.Instantiation.Length).Any(i => !_typeIds.ContainsKey(it.Instantiation[i]))) continue;
                 ib.AddRange(BitConverter.GetBytes(final(def))); ib.AddRange(BitConverter.GetBytes(final(t))); ib.AddRange(BitConverter.GetBytes(it.Instantiation.Length));
@@ -1078,10 +1064,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ arrays (Il2NativeArrays.*)
 
-    static readonly bool s_noSameArrayMove = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SAME_ARRAY_MOVE") == "1";
     readonly Dictionary<string, LowFunction> _arrayFns = new();
-    /// <summary>IL2NATIVE_NO_CLEAR_IN_ORDER=1: Array.Clear of references releases them all before the zeros (as before).</summary>
-    static readonly bool s_noClearInOrder = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLEAR_IN_ORDER") == "1";
 
     /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear, assign.</summary>
     internal LowFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, kind switch
@@ -1152,7 +1135,7 @@ public sealed partial class IlCompiler
                     case "copy":
                         // (src, si, dst, di, length, size): the source's elements counted, the destination's old ones
                         // released, then the bytes moved (overlapping ranges are fine)
-                        if (Kinds.Counted(et) && !s_noSameArrayMove)
+                        if (Kinds.Counted(et))
                         {
                             // (a move within one array, the ranges overlapping (List.RemoveAt, RemoveRange, Insert): each object that goes from a
                             // slot of the source range to a slot of the destination range keeps its count (it gains the copy and loses the
@@ -1198,7 +1181,7 @@ public sealed partial class IlCompiler
                         Elem(e, 2, 3, es, d); Elem(e, 0, 1, es, d); e.Get(4); e.I32(es); e.Op(LOp.I32Mul); e.Emit(LOp.MemoryCopy);
                         e.Return();
                         break;
-                    case "clear" when Kinds.Of(et) == VK.Ref && !s_noClearInOrder:
+                    case "clear" when Kinds.Of(et) == VK.Ref:
                         // (each slot null before its reference is released: Rt.ClearRange)
                         Elem(e, 0, 1, es, d); e.Get(2); e.Call(Rt.ClearRange(et));
                         e.Return();

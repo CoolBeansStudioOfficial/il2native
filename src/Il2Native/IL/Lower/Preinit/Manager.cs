@@ -24,16 +24,11 @@ internal sealed class TypeResult
 /// interpretation fails, or that a later check refuses (<see cref="Refuse"/>), keeps its lazy constructor as before.</summary>
 internal sealed class PreinitManager
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT") == "1";
     /// <summary>IL2NATIVE_PREINIT_ONLY=text: only the types whose name contains it (a bisecting aid).</summary>
     static readonly string? s_only = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_ONLY") is { Length: > 0 } o ? o : null;
     /// <summary>IL2NATIVE_PREINIT_TRACE=file: each type's outcome, appended (the reason for each one left lazy).</summary>
     static readonly string? s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_TRACE") is { Length: > 0 } t ? t : null;
 
-    /// <summary>IL2NATIVE_NO_RUNTIME_PREINIT=1: the runtime's own classes (Il2Native.Runtime) keep their static constructors lazy, as before; otherwise their
-    /// constructors run at compile time like any type's where the interpreter can run them (the allocator's own statics are then data, and its every
-    /// access is free of the initializer check).</summary>
-    static readonly bool s_noRuntimePreinit = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RUNTIME_PREINIT") == "1";
     public readonly Substitutions Substitutions;
     readonly Dictionary<TypeDesc, TypeResult> _results = new();
     /// <summary>The types whose static constructor ran at compile time so far, with the statics it left.</summary>
@@ -125,10 +120,8 @@ internal sealed class PreinitManager
 
     string? Policy(MetadataType t)
     {
-        if (Off) return "switched off";
         if (!t.HasStaticConstructor) return "no static constructor";
         if (t.IsGenericDefinition || t.ContainsSignatureVariables() || t.IsCanonicalSubtype(CanonicalFormKind.Any)) return "open type";
-        if (s_noRuntimePreinit && t.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)) return "runtime type";
         if (s_only != null && !t.ToString().Contains(s_only, StringComparison.Ordinal)) return "not in IL2NATIVE_PREINIT_ONLY";
         return null;
     }
@@ -161,7 +154,7 @@ internal sealed class PreinitManager
     /// values; null when nothing is known (the type is lazy, the value is a float, a struct, an object of no known type).</summary>
     public Val? StaticValue(FieldDesc f)
     {
-        if (Off || !f.IsStatic || f.IsLiteral || f.IsThreadStatic || f.HasRva || f.OwningType is not MetadataType { HasStaticConstructor: true } owner) return null;
+        if (!f.IsStatic || f.IsLiteral || f.IsThreadStatic || f.HasRva || f.OwningType is not MetadataType { HasStaticConstructor: true } owner) return null;
         var r = Scan(owner);
         if (!r.Ok || !r.Statics!.TryGetValue(f, out var v)) return null;
         return ValOf(v, f.FieldType);

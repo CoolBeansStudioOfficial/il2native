@@ -570,8 +570,8 @@ public sealed partial class IlCompiler
     TypeDesc? _canonArrayType;
     /// <summary>The program's __Canon*: the template of the pointer types made at run time (DynPointers.cs), once MakePointerType is reached.</summary>
     TypeDesc? _canonPointerType;
-    /// <summary>MakePointerType is reached (its table is asked for) and made pointer types are on.</summary>
-    bool MadePointersWanted => _typeTables.ContainsKey("pointer_of") && !s_noMadePointers;
+    /// <summary>MakePointerType is reached (its table is asked for).</summary>
+    bool MadePointersWanted => _typeTables.ContainsKey("pointer_of");
     readonly List<ArrayType> _canonStructArrays = [];
     readonly List<TypeDesc> _canonStructList = [];
 

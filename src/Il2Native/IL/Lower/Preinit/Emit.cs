@@ -50,7 +50,7 @@ public sealed partial class IlCompiler
     /// the module's data; or null, and the type keeps its constructor, run before its first use as before.</summary>
     /// <summary>No preinitialization: switched off, or a build with plugins (a plugin reads and instruments the program as
     /// written, its static constructors' writes included, SPEC 12.1: preinitialization is an optimization after it).</summary>
-    internal bool PreinitOff => PreinitManager.Off || Plugins.Count > 0 || _pluginAnalysis || ThreadBuild;   // (threads: the escape analysis sees statics by their stores, which preinit moves to compile time: t281)
+    internal bool PreinitOff => Plugins.Count > 0 || _pluginAnalysis || ThreadBuild;   // (threads: the escape analysis sees statics by their stores, which preinit moves to compile time: t281)
 
     internal TypeResult? Preinit(TypeDesc t)
     {
@@ -133,7 +133,7 @@ public sealed partial class IlCompiler
             _preSeen.Add(o);
             // (a Type object is typeof(T)'s preallocated object (RtPrealloc.cs), noted as an entry now, before the layout as
             // RtEntry requires; no blob of its own, and immortal like every typeof value, so the count trigger leaves it out)
-            if (o is PTypeObj pto) { NoteTypeOf(pto.T); Reflectable(pto.T); RtEntry(pto.T); if (s_preinitTypeofBreak) RtEntry(BrokenTypeOf(pto.T)); continue; }
+            if (o is PTypeObj pto) { NoteTypeOf(pto.T); Reflectable(pto.T); RtEntry(pto.T); continue; }
             // (a string literal is the module's own, one per text)
             if (o is PStr { Literal: true } ls) { IlLiteral(ls.S); continue; } // (string.Intern's pool holds it: InternTable.cs)
             _preObjects.Add(o);
@@ -230,7 +230,7 @@ public sealed partial class IlCompiler
     IAddress PreAddress(PObj o) => o switch
     {
         PStr { Literal: true } s => StringLiteral(s.S),
-        PTypeObj to => RtEntry(s_preinitTypeofBreak ? BrokenTypeOf(to.T) : to.T),
+        PTypeObj to => RtEntry(to.T),
         _ => _preArenaAddr.TryGetValue(o, out var ao) ? ao : _preBlobs[o],
     };
 

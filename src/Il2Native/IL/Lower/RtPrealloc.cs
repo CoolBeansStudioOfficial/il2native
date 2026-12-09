@@ -14,11 +14,9 @@ namespace Il2Native.IL.Lower;
 // pairs sorted by id]), is how RuntimeType.Make finds the same object for the id the first time FromId asks for it
 // (GetType, a handle, a made type that is the program's own: DynTypes.Intern gives the static id), so an id still has
 // one object. The hash word and the cache field are written at run time as any object's (HashOf, MakeCache: CAS), and the
-// data is writable memory. IL2NATIVE_NO_RT_PREALLOC=1: none, typeof calls FromId as before.
+// data is writable memory.
 public sealed partial class IlCompiler
 {
-    static readonly bool s_noRtPrealloc = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RT_PREALLOC") == "1";
-
     readonly Dictionary<TypeDesc, Blob?> _rtEntries = new();
     readonly List<TypeDesc> _rtEntryOrder = [];
     Blob? _rtTable;
@@ -47,20 +45,13 @@ public sealed partial class IlCompiler
     /// <summary>Whether typeof(T) is a preallocated object: T a type of the program's own (not shared code's type argument,
     /// not a by-ref, nothing open but a generic definition). The same answer at lowering and at the layout, from T alone.</summary>
     internal bool PreallocatedType(TypeDesc t) =>
-        !s_noRtPrealloc && !t.IsByRef && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && t != t.Context.UniversalCanonType
+        !t.IsByRef && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && t != t.Context.UniversalCanonType
         && (t.IsGenericDefinition || !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) && RtLayout() != null;
-
-    static readonly bool s_noPreinitTypeof = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_TYPEOF") == "1";
-    /// <summary>IL2NATIVE_PREINIT_TYPEOF_BREAK=1 (SPEC 7 twin, the rule broken): the static is left holding another type's
-    /// preallocated object (string's) instead of typeof(T)'s, so identity and name differ from typeof (f923 fails).</summary>
-    static readonly bool s_preinitTypeofBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_TYPEOF_BREAK") == "1";
-    static TypeDesc BrokenTypeOf(TypeDesc t) => t.Context.GetWellKnownType(WellKnownType.String);
 
     /// <summary>a Type object a static constructor leaves in the data (a typeof constant, Preinit's PTypeObj) is accepted when
     /// typeof(T) is a preallocated object: the static holds that object, so it is the one typeof, GetType and FromId give. The
-    /// reach's walk (the dataflow engine's Host) and the layout's (Preinit/Emit.cs) ask this one predicate, from T alone.
-    /// IL2NATIVE_NO_PREINIT_TYPEOF=1 (or IL2NATIVE_NO_RT_PREALLOC=1): refused, the type stays lazy as before.</summary>
-    internal bool PreinitTypeObject(TypeDesc t) => !s_noPreinitTypeof && PreallocatedType(t);
+    /// reach's walk (the dataflow engine's Host) and the layout's (Preinit/Emit.cs) ask this one predicate, from T alone.</summary>
+    internal bool PreinitTypeObject(TypeDesc t) => PreallocatedType(t);
 
     /// <summary>RuntimeType, which a preinitialized Type object is an object of (constructed for the reach: its virtual calls
     /// dispatch to it); null where CoreLib has no layout for it.</summary>
