@@ -62,7 +62,7 @@ public static class Features
 /// tools/BuildCoreLib embeds the runtime's), applied as the trimmer applies them: a method's body replaced by a stub
 /// that returns a constant (or nothing), a static field's value fixed, each one only under the feature switch values it
 /// names (Features). The compiler compiles the stub as the method's body, and the constant propagation (Sccp.cs) knows
-/// the value at each call, so code behind a switch that is off is never reached (IL2NATIVE_NO_SUBSTITUTIONS=1: none).</summary>
+/// the value at each call, so code behind a switch that is off is never reached.</summary>
 public sealed class Substitutions
 {
     public sealed record Stub(bool HasValue, long Value);
@@ -73,35 +73,23 @@ public sealed class Substitutions
     /// <summary>Imports run on several threads at once : a module's table is loaded whole before any read
     /// sees it. Uncontended after the first load of each module.</summary>
     readonly object _lock = new();
-    /// <summary>IL2NATIVE_NO_SUBSTITUTIONS=1 (settable: the tests turn substitutions off and on in one process).</summary>
-    public static bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SUBSTITUTIONS") == "1";
-
     public Stub? Method(MethodDesc m)
     {
-        if (Off || m.GetTypicalMethodDefinition() is not EcmaMethod em) return null;
+        if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return null;
         lock (_lock) { Load(em.Module); return _methods.GetValueOrDefault(em); }
     }
 
     public long? Field(FieldDesc f)
     {
-        if (Off || f.GetTypicalFieldDefinition() is not EcmaField ef) return null;
+        if (f.GetTypicalFieldDefinition() is not EcmaField ef) return null;
         lock (_lock) { Load(ef.Module); return _fields.TryGetValue(ef, out var v) ? v : null; }
     }
-
-    /// <summary>IL2NATIVE_NO_FEATURE_SWITCH_DEFS=1: a [FeatureSwitchDefinition] property is not folded (only the XML's stubs).</summary>
-    public static readonly bool NoFeatureSwitchDefinitions = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FEATURE_SWITCH_DEFS") == "1";
-    /// <summary>IL2NATIVE_FEATURE_SWITCH_DEFS_BREAK=1 (test switch, the rule broken): a [FeatureSwitchDefinition] getter's stub
-    /// returns the opposite of its switch's value.</summary>
-    static readonly bool s_featureSwitchDefsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_FEATURE_SWITCH_DEFS_BREAK") == "1";
-    /// <summary>IL2NATIVE_SUBSTITUTIONS_BREAK=1 (test switch, the rule broken): a substitution that names a feature switch
-    /// applies under the switch's other value.</summary>
-    static readonly bool s_substitutionsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SUBSTITUTIONS_BREAK") == "1";
 
     void Load(EcmaModule module)
     {
         if (!_loaded.Add(module)) return;
         LoadXml(module);
-        if (!NoFeatureSwitchDefinitions) FeatureSwitchDefinitions(module);
+        FeatureSwitchDefinitions(module);
     }
 
     /// <summary>A static bool property carrying [FeatureSwitchDefinition(name)] whose switch has a value (Features): its getter is a stub
@@ -121,7 +109,7 @@ public sealed class Substitutions
                     if (getter.IsNil) continue;
                     var m = module.GetMethod(getter);
                     if (m.Signature.IsStatic && m.Signature.Length == 0 && m.Signature.ReturnType.IsWellKnownType(WellKnownType.Boolean))
-                        _methods.TryAdd(m, new Stub(true, on != s_featureSwitchDefsBreak ? 1 : 0));
+                        _methods.TryAdd(m, new Stub(true, on ? 1 : 0));
                 }
             }
     }
@@ -175,7 +163,7 @@ public sealed class Substitutions
         var have = Features.Value(feature);
         bool on = have == null ? string.Equals((string?)e.Attribute("featuredefault"), "true", StringComparison.OrdinalIgnoreCase)
             : string.Equals(have, want, StringComparison.OrdinalIgnoreCase);
-        return on != s_substitutionsBreak;
+        return on;
     }
 
     void Apply(EcmaModule module, XDocument doc)

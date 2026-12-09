@@ -356,7 +356,7 @@ public sealed class ImportCache
                 ("threads", Constants.Threads ? "1" : "0"), ("generations", Constants.Generations ? "1" : "0"),
                 // (a feature restart turns these on too: an import made with Rt.FramesWanted 0 is no answer once it is 1, f503)
                 ("firstchance", Constants.FirstChance ? "1" : "0"), ("frames", Constants.Frames ? "1" : "0"),
-                ("memstats", Constants.MemStats ? "1" : "0"), ("nothreads", Il2Native.IL.Lower.IlCompiler.NoThreads ? "1" : "0"), ("canon", Il2Native.IL.Types.IlContext.CanonEnabled ? "1" : "0"),
+                ("memstats", Constants.MemStats ? "1" : "0"), ("nothreads", Il2Native.IL.Lower.IlCompiler.NoThreads ? "1" : "0"), ("canon", "1"),
                 // (F1: the plugins' paths and hashes, so that a store made with other plugins, or none, answers nothing here)
                 ("plugins", pluginConfig == null ? "none" : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(pluginConfig)))));
             var key = new ConfigKey(ConfigKey.CompilerBuild(), Hash(fw), Hash(prog), switches);

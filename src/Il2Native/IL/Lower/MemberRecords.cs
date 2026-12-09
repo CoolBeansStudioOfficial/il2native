@@ -797,7 +797,7 @@ public sealed partial class IlCompiler
         => (m.IsGenericMethodDefinition || m.OwningType.IsGenericDefinition || IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m)) && t.ContainsSignatureVariables() ? t.InstantiateSignature(IlContext.IsAnyTemplate(m.OwningType) || IsCanonGenericInstance(m) ? m.OwningType.GetTypeDefinition().Instantiation : m.OwningType.Instantiation, IsCanonGenericInstance(m) ? m.GetMethodDefinition().Instantiation : m.Instantiation) : t;
 
     /// <summary>A generic method instance over __Canon (shared code made for any reference arguments): its record lists the definition's own signature, so a made instance can say which argument each parameter is.</summary>
-    static bool IsCanonGenericInstance(MethodDesc m) => IlContext.CanonEnabled && m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any);
+    static bool IsCanonGenericInstance(MethodDesc m) => m.HasInstantiation && !m.IsGenericMethodDefinition && m.IsCanonicalMethod(CanonicalFormKind.Any);
 
     /// <summary>The parameters of a method from its metadata: names, types (with the by-ref bits) and default values.</summary>
     static ParamInfo ParamInfoOf(MethodDesc m)

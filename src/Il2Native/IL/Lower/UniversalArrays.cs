@@ -26,7 +26,6 @@ public sealed partial class IlCompiler
     /// <summary>The program's universal array, made at the first ask (null: universal code is off).</summary>
     internal ArrayType? RequestUnivArray()
     {
-        if (!IlContext.UniversalActive) return null;
         var at = _ctx.UniversalCanonType.MakeArrayType();
         Constructed(at); Reflectable(at);
         return at;
@@ -84,7 +83,7 @@ public sealed partial class IlCompiler
     /// run time whose arrays are universal, so rt.univ_made_desc calls DynLayout.DescOf.</summary>
     void UnivArraysOfMadeValues()
     {
-        if (_univMadeDescFn || !IlContext.UniversalActive) return;
+        if (_univMadeDescFn) return;
         _univMadeDescFn = true;
         FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", "DescOf"));
     }
@@ -94,7 +93,7 @@ public sealed partial class IlCompiler
     /// program has a Type object of, as a universal template's arguments). True: something was constructed or noted.</summary>
     bool UnivArraysForCreators()
     {
-        if (!Facts.ArrayElementUnknown || !IlContext.UniversalActive) return false;
+        if (!Facts.ArrayElementUnknown) return false;
         bool made = _univArrayType == null;
         RequestUnivArray();
         int before = _univValueTypes.Count;
@@ -177,7 +176,7 @@ sealed partial class FunctionLowering
     /// <summary>Universal code's operations over a T[] of its universal argument (newarr, ldelema, ldelem, stelem); true: lowered here.</summary>
     partial void LowerUniversalArray(Node n, ref bool done)
     {
-        if (!IlContext.UniversalActive || n.X is not TypeDesc et || et != et.Context.UniversalCanonType) return;
+        if (n.X is not TypeDesc et || et != et.Context.UniversalCanonType) return;
         if (n.Op is not (Opc.NewArr or Opc.LdElemA or Opc.LdElem or Opc.StElem)) return;
         done = true;
         C.RequestUnivArray();

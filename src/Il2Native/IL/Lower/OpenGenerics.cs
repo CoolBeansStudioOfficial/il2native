@@ -17,7 +17,6 @@ namespace Il2Native.IL.Lower;
 /// </summary>
 public sealed partial class IlCompiler
 {
-    static readonly bool s_canonical = IlContext.CanonEnabled;
     static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1";
 
     List<TypeDesc> OpenGenericInstances()
@@ -60,7 +59,7 @@ public sealed partial class IlCompiler
                 // (and the universal template, Cell<__UniversalCanon>, for an instance over arguments the program compiles no code for, value types
                 // included; a parameter constrained to
                 // reference types is served by __Canon alone)
-                if (IlContext.UniversalActive && UniversalParametersOk(md))
+                if (UniversalParametersOk(md))
                 {
                     try
                     {

@@ -504,8 +504,6 @@ sealed class FlowBuilder
     /// <summary>The calls ILLink follows more narrowly than the annotation of their Type parameter says (HandleCallAction: Activator.CreateInstance with
     /// arguments, Expression.New, Field, Property, Call): their own sinks, with the names, binding flags and parameter counts they give. Returns the
     /// index of the argument whose annotation edge is then not needed (-1: none).</summary>
-    static readonly bool s_noCtorArity = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CTOR_ARITY") == "1";
-
     int Narrowed(Node n, MethodDesc c)
     {
         if (c.OwningType is not MetadataType o || !c.Signature.IsStatic) return -1;
@@ -625,13 +623,11 @@ sealed class FlowBuilder
     bool Lib => _m.OwningType is MetadataType lm && lm.Module == lm.Context.SystemModule;
     string Site(Node n, MethodDesc c) => $"{_m} calls {c.OwningType}.{c.GetName()}";
 
-    static readonly bool s_noTypeDescriptor = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPEDESCRIPTOR_PROPERTIES") == "1";
-
     /// <summary>TypeDescriptor.GetProperties / GetEvents / GetDefaultProperty / GetDefaultEvent of a component or a Type: reflection over the public properties
     /// or events of what the argument is (the component's types from the type sets at the call, or its static type's cone; a Type's from its flow).</summary>
     void TypeDescriptorQuery(Node n, MethodDesc c)
     {
-        if (s_noTypeDescriptor || !c.Signature.IsStatic || c.OwningType is not MetadataType { } o || o.GetName() != "TypeDescriptor" || o.GetNamespace() != "System.ComponentModel" || n.A.Length == 0) return;
+        if (!c.Signature.IsStatic || c.OwningType is not MetadataType { } o || o.GetName() != "TypeDescriptor" || o.GetNamespace() != "System.ComponentModel" || n.A.Length == 0) return;
         var kind = c.GetName() switch { "GetProperties" or "GetDefaultProperty" => QKind.Property, "GetEvents" or "GetDefaultEvent" => QKind.Event, _ => (QKind?)null };
         if (kind is not { } k) return;
         var first = c.Signature[0];
@@ -654,9 +650,9 @@ sealed class FlowBuilder
             int dflt = q.Kind == QKind.Ctor ? Instance | Public : q.Kind == QKind.Nested ? Public : DefaultScope;
             int scope = name == "InvokeMember" ? ScopeOf(ConstArg(n, 2) ?? (Instance | Static | Public | NonPublic)) : ScopeOfCall(n, c, off, dflt);
             // (GetConstructor(Type[]) and its overloads return a constructor of the parameter count of the array they are given: Type.EmptyTypes,
-            // or an array made in place; a call that cannot say asks for any. IL2NATIVE_NO_CTOR_ARITY=1: any, as before)
+            // or an array made in place; a call that cannot say asks for any)
             int arity = -1;
-            if (q.Kind == QKind.Ctor && name == "GetConstructor" && !s_noCtorArity)
+            if (q.Kind == QKind.Ctor && name == "GetConstructor")
                 for (int i = 0; i < c.Signature.Length; i++)
                     if (c.Signature[i] is ArrayType { IsSzArray: true } pat && IsTypeType(pat.ElementType) && n.A.Length > i + off)
                     {

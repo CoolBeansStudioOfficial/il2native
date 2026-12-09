@@ -42,7 +42,6 @@ sealed partial class FunctionLowering
 
     void PrepareRdLookups()
     {
-        if (!IlContext.CanonEnabled) return;
         if (IlCompiler.InstCheck && InstantiationSource.IsShared(_body.Method)) C.NoteInstDeclared(_body);
         if ((_body.Method.Signature.IsStatic && (IlContext.IsCanonTemplate(_body.Method.OwningType) || IlContext.IsUniversalTemplate(_body.Method.OwningType) /* HOOK(B) */) || GenericCtx || StructCtx) && (AnyCode(x => x.I != 0) || UniversalMethodLevel))
         {

@@ -42,13 +42,10 @@ namespace Il2Native.Wasm;
 /// loop's values through three loop tops, 5 to 7 ns), so a loop whose other path is taken once in 4 to 50 turns is 3
 /// to 17% slower (tools/kernels/drop-range.cs), the churn scene, where one particle in 48 ends, the same with and without
 /// (0.0578-0.0585 ms against 0.0582-0.0591), tools/bench's list_sort 3 to 4% slower: not on by default.
-/// IL2NATIVE_COLD_EXITS_WITHOUT=stack, rest or labels: a rule taken out (test 208, compiled with the pass, then prints
-/// something else or the module is not valid: tools/cold-exits-proof.sh).
 /// </summary>
 static class ColdExits
 {
     static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_COLD_EXITS") != "1";
-    static readonly string s_without = Environment.GetEnvironmentVariable("IL2NATIVE_COLD_EXITS_WITHOUT") ?? "";
     static readonly bool s_stats = Environment.GetEnvironmentVariable("IL2NATIVE_COLD_EXITS_STATS") == "1";
     static readonly int s_maxBody = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_COLD_EXITS_BODY"), out var mb) ? mb : 400;
     static readonly int s_maxPoints = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_COLD_EXITS_POINTS"), out var mp) ? mp : 4;
@@ -304,7 +301,6 @@ static class ColdExits
         for (int i = 0; i < ls; i++) o.Add(b[i]);
         int pos = b[ls].Pos, inl = b[ls].Inl;
         void A(Op op, long imm = 0) => o.Add(new Instr { Op = op, Imm = imm, Pos = pos, Inl = inl });
-        bool noLabels = s_without == "labels", noRest = s_without == "rest", noStack = s_without == "stack";
         void One(int i, Instr ins)
         {
             o.Add(ins);
@@ -324,7 +320,7 @@ static class ColdExits
                     case Op.Block or Op.If: depth++; break;
                     case Op.End: depth--; break;
                     case Op.Br or Op.BrIf:
-                        if (!noLabels) { if (ins.Imm == depth) ins.Imm += shiftL; else if (ins.Imm > depth) ins.Imm += shiftOut; }
+                        if (ins.Imm == depth) ins.Imm += shiftL; else if (ins.Imm > depth) ins.Imm += shiftOut;
                         break;
                     case Op.BrTable:
                         {
@@ -400,7 +396,7 @@ static class ColdExits
             for (int k = 0; k <= n; k++)
             {
                 if (k > 0) o.Add(new Instr { Op = Op.Block, Ref = b[pt.Chain[k - 1]].Ref, Pos = pos, Inl = inl });
-                if (!noStack) foreach (int local in pt.Saved[k]) A(Op.LocalGet, local);
+                foreach (int local in pt.Saved[k]) A(Op.LocalGet, local);
             }
             A(Op.Block);
             Copy(pt.Else + 1, pt.End, n + 1, d, d + 2);
@@ -411,7 +407,7 @@ static class ColdExits
             {
                 int start = pt.Chain[k];
                 int stop = !pt.ChainElse[k] && elseOf.TryGetValue(start, out int el) ? el : endOf[start];
-                if (!noRest) Copy(child + 1, stop, k + 1, d, d + 2);
+                Copy(child + 1, stop, k + 1, d, d + 2);
                 One(endOf[start], b[endOf[start]]);
                 child = endOf[start];
             }

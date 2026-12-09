@@ -739,7 +739,7 @@ sealed partial class FunctionLowering
     /// (it casts to the template and passes arguments unchecked).</summary>
     string? CanonDependent(Node n)
     {
-        if (!IlContext.CanonEnabled || _body.Method is Internal.IL.Stubs.ILStubMethod) return null;
+        if (_body.Method is Internal.IL.Stubs.ILStubMethod) return null;
         static bool Canon(TypeDesc? t) => t != null && t.IsCanonicalSubtype(CanonicalFormKind.Any);
         switch (n.Op)
         {
@@ -1766,7 +1766,7 @@ sealed partial class FunctionLowering
             // null: ArgumentException, as the CLR's delegate constructor throws; ldvirtftn already threw for it)
             var fm0 = (MethodDesc)n.A[1].X!;
             // (a delegate to a static method of a template would run it for whatever instance the context global last named)
-            if (IlContext.CanonEnabled && fm0.Signature.IsStatic && fm0.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && _body.Method is not Internal.IL.Stubs.ILStubMethod && !(n.A[1].Op == Opc.LdFtn && RdTypeOf(n.A[1]) != null))
+            if (fm0.Signature.IsStatic && fm0.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) && _body.Method is not Internal.IL.Stubs.ILStubMethod && !(n.A[1].Op == Opc.LdFtn && RdTypeOf(n.A[1]) != null))
             {
                 E.I32Addr(C.StringLiteral("a delegate or function pointer to a static method of a generic type")); E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", "Unsupported"))); E.Unreachable();
                 return;

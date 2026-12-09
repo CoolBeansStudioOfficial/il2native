@@ -184,7 +184,7 @@ public static class Inline
         // queues' objects live at the end of c127_everything_is_freed (a group-runtime path the call does not take): IL2NATIVE_INLINE_CCTOR=1 inlines in them)
         if (!s_inCctor && ctx.Method.Name.ToString() == ".cctor") return null;
         // (shared canonical code: a body whose lookups name `this` and the instance it runs for is not spliced into another; nor is another into it, where the lookups would read the wrong context)
-        if (Il2Native.IL.Types.IlContext.CanonEnabled && (ctx.Method.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method is Il2Native.IL.Lower.ReflectionThunk { Ctor: { } rtm } && rtm.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any))) return null;
+        if ((ctx.Method.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method is Il2Native.IL.Lower.ReflectionThunk { Ctor: { } rtm } && rtm.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any))) return null;
         var body = ctx.Body;
         var st = s_state.GetValue(plan, _ => new State());
         if (st.Done) return null;

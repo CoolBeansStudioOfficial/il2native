@@ -38,7 +38,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     /// <summary>The method runs for many instances and finds its own from a context: an instance or static method of a
     /// template, a method of a shared generic struct, a generic method over __Canon.</summary>
     public static bool IsShared(MethodDesc m) =>
-        IlContext.CanonEnabled && m is not Internal.IL.Stubs.ILStubMethod && !m.IsGenericMethodDefinition
+        m is not Internal.IL.Stubs.ILStubMethod && !m.IsGenericMethodDefinition
         && (IlContext.IsCanonTemplate(m.OwningType) || IlContext.IsUniversalTemplate(m.OwningType) || IsStructCtx(m) || IsGenericCtx(m));
 
     /// <summary>A method of a shared generic struct (Span&lt;__Canon&gt;): its caller leaves the record of the struct's arguments in the context global.</summary>
@@ -287,13 +287,13 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
     {
         // (null: reflection cannot name the definition; today every generic definition with a Type object is a candidate:
         // the reflect piece calls this once per such definition instead, which keeps this source monotone in what it reads)
-        if (def == null || !IlContext.CanonEnabled) return;
+        if (def == null) return;
         if (Template(def) is { } canon) sink.Static(new ConstructedNode(canon), "open definition " + def);
     }
 
     public void OpenMethodDefinition(MethodDesc? def, IFactView facts, IDepSink sink)
     {
-        if (def == null || !IlContext.CanonEnabled) return;
+        if (def == null) return;
         // (the arguments of a generic method made over __Canon name __Canon: CanonicalSpecs' RequestDynTypes)
         sink.Static(Record(def.Context.CanonType), "open method definition " + def);
         if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
@@ -319,7 +319,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
 
     // ---- IDependencySource: a template constructed, a spec, the program's instances of a template's definition
 
-    public bool Handles(DepNode n) => IlContext.CanonEnabled && n switch
+    public bool Handles(DepNode n) => n switch
     {
         ConstructedNode { Type: var t } => IlContext.IsCanonTemplate(t) || IlContext.IsCanonStruct(t) || ProgramInstanceOfTemplateDef(t) != null,
         InitNode { Type: var t } => ProgramInstanceOfTemplateDef(t) != null,

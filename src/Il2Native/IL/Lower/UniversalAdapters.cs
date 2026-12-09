@@ -40,7 +40,7 @@ public sealed partial class IlCompiler
 
     IEnumerable<(TypeDesc Template, MethodDesc Impl)> UniversalImplementations(MethodDesc slot)
     {
-        if (_univTemplates.Count == 0 || !IlContext.UniversalActive || slot.HasInstantiation || slot.OwningType is not InstantiatedType owner
+        if (_univTemplates.Count == 0 || slot.HasInstantiation || slot.OwningType is not InstantiatedType owner
             || owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || owner.IsCanonicalSubtype(CanonicalFormKind.Any))
             yield break;
         if (owner.ConvertToCanonForm(CanonicalFormKind.Universal) is not InstantiatedType uowner || uowner == owner) yield break;

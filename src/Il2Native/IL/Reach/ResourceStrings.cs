@@ -51,8 +51,6 @@ public static class ResourceStrings
     /// never take their keys-only paths.</summary>
     public static bool KeysOff(EcmaType sr)
     {
-        // (no substitutions, no stub: the keys may be on. Read before the memo, which is the substitutions' answer)
-        if (Substitutions.Off) return false;
         lock (s_lock)
         {
             if (s_keysOff.TryGetValue(sr.Module, out bool v)) return v;

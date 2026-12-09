@@ -128,23 +128,18 @@ public sealed class IlContext : MetadataTypeSystemContext
         return ft.IsValueType ? ((DefType)ft).ContainsGCPointers : ft.IsGCPointer;
     }
 
-    /// <summary>IL2NATIVE_NO_CANONICAL=1: none. Shared canonical code for the generic instances made at run time over reference types the compiler cannot name
-    /// (NativeAOT's __Canon sharing; SPEC 4.3). A canonical template, Repo&lt;__Canon&gt;, has a hidden word after its fields: the type id of
-    /// the instance the object is (the header's id is the template's, so dispatch, destroy and the casts need no per-instance table).</summary>
-    public static readonly bool CanonEnabled = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CANONICAL") != "1";
-
-    /// <summary>A generic class instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
+    /// <summary>A generic class instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.
+    /// Shared canonical code for the generic instances made at run time over reference types the compiler cannot name (NativeAOT's __Canon sharing;
+    /// SPEC 4.3). A canonical template has a hidden word after its fields: the type id of the instance the object is (the header's id is the
+    /// template's, so dispatch, destroy and the casts need no per-instance table).</summary>
     public static bool IsCanonTemplate(TypeDesc t)
     {
-        if (!CanonEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false, IsInterface: false } mt) return false;
-        return CanonShape(mt, nested: !NoNestedCanon);
+        if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false, IsInterface: false } mt) return false;
+        // (a class instance whose argument is a struct over __Canon, Thr2<KeyValuePair<__Canon,int>>, is a template too, the canonical form
+        // NativeAOT's shared code has for it: a made instance of it, Thr2<KeyValuePair<C,int>> for a class C named at run time, is matched
+        // against its own struct argument by DynTypes.TemplateFor)
+        return CanonShape(mt, nested: true);
     }
-
-    /// <summary>IL2NATIVE_NO_NESTED_CANON=1: a class instance whose argument is a struct over __Canon (Thr2&lt;KeyValuePair&lt;__Canon,int&gt;&gt;) is no
-    /// template, and a made instance of it (Thr2&lt;KeyValuePair&lt;C,int&gt;&gt; for a class C named at run time, made by __Canon code) throws
-    /// PlatformNotSupportedException in DynTypes.Allocate. On: it is a template like Repo&lt;__Canon&gt;, the canonical
-    /// form NativeAOT's shared code has for it, and DynTypes.TemplateFor matches the made instance's struct argument against its own.</summary>
-    public static readonly bool NoNestedCanon = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NESTED_CANON") == "1";
 
     /// <summary>An instance with at least one __Canon argument whose other arguments are concrete types (Dictionary&lt;__Canon,int&gt;): a canonical form, as NativeAOT's specific canonical forms are.
     /// <paramref name="nested"/>: an argument may also be a struct in that shape (KeyValuePair&lt;__Canon,int&gt;), the canonical form of a struct over a reference type.</summary>
@@ -176,7 +171,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// one by their caller through the context global (a struct has no header or hidden word to ask).</summary>
     public static bool IsCanonStruct(TypeDesc t)
     {
-        if (!CanonEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: true } mt) return false;
+        if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: true } mt) return false;
         return CanonShape(mt);
     }
 
@@ -185,24 +180,16 @@ public sealed class IlContext : MetadataTypeSystemContext
     public static int HiddenIdOffset(DefType t) => IsUniversalTemplate(t) ? Lower.IlCompiler.UniversalHiddenOffset(t) : t.InstanceByteCountUnaligned.AsInt - 4;
 
     public override bool SupportsCanon => true;
-    public override bool SupportsUniversalCanon => UniversalEnabled;
-
-    /// <summary>IL2NATIVE_NO_UNIVERSAL=1: none (a made instance over a value type the program compiles no code for is a
-    /// PlatformNotSupportedException, as before). Universal canonical code: a definition reached by an
-    /// unfollowed MakeGenericType gets, besides its __Canon template, Cell&lt;__UniversalCanon&gt;, whose code serves every instance the program
-    /// does not compile, value-type arguments included; a value of universal type lives at an address, its size and references read
-    /// from a descriptor (Boundary/DynLayout.cs).</summary>
-    public static readonly bool UniversalEnabled = CanonEnabled && Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNIVERSAL") != "1";
-
-    /// <summary>Universal templates are made and their code lowered (on with universal canonical code; IL2NATIVE_NO_UNIVERSAL=1
-    /// turns both off).</summary>
-    public static readonly bool UniversalActive = UniversalEnabled;
+    public override bool SupportsUniversalCanon => true;
 
     /// <summary>A generic class instance with a __UniversalCanon argument (Cell&lt;__UniversalCanon&gt;, Dictionary&lt;__Canon,__UniversalCanon&gt;):
-    /// the code of every instance made at run time over arguments the program compiles no instance for.</summary>
+    /// the code of every instance made at run time over arguments the program compiles no instance for. Universal canonical code: a definition
+    /// reached by an unfollowed MakeGenericType gets, besides its __Canon template, Cell&lt;__UniversalCanon&gt;, whose code serves every instance the
+    /// program does not compile, value-type arguments included; a value of universal type lives at an address, its size and references read
+    /// from a descriptor (Boundary/DynLayout.cs). Its templates are made and their code lowered.</summary>
     public static bool IsUniversalTemplate(TypeDesc t)
     {
-        if (!UniversalEnabled || t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsInterface: false } mt) return false;
+        if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsInterface: false } mt) return false;
         bool any = false;
         foreach (var a in mt.Instantiation)
         {
@@ -227,7 +214,7 @@ public sealed class IlContext : MetadataTypeSystemContext
 
     public static MethodDesc? UniversalCallee(MethodDesc m)
     {
-        if (!UniversalEnabled || !m.IsCanonicalMethod(CanonicalFormKind.Universal) && !m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null;
+        if (!m.IsCanonicalMethod(CanonicalFormKind.Universal) && !m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null;
         var ctx = m.Context;
         TypeDesc Map(TypeDesc a) =>
             a == ctx.UniversalCanonType ? a
@@ -253,7 +240,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     public static bool IsAnyTemplate(TypeDesc t) => IsCanonTemplate(t) || IsUniversalTemplate(t);
 
     /// <summary>The type holds __UniversalCanon anywhere in it (its layout, or a value of it, is known at run time only).</summary>
-    public static bool HasUniversal(TypeDesc t) => UniversalEnabled && t.IsCanonicalSubtype(CanonicalFormKind.Universal);
+    public static bool HasUniversal(TypeDesc t) => t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
     /// <summary>The offset of an instance field in il2native's layout: from the object's address for a class (System.Object
     /// is laid out as the 12-byte header, so a class's fields follow it), from the start of the value for a struct.</summary>
@@ -291,8 +278,6 @@ sealed class Il2NativeFieldLayout : MetadataFieldLayoutAlgorithm
         };
     }
 
-    static readonly bool s_noExactTemplateLayout = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_TEMPLATE_LAYOUT") == "1";
-
     /// <summary>The type with each __Canon of its instantiation (and of a struct argument's) taken as object: an exact instance's twin.</summary>
     static TypeDesc ExactTwin(TypeDesc t)
     {
@@ -311,12 +296,12 @@ sealed class Il2NativeFieldLayout : MetadataFieldLayoutAlgorithm
 
     protected override ComputedInstanceFieldLayout ComputeInstanceFieldLayout(MetadataType type, int numInstanceFields)
     {
-        // (a canonical template over a base that is a template too (IEnumerableSelectIterator<__Canon,__Canon> : Iterator<__Canon>): its
+        // A canonical template over a base that is a template too (IEnumerableSelectIterator<__Canon,__Canon> : Iterator<__Canon>): its
         // fields where an exact instance has them (the base's hidden word left out, as the exact base Iterator<string> has none), then its
         // own hidden word. Shared code runs on the program's exact instances too (Iterator<__Canon>.Select<__Canon> made the program's
         // IEnumerableSelectIterator<Person,string>): with the base's word counted, the shared constructor wrote every field 4 bytes past
-        // where the exact type's code reads it (f200). IL2NATIVE_NO_EXACT_TEMPLATE_LAYOUT=1: the base's word counted, as before)
-        if (!s_noExactTemplateLayout && IlContext.IsCanonTemplate(type) && BaseIsTemplate(type) && ExactTwin(type) is MetadataType twin && twin != type)
+        // where the exact type's code reads it (f200).
+        if (IlContext.IsCanonTemplate(type) && BaseIsTemplate(type) && ExactTwin(type) is MetadataType twin && twin != type)
         {
             var mine = new List<FieldDesc>();
             foreach (var f in type.GetFields()) if (!f.IsStatic) mine.Add(f);

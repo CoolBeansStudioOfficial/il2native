@@ -781,7 +781,7 @@ sealed partial class FunctionLowering
     /// ThrowHelper.IfNullAndNullsAreIllegalThenThrow&lt;U&gt;): universal code whose descriptor comes from its own instantiation, the record
     /// DynTypes.MethodContext made that its caller (universal code, PushContextValue) left in the context global.</summary>
     bool UniversalMethodLevel =>
-        IlContext.UniversalActive && _body.Method is not ReflectionThunk && _body.Method.HasInstantiation && !_body.Method.IsGenericMethodDefinition
+        _body.Method is not ReflectionThunk && _body.Method.HasInstantiation && !_body.Method.IsGenericMethodDefinition
         && _body.Method.Instantiation.Length == 1 && _body.Method.Instantiation[0] == _body.Method.Context.UniversalCanonType
         && !_body.Method.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any);
 
@@ -1011,7 +1011,6 @@ sealed partial class FunctionLowering
 
     partial void LowerUniversal(Node n, ref bool done)
     {
-        if (!IlContext.UniversalActive) return;
         switch (n.Op)
         {
             case Opc.LdFld when n.X is FieldDesc f && UniversalField(f):

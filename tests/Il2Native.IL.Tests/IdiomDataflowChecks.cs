@@ -232,9 +232,7 @@ static class IdiomDataflowChecks
         NoRuleViolations(c, "780t off", textOff);
 
         // 789: substitutions on and off: a feature the browser target fixes (Avx2.IsSupported, stubbed false) folds its branch
-        // away; a library SR's UsingResourceKeys() is stubbed false, so its switch is never read; with IL2NATIVE_NO_SUBSTITUTIONS=1
-        // the stub is not applied: the method's own body reads the switch (GetUsingResourceKeysSwitchValue), and SR folding,
-        // which rests on the stub, is off too
+        // away; a library SR's UsingResourceKeys() is stubbed false, so its switch is never read
         const string sub = """
             static class Program
             {
@@ -246,8 +244,5 @@ static class IdiomDataflowChecks
         c.True("789 substitutions on: the branch under a stubbed-false feature is not marked", !subOn.Marked("Program.Heavy"));
         NoRuleViolations(c, "789", subOn);
         c.True("789 substitutions on: no SR reads its UsingResourceKeys switch", !srOn.Marked("SR.GetUsingResourceKeysSwitchValue"));
-        var srSubOff = With(v => Substitutions.Off = v, true, Substitutions.Off, () => Reach(fw, "i789b", sr));
-        c.True("789 substitutions off: System.Collections' SR reads its switch and GetResourceString is live",
-            srSubOff.Live("[System.Collections]System.SR.GetUsingResourceKeysSwitchValue") && srSubOff.Live("[System.Collections]System.SR.GetResourceString"));
     }
 }

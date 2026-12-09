@@ -245,7 +245,7 @@ public sealed class ThreadEscape : IThreadFacts
             case KeyKind.Static:
             {
                 // (the statics of shared canonical code are those of every instance a worker may reach: always shared)
-                if (Il2Native.IL.Types.IlContext.CanonEnabled && ((FieldDesc)k.Target!).OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any)) return true;
+                if (((FieldDesc)k.Target!).OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any)) return true;
                 _workerStaticDefs ??= new HashSet<FieldDesc>(_workerStatics.Select(f => f.GetTypicalFieldDefinition()));
                 return _workerStaticDefs.Contains(((FieldDesc)k.Target!).GetTypicalFieldDefinition());
             }
@@ -297,7 +297,7 @@ public sealed class ThreadEscape : IThreadFacts
     HashSet<TypeDesc>? _embeddedShared;
 
     /// <summary>The static may be read or stored by a worker thread.</summary>
-    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && (All || Il2Native.IL.Types.IlContext.CanonEnabled && f.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || _workerStatics.Contains(f)); // (the statics of shared canonical code are those of every instance a worker may reach: always shared)
+    public bool WorkerStatic(FieldDesc f) => _sol.Threaded && (All || f.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || _workerStatics.Contains(f)); // (the statics of shared canonical code are those of every instance a worker may reach: always shared)
 
     IEnumerable<TypeDesc> Cone(TypeDesc t)
     {

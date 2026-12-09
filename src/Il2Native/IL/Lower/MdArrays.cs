@@ -53,7 +53,7 @@ public sealed partial class IlCompiler
         int es = SizeOfAny(at.ElementType);
         int total = e.AddLocal(VK.I64), arr = e.AddLocal(VK.I32);
         int exactArg = nArgs, header = shared ? e.AddLocal(VK.I32) : -1;
-        bool templateElements = IlContext.CanonEnabled && (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType));
+        bool templateElements = (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType));
         int Len(int d) => bounds ? 2 * d + 1 : d;
         // (each length checked as .NET's newobj does: a negative one is an OverflowException; a bound plus its length
         // past int.MaxValue too)

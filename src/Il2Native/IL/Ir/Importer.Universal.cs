@@ -5,12 +5,12 @@ using Internal.TypeSystem;
 namespace Il2Native.IL.Ir;
 
 // Universal shared code: the implementations of the Importer's two hooks.
-// Both are false or null without a universal template (IlContext.UniversalActive off, or no __UniversalCanon in the type).
+// Both are false or null without a universal template (no __UniversalCanon in the type).
 public sealed partial class Importer
 {
     /// <summary>A universal template's bodies get runtime-determined lookups, as a __Canon template's do.</summary>
-    partial void UniversalTemplateHook(TypeDesc t, ref bool yes) { if (IlContext.UniversalActive && IlContext.IsUniversalTemplate(t)) yes = true; }
+    partial void UniversalTemplateHook(TypeDesc t, ref bool yes) { if (IlContext.IsUniversalTemplate(t)) yes = true; }
 
     /// <summary>In universal code, the callee with each argument canonicalized on its own, keeping __UniversalCanon.</summary>
-    partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee) { if (IlContext.UniversalActive) callee = IlContext.UniversalCallee(m); }
+    partial void UniversalCalleeHook(MethodDesc m, ref MethodDesc? callee) { callee = IlContext.UniversalCallee(m); }
 }

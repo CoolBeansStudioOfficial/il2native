@@ -31,7 +31,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether the program makes arrays of an element the flow does not follow (Array.CreateInstance(Type.GetType(name), ...), MakeArrayType of
     /// such a Type): the made-type machinery (made arrays over the templates __Canon[], __Canon[,], ...) is on for it, as for canonical code
     /// (CanonicalSpecs.cs MadeArraysWantedHook: CanonActive, RequestDynTypes).</summary>
-    partial void MadeArraysWantedHook(ref bool wanted) => wanted = IlContext.CanonEnabled && Facts.ArrayElementUnknown;
+    partial void MadeArraysWantedHook(ref bool wanted) => wanted = Facts.ArrayElementUnknown;
 
     /// <summary>rt.exact_tid's cases for made arrays (CanonicalSpecs.cs EmitExactTid's hook): a made vector's exact id is the word after its elements
     /// (the vector templates: __Canon[], the arrays of shared structs); any other array's is in its header, so only the templates of made

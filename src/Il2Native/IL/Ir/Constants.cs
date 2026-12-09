@@ -52,7 +52,7 @@ public static class Constants
             case "FirstChanceWanted": return FirstChance ? 1 : 0; // AppDomain.FirstChanceException can have a handler
             case "FramesWanted": return Frames ? 1 : 0; // a frame's method is asked (Lower/FrameMethods.cs)
             case "Checked": return CheckedBuild ? 1 : 0; // il-runtime: the checked build (Lower/Checks.cs)
-            case "CanonOn": return Il2Native.IL.Types.IlContext.CanonEnabled ? 1 : 0; // (shared canonical code: Boundary/DynTypes.cs)
+            case "CanonOn": return 1; // (shared canonical code: Boundary/DynTypes.cs)
             case "MemStatsOn": return MemStats ? 1 : 0; // (IL2NATIVE_MEMSTATS=1: the heap report, Runtime.cs MemStatsReport)
             // (ArrayMoveMode, Boundary/ArrayMoves.cs: 0, a growing collection moves its items into the new array)
             case "ThreadMode": case "ShareCheck": case "WideSizes": case "RuntimeLockHeld": case "ArrayMoveMode":

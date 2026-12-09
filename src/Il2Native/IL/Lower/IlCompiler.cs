@@ -849,7 +849,7 @@ public sealed partial class IlCompiler
         return id;
     }
 
-    bool UniversalTemplateToNote(TypeDesc t) => IlContext.UniversalActive && !_lateClosed && !_univTemplateSet.Contains(t) && IlContext.IsUniversalTemplate(t)
+    bool UniversalTemplateToNote(TypeDesc t) => !_lateClosed && !_univTemplateSet.Contains(t) && IlContext.IsUniversalTemplate(t)
         && t.GetTypeDefinition() is MetadataType { IsValueType: false } ud && UniversalParametersOk(ud);
 
     /// <summary>A universal template whose static universal code reads (Array.Empty&lt;U&gt;'s EmptyArray&lt;U&gt;.Value): noted as one, so that its
@@ -1525,7 +1525,7 @@ public sealed partial class IlCompiler
             // (the program as compiled here: one thread, no groups, the allocator's narrow size steps; the runtime's
             // switches at their defaults)
             case "Rt.MemStatsOn": e.I32(Ir.Constants.MemStats ? 1 : 0); break;
-            case "Rt.CanonOn": e.I32(IlContext.CanonEnabled ? 1 : 0); break;
+            case "Rt.CanonOn": e.I32(1); break;
             case "Rt.ThreadMode": case "Rt.ShareCheck": case "Rt.WideSizes": case "Rt.RuntimeLockHeld": case "Rt.StateWanted": e.I32(0); break;
             case "Rt.Checked": e.I32(Checked ? 1 : 0); break; // il-runtime: the checked build (Checks.cs)
             case "Rt.SingleThreaded": case "Rt.RipePages": case "Rt.HoldPages": e.I32(1); break;
@@ -1867,7 +1867,7 @@ public sealed partial class IlCompiler
                         e.End(); e.End();
                     }
                     else if (Kinds.Counted(at.ElementType)) { e.Get(0); d.Push(e); e.Op(LOp.I32Add); e.Get(0); e.Load(LOp.I32Load, 12); e.Call(Rt.Range(at.ElementType, false)); }
-                    e.Get(0); e.Get(0); e.Load(LOp.I32Load, 12); e.I32(es); e.Op(LOp.I32Mul); int extra = IlContext.CanonEnabled && (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType)) ? 4 : 0;
+                    e.Get(0); e.Get(0); e.Load(LOp.I32Load, 12); e.I32(es); e.Op(LOp.I32Mul); int extra = (at.ElementType is CanonBaseType || IlContext.IsCanonStruct(at.ElementType)) ? 4 : 0;
                     if (d.Local >= 0) { e.Get(d.Local); e.Op(LOp.I32Add); if (extra != 0) { e.I32(extra); e.Op(LOp.I32Add); } } else { e.I32(d.Const + extra); e.Op(LOp.I32Add); }
                 }
                 else if (x.IsString)
