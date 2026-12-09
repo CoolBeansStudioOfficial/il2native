@@ -41,7 +41,7 @@ namespace Il2Native.IL.Ir;
 ///   - Exception regions, filters, struct arguments, byrefs and pinned locals:
 ///     - a callee with regions of its own, variables (pinned locals and locals in the frame are variables) or localloc
 ///       is not inlined;
-///     - struct arguments and results (IL2NATIVE_NO_INLINE_STRUCTS=1: none): a struct with no references in it, which
+///     - struct arguments and results: a struct with no references in it, which
 ///       holds no counts. A struct argument is the address of the caller's copy, the callee's own: a callee that
 ///       only reads it (its variable read whole, or its address read by ldfld; StructReads.cs) reads the caller's
 ///       value instead, which nothing writes while the inlined body runs (a struct value's copy is written only where
@@ -64,13 +64,8 @@ namespace Il2Native.IL.Ir;
 ///
 /// Switches:
 ///   - IL2NATIVE_NO_IR_INLINE=1: none (Pipeline.Inline);
-///   - IL2NATIVE_NO_INLINE_HIDDEN=1: no hidden-frame callees that may throw;
-///   - IL2NATIVE_NO_INLINE_DEVIRT=1: no devirtualized sites;
 ///   - IL2NATIVE_INLINE_BUDGET=n: the size budget;
-///   - IL2NATIVE_INLINE_TRACE=1: each inlined site on stderr ("inline: caller <- callee").
-/// Break twins, for the tests:
-///   - IL2NATIVE_INLINE_TRACE_BREAK=1: inlines callees that may throw without their frame (a trace loses it);
-///   - IL2NATIVE_INLINE_NULL_BREAK=1: ignores callvirt's null rule (a call on null runs the callee's first effects).</summary>
+///   - IL2NATIVE_INLINE_TRACE=1: each inlined site on stderr ("inline: caller <- callee").</summary>
 public static class Inline
 {
     /// <summary>The size budget in IR nodes (the old front end's figure); a target.</summary>
@@ -81,29 +76,12 @@ public static class Inline
     const int ILBytesPerNode = 6;
 
     static readonly int s_budget = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_BUDGET"), out var b) ? b : Budget;
-    static readonly bool s_noHidden = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_HIDDEN") == "1";
-    static readonly bool s_noDevirt = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_DEVIRT") == "1";
-    /// <summary>IL2NATIVE_INLINE_DEVIRT_BREAK=1 (test switch, the rule broken): a virtual call is inlined as its first
-    /// target's body whatever its receiver, not only on a receiver made right there.</summary>
-    static readonly bool s_devirtBreak = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_DEVIRT_BREAK") == "1";
-    /// <summary>IL2NATIVE_PREINIT_INLINE_BREAK=1 (test switch, the rule broken): every type counts as preinitialized, so an
-    /// inlined call drops its static constructor check.</summary>
-    static readonly bool s_preinitBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_INLINE_BREAK") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_TRACE") == "1";
-    static readonly bool s_traceBreak = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_TRACE_BREAK") == "1";
-    /// <summary>IL2NATIVE_NO_INLINE_SCOPES=1: inlined nodes take the call's IL offset and no frame of their own (Node.Inl),
-    /// so a callee a trace could show (one that may throw) is not inlined. A callee that cannot throw by itself gets no frame either way.</summary>
-    internal static readonly bool NoScopes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_SCOPES") == "1";
     static readonly bool s_valRootTrace = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_VALROOT_TRACE") == "1";
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_LIMIT"), out var lim) ? lim : int.MaxValue;
     /// <summary>IL2NATIVE_INLINE_SKIP=a;b: a call site whose "caller <- callee" text (as IL2NATIVE_INLINE_TRACE shows it) contains one of the parts is not inlined (a bisection aid).</summary>
     static readonly string[]? s_skip = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_SKIP") is { Length: > 0 } sk ? sk.Split(';') : null;
-    static readonly bool s_nullBreak = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_NULL_BREAK") == "1";
     static readonly bool s_inCctor = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_CCTOR") == "1";
-    static readonly bool s_noStructs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_STRUCTS") == "1";
-    /// <summary>Break twin (tests): a callee that writes its struct parameter through its address (stfld) is inlined
-    /// too, writing the caller's value.</summary>
-    static readonly bool s_structsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_STRUCTS_BREAK") == "1";
 
     /// <summary>Sites inlined since the process started (all compilations).</summary>
     public static int SitesInlined;
@@ -256,9 +234,9 @@ public static class Inline
         if ((CallKind)n.Sub != CallKind.Direct)
         {
             // (devirtualized: the receiver is made right here, its type exact)
-            if (s_noDevirt || n.A.Length == 0 || n.A[0].Op != Opc.NewObj && !s_devirtBreak) return null;
+            if (n.A.Length == 0 || n.A[0].Op != Opc.NewObj) return null;
             var targets = sol.CallTargets(n);
-            if (targets.Count != 1 && !(s_devirtBreak && targets.Count > 1)) return null;
+            if (targets.Count != 1) return null;
             m = targets[0];
         }
         if (m == caller || origin.Intrinsics.Contains(m)) return null;
@@ -329,7 +307,7 @@ public static class Inline
     static bool SiteFits(Node call, Proto p, bool knownNonNull)
     {
         // (struct values: only those with no references, whose arguments the callee only reads: Shaped)
-        if (call.Kind == VK.Struct && (s_noStructs || Kinds.Counted(call.Type!))) return false;
+        if (call.Kind == VK.Struct && Kinds.Counted(call.Type!)) return false;
         // (a call's address result keeps the objects of its arguments to the result's last use, by Ownership's
         // rules for calls: a returned byref or pointer, and the runtime's integer addresses Rt.AddressOf, ArrayData and
         // StringData. Inlined, only the derivations the body shows would keep them: an object could be freed under
@@ -340,18 +318,15 @@ public static class Inline
         for (int i = 0; i < args.Length; i++)
         {
             // (a struct argument is the address of a copy in the callee: its variable, which it only reads)
-            if (call.A[i].Kind == VK.Struct) { if (s_noStructs || args[i].Kind != VK.Ptr || Kinds.Counted(call.A[i].Type!) || !p.Body.Vars.Any(v => v.ArgIndex == i)) return false; }
+            if (call.A[i].Kind == VK.Struct) { if (args[i].Kind != VK.Ptr || Kinds.Counted(call.A[i].Type!) || !p.Body.Vars.Any(v => v.ArgIndex == i)) return false; }
             else if (call.A[i].Kind != args[i].Kind) return false;
         }
         bool refThis = args.Length > 0 && !p.Body.Method.Signature.IsStatic && args[0].Kind == VK.Ref;
-        if (refThis && call.Ovf && !knownNonNull && !p.FirstEffectDerefsThis && !s_nullBreak) return false;
-        if (p.Hidden && !s_noHidden) return true;
-        // (with inline frames (Node.Inl) a trace taken inside the inlined body shows the callee's frame where the call
-        // was, as a call would; without them, a callee that may throw is not inlined)
-        if (p.MayThrow && !s_traceBreak && NoScopes) return false;
+        if (refThis && call.Ovf && !knownNonNull && !p.FirstEffectDerefsThis) return false;
+        if (p.Hidden) return true;
         // (a `call` of an instance method can pass null: the callee's dereference throws in its own frame, which the
         // inline frame shows)
-        if (p.DerefsThis && !(knownNonNull || call.Ovf) && !s_traceBreak) return false;
+        if (p.DerefsThis && !(knownNonNull || call.Ovf)) return false;
         return true;
     }
 
@@ -476,7 +451,6 @@ public static class Inline
         if (b.Regions.Count > 1 || b.UsesLocAlloc || b.FiltersOnePass) return false;
         if (CallsExecutingAssembly(b)) return false;
         if (b.Vars.Count == 0) return true;
-        if (s_noStructs) return false;
         for (int i = 0; i < b.Vars.Count; i++)
         {
             var v = b.Vars[i];
@@ -488,7 +462,7 @@ public static class Inline
             {
                 if (n.Op == Opc.VarSt) return false;
                 for (int k = 0; k < n.A.Length; k++)
-                    if (n.A[k].Op == Opc.LocA && !(n.Op == Opc.LdFld && k == 0) && !(s_structsBreak && n.Op is Opc.StFld or Opc.LdFldA && k == 0)) return false;
+                    if (n.A[k].Op == Opc.LocA && !(n.Op == Opc.LdFld && k == 0)) return false;
             }
         return true;
     }
@@ -516,7 +490,7 @@ public static class Inline
     /// <summary>The type's static constructor ran at compile time (Lower/Preinit): no check at its accesses, nothing to throw.
     /// Set by the compiler around the inliner (IL2NATIVE_NO_PREINIT_INLINE=1: not).</summary>
     [ThreadStatic] public static Func<TypeDesc, bool>? PreinitedType;
-    static bool Preinited(TypeDesc t) => s_preinitBreak || (PreinitedType?.Invoke(t) ?? false);
+    static bool Preinited(TypeDesc t) => PreinitedType?.Invoke(t) ?? false;
 
     /// <summary>A frame no trace shows (DebugInfo.IsHiddenFrame).</summary>
     static bool IsHiddenFrame(MethodDesc m)
@@ -556,7 +530,7 @@ public static class Inline
                 return n.A[0] == thisArg ? Effect.DerefThis : Effect.MayThrow;
             case Opc.LdSFld: case Opc.StSFld: case Opc.LdSFldA:
                 return n.X is FieldDesc f && (f.OwningType.GetStaticConstructor() == null || Preinited(f.OwningType)) ? Effect.None : Effect.MayThrow;
-            case Opc.NewObj when n.Kind == VK.Struct && n.X is MethodDesc ctor && !s_noStructs:
+            case Opc.NewObj when n.Kind == VK.Struct && n.X is MethodDesc ctor:
                 // (a struct made by its constructor: a direct call on the new value's address)
                 return TriggersCctor(ctor) || sol.Summary(ctor) is not { MayThrow: false, ObservesLifetime: false } ? Effect.MayThrow : Effect.None;
             case Opc.Call when n.X is MethodDesc t && (CallKind)n.Sub == CallKind.Direct:
@@ -622,7 +596,7 @@ public static class Inline
         var rets = new List<(Block, Node?)>();
         // (the callee's frame, inside the call's own; the callee's nodes keep their IL offsets, in the callee)
         // (a callee that cannot throw by itself, whose only fault is a null this of a callvirt: .NET's JIT has inlined it, so a trace names the caller; it gets no frame)
-        var frame = NoScopes || s_traceBreak || !p.MayThrow ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
+        var frame = !p.MayThrow ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
         foreach (var x in cb.Blocks)
         {
             x.Id = body.Blocks.Count; x.ILStart = -1; x.Region = region;
@@ -650,7 +624,7 @@ public static class Inline
         foreach (var (src, copy) in map)
             if (facts.TryGetValue(copy, out var sf0) && sf0.Own.Path is { Root: RootKind.Val } vp)
             {
-                if (s_valRootTrace) Console.Error.WriteLine($"inline: val-rooted fact of {p.Body.Method} node {src.Op} (root id {vp.Index} -> {(copyOfId.TryGetValue(vp.Index, out var rr) ? rr.Id.ToString() : "none")}, frames {(NoScopes ? "off" : "on")}, may throw {p.MayThrow})");
+                if (s_valRootTrace) Console.Error.WriteLine($"inline: val-rooted fact of {p.Body.Method} node {src.Op} (root id {vp.Index} -> {(copyOfId.TryGetValue(vp.Index, out var rr) ? rr.Id.ToString() : "none")}, may throw {p.MayThrow})");
                 facts[copy] = sf0 with { Own = copyOfId.TryGetValue(vp.Index, out var rc) ? new OwnFact(sf0.Own.Kind, new BorrowPath(RootKind.Val, rc.Id, vp.Steps)) : new OwnFact(OwnKind.Owned, null) };
             }
             // (a Next borrow names the callee's next operation by Id as well: the caller's plan finds the shape again in its

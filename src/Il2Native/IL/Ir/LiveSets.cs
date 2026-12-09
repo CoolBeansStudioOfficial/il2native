@@ -7,13 +7,10 @@ namespace Il2Native.IL.Ir;
 /// <summary>The backward liveness Ownership.Liveness and the memory plan's Planner.Liveness compute, over bit sets: the same
 /// least fixed point (a block's live-in is what its code uses before defining it, with what is live out of it less what it
 /// defines; its live-out the live-in of its successors, its finally ends and its exception successors, with what a phi of a
-/// successor copies from it), solved without a set made per block per pass. The sets handed back hold the same nodes as
-/// the pass-by-pass solution, in the order the nodes were first met (the users ask membership, or sort).
-/// IL2NATIVE_NO_FAST_LIVENESS=1: the pass-by-pass solution, as before.</summary>
+/// successor copies from it), solved without a set made per block per pass. The sets handed back hold their nodes in the
+/// order the nodes were first met (the users ask membership, or sort).</summary>
 internal static class LiveSets
 {
-    internal static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FAST_LIVENESS") == "1";
-
     /// <summary>Fills liveIn and liveOut for every block of the body. kept(a): the values a use of a keeps live; skip(k, n):
     /// whether the use of k at n does not keep it (null: every use does). ends and exc: each block's finally ends and its
     /// exception successors, as the callers find them.</summary>

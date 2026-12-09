@@ -7,7 +7,7 @@ namespace Il2Native.IL.Tests;
 /// module is byte-identical with and without it. The switches are read once per process, so each compile is a child process
 /// (this binary's "framework" mode) with its own environment. The rules: the pure calls' memo keyed by the arguments' values
 /// rather than their joined text (PureCalls.ArgsKey), a refused preinit's resume merged with the rest of the lowering's
-/// (Dependencies.cs), the bitset liveness (Ir/LiveSets.cs), a feature's restart that stays threaded (Threads.cs), the bodies' keys hashed on every core
+/// (Dependencies.cs), a feature's restart that stays threaded (Threads.cs), the bodies' keys hashed on every core
 /// (Forwards.cs BodyKey.Each), the low passes that change one body run on every core (LowPasses.cs), the reflectable closure's
 /// index of arrays and pointers by element (Runtime2.cs), the keys' pooled place tables (BodyKey.RentPlaces) and the memoized
 /// unions of interned sets (Memory/Facts.cs SetPool.Join) and the dataflow engine's pooled read and op lists (Engine.cs) and the
@@ -20,7 +20,7 @@ static class SpeedSwitchChecks
 {
     static readonly string[] s_switches =
     [
-        "IL2NATIVE_NO_PURE_ARG_KEYS", "IL2NATIVE_NO_MERGED_RESUMES", "IL2NATIVE_NO_FAST_LIVENESS", "IL2NATIVE_NO_THREADED_FEATURE_RESTART",
+        "IL2NATIVE_NO_PURE_ARG_KEYS", "IL2NATIVE_NO_MERGED_RESUMES", "IL2NATIVE_NO_THREADED_FEATURE_RESTART",
         "IL2NATIVE_NO_PARALLEL_KEYS", "IL2NATIVE_NO_PARALLEL_LOW", "IL2NATIVE_NO_KNOWN_INDEX", "IL2NATIVE_NO_KEY_POOL", "IL2NATIVE_NO_JOIN_MEMO", "IL2NATIVE_NO_CTX_POOL", "IL2NATIVE_NO_FAST_WRITES", "IL2NATIVE_NO_SET_INDEX", "IL2NATIVE_NO_ALIAS_SHAPES", "IL2NATIVE_NO_WILD_UNION", "IL2NATIVE_NO_REL_DIRECT", "IL2NATIVE_NO_CWT_CALLS", "IL2NATIVE_NO_SHARED_WRITES",
     ];
 

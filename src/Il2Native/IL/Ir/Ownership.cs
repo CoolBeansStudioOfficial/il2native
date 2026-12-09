@@ -40,10 +40,8 @@ public static class Ownership
         || n.Kind == VK.Ptr && n.Op == Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc { FieldType: Internal.TypeSystem.ByRefType }
         || n.Kind == VK.I32 && n.Op == Opc.Call && IsAddressOf(n)
         // (arithmetic on such an int: `Rt.AddressOf(o) + offset` is still an address into o, and the object lives to the last use of what is read through it;
-        // FindBases gives such a node bases only when an operand has some. IL2NATIVE_NO_ADDRESS_ARITHMETIC=1: not followed)
-        || !s_noAddressArithmetic && n.Kind == VK.I32 && n.Op is Opc.Bin or Opc.Conv;
-
-    static readonly bool s_noAddressArithmetic = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_ADDRESS_ARITHMETIC") == "1";
+        // FindBases gives such a node bases only when an operand has some)
+        || n.Kind == VK.I32 && n.Op is Opc.Bin or Opc.Conv;
 
     /// <summary>A value of a byref-like struct (a Span: it holds an address into an object, so it keeps it as one).</summary>
     internal static bool ByRefLike(Node n) => n.Kind == VK.Struct && n.Type is Internal.TypeSystem.DefType { IsByRefLike: true };
@@ -65,8 +63,6 @@ public static class Ownership
         return null;
     }
 
-    static readonly bool s_noByRefLikeLocals = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_BYREFLIKE_LOCAL_WRITES") == "1";
-
     /// <summary>The frame variable of a byref-like struct (a Span) that operand a addresses, through field addresses
     /// inside it (`ldloca s`, `ldloca s; ldflda _reference`), or -1.</summary>
     internal static int ByRefLikeLocal(Body body, Node a)
@@ -78,11 +74,10 @@ public static class Ownership
     /// <summary>The variables a node writes through an address of a byref-like local, and what it writes there: a
     /// constructor or any call on the local's address (`new ReadOnlySpan&lt;byte&gt;(a, off, n)` into a local is
     /// `Call ..ctor(LocA, a, off, n)`), or a store through it, keeps every reference operand and the bases of every
-    /// address operand, for all of the local's reads, as a span stored into it does (IL2NATIVE_NO_BYREFLIKE_LOCAL_WRITES=1:
-    /// not).</summary>
+    /// address operand, for all of the local's reads, as a span stored into it does.</summary>
     internal static IEnumerable<(int Slot, Node Operand)> ByRefLikeLocalWrites(Body body, Node n)
     {
-        if (s_noByRefLikeLocals || n.Op is Opc.VarSt or Opc.VarLd or Opc.LocA || n.A.Length < 2) yield break;
+        if (n.Op is Opc.VarSt or Opc.VarLd or Opc.LocA || n.A.Length < 2) yield break;
         for (int k = 0; k < n.A.Length; k++)
         {
             int slot = ByRefLikeLocal(body, n.A[k]);
@@ -127,18 +122,16 @@ public static class Ownership
             foreach (var b in body.Blocks)
             {
                 // (a phi of byref-like values, `c ? new BitHelper(span) : new BitHelper(new int[n])`: its inputs' bases,
-                // so a span made in one arm keeps its array wherever the phi's value goes. IL2NATIVE_NO_BYREFLIKE_LOCAL_WRITES=1:
-                // not followed, as addresses are not)
-                if (!s_noByRefLikeLocals)
-                    foreach (var phi in b.Phis)
-                    {
-                        if (!ByRefLike(phi)) continue;
-                        List<Node>? pl = null;
-                        foreach (var x in phi.A) if (x != phi && info.Bases.TryGetValue(x, out var xb)) (pl ??= []).AddRange(xb);
-                        if (pl == null) continue;
-                        var pd = pl.Distinct().ToList();
-                        if (!info.Bases.TryGetValue(phi, out var po) || po.Count != pd.Count) { info.Bases[phi] = pd; changed = true; }
-                    }
+                // so a span made in one arm keeps its array wherever the phi's value goes)
+                foreach (var phi in b.Phis)
+                {
+                    if (!ByRefLike(phi)) continue;
+                    List<Node>? pl = null;
+                    foreach (var x in phi.A) if (x != phi && info.Bases.TryGetValue(x, out var xb)) (pl ??= []).AddRange(xb);
+                    if (pl == null) continue;
+                    var pd = pl.Distinct().ToList();
+                    if (!info.Bases.TryGetValue(phi, out var po) || po.Count != pd.Count) { info.Bases[phi] = pd; changed = true; }
+                }
                 foreach (var n in b.Code)
                 {
                     List<Node>? l = null;
@@ -181,9 +174,6 @@ public static class Ownership
         || v.Op is Opc.CastClass or Opc.IsInst && HeldElsewhere(v.A[0])
         || v.Op == Opc.Call && v.A.Length == 1 && v.A[0].Kind == VK.Ref && v.X is Internal.TypeSystem.MethodDesc m && m.GetName() == "As"
             && m.OwningType is Internal.TypeSystem.MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe" && HeldElsewhere(v.A[0]);
-
-    /// <summary>The counted values a use of operand a keeps alive: a itself, or the bases of an address.</summary>
-    static IEnumerable<Node> Kept(Node a, Info info) => IsRef(a) ? [a] : info.Bases.TryGetValue(a, out var l) ? l : [];
 
     /// <summary>A value that holds counts: a reference, or a struct with references in it.</summary>
     internal static bool IsRef(Node n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && Kinds.Counted(n.Type);
@@ -272,42 +262,9 @@ public static class Ownership
     {
         var ends = FinallyEnds(body);
         var exc = body.Blocks.ToDictionary(b => b, b => ExceptionSuccs(b).ToList());
-        if (!LiveSets.Off)
-        {
-            var none = System.Array.Empty<Node>();
-            var one = new Dictionary<Node, IReadOnlyList<Node>>();
-            LiveSets.Solve(body, ends, exc, a => IsRef(a) ? (one.TryGetValue(a, out var l) ? l : one[a] = [a]) : info.Bases.TryGetValue(a, out var bs) ? bs : none, null, info.LiveIn, info.LiveOut);
-            return;
-        }
-        foreach (var b in body.Blocks) { info.LiveIn[b] = []; info.LiveOut[b] = []; }
-        for (bool changed = true; changed;)
-        {
-            changed = false;
-            for (int bi = body.Blocks.Count - 1; bi >= 0; bi--)
-            {
-                var b = body.Blocks[bi];
-                var outSet = new HashSet<Node>();
-                foreach (var s in b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Concat(exc[b]))
-                {
-                    foreach (var v in info.LiveIn[s]) outSet.Add(v);
-                    if (b.Succs.Contains(s))
-                    {
-                        int pi = s.Preds.IndexOf(b);
-                        if (pi >= 0) foreach (var phi in s.Phis) foreach (var k in Kept(phi.A[pi], info)) outSet.Add(k);
-                    }
-                }
-                var live = new HashSet<Node>(outSet);
-                for (int i = b.Code.Count - 1; i >= 0; i--)
-                {
-                    var n = b.Code[i];
-                    live.Remove(n);
-                    foreach (var a in n.A) foreach (var k in Kept(a, info)) live.Add(k);
-                }
-                foreach (var phi in b.Phis) live.Remove(phi);
-                if (!outSet.SetEquals(info.LiveOut[b])) { info.LiveOut[b] = outSet; changed = true; }
-                if (!live.SetEquals(info.LiveIn[b])) { info.LiveIn[b] = live; changed = true; }
-            }
-        }
+        var none = System.Array.Empty<Node>();
+        var one = new Dictionary<Node, IReadOnlyList<Node>>();
+        LiveSets.Solve(body, ends, exc, a => IsRef(a) ? (one.TryGetValue(a, out var l) ? l : one[a] = [a]) : info.Bases.TryGetValue(a, out var bs) ? bs : none, null, info.LiveIn, info.LiveOut);
     }
 
     static Node Count(Opc op, Node v, Block b, Body body) => new() { Op = op, Kind = VK.Void, A = [v], Block = b, Id = body.NextId(), ILOffset = -1 };

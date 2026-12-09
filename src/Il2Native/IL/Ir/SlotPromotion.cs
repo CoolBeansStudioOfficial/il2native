@@ -16,19 +16,14 @@ namespace Il2Native.IL.Ir;
 /// meant. References are left (a store through an address counts otherwise than a variable's), and structs (their
 /// fields' addresses are the frame's: Opt/FrameSlots.cs). Nothing in a body with a filter, whose function uses the frame's
 /// variables (f604). Returns the variables taken out of the frame.
-/// IL2NATIVE_NO_SLOT_PROMOTION=1: none. IL2NATIVE_SLOT_PROMOTION_BREAK=1 (the rule's break twin, SPEC 7): a store through
-/// the address is dropped, so the variable keeps its old value (f997).
 /// </summary>
 public static class SlotPromotion
 {
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SLOT_PROMOTION") == "1";
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_SLOT_PROMOTION_BREAK") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_SLOT_PROMOTION_TRACE") == "1";
     public static int Total;
 
     public static int Run(Body body)
     {
-        if (s_off) return 0;
         // (a filter is a function of its own that reads and writes the method's variables in the frame: FilterSlots.cs)
         foreach (var r in body.Regions) if (r.Kind == RegionKind.Filter) return 0;
         // (the frame variables that may go: numbers and pointers, not an argument's caller copy)
@@ -70,9 +65,9 @@ public static class SlotPromotion
                 var n = b.Code[j];
                 if (n.Op is not (Opc.LdInd or Opc.StInd) || n.A[0] is not { Op: Opc.LocA } la || !cand[(int)la.I]) continue;
                 if (n.Op == Opc.LdInd) { n.Op = Opc.VarLd; n.I = la.I; n.A = []; }
-                else { n.Op = Opc.VarSt; n.I = la.I; n.A = [n.A[1]]; n.Kind = VK.Void; n.Moves = 0; if (s_break) n.Op = Opc.LocA; }
+                else { n.Op = Opc.VarSt; n.I = la.I; n.A = [n.A[1]]; n.Kind = VK.Void; n.Moves = 0; }
             }
-            // (the addresses themselves are used no more; the break twin's stores went with them)
+            // (the addresses themselves are used no more)
             b.Code.RemoveAll(x => x.Op == Opc.LocA && (int)x.I is >= 0 and var s && s < cand.Length && cand[s]);
         }
         System.Threading.Interlocked.Add(ref Total, promoted);

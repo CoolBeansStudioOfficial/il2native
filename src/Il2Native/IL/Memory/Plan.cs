@@ -1497,36 +1497,7 @@ public static class Plan
             var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b).ToList());
             var keepOf = new Dictionary<Node, List<Node>>();
             List<Node> K(Node a) => keepOf.TryGetValue(a, out var l) ? l : keepOf[a] = Keep(a).ToList();
-            if (!LiveSets.Off) { LiveSets.Solve(_body, ends, exc, K, Skip, _liveIn, _liveOut); return; }
-            foreach (var b in _body.Blocks) { _liveIn[b] = []; _liveOut[b] = []; }
-            for (bool changed = true; changed;)
-            {
-                changed = false;
-                for (int bi = _body.Blocks.Count - 1; bi >= 0; bi--)
-                {
-                    var b = _body.Blocks[bi];
-                    var outSet = new HashSet<Node>();
-                    foreach (var s in b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Concat(exc[b]))
-                    {
-                        foreach (var v in _liveIn[s]) outSet.Add(v);
-                        if (b.Succs.Contains(s))
-                        {
-                            int pi = s.Preds.IndexOf(b);
-                            if (pi >= 0) foreach (var phi in s.Phis) foreach (var k in K(phi.A[pi])) outSet.Add(k);
-                        }
-                    }
-                    var live = new HashSet<Node>(outSet);
-                    for (int i = b.Code.Count - 1; i >= 0; i--)
-                    {
-                        var n = b.Code[i];
-                        live.Remove(n);
-                        foreach (var a in n.A) foreach (var k in K(a)) if (!Skip(k, n)) live.Add(k);
-                    }
-                    foreach (var phi in b.Phis) live.Remove(phi);
-                    if (!outSet.SetEquals(_liveOut[b])) { _liveOut[b] = outSet; changed = true; }
-                    if (!live.SetEquals(_liveIn[b])) { _liveIn[b] = live; changed = true; }
-                }
-            }
+            LiveSets.Solve(_body, ends, exc, K, Skip, _liveIn, _liveOut);
         }
 
         // ---- insertion (Ownership.Insert, by kind)
