@@ -64,22 +64,6 @@ static class ValuesDataflowChecks
         finally { Sccp.NoTypeEqualityFold = old; }
     }
 
-    static T WithNoImplReceivers<T>(Func<T> f)
-    {
-        bool old = DispatchFacts.NoImplReceivers;
-        DispatchFacts.NoImplReceivers = true;
-        try { return f(); }
-        finally { DispatchFacts.NoImplReceivers = old; }
-    }
-
-    static T WithNoExactDevirt<T>(Func<T> f)
-    {
-        bool old = ProgramFacts.NoExactDevirt;
-        ProgramFacts.NoExactDevirt = true;
-        try { return f(); }
-        finally { ProgramFacts.NoExactDevirt = old; }
-    }
-
     /// <summary>The program reached by the engine (as IL2NATIVE_DATAFLOW=1 reaches it), its check in log mode.</summary>
     static Reached Reach(string fw, string name, string source)
     {
@@ -200,11 +184,7 @@ static class ValuesDataflowChecks
         Clean(c, "768", recvImpl);
         c.True("768 Shape.Describe, which only Square inherits, calls Square.Name directly: Circle.Name is not marked", recvImpl.Live("Square.Name(") && !recvImpl.Marked("Circle.Name("));
         c.True("768 twin: Animal.Greet is inherited by Dog and Cow, both sounds live", recvImpl.Live("Dog.Sound(") && recvImpl.Live("Cow.Sound("));
-        var recvOff = WithNoImplReceivers(() => Reach(fw, "v768n", Program("f768_values_impl_receivers.cs")));
-        c.True("768 IL2NATIVE_NO_IMPL_RECEIVERS: Circle.Name is marked", recvOff.Marked("Circle.Name("));
         c.True("767 an interface call on an exact sealed class: Named.Name live", dvt.Live("Named.Name("));
-        var dvtOff = WithNoExactDevirt(() => Reach(fw, "v767n", Program("f767_values_exact_devirt.cs")));
-        c.True("767 IL2NATIVE_NO_EXACT_DEVIRT: Cat.Speak is marked", dvtOff.Marked("Cat.Speak("));
         // 779: a receiver in a block that runs late (DispatchFacts.Contribute: no receiver recorded, no contribution)
         var recv = Reach(fw, "v779", Program("f779_values_receiver_branch.cs"));
         Clean(c, "779 a primitive's receiver in a block that starts to run late", recv);

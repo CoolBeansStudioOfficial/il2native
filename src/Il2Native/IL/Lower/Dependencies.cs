@@ -442,7 +442,7 @@ public sealed partial class IlCompiler
         var roots = new List<MethodDesc>();
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
-        if (ImportCache.On && x.Facts.Cache == null) { x.Facts.Cache = Facts.Cache ?? new ImportCache(); if (Facts.Cache == null) x.ConfigureImportCache(x.Facts.Cache); }
+        if (x.Facts.Cache == null) { x.Facts.Cache = Facts.Cache ?? new ImportCache(); if (Facts.Cache == null) x.ConfigureImportCache(x.Facts.Cache); }
         var src = new MethodSource(h, roots);
         var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" or "trap" };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)

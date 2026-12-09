@@ -93,7 +93,7 @@ public sealed partial class IlCompiler
         // (an attribute query makes its result as an array of the attribute type it asks for: the types the program's
         // queries name (ProgramFacts.AttributeQueryTypes), or every attribute type when a query's type is not known)
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
-        bool anyAttribute = NoFactsGathered() || Facts.AttributeQueryUnknownType;
+        bool anyAttribute = Facts.AttributeQueryUnknownType;
         IEnumerable<TypeDesc> attributeArrays = Facts.AttributeQueryTypes.Where(x => attributeType != null && IsSubclassOf(x, attributeType));
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
         // (each delegate type's invocation lists are arrays of the type itself, Delegate.NewList: the type sets then see that a delegate's
@@ -156,8 +156,8 @@ public sealed partial class IlCompiler
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         // (a type's record is needed when a query can ask of it: the Type object it names, or a type it derives from,
         // for the inherited attributes; an attribute is kept when the query can ask for its type or a base of it)
-        bool anyTarget = NoFactsGathered() || Facts.AttributeQueryUnknownTarget;
-        bool anyType = NoFactsGathered() || Facts.AttributeQueryUnknownType;
+        bool anyTarget = Facts.AttributeQueryUnknownTarget;
+        bool anyType = Facts.AttributeQueryUnknownType;
         var targets = new HashSet<TypeDesc>();
         bool any = false;
         foreach (var q in Facts.AttributeQueryTargets) for (var b = q; b != null; b = b.BaseType) targets.Add(b);
@@ -201,8 +201,6 @@ public sealed partial class IlCompiler
         return any;
     }
 
-    /// <summary>No facts were gathered (IL2NATIVE_NO_* switches): every type and attribute counts as asked of.</summary>
-    static bool NoFactsGathered() => Il2Native.IL.Reach.ProgramFacts.Off;
 
     /// <summary>A type's reflection record for Meta: ten words (Boundary/Meta.cs): the fields, properties, methods and
     /// constructors the program can ask for (words 0 to 7: MemberRecords.cs), nattrs (word 8) and attrs (word 9, a list of
@@ -235,7 +233,7 @@ public sealed partial class IlCompiler
         if (_assemblyList.Count == 0 && _programModule != null) _assemblyList.Add(_programModule);
         foreach (var m in _ctx.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal).ToList()) AssemblyIndex(m);
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
-        bool all = attributeType != null && Facts.TypeObjects.Contains(attributeType) || Il2Native.IL.Reach.ProgramFacts.Off;
+        bool all = attributeType != null && Facts.TypeObjects.Contains(attributeType);
         foreach (var m in _assemblyList.ToList())
         {
             if (!_assemblyAttributes.TryGetValue(m, out var list)) _assemblyAttributes[m] = list = [];

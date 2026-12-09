@@ -246,7 +246,7 @@ public sealed class Sccp
     {
         var f = new ImportFacts();
         bool engine = RoundFacts.Current != null && !s_noCastFacts;
-        bool sites = RoundFacts.Current != null && !Dataflow.DispatchFacts.Off;
+        bool sites = RoundFacts.Current != null;
         foreach (var b in body.Blocks)
         {
             if (!s._exec.Contains(b) || b.ILStart < 0 || b.Term is not { } t) continue;
@@ -338,7 +338,7 @@ public sealed class Sccp
     /// <summary>The engine reads ('a', m, -1) for a load of a primitive's value field through this (null: not that load).</summary>
     Val? ReceiverField(Node n)
     {
-        if (RoundFacts.Current == null || Dataflow.DispatchFacts.Off || !Dataflow.DispatchFacts.Wired || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
+        if (RoundFacts.Current == null || !Dataflow.DispatchFacts.Wired || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
         var m = _body.Method;
         if (!IsPrimitiveMethod(m)) return null;
         // (ldarg.0; ldfld m_value, or ldarg.0; ldind of the primitive itself)
@@ -591,7 +591,7 @@ public sealed class Sccp
         var var = _body.Vars[slot];
         if (var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
         // (a variable in the frame: its address taken. The engine follows one whose address only primitives' methods read)
-        if (var.InFrame && !(RoundFacts.Current != null && !Dataflow.DispatchFacts.Off && AddressOnlyToPrimitives(slot))) return Val.Bottom;
+        if (var.InFrame && !(RoundFacts.Current != null && AddressOnlyToPrimitives(slot))) return Val.Bottom;
         // (an argument's variable is written with the argument at the entry, before any load: it has no zero to start
         // with; a local starts as zero)
         bool isArg = _varStores.TryGetValue(slot, out var first) && first.Any(st => st.A.Length > 0 && st.A[0].Op == Opc.Arg && _blockOf[st] == _body.Blocks[0]);

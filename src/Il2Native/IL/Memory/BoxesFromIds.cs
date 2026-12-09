@@ -13,9 +13,7 @@ namespace Il2Native.IL.Memory;
 // where .NET gives a value. The rule: once one of those sites is reached, every value type a type object can exist for is
 // constructed. "A type object can exist for T" is the closure of the reached methods' type objects (typeof, ldtoken, mkrefany,
 // a constant Type.GetType name) and the constructed types (GetType), over the relations lowering's reflectable types are
-// closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). With every type reflectable
-// (AllReflectable: no constant propagation) it is seeded too with the value types of the reached methods'
-// signatures and locals and of the constructed types' fields, the types lowering gives ids to. It grows with the reach (new
+// closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). It grows with the reach (new
 // type objects, new constructed types) and is run to a fixed point in Reach's loop; a pass seeds in a stable order.
 // Lowering makes more types reflectable than the reach sees (attribute data, member records, canonical lookups, ...): those are
 // not mirrored here (twins of lowering-time decisions would drift). At the end of each round's lowering
@@ -72,8 +70,7 @@ public sealed partial class Solver
             foreach (var m in _order) if (IsBoxFromIdSite(m)) { _boxFromIdReached = true; break; }
             if (!_boxFromIdReached) return false;
         }
-        bool all = IlCompiler.AllReflectable;
-        // (the sources: the reached methods' type objects, and in the all-reflectable modes their signatures' and locals' types)
+        // (the sources: the reached methods' type objects)
         for (; _boxScanMethods < _order.Count; _boxScanMethods++)
         {
             var m = _order[_boxScanMethods];
@@ -81,14 +78,8 @@ public sealed partial class Solver
             if (!_units.TryGetValue(m, out var u) || u?.Summary is not { } s) continue;
             foreach (var t in s.TypeObjects) AddTypeObject(t);
             if (s.Flow != null) foreach (var t in s.Flow.NamedTypes) AddTypeObject(t);
-            if (all)
-            {
-                AddTypeObject(m.Signature.ReturnType);
-                for (int i = 0; i < m.Signature.Length; i++) AddTypeObject(m.Signature[i]);
-                if (u.Il?.GetLocals() is { } locals) foreach (var l in locals) AddTypeObject(l.Type);
-            }
         }
-        // (the constructed types, and in the all-reflectable modes their fields' types)
+        // (the constructed types)
         for (; _boxScanConstructed < _constructed.Count; _boxScanConstructed++)
         {
             var t = _constructed[_boxScanConstructed];
@@ -98,7 +89,6 @@ public sealed partial class Solver
                 l.Add(sz);
             }
             AddTypeObject(t);
-            if (all && t is MetadataType mt) foreach (var f in mt.GetFields()) AddTypeObject(f.FieldType);
         }
         // (closed over the type-object relations, every one; array_of over the constructed single-dimension arrays, the types
         // here that lowering's _types has: an array type only a cast names leads to nothing but its element and System types)

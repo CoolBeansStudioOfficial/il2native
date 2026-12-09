@@ -24,13 +24,6 @@ namespace Il2Native.IL.Reach.Dataflow;
 
 public static class DispatchFacts
 {
-    /// <summary>IL2NATIVE_NO_DISPATCH_FACTS=1: a dispatched method's arguments are unknown, as in the rounds.</summary>
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DISPATCH_FACTS") == "1";
-    /// <summary>IL2NATIVE_DISPATCH_FACTS_BREAK=1 (test switch, the rule broken): a ldvirtftn of a slot does not make its
-    /// arguments unknown, so its implementations get the recorded calls' arguments alone.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_DISPATCH_FACTS_BREAK") == "1";
-    public static bool NoImplReceivers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMPL_RECEIVERS") == "1";
-
     /// <summary>Set by MethodSource when it contributes the dispatch facts (core-dispatch.patch): until then no source
     /// contributes the receiver cells ('a', m, -1), so Sccp does not read them.</summary>
     public static volatile bool Wired;
@@ -57,7 +50,7 @@ public static class DispatchFacts
     public static void Contribute(MethodSummary s, ImportFacts? f, IDepSink sink, Func<MethodDesc, bool>? executable = null)
     {
         var recorded = new Dictionary<MethodDesc, int>();
-        if (!Off && f != null)
+        if (f != null)
             foreach (var (slot, args) in f.Sites)
             {
                 recorded[slot] = recorded.GetValueOrDefault(slot) + 1;
@@ -65,7 +58,7 @@ public static class DispatchFacts
             }
         // (the values behind primitive receivers: Sccp.IsPrimitiveMethod; every direct call of one is recorded, Bottom when unknown)
         var withReceiver = new HashSet<MethodDesc>();
-        if (!Off && f != null) foreach (var (pm, v) in f.Receivers)
+        if (f != null) foreach (var (pm, v) in f.Receivers)
         {
             withReceiver.Add(pm);
             sink.Contribute(new Cell('a', pm, -1), v);
@@ -77,7 +70,6 @@ public static class DispatchFacts
         var calls = new Dictionary<MethodDesc, int>();
         foreach (var (slot, _, node) in s.SlotCalls)
         {
-            if (node < 0 && s_break) continue;
             if (node < 0) { sink.Contribute(Unknown(slot), Val.Bottom); if (Sccp.Trace) Console.Error.WriteLine($"values: {slot} dispatched unknown by a ldvirtftn in {s.Method}"); continue; }   // (a ldvirtftn)
             calls[slot] = calls.GetValueOrDefault(slot) + 1;
         }
@@ -98,14 +90,14 @@ public static class DispatchFacts
     /// which the console's writer inherits and the synchronized and null writers override) knows its receiver's exact type,
     /// and its own dispatches on 'this' devirtualize (ProgramFacts.Devirtualize). Two types meet to "not null". Monotone: the
     /// constructed types only grow, so the receiver only descends. Not for a canonical type or shared code (its exact type is
-    /// the instantiation's, which the shared body does not know). IL2NATIVE_NO_IMPL_RECEIVERS=1: "not null", as before.</para></summary>
+    /// the instantiation's, which the shared body does not know).</para></summary>
     public static bool Arguments(MethodDesc slot, MethodDesc impl, TypeDesc on, IFactView facts, IDepSink sink)
     {
-        if (Off || slot.HasInstantiation || facts.Value(Unknown(slot)).State == Val.S.Bottom) return false;
+        if (slot.HasInstantiation || facts.Value(Unknown(slot)).State == Val.S.Bottom) return false;
         int n = impl.Signature.Length;
         if (n != slot.Signature.Length || impl.Signature.IsStatic) return false;
         sink.Contribute(new Cell('a', impl, 0), impl.OwningType.IsValueType ? Val.Bottom
-            : !NoImplReceivers && on is DefType { IsValueType: false } && !IsCanonical(on) && !IsCanonical(impl.OwningType) && !on.ContainsSignatureVariables() ? Val.Exact(on) : Val.NonNull);
+            : on is DefType { IsValueType: false } && !IsCanonical(on) && !IsCanonical(impl.OwningType) && !on.ContainsSignatureVariables() ? Val.Exact(on) : Val.NonNull);
         if (impl.OwningType.IsValueType) sink.Contribute(new Cell('a', impl, -1), Val.Bottom);   // (a box's data)
         for (int i = 1; i <= n; i++) sink.Contribute(new Cell('a', impl, i), Declared(facts.Value(Arg(slot, i)), impl.Signature[i - 1]));
         if (Il2Native.IL.Reach.Sccp.Trace) Console.Error.WriteLine($"values: {impl} gets {slot}'s dispatch arguments");

@@ -65,7 +65,7 @@ static class IdiomDataflowChecks
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         var h = (IDataflowHost)comp;
         var roots = h.Roots(entry).Append(entry).Distinct().ToList();
-        if (ImportCache.On) h.ProgramFacts.Cache ??= new ImportCache();
+        h.ProgramFacts.Cache ??= new ImportCache();
         var src = new MethodSource(h, roots);
         h.ProgramFacts.NoIdioms = !idioms;
         var e = new Engine([src], new EngineOptions { Check = true, CheckLog = true, CheckPrint = true });

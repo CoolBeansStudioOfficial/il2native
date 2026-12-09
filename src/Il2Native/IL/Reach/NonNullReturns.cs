@@ -9,25 +9,19 @@ namespace Il2Native.IL.Reach;
 /// reference parameters, or this, after it dereferenced that parameter on every path to the return, returns a value that
 /// is not null (the dereference would have thrown). `encoding.Preamble.Length == 0 ? encoding : new ConsoleEncoding(..)` is
 /// non-null whatever its argument was, so `x ?? y` of its result keeps only x. A handler's entry assumes nothing (an
-/// exception may leave the protected code before any of its dereferences). IL2NATIVE_NO_NONNULL_RETURNS=1: off.</summary>
+/// exception may leave the protected code before any of its dereferences).</summary>
 public static class NonNullReturns
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NONNULL_RETURNS") == "1";
-    /// <summary>IL2NATIVE_NONNULL_RETURNS_BREAK=1 (test switch, the rule broken): a dereference on any path, not every
-    /// path, to the return makes it not null.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_NONNULL_RETURNS_BREAK") == "1";
-
     /// <summary>The return's value, or null when it is not a parameter dereferenced on every path to it.</summary>
     public static bool Returns(Body body, Node ret, Dictionary<Node, HashSet<Block>> cache)
     {
-        if (Off || ret.A.Length == 0) return false;
+        if (ret.A.Length == 0) return false;
         var v = ret.A[0];
         while (v.Op == Opc.CastClass && v.A.Length > 0) v = v.A[0];
         if (v.Op != Opc.Arg || v.Kind != VK.Ref) return false;
         if (!cache.TryGetValue(v, out var before)) cache[v] = before = BlocksDereferencing(body, v);
         // (the return's block: dereferenced before it begins, or by an operation of the block ahead of the return)
         if (before.Contains(ret.Block)) return true;
-        if (s_break) foreach (var b in body.Blocks) foreach (var n in b.Code) if (Derefs(n, v)) return true;
         foreach (var n in ret.Block.Code)
         {
             if (n == ret) break;

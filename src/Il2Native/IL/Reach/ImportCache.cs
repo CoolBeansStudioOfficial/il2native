@@ -11,8 +11,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Reach;
 
-/// <summary>Imports kept across the rounds of one compilation (on by default, IL2NATIVE_NO_IMPORT_CACHE=1: off),
-/// and across compilations (IL2NATIVE_CACHE=on|verify).
+/// <summary>Imports kept across the rounds of one compilation, and across compilations (IL2NATIVE_CACHE=on|verify).
 /// A method's import is its IL, the substitutions and switches, the compile-time calls (PureCalls, whose answers are a
 /// function of the call since its memo is order-free) and the round before's facts. Of those only the facts change
 /// between rounds, and the import reads them through RoundFacts' accessors: each read, with its answer, is recorded.
@@ -32,8 +31,6 @@ namespace Il2Native.IL.Reach;
 /// field.</para></summary>
 public sealed class ImportCache
 {
-    public static readonly bool On = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMPORT_CACHE") != "1";
-
     sealed record Entry(List<(char Kind, object Key, int Index, string Answer)> Reads, ImportFacts? Facts, Il2Native.IL.Memory.MethodSummary Summary);
 
     readonly Dictionary<MethodDesc, Entry> _entries = new();
@@ -109,7 +106,6 @@ public sealed class ImportCache
     /// lowering made, under its view of the final facts, is never an answer the engine takes when it resumes).</summary>
     public ImportCache? ReadFrom;
 
-    static readonly bool s_noReadDedup = Environment.GetEnvironmentVariable("IL2NATIVE_NO_READ_DEDUP") == "1";
     static void DedupReads(List<(char, object, int, string)> reads)
     {
         if (reads.Count < 2) return;
@@ -126,8 +122,8 @@ public sealed class ImportCache
         // (a read asked again in one import has the same answer: only its first is kept. Whether an import asks it again
         // depends on memos earlier imports filled (a slot's implementations, a return), so the list would differ between
         // compiles that import the same method the same way: the cache job's verify, HasCustomFormatter's 'i' reads twice
-        // each in one compile and once in the next. IL2NATIVE_NO_READ_DEDUP=1: every read kept)
-        if (!s_noReadDedup) DedupReads(reads);
+        // each in one compile and once in the next)
+        DedupReads(reads);
         lock (_lock)
         {
             // (one copy of each answer: a slot's implementations as text can be long, and many imports read the same)

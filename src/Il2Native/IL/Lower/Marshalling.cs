@@ -43,7 +43,7 @@ public sealed partial class IlCompiler
     {
         if (!_typeTables.ContainsKey("marshal")) return false;
         bool any = false;
-        IEnumerable<TypeDesc> roots = Facts.MarshalUnknown || NoFactsGathered()
+        IEnumerable<TypeDesc> roots = Facts.MarshalUnknown
             ? _types.ToList().Where(IsMarshalCandidate)
             : Facts.MarshalTargets.Where(IsMarshalCandidate).ToList();
         foreach (var t in roots.ToList()) any |= WantMarshal(t);

@@ -204,7 +204,6 @@ public sealed partial class IlCompiler
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
         CheckReflectionScope();
         bool hasMeta = _typeTables.ContainsKey("meta");
-        if (ProgramFacts.Off) return made;
         // (Enum.GetValues's array of the enum type is no member record: made with or without the records' metadata)
         if (!hasMeta && _instances == null)
             return Facts.Flow.HasEnumArraySinks ? EnumArrays(ResolveMemberQueries(), _constructedOrder.Concat(Facts.TypeObjects)) | made : made;
@@ -890,7 +889,7 @@ public sealed partial class IlCompiler
         var list = new List<(TypeDesc, LowFunction)>();
         if (handles.Count == 0) return list;
         var md = m.MetadataReader;
-        bool anyType = NoFactsGathered() || Facts.AttributeQueryUnknownType || _attrAll;
+        bool anyType = Facts.AttributeQueryUnknownType || _attrAll;
         foreach (var h in handles)
         {
             var ca = md.GetCustomAttribute(h);

@@ -187,10 +187,10 @@ public sealed partial class IlCompiler
         PhaseLog.Watch();
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
-        if (Il2Native.IL.Reach.ImportCache.On && _round == 0) { Facts.Cache = new Il2Native.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
+        if (_round == 0) { Facts.Cache = new Il2Native.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
-        if (_round == 0 && !Il2Native.IL.Reach.ProgramFacts.Off) return CompileDataflow(entry);
-        // (without the engine (IL2NATIVE_NO_SCCP: no facts at all) the program is reached and lowered once, with no facts)
+        if (_round == 0) return CompileDataflow(entry);
+        // (a round after the engine's: the program is reached and lowered once, with no facts)
         var only = Reach(entry);
         _solver?.CheckEncodable();
         var one = Emit(only);

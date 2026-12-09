@@ -139,8 +139,8 @@ public sealed class RoundFacts
             // implementation on: DispatchFacts.Arguments), when it holds one exact class under the owner (null-or-that-class is that
             // class: a receiver is never null): TextWriter.WriteLine(int), which only the console's writer inherits, then calls
             // Write(int) on it directly. Its types are the objects' own, so Unsafe.As's views (the aliased types, which make the
-            // reading from the constructed classes below unsound) do not weaken it. IL2NATIVE_NO_IMPL_RECEIVERS=1: not)
-            if (!DispatchFacts.NoImplReceivers && v.Arg(m, 0) is { State: Val.S.NonNull or Val.S.Typed, Type: MetadataType { IsValueType: false, IsDelegate: false } x } && !x.IsString
+            // reading from the constructed classes below unsound) do not weaken it.)
+            if (v.Arg(m, 0) is { State: Val.S.NonNull or Val.S.Typed, Type: MetadataType { IsValueType: false, IsDelegate: false } x } && !x.IsString
                 && x.CanCastTo(owner)) return Val.Exact(x);
             if (v.Ask(AliasedCell, s => Coarse.Contains(s, owner), AskHint.Contains(owner))) return Val.NonNull;
             var one = v.Ask(new Cell('c', owner), static s =>
@@ -156,7 +156,7 @@ public sealed class RoundFacts
             return Val.NonNull;
         }
         // (a native server's arguments are the P/Invoke calls' (MethodSource contributes them), as ProgramFacts.Close's rule with native facts)
-        if (NoConstantArgs || RuntimeOwned(m) && !(m.OwningType is MetadataType nt && nt.GetNamespace() == "Il2Native.Runtime.Natives" && !ProgramFacts.NoNativeFactsAtAll)) return Val.Bottom;
+        if (NoConstantArgs || RuntimeOwned(m) && !(m.OwningType is MetadataType nt && nt.GetNamespace() == "Il2Native.Runtime.Natives")) return Val.Bottom;
         if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;
         return v.Arg(m, i);
     }

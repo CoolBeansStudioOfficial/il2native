@@ -1260,7 +1260,7 @@ sealed class ProgramBorrows
         // type, once each on `this` (the checks below), it never changes once the object is made, as an initonly field never does: a
         // part list's slot is such a field)
         if (!(f.IsInitOnly || IsListField(f)) || f.IsStatic || f.OwningType.IsValueType || f.IsThreadStatic) return false;
-        _initOnlyOff ??= Reach.ProgramFacts.Off || _s.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+        _initOnlyOff ??= _s.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
         if (_initOnlyOff == true) return false;
         var own = f.OwningType.GetTypeDefinition();
         var key = MemKey.Field(f);

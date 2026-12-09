@@ -547,19 +547,17 @@ public sealed partial class IlCompiler
         // (the types a Type object, an object's GetType() or a type name can be of: the objects' types, typeof's,
         // handles', Rt.TypeIdOf's, then what the tables lead to from those; other ids only serve casts and dispatch,
         // and have no names and empty table entries. Without the constant propagation that sees typeof: every type)
-        bool all = AllReflectable;
         ReflectableClosure(commit: true);
-        _allTypesReflectable = all;
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"reflectable: {(all ? "all" : _reflectable.Count.ToString())} of {_types.Count} types; tables {string.Join(",", _typeTables.Keys)}");
+        _allTypesReflectable = false;
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1") Console.Error.WriteLine($"reflectable: {_reflectable.Count} of {_types.Count} types; tables {string.Join(",", _typeTables.Keys)}");
     }
 
     /// <summary>The reflectable types: the type objects, the constructed types and the types lowering made reflectable, closed
-    /// over the tables the program reads (every type with an id in the all-reflectable modes). One computation, two users:
+    /// over the tables the program reads. One computation, two users:
     /// CloseTypeIds (commit: the types get ids and are made reflectable) and the box-from-id round step, BoxFromIdRound (not commit:
     /// the same closure on a copy, nothing changed, the list returned).</summary>
     List<TypeDesc> ReflectableClosure(bool commit)
     {
-        bool all = AllReflectable;
         // (the state the closure grows: lowering's own, or a copy of it)
         var types = commit ? _types : new List<TypeDesc>(_types);
         var typeSet = commit ? null : new HashSet<TypeDesc>(_types);
@@ -567,11 +565,11 @@ public sealed partial class IlCompiler
         var reflSet = commit ? null : new HashSet<TypeDesc>(_reflectable);
         void Id(TypeDesc t) { if (commit) TypeId(t); else if (typeSet!.Add(t)) types.Add(t); }
         void Refl(TypeDesc t) { if (commit) { Reflectable(t); return; } Id(t); if (reflSet!.Add(t)) refl.Add(t); }
-        if (!all) foreach (var t in Facts.TypeObjects) Refl(t);
+        foreach (var t in Facts.TypeObjects) Refl(t);
         foreach (var t in _constructedOrder) Refl(t);
-        var list = all ? types : refl;
-        void Add(TypeDesc t) { Id(t); if (!all) Refl(t); }
-        Func<string, bool> table = k => _typeTables.ContainsKey(k) && (k is not ("array_of" or "pointer_of") || !all);
+        var list = refl;
+        void Add(TypeDesc t) { Id(t); Refl(t); }
+        Func<string, bool> table = k => _typeTables.ContainsKey(k);
         // (the arrays and pointers of a type among `types`, as of each call, in their order there: an index by element that
         // follows the list as it grows (it only grows), rather than a copy of the whole list per type, which made the
         // closure quadratic (f449: 2.7 GB of copies))
@@ -685,8 +683,6 @@ public sealed partial class IlCompiler
     /// <summary>On the dataflow path, whether the engine has a resume left after this lowering (CompileDataflow); null on the rounds.</summary>
     internal bool? _resumeLeft;
 
-    /// <summary>Every type with an id is reflectable (no constant propagation): CloseTypeIds's `all`.</summary>
-    internal static bool AllReflectable => Il2Native.IL.Reach.ProgramFacts.Off;
     readonly HashSet<TypeDesc> _reflectable = [];
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;

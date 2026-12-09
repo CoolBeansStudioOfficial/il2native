@@ -11,21 +11,18 @@ namespace Il2Native.IL.Reach;
 /// <summary>What the whole program knows when a method is imported: the substitutions and the feature switches, the
 /// calls that evaluate at compile time, and the round before's facts (RoundFacts). A method is imported, its constant
 /// propagation run with these, and, when it decides a branch or a call, imported again with the facts (Importer's
-/// ImportFacts), so what can never run is never imported and what it calls is never reached (IL2NATIVE_NO_SCCP=1: one
-/// import, as before, and one round). Each import also records this round's facts for the next.</summary>
+/// ImportFacts), so what can never run is never imported and what it calls is never reached Each import also records this round's facts for the next.</summary>
 public sealed class ProgramFacts : ISccpOracle
 {
     /// <summary>In the engine: this thread's last first import and its constant propagation, so that
     /// MethodSource finds the executable calls of a final body that is the first without solving it again.</summary>
     [ThreadStatic] static (Body Body, Sccp Sccp)? t_firstSolve;
     internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCCP") == "1";
-    static readonly bool s_noModeRead = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MODE_READ") == "1";
     public readonly Substitutions Substitutions = new();
     public readonly PureCalls Pure;
     /// <summary>The round before's facts (null in the first round).</summary>
     public RoundFacts? Previous;
-    /// <summary>Imports kept (IL2NATIVE_NO_IMPORT_CACHE=1: none) across rounds (shared by the rounds of one compilation).</summary>
+    /// <summary>Imports kept across rounds (shared by the rounds of one compilation).</summary>
     public ImportCache? Cache;
 
     // this round's
@@ -58,7 +55,7 @@ public sealed class ProgramFacts : ISccpOracle
         summary = null;
         facts = null;
         // (the round before imported it with facts that answer every read it made as these do: the same import)
-        if (!Off && Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
+        if (Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
         {
             summary = hit.Summary; facts = hit.Facts;
             // (the same answers as when it was kept: the same idiom decisions)
@@ -69,16 +66,15 @@ public sealed class ProgramFacts : ISccpOracle
         // (the view's mode is the first read: with the same answers an optimistic view (the engine's live one) and a final one
         // (lowering's) can decide differently (no implementation yet: Top, or unknown), so a stored entry answers only a view
         // of its mode; lowering's reuse of the engine's imports in memory (ImportCache.KeptInMemory) passes over it, as it
-        // always did. The cache job's verify: G.Pick<__Canon>'s branches. IL2NATIVE_NO_MODE_READ=1: not recorded)
-        var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
-        if (log != null && !s_noModeRead) log.Add(('o', m, 0, Previous!.Optimistic ? "1" : "0"));
+        // always did. The cache job's verify: G.Pick<__Canon>'s branches.)
+        var log = Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
+        if (log != null) log.Add(('o', m, 0, Previous!.Optimistic ? "1" : "0"));
         var body = Imported(m, il);
         // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
         // facts are recorded with the constant propagation's)
         if (log != null) Previous!.SetLog(log);
-        try { if (!Off && !NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
+        try { if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
         finally { if (log != null) Previous!.SetLog(null); }
-        if (Off) { summary = Il2Native.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
         if (log != null) Previous!.SetLog(log);
         Sccp s;
         try { s = Sccp.Solve(body, this); }
@@ -105,7 +101,6 @@ public sealed class ProgramFacts : ISccpOracle
     /// same order (each kind of fact in node order).</summary>
     public void Merge(Il2Native.IL.Memory.MethodSummary sum)
     {
-        if (Off) return;
         var m = sum.Method; _curSummary = m;
         _directCallees[m] = sum.Direct;
         // (a P/Invoke the runtime serves is a direct call of the runtime's method with the same arguments: its
@@ -197,17 +192,6 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The implementation a virtual slot has on an object of this exact type (the compiler's dispatch).</summary>
     public Func<TypeDesc, MethodDesc, MethodDesc?>? Resolve;
 
-    /// <summary>IL2NATIVE_NO_EXACT_DEVIRT=1: a virtual call on a receiver of a known exact type stays a dispatch (its value is still
-    /// the one implementation's, once the slot's dispatch finds it).</summary>
-    public static bool NoExactDevirt = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_DEVIRT") == "1";
-    /// <summary>IL2NATIVE_NO_GETTYPE_EXACT=1: GetType() of an object of no known type is any reference, not a RuntimeType.</summary>
-    public static readonly bool NoGetTypeExact = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GETTYPE_EXACT") == "1";
-    /// <summary>IL2NATIVE_EXACT_DEVIRT_BREAK=1 (SPEC 7 twin, the rule broken): a call whose receiver's exact class is known
-    /// goes to the method as declared, not to that class's implementation (f767 fails). IL2NATIVE_GETTYPE_EXACT_BREAK=1:
-    /// GetType()'s value is taken as a string, not a RuntimeType (f767 fails).</summary>
-    static readonly bool s_exactDevirtBreak = Environment.GetEnvironmentVariable("IL2NATIVE_EXACT_DEVIRT_BREAK") == "1";
-    static readonly bool s_getTypeExactBreak = Environment.GetEnvironmentVariable("IL2NATIVE_GETTYPE_EXACT_BREAK") == "1";
-
     /// <summary>Devirtualization by exact type (NativeAOT's devirtualization of a call whose receiver's exact type is known, inside
     /// the engine): a virtual or interface call whose receiver the values know to be an object of one exact class (a new
     /// object, a literal, a Type object: always a RuntimeType) calls that class's implementation directly (ImportFacts.Devirt):
@@ -217,12 +201,12 @@ public sealed class ProgramFacts : ISccpOracle
     /// Not a generic virtual method, a value type's, an abstract one, nor anything shared or open.</summary>
     public MethodDesc? Devirtualize(Node call, Val[] args)
     {
-        if (NoExactDevirt || RoundFacts.Current == null || (CallKind)call.Sub == CallKind.Direct || call.X is not MethodDesc m || args.Length == 0
+        if (RoundFacts.Current == null || (CallKind)call.Sub == CallKind.Direct || call.X is not MethodDesc m || args.Length == 0
             || m.Signature.IsStatic || m.HasInstantiation || Resolve == null) return null;
         if (ExactClass(args[0], m.Context) is not { } t) return null;
         if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || t.IsCanonicalSubtype(CanonicalFormKind.Any)
             || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
-        if ((s_exactDevirtBreak ? m : Resolve(t, m)) is not { } one || one.IsAbstract || one.OwningType.IsValueType || one.HasInstantiation
+        if (Resolve(t, m) is not { } one || one.IsAbstract || one.OwningType.IsValueType || one.HasInstantiation
             || one.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) || one.Signature.Length != m.Signature.Length) return null;
         return one;
     }
@@ -245,13 +229,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// arguments and value are the call's. Off by default (IL2NATIVE_NATIVE_FACTS=1 to use them: they pay only with more
     /// rounds than the default six).</summary>
     public Func<MethodDesc, MethodDesc?>? Native;
-    /// <summary>Native facts are on in the dataflow engine unless IL2NATIVE_NO_NATIVE_FACTS=1.</summary>
-    /// <summary>IL2NATIVE_DEVIRT_VALUES_BREAK=1 (test switch, the rule broken): a virtual call's value is its first
-    /// implementation's, not every implementation's met.</summary>
-    static readonly bool s_typeObjectsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_TYPE_OBJECTS_BREAK") == "1";
-    static readonly bool s_devirtValuesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DEVIRT_VALUES_BREAK") == "1";
-    internal static readonly bool NoNativeFactsAtAll = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1";
-    static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NATIVE_FACTS") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NATIVE_FACTS") != "1";
+    static readonly bool s_noNativeFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NATIVE_FACTS") != "1";
 
     /// <summary>A method's value: evaluated (pure, its own body under these arguments), or the round before's value at
     /// all its returns.</summary>
@@ -293,7 +271,6 @@ public sealed class ProgramFacts : ISccpOracle
     /// their targets indirect.</summary>
     public void AddDirectCallees(MethodDesc caller, IEnumerable<MethodDesc> callees)
     {
-        if (Off) return;
         var d = _directCallees.TryGetValue(caller, out var old) ? new HashSet<MethodDesc>(old) : [];
         d.UnionWith(callees);
         _directCallees[caller] = d;
@@ -304,8 +281,6 @@ public sealed class ProgramFacts : ISccpOracle
 
     public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
 
-    static readonly bool s_noLazyArgs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LAZY_ARGS") == "1";
-    static readonly bool s_noBottomImpl = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BOTTOM_IMPL") == "1";
     public Val Call(Node call, Val[] args, out bool removable)
     {
         var v = Pure.CallValue(call, args, out removable);
@@ -318,7 +293,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (v.State != Val.S.Bottom || removable || call.X is not MethodDesc m) return v;
         if (TypeObjectCall(m, args) is { } tv) { removable = true; return tv; }
         // (GetType() of any object: its Type object, always a RuntimeType, never null; the call stays (a null receiver throws))
-        if (!NoGetTypeExact && !Sccp.s_noTypeObjects && RoundFacts.Current != null && IsObjectGetType(m) && RuntimeTypeOf(m.Context) is { } rtt) return Val.Exact(s_getTypeExactBreak ? m.Context.GetWellKnownType(WellKnownType.String) : rtt);
+        if (!Sccp.s_noTypeObjects && RoundFacts.Current != null && IsObjectGetType(m) && RuntimeTypeOf(m.Context) is { } rtt) return Val.Exact(rtt);
         if ((CallKind)call.Sub == CallKind.Direct)
         {
             if (Previous != null && Opaque(m) && Native?.Invoke(m) is { } nt && !Opaque(nt)) return Previous.Return(nt);
@@ -338,13 +313,13 @@ public sealed class ProgramFacts : ISccpOracle
             return ValueOf(one, args);
         }
         // (one copy for every implementation: ValueOf only reads it; made when one PureCalls may evaluate is met: the others'
-        // value does not depend on the arguments. IL2NATIVE_NO_LAZY_ARGS=1: always made)
-        Val[]? a = s_noLazyArgs ? (Val[])args.Clone() : null;
+        // value does not depend on the arguments)
+        Val[]? a = null;
         // (an implementation whose value is Bottom whatever the arguments (one PureCalls refuses for any, whose return is Bottom:
         // both stay so, as facts only descend) makes the call's Bottom once the slot has it: asked first, through the coarse
         // Implements (a yes stays), so the slot's set is not read and its growth does not redo the import. The engine's view
-        // only (serial; lowering's reads stay as they were). IL2NATIVE_NO_BOTTOM_IMPL=1: not)
-        bool bottomFirst = !s_noBottomImpl && Previous != null;
+        // only (serial; lowering's reads stay as they were).
+        bool bottomFirst = Previous != null;
         if (bottomFirst && Previous!.BottomImpls.TryGetValue(m, out var bi) && Previous.Implements(m, bi) && ImplValue(bi, args, ref a).State == Val.S.Bottom) return Val.Bottom;
         // otherwise every implementation over the types the round before constructed, with the same value
         if (Previous is { Optimistic: true } && Previous.Impls(m) is { Length: 0 }) return Val.Top;
@@ -360,7 +335,6 @@ public sealed class ProgramFacts : ISccpOracle
                     return Val.Bottom;
                 }
                 r = Val.Meet(r, iv);
-                if (s_devirtValuesBreak) break;
             }
             return r;
         }
@@ -429,8 +403,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (t.ContainingType is MetadataType outer)
         {
             if (PlainName(outer) is not var (ons, _, ofull)) return null;
-            // (IL2NATIVE_TYPE_OBJECTS_BREAK=1, the rule broken: a nested type's name joined with '.', not RuntimeType's '+')
-            return (ons, name, ofull + (s_typeObjectsBreak ? "." : "+") + name);
+            return (ons, name, ofull + "+" + name);
         }
         var ns = t.GetNamespace();
         return (ns.Length == 0 ? null : ns, name, ns.Length == 0 ? name : ns + "." + name);
@@ -439,7 +412,6 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The value a static has after its type's static constructor ran at compile time (the compiler's
     /// Lower/Preinit), or null; set by the compiler.</summary>
     public Func<FieldDesc, Val?>? PreinitStatic;
-    public static readonly bool NoPreinitFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_FACTS") == "1";
 
     /// <summary>A store the compile-time run of a static constructor made into an instance field of an object it left
     /// in the module's data: the field's value is met with it, as with a store in code that runs.</summary>
@@ -457,7 +429,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (Substitutions.Field(f) is long v) return Val.Of(v);
         if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"static load {f}: previous {(Previous == null ? "null" : Previous.Optimistic ? "live" : "closed")}, preinit fn {(PreinitStatic == null ? "null" : PreinitStatic(f)?.ToString() ?? "-")}, log {(Previous?.CurLog == null ? "null" : "on")}");
         // a static the compile-time run of its type's static constructor set, and no code stores
-        if (Previous != null && PreinitStatic != null && !NoPreinitFacts && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral)
+        if (Previous != null && PreinitStatic != null && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral)
         {
             var pv = PreinitStatic(f);
             Previous.LogRead('p', f, 0, pv?.ToString() ?? "-");

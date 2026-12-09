@@ -708,7 +708,7 @@ public sealed partial class ProgramSolution
 
     bool ComputePersistent(FieldDesc f)
     {
-        if (!f.IsStatic || !f.IsInitOnly || f.IsThreadStatic || Il2Native.IL.Reach.ProgramFacts.Off) return false;
+        if (!f.IsStatic || !f.IsInitOnly || f.IsThreadStatic) return false;
         // (hook B, only a field reflection can set; ReflectionSetsFields for every field until piece lands)
         if (ReflectionSettable(f)) return false;
         var key = MemKey.Static(f);
@@ -764,7 +764,7 @@ public sealed partial class ProgramSolution
 
     bool ComputeCctorOnly(FieldDesc f)
     {
-        bool r = f.IsStatic && !f.IsThreadStatic && !Il2Native.IL.Reach.ProgramFacts.Off;
+        bool r = f.IsStatic && !f.IsThreadStatic;
         if (r)
         {
             // (hook B, as in ComputePersistent)

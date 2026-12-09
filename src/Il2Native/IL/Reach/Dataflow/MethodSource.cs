@@ -163,7 +163,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 // call is a dispatch, or a direct call when the value is of one exact class (ProgramFacts.Devirtualize): either way the edges
                 // only grow, Top to a direct call to a dispatch, so the source stays monotone)
                 if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
-                    if (!(n.Op == Opc.Call && n.A.Length > 0 && !ProgramFacts.NoExactDevirt && sccp.Operand(n, 0).State == Val.S.Top)) slots.Add(md);
+                    if (!(n.Op == Opc.Call && n.A.Length > 0 && sccp.Operand(n, 0).State == Val.S.Top)) slots.Add(md);
                 if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct)
                 {
                     // (Generics.New<T..>("Name`n"): no node names the constructor it calls, MethodSummary.NewByName)
@@ -295,7 +295,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         DispatchFacts.Contribute(s, u.Facts, sink, executable);
         // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
         // ProgramFacts.Merge's native facts, on in the engine)
-        if (_host.ProgramFacts.Native is { } native && !ProgramFacts.NoNativeFactsAtAll)
+        if (_host.ProgramFacts.Native is { } native)
             foreach (var (c, args) in meets)
                 if (ProgramFacts.Opaque(c) && native(c) is { } nt && !ProgramFacts.Opaque(nt) && nt.Signature.Length == c.Signature.Length && nt.Signature.IsStatic == c.Signature.IsStatic)
                 {
@@ -485,7 +485,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         foreach (var m in h.Roots(firstRoot)) if (rootSet.Add(m)) rootList.Add(m);
         foreach (var m in roots) if (rootSet.Add(m)) rootList.Add(m);
         // (the import cache, across the imports the engine makes again: its key is the reads' answers)
-        if (ImportCache.On) h.ProgramFacts.Cache ??= new ImportCache();
+        h.ProgramFacts.Cache ??= new ImportCache();
         var src = new MethodSource(h, rootList);
         if (facets != null) src.Facets.AddRange(facets);
         var o = options ?? new EngineOptions();
