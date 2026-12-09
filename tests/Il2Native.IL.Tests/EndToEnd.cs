@@ -326,7 +326,7 @@ static class EndToEnd
             if (!Il2Native.IL.Lower.ConsoleIdiom.TextOff && lines.FirstOrDefault(l => l.StartsWith("// console text: ")) is { } ctl && ctl[17..].Trim().Split(" ")[0] is var ctwant and ("on" or "off"))
                 c.Eq($"{name}: the console text rule is {ctwant}", Il2Native.IL.Lower.ConsoleIdiom.TextApplied ? "on" : "off", ctwant);
             // ("// typed holes: on|off": the format lowering took a boxed integer or char hole in the program's own code)
-            if (!Il2Native.IL.Ir.Importer.NoTypedHoles && lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
+            if (lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
                 c.Eq($"{name}: typed holes are {twant}", Il2Native.IL.Ir.Importer.ProgramTypedHole ? "on" : "off", twant);
             actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
             Times.Run = clock.ElapsedMilliseconds; clock.Restart();

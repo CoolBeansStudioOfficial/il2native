@@ -16,12 +16,6 @@ namespace Il2Native.IL.Ir;
 /// last written, which no SSA value names. Every other variable keeps its try-entry value in the handlers.</summary>
 public sealed partial class Importer
 {
-    /// <summary>IL2NATIVE_NO_FORMAT_LOWERING=1 (settable: the tests turn the rule off and on in one process).</summary>
-    public static bool NoFormatLowering = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FORMAT_LOWERING") == "1";
-    /// <summary>IL2NATIVE_NO_TYPED_HOLES=1: the format lowering takes only string and null arguments (settable, as NoFormatLowering).</summary>
-    public static bool NoTypedHoles = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPED_HOLES") == "1";
-    /// <summary>IL2NATIVE_NO_JMP=1: IL jmp is refused, as before it was imported as a call and a return.</summary>
-    internal static readonly bool NoJmp = Environment.GetEnvironmentVariable("IL2NATIVE_NO_JMP") == "1";
     /// <summary>IL2NATIVE_DATAFLOW_CHECK=1 (or log): a no-way branch reports itself before it traps (NoWay).</summary>
     static readonly bool s_noWayReport = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_CHECK") is "1" or "log";
     /// <summary>A typed hole was lowered in a method outside the core library since the last reset (the tests' "// typed holes:" check).</summary>
@@ -49,21 +43,16 @@ public sealed partial class Importer
     /// those strings at run time, outside the pool.</summary>
     public const long LdStrLiteral = 1;
 
-    static readonly bool s_noEmptyFinally = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EMPTY_FINALLY") == "1";
-    /// <summary>IL2NATIVE_EMPTY_FINALLY_BREAK=1 (test switch, the rule broken): a finally that calls a Dispose is dropped
-    /// whatever the Dispose does.</summary>
-    static readonly bool s_emptyFinallyBreak = Environment.GetEnvironmentVariable("IL2NATIVE_EMPTY_FINALLY_BREAK") == "1";
-
     /// <summary>The method's exception regions, without the finally blocks that do nothing: `foreach` over a List's or a
     /// Dictionary's struct enumerator ends in `finally { enumerator.Dispose(); }` with an empty Dispose. With no region the
     /// locals written in the loop stay SSA values (the planner sees through them), and nothing runs differently: an empty
-    /// finally has no effect on either pass of an exception. IL2NATIVE_NO_EMPTY_FINALLY=1: kept.</summary>
+    /// finally has no effect on either pass of an exception.</summary>
     ILExceptionRegion[]? _regions;
     ILExceptionRegion[] Regions() => _regions ??= FilterRegions();
     ILExceptionRegion[] FilterRegions()
     {
         var all = _il.GetExceptionRegions();
-        if (s_noEmptyFinally || all.Length == 0) return all;
+        if (all.Length == 0) return all;
         return all.Where(r => !EmptyFinally(r)).ToArray();
     }
 
@@ -95,7 +84,7 @@ public sealed partial class Importer
         var body = EcmaMethodIL.Create(em);
         if (body == null || body.GetExceptionRegions().Length != 0) return false;
         var b = body.GetILBytes();
-        return s_emptyFinallyBreak || b.Length == 1 && b[0] == (byte)ILOpcode.ret;
+        return b.Length == 1 && b[0] == (byte)ILOpcode.ret;
     }
     readonly MethodDesc _method;
     readonly MethodIL _il;
@@ -449,24 +438,19 @@ public sealed partial class Importer
         return null;
     }
 
-    static readonly bool s_noTypeQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_QUERY_FOLD") == "1";
-    /// <summary>IL2NATIVE_TYPE_QUERY_FOLD_BREAK=1 (test switch, the rule broken): IsReferenceOrContainsReferences&lt;T&gt;() folds
-    /// to the opposite of lowering's value.</summary>
-    static readonly bool s_typeQueriesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_TYPE_QUERY_FOLD_BREAK") == "1";
-
     /// <summary>RuntimeHelpers.IsReferenceOrContainsReferences&lt;T&gt;() and IsBitwiseEquatable&lt;T&gt;() of a type
     /// argument the instantiation fixes: the value lowering gives them (Lower/Runtime2.cs's upstream intrinsics), known
     /// at import, so the branch they guard (Span's ThrowArgument_TypeContainsReferences, for one) is not imported, as the
-    /// JIT and NativeAOT fold them. IL2NATIVE_NO_TYPE_QUERY_FOLD=1 leaves them to lowering.</summary>
+    /// JIT and NativeAOT fold them.</summary>
     static long? GenericTypeQuery(MethodDesc m)
     {
-        if (s_noTypeQueries || !m.HasInstantiation || m.Instantiation.Length != 1 || m.Signature.Length != 0 || !m.Signature.IsStatic) return null;
+        if (!m.HasInstantiation || m.Instantiation.Length != 1 || m.Signature.Length != 0 || !m.Signature.IsStatic) return null;
         if (m.OwningType is not MetadataType ot || ot.GetName() != "RuntimeHelpers" || ot.GetNamespace() != "System.Runtime.CompilerServices") return null;
         var t = m.Instantiation[0];
         if (t.IsCanonicalSubtype(CanonicalFormKind.Any) || t.IsGenericParameter || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return null;
         return m.GetName() switch
         {
-            "IsReferenceOrContainsReferences" => Kinds.Counted(t) != s_typeQueriesBreak ? 1 : 0,
+            "IsReferenceOrContainsReferences" => Kinds.Counted(t) ? 1 : 0,
             "IsBitwiseEquatable" => (t.IsPrimitive || t.IsEnum || t.IsPointer) && t.Category is not (TypeFlags.Single or TypeFlags.Double) ? 1 : 0,
             _ => null,
         };
@@ -687,7 +671,7 @@ public sealed partial class Importer
     {
         // (stack slots that meet a wider kind at a join: int32 with native int, float32 with float64, widened first,
         // MergeWidening)
-        if (!s_noStackWidening) WidenAtJoins(b, stack, succs);
+        WidenAtJoins(b, stack, succs);
         for (int i = 0; i < stack.Count; i++) Write(StackVar(i), b, stack[i]);
         foreach (var s in succs)
         {
@@ -706,13 +690,6 @@ public sealed partial class Importer
             else _entryStack[s] = shape;
         }
     }
-
-    /// <summary>IL2NATIVE_NO_LENIENT_IL=1: IL that ECMA-335's typing refuses but CoreCLR's importer takes (an object compared with
-    /// a native int, an int32 as an address, int64 with int32 operands, an implicit int64/int32 store) is refused, as before.</summary>
-    static readonly bool s_noLenientIl = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LENIENT_IL") == "1";
-
-    /// <summary>IL2NATIVE_NO_STACK_WIDENING=1: stack slots of different kinds at a join are refused, as before.</summary>
-    static readonly bool s_noStackWidening = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STACK_WIDENING") == "1";
 
     /// <summary>The kind two stack slots merge to at a join (ECMA-335 III.1.8.1.3, and as CoreCLR's importer merges them:
     /// int32 with native int is native int; F is one stack type, float32 with float64 is float64), or none.</summary>
@@ -859,8 +836,8 @@ public sealed partial class Importer
             if (k is VK.F32 or VK.F64 && val.Kind is VK.F32 or VK.F64) return Conv(val, k, 0, false, false, false);
             // (an int32 or native int stored as an int64, sign-extended, and an int64 stored as an int32 or native int,
             // truncated: CoreCLR's importer converts them implicitly)
-            if (!s_noLenientIl && k == VK.I64 && val.Kind is VK.I32 or VK.Ptr) return Conv(val, VK.I64, 0, false, false, false);
-            if (!s_noLenientIl && k is VK.I32 or VK.Ptr && val.Kind == VK.I64) return Conv(val, k, 0, false, false, false);
+            if (k == VK.I64 && val.Kind is VK.I32 or VK.Ptr) return Conv(val, VK.I64, 0, false, false, false);
+            if (k is VK.I32 or VK.Ptr && val.Kind == VK.I64) return Conv(val, k, 0, false, false, false);
             if (k == VK.Ref && val.Op == Opc.LdNull) return val;
             throw new InvalidProgramException($"{I._method}: a {val.Kind} value stored as {to} at IL_{_at:x4}");
         }
@@ -1085,9 +1062,8 @@ public sealed partial class Importer
                 {
                     // (ECMA-335 III.3.37: control goes to the method, with this method's arguments; its value is this
                     // method's. Imported as a call of it with every argument, then a return of its value, as the JIT
-                    // does where it cannot reuse the frame: IL2NATIVE_NO_JMP refuses it as before)
+                    // does where it cannot reuse the frame)
                     int jtok = rd.ReadILToken();
-                    if (Importer.NoJmp) throw new NotSupportedException($"{I._method}: IL {op} at IL_{_at:x4} is not imported yet");
                     var jm = (MethodDesc)I._il.GetObject(jtok);
                     if (S.Count != 0) throw Invalid("jmp with values on the stack");
                     if (jm.Signature.Length != I._method.Signature.Length || jm.Signature.IsStatic != I._method.Signature.IsStatic) throw Invalid("jmp to a method of another signature");
@@ -1476,7 +1452,7 @@ public sealed partial class Importer
 
         /// <summary>An int32 used as an address (ldind, stind, ldobj, ldfld and the like): a native int, as CoreCLR's importer
         /// takes it (the same value on a 32-bit target).</summary>
-        Node AsAddress(Node v) => !s_noLenientIl && v.Kind == VK.I32 && v.SType == StackType.Int32 ? Conv(v, VK.Ptr, 0, false, false, false) : v;
+        Node AsAddress(Node v) => v.Kind == VK.I32 && v.SType == StackType.Int32 ? Conv(v, VK.Ptr, 0, false, false, false) : v;
 
         /// <summary>Operands ECMA-335's table III.2 does not pair but CoreCLR's importer does (impGetByRefResultType): an int64
         /// with an int32 or a native int (the narrower one widened, zero-extended for an unsigned operation), and a byref with an
@@ -1506,7 +1482,7 @@ public sealed partial class Importer
         void Binary(BinOp op, bool ovf, bool un = false)
         {
             var b = Pop(); var a = Pop();
-            if (!s_noLenientIl) (a, b) = LenientOperands(a, b, un);
+            (a, b) = LenientOperands(a, b, un);
             var st = Numeric(a.SType, b.SType, op is BinOp.Add or BinOp.Sub);
             if (st == StackType.None || (st == StackType.Float && op is BinOp.And or BinOp.Or or BinOp.Xor or BinOp.DivUn or BinOp.RemUn))
                 throw Invalid($"{op} of {a.SType} and {b.SType}");
@@ -1521,7 +1497,7 @@ public sealed partial class Importer
         {
             var b = Pop(); var a = Pop();
             // (a 64-bit shift amount: its low bits, as CoreCLR's importer narrows it)
-            if (!s_noLenientIl && b.SType == StackType.Int64 && a.SType is StackType.Int32 or StackType.Int64 or StackType.NativeInt) b = Conv(b, VK.I32, 0, false, false, false);
+            if (b.SType == StackType.Int64 && a.SType is StackType.Int32 or StackType.Int64 or StackType.NativeInt) b = Conv(b, VK.I32, 0, false, false, false);
             if (a.SType is not (StackType.Int32 or StackType.Int64 or StackType.NativeInt) || b.SType is not (StackType.Int32 or StackType.NativeInt))
                 throw Invalid($"{op} of {a.SType} by {b.SType}");
             var n = Add(Opc.Bin, a.Kind, a.SType, null, a, b);
@@ -1541,9 +1517,9 @@ public sealed partial class Importer
                 || a.SType is StackType.ByRef or StackType.NativeInt && b.SType is StackType.ByRef or StackType.NativeInt
                 // (an object reference with a native int or an int32, most often a null made as ldc.i4.0/conv.i: CoreCLR's
                 // importer compares them as addresses)
-                || !s_noLenientIl && (a.SType == StackType.ObjRef && b.SType is StackType.NativeInt or StackType.Int32 || b.SType == StackType.ObjRef && a.SType is StackType.NativeInt or StackType.Int32)
+                || (a.SType == StackType.ObjRef && b.SType is StackType.NativeInt or StackType.Int32 || b.SType == StackType.ObjRef && a.SType is StackType.NativeInt or StackType.Int32)
                 // (a byref with an int32, as Roslyn compares a ref with ldc.i4.0: the int32 is a native int here)
-                || !s_noLenientIl && (a.SType == StackType.ByRef && b.SType == StackType.Int32 || b.SType == StackType.ByRef && a.SType == StackType.Int32);
+                || (a.SType == StackType.ByRef && b.SType == StackType.Int32 || b.SType == StackType.ByRef && a.SType == StackType.Int32);
             if (!ok) throw Invalid($"{op} of {a.SType} and {b.SType}");
             if (a.SType == StackType.ObjRef && b.SType == StackType.ObjRef && op is not (CmpOp.Eq or CmpOp.Ne or CmpOp.GtUn or CmpOp.LtUn)) throw Invalid($"{op} of object references");
             if (a.Kind is VK.F32 or VK.F64 && a.Kind != b.Kind) { a = Conv(a, VK.F64, 0, false, false, false); b = Conv(b, VK.F64, 0, false, false, false); }
@@ -1589,11 +1565,11 @@ public sealed partial class Importer
         /// format string) and every argument a string (or null): string.Concat8 of the pieces. Exact: a string argument
         /// formats as itself and a null one as nothing, there is no provider (so no custom formatter), and Concat8 makes one
         /// new string, or Empty, as the formatter's builder does. A format .NET would refuse is left to the call, which
-        /// throws. IL2NATIVE_NO_FORMAT_LOWERING=1 turns it off.</summary>
+        /// throws.</summary>
         bool LowerFormat(MethodDesc m)
         {
             var sig = m.Signature;
-            if (NoFormatLowering || !IsFormatCall(m)) return false;
+            if (!IsFormatCall(m)) return false;
             if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
             int argc = sig.Length - 1;
             var holes = new Node[argc];
@@ -1620,7 +1596,6 @@ public sealed partial class Importer
                     byFacts = true;
                     continue;
                 }
-                if (NoTypedHoles) return false;
                 // (a box of T here, or the constant propagation's value of the argument: null or exactly a boxed T)
                 var t = a.Op == Opc.Box && a.X is TypeDesc bt ? bt
                     : known != null && known[i] is { State: Il2Native.IL.Reach.Val.S.NonNull or Il2Native.IL.Reach.Val.S.Typed, Obj: null, Type: { } kt } ? kt : null;

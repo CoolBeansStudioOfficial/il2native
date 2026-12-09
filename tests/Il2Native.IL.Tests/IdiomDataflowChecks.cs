@@ -169,8 +169,7 @@ static class IdiomDataflowChecks
         c.True("783 decoder idiom off: UTF8Encoding.GetCharsCommon is live and Utf8Decoder is not marked", decOff.Live("UTF8Encoding.GetCharsCommon") && !decOff.Marked("Utf8Decoder."));
 
         // 784: format lowering with a typed hole of the IL (a box of int there): FormatHole.Of<int32> and Concat8, no
-        // string.Format; with typed holes off (IL2NATIVE_NO_TYPED_HOLES=1) the call stays string.Format; with format lowering off
-        // (IL2NATIVE_NO_FORMAT_LOWERING=1) too
+        // string.Format
         const string fmt = """
             static class Program
             {
@@ -181,10 +180,6 @@ static class IdiomDataflowChecks
         c.True("784 typed holes on: FormatHole.Of<int32> and Concat8 are live", holes.Live("FormatHole.Of<int32>") && holes.Live("string.Concat8"));
         c.True("784 typed holes on: string.Format(string,object) is not marked", !holes.Marked("string.Format(string,object)"));
         NoRuleViolations(c, "784", holes);
-        var noHoles = With(v => Il2Native.IL.Ir.Importer.NoTypedHoles = v, true, Il2Native.IL.Ir.Importer.NoTypedHoles, () => Reach(fw, "i784b", fmt));
-        c.True("784 typed holes off: string.Format(string,object) is live, FormatHole is not marked", noHoles.Live("string.Format(string,object)") && !noHoles.Marked("FormatHole.Of"));
-        var noFmt = With(v => Il2Native.IL.Ir.Importer.NoFormatLowering = v, true, Il2Native.IL.Ir.Importer.NoFormatLowering, () => Reach(fw, "i784c", fmt));
-        c.True("784 format lowering off: string.Format(string,object) is live", noFmt.Live("string.Format(string,object)") && !noFmt.Marked("FormatHole.Of"));
 
         // 785: a typed hole by the facts: a field that holds null and a boxed int (stored by code found later than the format's
         // import): the hole is a null hole while the field is null (or Top), then FormatHole.Of<int32>; only gains code
@@ -208,20 +203,6 @@ static class IdiomDataflowChecks
         c.True("786 a hole that goes to Bottom late: Main depends on string.Format, not on FormatHole.Of<int32> or Concat8",
             mixed.DependsOn("Program.Main", "string.Format(string,object)") && !mixed.DependsOn("Program.Main", "FormatHole.Of") && !mixed.DependsOn("Program.Main", "Concat8"));
         NoRuleViolations(c, "786", mixed);
-
-        // 787: the formatting web falls out with typed holes off: hello world reaches no string.Format (the web is entered only
-        // through facts its own code produces: the rounds kept it, the engine never enters it), and marks what it marks with
-        // typed holes on, but for FormatHole's instances
-        // (with the console text rule off, as 780's reach it is compared with)
-        var webOff = With(v => ConsoleIdiom.TextOff = v, true, ConsoleIdiom.TextOff, () => With(v => Il2Native.IL.Ir.Importer.NoTypedHoles = v, true, Il2Native.IL.Ir.Importer.NoTypedHoles, () => Reach(fw, "i787", Hello)));
-        c.True("787 typed holes off: hello world marks no string.Format", !webOff.Marked("string.Format("));
-        c.True("787 typed holes off: no FormatInt32Slow, no ValueListBuilder, no ArrayPool's ThrowNegative", !webOff.Marked("FormatInt32Slow") && !webOff.Marked("ValueListBuilder") && !webOff.Marked("ThrowNegative"));
-        // (the program's own methods are named by its assembly, i780 and i787: compared without it)
-        static string Plain(MethodNode n) => n.Method.ToString()!.Replace("[i780]", "").Replace("[i787]", "");
-        var onNames = on.R.NodesOf<MethodNode>().Select(Plain).Where(n => !n.Contains("FormatHole", StringComparison.Ordinal)).ToHashSet();
-        var offNames = webOff.R.NodesOf<MethodNode>().Select(Plain).ToHashSet();
-        var more = offNames.Except(onNames).ToList();
-        c.True($"787 typed holes off marks nothing typed holes on does not ({more.Count} more" + (more.Count > 0 ? ": " + string.Join(", ", more.Take(3)) : "") + ")", more.Count == 0);
 
         // 788: SR folding on and off: a stock library's SR.GetResourceString of a constant key is the neutral resource string
         // (no call), and with IL2NATIVE_NO_SR_FOLD=1 the call and its ResourceManager stay

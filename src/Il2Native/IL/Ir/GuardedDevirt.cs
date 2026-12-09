@@ -20,30 +20,21 @@ namespace Il2Native.IL.Ir;
 /// loop, as NativeAOT's do, in place of two calls (the stub, then the implementation). Only calls of a number or nothing
 /// are rewritten (the join's phi of a number needs no counts), whose arguments are numbers and objects (no struct), outside
 /// filters, where every implementation is a method with a body small enough that the inliner will take it (a call that
-/// stays a call gains the stub's call, but grows the code). IL2NATIVE_NO_GUARDED_DEVIRT=1: none. IL2NATIVE_GUARDED_DEVIRT_BREAK=1
-/// (the rule's break twin, SPEC 7): each arm calls the first class's implementation whatever class its test showed, so the
-/// objects of the other classes run the wrong method (f928).
+/// stays a call gains the stub's call, but grows the code).
 /// </summary>
 static class GuardedDevirt
 {
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GUARDED_DEVIRT") == "1";
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_TRACE") == "1";
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_BREAK") == "1";
     public const int MaxTargets = 4;
     const int MaxSitesPerBody = 16;
 
-    /// <summary>IL2NATIVE_NO_ARM_MERGE=1: each call its own chain, as the first version did.</summary>
-    static readonly bool s_noMerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARM_MERGE") == "1";
-    /// <summary>IL2NATIVE_ARM_MERGE_BREAK=1 (test switch, the rule broken): a second call is merged into the first's chain
-    /// on any receiver, not only the same one.</summary>
-    static readonly bool s_mergeBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ARM_MERGE_BREAK") == "1";
     public static int Sites, Merged;
     /// <summary>The classes tested before the call that is the last case (the node itself: a copy of it elsewhere has no entry, and is the stub's call).</summary>
     public static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, TypeDesc[]> Tested = new();
 
     public static void Run(Body body, ProgramSolution? sol)
     {
-        if (s_off || sol == null || !sol.Covers(body.Method)) return;
+        if (sol == null || !sol.Covers(body.Method)) return;
         int done = 0;
         // (the blocks in a loop of this body: a site there is guarded; elsewhere only where a second call merges in)
         var inLoop = LoopBlocks(body);
@@ -60,7 +51,7 @@ static class GuardedDevirt
                 if (!Eligible(n)) continue;
                 if (sol.GuardTargets(body.Method, n, MaxTargets) is not { Count: > 0 } targets) continue;
                 if (!targets.All(t => Usable(t.Type, t.Impl))) continue;
-                int kb = s_noMerge ? -1 : FindPartner(body, sol, b, k, n, targets);
+                int kb = FindPartner(body, sol, b, k, n, targets);
                 if (kb < 0 && !inLoop.Contains(b) && !(targets.Count == 1 && ReadonlyStatic(n.A[0]))) continue;
                 var join = Rewrite(body, sol, b, k, kb, targets);
                 if (inLoop.Contains(b)) inLoop.Add(join);
@@ -114,13 +105,10 @@ static class GuardedDevirt
         return res;
     }
 
-    /// <summary>IL2NATIVE_NO_STATIC_GUARDS=1: a call on a static readonly field's object is guarded only in a loop, as any.</summary>
-    static readonly bool s_noStaticGuards = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_GUARDS") == "1";
-
     /// <summary>The receiver is a static readonly field's object (EqualityComparer&lt;T&gt;.Default's comparer, made at compile
     /// time), or a static readonly auto-property's: a call on it over one class is guarded wherever it is, not only in a loop, since its class's method is as small
     /// as the call and goes in (RyuJIT devirtualizes such a call outright).</summary>
-    static bool ReadonlyStatic(Node r) => !s_noStaticGuards && (r.Op == Opc.LdSFld && r.X is FieldDesc { IsInitOnly: true, IsThreadStatic: false }
+    static bool ReadonlyStatic(Node r) => (r.Op == Opc.LdSFld && r.X is FieldDesc { IsInitOnly: true, IsThreadStatic: false }
         // (or a static property's getter of no arguments, which the inliner makes that load: EqualityComparer<T>.Default)
         || r.Op == Opc.Call && (CallKind)r.Sub == CallKind.Direct && r.A.Length == 0 && r.X is MethodDesc { Signature.IsStatic: true } g && ReadsReadonlyStatic(g));
 
@@ -167,7 +155,7 @@ static class GuardedDevirt
     /// between the two. Returns the index of the second call in `b`, or -1. The code from the first call to the second is then
     /// copied into each arm of the one chain, both calls direct there, and kept as it was in the last case; a value of it that the
     /// code after uses is a phi at the join (RyuJIT's guarded devirtualization chains the same way: the class is known after the
-    /// first test, so the second needs none). IL2NATIVE_NO_ARM_MERGE=1: none.</summary>
+    /// first test, so the second needs none).</summary>
     static int FindPartner(Body body, ProgramSolution sol, Block b, int k, Node a, IReadOnlyList<(TypeDesc Type, MethodDesc Impl)> targets)
     {
         var recv = a.A[0];
@@ -180,7 +168,7 @@ static class GuardedDevirt
             var x = b.Code[j];
             if (x.Op == Opc.Call && x.A.Length > 0 && (CallKind)x.Sub != CallKind.Direct && x.A[0].Kind == VK.Ref && Eligible(x) && x.X is MethodDesc mb)
             {
-                if (!s_mergeBreak && !SameReceiver(body, sol, a, recv, x.A[0], stored)) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
+                if (!SameReceiver(body, sol, a, recv, x.A[0], stored)) { if (s_trace) Console.Error.WriteLine("  no partner: receiver differs " + x.A[0].Op + " " + recv.Op); return -1; }
                 // (every class of the first call answers the second slot with a method the inliner will take)
                 foreach (var (t, _) in targets)
                     if (sol.GuardImpl(t, mb) is not { } impl || !Usable(t, impl)) { if (s_trace) Console.Error.WriteLine("  no partner: impl not usable"); return -1; }
@@ -266,7 +254,7 @@ static class GuardedDevirt
                 if (recv2 != null && ReferenceEquals(x, recv2) && !ReferenceEquals(recv2, recv)) { map[x] = recv; armValues[x].Add(recv); continue; }
                 var c = Copy(body, x, d);
                 for (int j = 0; j < c.A.Length; j++) if (map.TryGetValue(c.A[j], out var m)) c.A[j] = m;
-                if (ReferenceEquals(x, call)) { c.X = targets[s_break ? 0 : i].Impl; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
+                if (ReferenceEquals(x, call)) { c.X = targets[i].Impl; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
                 else if (second != null && ReferenceEquals(x, second)) { c.X = sol.GuardImpl(targets[i].Type, (MethodDesc)second.X!)!; c.Sub = (byte)CallKind.Direct; c.NonNullThis = true; }
                 map[x] = c;
                 d.Code.Add(c);
