@@ -22,13 +22,10 @@ static partial class Locals
     /// value), Coalesce and the renumbering.</summary>
     public static void Final(WasmFunction f)
     {
-        if (s_noCoalesce || f.IsImport || f.Body.Count == 0) return;
+        if (f.IsImport || f.Body.Count == 0) return;
         Coalesce(f);
         Renumber(f);
     }
-
-    static readonly bool s_noCoalesce = Environment.GetEnvironmentVariable("IL2NATIVE_NO_COALESCE") == "1";
-    static readonly bool s_noParamReuse = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARAM_REUSE") == "1";
 
     /// <summary>Locals of one type whose values are never live at once share one local: x and y interfere when one is
     /// written where the other is live after the write, and every local live at the function's entry (it holds its
@@ -69,7 +66,7 @@ static partial class Locals
         var rep = new int[nl];
         for (int i = 0; i < nl; i++) rep[i] = i;
         var members = new Dictionary<int, List<int>>();
-        if (!s_noParamReuse) for (int x = 0; x < np; x++) members[x] = [x];
+        for (int x = 0; x < np; x++) members[x] = [x];
         ValType TypeOf(int i) => i < np ? f.Type.Params[i] : f.Locals[i - np];
         bool any = false;
         for (int x = np; x < nl; x++)

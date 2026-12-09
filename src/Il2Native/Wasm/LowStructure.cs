@@ -219,14 +219,6 @@ internal sealed class StructLevel
 /// - Operations: one instruction each, by name.</summary>
 internal sealed partial class LowStructure
 {
-    /// <summary>IL2NATIVE_NO_STACKIFY=1: every value in a local of its own (constants too).</summary>
-    static readonly bool s_noStackify = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STACKIFY") == "1";
-    /// <summary>IL2NATIVE_NO_DIRECT_BRANCHES=1: a two-way branch is an if and else, a switch a block per target, also
-    /// where a br_if or the br_table itself can go to the target's label.</summary>
-    static readonly bool s_noDirect = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DIRECT_BRANCHES") == "1";
-    /// <summary>IL2NATIVE_NO_ARG_VARS=1: a parameter's variable is a local of its own, set from the parameter at entry.</summary>
-    static readonly bool s_noArgVars = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARG_VARS") == "1";
-
     readonly LowTranslation T;
     readonly LowFunction F;
     readonly WasmFunction W;
@@ -319,7 +311,7 @@ internal sealed partial class LowStructure
     {
         Array.Fill(_varLocal, -1);
         var entry = B.Blocks[0];
-        if (!s_noArgVars && entry.Preds.Count == 0)
+        if (entry.Preds.Count == 0)
         {
             var touched = new HashSet<long>();
             foreach (var n in entry.Code)
@@ -335,12 +327,12 @@ internal sealed partial class LowStructure
         }
     }
 
-    bool Remat(Node n) => n.Op == Opc.Const && !s_noStackify;
+    bool Remat(Node n) => n.Op == Opc.Const;
 
     /// <summary>A value its one use can take from the operand stack: used once, by an operation of its own block that
     /// takes its operands there (a switch's index is pushed inside the blocks of its targets).</summary>
     bool Candidate(Node n) =>
-        !s_noStackify && n.HasValue && n.Op is not (Opc.Const or Opc.Arg or Opc.Phi or Opc.CatchVal) && Uses(n) == 1
+        n.HasValue && n.Op is not (Opc.Const or Opc.Arg or Opc.Phi or Opc.CatchVal) && Uses(n) == 1
         && Consumer(n) is { } u && u.Block == n.Block && u.Op != Opc.Switch && !_skip.Contains(u);
 
     /// <summary>The node whose code takes a value: its user, or for a phi's value from a block that ends in a branch to
@@ -627,7 +619,6 @@ internal sealed partial class LowStructure
     /// code is written where it is reached or the level dispatches.</summary>
     object? DirectLabel(Ctx ctx, SNode from, Block target)
     {
-        if (s_noDirect) return null;
         var to = ctx.Level.Map(target);
         if (to is XNode) return ctx.Parent == null ? null : DirectLabel(ctx.Parent, ctx.Owner!, target);
         if (ctx.Dispatch != null) return null;

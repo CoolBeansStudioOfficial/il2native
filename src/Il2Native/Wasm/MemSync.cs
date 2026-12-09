@@ -19,13 +19,12 @@ namespace Il2Native.Wasm;
 /// instance takes the memory's size to be, `memory.grow(0)`, which brings the instance up to date (the address was
 /// handed out after its pages were there, so the size is past it then). A shift and a compare of numbers the thread
 /// has at hand, no word that threads share. Not before an access at a constant address (the statics: below the size
-/// the memory starts with). IL2NATIVE_NO_MEM_SYNC=1 (a measurement): none.
+/// the memory starts with).
 /// </summary>
 static class MemSync
 {
     public static void Run(WasmModule m)
     {
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_MEM_SYNC") == "1") return;
         foreach (var f in m.Functions)
         {
             if (f.IsImport || f.ForwardTo != null) continue;

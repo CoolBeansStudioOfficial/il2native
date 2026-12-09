@@ -11,11 +11,9 @@ namespace Il2Native.Wasm;
 /// catch's entry is live all through every block of the catch's try (an exception may leave any instruction), and one
 /// live into the body's entry holds its zero from there. Two slots interfere when one is set where the other is live;
 /// each slot in turn takes the first local of its kind that no slot it interferes with has, the local of a slot it is
-/// copied from or to first. IL2NATIVE_NO_SHARE_LOCALS=1: a local per slot.</summary>
+/// copied from or to first.</summary>
 internal sealed partial class LowStructure
 {
-    static readonly bool s_noShareLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_LOCALS") == "1";
-
     readonly List<VK> _slotKind = [];
     readonly Dictionary<Node, int> _nodeSlot = [];
     int[] _varSlot = [];
@@ -45,7 +43,7 @@ internal sealed partial class LowStructure
             foreach (var n in b.Code) NodeSlot(n);
         }
         int ns = _slotKind.Count;
-        if (s_noShareLocals || ns == 0)
+        if (ns == 0)
         {
             Assign(Enumerable.Range(0, ns).Select(_ => -1).ToArray());
             return;
