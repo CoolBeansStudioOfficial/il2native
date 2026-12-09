@@ -205,7 +205,7 @@ static class IdiomDataflowChecks
         NoRuleViolations(c, "786", mixed);
 
         // 788: SR folding on and off: a stock library's SR.GetResourceString of a constant key is the neutral resource string
-        // (no call), and with IL2NATIVE_NO_SR_FOLD=1 the call and its ResourceManager stay
+        // (no call)
         const string sr = """
             using System;
             using System.Collections.Generic;
@@ -217,8 +217,6 @@ static class IdiomDataflowChecks
         var srOn = Reach(fw, "i788", sr);
         c.True("788 SR folding on: System.Collections' SR.GetResourceString is not marked", !srOn.R.NodesOf<MethodNode>().Any(n => n.Method.ToString()!.Contains("[System.Collections]System.SR.GetResourceString", StringComparison.Ordinal)));
         NoRuleViolations(c, "788", srOn);
-        var srOff = With(v => ResourceStrings.Off = v, true, ResourceStrings.Off, () => Reach(fw, "i788b", sr));
-        c.True("788 SR folding off: System.Collections' SR.GetResourceString is live", srOff.R.LiveNodes.OfType<MethodNode>().Any(n => n.Method.ToString()!.Contains("[System.Collections]System.SR.GetResourceString", StringComparison.Ordinal)));
 
         // 780t: the console text rule (ConsoleIdiom.ApplyText): with every encoding a plain UTF-8, Console's writers are the
         // platform's text writer (System.Console's boundary, EngineTextWriter): the stock StreamWriter, its encoder and the

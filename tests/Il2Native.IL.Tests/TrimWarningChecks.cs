@@ -7,8 +7,7 @@ namespace Il2Native.IL.Tests;
 /// (Reach/RequiresWarnings.cs): IL2026 at a use of a [RequiresUnreferencedCode] member, IL3050 at a use of a
 /// [RequiresDynamicCode] one, each with the attribute's message and url, at the using line; none where the caller carries
 /// the same attribute (itself or a type around it, a lambda's user method included), none where
-/// [UnconditionalSuppressMessage] names the id, none in code no root reaches. IL2NATIVE_NO_REQUIRES_WARNINGS=1 turns them
-/// off (the rule broken: the warnings go).</summary>
+/// [UnconditionalSuppressMessage] names the id, none in code no root reaches.</summary>
 static class TrimWarningChecks
 {
     const string Program = """
@@ -90,10 +89,6 @@ static class TrimWarningChecks
         c.True("no warning in a method no root reaches", w.Count(x => x.Contains("ByName")) == 1);
         c.Eq("five warnings in all", w.Count, 5);
 
-        var old = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REQUIRES_WARNINGS");
-        Environment.SetEnvironmentVariable("IL2NATIVE_NO_REQUIRES_WARNINGS", "1");
-        try { c.Eq("rule broken (IL2NATIVE_NO_REQUIRES_WARNINGS=1): no warning", Warnings().Count, 0); }
-        finally { Environment.SetEnvironmentVariable("IL2NATIVE_NO_REQUIRES_WARNINGS", old); }
         LibraryMembers(c, fw, refs);
     }
 

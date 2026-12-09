@@ -17,10 +17,9 @@ namespace Il2Native.IL.Reach;
 /// a call that is itself such a call; the blocks that can run have no cycle (so it ends); every return that can run
 /// gives the same constant. No field, no memory, no allocation, no exception region, no static constructor it could
 /// start (a type with a .cctor and no beforefieldinit runs it at a static call), no intrinsic (whose IL is not what
-/// runs) and no P/Invoke. IL2NATIVE_NO_PURE_CALLS=1: none.</summary>
+/// runs) and no P/Invoke.</summary>
 public sealed class PureCalls
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PURE_CALLS") == "1";
     const int MaxDepth = 8, MaxIL = 512;
     readonly Substitutions _subs;
     // (shared by the threads that import at once: an answer or a body is the same whoever makes it first)
@@ -31,7 +30,7 @@ public sealed class PureCalls
 
     /// <summary>The bodies and answers of another round's evaluator are this one's too: an answer is a function of the
     /// call alone (nothing of a round's facts is read), so the rounds of one compilation keep one memo.</summary>
-    public void ShareWith(PureCalls other) { if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARED_PURE") == "1") return; _bodies = other._bodies; _memo = other._memo; }
+    public void ShareWith(PureCalls other) { _bodies = other._bodies; _memo = other._memo; }
     /// <summary>The evaluations in progress (a call back into one of them: not pure).</summary>
     public static int MemoHits, LocalHits, Runs, TaintedRuns;
     /// <summary>The evaluation under way met the depth bound or a call into an evaluation in progress above it: its
@@ -45,14 +44,6 @@ public sealed class PureCalls
 
     public PureCalls(Substitutions subs) { _subs = subs; }
 
-    static readonly bool s_noGenericsFold = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GENERICS_FOLD") == "1";
-    /// <summary>IL2NATIVE_GENERICS_FOLD_BREAK=1 (test switch, the rule broken): Generics.IsNullable&lt;T&gt;() is folded as
-    /// whether T is a value type, not lowering's answer.</summary>
-    static readonly bool s_genericsFoldBreak = Environment.GetEnvironmentVariable("IL2NATIVE_GENERICS_FOLD_BREAK") == "1";
-    /// <summary>IL2NATIVE_PURE_CALLS_BREAK=1 (test switch, the rule broken): a call in the callee that is not itself pure
-    /// is allowed, so a call with an effect is evaluated away.</summary>
-    static readonly bool s_pureCallsBreak = Environment.GetEnvironmentVariable("IL2NATIVE_PURE_CALLS_BREAK") == "1";
-
     /// <summary>Generics.IsNullable&lt;T&gt;(), IsEnum&lt;T&gt;(), Implements&lt;T&gt;("Name`1") as lowering computes them
     /// (IlCompiler.cs's intrinsic cases: the type argument's IsNullable, IsEnum, and CanCastTo of the named generic
     /// definition over it), or null when it is not one of them or lowering would not get a value (no literal, no such
@@ -64,7 +55,7 @@ public sealed class PureCalls
         if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (T is known at run time only; lowering asks its descriptor)
         switch (m.GetName())
         {
-            case "IsNullable" when call.A.Length == 0: return (s_genericsFoldBreak ? t.IsValueType : t.IsNullable) ? 1 : 0;
+            case "IsNullable" when call.A.Length == 0: return t.IsNullable ? 1 : 0;
             case "IsEnum" when call.A.Length == 0: return t.IsEnum ? 1 : 0;
             case "Implements" when call.A.Length == 1 && call.A[0].Op == Opc.LdStr && call.A[0].X is string name && name.LastIndexOf('.') is > 0 and var dot:
                 if (m.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(name[..dot]), System.Text.Encoding.UTF8.GetBytes(name[(dot + 1)..]), throwIfNotFound: false) is not MetadataType gi) return null;
@@ -78,11 +69,10 @@ public sealed class PureCalls
     /// wanted; its arguments may be unknown, and the body must still not depend on them for its value.</summary>
     public (bool Pure, Val Value) Evaluate(MethodDesc m, Val[] args, bool valueOnly = false)
     {
-        if (Off) return (false, Val.Bottom);
         if (!valueOnly && !m.Signature.IsStatic) return (false, Val.Bottom);
         // (a callee Run refuses whatever the arguments: no key, no memo, no evaluation. Its answer does not depend on where it is
-        // asked from, so an evaluation above it is not tainted by it either. IL2NATIVE_NO_PURE_ENTRY_CHECK=1: as before)
-        if (!s_noEntryCheck && _impure.GetOrAdd(m, ImpureForAnyArgs)) return (false, Val.Bottom);
+        // asked from, so an evaluation above it is not tainted by it either)
+        if (_impure.GetOrAdd(m, ImpureForAnyArgs)) return (false, Val.Bottom);
         var key = (m, new ArgsKey(args));
         if (_memo.TryGetValue(key, out var r)) { System.Threading.Interlocked.Increment(ref MemoHits); return r; }
         var st = _state.Value!;
@@ -109,28 +99,23 @@ public sealed class PureCalls
     /// <summary>The arguments as the memo's key: two keys are the same when each argument shows the same (Val.ToString's
     /// text: a constant's number, a range's ends, a Type object's type, a literal's text, a typed reference's state and
     /// type, else its state), compared field by field rather than by the joined text, which a key made per
-    /// evaluation (hundreds of thousands in one compile) spent most of its time and allocations on.
-    /// IL2NATIVE_NO_PURE_ARG_KEYS=1: the joined text, as before.</summary>
+    /// evaluation (hundreds of thousands in one compile) spent most of its time and allocations on.</summary>
     internal readonly struct ArgsKey : IEquatable<ArgsKey>
     {
-        static readonly bool s_text = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PURE_ARG_KEYS") == "1";
         readonly Val[] _a;
-        readonly string? _text;
         readonly int _hash;
         public ArgsKey(Val[] a)
         {
             _a = a;
-            if (s_text) { _text = string.Join(",", a.Select(x => x.ToString())); _hash = _text.GetHashCode(); return; }
-            _text = null;
             var h = new HashCode();
             h.Add(a.Length);
             foreach (var v in a) h.Add(Hash(v));
             _hash = h.ToHashCode();
         }
-        ArgsKey(Val[] a, string? text, int hash) { _a = a; _text = text; _hash = hash; }
-        public ArgsKey Copy() => new((Val[])_a.Clone(), _text, _hash);
+        ArgsKey(Val[] a, int hash) { _a = a; _hash = hash; }
+        public ArgsKey Copy() => new((Val[])_a.Clone(), _hash);
 
-        // (what the text shows of a value: 0 a constant, 1 a range, 2 a Type object, 3 a literal, 4 a typed reference, 5 its state)
+        // (what a value is compared by: 0 a constant, 1 a range, 2 a Type object, 3 a literal, 4 a typed reference, 5 its state)
         static int Kind(Val v) => v.State == Val.S.Const ? 0 : v.State == Val.S.Range ? 1 : v.Obj is TypeDesc ? 2 : v.Obj is string ? 3 : v.Type != null ? 4 : 5;
         static int Hash(Val v) => Kind(v) switch
         {
@@ -158,7 +143,6 @@ public sealed class PureCalls
         public bool Equals(ArgsKey o)
         {
             if (_hash != o._hash) return false;
-            if (_text != null || o._text != null) return _text == o._text;
             if (_a.Length != o._a.Length) return false;
             for (int i = 0; i < _a.Length; i++) if (!Same(_a[i], o._a[i])) return false;
             return true;
@@ -194,8 +178,8 @@ public sealed class PureCalls
         var body = BodyOf(m);
         if (body == null || body.Regions.Count != 1 || body.Vars.Count != 0 || body.UsesLocAlloc) return (false, Val.Bottom);
         // (a node no constants make allowed, in a block that runs whatever the arguments: the answer below is "not pure" for
-        // every call, so the propagation (and the evaluations of the calls it meets) is not run. IL2NATIVE_NO_PURE_ENTRY_CHECK=1: it is)
-        if (!s_noEntryCheck && _entryForbidden.GetOrAdd(body, EntryForbidden)) return (false, Val.Bottom);
+        // every call, so the propagation (and the evaluations of the calls it meets) is not run)
+        if (_entryForbidden.GetOrAdd(body, EntryForbidden)) return (false, Val.Bottom);
         var s = Sccp.Solve(body, new Bound(this, args));
         var ret = Val.Top;
         bool anyRet = false;
@@ -213,8 +197,7 @@ public sealed class PureCalls
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _impure = new();
 
     /// <summary>Evaluate answers "not pure" for m whatever the arguments.</summary>
-    static readonly bool s_noLazyArgs = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LAZY_ARGS") == "1";
-    internal bool AlwaysImpure(MethodDesc m) => Off || !s_noEntryCheck && _impure.GetOrAdd(m, ImpureForAnyArgs);
+    internal bool AlwaysImpure(MethodDesc m) => _impure.GetOrAdd(m, ImpureForAnyArgs);
 
     /// <summary>Run's refusals that do not depend on the arguments: a static constructor it could start, no body it can
     /// evaluate, or a node it never allows in the blocks that always run (a substituted method is answered, not refused).</summary>
@@ -227,7 +210,6 @@ public sealed class PureCalls
         return _entryForbidden.GetOrAdd(body, EntryForbidden);
     }
 
-    static readonly bool s_noEntryCheck = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PURE_ENTRY_CHECK") == "1";
     readonly System.Collections.Concurrent.ConcurrentDictionary<Body, bool> _entryForbidden = new();
 
     /// <summary>Whether the blocks that always run (the entry, and on from it while a block's only way on is unconditional) hold
@@ -265,7 +247,7 @@ public sealed class PureCalls
             case Opc.Conv:
                 return n.A[0].Kind is VK.I32 or VK.I64 or VK.Ptr && (!n.Ovf || s.ValueOf(n).IsConst);
             case Opc.Call:
-                return s.IsRemovable(n) || s_pureCallsBreak;
+                return s.IsRemovable(n);
             default:
                 return false;
         }
@@ -305,8 +287,8 @@ public sealed class PureCalls
         removable = false;
         if (call.X is not MethodDesc m || (CallKind)call.Sub != CallKind.Direct) return Val.Bottom;
         // (Il2Native.Runtime.Generics' tests of the instantiation: the value lowering gives them, IlCompiler.cs, decided
-        // here so that the branch they guard goes, and what it alone reaches with it. IL2NATIVE_NO_GENERICS_FOLD=1: not)
-        if (!s_noGenericsFold && GenericsTest(m, call) is long g) { removable = true; return Val.Of(g); }
+        // here so that the branch they guard goes, and what it alone reaches with it)
+        if (GenericsTest(m, call) is long g) { removable = true; return Val.Of(g); }
         if (m.Signature.IsStatic)
         {
             var (pure, v) = Evaluate(m, args);
@@ -316,7 +298,7 @@ public sealed class PureCalls
             bool keepsAlive = call.A.Any(a => Kinds.Counted(a.Type ?? m.Context.GetWellKnownType(WellKnownType.Object)) && a.Kind is VK.Ref or VK.Struct && a.Op is not (Opc.LdStr or Opc.LdNull));
             if (pure) { removable = !keepsAlive; return keepsAlive && v.State == Val.S.Bottom ? Val.Bottom : v; }
         }
-        else if (!m.IsAbstract && (s_noLazyArgs || !AlwaysImpure(m)))
+        else if (!m.IsAbstract && !AlwaysImpure(m))
         {
             // (an instance method's value: the call stays, and with it the receiver's null check)
             var a = (Val[])args.Clone();

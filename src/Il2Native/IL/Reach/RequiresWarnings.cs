@@ -28,11 +28,9 @@ namespace Il2Native.IL.Reach;
 /// type around it), and none where [UnconditionalSuppressMessage] with the id is on it, on a type around it, or on the
 /// module with Scope = "module". Compiler-generated code (lambdas, local functions, iterators and async state machines)
 /// answers as the user method it was generated from.</para>
-/// IL2NATIVE_NO_REQUIRES_WARNINGS=1: none of these warnings.</summary>
+/// </summary>
 public static class RequiresWarnings
 {
-    public static bool Off => Environment.GetEnvironmentVariable("IL2NATIVE_NO_REQUIRES_WARNINGS") == "1";
-
     public sealed record Finding(MethodDesc Caller, int ILOffset, string Id, string Message);
 
     const string Ns = "System.Diagnostics.CodeAnalysis";
@@ -48,7 +46,6 @@ public static class RequiresWarnings
     public static List<Finding> Find(IEnumerable<MethodDesc> live, Func<EcmaModule, bool> analyzed)
     {
         var r = new List<Finding>();
-        if (Off) return r;
         var callers = new SortedDictionary<string, EcmaMethod>(StringComparer.Ordinal);
         foreach (var m in live)
             if (m.GetTypicalMethodDefinition() is EcmaMethod em && analyzed(em.Module))
