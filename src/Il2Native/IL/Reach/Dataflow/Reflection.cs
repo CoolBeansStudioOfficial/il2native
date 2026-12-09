@@ -42,6 +42,14 @@ public sealed record ActivationNode : DepNode
     public override string ToString() => "activation";
 }
 
+/// <summary>RuntimeHelpers.GetUninitializedObject's allocation (GetUninitializedObjectInternal) is reached: every type the program constructs or
+/// takes the Type object of that it can make an object of is constructed (Lower/Activation.cs RequestActivation's first rule).</summary>
+public sealed record UninitializedNode : DepNode
+{
+    public static readonly UninitializedNode Instance = new();
+    public override string ToString() => "uninitialized objects";
+}
+
 /// <summary>The key of the set cell of a method's flow facts, one per import (Cell('x', FlowOf(m))).</summary>
 public sealed record FlowOf(MethodDesc Method) { public override string ToString() => "flow of " + Method; }
 
@@ -94,7 +102,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// <summary>The sources to give the engine beside MethodSource (MethodSource.Probe's sources); this object is also the facet.</summary>
     public IEnumerable<IDependencySource> Sources => [this, Generics];
 
-    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or ConstructedNode;
+    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or UninitializedNode or ConstructedNode;
 
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
     {
@@ -104,6 +112,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             case ReflectedNode r: Reflected(r, facts, sink); break;
             case GenericDamNode { Instance: var x }: GenericDam(x, sink); break;
             case ActivationNode: Activation(facts, sink); break;
+            case UninitializedNode: Uninitialized(facts, sink); break;
             case ConstructedNode { Type: var t }: DamOf(t, "instantiation", sink); break;
         }
     }
@@ -139,6 +148,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         foreach (var nt in s.Flow?.NamedTypes ?? []) { sink.Add(TypeObjects, nt); sink.Static(new GeneratedNode(GenKind.ReflectionRecord, nt), "Type.GetType(name)"); }
         // (the activation switch is expanded where it is called; MethodSource gives its return fact, Bottom, as every intrinsic's)
         foreach (var c in s.Intrinsics) if (IsActivation(c)) sink.Static(ActivationNode.Instance, "Activator");
+        if (!s_noScanUninitialized && m.GetName() == "GetUninitializedObjectInternal" && m.OwningType is MetadataType rh && rh.Module == _ctx.SystemModule && rh.GetName() == "RuntimeHelpers")
+            sink.Static(UninitializedNode.Instance, "GetUninitializedObject");
         DamOf(m, "instantiation", sink);
         DamOf(m.OwningType, "instantiation", sink);
         foreach (var t in s.Constructs) DamOf(t, "instantiation", sink);
@@ -689,6 +700,22 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 if (ctor == null && !dt.IsValueType) continue;
                 sink.Static(new ConstructedNode(dt), "Activator");
                 if (ctor != null) Invocable(ctor, "Activator", sink);
+            }
+    }
+
+    static readonly bool s_noScanUninitialized = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_UNINITIALIZED") == "1";
+
+    /// <summary>Lower/Activation.cs RequestActivation's first rule: GetUninitializedObject makes an object of any type the program constructs or has
+    /// the Type object of, without a constructor; each it can make (ActivationOf's 0, 3 and 6 that are DefTypes) is constructed.</summary>
+    void Uninitialized(IFactView f, IDepSink sink)
+    {
+        foreach (var cell in new[] { TypeObjects, AllConstructed })
+            foreach (var x in f.Set(cell))
+            {
+                if (x is not DefType dt || dt.IsString || dt.IsInterface || dt.IsNullable || dt.IsArray || dt.IsGenericDefinition || dt.IsByRefLike || dt.IsDelegate
+                    || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+                if (dt is MetadataType { IsAbstract: true } && !dt.IsValueType) continue;
+                sink.Static(new ConstructedNode(dt), "GetUninitializedObject");
             }
     }
 

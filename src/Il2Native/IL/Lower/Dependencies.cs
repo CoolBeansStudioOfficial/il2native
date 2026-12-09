@@ -54,13 +54,16 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
 /// <summary>The runtime helpers an import's IR shape makes lowering call:
 /// the union over every import of the method, so the method's processing stays monotone when a later import's shape (under
 /// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
+/// <summary>A marked instance method's receiver is unknown (ScanRoots): no way in passed one, yet lowering lowers its body.</summary>
+public sealed record ReceiverUnknownNode(MethodDesc Method) : DepNode { public override string ToString() => "receiver unknown " + Method; }
+
 sealed class ShapeFacet(IlCompiler c) : IImportFacet
 {
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode Node, string Why)>> _seen = new();
@@ -159,6 +162,12 @@ public sealed partial class IlCompiler
                 if (Ir.Constants.MemStats) Helper(sink, "Il2Native.Runtime", "Rt", "MemStatsReport", "il2native_memstats");
                 if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
                 break;
+            case ReceiverUnknownNode { Method: var rm }:
+                // (a marked method no way in passed a receiver to, which lowering lowers as a body all the same (FunctionFor, the inliner), its
+                // facts' Top read as Bottom: its `this` unknown, so the engine imports it as lowering lowers it, ScanRoots)
+                sink.Contribute(new Cell('a', rm, 0), Val.Bottom);
+                DispatchFacts.UnknownReceiver(rm, sink);
+                break;
             case RuntimeHelperNode { Helper: var h }:
                 // (the generated code calls it with arguments of its own)
                 sink.Static(new MethodNode(h), "helper");
@@ -167,6 +176,9 @@ public sealed partial class IlCompiler
             case KeyNode { Key: PlanGroups }:
                 // (the memory plan has cycle groups: the group fallback's runtime, Groups.cs RequestGroupRuntime and the arena stores)
                 foreach (var name in s_arenaHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "the plan's groups");
+                break;
+            case KeyNode { Key: PlanParts }:
+                foreach (var name in new[] { "PartRetainSlow", "PartReleaseSlow", "PartAttach", "PartDetach", "UpStore" }) Helper(sink, "Il2Native.Runtime", "Rt", name, "the plan's parts");
                 break;
             case KeyNode { Key: PlanKeepers }:
                 // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
@@ -207,6 +219,28 @@ public sealed partial class IlCompiler
     /// (with core's half: MethodSource imports it only once `this` descends).</summary>
     bool NoReceiver(MethodDesc m) => s_noReceiverTrap && _flow != null && !m.Signature.IsStatic && _flow.IsMarked(new MethodNode(m))
         && _flow.Value(new Cell('a', m, 0)).State == Val.S.Top;
+    /// <summary>A marked instance method of a class no object is ever made of (nor of a class deriving from it, nor one Unsafe.As views):
+    /// its body cannot run, as the engine reads it (RoundFacts.ArgCore: `this` Top; its fields Top), though lowering's view reads those Top as
+    /// Bottom and would lower its calls, which the engine never marked. Constructions outside the engine's are lowering's misses, which
+    /// resume it (or fail the compile when the resumes run out), so the final round's set is whole. Not a canonical template's (made types
+    /// run its code), nor a value type's, an interface's or the core's base classes'. IL2NATIVE_NO_UNMADE_TRAP=1: lowered.</summary>
+    internal bool NeverMade(MethodDesc m)
+    {
+        if (s_unmadeTrace != null && m.ToString()!.Contains(s_unmadeTrace)) Console.Error.WriteLine($"unmade0 {m} flow {_flow != null}");
+        if (s_noUnmadeTrap || _flow == null || m.Signature.IsStatic || m.OwningType is not MetadataType owner || owner.IsValueType || owner.IsInterface
+            || owner.IsCanonicalSubtype(CanonicalFormKind.Any) || owner.IsDelegate || owner.IsString || owner.IsArray
+            || owner.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)
+            || owner.GetNamespace() == "System" && owner.GetName() is "Object" or "ValueType" or "Enum" or "Delegate" or "MulticastDelegate" or "Array" or "String")
+            return false;
+        if (s_unmadeTrace != null && m.ToString()!.Contains(s_unmadeTrace)) Console.Error.WriteLine($"unmade? {m}: marked {_flow.IsMarked(new MethodNode(m))}, made {string.Join(",", _flow.Set(new Cell('c', owner)).Take(5))}");
+        if (!_flow.IsMarked(new MethodNode(m))) return false;
+        foreach (var a in _flow.Set(RoundFacts.AliasedCell)) if (a is TypeDesc at && (at == owner || at.CanCastTo(owner) || owner.CanCastTo(at))) return false;
+        foreach (var t in _flow.Set(new Cell('c', owner))) if (t is MetadataType { IsValueType: false } && !((TypeDesc)t).IsArray) return false;
+        return true;
+    }
+    static readonly string? s_unmadeTrace = Environment.GetEnvironmentVariable("IL2NATIVE_UNMADE_TRACE") is { Length: > 0 } ut ? ut : null;
+    static readonly bool s_noUnmadeTrap = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNMADE_TRAP") == "1";
+
     /// <summary>Off until core's half is in (every way in contributes `this`, Result.NoReceiver): read from the cell alone it is
     /// unsound, a method reached by reflection, a thunk or canonical code having its `this` Top (7,530 traps, 40 more failures
     /// in the default suite). IL2NATIVE_DATAFLOW_NORECEIVER=1 turns it on.</summary>
@@ -254,7 +288,12 @@ public sealed partial class IlCompiler
     {
         if (Groups.Any) yield return new KeyNode(PlanGroups);
         if (Il2Native.IL.Memory.Pipeline.Planned) yield return new KeyNode(PlanKeepers);
+        // (the plan has part pairs: Parts.cs's runtime. IL2NATIVE_NO_SCAN_PARTS=1: lowering asks for it)
+        if (!s_noScanParts && Groups.AnyParts) yield return new KeyNode(PlanParts);
     }
+    internal const string PlanParts = "plan: parts";
+    static readonly bool s_noScanParts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_PARTS") == "1";
+    static readonly bool s_noScanFrameObjects = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_FRAME_OBJECTS") == "1";
 
     /// <summary>The entry of the program the engine reaches (its host's), for the main export's needs.</summary>
     MethodDesc? _flowEntry;
@@ -330,9 +369,12 @@ public sealed partial class IlCompiler
                         break;
                     case Il2Native.IL.Ir.Opc.NewArr:
                         H("Il2Native.Runtime", "Rt", "AllocArray", "newarr");
+                        // (the plan may put the object in the frame: FunctionLowering.Plan.cs AllocFrame. IL2NATIVE_NO_SCAN_FRAME_OBJECTS=1: not declared)
+                        if (!s_noScanFrameObjects) H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
                         break;
                     case Il2Native.IL.Ir.Opc.NewObj or Il2Native.IL.Ir.Opc.Box:
                         H("Il2Native.Runtime", "Rt", "AllocObject", "allocation");
+                        if (!s_noScanFrameObjects) H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
                         break;
                     case Il2Native.IL.Ir.Opc.TypeOf:
                         H("System", "Type", "FromId", "typeof");
@@ -715,6 +757,12 @@ public sealed partial class IlCompiler
             Add(new ConstructedNode(_ctx.CanonType.MakeArrayType()), "scanner: made arrays' template");
             Add(new ConstructedNode(_ctx.CanonType.MakePointerType().MakeArrayType()), "scanner: made pointer vectors' template");
         }
+        // (the marked instance methods no receiver reached, which the engine did not import but lowering lowers (their facts' Top read as
+        // Bottom): their receiver unknown, so the engine reaches what their bodies call. IL2NATIVE_NO_SCAN_RECEIVERS=1: lowering asks for it)
+        if (!s_noScanReceivers)
+            foreach (var n in r.LiveNodes)
+                if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
+                    roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
         if (!s_noScanDynTypes && Facts.ArrayElementUnknown && !s_noUnivArrays && Il2Native.IL.Types.IlContext.UniversalActive)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
@@ -724,6 +772,7 @@ public sealed partial class IlCompiler
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
     static readonly bool s_noMergedResumes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MERGED_RESUMES") == "1";
+    static readonly bool s_noScanReceivers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_RECEIVERS") == "1";
     static readonly bool s_noScanQueries = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_QUERIES") == "1";
     static readonly bool s_noScanLiterals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_LITERALS") == "1";
     static readonly bool s_noScanDynTypes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DYNTYPES") == "1";

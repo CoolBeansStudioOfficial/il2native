@@ -203,6 +203,7 @@ public sealed class RoundFacts
 
     /// <summary>A static's value after its type's static constructor ran at compile time (Lower/Preinit), or null.</summary>
     public Func<FieldDesc, Val?>? PreinitValue;
+    static readonly bool s_noUnmadeFieldsTop = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNMADE_FIELDS_TOP") == "1";
     public static readonly bool NoFieldValues = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FIELD_VALUES") == "1";
 
     /// <summary>A class instance field's value: its default (every object starts zeroed) met with every store
@@ -221,7 +222,11 @@ public sealed class RoundFacts
         // (only a field of a class some made object is: a class no object is made of is only ever a view of other
         // objects, Unsafe.As<RawArrayData>(array), whose memory stfld never wrote; nor of a class Unsafe.As names)
         if (View.Ask(AliasedCell, s => Coarse.Contains(s, f.OwningType), AskHint.Contains(f.OwningType))) return Val.Bottom;
-        if (!View.Ask(new Cell('c', f.OwningType), s => new Coarse.YesNo(s.Count > 0), AskHint.YesStays)) return Optimistic ? Val.Top : Val.Bottom;
+        // (lowering's final view too: code that reads a field of a class no object is made of cannot run, as the engine read it when it
+        // left that code's calls unmarked; a canonical template's fields are not (made types' objects run its code). Constructions outside
+        // the engine's are lowering's misses, which resume it. IL2NATIVE_NO_UNMADE_FIELDS_TOP=1: Bottom for lowering)
+        if (!View.Ask(new Cell('c', f.OwningType), s => new Coarse.YesNo(s.Count > 0), AskHint.YesStays))
+            return Optimistic || !s_noUnmadeFieldsTop && !f.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any) ? Val.Top : Val.Bottom;
         var k = Il2Native.IL.Ir.Kinds.Of(f.FieldType);
         var d = k == Il2Native.IL.Ir.VK.Ref ? Val.Null : k is Il2Native.IL.Ir.VK.I32 or Il2Native.IL.Ir.VK.I64 or Il2Native.IL.Ir.VK.Ptr ? Val.Of(0) : Val.Bottom;
         if (d.State == Val.S.Bottom) return d;
