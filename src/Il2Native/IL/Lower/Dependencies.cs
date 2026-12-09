@@ -317,6 +317,7 @@ public sealed partial class IlCompiler
     static readonly bool s_noScanDict = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DICT") == "1";
     static readonly bool s_noScanLookups = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_LOOKUPS") == "1";
     static readonly bool s_noScanFRem = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_FREM") == "1";
+    static readonly bool s_noQuickRescan = Environment.GetEnvironmentVariable("IL2NATIVE_NO_QUICK_RESCAN") == "1";
     static readonly bool s_noScanThreads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_THREADS") == "1";
     internal const string PlanParts = "plan: parts";
     static readonly bool s_noScanParts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_PARTS") == "1";
@@ -595,6 +596,19 @@ public sealed partial class IlCompiler
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
                     r = e.Run();
                     if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
+                    // (the scanner again over the resumed engine's marks, with this round's summaries and solve: what the roots just marked
+                    // lead to, found without a whole round of reach and solve for each step. IL2NATIVE_NO_QUICK_RESCAN=1: a round each)
+                    for (int q = 0; q < 4 && !s_noQuickRescan && e.NodeCount != marked; q++)
+                    {
+                        var again = new List<(DepNode, string)>();
+                        var seenAgain = new HashSet<DepNode>();
+                        foreach (var (sn, why) in c.ScanRoots(r)) if (!r.IsMarked(sn) && seenAgain.Add(sn)) again.Add((sn, why));
+                        foreach (var gn in c.GeneratorScan(r, entry)) if (!r.IsMarked(gn) && seenAgain.Add(gn)) again.Add((gn, "scanner: lowering's round steps"));
+                        if (again.Count == 0) break;
+                        foreach (var (sn, why) in again) e.Root(sn, why);
+                        r = e.Run();
+                        if (trace) Report($"  rescan {q + 1}: {again.Count} nodes");
+                    }
                     // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
                     if (e.NodeCount != marked && keys.Count == 0 && scanResumes < MaxScanResumes) { scanResumes++; discCount++; }
                     if (e.NodeCount != marked) continue;
