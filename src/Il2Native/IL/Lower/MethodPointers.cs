@@ -14,10 +14,9 @@ namespace Il2Native.IL.Lower;
 // for it: the reach needs a reflected method's body once RuntimeMethodHandle.GetFunctionPointer or GetNativeCode is marked, as it
 // does once the invoker is (Reach/Dataflow/Reflection.cs Invocable), and here a record's method has its function made then.
 // A method of a made generic instance, a shared generic method, an abstract one or a delegate's has none: 0, and CoreLib throws
-// NotSupportedException as before. IL2NATIVE_NO_METHOD_POINTERS=1: no method has one (every call throws, as before).
+// NotSupportedException as before.
 public sealed partial class IlCompiler
 {
-    static readonly bool s_noMethodPointers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_METHOD_POINTERS") == "1";
     LowFunction? _methodPointerFn;
     /// <summary>The record methods (constructors too) a pointer can be asked of, with their functions, in the order the records were made.</summary>
     readonly Dictionary<MethodDesc, LowFunction> _pointerFns = new();
@@ -28,7 +27,7 @@ public sealed partial class IlCompiler
     /// reached by the round before (or there is none), and so was the method (the reach needs its body then).</summary>
     bool PointerWanted(MethodDesc m)
     {
-        if (s_noMethodPointers || !Pointable(m)) return false;
+        if (!Pointable(m)) return false;
         if (Facts.Previous is not { } prev) return true;
         if (!prev.Reached(m)) return false;
         var t = _ctx.SystemModule.GetType("System"u8, "RuntimeMethodHandle"u8, throwIfNotFound: false);

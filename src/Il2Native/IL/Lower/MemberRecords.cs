@@ -20,7 +20,7 @@ namespace Il2Native.IL.Lower;
 /// names and binding flags it gives), in metadata order, each with its attributes (those an attribute query can ask
 /// for) and a thunk: (target, args: object[]) -> the result boxed. A query whose Type cannot be followed warns, and
 /// keeps the members of the user types the program constructs (the constructors of every type it constructs).
-/// IL2NATIVE_NO_MEMBER_RECORDS=1: none. Entries (Meta.cs): field 8 words, constructor 10, method 13, property 9.</summary>
+/// Entries (Meta.cs): field 8 words, constructor 10, method 13, property 9.</summary>
 public sealed partial class IlCompiler
 {
     const int MethodEntryWords = 14, FieldEntryWords = 8, CtorEntryWords = 11, PropEntryWords = 9;
@@ -66,7 +66,6 @@ public sealed partial class IlCompiler
         next._carriedMadeTypes = _madeTypes;
         next._carriedMadeMethods = _madeMethods;
     }
-    static readonly bool s_noMemberRecords = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MEMBER_RECORDS") == "1";
     static readonly bool s_traceMembers = Environment.GetEnvironmentVariable("IL2NATIVE_MEMBERS_TRACE") == "1";
 
     // BindingFlags' bits the queries carry
@@ -205,7 +204,7 @@ public sealed partial class IlCompiler
         foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
         CheckReflectionScope();
         bool hasMeta = _typeTables.ContainsKey("meta");
-        if (s_noMemberRecords || ProgramFacts.Off) return made;
+        if (ProgramFacts.Off) return made;
         // (Enum.GetValues's array of the enum type is no member record: made with or without the records' metadata)
         if (!hasMeta && _instances == null)
             return Facts.Flow.HasEnumArraySinks ? EnumArrays(ResolveMemberQueries(), _constructedOrder.Concat(Facts.TypeObjects)) | made : made;
@@ -350,11 +349,9 @@ public sealed partial class IlCompiler
     /// <summary>A library that asks a Type the flow cannot follow for all its members and says it needs unreferenced code (the C# runtime binder's
     /// SymbolTable, which finds a member a dynamic call names among the members of the argument's type): the framework types the program
     /// constructs or names keep the members whose names that library or the program holds as string literals (a member the binder is asked
-    /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.
-    /// IL2NATIVE_NO_LITERAL_MEMBERS=1: none, as before.</summary>
+    /// for is named in the program's call site, or in the binder's own tables of names). Null when no such query exists.</summary>
     LiteralScope? LiteralNames(IEnumerable<MethodDesc>? sinks = null)
     {
-        if (s_noLiteralMembers) return null;
         var mods = new HashSet<EcmaModule>();
         foreach (var m in sinks ?? Facts.Flow.UnknownUnnamedSinks)
         {
@@ -431,7 +428,6 @@ public sealed partial class IlCompiler
     }
     LiteralScope? _literalScope;
     string? _literalScopeKey;
-    static readonly bool s_noLiteralMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LITERAL_MEMBERS") == "1";
     readonly Dictionary<TypeDesc, string[]> _memberNames = new();
 
     /// <summary>The names of a type's members (fields, methods, properties, events, nested types), its base types' included.</summary>
@@ -484,17 +480,15 @@ public sealed partial class IlCompiler
 
     /// <summary>The queries of the type being recorded that keep only its live methods (LiveOnlyTarget), or null.</summary>
     HashSet<MemberQuery>? _liveOnly;
-    // (read per compile, not once per process: the check group sets it between two compiles)
-    readonly bool s_noLiveLibraryMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS") == "1";
 
     /// <summary>Whether a query whose Type and member name are not known keeps only the methods of the type the program
     /// compiles anyway, as NativeAOT's metadata has the methods it compiles (SPEC 4.3): a library's type, not the program's
     /// own assembly's nor one whose metadata the project keeps whole (Il2NativeKeepMetadata, as NativeAOT's TrimmerRootAssembly).
     /// GodotSharp's thousand engine classes, which its Constructors table makes, each list a thousand inherited methods: with a
-    /// thunk each, a game's compile did not end. IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS=1: every member, as for the program's types.</summary>
+    /// thunk each, a game's compile did not end.</summary>
     bool LiveOnlyTarget(MetadataType t)
     {
-        if (s_noLiveLibraryMembers || KeptWhole(t)) return false;
+        if (KeptWhole(t)) return false;
         if (t.Module is not EcmaModule em || IsFrameworkModule(t)) return false;
         return em != _programModule && em != ProgramModule && !ProgramModules.Contains(em);
     }
@@ -681,8 +675,7 @@ public sealed partial class IlCompiler
     };
 
     /// <summary>A method a record can list: its types have ids (a by-ref parameter has its element's id with a bit; a pointer type
-    /// has an id of its own, as MakePointerType's; no function pointers). IL2NATIVE_NO_POINTER_MEMBERS=1: no pointers either.</summary>
-    static readonly bool s_noPointerMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_POINTER_MEMBERS") == "1";
+    /// has an id of its own, as MakePointerType's; no function pointers).</summary>
     static bool Listable(MethodDesc m)
     {
         if (!NotCanon(m.OwningType)) return false;
@@ -691,7 +684,7 @@ public sealed partial class IlCompiler
         bool Ok(TypeDesc p)
         {
             if (p.IsByRef) p = ((ByRefType)p).ParameterType;
-            if (!s_noPointerMembers) while (p is PointerType pt) p = pt.ParameterType;
+            while (p is PointerType pt) p = pt.ParameterType;
             return !(p.IsPointer || p.IsFunctionPointer || !def && p.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || p.IsByRef);
         }
         foreach (var p in m.Signature) if (!Ok(p)) return false;
@@ -731,9 +724,6 @@ public sealed partial class IlCompiler
         return new FieldRecord(f, thunk, flags, MemberAttributes(ef.Module, ef.MetadataReader.GetFieldDefinition(ef.Handle).GetCustomAttributes()));
     }
 
-    /// <summary>IL2NATIVE_NO_METHOD_THUNKS=1 (a measurement, not a mode: no record has an invoke thunk, so Invoke through it fails): what the thunks cost.</summary>
-    static readonly bool s_noMethodThunks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_METHOD_THUNKS") == "1";
-
     /// <summary>Whether a record's invoke thunk can be called: the invoker that reads it (RuntimeMethodInfo.InternalInvoke, RuntimeConstructorInfo.InternalInvoke,
     /// RuntimeFieldInfo's GetValueInternal and SetValueInternal) was reached by the round before. Reached sets only shrink from one round to the next
     /// (RoundFacts.ReachedMethods), so a thunk left out here is one no later round reaches; the first round has no round before and makes them all.</summary>
@@ -767,15 +757,14 @@ public sealed partial class IlCompiler
 
     static bool CtorThunkable(MethodDesc c) => !c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate;
-    static bool MethodThunkable(MethodDesc m) => !s_noMethodThunks && RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic);
+    static bool MethodThunkable(MethodDesc m) => RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic);
 
-    // (the scanner's rule for the thunks: IL2NATIVE_NO_SCAN_THUNKS=1, none, and lowering's thunks are misses the engine resumes for)
-    static readonly bool s_noScanThunks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_THUNKS") == "1";
+    // (the scanner's rule for the thunks: lowering's thunks are misses the engine resumes for)
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(MethodDesc m)
-        => s_noScanThunks || m.IsStaticConstructor ? null : m.IsConstructor ? (CtorThunkable(m) ? ReflectionThunk.ForCtor(m) : null) : MethodThunkable(m) ? ReflectionThunk.ForMethod(m) : null;
+        => m.IsStaticConstructor ? null : m.IsConstructor ? (CtorThunkable(m) ? ReflectionThunk.ForCtor(m) : null) : MethodThunkable(m) ? ReflectionThunk.ForMethod(m) : null;
 
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(FieldDesc f)
-        => s_noScanThunks || f.OwningType.IsGenericDefinition || !ReflectionThunk.CanAccess(f) ? null : ReflectionThunk.ForField(f);
+        => f.OwningType.IsGenericDefinition || !ReflectionThunk.CanAccess(f) ? null : ReflectionThunk.ForField(f);
 
     CtorRecord MakeCtor(MethodDesc c, EcmaMethod em)
     {

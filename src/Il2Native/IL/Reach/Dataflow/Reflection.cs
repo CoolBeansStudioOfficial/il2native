@@ -631,8 +631,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         {
             if (_pointerGetters != null) return _pointerGetters;
             var l = new List<MethodNode>();
-            if (System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_METHOD_POINTERS") != "1"
-                && _ctx.SystemModule.GetType("System"u8, "RuntimeMethodHandle"u8, throwIfNotFound: false) is MetadataType t)
+            if (_ctx.SystemModule.GetType("System"u8, "RuntimeMethodHandle"u8, throwIfNotFound: false) is MetadataType t)
                 foreach (var x in t.GetMethods())
                     if (x.Signature.IsStatic && x.GetName() is "GetFunctionPointer" or "GetNativeCode") l.Add(new MethodNode(x));
             return _pointerGetters = l;

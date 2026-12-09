@@ -16,19 +16,14 @@ namespace Il2Native.IL.Lower;
 ///   - an access of it, or a test, already came before on every path that reaches here (a successful access leaves it not null).
 /// A forward flow over the blocks in reverse post-order: the set at a block is the intersection over its predecessors' (with the
 /// facts of the edge); a block with a predecessor not yet seen (a loop's head) or in another exception region starts with none, so
-/// every fact holds on all paths. The result: the access nodes whose operand needs no check. IL2NATIVE_NO_NULL_FACTS=1: none.
+/// every fact holds on all paths. The result: the access nodes whose operand needs no check.
 /// </summary>
 static class NullFacts
 {
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NULL_FACTS") == "1";
-    /// <summary>IL2NATIVE_NULL_FACTS_BREAK=1 (SPEC 7 twin, the rule broken): the predecessors' facts united, not intersected
-    /// (f1000 fails).</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_NULL_FACTS_BREAK") == "1";
-
     public static HashSet<Node> Compute(Body body)
     {
         var skip = new HashSet<Node>();
-        if (s_off || body.Blocks.Count == 0) return skip;
+        if (body.Blocks.Count == 0) return skip;
         var order = ReversePostOrder(body);
         var rank = new Dictionary<Block, int>();
         for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
@@ -46,7 +41,7 @@ static class NullFacts
                     if (!outs.TryGetValue(p, out var po) || p.Region != b.Region || !rank.TryGetValue(p, out int rp) || rp >= rank[b]) { none = true; break; }
                     var facts = new HashSet<Node>(po);
                     if (EdgeFact(p, b) is { } ef) facts.Add(ef);
-                    if (first) { set = facts; first = false; } else if (s_break) set.UnionWith(facts); else set.IntersectWith(facts);
+                    if (first) { set = facts; first = false; } else set.IntersectWith(facts);
                 }
                 if (none) set = [];
             }

@@ -36,13 +36,12 @@ public sealed partial class IlCompiler
     const int NativeFixedArray = 0x1E, NativeFixedSysString = 0x17, NativeU1 = 0x04, NativeI2 = 0x05;
 
     readonly HashSet<TypeDesc> _marshalWanted = [];
-    static readonly bool s_noMarshalRecords = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MARSHAL_RECORDS") == "1";
 
     /// <summary>The types whose marshalling records the program's calls can need, closed over the value types their
     /// fields hold; true when any is new.</summary>
     bool RequestMarshalRecords()
     {
-        if (!_typeTables.ContainsKey("marshal") || s_noMarshalRecords) return false;
+        if (!_typeTables.ContainsKey("marshal")) return false;
         bool any = false;
         IEnumerable<TypeDesc> roots = Facts.MarshalUnknown || NoFactsGathered()
             ? _types.ToList().Where(IsMarshalCandidate)

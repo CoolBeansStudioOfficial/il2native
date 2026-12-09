@@ -159,9 +159,5 @@ static class TrimWarningChecks
         c.Info(output.Replace("\n", " | "));
         c.True("the library type lists its live method only", output.Contains("Widget: Used\n"));
         c.True("the program's type lists every method", output.Contains("Mine: A,B\n"));
-        var old = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS");
-        Environment.SetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS", "1");
-        try { c.True("rule broken (IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS=1): the library type lists the dead one too", RunIt().Contains("Widget: Unused,Used\n")); }
-        finally { Environment.SetEnvironmentVariable("IL2NATIVE_NO_LIVE_LIBRARY_MEMBERS", old); }
     }
 }
