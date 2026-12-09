@@ -537,7 +537,6 @@ public sealed partial class IlCompiler
 
     void NoteAsker(MethodDesc m)
     {
-        if (Il2Native.IL.Memory.LoweringCalls.Off) return;
         if (_lateWhy.ContainsKey(m)) { Needs.Method(m, _compiling); return; }
         if (_askers.TryGetValue(m, out var s)) { s?.Add(_compiling); return; }
         _askers[m] = [_compiling];
@@ -762,9 +761,9 @@ public sealed partial class IlCompiler
             // (the requesters: every method whose lowering asked for this one, _askers (the first, FunctionFor's _why, without a record);
             // not _compiling, which is this method itself here: that self edge left every late import out of the thread escape
             // analysis' closure, t800. Null (generated code, a dispatch's implementation): asked for by no method, so called from anywhere)
-            var by = Il2Native.IL.Memory.LoweringCalls.Off ? _compiling : _why.GetValueOrDefault(m);
+            var by = _why.GetValueOrDefault(m);
             _lateWhy[m] = by;
-            if (Il2Native.IL.Memory.LoweringCalls.Off || askers == null) Needs.Method(m, by);
+            if (askers == null) Needs.Method(m, by);
             else foreach (var a in askers) Needs.Method(m, a);
             if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
         }

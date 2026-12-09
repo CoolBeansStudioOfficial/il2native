@@ -47,8 +47,7 @@ sealed partial class FunctionLowering
         if (_own.Own.IsEmpty && _own.Counts.IsEmpty && _own.Loads.IsEmpty) return true;
         if (!Holds(n)) return false;
         // (a take: the slot's count moves into the value, the slot is overwritten before anything reads it, 2.4)
-        // (IL2NATIVE_TAKES_BREAK=1, the negative tests: it takes one all the same, a leak)
-        if (_own.Loads[n] == LoadKind.Take) return Moves.Break;
+        if (_own.Loads[n] == LoadKind.Take) return false;
         if (_own.Loads[n] == LoadKind.LoadRetain) SingleThreadOnly(n, "rt.load_retain");
         return Kind(n) != CountKind.Elided;
     }

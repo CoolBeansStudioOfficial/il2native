@@ -363,8 +363,7 @@ public sealed class ThreadEscape : IThreadFacts
         // Type.FromId has known requesters, so it gets edges instead: a typeof or ldtoken (Summary.TypeObjects; a shared generic's typeof of a
         // type argument is one too, CanonicalLookups) and Object.GetType (Runtime2) lower to its call; an attribute's factory makes the
         // Type values of its arguments with it (Assemblies.AttributeValue), and Meta runs the factories through the table: an indirect call's.
-        // IL2NATIVE_NO_LOWERING_ROOTS=1: none of this, as before (LoweringCalls.Off)
-        var lowering = LoweringCalls.Off ? [] : methods.Where(LoweringCalls.Contains).ToList();
+        var lowering = methods.Where(LoweringCalls.Contains).ToList();
         var fromId = lowering.FirstOrDefault(m => m.GetName() == "FromId" && m.OwningType is MetadataType ft && ft.GetName() == "Type" && ft.GetNamespace() == "System");
         if (fromId != null)
         {

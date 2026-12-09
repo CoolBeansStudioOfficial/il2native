@@ -1526,9 +1526,6 @@ public static class Plan
                     // (a null or a literal gives the phi a count it never needs: no retain on the edge, arm
                     // counts. IL2NATIVE_NO_ARM_COUNTS=1: retained as before)
                     if (IsRef(v) && (IsTrivial(v) || s_armCountsBreak && KindOf(v) == OwnKind.Guaranteed) && Owned(phi) && !s_noArmCounts) { _phiMoves.Add((phi, pi)); continue; }
-                    // (IL2NATIVE_TAKES_BREAK=1: an arm-counted phi's borrowed input is not counted either, so the store holds
-                    // a count nobody took: the negative tests' use after free)
-                    if (Moves.Break && IsRef(v) && _armPhis.Contains(phi) && KindOf(v) == OwnKind.Guaranteed) { _phiMoves.Add((phi, pi)); continue; }
                     if (!IsRef(v) || !Owned(v) || !Owned(phi)) continue;
                     if (!liveOn.Contains(v)) { _phiMoves.Add((phi, pi)); liveOn.Add(v); }
                 }

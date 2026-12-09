@@ -29,17 +29,14 @@ namespace Il2Native.IL.Memory;
 // Top; with Top it is Top. A join of known leaf sets that passes the cap is LeafTop too (it replaces only the fall to Top:
 // under the cap the set stays exact). The test is a pure type property, so the joins are order-free, and the kind only ever
 // goes from LeafTop to Top (monotone).
-// Off: IL2NATIVE_NO_ROOT_TYPEIDS=1 (or IL2NATIVE_NO_TYPE_ROOTS=1): no root, so no variable is LeafTop (InternalBox's value
-// branch is Top, as before). Not propagated in the site-token solve, whose ids are tokens: its consumer reads the type solve's.
+// Not propagated in the site-token solve, whose ids are tokens: its consumer reads the type solve's.
 public sealed partial class ProgramSolution
 {
-    static readonly bool s_noRootTypeIds = s_noTypeRoots || Environment.GetEnvironmentVariable("IL2NATIVE_NO_ROOT_TYPEIDS") == "1";
-
     bool[]? _isLeafBox;
     TypeDesc[]? _leafBoxOf;
     IdSet? _leafIds;
 
-    bool LeafTopOn => !s_noRootTypeIds && !_tokMode;
+    bool LeafTopOn => !_tokMode;
 
     /// <summary>The leaf test: a value type with no reference fields, not Nullable`1 (a box of it holds no reference).</summary>
     static bool IsLeafBoxType(TypeDesc t) =>

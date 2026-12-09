@@ -28,19 +28,11 @@ namespace Il2Native.IL.Memory;
 /// where L did not and nothing wrote the slot; L stays where it was (its null check, bounds check and class
 /// initialization keep their place), with no use. F is unreachable until S2, so nothing can observe the move.
 ///
-/// The shape's detection is the core's (BodyOwners.TakeOverwrite); while the core answers Top (its stub, or
-/// IL2NATIVE_NO_OWNERS=1), <see cref="Find"/> detects it locally with the window rule alone. Takes on a slot another
-/// thread may reach are not planned (R3).
-///
-/// Switches: IL2NATIVE_NO_TAKES=1: no take and no rewrite (the plan as before). IL2NATIVE_TAKES_BREAK=1, the negative tests'
-/// switch: no rewrite and no window rule (a load overwritten later on its line is a take whatever is between: a throw
-/// between frees what the slot still holds), the line followed through a conditional branch's first target (an
-/// overwrite on one path only), and the take's load still takes its count (one count too many: a leak at exit).</summary>
+/// The shape's detection is the core's (BodyOwners.TakeOverwrite); while the core answers Top (its stub),
+/// <see cref="Find"/> detects it locally with the window rule alone. Takes on a slot another
+/// thread may reach are not planned (R3).</summary>
 public static class Moves
 {
-    public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TAKES") == "1";
-    public static readonly bool Break = Environment.GetEnvironmentVariable("IL2NATIVE_TAKES_BREAK") == "1";
-
     /// <summary>Counters for IL2NATIVE_PLAN_STATS (all plans of the process).</summary>
     public static int Rewrites, Found;
 
@@ -113,10 +105,9 @@ public static class Moves
         for (int guard = 0; guard < 16; guard++)
         {
             for (; k < b.Code.Count; k++) yield return b.Code[k];
-            // (IL2NATIVE_TAKES_BREAK=1: through a conditional branch's first target too, and into a join)
-            if (b.Code.Count == 0 || b.Succs.Count == 0 || !(b.Code[^1].Op == Opc.Br && b.Succs.Count == 1 || Break && b.Code[^1].Op == Opc.BrIf)) yield break;
+            if (b.Code.Count == 0 || b.Succs.Count == 0 || !(b.Code[^1].Op == Opc.Br && b.Succs.Count == 1)) yield break;
             var s = b.Succs[0];
-            if (!Break && s.Preds.Count != 1 || s.Phis.Count > 0 || s.Region != b.Region || s == load.Block) yield break;
+            if (s.Preds.Count != 1 || s.Phis.Count > 0 || s.Region != b.Region || s == load.Block) yield break;
             b = s; k = 0;
         }
     }
@@ -259,7 +250,7 @@ public static class Moves
     /// Idempotent: a body already rewritten (Canon re-plans a spliced body) has nothing left to move.</summary>
     public static void Prepare(PlanContext ctx)
     {
-        if (Off || Break || !ctx.FinalRound || !Pipeline.Planned) return;
+        if (!ctx.FinalRound || !Pipeline.Planned) return;
         var body = ctx.Body;
         var uses = Uses(body);
         // (the candidates first: S1 `F.g = L` into an object made here, L a slot load used by S1 alone)
@@ -397,7 +388,7 @@ public static class Moves
     public static Dictionary<Node, Node> Find(PlanContext ctx, Func<Node, bool> isInit)
     {
         var r = new Dictionary<Node, Node>();
-        if (Off || !ctx.FinalRound || !Pipeline.Planned) return r;
+        if (!ctx.FinalRound || !Pipeline.Planned) return r;
         var owners = OwnerFacts.Of(ctx.Solution);
         BodyOwners? bo = owners.IsTop ? null : owners.Body(ctx);
         foreach (var b in ctx.Body.Blocks)
@@ -405,12 +396,10 @@ public static class Moves
             {
                 var l = b.Code[i];
                 if (!IsSlotLoad(l) || Plan.IsInserted(l) || Shared(ctx, l)) continue;
-                // (IL2NATIVE_TAKES_BREAK=1: the local detector without its read stop, whatever the core answers: the core's own
-                // detection keeps the window rule)
-                var s2 = bo != null && !Break ? bo.TakeOverwrite(l) : OverwriteOf(l, stopAtRead: !Break);
+                var s2 = bo != null ? bo.TakeOverwrite(l) : OverwriteOf(l, stopAtRead: true);
                 if (s2 == null) { if (s_trace && OverwriteOf(l, false) is { } o) Trace(ctx, l, $"no take: the slot is read before its overwrite #{o.Id}, or the overwrite is off the straight line"); continue; }
                 if (!After(l).Contains(s2)) { Trace(ctx, l, $"no take: the overwrite #{s2.Id} is off the straight line"); continue; }
-                if (!Break && Window(l, s2, isInit) is { } why) { Trace(ctx, l, "no take: " + why); continue; }
+                if (Window(l, s2, isInit) is { } why) { Trace(ctx, l, "no take: " + why); continue; }
                 if (!PlainStore(ctx, s2)) { Trace(ctx, l, "no take: the overwrite is a group or part store"); continue; }
                 // (a store of the loaded value in the window must be plain too)
                 bool partStore = false;

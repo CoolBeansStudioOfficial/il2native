@@ -25,7 +25,7 @@ public enum IntrinsicWrites : byte
     /// <summary>A raw clear of memory that holds no counted reference (SpanHelpers.ClearWithoutReferences: its callers
     /// call it only when RuntimeHelpers.IsReferenceOrContainsReferences, which lowering answers with Kinds.Counted, or
     /// ObjectHasReferences says so): it writes no key a borrow, a persistent static or a type set reads, since those
-    /// are all of counted references. IL2NATIVE_NO_CLEAR_NO_REFS=1: Wild.</summary>
+    /// are all of counted references.</summary>
     NoReferences,
 }
 
@@ -244,10 +244,6 @@ public static class IntrinsicSignatures
     /// its own writes, joined with every key when it releases and a release can run program code.</summary>
     public static KeySet Effects(ProgramSolution solution, MethodDesc m, bool releasesRunCode) => Effects(solution, null, m, releasesRunCode);
 
-    static readonly bool s_noUnlinkKept = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNLINK_KEPT") == "1";
-    static readonly bool s_noClearNoRefs = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_CLEAR_NO_REFS") == "1";
-    static readonly bool s_noReleaseNodes = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_RELEASE_NODES_FOR_INTRINSICS") == "1";
-
     /// <summary>Rt.Release and Rt.ReleaseElements, whose releases the solve's release nodes count.</summary>
     static bool CountedByReleaseNodes(MethodDesc m) => m.GetName() is "Release" or "ReleaseElements"
         && m.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Native.Runtime";
@@ -256,8 +252,6 @@ public static class IntrinsicSignatures
     /// a raw Mem store, copy or fill there writes the caller type's private key (<see cref="PrivateKey"/>).</summary>
     public static KeySet Effects(ProgramSolution solution, MethodDesc? caller, MethodDesc m, bool releasesRunCode)
     {
-        // (IL2NATIVE_NO_UNLINK_KEPT=1: Rt.UnlinkKept is a release that may run a destroy, as Rt.UnlinkAt)
-        if (s_noUnlinkKept && releasesRunCode && m.GetName() == "UnlinkKept") return KeySet.All;
         var s = Of(m);
         if (s.Writes == IntrinsicWrites.Wild && !s.Releases && m.OwningType is MetadataType { } mt && mt.GetName() == "Mem" && PrivateKey(caller) is { } pk)
             return new KeySet(solution.Pool.Of(solution.Keys.Intern(pk)), false);
@@ -265,12 +259,12 @@ public static class IntrinsicSignatures
         // operand's static type and by T (Solver.ReleasedTypes), so their own effects add nothing.
         // That holds while every such operand is a counted value of a released type, not an object made from an address
         // with a narrower type: ProgramSolution.ReleaseViolations checks it in every solve with IL2NATIVE_VERIFY=1, and
-        // SolverChecks on every body of its programs. IL2NATIVE_NO_RELEASE_NODES_FOR_INTRINSICS=1: All, as before)
-        if (s.Releases && releasesRunCode && !(CountedByReleaseNodes(m) && !s_noReleaseNodes)) return KeySet.All;
+        // SolverChecks on every body of its programs.)
+        if (s.Releases && releasesRunCode && !CountedByReleaseNodes(m)) return KeySet.All;
         switch (s.Writes)
         {
             case IntrinsicWrites.None: return KeySet.Empty;
-            case IntrinsicWrites.NoReferences: return s_noClearNoRefs ? KeySet.All : KeySet.Empty;
+            case IntrinsicWrites.NoReferences: return KeySet.Empty;
             case IntrinsicWrites.RefSlot:
                 // (the location is the first parameter: ref T)
                 if (m.Signature.Length > 0 && m.Signature[0] is ByRefType br) return new KeySet(solution.Pool.Of(solution.Keys.Intern(MemKey.Slot(br.ParameterType))), false);
