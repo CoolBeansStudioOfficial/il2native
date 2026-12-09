@@ -192,7 +192,7 @@ public sealed partial class IlCompiler
                 // (a value element's box is made by the runtime: Constructed's rule)
                 sink.Static(new ConstructedNode(at.ElementType), "element box");
                 break;
-            case ConstructedNode { Type: var dt } when dt.IsDelegate && !s_noDelegateLists && !dt.IsGenericDefinition
+            case ConstructedNode { Type: var dt } when dt.IsDelegate && !dt.IsGenericDefinition
                 && !dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !dt.IsCanonicalSubtype(CanonicalFormKind.Any)
                 && TryCoreMethod("System", "Delegate", "NewList") is not null:
                 // (a delegate type's invocation lists are arrays of the type itself: RequestArrayTypes, Assemblies.cs)

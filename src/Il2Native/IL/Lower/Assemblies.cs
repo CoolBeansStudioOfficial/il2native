@@ -62,8 +62,8 @@ public sealed partial class IlCompiler
     /// Type.MakeArrayType), the one-dimensional array of each type code that can run names straight into one of those
     /// (typeof(X), ProgramFacts.ArrayElementTypes) is made a type of the program, with its code (dispatch, destroy), and
     /// so is each attribute type a Type object names (an attribute query makes its result as an array of that type);
-    /// a Type that comes from elsewhere still finds no array (the runtime says so) unless the program makes it
-    /// (IL2NATIVE_NO_REFLECTED_ARRAYS=1: none); true when any is new.</summary>
+    /// a Type that comes from elsewhere still finds no array (the runtime says so) unless the program makes it;
+    /// true when any is new.</summary>
     bool _boxesElements;
 
     /// <summary>Array.GetValue, SetValue and the copies that box (Il2NativeArrays.BoxesElements) make a box of the element at run
@@ -88,7 +88,7 @@ public sealed partial class IlCompiler
 
     bool RequestArrayTypes()
     {
-        if (!_typeTables.ContainsKey("array_of") || s_noReflectedArrays) return false;
+        if (!_typeTables.ContainsKey("array_of")) return false;
         bool any = false;
         // (an attribute query makes its result as an array of the attribute type it asks for: the types the program's
         // queries name (ProgramFacts.AttributeQueryTypes), or every attribute type when a query's type is not known)
@@ -98,7 +98,7 @@ public sealed partial class IlCompiler
         if (anyAttribute && attributeType != null) attributeArrays = attributeArrays.Concat(Facts.TypeObjects.Where(x => IsSubclassOf(x, attributeType)));
         // (each delegate type's invocation lists are arrays of the type itself, Delegate.NewList: the type sets then see that a delegate's
         // list holds delegates of its own type and no other)
-        if (!s_noDelegateLists && TryCoreMethod("System", "Delegate", "NewList") is not null)
+        if (TryCoreMethod("System", "Delegate", "NewList") is not null)
             foreach (var dt in _constructedOrder.ToList())
             {
                 if (dt is ArrayType || !dt.IsDelegate || dt.IsGenericDefinition || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
@@ -111,11 +111,11 @@ public sealed partial class IlCompiler
         // (an array made of a Type that comes from elsewhere (Facts.ArrayElementUnknown): code can use it only as an object or through the
         // generic collection interfaces of its element type, so each T an instance of those names has its array: the array Microsoft.Extensions.
         // DependencyInjection makes for an IEnumerable<T> it is asked for from T's Type)
-        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays)
+        if (Facts.ArrayElementUnknown)
             elements = elements.Concat(_types.Concat(_stubs.Keys.Select(m => m.OwningType)).ToList().OfType<MetadataType>().Where(IsCollectionInterfaceInstance).Select(x => x.Instantiation[0]));
         // (and the array types the program names (typeof(Place[])): a Type the program gets from elsewhere can be their element, and an array of it is made by reflection like .NET's; those of
         // reference types, which need no code of their own beyond the array type's: a value-type element keeps the clear exception)
-        if (Facts.ArrayElementUnknown && !s_noReflectedArrays && !s_noUnknownArrays && !s_noDeclaredArrays)
+        if (Facts.ArrayElementUnknown)
             elements = elements.Concat(_types.ToList().OfType<ArrayType>().Where(a => a.IsSzArray && !a.ElementType.IsValueType && !a.ElementType.IsPointer).Select(a => a.ElementType));
         var kept = new List<TypeDesc>();
         foreach (var t in elements.ToList())
@@ -134,17 +134,9 @@ public sealed partial class IlCompiler
         return any;
     }
 
-    /// <summary>IL2NATIVE_NO_DECLARED_ARRAYS=1: the array types a program only names are not made constructed for a Type flow the analysis cannot name.</summary>
-    static readonly bool s_noDeclaredArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DECLARED_ARRAYS") == "1";
-    static readonly bool s_noDelegateLists =Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_LISTS") == "1";
     static bool IsCollectionInterfaceInstance(MetadataType t) => t is { IsInterface: true, HasInstantiation: true, IsGenericDefinition: false } && t.Instantiation.Length == 1
         && t.GetTypeDefinition() is MetadataType d && d.GetNamespace() == "System.Collections.Generic"
         && d.GetName() is "IEnumerable`1" or "ICollection`1" or "IList`1" or "IReadOnlyCollection`1" or "IReadOnlyList`1";
-
-    /// <summary>IL2NATIVE_NO_UNKNOWN_ARRAYS=1: no arrays for the element types of Type flows the analysis cannot name, and TypeInfo.ArrayOf answers with any array type that has an id.</summary>
-    internal static readonly bool s_noUnknownArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNKNOWN_ARRAYS") == "1";
-
-    static readonly bool s_noReflectedArrays = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REFLECTED_ARRAYS") == "1";
 
     static bool IsSubclassOf(TypeDesc t, TypeDesc baseType)
     {
@@ -160,7 +152,7 @@ public sealed partial class IlCompiler
     /// base of it, is a Type object the code names). True when anything new was made.</summary>
     bool RequestTypeAttributes()
     {
-        if (!_typeTables.ContainsKey("meta") || s_noTypeAttributes) return false;
+        if (!_typeTables.ContainsKey("meta")) return false;
         var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
         // (a type's record is needed when a query can ask of it: the Type object it names, or a type it derives from,
         // for the inherited attributes; an attribute is kept when the query can ask for its type or a base of it)
@@ -182,7 +174,7 @@ public sealed partial class IlCompiler
             if (!IsReflectable(t) || _typeAttributesDone.Contains(t)
                 || !t.IsGenericDefinition && t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
             // (an attribute class keeps its own [AttributeUsage]: what the inheritance and multiplicity rules of a query over the types that carry it read)
-            bool attributeClass = attributeType != null && !s_noUsageAttributes && IsSubclassOf(t, attributeType);
+            bool attributeClass = attributeType != null && IsSubclassOf(t, attributeType);
             if (!anyTarget && !targets.Contains(t) && !KeptWhole(t) && !attributeClass) continue;
             if (t.GetTypeDefinition() is not EcmaType et) { _typeAttributesDone.Add(t); continue; }
             _typeAttributesDone.Add(t);
@@ -211,9 +203,6 @@ public sealed partial class IlCompiler
 
     /// <summary>No facts were gathered (IL2NATIVE_NO_* switches): every type and attribute counts as asked of.</summary>
     static bool NoFactsGathered() => Il2Native.IL.Reach.ProgramFacts.Off;
-
-    static readonly bool s_noTypeAttributes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_TYPE_ATTRIBUTES") == "1";
-    static readonly bool s_noUsageAttributes = Environment.GetEnvironmentVariable("IL2NATIVE_NO_USAGE_ATTRIBUTES") == "1";
 
     /// <summary>A type's reflection record for Meta: ten words (Boundary/Meta.cs): the fields, properties, methods and
     /// constructors the program can ask for (words 0 to 7: MemberRecords.cs), nattrs (word 8) and attrs (word 9, a list of
@@ -444,15 +433,13 @@ public sealed partial class IlCompiler
     /// <summary>The types named by the arguments of the attributes the program can read, with the DynamicallyAccessedMembers
     /// mask of the parameter, field or property each argument goes to (MemberRecords.ResolveMemberQueries keeps what the mask says).</summary>
     readonly List<(TypeDesc Type, int Mask)> _attributeArgumentTypes = [];
-    static readonly bool s_noAttributeArgumentMembers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ATTRIBUTE_ARGUMENT_MEMBERS") == "1";
 
     /// <summary>An attribute's argument that names a type (a typeof, or a type name string) and goes to a parameter, field or
     /// property annotated with DynamicallyAccessedMembers keeps what the annotation says of that type, as ILLink and NativeAOT
     /// keep it for a custom attribute's arguments: `[TypeConverter(typeof(ComponentConverter))]` keeps ComponentConverter's
-    /// public constructors, which TypeDescriptor.GetConverter finds by GetConstructor(Type[]) (IL2NATIVE_NO_ATTRIBUTE_ARGUMENT_MEMBERS=1: not).</summary>
+    /// public constructors, which TypeDescriptor.GetConverter finds by GetConstructor(Type[]).</summary>
     void AnnotatedAttributeArguments(EcmaModule m, MethodDesc ctor, DefType at, CustomAttributeValue<TypeDesc> v)
     {
-        if (s_noAttributeArgumentMembers) return;
         void Arg(object? value, int mask)
         {
             if (mask == 0) return;

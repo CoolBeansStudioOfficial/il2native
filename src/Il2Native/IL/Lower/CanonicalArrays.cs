@@ -31,7 +31,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether the program makes arrays of an element the flow does not follow (Array.CreateInstance(Type.GetType(name), ...), MakeArrayType of
     /// such a Type): the made-type machinery (made arrays over the templates __Canon[], __Canon[,], ...) is on for it, as for canonical code
     /// (CanonicalSpecs.cs MadeArraysWantedHook: CanonActive, RequestDynTypes).</summary>
-    partial void MadeArraysWantedHook(ref bool wanted) => wanted = IlContext.CanonEnabled && !s_noMdTemplates && Facts.ArrayElementUnknown;
+    partial void MadeArraysWantedHook(ref bool wanted) => wanted = IlContext.CanonEnabled && Facts.ArrayElementUnknown;
 
     /// <summary>rt.exact_tid's cases for made arrays (CanonicalSpecs.cs EmitExactTid's hook): a made vector's exact id is the word after its elements
     /// (the vector templates: __Canon[], the arrays of shared structs); any other array's is in its header, so only the templates of made
@@ -64,9 +64,8 @@ public sealed partial class IlCompiler
     // The templates of made md arrays (__Canon[*], __Canon[,], ...) differ only in what the rank gives: the offset of element 0, the layout
     // code, the offset of the exact id. With two or more, each run-time dispatcher's cases for them are one case: its body reads the rank of
     // the array from a byte table by its header's id (the template's) and computes those at run time. Per rank only data is left: the
-    // type's record, its cast rows, a byte of the table. IL2NATIVE_NO_RANK_GENERIC=1: one case per template, its constants compiled in.
+    // type's record, its cast rows, a byte of the table.
 
-    static readonly bool s_noRankGeneric = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RANK_GENERIC") == "1";
     HashSet<TypeDesc>? _rankGeneric;
     Blob? _mdRankTable;
     int _mdRankMin;
@@ -79,7 +78,7 @@ public sealed partial class IlCompiler
         {
             var l = new List<ArrayType>();
             MdTemplatesHook(l);
-            _rankGeneric = s_noRankGeneric || l.Count < 2 ? [] : [.. l];
+            _rankGeneric = l.Count < 2 ? [] : [.. l];
         }
         return _rankGeneric.Contains(x);
     }
@@ -162,8 +161,6 @@ public sealed partial class IlCompiler
 
     /// <summary>The largest rank .NET allows (CoreCLR's MAX_RANK).</summary>
     internal const int MaxArrayRank = 32;
-
-    static readonly bool s_noMdTemplates = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MD_TEMPLATES") == "1";
 
     /// <summary>The ranks of the arrays that are not vectors reflection can make:
     /// a rank-taking creator (Array.CreateInstance with lengths, Type.MakeArrayType(int)) called from code outside CoreLib, or reachable by
@@ -344,7 +341,6 @@ public sealed partial class IlCompiler
         if (s_traceCreatorSites) Console.Error.WriteLine("RequestArrayTemplates");
         // (a vector of a value type the program makes no array of: a made one over the universal array, Lower/UniversalArrays.cs)
         bool univ = UnivArraysForCreators();
-        if (s_noMdTemplates) return univ;
         var (ranks, any) = ReflectedArrayRanks();
         bool made = false;
         void Make(TypeDesc at)

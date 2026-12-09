@@ -20,20 +20,16 @@ namespace Il2Native.IL.Ir;
 ///   - ldsfld of a struct static (LdSFld): the static's address (LdSFldA; the same initialization check);
 ///   - ldobj (LdObj): its address operand.
 /// A chain (`a.B.X`) becomes a chain of addresses. Only structs with no references in them: such a struct's copy
-/// holds no counts, so nothing about the memory model changes.
-///
-/// Switch: IL2NATIVE_NO_STRUCT_IN_PLACE=1 (every field read from a copy, as before).</summary>
+/// holds no counts, so nothing about the memory model changes.</summary>
 public sealed partial class Importer
 {
-    internal static readonly bool NoStructInPlace = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STRUCT_IN_PLACE") == "1";
-
     sealed partial class BlockImporter
     {
         /// <summary>The base for an ldfld: a struct value just made for it, turned into the address it was read
         /// from; otherwise the value itself.</summary>
         Node InPlace(Node o)
         {
-            if (NoStructInPlace || o.Kind != VK.Struct || o.Type == null || Kinds.Counted(o.Type)) return o;
+            if (o.Kind != VK.Struct || o.Type == null || Kinds.Counted(o.Type)) return o;
             if (o.Block != B || B.Code.Count == 0 || B.Code[^1] != o || S.Contains(o)) return o;
             if (I._cur.TryGetValue(B, out var vars) && vars.ContainsValue(o)) return o;
             var byref = o.Type.MakeByRefType();

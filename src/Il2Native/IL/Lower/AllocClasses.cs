@@ -17,24 +17,17 @@ namespace Il2Native.IL.Lower;
 //
 // The same behaviour as Rt.AllocObject's single-threaded usual case, to the byte: s_allocated is added first, the freed
 // block is taken off the size's hot slot and cleared, else the run's next block; a build that asks for more (threads,
-// generations, a stress build, the counters, the checked build) keeps the call as it was. IL2NATIVE_NO_ALLOC_CLASSES=1: off.
+// generations, a stress build, the counters, the checked build) keeps the call as it was.
 public sealed partial class IlCompiler
 {
-    static readonly bool s_noAllocClasses = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ALLOC_CLASSES") == "1";
-    /// <summary>IL2NATIVE_ALLOC_CLASSES_BREAK=1 (SPEC 7 twin, the rule broken): the block last freed is handed out without
-    /// being cleared, so a new object's fields hold the freed one's values (f1002 fails).</summary>
-    static readonly bool s_allocClassesBreak = Environment.GetEnvironmentVariable("IL2NATIVE_ALLOC_CLASSES_BREAK") == "1";
     /// <summary>The largest size (bytes) that gets a class function: its clearing is unrolled (a store of 8 bytes each).</summary>
     const int AllocClassMax = 128;
     readonly Dictionary<int, LowFunction> _allocClass = new();
     /// <summary>The Rt.AllocObject copy that the calls with a type that has no arena prefix go to (PrefixAlloc), if any.</summary>
     LowFunction? _plainAlloc;
-    /// <summary>Rt.s_hotBytes, the bytes on the hot lists (Rt.HotTake); null with IL2NATIVE_NO_HOT_LISTS=1 (one block a size).</summary>
-    IAddress? _hotBytesAt;
-
     void AllocClasses()
     {
-        if (s_noAllocClasses || Ir.Constants.Threads || CountObjects || RcStats != null || Ir.Constants.CheckedBuild
+        if (Ir.Constants.Threads || CountObjects || RcStats != null || Ir.Constants.CheckedBuild
             || Ir.Constants.Generations || Ir.Constants.ObjectsCounted || Ir.Constants.Switch("GcStress") == 1) return;
         var m = CoreMethod("Il2Native.Runtime", "Rt", "AllocObject");
         var alloc = FunctionFor(m);
@@ -44,7 +37,7 @@ public sealed partial class IlCompiler
         if (Field("s_hot") is not { } hotField || Field("s_allocated") is not { } allocatedField || Field("s_hotBytes") is not { } hotBytesField) return;
         var hotAt = StaticAddress(hotField);
         var allocatedAt = StaticAddress(allocatedField);
-        _hotBytesAt = Ir.Constants.Switch("NoHotLists") == 1 ? null : StaticAddress(hotBytesField);
+        var hotBytesAt = StaticAddress(hotBytesField);
         foreach (var f in Module.Functions.ToList())
         {
             if (f.IsImport || f == alloc || f == target || _allocClass.ContainsValue(f)) continue;
@@ -55,14 +48,14 @@ public sealed partial class IlCompiler
                 if (n.A[1].Op != Opc.Const || n.A[1].X is not TypeIdRef || n.A[0].Op != Opc.Const || n.A[0].X != null) continue;
                 int size = (int)n.A[0].I;
                 if (size <= 0 || ((size + 3) & ~3) > AllocClassMax) continue;
-                if (!_allocClass.TryGetValue(size, out var fn)) fn = _allocClass[size] = AllocClassFunction(size, target, hotAt, allocatedAt);
+                if (!_allocClass.TryGetValue(size, out var fn)) fn = _allocClass[size] = AllocClassFunction(size, target, hotAt, allocatedAt, hotBytesAt);
                 n.X = fn;
             }
         }
     }
 
     /// <summary>The class function of `size`: the same parameters as Rt.AllocObject (the size is not read).</summary>
-    LowFunction AllocClassFunction(int size, LowFunction target, IAddress hotAt, IAddress allocatedAt)
+    LowFunction AllocClassFunction(int size, LowFunction target, IAddress hotAt, IAddress allocatedAt, IAddress hotBytesAt)
     {
         const int MaxSmallClasses = 2048 / 4 + 1; // Rt.Classes: the hot table's three arrays are this many words apart
         int s = (size + 3) & ~3;
@@ -80,15 +73,10 @@ public sealed partial class IlCompiler
         e.Get(hot); e.Load(Op.I32Load, slot); e.Tee(head);
         e.If();
         Counted();
-        if (_hotBytesAt != null && Ir.Constants.Switch("HotListsBreak") == 1) { }   // (the break twin: the block stays on its list, Rt.HotTake)
-        else if (_hotBytesAt is { } hb)
-        {
-            // (the next block of the list, linked at 4, and the list's bytes down by the block's: Rt.HotTake)
-            e.Get(hot); e.Get(head); e.Load(Op.I32Load, 4); e.Store(Op.I32Store, slot);
-            e.I32Addr(hb); e.I32Addr(hb); e.Load(Op.I32Load); e.I32(s); e.Op(Op.I32Sub); e.Store(Op.I32Store);
-        }
-        else { e.Get(hot); e.I32(0); e.Store(Op.I32Store, slot); }
-        if (!s_allocClassesBreak) for (int p = s - 8; p > 0; p -= 8) { e.Get(head); e.I64(0); e.Store(Op.I64Store, p); }
+        // (the next block of the list, linked at 4, and the list's bytes down by the block's: Rt.HotTake)
+        e.Get(hot); e.Get(head); e.Load(Op.I32Load, 4); e.Store(Op.I32Store, slot);
+        e.I32Addr(hotBytesAt); e.I32Addr(hotBytesAt); e.Load(Op.I32Load); e.I32(s); e.Op(Op.I32Sub); e.Store(Op.I32Store);
+        for (int p = s - 8; p > 0; p -= 8) { e.Get(head); e.I64(0); e.Store(Op.I64Store, p); }
         e.Get(head); e.I32(1); e.Store(Op.I32Store, 0);
         e.Get(head); e.Get(1); e.Store(Op.I32Store, 4);
         e.Get(head); e.Br(done);
