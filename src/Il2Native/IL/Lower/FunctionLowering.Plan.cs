@@ -160,12 +160,6 @@ sealed partial class FunctionLowering
 
     // ------------------------------------------------------------------ unwinding only what a throw can find held
 
-    /// <summary>IL2NATIVE_NO_UNWIND_ELIDE=1: every Owned value is released by the function's exception cleanup (and by
-    /// a handler's entry), and its local is zeroed when its count goes, as before. IL2NATIVE_UNWIND_ELIDE_BREAK=1, the
-    /// rule's test: no value is (a value held at a throw leaks).</summary>
-    static readonly bool s_noUnwindElide = Environment.GetEnvironmentVariable("IL2NATIVE_NO_UNWIND_ELIDE") == "1";
-    static readonly bool s_unwindElideBreak = Environment.GetEnvironmentVariable("IL2NATIVE_UNWIND_ELIDE_BREAK") == "1";
-
     /// <summary>The Owned reference values that hold no count at any operation that can throw: an exception never finds
     /// them holding one, so neither the function's cleanup nor a handler's entry releases them, and their local need
     /// not be zeroed when the count goes (only those two read a local whose value is gone). Empty in the naive plan.</summary>
@@ -190,12 +184,11 @@ sealed partial class FunctionLowering
 
     partial void FindUnwindFree()
     {
-        if (s_noUnwindElide || _own.Own.IsEmpty) return;
+        if (_own.Own.IsEmpty) return;
         var cand = new HashSet<Node>();
         foreach (var v in _own.CountedValues)
             if (v.Kind == VK.Ref && Holds(v) && !_frameObj.ContainsKey(v) && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr)) cand.Add(v);
         if (cand.Count == 0) return;
-        if (s_unwindElideBreak) { _unwindFree = cand; return; }
         var thrown = new HashSet<Node>();
         var heldIn = new Dictionary<Block, HashSet<Node>>(_body.Blocks.Count);
         foreach (var b in _body.Blocks) heldIn[b] = new HashSet<Node>();

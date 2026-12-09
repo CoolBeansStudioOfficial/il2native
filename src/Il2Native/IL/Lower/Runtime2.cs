@@ -1225,12 +1225,12 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>In the threaded build, an array whose elements hold references another thread may read or store
-    /// (ThreadEscape.MayShareElements; IL2NATIVE_NO_LOCKED_REFS=1: none): Array.Copy and Clear go through the places'
+    /// (ThreadEscape.MayShareElements): Array.Copy and Clear go through the places'
     /// locks, reference by reference, as an element's load and store do (rt.load_retain, rt.store_ref). A copy that
     /// counted the source's references after reading them plainly raced with a store into the source that let the old
     /// one go: the copy then counted, and kept, a freed object (List.AddRange of a shared array while another thread
     /// stores into it).</summary>
-    bool LockedElements(TypeDesc et) => ThreadBuild && Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCKED_REFS") != "1" && Kinds.Counted(et) && Rt.SharedElements(et);
+    bool LockedElements(TypeDesc et) => ThreadBuild && Kinds.Counted(et) && Rt.SharedElements(et);
 
     /// <summary>rt.array_copy's locked form (src, si, dst, di, length, size): element by element, backwards when the
     /// ranges overlap with the destination after the source in one array; each reference read and counted under its

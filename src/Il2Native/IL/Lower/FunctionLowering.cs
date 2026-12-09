@@ -67,16 +67,9 @@ sealed partial class FunctionLowering
         if (_frameSize > 0) { _fb = E.AddLocal(VK.I32); _spEntry = E.AddLocal(VK.I32); }
         if (body.UsesLocAlloc && _frameSize > 0) _spLive = E.AddLocal(VK.I32);
         // (no frame, but handlers: the stack pointer at entry, which a catch puts back, RestoreFrame)
-        else if (body.Regions.Count > 1 && !NoSpAtCatch) _spEntry = E.AddLocal(VK.I32);
+        else if (body.Regions.Count > 1) _spEntry = E.AddLocal(VK.I32);
     }
 
-    /// <summary>IL2NATIVE_NO_SP_AT_CATCH=1: every function with a frame unwinds it in a handler of its own (the try_table
-    /// around its body), as before; otherwise a catch puts the stack pointer back (RestoreFrame), so a function whose
-    /// only cleanup is its frame has no handler, and the back end can promote its frame and inline it.</summary>
-    static readonly bool NoSpAtCatch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SP_AT_CATCH") == "1";
-    /// <summary>Break twin (tests/Il2Native.IL.Tests/FrameworkPrograms/f25_struct_codegen.cs): a catch leaves the stack
-    /// pointer where the exception left it.</summary>
-    static readonly bool SpAtCatchBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SP_AT_CATCH_BREAK") == "1";
 
     /// <summary>The frame's places (variables, value copies, argument copies, frame objects), for the back end's
     /// promotion of frame slots to locals (IL/Opt/FrameSlots.cs).</summary>
@@ -275,8 +268,7 @@ sealed partial class FunctionLowering
         FindUnwindFree();
         bool hasRefs = _own.CountedValues.Any(v => !IsUnwindFree(v)) || _frameObjOrder.Count > 0 || _gcRegions.Count > 0
             || _body.Vars.Any(v => v.Kind == VK.Ref || v.Kind == VK.Struct && v.ArgIndex < 0 && Kinds.Counted(v.Type))
-            || _fb >= 0 && NoSpAtCatch
-            || !s_noArgCopyUnwind && _argSlot.Keys.Any(k => ArgCopyHoldsCounts(k.Item1, k.Item2));
+            || _argSlot.Keys.Any(k => ArgCopyHoldsCounts(k.Item1, k.Item2));
         if (_fb >= 0)
         {
             // (the shape the frame promotion knows: IL/Opt/FrameSlots.cs)
@@ -319,9 +311,8 @@ sealed partial class FunctionLowering
             foreach (var fo in _frameObjOrder) FrameDrop(fo);
             // (the copies of the struct arguments of the calls: the callee reads them, the caller owns their counts and lets them go after
             // the call, AfterCall, which zeroes the copy: a call that threw is the one that has not, and a copy not in use is zero)
-            if (!s_noArgCopyUnwind)
-                foreach (var ((cn, ci), off) in _argSlot)
-                    if (ArgCopyHoldsCounts(cn, ci)) { SlotAddr(off); StructCounts(cn.A[ci].Type!, false); }
+            foreach (var ((cn, ci), off) in _argSlot)
+                if (ArgCopyHoldsCounts(cn, ci)) { SlotAddr(off); StructCounts(cn.A[ci].Type!, false); }
             ReleaseGcRegions();
             for (int i = 0; i < _body.Vars.Count; i++)
             {
@@ -721,7 +712,7 @@ sealed partial class FunctionLowering
     /// exception that leaves the function.)</summary>
     void ReleaseArgCopiesIn(Region tr)
     {
-        if (s_noArgCopyUnwind || _argSlot.Count == 0) return;
+        if (_argSlot.Count == 0) return;
         var nodes = new HashSet<Node>();
         void Walk(Region r) { foreach (var b in r.Blocks) foreach (var n in b.Code) nodes.Add(n); foreach (var c in r.Children) Walk(c); }
         Walk(tr);
@@ -736,7 +727,6 @@ sealed partial class FunctionLowering
     /// <summary>After a catch, the stack pointer is this frame's again (the callees' frames the exception left are gone).</summary>
     void RestoreFrame()
     {
-        if (SpAtCatchBreak) return;
         if (_spLive >= 0) { E.Get(_spLive); E.GSet(C.StackPointer); }
         else if (_fb >= 0) { E.Get(_fb); E.GSet(C.StackPointer); }
         else if (_spEntry >= 0) { E.Get(_spEntry); E.GSet(C.StackPointer); }
@@ -1407,7 +1397,7 @@ sealed partial class FunctionLowering
         void Container() => Get(site.A[0]);
         Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v, store: true); } E.Set(val);
         bool oldGoes = OldReleased(site);
-        // The store's own first question, without a call (IL2NATIVE_NO_INLINE_LINKS=1: always the call):
+        // The store's own first question, without a call:
         // - Fresh (the container proven fresh here): while the container is a plain object (a count above 0) and the
         //   value is not the container itself, nothing can reach the container, so the store closes no cycle: a plain
         //   counted store (Rt.ArenaLinkFresh's first case, written out);
@@ -1422,7 +1412,7 @@ sealed partial class FunctionLowering
         // the first question inline and the link and unlink without a lock, Rt.ArenaLinkLocal)
         bool local = false;
         LocalGroupStore(site, gk, ref local);
-        if (!s_noInlineLinks && (!IlCompiler.ThreadBuild || local && !IlCompiler.NoLocalInline) && (gk == StoreKind.Fresh || owned))
+        if ((!IlCompiler.ThreadBuild || local && !IlCompiler.NoLocalInline) && (gk == StoreKind.Fresh || owned))
         {
             Container(); E.Load(LOp.I32Load); E.I32(owned ? 1 : 0); E.Op(owned ? LOp.I32Eq : LOp.I32GtS);
             E.Get(val); Container(); E.Op(LOp.I32Ne); E.Op(LOp.I32And);
@@ -1459,14 +1449,8 @@ sealed partial class FunctionLowering
         else { Slot(); E.Call(C.UnlinkAtFn); }
         StoreRegionExit(took);
     }
-    static readonly bool s_noInlineLinks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_LINKS") == "1";
     /// <summary>The hook (Lower/LocalGroups.cs): the store's container is in a group no other thread can reach.</summary>
     partial void LocalGroupStore(Node site, StoreKind gk, ref bool local);
-
-    static readonly bool s_noConstDiv = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_DIV") == "1";
-    /// <summary>IL2NATIVE_CONST_DIV_BREAK=1 (SPEC 7 twin): a divisor of -1 counts as safe too, so MinValue / -1 traps in the
-    /// division instead of throwing OverflowException (f73_const_div fails).</summary>
-    static readonly bool s_constDivBreak = Environment.GetEnvironmentVariable("IL2NATIVE_CONST_DIV_BREAK") == "1";
 
     void Binary(Node n)
     {
@@ -1486,8 +1470,8 @@ sealed partial class FunctionLowering
             });
             return;
         }
-        if (!n.Ovf && op is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && !s_noConstDiv && b.Op == Opc.Const && (i64 ? b.I : (int)b.I) != 0
-            && (op is BinOp.DivUn or BinOp.RemUn || s_constDivBreak || (i64 ? b.I : (int)b.I) != -1))
+        if (!n.Ovf && op is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && b.Op == Opc.Const && (i64 ? b.I : (int)b.I) != 0
+            && (op is BinOp.DivUn or BinOp.RemUn || (i64 ? b.I : (int)b.I) != -1))
         {
             // (a divisor that is a constant: not zero, not -1, so neither of the checks the helper makes can fire)
             // (a 32-bit one is a multiplication and shifts: ConstDivide.cs)
@@ -1726,9 +1710,6 @@ sealed partial class FunctionLowering
             for (int i = 0; i < end; i++)
                 if (ArgMoves(n, i) && (n.A[i].Kind == VK.Ref || n.A[i].Kind == VK.Struct && Kinds.Counted(n.A[i].Type!))) Clear(n.A[i]);
     }
-
-    /// <summary>IL2NATIVE_NO_ARG_COPY_UNWIND=1: an exception out of a call leaves the counts of the struct arguments' copies, as before.</summary>
-    static readonly bool s_noArgCopyUnwind = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ARG_COPY_UNWIND") == "1";
 
     /// <summary>The copy of a struct argument holds counts the caller lets go after the call (not handed over, not kept alive for the callee).</summary>
     bool ArgCopyHoldsCounts(Node n, int i) =>

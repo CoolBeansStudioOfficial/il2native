@@ -70,17 +70,14 @@ public sealed partial class IlCompiler
 
     FieldDesc? _marksCount;
     /// <summary>ObjectMarks.OnDestroy(local 0), its result dropped, called only when some object has a mark (its own first test, ObjectMarks.s_count == 0,
-    /// returns at once: a call for every object that dies, in a program that never marks one). IL2NATIVE_NO_INLINE_MARKS_CHECK=1: the call always.</summary>
+    /// returns at once: a call for every object that dies, in a program that never marks one).</summary>
     void EmitOnDestroy(LowBuilder e)
     {
-        if (!s_noInlineMarksCheck)
-        {
-            var t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes("Il2Native.Runtime"), System.Text.Encoding.UTF8.GetBytes("ObjectMarks"), throwIfNotFound: true);
-            _marksCount ??= t.GetFields().FirstOrDefault(f => f.IsStatic && f.GetName() == "s_count");
-        }
-        if (_marksCount != null && !s_noInlineMarksCheck) { EmitStaticAddr(e, _marksCount); e.Load(LOp.I32Load); e.If(); }
+        var t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes("Il2Native.Runtime"), System.Text.Encoding.UTF8.GetBytes("ObjectMarks"), throwIfNotFound: true);
+        _marksCount ??= t.GetFields().FirstOrDefault(f => f.IsStatic && f.GetName() == "s_count");
+        if (_marksCount != null) { EmitStaticAddr(e, _marksCount); e.Load(LOp.I32Load); e.If(); }
         e.Get(0); e.Call(FunctionFor(_onDestroy!)); e.Drop();
-        if (_marksCount != null && !s_noInlineMarksCheck) e.End();
+        if (_marksCount != null) e.End();
     }
     /// <summary>The finalizer of the object in local 0, run as the finalizer thread: FinalizerThread.Enter, the call in a
     /// try_table whose catch reports the exception and ends the instance (FinalizerThread.Escaped), FinalizerThread.Leave.</summary>
@@ -177,8 +174,7 @@ public sealed partial class IlCompiler
         // (the thread statics of instances made at run time (MakeGenericType over shared code) are blocks DynTypes.ThreadStaticBase
         // makes per thread, listed from DynTypes.s_threadBlocks, a runtime thread static: the list's head is exchanged with the
         // finalizer thread's, so the finalizer makes and keeps blocks of its own and the code it interrupted keeps its own (f666).
-        // IL2NATIVE_NO_FIN_SWAP_MADE_TLS=1: not, the finalizer shares the interrupted thread's)
-        if (_releaseDynThread != null && !s_noFinSwapMadeTls
+        if (_releaseDynThread != null
             && _ctx.SystemModule.GetType("Il2Native.Runtime"u8, "DynTypes"u8, throwIfNotFound: false) is MetadataType dyn && dyn.GetField("s_threadBlocks"u8) is { IsThreadStatic: true } head)
         {
             var saveHead = NamedStatic("rt.fin.made_tls", 4, 4);
@@ -188,10 +184,6 @@ public sealed partial class IlCompiler
             e.Call(swap);
         }
     }
-    static readonly bool s_noFinSwapMadeTls = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_FIN_SWAP_MADE_TLS") == "1";
-
-    static readonly bool s_noInlineMarksCheck = System.Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_MARKS_CHECK") == "1";
-
     /// <summary>In a destroy function (the object in local 0): the finalizer and the weak handles, before the object's
     /// references are released. Leaves the destruction (EmitDestroyLeave) when the finalizer brought the object back.</summary>
     void EmitFinalizeStep(LowBuilder e, TypeDesc x)

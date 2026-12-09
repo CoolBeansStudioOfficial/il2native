@@ -2377,7 +2377,7 @@ public sealed partial class IlCompiler
             e.Get(0); e.Get(i); e.I32(4); e.Op(LOp.I32Mul); e.Op(LOp.I32Add); e.Set(a);
             // (threads: the slot exchanged for null under its place's lock, as a store does: a plain read and store raced with
             // a load under the lock, which counted the reference this clear had already let go)
-            if (ThreadBuild && SharedElements(t) && Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCKED_REFS") != "1") { e.Get(a); e.I32(0); e.Call(c.StoreRefFn); e.Set(v); }
+            if (ThreadBuild && SharedElements(t)) { e.Get(a); e.I32(0); e.Call(c.StoreRefFn); e.Set(v); }
             else
             {
                 e.Get(a); e.Load(LOp.I32Load); e.Set(v);
