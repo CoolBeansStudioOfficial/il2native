@@ -129,19 +129,16 @@ static class SignatureChecks
         c.Eq("W's calls on its fields' loads, in the Entry: the Entry", callees.GetValueOrDefault("W"), "entry entry");
         c.Eq("W's calls on its fields' loads, in its owned variant: the Entry", callees.GetValueOrDefault("W|own1"), "entry entry");
         // the loop phi over a list's Next links whose entry input is the list's head, an Owned value: borrowed from the
-        // head, which the phi's uses keep alive (Plan.PhiRootInput; IL2NATIVE_NO_LOOP_PHI_ROOT=1: Owned; the break twin
-        // IL2NATIVE_LOOP_PHI_ROOT_BREAK=1 takes any Owned input, and the verifier rejects it, check 7)
+        // head, which the phi's uses keep alive (Plan.PhiRootInput)
         c.Eq("a loop phi whose Owned input is its root: borrowed", walkPhi, "Guaranteed");
         // a pinned local nothing reads, given only a lent parameter: neither stored into nor released
-        // (Plan.DeadVars; IL2NATIVE_NO_DEAD_VARS=1: none); given a call's result, which it owns, it keeps its count
-        bool noDead = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEAD_VARS") == "1";
-        c.Eq("a pinned borrow nothing reads: a dead variable", deadVars.GetValueOrDefault("Pin", -1), noDead ? 0 : 1);
+        // (Plan.DeadVars); given a call's result, which it owns, it keeps its count
+        c.Eq("a pinned borrow nothing reads: a dead variable", deadVars.GetValueOrDefault("Pin", -1), 1);
         c.Eq("a pinned call result: no dead variable", deadVars.GetValueOrDefault("PinNew", -1), 0);
         // (a borrow of a field could flip while the raw pointer, which no borrow tracks, is in use: it keeps its count)
         c.Eq("a pinned field's borrow: no dead variable", deadVars.GetValueOrDefault("PinField", -1), 0);
-        // a phi over two persistent statics' loads is a borrow (Plan's persistent phis; IL2NATIVE_NO_PERSISTENT_PHIS=1: Owned)
-        bool noPPhi = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PERSISTENT_PHIS") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NO_PERSISTENT_LOADS") == "1";
-        c.Eq("a phi over persistent statics: borrowed", pickPhi, noPPhi ? "Owned" : "Guaranteed");
+        // a phi over two persistent statics' loads is a borrow (Plan's persistent phis)
+        c.Eq("a phi over persistent statics: borrowed", pickPhi, "Guaranteed");
         // `return this` after a call and a store still returns a borrow of the parameter, which the caller holds
         // (Signatures.ReturnPath; IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS=1: the Entry only)
         bool noRet = Environment.GetEnvironmentVariable("IL2NATIVE_NO_RETURN_THIS_THROUGH_CALLS") == "1";
