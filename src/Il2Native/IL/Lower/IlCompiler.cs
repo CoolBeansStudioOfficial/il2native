@@ -82,10 +82,6 @@ public sealed partial class IlCompiler
     bool _countWrapping;
     IAddress? _liveTypes;
     const int LiveTypeSlots = 16384;
-    static readonly bool s_noSqrtBreak = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SQRT_BREAK") == "1";
-    /// <summary>IL2NATIVE_SQRT_BREAK_BREAK=1 (SPEC 7 twin): the square root's input raised to max(x, 0), not the same value:
-    /// a negative input's root is 0, not NaN (f90_sqrt_values fails).</summary>
-    static readonly bool s_sqrtBreakBreak = Environment.GetEnvironmentVariable("IL2NATIVE_SQRT_BREAK_BREAK") == "1";
 
     /// <summary>The module's types by the id in their objects' headers (after Compile).</summary>
     public IReadOnlyDictionary<int, TypeDesc> FinalTypes { get; private set; } = new Dictionary<int, TypeDesc>();
@@ -294,9 +290,8 @@ public sealed partial class IlCompiler
         // (CompileDataflow's seeds are every live method: a seed is rooted before the reach only when it has a caller the reach
         // doesn't see (_externalSeeds: lowering's late imports and plan keys, reflection, lowering's needs, ...), as a round's late
         // seeds are; the others are rooted after it only when it did not find them itself, so that the methods the IR alone reaches
-        // are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.
-        // IL2NATIVE_NO_SEEDS_AFTER_REACH=1: every seed before the reach)
-        bool after = _externalSeeds != null && !s_noSeedsAfterReach;
+        // are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.)
+        bool after = _externalSeeds != null;
         if (_seedMethods != null) foreach (var m in _seedMethods) if (!after || _externalSeeds!.Contains(m)) _solver.Root(m);
         if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
         RootPluginExports();
@@ -315,7 +310,6 @@ public sealed partial class IlCompiler
     /// <summary>CompileDataflow: the seeds with a caller the solver's reach doesn't see (rooted before the reach, external); null
     /// outside it.</summary>
     internal HashSet<MethodDesc>? _externalSeeds;
-    static readonly bool s_noSeedsAfterReach = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SEEDS_AFTER_REACH") == "1";
     /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
     internal Dictionary<MethodDesc, MethodDesc[]?>? _seedNeeds;
     List<TypeDesc>? _seedTypes;
@@ -366,11 +360,6 @@ public sealed partial class IlCompiler
     /// <summary>IL2NATIVE_MEM_TRACE=2: each method lowering imports itself (not reached by the reach phase), with what
     /// reached it.</summary>
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE") == "2";
-    static readonly bool s_noPremerge = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREMERGE") == "1";
-    static readonly bool s_noDataPacking = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATA_PACKING") == "1";
-    /// <summary>IL2NATIVE_DATA_PACKING_BREAK=1 (SPEC 7 twin): the memory the packed bytes passed through is not zeroed again,
-    /// so the first allocations find the packed bytes in it (f65_data_packing fails).</summary>
-    static readonly bool s_dataPackingBreak = Environment.GetEnvironmentVariable("IL2NATIVE_DATA_PACKING_BREAK") == "1";
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Native.IL.Memory.ProgramSolution? Solution;
 
@@ -390,9 +379,8 @@ public sealed partial class IlCompiler
         _lateClosed = false;
         // (the program-wide "unknown" flags lowering reads as it goes (MadeArraysWanted, so CanonActive): from every method the reach
         // imported, before the first method is lowered, so that a method's lowering does not depend on which methods merged before it:
-        // a wave method lowered again serially came after its wave's later methods merged (t483's parallel mode).
-        // IL2NATIVE_NO_PREMERGE=1: each flag as the merges at the methods' turns set it)
-        if (!s_noPremerge) PremergeFlags();
+        // a wave method lowered again serially came after its wave's later methods merged (t483's parallel mode).)
+        PremergeFlags();
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var (name, m) in AllExports(entry)) Export(name, m);
@@ -865,15 +853,13 @@ public sealed partial class IlCompiler
     bool UniversalTemplateToNote(TypeDesc t) => IlContext.UniversalActive && !_lateClosed && !_univTemplateSet.Contains(t) && IlContext.IsUniversalTemplate(t)
         && t.GetTypeDefinition() is MetadataType { IsValueType: false } ud && UniversalParametersOk(ud);
 
-    static readonly bool s_noStaticOwnerTemplates = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_OWNER_TEMPLATES") == "1";
-
     /// <summary>A universal template whose static universal code reads (Array.Empty&lt;U&gt;'s EmptyArray&lt;U&gt;.Value): noted as one, so that its
     /// statics have a layout row (DynLayout.StaticAddress), even when its type id was given before (f921: "the statics of EmptyArray`1[Pt] have no
-    /// layout"). On a wave thread a template not noted yet sends the method to the serial loop. IL2NATIVE_NO_STATIC_OWNER_TEMPLATES=1: not</summary>
+    /// layout"). On a wave thread a template not noted yet sends the method to the serial loop.</summary>
     internal void NoteStaticOwnerTemplate(TypeDesc t)
     {
         TypeId(t);
-        if (s_noStaticOwnerTemplates || !UniversalTemplateToNote(t)) return;
+        if (!UniversalTemplateToNote(t)) return;
         if (Wave != null) throw new InvalidOperationException("a universal template noted on a wave thread");
         NoteUniversalTemplate(t);
     }
@@ -1146,10 +1132,6 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<FieldDesc, IAddress> _staticAddrs = new();
-    static readonly bool s_noStaticHoist = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_HOIST") == "1";
-    /// <summary>IL2NATIVE_STATIC_HOIST_BREAK=1 (SPEC 7 twin): every reference static taken as written only by its own
-    /// constructor, so a static the loop's callees replace is read once before the loop (f70_static_hoist fails).</summary>
-    static readonly bool s_staticHoistBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_HOIST_BREAK") == "1";
     static readonly bool s_staticHoistDebug = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_HOIST_DEBUG") == "1";
 
     /// <summary>A plain load of a reference static (FunctionLowering's LdSFld): the function may read the slot once
@@ -1157,13 +1139,13 @@ public sealed partial class IlCompiler
     /// when nothing but the field's own type's static constructor ever stores it or takes its address
     /// (ProgramSolution.WrittenOnlyByOwnCctor), the function is not that constructor, and the program starts no thread.
     /// The pass leaves a loop that refers to the type's initialization flag, so the constructor has run (or is running
-    /// further up the stack, storing nothing while the loop runs) before the loop. IL2NATIVE_NO_STATIC_HOIST=1: off.</summary>
+    /// further up the stack, storing nothing while the loop runs) before the loop.</summary>
     internal void NoteStableStatic(LowFunction fn, MethodDesc m, FieldDesc f, IAddress slot)
     {
         if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.StableStatic, (fn, f, slot)); return; }
-        if (s_noStaticHoist || Solution is not { } sol || f.IsThreadStatic || f.HasRva || sol.Threaded) return;
+        if (Solution is not { } sol || f.IsThreadStatic || f.HasRva || sol.Threaded) return;
         if (fn.StableStatics != null && fn.StableStatics.ContainsKey(slot)) return;
-        bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && (s_staticHoistBreak || sol.WrittenOnlyByOwnCctor(f));
+        bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
         if (s_staticHoistDebug) Console.Error.WriteLine($"static hoist {m} {f}: {(ok ? "yes" : "no")}");
         if (!ok) return;
         // (a preinitialized type has no flag: its constructor ran at compile time)
@@ -1307,8 +1289,8 @@ public sealed partial class IlCompiler
         if (TryThreadIntrinsic(e, key)) { fl.SetResult(n); return true; }
         switch (key)
         {
-            // (x is raised to max(x, -inf), the same value: a square root whose input is a value of its own is not made to wait for the register's last writer, which the engine's sqrtsd merges into, a chain from one iteration of a loop to the next: nbody 2.8 ms to 1.8; IL2NATIVE_NO_SQRT_BREAK=1: plain)
-            case "Rt.Sqrt": if (!s_noSqrtBreak) { e.F64(s_sqrtBreakBreak ? 0.0 : double.NegativeInfinity); e.Op(LOp.F64Max); } e.Op(LOp.F64Sqrt); break;
+            // (x is raised to max(x, -inf), the same value: a square root whose input is a value of its own is not made to wait for the register's last writer, which the engine's sqrtsd merges into, a chain from one iteration of a loop to the next: nbody 2.8 ms to 1.8)
+            case "Rt.Sqrt": e.F64(double.NegativeInfinity); e.Op(LOp.F64Max); e.Op(LOp.F64Sqrt); break;
             case "Rt.Floor": e.Op(LOp.F64Floor); break;
             case "Rt.Ceiling": e.Op(LOp.F64Ceil); break;
             case "Rt.Truncate": e.Op(LOp.F64Trunc); break;
@@ -1317,7 +1299,7 @@ public sealed partial class IlCompiler
             case "Rt.Min": e.Op(LOp.F64Min); break;
             case "Rt.Max": e.Op(LOp.F64Max); break;
             case "Rt.CopySign": e.Call(Rt.CanonF64); e.Op(LOp.F64Copysign); break;
-            case "Rt.SqrtF": if (!s_noSqrtBreak) { e.F32(float.NegativeInfinity); e.Op(LOp.F32Max); } e.Op(LOp.F32Sqrt); break;
+            case "Rt.SqrtF": e.F32(float.NegativeInfinity); e.Op(LOp.F32Max); e.Op(LOp.F32Sqrt); break;
             case "Rt.FloorF": e.Op(LOp.F32Floor); break;
             case "Rt.CeilingF": e.Op(LOp.F32Ceil); break;
             case "Rt.TruncateF": e.Op(LOp.F32Trunc); break;
@@ -2071,10 +2053,9 @@ public sealed partial class IlCompiler
         _staticsEnd = at;
         int stackTop = ((at + 15) & ~15) + StackSize;
         _heapBase = stackTop + 1024;
-        // (SPEC 7, packing data: the segment travels LZ-packed when that is smaller with the expander;
-        // IL2NATIVE_NO_DATA_PACKING=1 keeps it plain)
+        // (SPEC 7, packing data: the segment travels LZ-packed when that is smaller with the expander)
         byte[] raw = [.. data];
-        byte[]? packed = !s_noDataPacking && raw.Length >= 1024 ? DataCompression.Compress(raw) : null;
+        byte[]? packed = raw.Length >= 1024 ? DataCompression.Compress(raw) : null;
         if (packed != null && packed.Length + 256 >= raw.Length) packed = null;
         var seg = new LowData();
         seg.Bytes.AddRange(packed ?? raw);
@@ -2094,7 +2075,7 @@ public sealed partial class IlCompiler
             e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryInit, 0, 0, seg);
             e.Emit(LOp.DataDrop, 0, 0, seg);
             e.I32(_heapBase); e.I32(dataBase); e.I32(dataBase + raw.Length); e.Call(unpack);
-            if (!s_dataPackingBreak) { e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryFill); }
+            e.I32(_heapBase); e.I32(0); e.I32(packed.Length); e.Emit(LOp.MemoryFill);
         }
         else if (data.Count > 0)
         {
@@ -2419,22 +2400,16 @@ public sealed partial class IlCompiler
         public LowFunction RetainStruct(TypeDesc t) => StructCounts(t, true);
         public LowFunction ReleaseStruct(TypeDesc t) => StructCounts(t, false);
 
-        // (IL2NATIVE_INLINE_ARRAY_COUNTS_BREAK=1, the SPEC 7 twin, is the same: off is the unsound old behaviour)
-        static readonly bool NoInlineArrayCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_INLINE_ARRAY_COUNTS") == "1"
-            || Environment.GetEnvironmentVariable("IL2NATIVE_INLINE_ARRAY_COUNTS_BREAK") == "1";
-        static readonly bool s_noPlainStructCounts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PLAIN_STRUCT_COUNTS") == "1";
-
         /// <summary>What a struct's reference field holds, or the elements of a reference array, can be reached by no other thread
-        /// (thread escape, by the field's or the elements' key): the count of such a reference is the plain one in the threaded build.
-        /// IL2NATIVE_NO_PLAIN_STRUCT_COUNTS=1: always the atomic one.</summary>
-        bool PlainField(FieldDesc f) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType);
+        /// (thread escape, by the field's or the elements' key): the count of such a reference is the plain one in the threaded build.</summary>
+        bool PlainField(FieldDesc f) => ThreadBuild && c.Solution is { } sol && !sol.ThreadEscape.MayShareField(f, f.FieldType);
         /// <summary>Elements of type e may be read or stored by another thread (the threaded build).</summary>
         public bool SharedElements(TypeDesc e) => ThreadBuild && (c.Solution is not { } sol || sol.ThreadEscape.MayShareElements(e, false, e));
-        bool PlainElements(TypeDesc e) => ThreadBuild && !s_noPlainStructCounts && c.Solution is { } sol && !sol.ThreadEscape.MayShareElements(e, false, e);
+        bool PlainElements(TypeDesc e) => ThreadBuild && c.Solution is { } sol && !sol.ThreadEscape.MayShareElements(e, false, e);
         LowFunction StructCounts(TypeDesc t, bool retain) => Cached((retain ? "rt.retain_struct " : "rt.release_struct ") + t, FT([I], []), e =>
         {
             // (an inline array: its one field is the element, repeated InlineArrayLength times at the element's size)
-            int repeat = !NoInlineArrayCounts && t is MetadataType { IsInlineArray: true } ia ? ia.GetClassLayout().InlineArrayLength : 1;
+            int repeat = t is MetadataType { IsInlineArray: true } ia ? ia.GetClassLayout().InlineArrayLength : 1;
             foreach (var f in t.GetFields())
             {
                 if (f.IsStatic) continue;

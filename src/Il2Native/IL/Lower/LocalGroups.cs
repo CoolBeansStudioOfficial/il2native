@@ -12,14 +12,6 @@ namespace Il2Native.IL.Lower;
 
 public sealed partial class IlCompiler
 {
-    /// <summary>IL2NATIVE_NO_STATIC_LOCAL_GROUPS=1: no store is lowered as local (today's lowering of the threaded build).</summary>
-    internal static readonly bool NoStaticLocalGroups = Environment.GetEnvironmentVariable("IL2NATIVE_NO_STATIC_LOCAL_GROUPS") == "1";
-    /// <summary>IL2NATIVE_NO_LOCAL_INLINE=1: a local store keeps the call (Rt.ArenaLinkLocal) without the unthreaded build's inline first question.</summary>
-    internal static readonly bool NoLocalInline = Environment.GetEnvironmentVariable("IL2NATIVE_NO_LOCAL_INLINE") == "1";
-    /// <summary>IL2NATIVE_STATIC_LOCAL_GROUPS_BREAK=1 (a negative check, never shipped): every component is local at compile time,
-    /// shared ones too. The thread stress must fail with it: the classification is what keeps a local store safe.</summary>
-    static readonly bool s_staticLocalBreak = Environment.GetEnvironmentVariable("IL2NATIVE_STATIC_LOCAL_GROUPS_BREAK") == "1";
-
     HashSet<int>? _staticLocalComponents;
     readonly ConcurrentDictionary<TypeDesc, bool> _staticLocalByType = new();
 
@@ -35,7 +27,7 @@ public sealed partial class IlCompiler
         {
             if (_staticLocalComponents != null) return _staticLocalComponents;
             var local = new HashSet<int>();
-            if (ThreadBuild && !NoStaticLocalGroups && Solution is { } sol && Groups.Any)
+            if (ThreadBuild && Solution is { } sol && Groups.Any)
             {
                 var esc = sol.ThreadEscape;
                 var shared = new HashSet<int>();
@@ -43,7 +35,7 @@ public sealed partial class IlCompiler
                     if (Groups.SccOf(t) is var n and > 0)
                     {
                         local.Add(n);
-                        if (!s_staticLocalBreak && esc.MayShare(null, t)) shared.Add(n);
+                        if (esc.MayShare(null, t)) shared.Add(n);
                     }
                 local.ExceptWith(shared);
             }
@@ -57,7 +49,7 @@ public sealed partial class IlCompiler
     /// its link returns at CanLink, as it does now.)</summary>
     internal bool StaticLocalContainer(TypeDesc? declared)
     {
-        if (declared == null || !ThreadBuild || NoStaticLocalGroups) return false;
+        if (declared == null || !ThreadBuild) return false;
         return _staticLocalByType.GetOrAdd(declared, d =>
         {
             var local = StaticLocalComponents();
@@ -77,7 +69,7 @@ public sealed partial class IlCompiler
     /// answer for the constructed cycle types (checked build, or IL2NATIVE_VERIFY_LOCAL_GROUPS=1). Called with that answer.</summary>
     void VerifyStaticLocal(HashSet<int> runtimeLocal, List<TypeDesc> cycle)
     {
-        if (s_staticLocalBreak || _staticLocalComponents is not { Count: > 0 } st) return;
+        if (_staticLocalComponents is not { Count: > 0 } st) return;
         if (!Ir.Constants.CheckedBuild && Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY_LOCAL_GROUPS") != "1") return;
         foreach (var t in cycle)
             if (st.Contains(Groups.SccOf(t)) && !runtimeLocal.Contains(Groups.SccOf(t)))

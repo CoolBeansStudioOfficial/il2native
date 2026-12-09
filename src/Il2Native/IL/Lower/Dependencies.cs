@@ -675,7 +675,7 @@ public sealed partial class IlCompiler
         void Add(DepNode n, string why) { if (!r.IsMarked(n)) roots.Add((n, why)); }
         // (the reflection facts as lowering's request loop reads them, from the solved type sets: MakeGenericType's definitions)
         List<MemberQuery>? queries = null;
-        if (Solution != null) { if (!s_noPremerge) PremergeFlags(); queries = ResolveMemberQueries(); }
+        if (Solution != null) { PremergeFlags(); queries = ResolveMemberQueries(); }
         // (the members a library that needs unreferenced code finds by a name it or the program holds as a string literal, on the framework
         // types the program constructs or names (MemberRecords.LiteralNames, the record's rule): reflected by name, so the engine marks their
         // bodies and thunks as it does any named query's)

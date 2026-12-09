@@ -1412,7 +1412,7 @@ sealed partial class FunctionLowering
         // the first question inline and the link and unlink without a lock, Rt.ArenaLinkLocal)
         bool local = false;
         LocalGroupStore(site, gk, ref local);
-        if ((!IlCompiler.ThreadBuild || local && !IlCompiler.NoLocalInline) && (gk == StoreKind.Fresh || owned))
+        if ((!IlCompiler.ThreadBuild || local) && (gk == StoreKind.Fresh || owned))
         {
             Container(); E.Load(LOp.I32Load); E.I32(owned ? 1 : 0); E.Op(owned ? LOp.I32Eq : LOp.I32GtS);
             E.Get(val); Container(); E.Op(LOp.I32Ne); E.Op(LOp.I32And);

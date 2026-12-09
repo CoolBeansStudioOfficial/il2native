@@ -7,11 +7,10 @@ using Il2Native.IL.Opt;
 namespace Il2Native.IL.Lower;
 
 /// <summary>The middle end's passes over the whole program in the IR's low stage, before the back end gets it (SPEC 2:
-/// every target-independent optimization is the middle end's). Each pass has its IL2NATIVE_NO_* switch.</summary>
+/// every target-independent optimization is the middle end's).</summary>
 static class LowPasses
 {
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
-    static readonly bool s_noConstLocals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CONST_LOCALS") == "1";
     static readonly bool s_validate = Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
     /// <summary>IL2NATIVE_DUMP_LOW=text: the low form of each function whose name holds it, after every step, to stderr.</summary>
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_DUMP_LOW") is { Length: > 0 } d ? d : null;
@@ -32,9 +31,8 @@ static class LowPasses
         // ending its entry block, are then where they look)
         Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => Graph.Simplify(f.Body!));
         // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
-        // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.
-        // IL2NATIVE_NO_EARLY_CLEANUPS=1: they go later, with the frames, as before)
-        if (!s_noEarlyCleanups) { var withRegions = new System.Collections.Generic.List<LowFunction>(); foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && f.Body.Regions.Count > 1) withRegions.Add(f); Each(withRegions, f => CountPairs.EmptyCleanups(f.Body!)); }
+        // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.)
+        { var withRegions = new System.Collections.Generic.List<LowFunction>(); foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && f.Body.Regions.Count > 1) withRegions.Add(f); Each(withRegions, f => CountPairs.EmptyCleanups(f.Body!)); }
         Forwards.ResolveForwards(m);
         Forwards.ForwardPureForwarders(m);
         // (identical bodies first: a merged function's call sites count as its callers)
@@ -55,13 +53,10 @@ static class LowPasses
         var again = Inliner.Run(m, mayThrow, tiny: true, fastPaths: true);
         for (int round = 0, n = again.Count; round < 2 && n > 0; round++)
         {
-            if (!s_noConstLocals)
-            {
-                bool folded = false;
-                foreach (var f in again)
-                    if (f.Body != null && Graph.ConstLocals(f.Body)) { Graph.FoldConstBranches(f.Body); Inliner.Tidy(f.Body); folded = true; }
-                if (folded) mayThrow = Graph.MayThrow(m);
-            }
+            bool folded = false;
+            foreach (var f in again)
+                if (f.Body != null && Graph.ConstLocals(f.Body)) { Graph.FoldConstBranches(f.Body); Inliner.Tidy(f.Body); folded = true; }
+            if (folded) mayThrow = Graph.MayThrow(m);
             var more = Inliner.Run(m, mayThrow, tiny: true);
             n = more.Count;
             again.UnionWith(more);
@@ -131,17 +126,14 @@ static class LowPasses
 
     /// <summary>A pass that reads and changes one body only (its nodes, blocks and ids; of other functions only their names
     /// and signatures), on every body, on every core: LLVM's codegen runs its function passes so. The bodies are
-    /// independent, so the module is the same. IL2NATIVE_NO_PARALLEL_LOW=1: on one thread.</summary>
+    /// independent, so the module is the same.</summary>
     static void Each(LowModule m, Action<LowFunction> pass) => Each(Bodies(m).ToList(), pass);
 
     static void Each(System.Collections.Generic.List<LowFunction> fs, Action<LowFunction> pass)
     {
-        if (s_noParallel || fs.Count < 64 || Environment.ProcessorCount < 2) { foreach (var f in fs) pass(f); return; }
+        if (fs.Count < 64 || Environment.ProcessorCount < 2) { foreach (var f in fs) pass(f); return; }
         System.Threading.Tasks.Parallel.For(0, fs.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, i => pass(fs[i]));
     }
-
-    static readonly bool s_noEarlyCleanups = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EARLY_CLEANUPS") == "1";
-    static readonly bool s_noParallel = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PARALLEL_LOW") == "1";
 
     static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)
     {
@@ -155,9 +147,8 @@ static class LowPasses
     {
         var promoted = FrameSlots.Run(m, Graph.MayThrow(m));
         // (the constants a struct's fields hold once they are variables: the compares on them fold)
-        if (!s_noConstLocals)
-            foreach (var f in promoted)
-                if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); }
+        foreach (var f in promoted)
+            if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); }
         step("frame slots");
         // (the count pairs that cancel, the releases of variables still zero, the cleanup left with nothing to do: once the
         // frames are gone, a handler that only put the stack pointer back may be such)

@@ -16,10 +16,9 @@ namespace Il2Native.IL.Lower;
 // never did: every family was a set of unrelated functions to the pass, so an instance calling its own sibling
 // (IntroSort<R1> calling PickPivotAndPartition<R1>, Select<R1,int> making SelectListIterator<R1,int>) kept a body per
 // instance. SetFamily is called where a method's function is made (IlCompiler.FunctionFor, VariantFor), beside
-// SetFrame. IL2NATIVE_NO_SHARE_INSTANCES=1: no families (the module as before this piece).
+// SetFrame.
 public sealed partial class IlCompiler
 {
-    static readonly bool s_noShareInstances = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SHARE_INSTANCES") == "1";
     static readonly bool s_valueFamilies = Environment.GetEnvironmentVariable("IL2NATIVE_SHARE_VALUE_FAMILIES") == "1";
 
     /// <summary>The generic definition a method's function is an instantiation of (a generic method, or a method of
@@ -27,7 +26,6 @@ public sealed partial class IlCompiler
     /// (ShareConstants). Not generic: no family.</summary>
     internal static void SetFamily(LowFunction f, MethodDesc m, string suffix = "")
     {
-        if (s_noShareInstances) return;
         bool generic = m.HasInstantiation;
         bool allRef = true;
         foreach (var a in m.Instantiation) allRef &= !a.IsValueType && !a.IsByRefLike && !a.IsPointer && !a.IsFunctionPointer;
@@ -57,8 +55,7 @@ public sealed partial class IlCompiler
     IDispatchCases? _dispatchCases;
 
     /// <summary>DispatchCasesHook, asked by the dispatch writer for a stub's cases (Lower/DispatchCases.cs: one per class of
-    /// identical implementations, then universal adapters). IL2NATIVE_NO_SHARE_INSTANCES=1: one case per
-    /// implementation, in the writer's order, as before.</summary>
+    /// identical implementations, then universal adapters).</summary>
     partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>? cases)
         => cases = (_dispatchCases ??= new DispatchCases(t => _finalIds[_typeIds[t]], FunctionFor, this)).Cases(slot, candidates);
 }
