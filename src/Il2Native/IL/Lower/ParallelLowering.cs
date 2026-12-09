@@ -75,6 +75,7 @@ public sealed partial class IlCompiler
     /// <summary>The lowering queue drained: the serial loop, or waves (the module is the same).</summary>
     void DrainQueue()
     {
+        if (_dry) { _queue.Clear(); return; } // (a generator scan lowers no body: DryScan.cs)
         if (!(_wavesOn ??= WavesOn()))
         {
             while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }

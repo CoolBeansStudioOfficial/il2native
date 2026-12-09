@@ -28,6 +28,19 @@ public sealed record CanonSpec(TypeDesc Definition) { public override string ToS
 /// needs are not a method's (a template constructed, a definition's spec, the program's instances of a template's definition).</summary>
 public sealed class InstantiationSource : IInstantiationSource, IDependencySource
 {
+    /// <summary>Only the runtime helpers a lookup calls are declared, not the records, specs and templates it names (the engine's default:
+    /// declared for every shared method the engine imports, the records made types reflectable lowering never asked for, f210 +41 KB).</summary>
+    public bool HelpersOnly;
+
+    sealed class HelperSink(IDepSink inner) : IDepSink
+    {
+        public void Static(DepNode target, string reason) { if (target is RuntimeHelperNode) inner.Static(target, reason); }
+        public void Conditional(DepNode condition, DepNode target, string reason) { if (target is RuntimeHelperNode) inner.Conditional(condition, target, reason); }
+        public void Contribute(Cell c, Val v) => inner.Contribute(c, v);
+        public void ContributeTypes(Cell c, TypeSet t) => inner.ContributeTypes(c, t);
+        public void Add(Cell c, object member) => inner.Add(c, member);
+    }
+
     readonly Func<MethodDesc, Body?> _import;
 
     /// <param name="import">The import of a method the fixed point last made (the engine's; null: not imported).</param>
@@ -136,9 +149,18 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
 
     // ---- IInstantiationSource
 
+    static readonly string? s_instTrace = Environment.GetEnvironmentVariable("IL2NATIVE_INST_TRACE") is { Length: > 0 } it ? it : null;
     public void Dependencies(MethodDesc m, IFactView facts, IDepSink sink)
     {
+        if (s_instTrace != null && m.ToString()!.Contains(s_instTrace, StringComparison.Ordinal))
+        {
+            var tb = IsShared(m) ? _import(m) : null;
+            int tagged = 0, rd = 0;
+            if (tb != null) foreach (var b0 in tb.Blocks) foreach (var n0 in b0.Code) if (n0.I != 0) { tagged++; if (RdTypeOf(m, n0, Expressible) != null) rd++; }
+            Console.Error.WriteLine($"inst: {m}: shared {IsShared(m)}, body {(tb != null)}, tagged {tagged}, lookups {rd}");
+        }
         if (!IsShared(m) || _import(m) is not { } body) return;
+        if (HelpersOnly) sink = new HelperSink(sink);
         var ctx = m.Context;
         var delegateLdFtns = new HashSet<Node>();
         foreach (var b in body.Blocks)

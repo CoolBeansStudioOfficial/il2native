@@ -677,7 +677,7 @@ public sealed partial class IlCompiler
         }
         // (on the dataflow path the request is satisfied by the engine's resume: the next lowering is a fresh compiler whose solver
         // never saw it; if no resume follows, CheckEncodable raises the box-from-id error)
-        if (roundAfter)
+        if (roundAfter && !_dry)
             _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (the engine's resumes ran out)");
     }
 

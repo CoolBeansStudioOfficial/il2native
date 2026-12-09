@@ -180,6 +180,15 @@ public sealed partial class IlCompiler
             case KeyNode { Key: PlanParts }:
                 foreach (var name in new[] { "PartRetainSlow", "PartReleaseSlow", "PartAttach", "PartDetach", "UpStore" }) Helper(sink, "Il2Native.Runtime", "Rt", name, "the plan's parts");
                 break;
+            case KeyNode { Key: PlanThreads }:
+                // (the threaded build: the worker's entry and the parking exports (Threads.cs EmitThreadEntry), and with groups the store
+                // regions and the counted loads (FunctionLowering.Threads.cs StoreRegionEnter/StoreRegionExchange, LoadRetainFn, LockExit))
+                foreach (var name in new[] { "ParkAll", "ResumeAll", "ParkedCount", "LiveCount", "Run" }) Helper(sink, "Il2Native.Runtime", "Threads", name, "the threaded build");
+                break;
+            case KeyNode { Key: PlanThreadGroups }:
+                foreach (var name in new[] { "ArenaRetainSlow", "ArenaReleaseSlow", "RunDeferredDestroys", "LoadRetainSlow", "StoreLockIf", "StoreLockAtIf", "RegionExchange", "StoreUnlockIf" })
+                    Helper(sink, "Il2Native.Runtime", "Rt", name, "the threaded build's groups");
+                break;
             case KeyNode { Key: PlanKeepers }:
                 // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
                 foreach (var name in new[] { "Hold", "HoldFrom", "Take" }) Helper(sink, "Il2Native.Runtime", "Rt+ReturnKeepers", name, "the plan's keepers");
@@ -290,7 +299,14 @@ public sealed partial class IlCompiler
         if (Il2Native.IL.Memory.Pipeline.Planned) yield return new KeyNode(PlanKeepers);
         // (the plan has part pairs: Parts.cs's runtime. IL2NATIVE_NO_SCAN_PARTS=1: lowering asks for it)
         if (!s_noScanParts && Groups.AnyParts) yield return new KeyNode(PlanParts);
+        // (the threaded build's runtime, which Finish asks for. IL2NATIVE_NO_SCAN_THREADS=1: lowering asks for it)
+        if (!s_noScanThreads && ThreadBuild) yield return new KeyNode(PlanThreads);
+        if (!s_noScanThreads && ThreadBuild && Groups.Any) yield return new KeyNode(PlanThreadGroups);
     }
+    internal const string PlanThreads = "plan: threads", PlanThreadGroups = "plan: threaded groups";
+    static readonly bool s_noScanAsyncCatch = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_ASYNC_CATCH") == "1";
+    static readonly bool s_noScanDict = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_DICT") == "1";
+    static readonly bool s_noScanThreads = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_THREADS") == "1";
     internal const string PlanParts = "plan: parts";
     static readonly bool s_noScanParts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_PARTS") == "1";
     static readonly bool s_noScanFrameObjects = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_FRAME_OBJECTS") == "1";
@@ -335,6 +351,22 @@ public sealed partial class IlCompiler
         void H(string ns, string type, string name, string why)
         {
             if (HelperMethod(ns, type, name) is { } m && seen.Add(new RuntimeHelperNode(m))) r.Add((new RuntimeHelperNode(m), why));
+        }
+        // (an async state machine's catch reports through Rt.OnAsyncCatch: FunctionLowering's catch, DebugInfo.OnAsyncCatchFn.
+        // IL2NATIVE_NO_SCAN_ASYNC_CATCH=1: not declared)
+        if (!s_noScanAsyncCatch && IsAsyncStateMachineMethod(b.Method)) H("Il2Native.Runtime", "Rt", "OnAsyncCatch", "async catch");
+        // (shared code with lookups finds its dictionary at entry and fills a slot the first time (Lower/Dictionaries.cs PrepareDict,
+        // DictSlotLocal): the two helpers, as InstantiationSource declares them with the rest of a lookup's needs (opt-in there).
+        // IL2NATIVE_NO_SCAN_DICT=1: not declared)
+        if (!s_noScanDict && IlCompiler.DictEnabled && Il2Native.IL.Reach.Dataflow.InstantiationSource.IsShared(b.Method))
+        {
+            bool lookups = false;
+            foreach (var bl in b.Blocks)
+            {
+                foreach (var n in bl.Code) if (n.I != 0 && Il2Native.IL.Reach.Dataflow.InstantiationSource.RdTypeOf(b.Method, n, Il2Native.IL.Reach.Dataflow.InstantiationSource.Expressible) != null) { lookups = true; break; }
+                if (lookups) break;
+            }
+            if (lookups) { H("Il2Native.Runtime", "DynDict", "Of", "dictionary"); H("Il2Native.Runtime", "DynDict", "Fill", "dictionary"); }
         }
         foreach (var bl in b.Blocks)
             foreach (var n in bl.Code)
@@ -462,7 +494,11 @@ public sealed partial class IlCompiler
         // IL2NATIVE_NO_DATAFLOW_REFLECTION=1: not)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DATAFLOW_REFLECTION") != "1")
         {
-            var rf = new ReflectionSource(h, h.TypeSystem);
+            // (shared code's dictionary needs (InstantiationSource, after NativeAOT's GenericLookupResult dependencies): the lookups' helpers,
+            // records and expressions, declared by the import as lowering asks for them. Opt-in: the engine imports shared methods lowering never
+            // lowers (its dispatch is the solve's, tighter), and their lookups' helpers and records pull in code of their own (f210 +41 KB,
+            // with the helpers alone too). IL2NATIVE_ENGINE_LOOKUPS=1: all of it; =h: the helpers alone)
+            var rf = new ReflectionSource(h, h.TypeSystem, s_engineLookups is not ("1" or "h") ? null : new InstantiationSource(GenericsSource.Bodies(h)) { HelpersOnly = s_engineLookups == "h" });
             src.Facets.Add(rf);
             sources.AddRange(rf.Sources);
         }
@@ -533,6 +569,9 @@ public sealed partial class IlCompiler
                 // (the scanner's rules over the solved program's facts (ScanRoots): what lowering's round steps will ask for, roots of the same
                 // resume as the plan's keys, before anything is lowered)
                 var scanRoots = c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
+                // (lowering's own round steps run dry over the solved program: what they ask for, DryScan.cs)
+                if (!c.LightSolve && resume - discCount < MaxResumes)
+                    foreach (var gn in c.GeneratorScan(r, entry)) if (!r.IsMarked(gn)) scanRoots.Add((gn, "scanner: lowering's round steps"));
                 if (!c.LightSolve) keysSettled = keys.Count == 0;
                 if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
                 {
@@ -542,7 +581,7 @@ public sealed partial class IlCompiler
                     r = e.Run();
                     if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
                     // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
-                    if (e.NodeCount != marked && keys.Count == 0 && scanResumes < 3) { scanResumes++; discCount++; }
+                    if (e.NodeCount != marked && keys.Count == 0 && scanResumes < MaxScanResumes) { scanResumes++; discCount++; }
                     if (e.NodeCount != marked) continue;
                 }
                 c._main = c.LowerPhase(entry);
@@ -685,6 +724,9 @@ public sealed partial class IlCompiler
     /// (5: with the console text rule, object[] is cycle-capable in reflection-heavy programs, and their preinit refusals come in waves:
     /// f503 took plan, refused+boxes, boxes, refused again (63 types), then needed a last one for its late imports)
     const int MaxResumes = 5;
+    /// <summary>The scanner's resumes that lower nothing, which do not count against MaxResumes.</summary>
+    const int MaxScanResumes = 8;
+    static readonly string? s_engineLookups = Environment.GetEnvironmentVariable("IL2NATIVE_ENGINE_LOOKUPS");
     static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_ROUNDS") != "1";
     /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery
     /// round: after a discovery round, while it still finds any; after a full one, when it found many (a program that reflection
@@ -694,6 +736,12 @@ public sealed partial class IlCompiler
     /// point has not marked, from the facts ReachPhase made of it. The made-types runtime: once shared code can serve instances made at run
     /// time (CanonActive), RequestDynTypes and UnivArrayConstructed's DynTypes entry points and template arrays (37 of 102 programs in f1 asked
     /// for them after the reach). IL2NATIVE_NO_SCAN_DYNTYPES=1: not.</summary>
+    static bool AnyMarked(MetadataType t, string name, Result r)
+    {
+        foreach (var x in t.GetMethods()) if (x.GetName() == name && r.IsMarked(new MethodNode(x))) return true;
+        return false;
+    }
+
     internal List<(DepNode, string)> ScanRoots(Result r)
     {
         var roots = new List<(DepNode, string)>();
@@ -724,22 +772,24 @@ public sealed partial class IlCompiler
             scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
             // (the methods MakeGenericMethod makes over the solved type sets, which the records list with their invoke thunks
             // (MemberRecords AddExtra): the thunk once RuntimeMethodInfo.InternalInvoke is marked, which calls the method with Invoke's arguments)
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: made methods {scanFlow.MadeMethods.Count}: {string.Join("; ", scanFlow.MadeMethods.Take(8))}; lowering's {Facts.Flow.MadeMethods.Count}");
+            if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: made methods {scanFlow.MadeMethods.Count}: {scanFlow.MadeMethods.Count}; lowering's {Facts.Flow.MadeMethods.Count}");
             if (!s_noScanQueries && _ctx.SystemModule.GetType("System.Reflection"u8, "RuntimeMethodInfo"u8, throwIfNotFound: false) is MetadataType rmi
-                && rmi.GetMethods().Any(x => x.GetName() == "InternalInvoke" && r.IsMarked(new MethodNode(x))))
-                foreach (var mm in scanFlow.MadeMethods.Distinct())
+                && AnyMarked(rmi, "InternalInvoke", r))
+                foreach (var mm in new HashSet<MethodDesc>(scanFlow.MadeMethods))
                     if (!mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && ((Il2Native.IL.Memory.IReachHost)this).ReflectionThunkOf(mm) is { } mt)
                         Add(new MethodNode(mt), "scanner: a made method's invoke thunk");
             // (Delegate.Method (Delegate.GetMethodImpl's Rt.DelegateMethodEntry) lists the methods the program's delegates are over, by name, and
             // a generic one's instance itself (DelegateMethods.cs DelegateMethodQueries): the reach's ldftn targets stand for them)
             if (!s_noScanQueries && _ctx.SystemModule.GetType("System"u8, "Delegate"u8, throwIfNotFound: false) is MetadataType dlg
-                && dlg.GetMethods().Any(x => x.GetName() == "GetMethodImpl" && r.IsMarked(new MethodNode(x))))
+                && AnyMarked(dlg, "GetMethodImpl", r))
             {
                 bool invoker = _ctx.SystemModule.GetType("System.Reflection"u8, "RuntimeMethodInfo"u8, throwIfNotFound: false) is MetadataType rmi2
-                    && rmi2.GetMethods().Any(x => x.GetName() == "InternalInvoke" && r.IsMarked(new MethodNode(x)));
+                    && AnyMarked(rmi2, "InternalInvoke", r);
                 var fps = new HashSet<MethodDesc>();
                 foreach (var sm in _solver.ReachedSummaries()) foreach (var fm in sm.FunctionPointers) fps.Add(fm);
-                foreach (var fm in fps.OrderBy(x => x.ToString(), StringComparer.Ordinal))
+                var fpList = new List<MethodDesc>(fps);
+                fpList.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
+                foreach (var fm in fpList)
                 {
                     if (fm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || fm.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
                     int scope = (fm.Signature.IsStatic ? 8 : 4) | (fm.GetTypicalMethodDefinition() is EcmaMethod fem && (fem.Attributes & System.Reflection.MethodAttributes.MemberAccessMask) == System.Reflection.MethodAttributes.Public ? 16 : 32);
@@ -790,8 +840,9 @@ public sealed partial class IlCompiler
         // array. IL2NATIVE_NO_SCAN_ARRAYS=1: lowering's constructions)
         if (!s_noScanArrays && _solver != null)
         {
-            var sums = _solver.ReachedSummaries().ToList();
-            bool arrayOf = sums.Any(sm => sm.Intrinsics.Any(im => im.GetName() == "ArrayOf" && im.OwningType is MetadataType tim && tim.GetName() == "TypeInfo"));
+            var sums = new List<Il2Native.IL.Memory.MethodSummary>(_solver.ReachedSummaries());
+            bool arrayOf = false;
+            foreach (var sm in sums) foreach (var im in sm.Intrinsics) if (im.GetName() == "ArrayOf" && im.OwningType is MetadataType tim && tim.GetName() == "TypeInfo") arrayOf = true;
             if (arrayOf)
             {
                 var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
@@ -800,7 +851,7 @@ public sealed partial class IlCompiler
                 foreach (var sm in sums)
                 {
                     elements.AddRange(sm.ArrayElementTypes); elements.AddRange(sm.EmitTypes);
-                    if (attributeType != null) elements.AddRange(sm.AttributeQueryTypes.Where(x => IsSubclassOf(x, attributeType)));
+                    if (attributeType != null) foreach (var x in sm.AttributeQueryTypes) if (IsSubclassOf(x, attributeType)) elements.Add(x);
                     unknownAttr |= sm.AttributeQueryUnknownType;
                 }
                 if (unknownAttr && attributeType != null)
@@ -830,8 +881,9 @@ public sealed partial class IlCompiler
         {
             var constructed = new List<TypeDesc>();
             foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) constructed.Add(cn.Type);
-            var templates = constructed.Where(t => Il2Native.IL.Types.IlContext.IsCanonTemplate(t) || Il2Native.IL.Types.IlContext.IsUniversalTemplate(t)).ToList();
-            var defs = templates.Select(t => t.GetTypeDefinition()).ToHashSet();
+            var templates = new List<TypeDesc>();
+            var defs = new HashSet<TypeDesc>();
+            foreach (var t in constructed) if (Il2Native.IL.Types.IlContext.IsCanonTemplate(t) || Il2Native.IL.Types.IlContext.IsUniversalTemplate(t)) { templates.Add(t); defs.Add(t.GetTypeDefinition()); }
             foreach (var t in templates) if (t.GetStaticConstructor() is { } cc) Add(new RuntimeHelperNode(cc), "scanner: a template's static constructor");
             foreach (var t in constructed)
                 if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !Il2Native.IL.Types.IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
