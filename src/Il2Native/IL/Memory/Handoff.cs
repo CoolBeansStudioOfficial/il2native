@@ -367,11 +367,10 @@ public sealed class InterimOwnership : IOwnershipFacts
 /// </list>
 /// The thread escape (Memory/Threads.cs) then treats the key's values in a Shared container of H as Sendable when their tokens are
 /// stored only uniquely (<see cref="UniquelyStored"/>). A program with a body the solve does not hold among its methods has no handoff
-/// key (a late method could touch any slot). IL2NATIVE_NO_HANDOFF=1: no handoff key. IL2NATIVE_HANDOFF_WHY=text: why the keys of the
+/// key (a late method could touch any slot). IL2NATIVE_HANDOFF_WHY=text: why the keys of the
 /// containers whose token name contains the text are not handoff keys.</summary>
 public sealed class Handoff
 {
-    internal static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HANDOFF") == "1";
     static readonly string? s_why = Environment.GetEnvironmentVariable("IL2NATIVE_HANDOFF_WHY") is { Length: > 0 } w ? w : null;
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREADS_TRACE") == "1";
     static readonly string? s_whySite = Environment.GetEnvironmentVariable("IL2NATIVE_HANDOFF_SITES") is { Length: > 0 } ws ? ws : null;

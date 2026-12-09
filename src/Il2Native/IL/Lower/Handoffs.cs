@@ -14,7 +14,7 @@ namespace Il2Native.IL.Lower;
 // takers racing on one slot get the object and null: no two threads ever hold a Sendable object (SPEC 6).
 // Racy programs: the exchange is one interleaving of .NET's load-then-store-null (take) or of the store with the read of
 // the old value it replaces (put), with nothing scheduled between them, so every behaviour shows is one .NET allows.
-// IL2NATIVE_NO_HANDOFF=1 (Memory/Handoff.cs) proves no key. The exchanges are off by default (IL2NATIVE_HANDOFF_LOWERING=1 turns
+// The exchanges are off by default (IL2NATIVE_HANDOFF_LOWERING=1 turns
 // them on) until Ir/Inline.cs maps an inlined copy to its origin and HandoffAt answers copies by it: a key whose inlined sites kept the place-lock protocol while the others exchanged would not
 // be memory-safe for a racy program.
 sealed partial class FunctionLowering

@@ -156,7 +156,7 @@ public sealed class ThreadEscape : IThreadFacts
         // (an immortal-instance class's objects are no reason to share-count the value, as their tokens are not; asked as a container they
         // are: ImmortalInstanceToken)
         var exact = NodeTypes(m, v);
-        if (valueCount && exact != null && ImmortalInstances.ThreadsOn) exact = exact.Where(t => !_sol.IsImmortalInstanceType(t)).ToList();
+        if (valueCount && exact != null) exact = exact.Where(t => !_sol.IsImmortalInstanceType(t)).ToList();
         return MayShare(exact, Declared(v.Type));
     }
     /// <summary>The exact types of a node for the type-level answer. An empty set (no token, no type) for a reference that code computes
@@ -194,9 +194,8 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>A token of an immortal-instance class (Memory/ImmortalInstances.cs: every instance's count is -1, as a literal's): its plain
     /// count is a race-free no-op on any thread, so it is no reason to share-count. Only where the question is the count of the value itself:
     /// unlike a string, the object has reference slots other threads write (RuntimeType's caches), so where it is asked as a container
-    /// (lowering's Place: the locked load and store of its fields, an address of one) it is what its tokens say. IL2NATIVE_NO_IMMORTAL_THREADS=1:
-    /// none.</summary>
-    bool ImmortalInstanceToken(int t) => ImmortalInstances.ThreadsOn && _sol.IsImmortalInstanceType(_sol.TokenType(t));
+    /// (lowering's Place: the locked load and store of its fields, an address of one) it is what its tokens say.</summary>
+    bool ImmortalInstanceToken(int t) => _sol.IsImmortalInstanceType(_sol.TokenType(t));
 
     static readonly bool s_noImmortalLiterals = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMMORTAL_LITERALS") == "1";
     HashSet<int>? _immortal;
@@ -588,7 +587,7 @@ public sealed class ThreadEscape : IThreadFacts
         var work = new Queue<int>();
         var structs = new HashSet<(TypeDesc, ThreadClass)>();
         var sharedStructs = new HashSet<TypeDesc>();
-        if (!Handoff.Off) _handoff = new Handoff(_sol);
+        _handoff = new Handoff(_sol);
         string cause = ""; bool saidString = false;
         bool Raise(int t, ThreadClass c)
         {
@@ -738,7 +737,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _immortalCounts = new();
     /// <summary>Lowering emitted a count of a value whose exact types are all immortal-instance classes, for the tests
-    /// (IlCompiler.KeepEscape, "// no-immortal-counts:"): with IL2NATIVE_NO_IMMORTAL_COUNTS unset there must be none (Memory/ImmortalInstances.cs).</summary>
+    /// (IlCompiler.KeepEscape, "// no-immortal-counts:"): there must be none (Memory/ImmortalInstances.cs).</summary>
     internal void NoteImmortalCount(MethodDesc m) => _immortalCounts.TryAdd(m, true);
     public bool ImmortalCountIn(MethodDesc m) => _immortalCounts.ContainsKey(m);
 
@@ -755,7 +754,7 @@ public sealed class ThreadEscape : IThreadFacts
     // ---- the classes
 
     /// <summary>The Sendable tokens (a subset of _sharedTokens, which holds every token of class Sendable or Shared: the booleans'
-    /// answer is `!= Local`); null: none (no closure over tokens, or IL2NATIVE_NO_HANDOFF=1).</summary>
+    /// answer is `!= Local`); null: none (no closure over tokens).</summary>
     HashSet<int>? _sendable;
     /// <summary>The handoff proof of this solve (null: none made).</summary>
     Handoff? _handoff;

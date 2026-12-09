@@ -818,7 +818,7 @@ public sealed partial class IlCompiler
         // (a function pointer of an unmanaged calling convention: delegate* unmanaged<...>)
         if (t is FunctionPointerType fp && (fp.Signature.Flags & MethodSignatureFlags.UnmanagedCallingConventionMask) != 0) f |= 256;
         // (an immortal-instance class: MemberwiseClone and GetUninitializedObject mark the object they make immortal, Memory/ImmortalInstances.cs)
-        if (Il2Native.IL.Memory.ImmortalInstances.AnyOn && Il2Native.IL.Memory.ImmortalInstances.Marked(t)) f |= 512;
+        if (Il2Native.IL.Memory.ImmortalInstances.Marked(t)) f |= 512;
         return f;
     }
 

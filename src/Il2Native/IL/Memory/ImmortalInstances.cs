@@ -36,25 +36,21 @@ namespace Il2Native.IL.Memory;
 // rt.create_instance stores the -1 before the constructor runs and the thunk after it: both are sound, since a -1 count ignores the
 // constructor's own retains and releases of this, and the constructor publishes nothing (it does not leak this).
 //
-// The consumers, each with its own switch (all three off: the proof does not run and no module changes but for the two runtime
+// The consumers (the proof runs for all three, and no module changes but for the two runtime
 // paths above, whose -1 store is in CoreLib's IL):
-//   (a) counts (IL2NATIVE_NO_IMMORTAL_COUNTS=1): no retain or release of a value that can only be an instance of a marked class:
+//   (a) counts: no retain or release of a value that can only be an instance of a marked class:
 //       ElideCounts marks the value (a phi included) and the plan's Retain/Release nodes, and lowering asks the same mark at every
 //       count it makes itself (FunctionLowering CountElided, CountRetain: a result, a phi's copy, a store's, a kept-alive argument,
 //       the unwind release); "// no-immortal-counts:" checks a method has none left;
 //       a marked class can have no subclass (the proof fails the build naming one), or a subclass's mortal objects would read as these;
-//   (b) groups (IL2NATIVE_NO_IMMORTAL_GROUPS=1): a marked class is never cycle-capable, and an edge into one makes nothing capable
+//   (b) groups: a marked class is never cycle-capable, and an edge into one makes nothing capable
 //       (Groups.cs BuildGraph, as for the entry method's immortal roots);
-//   (c) threads (IL2NATIVE_NO_IMMORTAL_THREADS=1): a marked object is never a reason to share-count (Threads.cs), where the question
+//   (c) threads: a marked object is never a reason to share-count (Threads.cs), where the question
 //       is the count of the value itself (lowering's CountFn) and never where the object is asked as a container: its fields stay as
 //       they are, RuntimeType's caches are written by every thread, so their loads and stores stay locked and what they hold is shared
 //       and atomically counted (t686's shared-fields check).
 public static class ImmortalInstances
 {
-    public static readonly bool CountsOn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMMORTAL_COUNTS") != "1";
-    public static readonly bool GroupsOn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMMORTAL_GROUPS") != "1";
-    public static readonly bool ThreadsOn = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMMORTAL_THREADS") != "1";
-    public static bool AnyOn => CountsOn || GroupsOn || ThreadsOn;
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_IMMORTAL_TRACE") == "1";
 
     /// <summary>The class is marked [ImmortalInstances] (by its definition: the attribute is matched by name, so a test may declare its own).</summary>
@@ -164,7 +160,7 @@ public static class ImmortalInstances
     internal static void ElideCounts(PlanContext ctx, MethodPlan plan)
     {
         var sol = ctx.Solution;
-        if (!CountsOn || sol.ImmortalInstanceTypes.Count == 0) return;
+        if (sol.ImmortalInstanceTypes.Count == 0) return;
         var imm = sol.ImmortalInstanceTypes;
         bool Only(IEnumerable<TypeDesc>? set) { if (set == null) return false; bool any = false; foreach (var t in set) { if (!imm.Contains(t)) return false; any = true; } return any; }
         bool Value(Node v) => v.Kind == VK.Ref && Only(sol.ExactTypes(ctx.Method, v));
@@ -192,7 +188,6 @@ public static class ImmortalInstances
 public sealed partial class ProgramSolution
 {
     HashSet<TypeDesc>? _immortalInstanceTypes;
-    static readonly bool s_arrayRefBreak = Environment.GetEnvironmentVariable("IL2NATIVE_IMMORTAL_ARRAY_REF_BREAK") == "1";
 
     /// <summary>MemoryMarshal.GetArrayDataReference&lt;T&gt;(T[]) instantiated over the class.</summary>
     static bool IsArrayDataReference(MethodDesc m, TypeDesc t) => m.GetName() == "GetArrayDataReference" && m.Instantiation.Length == 1 && m.Instantiation[0] == t
@@ -203,7 +198,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>Every instance of the class is immortal (a marked class, proven: Memory/ImmortalInstances.cs). The first ask runs the
     /// proof, which fails the build at a site of the wrong shape.</summary>
-    public bool IsImmortalInstanceType(TypeDesc t) => ImmortalInstances.AnyOn && ImmortalInstanceTypes.Contains(t);
+    public bool IsImmortalInstanceType(TypeDesc t) => ImmortalInstanceTypes.Contains(t);
 
     /// <summary>An object of the class made by reflection (Lower/Activation.cs) with this constructor must be made immortal: the class is an
     /// immortal-instance one and the constructor can return (one that always throws publishes nothing, and its object is released).</summary>
@@ -218,7 +213,6 @@ public sealed partial class ProgramSolution
             if (_immortalInstanceTypes != null) return _immortalInstanceTypes;
             var r = new HashSet<TypeDesc>();
             _immortalInstanceTypes = r;
-            if (!ImmortalInstances.AnyOn) return r;
             var errors = new List<string>();
             var checkedCtors = new HashSet<MethodDesc>();
             var checkedMakers = new HashSet<MethodDesc>();
@@ -299,11 +293,10 @@ public sealed partial class ProgramSolution
                             var target = cm.Instantiation[^1];
                             if (!ImmortalInstances.Marked(target)) continue;
                             if (cm.GetName() == "As" && cm.Instantiation.Length == 1 && n.A.Length == 1 && ExactTypes(m, n.A[0]) is { } ex && ex.Any() && ex.All(r.Contains)) continue;
-                            // (MemoryMarshal.GetArrayDataReference<T>(T[]): As<byte, T> of the array's data is a ref to the elements of a T[], and a
+                            // MemoryMarshal.GetArrayDataReference<T>(T[]): As<byte, T> of the array's data is a ref to the elements of a T[], and a
                             // marked class has no subclass (above), so each element is a T or null: the ref reads only objects of the marked class itself,
-                            // each made immortal where it is made. List<RuntimeType>.ToArray and its kin copy through it. IL2NATIVE_IMMORTAL_ARRAY_REF_BREAK=1:
-                            // refused as before)
-                            if (!s_arrayRefBreak && IsArrayDataReference(m, target) && cm.GetName() == "As" && cm.Instantiation.Length == 2 && cm.Instantiation[0].IsWellKnownType(WellKnownType.Byte)) continue;
+                            // each made immortal where it is made. List<RuntimeType>.ToArray and its kin copy through it.
+                            if (IsArrayDataReference(m, target) && cm.GetName() == "As" && cm.Instantiation.Length == 2 && cm.Instantiation[0].IsWellKnownType(WellKnownType.Byte)) continue;
                             errors.Add("[ImmortalInstances] " + m + " reinterprets a value as " + target + " (" + cm + "): the type sets cannot tell it is an immortal instance");
                         }
                 }

@@ -23,11 +23,6 @@ namespace Il2Native.IL.Memory;
 /// whose body has no such read, the method's exit (the variables are released there, on exceptional exits too).</summary>
 public static class Idioms
 {
-    /// <summary>IL2NATIVE_NO_WEAK_IDIOM=1: the rule off.</summary>
-    static readonly bool s_off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_WEAK_IDIOM") == "1";
-    /// <summary>IL2NATIVE_WEAK_IDIOM_BREAK=1 (the rule's break twin): the count is released at once, as with no rule, to see
-    /// the tests that need it fail.</summary>
-    static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_WEAK_IDIOM_BREAK") == "1";
 
     /// <summary>Counters for the report (all bodies of the process).</summary>
     public static int Sites;
@@ -35,9 +30,8 @@ public static class Idioms
     /// <summary>Rewrites the body (at the end of the importer's run).</summary>
     public static void Apply(Body body)
     {
-        if (!s_noBulkIdiom) BulkCopies(body);
-        if (!s_noSpanKeepers) SpanKeepers(body);
-        if (s_off) return;
+        BulkCopies(body);
+        SpanKeepers(body);
         List<(Block b, int at, Node fresh)>? sites = null;
         foreach (var b in body.Blocks)
             for (int i = 0; i < b.Code.Count; i++)
@@ -60,7 +54,6 @@ public static class Idioms
             body.Vars.Add(new Var { Kind = VK.Ref, Type = fresh.Type ?? site.Type! });
             // the variable holds the object from the constructor on
             Insert(b, at + 1, Store(body, b, site, slot, fresh));
-            if (s_break) { Insert(b, at + 1, Release(body, b, site, slot, keepAlive)); continue; }
             foreach (var (rb, rn) in reads) Insert(rb, rb.Code.IndexOf(rn) + 1, Release(body, rb, rn, slot, keepAlive));
             // (the innermost loop of the site; with no read in its body, each of its latches lets go of the object)
             var loop = loops.Where(l => l.Body.Contains(b)).OrderBy(l => l.Body.Count).FirstOrDefault();
@@ -78,10 +71,6 @@ public static class Idioms
 
     // ------------------------------------------------------------------ spans over arrays made in a loop
 
-    /// <summary>IL2NATIVE_NO_SPAN_KEEPERS=1: the rule off. IL2NATIVE_SPAN_KEEPERS_BREAK=1, its break twin, is the same (the
-    /// off state is the bug the rule fixes: f988 copies out of a freed array).</summary>
-    static readonly bool s_noSpanKeepers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SPAN_KEEPERS") == "1"
-        || Environment.GetEnvironmentVariable("IL2NATIVE_SPAN_KEEPERS_BREAK") == "1";
 
     /// <summary><b>A span variable over an array made in a loop.</b> `span = new int[n]` in a loop body (Number.NumberToStringFormat grows its group
     /// buffer so: `Span&lt;int&gt; d = stackalloc int[4]; ... if (full) { var bigger = new int[2 * d.Length]; d.CopyTo(bigger); d = bigger; }`). The span
@@ -119,10 +108,6 @@ public static class Idioms
 
     // ------------------------------------------------------------------ bulk copies
 
-    /// <summary>IL2NATIVE_NO_BULK_IDIOM=1: the bulk-copy rule off. IL2NATIVE_BULK_IDIOM_BREAK=1, its break twin, is the same
-    /// (f164 and f163 count freed objects in the checked build).</summary>
-    static readonly bool s_noBulkIdiom = Environment.GetEnvironmentVariable("IL2NATIVE_NO_BULK_IDIOM") == "1"
-        || Environment.GetEnvironmentVariable("IL2NATIVE_BULK_IDIOM_BREAK") == "1";
 
     /// <summary><b>Bulk copies.</b> The runtime copies an object whole between Rt.BulkEnter and Rt.BulkExit (MemberwiseClone: the
     /// bytes through Rt.AddressOf(o), then Rt.RetainContents counting the references the copy now holds). Until the count

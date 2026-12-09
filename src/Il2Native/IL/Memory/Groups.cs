@@ -463,8 +463,8 @@ public sealed partial class ProgramSolution
             {
                 var t = _all[i];
                 // (an immortal root is never garbage: no cycle through it is one, Immortals.cs; nor is an instance of an immortal-instance
-                // class, ImmortalInstances.cs: IL2NATIVE_NO_IMMORTAL_GROUPS=1 keeps those in the graph)
-                if (S.IsImmortalType(t) || ImmortalInstances.GroupsOn && S.IsImmortalInstanceType(t)) continue;
+                // class, ImmortalInstances.cs)
+                if (S.IsImmortalType(t) || S.IsImmortalInstanceType(t)) continue;
                 if (t is ArrayType at)
                 {
                     var e = at.ElementType;

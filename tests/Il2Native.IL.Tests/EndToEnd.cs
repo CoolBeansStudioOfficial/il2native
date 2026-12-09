@@ -363,12 +363,12 @@ static class EndToEnd
             }
             // ("// thread-class: sendable Job, Result" (or local, shared): the class of the program's class by its allocation sites, the
             // join over them (Sendable objects move between threads only through a proven handoff slot);
-            // IL2NATIVE_NO_HANDOFF=1 or IL2NATIVE_NO_SITE_TOKENS=1: sendable reads as shared)
+            // IL2NATIVE_NO_SITE_TOKENS=1: sendable reads as shared)
             foreach (var cl in lines.Where(l => l.StartsWith("// thread-class: ")))
             {
                 var words = cl[17..].Split(' ', 2);
                 // (and while the escape is built after lowering took bodies, HandoffBlind: until ProgramSolution.Freeze builds it first)
-                bool noHandoff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HANDOFF") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1"
+                bool noHandoff = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SITE_TOKENS") == "1"
                     || info.Escape is { HandoffBlind: true };
                 if (info.Escape is { HandoffBlind: true } && words[0] == "sendable") c.Info($"{name}: the handoff proof is blind (the escape was built after lowering took bodies): sendable reads as shared");
                 var wantClass = words[0] == "sendable" && noHandoff ? "shared" : words[0];
@@ -452,14 +452,13 @@ static class EndToEnd
                     c.True($"{name}: the address of {fn} is memory another thread can reach (the analysis says {(f == null ? "no such field" : shared ? "shared" : "one thread's")})", shared);
                 }
             // ("// immortal-instances: System.RuntimeType, ...": classes of any module, by namespace and name, that the compiler proves
-            // immortal-instance ones (Memory/ImmortalInstances.cs); with every consumer off (IL2NATIVE_NO_IMMORTAL_COUNTS, _GROUPS and
-            // _THREADS =1) none is)
+            // immortal-instance ones (Memory/ImmortalInstances.cs))
             foreach (var iml in lines.Where(l => l.StartsWith("// immortal-instances: ")))
                 foreach (var tn in iml[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
                 {
                     var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                    bool wantImm = Il2Native.IL.Memory.ImmortalInstances.AnyOn, said = t != null && info.Escape != null && info.Escape.ImmortalInstanceType(t);
-                    c.True($"{name}: {tn} is {(wantImm ? "" : "not ")}an immortal-instance class (the compiler says {(t == null ? "no such type" : said ? "it is" : "it is not")})", t != null && said == wantImm);
+                    bool said = t != null && info.Escape != null && info.Escape.ImmortalInstanceType(t);
+                    c.True($"{name}: {tn} is an immortal-instance class (the compiler says {(t == null ? "no such type" : said ? "it is" : "it is not")})", t != null && said);
                 }
             // ("// atomic-counts: System.RuntimeType.Make, ...": methods of any module's types, by namespace, type and name, every
             // overload, whose counts are all atomic in the threaded build: no value, variable or replaced slot value of theirs is taken
@@ -476,7 +475,7 @@ static class EndToEnd
                 }
             // ("// no-immortal-counts: System.RuntimeType.Make, ...": methods, by namespace, type and name, every overload, in whose lowering
             // no count is of a value whose exact types are all immortal-instance classes (Memory/ImmortalInstances.cs consumer (a): the plan's
-            // Retain/Release nodes and lowering's own counts alike); with IL2NATIVE_NO_IMMORTAL_COUNTS=1 alone some is, which shows the check sees them; with every consumer off no class is one, so none)
+            // Retain/Release nodes and lowering's own counts alike).
             foreach (var nl in lines.Where(l => l.StartsWith("// no-immortal-counts: ")))
                 foreach (var mn in nl[23..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
                 {
@@ -484,8 +483,8 @@ static class EndToEnd
                     string tn = mn[..dot], mname = mn[(dot + 1)..];
                     var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
                     var ms = t?.GetMethods().Where(x => x.GetName() == mname).ToList() ?? [];
-                    bool wantNone = Il2Native.IL.Memory.ImmortalInstances.CountsOn || !Il2Native.IL.Memory.ImmortalInstances.AnyOn, some = info.Escape != null && ms.Any(info.Escape.ImmortalCountIn);
-                    c.True($"{name}: {mn} has {(wantNone ? "no" : "some")} count of an immortal instance (lowering says {(ms.Count == 0 ? "no such method" : info.Escape == null ? "no record" : some ? "some" : "none")})", ms.Count > 0 && info.Escape != null && some != wantNone);
+                    bool some = info.Escape != null && ms.Any(info.Escape.ImmortalCountIn);
+                    c.True($"{name}: {mn} has no count of an immortal instance (lowering says {(ms.Count == 0 ? "no such method" : info.Escape == null ? "no record" : some ? "some" : "none")})", ms.Count > 0 && info.Escape != null && !some);
                 }
             // ("// worker-runs: System.RuntimeType.get_TypeId, ...": methods, by namespace, type and name, every overload, that the
             // analysis takes for a worker's to run: a call lowering makes for a worker's method, Memory/LoweringCalls.cs and the late

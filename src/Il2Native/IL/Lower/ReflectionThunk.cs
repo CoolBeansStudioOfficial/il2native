@@ -280,7 +280,7 @@ sealed class ReflectionThunk : ILStubMethod
         c.Emit(ILOpcode.newobj, e.NewToken(ctor));
         // (an immortal-instance class's object is made immortal before anything sees it, as its own sites make theirs (shape B,
         // Memory/ImmortalInstances.cs); a constructor that throws never gets here, and its object is released by the throw)
-        if (Il2Native.IL.Memory.ImmortalInstances.AnyOn && Il2Native.IL.Memory.ImmortalInstances.Marked(t))
+        if (Il2Native.IL.Memory.ImmortalInstances.Marked(t))
         {
             var sys = (EcmaModule)t.Context.SystemModule!;
             c.Emit(ILOpcode.dup);
