@@ -95,15 +95,12 @@ public sealed partial class ProgramSolution
             BodyOwners BodyFacts() => _bodyOwners ??= G.Owners.Body(new PlanContext(M, B, G.S, Variant.Entry));
 
             /// <summary>The detached cases (Container, Construction, Parameter, Isolated): the old Fresh, Construction,
-            /// FreshParameter and Iso, from the body's fresh flow, with their switches (IL2NATIVE_NO_FRESH_STORES,
-            /// IL2NATIVE_NO_ISO_STORES, IL2NATIVE_NO_CONSTRUCTION_EDGES, IL2NATIVE_NO_FRESH_PARAMS) and break twins
-            /// (IL2NATIVE_FRESH_BREAK, IL2NATIVE_ISO_BREAK).</summary>
+            /// FreshParameter and Iso, from the body's fresh flow.</summary>
             OwnedBy OwnedDetached(Site s, Node? bo, Node? v, Node? self, Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite)
             {
                 OwnedBy Of(Node c) => c == self ? OwnedBy.Construction : c.Op == Opc.Arg ? OwnedBy.Parameter : OwnedBy.Container;
-                if (Groups.FreshBreak && bo != null) return Of(bo);
-                if (bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var cf) && cf.Fresh && !Groups.NoFresh && v != bo) return Of(bo);
-                if (v != null && v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && (vf.Empty || Groups.IsoBreak) && !Groups.NoIso)
+                if (bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var cf) && cf.Fresh && v != bo) return Of(bo);
+                if (v != null && v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && vf.Empty)
                     return OwnedBy.Isolated;
                 return OwnedBy.None;
             }
@@ -112,7 +109,7 @@ public sealed partial class ProgramSolution
             /// proven otherwise.</summary>
             OwnedBy OwnedSteps(Site s, Node? bo, Node? v, Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite)
             {
-                if (s_noOwnedStores || Groups.NoChainProofs || s.Shape != Shape.Direct || bo == null || v == null || v == bo || v.Kind != VK.Ref || bo.Kind != VK.Ref) return OwnedBy.None;
+                if (s_noOwnedStores || s.Shape != Shape.Direct || bo == null || v == null || v == bo || v.Kind != VK.Ref || bo.Kind != VK.Ref) return OwnedBy.None;
                 if (s.N.Op is not (Opc.StFld or Opc.StElem)) return OwnedBy.None;
                 // (the ownership facts' cases shape the encoded module only: its round alone solves them, as Moves' takes are
                 // made in it alone. An earlier round's groups prove its stores by the other cases; the owners' whole-program

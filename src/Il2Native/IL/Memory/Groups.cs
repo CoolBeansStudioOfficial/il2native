@@ -33,62 +33,12 @@ namespace Il2Native.IL.Memory;
 /// unproven. Lowering's own stores are delegate creation (a fresh delegate) and MemberwiseClone (a fresh copy). A store
 /// in a method the solution does not cover (a late import) is not seen: <see cref="GroupFacts.Late"/> counts the
 /// queries for one, and their kind is the conservative Link or LinkAt.</para>
-/// <para>Switches (SPEC 7: each rule has one and a test, IL tests' GroupChecks): IL2NATIVE_NO_GROUPS (no analysis:
-/// lowering's default), IL2NATIVE_NO_CHAIN_PROOFS (all of (c) and (d) and the construction-only edges),
-/// IL2NATIVE_NO_DOWN_STORES (c), IL2NATIVE_NO_FRESH_STORES and IL2NATIVE_NO_ISO_STORES (d),
-/// IL2NATIVE_NO_CONSTRUCTION_EDGES (<c>this</c> in its constructor), IL2NATIVE_NO_OWNED_ARRAYS, IL2NATIVE_NO_TYPESET_HUBS
-/// (a hub holds its declared type's cone, not the solved set). Each proof has a *_BREAK twin that breaks it on
-/// purpose: IL2NATIVE_DOWN_BREAK, IL2NATIVE_FRESH_BREAK, IL2NATIVE_ISO_BREAK. IL2NATIVE_GROUPS_TRACE=1 reports sizes,
-/// coverage and time; =2 also lists the components and why each is capable; IL2NATIVE_GROUPS_DUMP=file appends every
-/// store site's kind and reason, sorted (two builds must give the same file).</para></summary>
+/// <para>Diagnostics: IL2NATIVE_GROUPS_TRACE=1 reports sizes, coverage and time; =2 also lists the components and why each
+/// is capable; IL2NATIVE_GROUPS_DUMP=file appends every store site's kind and reason, sorted (two builds must give the
+/// same file).</para></summary>
 public static class Groups
 {
-    static bool Flag(string n) => Environment.GetEnvironmentVariable(n) == "1";
-    public static readonly bool Off = Flag("IL2NATIVE_NO_GROUPS");
     public static readonly string? Trace = Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_TRACE") is { Length: > 0 } t ? t : null;
-    public static readonly bool NoChainProofs = Flag("IL2NATIVE_NO_CHAIN_PROOFS");
-    public static readonly bool NoDown = NoChainProofs || Flag("IL2NATIVE_NO_DOWN_STORES");
-    public static readonly bool NoFresh = NoChainProofs || Flag("IL2NATIVE_NO_FRESH_STORES");
-    public static readonly bool NoIso = NoChainProofs || Flag("IL2NATIVE_NO_ISO_STORES");
-    public static readonly bool NoConstruction = NoChainProofs || Flag("IL2NATIVE_NO_CONSTRUCTION_EDGES");
-    public static readonly bool NoOwnedArrays = Flag("IL2NATIVE_NO_OWNED_ARRAYS");
-    /// <summary>IL2NATIVE_OWNED_ARRAYS_BREAK=1 seals every candidate field, evidence against it ignored (f978 leaks).</summary>
-    public static readonly bool OwnedArraysBreak = Flag("IL2NATIVE_OWNED_ARRAYS_BREAK");
-    public static readonly bool NoTypeSetHubs = Flag("IL2NATIVE_NO_TYPESET_HUBS");
-    /// <summary>IL2NATIVE_TYPESET_HUBS_BREAK=1 takes every solved slot as holding nothing (f980 leaks).</summary>
-    public static readonly bool TypeSetHubsBreak = Flag("IL2NATIVE_TYPESET_HUBS_BREAK");
-    /// <summary>site hubs per holder (GroupFacts.FieldHubs): IL2NATIVE_NO_SITE_HOLDERS=1 off, IL2NATIVE_SITE_HOLDERS_BREAK=1 the negative twin.</summary>
-    public static readonly bool NoSiteHolders = Flag("IL2NATIVE_NO_SITE_HOLDERS"), SiteHoldersBreak = Flag("IL2NATIVE_SITE_HOLDERS_BREAK");
-    /// <summary>setter sites (GroupFacts.SetterStores): IL2NATIVE_NO_SETTER_SITES=1 off, IL2NATIVE_SETTER_SITES_BREAK=1 the negative twin.</summary>
-    public static readonly bool NoSetterSites = Flag("IL2NATIVE_NO_SETTER_SITES"), SetterSitesBreak = Flag("IL2NATIVE_SETTER_SITES_BREAK");
-    public static readonly bool NoPersistent = Flag("IL2NATIVE_NO_PERSISTENT");
-    /// <summary>IL2NATIVE_PERSISTENT_BREAK=1 takes every static's value as persistent, readonly or not (f979 leaks).</summary>
-    public static readonly bool PersistentBreak = Flag("IL2NATIVE_PERSISTENT_BREAK");
-    /// <summary>IL2NATIVE_NO_PARTS=1: no part pair (parent pointers are counted and close their cycles as any store).</summary>
-    public static readonly bool NoParts = NoChainProofs || Flag("IL2NATIVE_NO_PARTS");
-    /// <summary>IL2NATIVE_PARTS_BREAK=1 takes a pair whose parts stay on a cycle too (the part encoding of counts on an arena member).</summary>
-    public static readonly bool PartsBreak = Flag("IL2NATIVE_PARTS_BREAK");
-    /// <summary>IL2NATIVE_NO_PART_LISTS=1: no part list (a parent pointer whose children are held in a List stays a group's).</summary>
-    public static readonly bool NoPartLists = NoParts || Flag("IL2NATIVE_NO_PART_LISTS");
-    /// <summary>IL2NATIVE_PART_LISTS_BREAK=1 takes a list whose U store is not shown to come before the Add (the leak that
-    /// follows is what GroupChecks and c207 see).</summary>
-    public static readonly bool PartListsBreak = Flag("IL2NATIVE_PART_LISTS_BREAK");
-    public static readonly bool NoReversal = NoChainProofs || Flag("IL2NATIVE_NO_REVERSAL");
-    /// <summary>IL2NATIVE_REVERSAL_BREAK=1 takes every store of a loop-carried value into a loop-carried container as a reversal.</summary>
-    public static readonly bool ReversalBreak = Flag("IL2NATIVE_REVERSAL_BREAK");
-    public static readonly bool NoFreshReturns = Flag("IL2NATIVE_NO_FRESH_RETURNS");
-    /// <summary>IL2NATIVE_FRESH_RETURNS_BREAK=1 takes every call that returns an object as fresh-returning (f975 leaks).</summary>
-    public static readonly bool FreshReturnsBreak = Flag("IL2NATIVE_FRESH_RETURNS_BREAK");
-    public static readonly bool NoFreshParams = Flag("IL2NATIVE_NO_FRESH_PARAMS");
-    /// <summary>IL2NATIVE_FRESH_PARAMS_BREAK=1 takes every object parameter as given fresh (f976 leaks).</summary>
-    public static readonly bool FreshParamsBreak = Flag("IL2NATIVE_FRESH_PARAMS_BREAK");
-    /// <summary>IL2NATIVE_NO_STATIC_KEEPS=1: a static method's first argument is let out by any call (KeepsArg0 only for instance methods).</summary>
-    public static readonly bool NoStaticKeeps = Flag("IL2NATIVE_NO_STATIC_KEEPS");
-    /// <summary>IL2NATIVE_STATIC_KEEPS_BREAK=1 takes every static method as keeping its first object argument in, body unread (f977 leaks).</summary>
-    public static readonly bool StaticKeepsBreak = Flag("IL2NATIVE_STATIC_KEEPS_BREAK");
-    public static readonly bool DownBreak = Flag("IL2NATIVE_DOWN_BREAK");
-    public static readonly bool FreshBreak = Flag("IL2NATIVE_FRESH_BREAK");
-    public static readonly bool IsoBreak = Flag("IL2NATIVE_ISO_BREAK");
 
     /// <summary>The program's groups (null: not computed: the type sets were not solved this round, or switched off).</summary>
     public static GroupFacts? Of(ProgramSolution sol) => sol.GroupFacts;
@@ -222,10 +172,6 @@ public sealed partial class ProgramSolution
 
     /// <summary>The cycle groups (Groups.cs), once computed for this solve.</summary>
     public GroupFacts? GroupFacts { get; private set; }
-    /// <summary>IL2NATIVE_NO_MOVE_ROLES=1: the runtime's item moves (Rt.MoveRange, MoveRotated, GrowInto) let a fresh array out, as before.</summary>
-    static readonly bool s_noMoveRoles = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MOVE_ROLES") == "1";
-    /// <summary>IL2NATIVE_NO_HOLDS_CALLS=1: FreshBelow ignores the calls that fill its fresh value (unsound, as before: c230).</summary>
-    static readonly bool s_noHoldsCalls = Environment.GetEnvironmentVariable("IL2NATIVE_NO_HOLDS_CALLS") == "1";
 
     // ------------------------------------------------------------------ the type sets' side (TypeSets.cs's state)
 
@@ -289,7 +235,7 @@ public sealed partial class ProgramSolution
         // (the solution is frozen when the solve ends and lowering reads it on several threads: the whole-program
         // reflection flag is computed here, never on first read during lowering)
         _ = ReflectionSetsFields;
-        if (Groups.Off || !TypeSetsSolved) return;
+        if (!TypeSetsSolved) return;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var g = new GroupBuilder(this);
         GroupFacts = g.Run();
@@ -391,22 +337,19 @@ public sealed partial class ProgramSolution
         }
 
         /// <summary>What a reference slot of key k and declared type holds: its solved set, else (Top) the cone.</summary>
-        static readonly bool s_noDeclaredFilter = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DECLARED_FILTER") == "1";
         int TargetsNode(MemKey k, TypeDesc declared)
         {
             // (the set as the declared type admits it: a field's key is its typical definition's, shared by every
             // instantiation, so Entry<string, string>'s key held what every dictionary's keys hold. A slot holds only what
-            // its type admits, as the reads' filter has it; IL2NATIVE_NO_DECLARED_FILTER=1: the set as it is)
-            if (!Groups.NoTypeSetHubs && S.HoldsIds(k) is { } ids)
+            // its type admits, as the reads' filter has it)
+            if (S.HoldsIds(k) is { } ids)
             {
-                if (Groups.TypeSetHubsBreak) return SetNode(S.Pool.Of(Array.Empty<int>()));
-                if (s_noDeclaredFilter) return SetNode(ids);
                 var cone = new HashSet<int>(ConeIds(declared));
                 return SetNode(S.Pool.Of(ids.Items.ToArray().Where(x => InCone(cone, x))));
             }
             // (unknown but LeafTop, a box of a leaf value type: only the leaf types the slot admits, none of which has an edge out;
             // Memory/LeafTop.cs)
-            if (!Groups.NoTypeSetHubs && S.KeyLeafTop(k)) return SetNode(LeafCone(declared));   // leaf-top: no edge out of it
+            if (S.KeyLeafTop(k)) return SetNode(LeafCone(declared));   // leaf-top: no edge out of it
             return ConeNode(declared);
         }
 
@@ -530,8 +473,8 @@ public sealed partial class ProgramSolution
                     int target = Il2Native.IL.Ir.Kinds.IsStruct(e) ? StructNode(e) : md ? ConeNode(e) : TargetsNode(MemKey.Elem(e), e);
                     // (a delegate type's array: the invocation lists Delegate.NewList makes hold delegates of exactly that type, Combine and
                     // Remove throw for any other; a variant delegate stored in such an array by other code is a store the analysis misses,
-                    // a cycle through it is not collected: IL2NATIVE_NO_EXACT_LISTS=1 keeps the type's whole cone)
-                    if (!md && e.IsDelegate && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2NATIVE_NO_EXACT_LISTS") != "1")
+                    // a cycle through it is not collected)
+                    if (!md && e.IsDelegate && S.DelegateModelOn)
                     {
                         int ei = Array.IndexOf(_all, e);
                         if (ei >= 0) target = SetNode(S.Pool.Of(ei));
@@ -558,8 +501,8 @@ public sealed partial class ProgramSolution
                     {
                         if (!Counted(f.FieldType)) continue;
                         // (a delegate's target is its own type's hub: the targets its creation sites pass, not those of every delegate
-                        // type; IL2NATIVE_NO_DELEGATE_MODEL=1: one hub for all, as before)
-                        if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_TARGET") != "1" && !DelegateFieldUnplaced(f) && S.DelegateTargetSet(t) is { } dts)
+                        // type)
+                        if (t.IsDelegate && f.GetName() == "_target" && f.OwningType is MetadataType { } dto && dto.GetNamespace() == "System" && dto.GetName() is "Delegate" or "MulticastDelegate" && !DelegateFieldUnplaced(f) && S.DelegateTargetSet(t) is { } dts)
                         {
                             var dh = NewHub(HubKind.Field, "delegate target of " + StableKey.Of(t), SetNode(dts));
                             dh.Field = f; dh.Type = f.FieldType; dh.DelegateType = t;
@@ -589,7 +532,7 @@ public sealed partial class ProgramSolution
                             Edge(i, nh.Node);
                             continue;
                         }
-                        if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_LIST") != "1" && ListArrayIndex(t) is int listIndex && listIndex >= 0)
+                        if (t.IsDelegate && f.GetName() == "_list" && f.OwningType is MetadataType { } dlo && dlo.GetNamespace() == "System" && dlo.GetName() is "Delegate" or "MulticastDelegate" && S.DelegateModelOn && ListArrayIndex(t) is int listIndex && listIndex >= 0)
                         {
                             var lh = NewHub(HubKind.Field, "delegate list of " + StableKey.Of(t), SetNode(S.Pool.Of(listIndex)));
                             lh.Field = f; lh.Type = f.FieldType; lh.DelegateType = t;
@@ -632,7 +575,6 @@ public sealed partial class ProgramSolution
         }
 
         /// <summary>The index of the array type D[] of a delegate type (its invocation lists, Delegate.NewList), or -1.</summary>
-        static readonly bool s_noListFacts = Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_LIST_FACTS") == "1";
         HashSet<TypeDesc>? _listReceivers;
         bool _listReceiversDone;
 
@@ -640,10 +582,10 @@ public sealed partial class ProgramSolution
         /// Delegate.WithList, as `d._list = list` into a delegate it has just made of its receiver's exact type (Delegate.Mono.cs),
         /// and d is not among the exact types of WithList's receiver. False (the list hub as before) when the delegate model is
         /// off, a store through an address or a raw reference store may have written the field (KeyWrittenThrough), reflection
-        /// can set it, or ListReceivers cannot say. IL2NATIVE_NO_DELEGATE_LIST_FACTS=1: never.</summary>
+        /// can set it, or ListReceivers cannot say.</summary>
         bool DelegateListNeverSet(TypeDesc d, FieldDesc list)
         {
-            if (s_noListFacts || !S.DelegateModelOn) return false;
+            if (!S.DelegateModelOn) return false;
             if (DelegateFieldUnplaced(list)) return false;
             return ListReceivers(list) is { } r && !r.Contains(d);
         }
@@ -793,12 +735,10 @@ public sealed partial class ProgramSolution
             // of the receiver names them where the static type names every subclass: a setter on a base class stored for one
             // subclass no longer closes the other's hub, and no longer makes the site a store of the other's group. An unknown
             // or empty set (not solved, Top, or a body the solve did not reach) keeps the static answer.
-            // IL2NATIVE_NO_SITE_HOLDERS=1: the static answer. IL2NATIVE_SITE_HOLDERS_BREAK=1: the hubs of the holders the receiver
-            // cannot be instead, the negative tests' missed closing)
-            if (Groups.NoSiteHolders || m == null || receiver == null || r.Length < 2 || S.ExactTypes(m, receiver) is not { } exact) return r;
+            if (m == null || receiver == null || r.Length < 2 || S.ExactTypes(m, receiver) is not { } exact) return r;
             var ex = exact.ToHashSet();
             if (ex.Count == 0) return r;
-            var narrowed = r.Where(x => x.DelegateType == null || ex.Contains(x.DelegateType) != Groups.SiteHoldersBreak).ToArray();
+            var narrowed = r.Where(x => x.DelegateType == null || ex.Contains(x.DelegateType)).ToArray();
             if (narrowed.Length < r.Length) System.Threading.Interlocked.Increment(ref _siteHolderNarrowed);
             return narrowed;
         }
@@ -809,8 +749,7 @@ public sealed partial class ProgramSolution
         /// sets already apply at the calls), when the groups may prove them at the calls instead of in the body: the method is no
         /// virtual one (its calls are direct calls and newobj, which the scan sees), nothing outside the IR calls it, and its body
         /// does nothing but those stores: `this` and the parameters are used by them alone, besides a constructor's call of
-        /// object's. Then the state at each call is the state at the store, so a call's proof is the store's. Null otherwise.
-        /// IL2NATIVE_NO_SETTER_SITES=1: none.</summary>
+        /// object's. Then the state at each call is the state at the store, so a call's proof is the store's. Null otherwise.</summary>
         /// <summary>The sites grouped by a name, most first ("name count", joined by ", "): ties by name when byName, else
         /// in first-seen order; at most take groups.</summary>
         static string Counts(List<Site> sites, Func<Site, string> key, bool byName, int take)
@@ -839,7 +778,7 @@ public sealed partial class ProgramSolution
 
         (FieldDesc F, int P)[]? ComputeSetterStores(MethodDesc m)
         {
-            if (Groups.NoSetterSites || m.Signature.IsStatic || m.IsVirtual || m.OwningType.IsValueType || !S.ParamStoresAtCalls(m) || S.HeldBody(m) is not { } body) return null;
+            if (m.Signature.IsStatic || m.IsVirtual || m.OwningType.IsValueType || !S.ParamStoresAtCalls(m) || S.HeldBody(m) is not { } body) return null;
             var stores = S.ParamStoresOf(m);
             if (stores.Length == 0) return null;
             foreach (var b in body.Blocks)
@@ -1082,7 +1021,6 @@ public sealed partial class ProgramSolution
         /// elements were all stored while fresh (no store into them closes a cycle), instead of the array type's node.</summary>
         void SealOwnedArrays()
         {
-            if (Groups.NoOwnedArrays) return;
             foreach (var (f, h) in _fieldHubs)
             {
                 if (!IsOwnedCandidate(f)) continue;
@@ -1100,7 +1038,7 @@ public sealed partial class ProgramSolution
             }
             foreach (var (f, h) in _fieldHubs.OrderBy(e => e.Value.Node))
             {
-                if (!IsOwnedCandidate(f) || !Groups.OwnedArraysBreak && _ownedBad.TryGetValue(f, out var why) && why != null) continue;
+                if (!IsOwnedCandidate(f) || _ownedBad.TryGetValue(f, out var why) && why != null) continue;
                 var at = (ArrayType)f.FieldType;
                 // (hub F -> its own arrays -> their elements, through a hub no store closes)
                 int own = NewNode();
@@ -1171,7 +1109,6 @@ public sealed partial class ProgramSolution
         /// its constructors store into their own new object before letting it out closes no cycle.</summary>
         internal bool EntryFresh(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
         {
-            if (Groups.NoConstruction || Groups.NoFresh) return false;
             if (_entryFresh.TryGetValue(c, out bool r)) return r;
             _entryFresh[c] = false;
             r = c.IsConstructor && !c.Signature.IsStatic && c.OwningType is DefType { IsValueType: false } dt && !dt.IsString && !dt.IsDelegate && c.OwningType is not ArrayType;
@@ -1307,8 +1244,7 @@ public sealed partial class ProgramSolution
             if (_keepsArg0.TryGetValue(m, out bool r)) return r;
             _keepsArg0[m] = false;
             r = false;
-            if (Groups.StaticKeepsBreak && m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) return _keepsArg0[m] = true;
-            if ((m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic || !Groups.NoStaticKeeps && m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
+            if ((m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic || m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
             {
                 r = true;
                 foreach (var b in body.Blocks)
@@ -1415,7 +1351,7 @@ public sealed partial class ProgramSolution
                                 foreach (var h in o.Hubs) h.AddressEscaped = true;
                     }
                 Prove();
-                if (!Groups.NoOwnedArrays) OwnedArrays();
+                OwnedArrays();
             }
 
             /// <summary>(setter sites) A direct call or newobj of a plain setter: a site for each of its parameter stores, with
@@ -1607,7 +1543,7 @@ public sealed partial class ProgramSolution
                 var inPhi = new HashSet<Node>();
                 foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
                 Node? self = null;
-                if (!Groups.NoFresh && G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                if (G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
                 var entry = EntrySet(inPhi, self);
                 foreach (var (_, bo, v) in _local)
                 {
@@ -1616,7 +1552,7 @@ public sealed partial class ProgramSolution
                 }
                 tracked.UnionWith(entry);
                 Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite = null;
-                if (tracked.Count > 0 && !(Groups.NoFresh && Groups.NoIso))
+                if (tracked.Count > 0)
                 {
                     if ((long)B.Blocks.Count * tracked.Count > 20_000) G._skippedBodies++;
                     else atSite = Flow(tracked, entry);
@@ -1634,10 +1570,7 @@ public sealed partial class ProgramSolution
                     // (setter sites: a plain setter constructor's store into the object its newobj makes, before anything else
                     // can see that object (the body does nothing else but object's constructor): the construction's own store, an Owned
                     // store by construction)
-                    if (s.Call && s.N.Op == Opc.NewObj && bo == s.N && !Groups.NoFresh) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
-                    // (IL2NATIVE_SETTER_SITES_BREAK=1: every setter call taken as proven, so a setter's cycles close nothing: the negative tests'
-                    // leak)
-                    if (s.Call && Groups.SetterSitesBreak) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
+                    if (s.Call && s.N.Op == Opc.NewObj && bo == s.N) { s.Reason = StoreReason.Owned; s.Owned = OwnedBy.Construction; continue; }
                     // (the limit: a solve-placed store has no base, so a detached value stored into its own
                     // field or element through the ref (x.f = x) is a self-cycle nothing excludes: the Owned proofs (detached, and the
                     // steps below) count only when the value can't be one of the containers. Null and Persistent stay; FreshBelow, Down
@@ -1646,13 +1579,13 @@ public sealed partial class ProgramSolution
                     // (the Owned store's detached cases, Memory/OwnedStores.cs: the container, then an isolated value)
                     if (ownedOk && OwnedDetached(s, bo, v, self, atSite) is var by and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by; continue; }
                     if (v == null) continue;
-                    if (!Groups.NoPersistent && PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
-                    if (bo != null && s.N.Op == Opc.StFld && v.Kind == VK.Ref && !Groups.NoReversal && IsReversal(s, bo, v)) { s.Reason = StoreReason.Reversal; continue; }
-                    if (bo != null && !Groups.NoDown && v.Kind == VK.Ref)
+                    if (PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
+                    if (bo != null && s.N.Op == Opc.StFld && v.Kind == VK.Ref && IsReversal(s, bo, v)) { s.Reason = StoreReason.Reversal; continue; }
+                    if (bo != null && v.Kind == VK.Ref)
                     {
                         int budget = 64;
                         int d = Steps(v, bo, new HashSet<Node>(), ref budget);
-                        if (d >= 1 && d < Inf || Groups.DownBreak) { s.Reason = StoreReason.Down; continue; }
+                        if (d >= 1 && d < Inf) { s.Reason = StoreReason.Down; continue; }
                         // (a fresh value that holds only what was read out of the container: it goes just below it)
                         if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var bf) && bf.Fresh && HoldsOnlyBelow(v, bo)) { s.Reason = StoreReason.FreshBelow; continue; }
                     }
@@ -1672,7 +1605,6 @@ public sealed partial class ProgramSolution
             bool IsReversal(Site s, Node n, Node prev)
             {
                 var st = s.N;
-                if (Groups.ReversalBreak && n.Op == Opc.Phi && prev.Op == Opc.Phi) return true;
                 if (st.X is not FieldDesc f || s.Hubs.Length != 1 || n.Op != Opc.Phi || prev.Op != Opc.Phi || n.Block != prev.Block) return Why(1);
                 var h = n.Block; var blk = st.Block;
                 if (h.Preds.Count != 2 || n.A.Length != 2 || prev.A.Length != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return Why(2);
@@ -1704,9 +1636,8 @@ public sealed partial class ProgramSolution
             {
                 var r = new HashSet<Node>();
                 if (self != null) r.Add(self);
-                if (Groups.NoFresh || Groups.NoFreshParams) return r;
                 foreach (var a in B.Args)
-                    if (a.Kind == VK.Ref && a != self && !inPhi.Contains(a) && !(a.I == 0 && M.IsConstructor) && (Groups.FreshParamsBreak || G.ArgFresh(M, (int)a.I, _calls))) r.Add(a);
+                    if (a.Kind == VK.Ref && a != self && !inPhi.Contains(a) && !(a.I == 0 && M.IsConstructor) && G.ArgFresh(M, (int)a.I, _calls)) r.Add(a);
                 return r;
             }
 
@@ -1717,7 +1648,7 @@ public sealed partial class ProgramSolution
                 var inPhi = new HashSet<Node>();
                 foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
                 Node? self = null;
-                if (!Groups.NoFresh && G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                if (G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
                 var entry = EntrySet(inPhi, self);
                 var tracked = new HashSet<Node>(entry);
                 foreach (var bl in B.Blocks) foreach (var n in bl.Code) if (Trackable(n)) tracked.Add(n);
@@ -1727,7 +1658,7 @@ public sealed partial class ProgramSolution
 
             bool Trackable(Node n) => n.Op switch
             {
-                Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && !Groups.NoFreshReturns && (Groups.FreshReturnsBreak || (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls)))),
+                Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
                 Opc.NewArr => true,
                 // (a box of __UniversalCanon may be the argument's own object, not a fresh one)
@@ -1872,7 +1803,7 @@ public sealed partial class ProgramSolution
                                 // (Array.Copy reads its source and stores into its destination: it keeps both in)
                                 if (role == 2) st[o] = false;
                                 continue;
-                            case Opc.Call when !s_noMoveRoles && n.X is MethodDesc mc && MoveRole(mc, j) is int mrole && mrole > 0 && (mrole != 2 || !IsGrowInto(mc) || GrowIntoReturns(n)):
+                            case Opc.Call when n.X is MethodDesc mc && MoveRole(mc, j) is int mrole && mrole > 0 && (mrole != 2 || !IsGrowInto(mc) || GrowIntoReturns(n)):
                                 // (the runtime's moves of a list's items, Rt.MoveRange, MoveRotated and GrowInto: as Array.Copy, the
                                 // destination filled; GrowInto also stores the destination into its container's slot, so its
                                 // destination stays in only when a call that did so returns at once)
@@ -1901,8 +1832,6 @@ public sealed partial class ProgramSolution
                 if (depth > 6) return false;
                 switch (v.Op)
                 {
-                    case Opc.LdSFld when Groups.PersistentBreak && v.X is FieldDesc { IsStatic: true }:
-                        return true;
                     case Opc.LdSFld when v.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic:
                         return G.S.Persistent(f);
                     case Opc.CastClass or Opc.IsInst when v.A.Length > 0:
@@ -2004,10 +1933,10 @@ public sealed partial class ProgramSolution
                 {
                     // (the uses that fill the object while the flow keeps it fresh: a call that keeps its object in may store
                     // anything into it; Array.Copy into it stores the source's elements, below x only when the source is x or
-                    // read out of it. IL2NATIVE_NO_HOLDS_CALLS=1: as before, unsound, c230)
-                    if (!s_noHoldsCalls && u.Op == Opc.Call && u.X is MethodDesc uc)
+                    // read out of it)
+                    if (u.Op == Opc.Call && u.X is MethodDesc uc)
                     {
-                        int mr = s_noMoveRoles ? 0 : MoveRole(uc, j);
+                        int mr = MoveRole(uc, j);
                         if (mr == 3) return false;
                         if (mr == 2)
                         {
@@ -2150,7 +2079,7 @@ public sealed partial class ProgramSolution
 
         static bool IsRef(Node n) => n.Kind == VK.Ptr && n.Type is ByRefType;
 
-        // ---- init-only delegate fields (IL2NATIVE_NO_DELEGATE_FIELD_TARGETS=1: the targets of every delegate of the field's type)
+        // ---- init-only delegate fields
         Dictionary<FieldDesc, List<(MethodDesc M, Node V)>>? _delegateFieldStores;
         Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>>? _delegateCallers;
         Dictionary<TypeDesc, int>? _allIds;
@@ -2182,7 +2111,6 @@ public sealed partial class ProgramSolution
         /// taken or reflection sets fields.</summary>
         IdSet? DelegateFieldTargets(FieldDesc f)
         {
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DELEGATE_FIELD_TARGETS") == "1") return null;
             EnsureDelegateFieldIndex();
             if (!_delegateFieldStores!.TryGetValue(f, out var stores) || stores.Count == 0) return null;
             // (every store through an address, placed ones too: the targets are known only when every write is an indexed store)
@@ -2251,7 +2179,7 @@ public sealed partial class ProgramSolution
                     Console.Error.WriteLine($"groups: key {StableKey.Of(kv.Key)}: " + (S.HoldsIds(FKey(kv.Key)) is { } ks ? ks.Items.Length + " types: " + string.Join(", ", ks.Items.ToArray().Take(8).Select(i => StableKey.Of(_all[i]))) : "Top"));
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_NO_DEPENDENT") == "1") return; // (measurement only: unsound)
             if (!ProgramState.Of(_all.Length > 0 ? _all[0].Context : null).DependentsSeen && !S.Methods.Items.Any(ProgramState.IsDependentSetter)) return;
-            if (Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEPENDENT_PAIRS") != "1" && AddDependentPairs()) return;
+            if (AddDependentPairs()) return;
             IdSet? values = IdSet.Empty;
             // (the targets: the types DependentHandle's constructor is given as the target, Rt.LinkDependent's second argument there; the
             // setter reads the target back from the slot the constructor filled. Null when a constructor's target is unknown: every type)
@@ -2292,7 +2220,7 @@ public sealed partial class ProgramSolution
             Close(h, "a dependent handle's value (held for its target)");
             // (each object can be a target: an edge from each type to the hub. An edge from the cone node, which points
             // to the types and from which no type points, left the hub unreached: a value that held its key, c200)
-            if (targets is { } tgs && Environment.GetEnvironmentVariable("IL2NATIVE_NO_DEPENDENT_TARGETS") != "1") foreach (int x in tgs.Items) Edge(x, h.Node);
+            if (targets is { } tgs) foreach (int x in tgs.Items) Edge(x, h.Node);
             else foreach (int x in ConeIds(obj0)) Edge(x, h.Node);
         }
 
@@ -2301,7 +2229,7 @@ public sealed partial class ProgramSolution
         /// ConditionalWeakTable (the sites' owners), the key types are the target argument of its constructor there and the values the
         /// dependent arguments of its constructor and setter; an unknown set is every type. False (the one hub as before) when a handle is
         /// made or set elsewhere, by a canonical (shared) instantiation, or when the runtime links a dependent anywhere but in
-        /// DependentHandle itself. IL2NATIVE_NO_DEPENDENT_PAIRS=1: the one hub.</summary>
+        /// DependentHandle itself.</summary>
         bool AddDependentPairs()
         {
             static bool IsHandle(TypeDesc t) => t is MetadataType { } h && h.GetName() == "DependentHandle" && h.GetNamespace() == "System.Runtime";
@@ -2344,7 +2272,7 @@ public sealed partial class ProgramSolution
             foreach (var (owner, (keys, values)) in groups)
             {
                 // (per key type, from the table's insertion sites, when every one is seen: InsertionPairs)
-                if (!s_noCwtSites && owner is MetadataType { ContainingType: MetadataType cwtDef } && owner.Instantiation.Length == cwtDef.Instantiation.Length
+                if (owner is MetadataType { ContainingType: MetadataType cwtDef } && owner.Instantiation.Length == cwtDef.Instantiation.Length
                     && owner.Context.GetInstantiatedType(cwtDef, owner.Instantiation) is MetadataType cwt && InsertionPairs(cwt) is { } pairs)
                 {
                     foreach (var (pk, pv) in pairs)
@@ -2367,10 +2295,6 @@ public sealed partial class ProgramSolution
             return true;
         }
 
-        /// <summary>IL2NATIVE_NO_CWT_SITES=1: one dependent hub per ConditionalWeakTable instantiation, its values those its
-        /// Container's handles are made with (AddDependentPairs as before).</summary>
-        static readonly bool s_noCwtSites = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CWT_SITES") == "1";
-
         /// <summary>A ConditionalWeakTable's dependents by key type: a value enters the table only through
         /// its insertion methods (Add, TryAdd, AddOrUpdate, GetOrAdd with a value: the value argument; GetOrAdd with a factory,
         /// GetValue, GetOrCreateValue: what the factory's call in the table's own method returns); Resize moves the handles it
@@ -2382,8 +2306,7 @@ public sealed partial class ProgramSolution
         /// the table or its Container is called from outside it other than these.</summary>
         // (the calls in held bodies whose callee's or caller's type is nested in a definition, by its outermost type, in body order:
         // InsertionPairs looks at no other call, and scanning every body once per table instantiation was most of its time on the
-        // self-compile. IL2NATIVE_NO_CWT_CALLS=1: every call of every body)
-        static readonly bool s_noCwtCalls = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CWT_CALLS") == "1";
+        // self-compile)
         Dictionary<TypeDesc, List<(MethodDesc, Node)>>? _callsNear;
 
         static TypeDesc? OuterDef(TypeDesc t)
@@ -2395,15 +2318,6 @@ public sealed partial class ProgramSolution
 
         IEnumerable<(MethodDesc, Node)> CallsNear(TypeDesc def)
         {
-            if (s_noCwtCalls)
-            {
-                foreach (var m in S.Methods.Items)
-                {
-                    if (S.HeldBody(m) is not { } body) continue;
-                    foreach (var b in body.Blocks) foreach (var n in b.Code) if (n.X is MethodDesc) yield return (m, n);
-                }
-                yield break;
-            }
             if (_callsNear == null)
             {
                 var near = new Dictionary<TypeDesc, List<(MethodDesc, Node)>>();
@@ -2726,7 +2640,6 @@ public sealed partial class ProgramSolution
 
         void DetectParts()
         {
-            if (Groups.NoParts) return;
             var tried = new HashSet<Hub>();
             for (bool again = true; again;)
             {
@@ -2757,7 +2670,7 @@ public sealed partial class ProgramSolution
                     // the owner makes its parts: every store of the slot is of null or of a fresh object (the part is held by one
                     // owner, as an exclusive part is; a slot many owners store the same object into, a list's head the nodes'
                     // `list`, is the other direction of a pair that is none: LinkedList's, whose nodes all refer to the list)
-                    if (!Groups.PartsBreak && _sites.Any(s => s.Hubs.Contains(d) && s.Reason != StoreReason.Null && !s.ValueFresh)) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part rejected: {StableKey.Of(slot)} is stored a value that is not fresh"); continue; }
+                    if (_sites.Any(s => s.Hubs.Contains(d) && s.Reason != StoreReason.Null && !s.ValueFresh)) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part rejected: {StableKey.Of(slot)} is stored a value that is not fresh"); continue; }
                     // the parts have no finalizer (a finalizer would read the Up field while its owner is being freed)
                     var parts = Enumerable.Range(0, N).Where(i => _all[i] is DefType { IsValueType: false } x && x.CanCastTo(pt)).ToList();
                     if (parts.Any(i => Il2Native.IL.Lower.IlCompiler.FinalizerOf(_all[i]) != null)) continue;
@@ -2768,7 +2681,7 @@ public sealed partial class ProgramSolution
                     _adj[u.Node].Clear();
                     _members.Clear(); _capable.Clear();
                     Components();
-                    bool free = Groups.PartsBreak || parts.All(i => _comp[i] < 0);
+                    bool free = parts.All(i => _comp[i] < 0);
                     if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part trial {StableKey.Of(slot)} <- {StableKey.Of(u.Field)}: parts {string.Join(",", parts.Select(i => StableKey.Of(_all[i]) + (_comp[i] < 0 ? "(no comp)" : _capable[_comp[i]] ? "(capable)" : "(not capable)")))}: {(free ? "taken" : "no")}");
                     if (!free)
                     {
@@ -2805,7 +2718,6 @@ public sealed partial class ProgramSolution
 
         void DetectPartLists()
         {
-            if (Groups.NoPartLists) return;
             var tried = new HashSet<Hub>();
             foreach (var u in _hubs.ToList())
             {
@@ -2854,11 +2766,11 @@ public sealed partial class ProgramSolution
                     if (!adds) continue;
                     if (el == null || !EntersWithOwner(m, n, el, slot, upField)) { addsOk = false; Why("an element added whose Up field is not shown to be the owner in " + StableKey.Of(m)); break; }
                 }
-                if (!addsOk && !Groups.PartListsBreak) continue;
+                if (!addsOk) continue;
                 bool storesOk = true;
                 foreach (var s in _sites)
                 {
-                    if (!s.Hubs.Contains(u) || s.Reason == StoreReason.Null || Groups.PartListsBreak) continue;
+                    if (!s.Hubs.Contains(u) || s.Reason == StoreReason.Null) continue;
                     if (AddFollows(s, slot, listType) || BuilderParam(s.M, upField, pt) >= 0 && IsBuilderStore(s.M, s.N, upField)) continue;
                     storesOk = false; Why("an Up store that is not followed by the Add and is no builder's in " + StableKey.Of(s.M)); break;
                 }
@@ -2880,7 +2792,7 @@ public sealed partial class ProgramSolution
                 _adj[cutHub.Node].Clear(); _adj[u.Node].Clear();
                 _members.Clear(); _capable.Clear();
                 Components();
-                bool free = Groups.PartListsBreak || must.All(i => _comp[i] < 0 || !_capable[_comp[i]]);
+                bool free = must.All(i => _comp[i] < 0 || !_capable[_comp[i]]);
                 if (Groups.Trace == "2") Console.Error.WriteLine($"groups: part list trial {StableKey.Of(slot)} <- {StableKey.Of(u.Field)}: {(free ? "taken" : "no: " + string.Join(",", must.Where(i => _comp[i] >= 0 && _capable[_comp[i]]).Select(i => StableKey.Of(_all[i]))))}");
                 if (!free)
                 {
@@ -2986,7 +2898,6 @@ public sealed partial class ProgramSolution
         /// <summary>The proofs, and what removing the up edges they prove would do to the components and the sites.</summary>
         void MeasureUp()
         {
-            if (Groups.NoChainProofs) return;
             var byHub = new Dictionary<Hub, List<Site>>();
             foreach (var s in _sites) foreach (var h in s.Hubs) { if (!byHub.TryGetValue(h, out var l)) byHub[h] = l = []; l.Add(s); }
             // (a) part slots: a class's reference field every store into which is of null or of a fresh object, whose
@@ -3735,9 +3646,8 @@ public sealed class GroupFactsAdapter : IGroupFacts
 
     /// <summary>A store into an Inside slot through its object: Fresh where the analysis proved the container fresh
     /// there (Rt.ArenaLinkFresh, a plain store while the container is plain), else Link (an isolated value's store
-    /// too: the general link at a cyclic site). IL2NATIVE_NO_FRESH_LINKS=1: always Link.</summary>
-    StoreKind Linked(MethodDesc m, Node n, StoreKind k) => k == StoreKind.Fresh && !s_noFreshLinks && _g.Knows(m, n) ? StoreKind.Fresh : StoreKind.Link;
-    static readonly bool s_noFreshLinks = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH_LINKS") == "1";
+    /// too: the general link at a cyclic site).</summary>
+    StoreKind Linked(MethodDesc m, Node n, StoreKind k) => k == StoreKind.Fresh && _g.Knows(m, n) ? StoreKind.Fresh : StoreKind.Link;
 
     readonly ConcurrentDictionary<TypeDesc, bool> _arrays = new();
 

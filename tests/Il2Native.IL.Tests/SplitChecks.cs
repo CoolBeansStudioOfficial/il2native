@@ -71,7 +71,6 @@ static class SplitChecks
     public static void Run(Checks c)
     {
         c.Section("split: the split check on a compiler-shaped program");
-        if (Groups.Off) { c.Info("IL2NATIVE_NO_GROUPS=1: skipped"); return; }
 
         // (side names)
         c.True("a side name matches its type and the type's instantiations and nested types", GroupSplit.NameMatches("T [a]P.Node", "]P.Node") && GroupSplit.NameMatches("T [a]P.Node`1<int>", "]P.Node") && GroupSplit.NameMatches("T [a]P.Node+Kind", "]P.Node"));

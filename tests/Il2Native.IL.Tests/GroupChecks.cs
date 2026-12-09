@@ -117,7 +117,6 @@ static class GroupChecks
     public static void Run(Checks c)
     {
         c.Section("groups: the type graph, cycle capability and store kinds");
-        if (Groups.Off) { c.Info("IL2NATIVE_NO_GROUPS=1: skipped"); return; }
         var lib = Build.CoreLib();
         var prog = Build.Program("groups", Source);
         var ctx = new IlContext();
