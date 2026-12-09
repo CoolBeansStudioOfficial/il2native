@@ -59,7 +59,9 @@ Vocabulary used below:
 8. **Parking.** If the gate still fails after 3 honest attempts, or the task is blocked, stop. Append a note to
    `tests/out/middle/parked.md`: the task id, what you tried, the exact failing output (first 40 lines), and what you
    think is needed. Leave your branch as it is. Do not commit broken code to it as "done". Then end.
-9. **Heavy runs.** One full-suite run at a time on the machine. Cap every compile's heap:
+9. **Run in the foreground.** Run every build and gate as a foreground command with a 10 minute timeout and wait for
+   it. Never start a command in the background. Never run the **full** gate: the orchestrator runs it.
+9a. **Heavy runs.** One full-suite run at a time on the machine. Cap every compile's heap:
    `DOTNET_GCHeapHardLimit=0x200000000`. Never run the self-compile unless the task says so.
 10. **Report in five lines or fewer**: task id, done or parked, the commit, the gate's result line, anything the
     next task must know.
@@ -73,7 +75,7 @@ All commands run from the repository root.
 | Gate | Command | Passes when |
 |---|---|---|
 | **build** | `dotnet build il2native.sln -c Release -v q -nologo` | 0 errors |
-| **quick** | `node tools/il-tests.mjs --modes shipped --suites default,cycles,threads f0 c0 t0` | no failure that is not in `tests/out/middle/baseline-fail.txt` |
+| **quick** | `node tools/il-tests.mjs --no-build --modes shipped f0 f1 c0 c1 t0 t1 r0 r5 dataflow solver needs reflect split import size borrows groups` | no failure that is not in `tests/out/middle/baseline-fail.txt` |
 | **full** | `node tools/il-tests.mjs --modes shipped,checked` | the same, over everything |
 | **numbers** | `node tools/middle-gate.mjs compare` (task ME-0.2 writes it) | no number worse than the baseline beyond its tolerance |
 | **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the one built before the task |
