@@ -261,9 +261,7 @@ public sealed partial class IlCompiler
                 foreach (var na in v.NamedArguments)
                 {
                     if (na.Kind == CustomAttributeNamedArgumentKind.Field) continue;
-                    MethodDesc? setter = null;
-                    for (TypeDesc? b = at; b != null && setter == null; b = b.BaseType) setter = b.GetMethods().FirstOrDefault(x => !x.Signature.IsStatic && x.Signature.Length == 1 && x.GetName() == "set_" + na.Name);
-                    if (setter != null) sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(setter), "type attribute's setter");
+                    if (AttributeNamedSetter(at, na.Name) is { } setter) sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(setter), "type attribute's setter");
                 }
             }
         }
@@ -335,6 +333,15 @@ public sealed partial class IlCompiler
                 sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(at), "assembly attribute");
                 // (AttributeFactory calls the constructor: FunctionFor(ctor))
                 sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(ctor), "assembly attribute's constructor");
+                // (AttributeFactory calls the setter of each named property after the constructor: FunctionFor(setter))
+                CustomAttributeValue<TypeDesc> v;
+                try { v = DecodeAttributeValue(m, ca, ctor); }
+                catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { continue; }
+                foreach (var na in v.NamedArguments)
+                {
+                    if (na.Kind == CustomAttributeNamedArgumentKind.Field || AttributeNamedSetter(at, na.Name) is not { } setter) continue;
+                    sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(setter), "assembly attribute's setter");
+                }
                 for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(b.MakeArrayType()), "assembly attribute's array");
                 if (usage != null) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(usage.MakeArrayType()), "assembly attribute's usage array");
             }
@@ -368,6 +375,15 @@ public sealed partial class IlCompiler
             }
         }
         return any;
+    }
+
+    /// <summary>The setter a named argument of an attribute of type <paramref name="t"/> calls: the instance setter "set_" + name with one
+    /// parameter, on the type or its nearest base that has it. Shared by AttributeFactory and the engine's declarations.</summary>
+    internal static MethodDesc? AttributeNamedSetter(TypeDesc t, string? name)
+    {
+        for (TypeDesc? b = t; b != null; b = b.BaseType)
+            if (b.GetMethods().FirstOrDefault(x => !x.Signature.IsStatic && x.Signature.Length == 1 && x.GetName() == "set_" + name) is { } setter) return setter;
+        return null;
     }
 
     /// <summary>A custom attribute's value: the library's decoder, or (it does not read an enum nested in a generic class) the blob read from
@@ -436,9 +452,7 @@ public sealed partial class IlCompiler
             }
             else
             {
-                MethodDesc? setter = null;
-                for (TypeDesc? b = t; b != null && setter == null; b = b.BaseType) setter = b.GetMethods().FirstOrDefault(x => !x.Signature.IsStatic && x.Signature.Length == 1 && x.GetName() == "set_" + na.Name);
-                if (setter == null) { ok = false; break; }
+                if (AttributeNamedSetter(t, na.Name) is not { } setter) { ok = false; break; }
                 e.Get(o);
                 ok = AttributeValue(e, setter.Signature[0], na.Value, na.Type);
                 // (an exception out of the setter is wrapped by the query: Meta.Attributes)
