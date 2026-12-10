@@ -329,3 +329,38 @@ You are working in the il2native repository. Read docs/MIDDLE-END-PLAN.md sectio
 task <ID> from section 4, and only that task. Work in the worktree you are given, on branch middle-end, and commit there. Follow the rules of section 2 exactly: do not redesign, do not weaken tests, park after three
 failed attempts. Finish with the five-line report of rule 10.
 ```
+
+## 7. Phase 1 as it is run (replaces ME-1.2 to ME-1.4 of section 4)
+
+State after ME-1.1 (commit b729d9ee): `IL2NATIVE_CLOSED=1` runs the closed path. The engine may still be resumed *before* lowering (the
+plan's keys and `ScanRoots`), lowering runs once, and anything lowering asks for that the engine did not mark fails the compile with a list.
+78 of the quick set's 157 programs compile this way with the same bytes as the old path.
+
+The gate is `node tools/middle-gate.mjs closed` (about 6 minutes). It prints `closed: N of 157 identical ... PASS|FAIL`, and writes
+`tests/out/middle/closed-groups.txt`: what lowering still asked for, grouped, most programs first, one example each
+(`program: node  <- asking method`). A group's text is `node kind | what (gen A < B < C)`: A, B, C are the compiler's own functions that
+asked, innermost first. With no `(gen ...)` a method's lowering asked: the example's `<-` names that method.
+
+### Task ME-1.4 (repeated; one group per run)
+
+1. Run the closed gate. Read `closed-groups.txt`. Skip the group `Late | late import` (it follows from the others) and every group whose
+   line is in `tests/out/middle/closed-skip.txt`. Take the first group left. If none is left, report status "finished".
+2. Find where the compiler asks: grep the innermost function name under `src/Il2Native/IL/Lower`. The ask is a call of `FunctionFor`,
+   `Constructed`, `CoreMethod`, `TryCoreMethod`, `VariantFor`, `DispatchFor` or `Require`. Work out which fact decides it: which types,
+   attributes, queries or methods the function loops over, and the condition.
+3. Make the engine mark the same nodes before lowering, in `src/Il2Native/IL/Lower/Dependencies.cs`:
+   - if the fact belongs to one node the engine already marks (a constructed type, a method, a reflected member): add to or extend that
+     node's case in `LoweringNeeds`, declaring through `sink` as the existing cases do (see the cases for `KeyNode` and the universal array);
+   - if the fact is a whole-program fact known after the solve: add roots in `ScanRoots` as its existing rules do.
+   The condition must be ONE function that both the generator and the declaration call. If the generator's condition is inline, move it
+   into a function and call it from both. Never copy the logic.
+4. Mark exactly what the generator will ask for. Never mark a constructed type the generator would not ask for: the module changes and
+   the gate reports "differs". A helper method (a `RuntimeHelperNode`) may be marked when unsure.
+5. Gates, all required: build; `node tools/middle-gate.mjs closed` ends in PASS, N is not lower than before, and the group's asks are
+   gone or at most half of what they were; `node tools/middle-gate.mjs bytes` ends in PASS (the old path is unchanged; never run
+   bytes-save); the quick gate of section 3.
+6. Commit: `ME-1.4: <the group, shortened> declared in the scan`. Report the group's full line in the report's `group` field.
+7. If it cannot be done in one attempt: change nothing, append the group's line (the text after "asks: ") to
+   `tests/out/middle/closed-skip.txt`, report "parked" with what you found (which fact decides the ask, and why the engine cannot know it).
+
+Not allowed: changing `tools/`, `tests/`, the `s_closed` code of `CompileDataflow`, or what the old path does.
