@@ -327,6 +327,14 @@ public sealed partial class IlCompiler
         return null;
     });
 
+    /// <summary>The IR test both the scan's declaration (ShapeNeeds) and lowering's floating remainder (FunctionLowering.Binary) use:
+    /// a float's Rem is Rt.FMod.</summary>
+    internal static bool IsFloatRem(Il2Native.IL.Ir.Node n) => n.Kind is Il2Native.IL.Ir.VK.F32 or Il2Native.IL.Ir.VK.F64 && (Il2Native.IL.Ir.BinOp)n.Sub == Il2Native.IL.Ir.BinOp.Rem;
+
+    /// <summary>The IR test both the scan's declaration (ShapeNeeds) and lowering's newobj of an array (FunctionLowering.NewObj, the MdArrayCtor
+    /// of a non-vector array) use: the constructor's owning type is an array type.</summary>
+    internal static bool IsMdArrayCtor(Il2Native.IL.Ir.Node n) => n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType: ArrayType };
+
     /// <summary>What an import's IR shape makes lowering ask for: the runtime
     /// helpers FunctionLowering and the rt.* parts call for its operations. Conservative where lowering's choice depends on a
     /// fact it reads later (a null or bounds check lowering may drop): declaring more costs size, never soundness.</summary>
@@ -358,6 +366,10 @@ public sealed partial class IlCompiler
                         if (n.Op == Il2Native.IL.Ir.Opc.StElem && n.A.Length > 2 && n.A[2].Kind == Il2Native.IL.Ir.VK.Ref) H("Il2Native.Runtime", "Rt", "StoreCheck", "stelem.ref");
                         if (n.Op == Il2Native.IL.Ir.Opc.LdElemA) H("System", "ThrowHelper", "ThrowArrayTypeMismatchException", "ldelema");
                         break;
+                    // (a floating remainder is C#'s fmod: FunctionLowering.Binary calls Rt.FMod for IsFloatRem nodes; closed path only)
+                    case Il2Native.IL.Ir.Opc.Bin when ClosedPath && IsFloatRem(n):
+                        H("Il2Native.Runtime", "Rt", "FMod", "float remainder");
+                        break;
                     case Il2Native.IL.Ir.Opc.Bin when n.Kind is Il2Native.IL.Ir.VK.I32 or Il2Native.IL.Ir.VK.I64 or Il2Native.IL.Ir.VK.Ptr:
                         if ((Il2Native.IL.Ir.BinOp)n.Sub is Il2Native.IL.Ir.BinOp.Div or Il2Native.IL.Ir.BinOp.DivUn or Il2Native.IL.Ir.BinOp.Rem or Il2Native.IL.Ir.BinOp.RemUn)
                         { H("Il2Native.Runtime", "ThrowHelpers", "DivideByZero", "rt.checked"); H("Il2Native.Runtime", "ThrowHelpers", "Overflow", "rt.checked"); }
@@ -377,6 +389,8 @@ public sealed partial class IlCompiler
                     case Il2Native.IL.Ir.Opc.NewObj or Il2Native.IL.Ir.Opc.Box:
                         H("Il2Native.Runtime", "Rt", "AllocObject", "allocation");
                         H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
+                        // (a multi-dimensional array's constructor: FunctionLowering.NewObj's MdArrayCtor, MdArrays.cs; the same test: IsMdArrayCtor)
+                        if (ClosedPath && IsMdArrayCtor(n)) H("Il2Native.Runtime", "Rt", "AllocArrayWithHeader", "a multi-dimensional array");
                         break;
                     case Il2Native.IL.Ir.Opc.TypeOf:
                         H("System", "Type", "FromId", "typeof");
@@ -793,6 +807,14 @@ public sealed partial class IlCompiler
                     Add(new RuntimeHelperNode(oac), "scanner: an async catch");
                     break;
                 }
+        // (a multi-dimensional array's constructor checks its total against the largest array: ThrowHelpers.OutOfMemory, MdArrays.cs MdArrayCtor,
+        // which lowering runs for each constructed array that is not a vector, so the same condition: a constructed non-vector array)
+        if (s_closed && HelperMethod("Il2Native.Runtime", "ThrowHelpers", "OutOfMemory") is { } oom && r.LiveNodes.Any(n => n is ConstructedNode { Type: ArrayType { IsSzArray: false } }))
+            Add(new RuntimeHelperNode(oom), "scanner: a multi-dimensional array's constructor");
+        // (a part list's Add, Insert, set_Item, RemoveAt, Clear and Remove, called from outside the list's type, takes Rt.PartListAttach and the
+        // detach helpers (FunctionLowering.cs PartListWrap, under Parts and the list's own methods; all four are declared under the same facts)
+        if (s_closed && Groups.AnyParts && Groups.PartListTypes.Any())
+            foreach (var name in s_partListHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } pl) Add(new RuntimeHelperNode(pl), "scanner: a part list's attach and detach");
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
         if (Facts.ArrayElementUnknown)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
@@ -801,6 +823,7 @@ public sealed partial class IlCompiler
 
     static readonly string[] s_storeRegionHelpers = ["StoreLockIf", "StoreLockAtIf", "StoreUnlockIf", "RegionExchange"];
     static readonly string[] s_retainSlowHelpers = ["LoadRetainSlow", "RunDeferredDestroys"];
+    static readonly string[] s_partListHelpers = ["PartListAttach", "PartListDetachAt", "PartListDetachAll", "PartListDetachItem"];
 
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;

@@ -1459,7 +1459,7 @@ sealed partial class FunctionLowering
         bool i64 = n.Kind == VK.I64;
         if (n.Kind is VK.F32 or VK.F64)
         {
-            if (op == BinOp.Rem) { Get(a); Get(b); E.Call(C.Rt.FRem(n.Kind == VK.F64)); return; }
+            if (IlCompiler.IsFloatRem(n)) { Get(a); Get(b); E.Call(C.Rt.FRem(n.Kind == VK.F64)); return; }
             bool d = n.Kind == VK.F64;
             Get(a); Get(b);
             E.Op(op switch
