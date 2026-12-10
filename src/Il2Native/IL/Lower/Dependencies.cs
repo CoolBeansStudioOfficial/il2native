@@ -778,6 +778,21 @@ public sealed partial class IlCompiler
         // StoreRegionEnter, Threads.cs EmitLinkedStructThreaded, MdArrays.cs, UniversalLowering.cs UnivLinkedFn; the helpers they call)
         if (s_closed && ThreadBuild && Groups.Any)
             foreach (var name in s_storeRegionHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } sm) Add(new RuntimeHelperNode(sm), "scanner: a store's region");
+        // (a counted load from a shared slot takes LoadRetainFn (Threads.cs), which asks for Rt.LoadRetainSlow when there are groups: the ask
+        // is the function's own, under Groups.Any alone, and LoadRetainFn is made by lowering loads, linked copies and universal copies)
+        // (the slow path's body asks for RunDeferredDestroys when lowered, as the same function does)
+        if (s_closed && Groups.Any)
+            foreach (var name in s_retainSlowHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } rs) Add(new RuntimeHelperNode(rs), "scanner: a retain's slow path");
+        // (an async state machine's catch or filter takes Rt.OnAsyncCatch (FunctionLowering.cs OnAsyncCatchFn, DebugInfo.cs): the handlers
+        // lowering gives a try's catches and filters, not its finally or fault blocks)
+        if (s_closed && HelperMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oac)
+            foreach (var n in r.LiveNodes)
+                if (n is MethodNode { Method: var am } && IsAsyncStateMachineMethod(am) && am.GetTypicalMethodDefinition() is EcmaMethod aem
+                    && Internal.IL.EcmaMethodIL.Create(aem) is { } ail && ail.GetExceptionRegions().Any(x => x.Kind is Internal.IL.ILExceptionRegionKind.Catch or Internal.IL.ILExceptionRegionKind.Filter))
+                {
+                    Add(new RuntimeHelperNode(oac), "scanner: an async catch");
+                    break;
+                }
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
         if (Facts.ArrayElementUnknown)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
@@ -785,6 +800,7 @@ public sealed partial class IlCompiler
     }
 
     static readonly string[] s_storeRegionHelpers = ["StoreLockIf", "StoreLockAtIf", "StoreUnlockIf", "RegionExchange"];
+    static readonly string[] s_retainSlowHelpers = ["LoadRetainSlow", "RunDeferredDestroys"];
 
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
