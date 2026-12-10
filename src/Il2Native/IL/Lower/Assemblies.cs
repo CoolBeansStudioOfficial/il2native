@@ -341,6 +341,8 @@ public sealed partial class IlCompiler
                 {
                     if (na.Kind == CustomAttributeNamedArgumentKind.Field || AttributeNamedSetter(at, na.Name) is not { } setter) continue;
                     sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(setter), "assembly attribute's setter");
+                    // (AttributeFactory calls Meta.AttributeSetter with the property's name before the setter: FunctionFor(it))
+                    if (HelperMethod("Il2Native.Runtime", "Meta", "AttributeSetter") is { } attributeSetter) sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(attributeSetter), "assembly attribute's setter helper");
                 }
                 for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(b.MakeArrayType()), "assembly attribute's array");
                 if (usage != null) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(usage.MakeArrayType()), "assembly attribute's usage array");
