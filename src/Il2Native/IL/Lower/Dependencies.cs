@@ -815,6 +815,29 @@ public sealed partial class IlCompiler
         // detach helpers (FunctionLowering.cs PartListWrap, under Parts and the list's own methods; all four are declared under the same facts)
         if (s_closed && Groups.AnyParts && Groups.PartListTypes.Any())
             foreach (var name in s_partListHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } pl) Add(new RuntimeHelperNode(pl), "scanner: a part list's attach and detach");
+        if (s_closed)
+        {
+            void H(string cls, string name, string why) { if (HelperMethod("Il2Native.Runtime", cls, name) is { } hm) Add(new RuntimeHelperNode(hm), why); }
+            // (the thread build's exports and entry, Threads.cs EmitThreadEntry)
+            if (ThreadBuild)
+            {
+                foreach (var name in new[] { "ParkAll", "ResumeAll", "ParkedCount", "LiveCount", "Run" }) H("Threads", name, "scanner: the thread entry");
+                if (Groups.Any) foreach (var name in new[] { "ArenaRetainSlow", "ArenaReleaseSlow", "RunDeferredDestroys" }) H("Rt", name, "scanner: the thread entry");
+            }
+            // (a constructed type with a finalizer: the finalizer and the finalizer thread's entry points, Finalizers.cs RequestFinalizers;
+            // a constructed IDynamicInterfaceCastable: DynamicCasts.cs RequestDynamicCastables)
+            bool fin = false, dyn = false;
+            foreach (var n in r.LiveNodes)
+                if (n is ConstructedNode { Type: var ct })
+                {
+                    if (FinalizerOf(ct) is { } fm) { Add(new MethodNode(fm), "scanner: a finalizer"); fin = true; }
+                    if (ct.IsIDynamicInterfaceCastable) dyn = true;
+                }
+            if (fin) foreach (var name in new[] { "Enter", "Leave", "Escaped" }) H("FinalizerThread", name, "scanner: the finalizer thread");
+            if (dyn) foreach (var name in new[] { "IsImplemented", "ThrowInvalidCast", "GetImplementation", "ThrowEntryPointNotFound", "StoreFits" }) H("DynamicCastable", name, "scanner: dynamic casts");
+            // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime)
+            if (Groups.Any && DependentsReached() && Groups.CycleTypes.Any(Groups.VisitsDependents)) H("WeakSlots", "VisitDependents", "scanner: a group's dependents");
+        }
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
         if (Facts.ArrayElementUnknown)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
