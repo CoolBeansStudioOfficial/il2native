@@ -73,6 +73,8 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
         var add = c.ShapeNeeds(u.Body);
         var all = _seen.AddOrUpdate(m, add, (_, old) => { var r = new List<(DepNode, string)>(old); foreach (var a in add) if (!r.Exists(o => o.Item1.Equals(a.Item1))) r.Add(a); return r; });
         foreach (var (node, why) in all) sink.Static(node, why);
+        // (the assembly records: an import that reads them makes the kept attributes' factories, Assemblies.cs AssemblyRecordTypes)
+        if (IlCompiler.ClosedPath && c.ReadsAssemblyRecords(u.Body)) c.AssemblyRecordTypes(facts, sink);
     }
 }
 
@@ -144,6 +146,8 @@ public sealed partial class IlCompiler
             if (HelperMethod("Il2Native.Runtime", "FinalizerThread", "Enter") != null)
                 foreach (var name in new[] { "Enter", "Leave", "Escaped" }) Helper(sink, "Il2Native.Runtime", "FinalizerThread", name, "the finalizer thread");
         }
+        // (the assembly records: lowering makes the factories of the kept assembly attributes, and their types, once the program reads the
+        // records, by the intrinsics of TypeInfo.AssemblyNames and ManifestResources or Assembly.GetExecutingAssembly: Assemblies.cs AssemblyRecordTypes)
         switch (n)
         {
             case RootNode:
@@ -680,6 +684,8 @@ public sealed partial class IlCompiler
     /// f503 took plan, refused+boxes, boxes, refused again (63 types), then needed a last one for its late imports)
     /// <summary>IL2NATIVE_CLOSED=1 (a migration switch, removed by ME-1.6): the closed path.</summary>
     static readonly bool s_closed = Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "1";
+    /// <summary>Whether this compile is the closed path (ShapeFacet's declarations that the old path must not see).</summary>
+    internal static bool ClosedPath => s_closed;
     const int MaxResumes = 5;
     static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_ROUNDS") != "1";
     /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery

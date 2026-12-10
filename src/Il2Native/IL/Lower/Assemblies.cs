@@ -226,6 +226,51 @@ public sealed partial class IlCompiler
 
     /// <summary>The assemblies' attributes the program can ask for, with their factories; true when anything new was
     /// made (its code is to be compiled).</summary>
+    /// <summary>Whether an assembly attribute of type <paramref name="at"/> is kept: every one when System.Attribute's Type object is
+    /// named (all), else the ones the program's typeof set names (or a base of them). Shared by RequestAssemblyRecords and the
+    /// engine's declaration (AssemblyRecordTypes), so that the two read one rule.</summary>
+    internal static bool AssemblyAttributeWanted(bool all, HashSet<TypeDesc> typeObjects, TypeDesc at, TypeDesc? attributeType)
+        => all || Il2Native.IL.Reach.ProgramFacts.ContainsInChain(typeObjects, at, attributeType);
+
+    /// <summary>Whether a body reads the assembly records: a call of TypeInfo.AssemblyNames or ManifestResources (intrinsics: lowering sets
+    /// _assembliesWanted for them, TryIntrinsic) or of Assembly.GetExecutingAssembly (Runtime2.cs), at the top of its code as Inline's
+    /// CallsExecutingAssembly reads it.</summary>
+    internal bool ReadsAssemblyRecords(Il2Native.IL.Ir.Body b)
+    {
+        foreach (var x in b.Blocks)
+            foreach (var n in x.Code)
+                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc m
+                    && (m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyNames")) || m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "ManifestResources")) || Il2Native.IL.Ir.Inline.IsExecutingAssembly(m)))
+                    return true;
+        return false;
+    }
+
+    /// <summary>The engine's declaration of what RequestAssemblyRecords constructs (the rule of its loop: each assembly attribute
+    /// AssemblyAttributeWanted keeps has its type constructed, with the arrays of the type and its bases and the AttributeUsage
+    /// array, which AttributeFactory asks for). Declared when the program reads the assembly records (the intrinsics
+    /// TypeInfo.AssemblyNames and ManifestResources, Assembly.GetExecutingAssembly: Runtime2.cs, the flag _assembliesWanted).</summary>
+    internal void AssemblyRecordTypes(Il2Native.IL.Reach.Dataflow.IFactView facts, Il2Native.IL.Reach.Dataflow.IDepSink sink)
+    {
+        var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
+        var typeObjects = new HashSet<TypeDesc>(facts.Set(Il2Native.IL.Reach.Dataflow.ReflectionSource.TypeObjects).OfType<TypeDesc>());
+        bool all = attributeType != null && typeObjects.Contains(attributeType);
+        var usage = _ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false);
+        foreach (var m in _ctx.Modules)
+        {
+            var md = m.MetadataReader;
+            foreach (var h in md.GetAssemblyDefinition().GetCustomAttributes())
+            {
+                var ca = md.GetCustomAttribute(h);
+                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
+                var at = ctor.OwningType;
+                if (!AssemblyAttributeWanted(all, typeObjects, at, attributeType)) continue;
+                sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(at), "assembly attribute");
+                for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(b.MakeArrayType()), "assembly attribute's array");
+                if (usage != null) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(usage.MakeArrayType()), "assembly attribute's usage array");
+            }
+        }
+    }
+
     bool RequestAssemblyRecords()
     {
         if (!_assembliesWanted) return false;
@@ -244,9 +289,7 @@ public sealed partial class IlCompiler
                 var ca = md.GetCustomAttribute(h);
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { _attributesDone.Add((m, h)); continue; }
                 var at = ctor.OwningType;
-                bool wanted = all;
-                wanted |= Il2Native.IL.Reach.ProgramFacts.ContainsInChain(Facts.TypeObjects, at, attributeType);
-                if (!wanted) continue;
+                if (!AssemblyAttributeWanted(all, Facts.TypeObjects, at, attributeType)) continue;
                 _attributesDone.Add((m, h));
                 var f = AttributeFactory(m, ca, ctor);
                 if (f == null) continue;
