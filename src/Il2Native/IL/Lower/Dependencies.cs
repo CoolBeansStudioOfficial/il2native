@@ -519,9 +519,9 @@ public sealed partial class IlCompiler
                 foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
                 // (the scanner's rules over the solved program's facts (ScanRoots): what lowering's round steps will ask for, roots of the same
                 // resume as the plan's keys, before anything is lowered)
-                var scanRoots = c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
+                var scanRoots = s_closed || c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
                 if (!c.LightSolve) keysSettled = keys.Count == 0;
-                if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
+                if (!s_closed && !c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
                 {
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");
@@ -570,6 +570,22 @@ public sealed partial class IlCompiler
                 // thunk's typeCode into Delegate.DynamicValueArgument) is a root of the same resume, so that the engine takes its
                 // arguments for any (f138: WidenedPrimitive's return folded to null from the seen calls' arguments, and the
                 // ArgumentException after it lowered as unreachable))
+                // (the closed path, SPEC 2.1 and docs/MIDDLE-END-PLAN.md ME-1.1: one engine run, one solve, one lowering. What the old path
+                // would have resumed for is listed (IL2NATIVE_DATAFLOW_MISSES) and fails the compile: nothing is resumed)
+                if (s_closed)
+                {
+                    var asks = new List<string>();
+                    foreach (var k in keys) asks.Add($"PlanKey	True	plan key		{k}");
+                    foreach (var cc in RefusedCctors(x, r) ?? []) asks.Add($"Refused	True	preinit refused		{cc}");
+                    if (c.BoxFromIdSeeds != null) foreach (var t in c.BoxFromIdSeeds) if (!r.IsLive(new ConstructedNode(t))) asks.Add($"BoxFromId	True	box from id		{t}");
+                    if (c._solver?.NeedsAnotherRound == true) foreach (var m in c._solver.LateMethods) if (!r.IsMarked(new MethodNode(m))) asks.Add($"Late	True	late import		{m}");
+                    if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } closedFile)
+                        System.IO.File.AppendAllLines(closedFile, asks.Select(a => $"{Program(entry)}\t0\t{a}".Replace('\n', ' ')));
+                    int closedCount = asks.Count + c.FlowMisses.Count;
+                    foreach (var (n0, by, what, primary) in c.FlowMisses) if (primary && asks.Count < 20) asks.Add($"{n0.GetType().Name}	{what}	{by}	{n0}");
+                    if (closedCount > 0) throw new InvalidOperationException($"closed world: lowering asked for {closedCount} things the scan did not mark:\n" + string.Join("\n", asks.Take(20)));
+                    goto closedEmit;
+                }
                 var helpers = new List<MethodDesc>();
                 var helperSeen = new HashSet<MethodDesc>();
                 foreach (var (mn0, _, _, _) in c.FlowMisses)
@@ -628,6 +644,7 @@ public sealed partial class IlCompiler
                 }
                 // (a discovery round that asked for nothing more: the full lowering next)
                 if (discovery) { discoverNext = false; if (trace) Report($"discovery round {resume + 1} found nothing more"); continue; }
+            closedEmit:
                 c.WriteLinkSites();
                 c._solver?.CheckEncodable();
                 var bytes = c.Emit(c._main);
@@ -659,6 +676,8 @@ public sealed partial class IlCompiler
     /// <summary>The engine's resumes after the memory solve.</summary>
     /// (5: with the console text rule, object[] is cycle-capable in reflection-heavy programs, and their preinit refusals come in waves:
     /// f503 took plan, refused+boxes, boxes, refused again (63 types), then needed a last one for its late imports)
+    /// <summary>IL2NATIVE_CLOSED=1 (a migration switch, removed by ME-1.6): the closed path.</summary>
+    static readonly bool s_closed = Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "1";
     const int MaxResumes = 5;
     static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_ROUNDS") != "1";
     /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery
