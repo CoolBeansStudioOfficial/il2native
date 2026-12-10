@@ -263,6 +263,11 @@ public sealed partial class IlCompiler
                     if (na.Kind == CustomAttributeNamedArgumentKind.Field) continue;
                     if (AttributeNamedSetter(at, na.Name) is { } setter) sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(setter), "type attribute's setter");
                 }
+                // (AttributeFactory makes the attribute's type, the arrays of it and of its bases, and the AttributeUsage array: Constructed)
+                sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(at), "type attribute's type");
+                for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(b.MakeArrayType()), "type attribute's array");
+                if (_ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false) is { } usage)
+                    sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(usage.MakeArrayType()), "type attribute's usage array");
             }
         }
     }
