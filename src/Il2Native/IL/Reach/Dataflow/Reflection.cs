@@ -73,6 +73,12 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     public static readonly Cell TypeObjects = new('x', "typeof");
     /// <summary>The generic method definitions reflection can find (the candidates of a MakeGenericMethod on an unknown MethodInfo).</summary>
     public static readonly Cell ReflectedGenericMethods = new('x', "reflected generic methods");
+    /// <summary>The Type objects the imports' attribute queries ask of (MethodSummary.AttributeQueryTargets), and UnknownAttributeQuery when one is not known.</summary>
+    public static readonly Cell AttributeQueryTargets = new('x', "attribute query targets");
+    /// <summary>The attribute types the imports' attribute queries ask for (MethodSummary.AttributeQueryTypes), and UnknownAttributeQuery when one is not known.</summary>
+    public static readonly Cell AttributeQueryTypes = new('x', "attribute query types");
+    /// <summary>The set member of an unknown attribute query's target or type (MethodSummary's Unknown flags).</summary>
+    public const string UnknownAttributeQuery = "unknown attribute query";
 
     /// <summary>ReflectedNode's Members bit: the query's Type is not known (any type the program constructs; Type is object).</summary>
     public const int AnyType = 1 << 30;
@@ -146,6 +152,11 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             DamOf(t, "typeof", sink);
         }
         foreach (var nt in s.Flow?.NamedTypes ?? []) { sink.Add(TypeObjects, nt); sink.Static(new GeneratedNode(GenKind.ReflectionRecord, nt), "Type.GetType(name)"); }
+        // (the attribute queries: the type records' factories lowering makes are declared from these, TypeAttributeCtors)
+        foreach (var q in s.AttributeQueryTargets) sink.Add(AttributeQueryTargets, q);
+        if (s.AttributeQueryUnknownTarget) sink.Add(AttributeQueryTargets, UnknownAttributeQuery);
+        foreach (var q in s.AttributeQueryTypes) sink.Add(AttributeQueryTypes, q);
+        if (s.AttributeQueryUnknownType) sink.Add(AttributeQueryTypes, UnknownAttributeQuery);
         // (the activation switch is expanded where it is called; MethodSource gives its return fact, Bottom, as every intrinsic's)
         foreach (var c in s.Intrinsics) if (IsActivation(c)) sink.Static(ActivationNode.Instance, "Activator");
         if (!s_noScanUninitialized && m.GetName() == "GetUninitializedObjectInternal" && m.OwningType is MetadataType rh && rh.Module == _ctx.SystemModule && rh.GetName() == "RuntimeHelpers")

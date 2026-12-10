@@ -151,6 +151,9 @@ public sealed partial class IlCompiler
         switch (n)
         {
             case RootNode:
+                // (the type records' attribute factories: each kept attribute's constructor, the ones RequestTypeAttributes asks for
+                // (Assemblies.cs TypeAttributeCtors, the rule it shares with the lowering loop); the query facts are the engine's cells)
+                if (ClosedPath) TypeAttributeCtors(facts, sink);
                 // (the runtime's entry points the generated code always calls: Finish, MainExport, the throw hook and catch, Filters.cs, DebugInfo.cs)
                 Helper(sink, "Il2Native.Runtime", "Rt", "FreeObject", "destroy's free (Finish)");
                 Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "NullReference", "rt.non_null (Finish)");
