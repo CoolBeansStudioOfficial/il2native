@@ -461,6 +461,8 @@ public sealed partial class IlCompiler
         o.Executor = EngineExecutor();
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
+        // (closed path: the keepers' helpers are the plan's own, known before the solve. The solve's picks (groups, parts) and the scanner's roots still resume the engine before lowering: lowering runs once)
+        if (s_closed && Il2Native.IL.Memory.Pipeline.Planned) e.Root(new KeyNode(PlanKeepers), "the memory plan");
         var r = e.Run();
         bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
         void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
@@ -519,9 +521,9 @@ public sealed partial class IlCompiler
                 foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
                 // (the scanner's rules over the solved program's facts (ScanRoots): what lowering's round steps will ask for, roots of the same
                 // resume as the plan's keys, before anything is lowered)
-                var scanRoots = s_closed || c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
+                var scanRoots = c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
                 if (!c.LightSolve) keysSettled = keys.Count == 0;
-                if (!s_closed && !c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
+                if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
                 {
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");

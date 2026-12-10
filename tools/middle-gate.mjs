@@ -283,5 +283,41 @@ if (cmd === 'bytes-save' || cmd === 'bytes') {
   process.exit(bad.length ? 1 : 0);
 }
 
-console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n]');
+// closed: the quick set compiled on the closed path (IL2NATIVE_CLOSED=1, docs/MIDDLE-END-PLAN.md phase 1). A program passes when it
+// compiles and its module is byte-identical to bytes-save. Fails when any module differs or fewer pass than the best run so far
+// (tests/out/middle/closed-best.txt). What lowering still asked for is grouped in tests/out/middle/closed-groups.txt.
+if (cmd === 'closed') {
+  const dir = join(outDir, 'bytes-closed'), list = join(outDir, 'closed-worklist.tsv'), best = join(outDir, 'closed-best.txt');
+  rmSync(dir, { recursive: true, force: true }); rmSync(list, { force: true });
+  mkdirSync(dir, { recursive: true });
+  const r = spawnSync(process.execPath, [join(root, 'tools', 'il-tests.mjs'), '--no-build', '--modes', 'shipped', ...QUICK], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...env, IL2NATIVE_CLOSED: '1', IL2NATIVE_IL_TESTS_DUMP: dir, IL2NATIVE_DATAFLOW_MISSES: list } });
+  writeFileSync(join(outDir, 'closed.log'), (r.stdout ?? '') + (r.stderr ?? ''));
+  const saved = join(outDir, 'bytes');
+  const all = readdirSync(saved).filter((f) => f.endsWith('.wasm'));
+  let same = 0; const differ = [], missing = [];
+  for (const f of all) {
+    if (!existsSync(join(dir, f))) missing.push(f);
+    else if (Buffer.compare(readFileSync(join(saved, f)), readFileSync(join(dir, f))) === 0) same++;
+    else differ.push(f);
+  }
+  const groups = new Map();
+  if (existsSync(list)) for (const line of readFileSync(list, 'utf8').split(/\r?\n/)) {
+    const c = line.split('\t');
+    if (c.length < 7 || c[3] !== 'True') continue;
+    const key = c[2] + ' | ' + c[4].replace(/ (of|for|in) .*/, '');
+    const g = groups.get(key) ?? { n: 0, programs: new Set(), example: c[0] + ': ' + c[6] + (c[5] ? '  <- ' + c[5] : '') };
+    g.n++; g.programs.add(c[0]); groups.set(key, g);
+  }
+  const sorted = [...groups].sort((x, y) => y[1].programs.size - x[1].programs.size || y[1].n - x[1].n);
+  writeFileSync(join(outDir, 'closed-groups.txt'), sorted.map(([k, g]) => `${g.programs.size} programs, ${g.n} asks: ${k}\n    e.g. ${g.example}`).join('\n') + '\n');
+  const was = existsSync(best) ? Number(readFileSync(best, 'utf8')) : 0;
+  const ok = differ.length === 0 && same >= was;
+  if (ok && same > was) writeFileSync(best, String(same));
+  for (const f of differ.slice(0, 20)) console.log(`${f}: differs from the old path`);
+  console.log(sorted.slice(0, 12).map(([k, g]) => `  ${g.programs.size} programs, ${g.n} asks: ${k}`).join('\n'));
+  console.log(`closed: ${same} of ${all.length} identical (best so far ${Math.max(was, ok ? same : was)}), ${differ.length} differ, ${missing.length} do not compile: ${ok ? 'PASS' : 'FAIL'}`);
+  process.exit(ok ? 0 : 1);
+}
+
+console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed');
 process.exit(2);
