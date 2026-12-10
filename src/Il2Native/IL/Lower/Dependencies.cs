@@ -774,11 +774,17 @@ public sealed partial class IlCompiler
             foreach (var n in r.LiveNodes) if (n is MethodNode { Method: var bm } && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(bm)) { boxSite = true; break; }
             if (boxSite) foreach (var bt in _solver.BoxFromIdTypes) Add(new ConstructedNode(bt), "scanner: a box from a type id");
         }
+        // (a store into a cycle-capable slot of a thread build takes its region's lock and exchanges in it: FunctionLowering.Threads.cs
+        // StoreRegionEnter, Threads.cs EmitLinkedStructThreaded, MdArrays.cs, UniversalLowering.cs UnivLinkedFn; the helpers they call)
+        if (s_closed && ThreadBuild && Groups.Any)
+            foreach (var name in s_storeRegionHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } sm) Add(new RuntimeHelperNode(sm), "scanner: a store's region");
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
         if (Facts.ArrayElementUnknown)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
         return roots;
     }
+
+    static readonly string[] s_storeRegionHelpers = ["StoreLockIf", "StoreLockAtIf", "StoreUnlockIf", "RegionExchange"];
 
     static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
     static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
