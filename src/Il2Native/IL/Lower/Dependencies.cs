@@ -766,6 +766,14 @@ public sealed partial class IlCompiler
         foreach (var n in r.LiveNodes)
                 if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
                     roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
+        // (a box-from-id site is marked: the value types the reach found a type object can exist for (Memory/BoxesFromIds.cs), which
+        // lowering constructs when it lowers the site, IlCompiler.BoxFromIdConstructed)
+        if (_solver != null && s_closed)
+        {
+            bool boxSite = false;
+            foreach (var n in r.LiveNodes) if (n is MethodNode { Method: var bm } && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(bm)) { boxSite = true; break; }
+            if (boxSite) foreach (var bt in _solver.BoxFromIdTypes) Add(new ConstructedNode(bt), "scanner: a box from a type id");
+        }
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
         if (Facts.ArrayElementUnknown)
             Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");

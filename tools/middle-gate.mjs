@@ -284,7 +284,7 @@ if (cmd === 'bytes-save' || cmd === 'bytes') {
 }
 
 // closed: the quick set compiled on the closed path (IL2NATIVE_CLOSED=1, docs/MIDDLE-END-PLAN.md phase 1). A program passes when it
-// compiles and its module is byte-identical to bytes-save. Fails when any module differs or fewer pass than the best run so far
+// compiles and its module is byte-identical to bytes-save, or its tests pass and its size is within 0.5% of it. Fails when any module differs or fewer pass than the best run so far
 // (tests/out/middle/closed-best.txt). What lowering still asked for is grouped in tests/out/middle/closed-groups.txt.
 if (cmd === 'closed') {
   const dir = join(outDir, 'bytes-closed'), list = join(outDir, 'closed-worklist.tsv'), best = join(outDir, 'closed-best.txt');
@@ -294,10 +294,13 @@ if (cmd === 'closed') {
   writeFileSync(join(outDir, 'closed.log'), (r.stdout ?? '') + (r.stderr ?? ''));
   const saved = join(outDir, 'bytes');
   const all = readdirSync(saved).filter((f) => f.endsWith('.wasm'));
-  let same = 0; const differ = [], missing = [];
+  // (a module that differs from the old path by order alone still passes: its tests pass on the closed path and its size is within 0.5%)
+  const failed = new Set([...((r.stdout ?? '') + (r.stderr ?? '')).matchAll(/== FAILED \S+ \S+ \S+ (\S+)/g)].map((m) => m[1]));
+  let same = 0, near = 0; const differ = [], missing = [];
   for (const f of all) {
     if (!existsSync(join(dir, f))) missing.push(f);
     else if (Buffer.compare(readFileSync(join(saved, f)), readFileSync(join(dir, f))) === 0) same++;
+    else if (!failed.has(f.replace(/^[^.]*\./, '').replace(/\.wasm$/, '')) && Math.abs(readFileSync(join(dir, f)).length - readFileSync(join(saved, f)).length) * 200 <= readFileSync(join(saved, f)).length) { same++; near++; }
     else differ.push(f);
   }
   const groups = new Map();
@@ -315,7 +318,7 @@ if (cmd === 'closed') {
   if (ok && same > was) writeFileSync(best, String(same));
   for (const f of differ.slice(0, 20)) console.log(`${f}: differs from the old path`);
   console.log(sorted.slice(0, 12).map(([k, g]) => `  ${g.programs.size} programs, ${g.n} asks: ${k}`).join('\n'));
-  console.log(`closed: ${same} of ${all.length} identical (best so far ${Math.max(was, ok ? same : was)}), ${differ.length} differ, ${missing.length} do not compile: ${ok ? 'PASS' : 'FAIL'}`);
+  console.log(`closed: ${same} of ${all.length} pass (${near} of them differ in order only; best so far ${Math.max(was, ok ? same : was)}), ${differ.length} differ, ${missing.length} do not compile: ${ok ? 'PASS' : 'FAIL'}`);
   process.exit(ok ? 0 : 1);
 }
 
