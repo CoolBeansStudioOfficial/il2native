@@ -265,6 +265,8 @@ public sealed partial class IlCompiler
                 var at = ctor.OwningType;
                 if (!AssemblyAttributeWanted(all, typeObjects, at, attributeType)) continue;
                 sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(at), "assembly attribute");
+                // (AttributeFactory calls the constructor: FunctionFor(ctor))
+                sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(ctor), "assembly attribute's constructor");
                 for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(b.MakeArrayType()), "assembly attribute's array");
                 if (usage != null) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(usage.MakeArrayType()), "assembly attribute's usage array");
             }
