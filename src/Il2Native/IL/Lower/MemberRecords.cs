@@ -475,7 +475,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether a query whose Type is not known reaches a type: a named member of any type the program
     /// constructs; the constructors of every one; the members of the program's and its packages' own types, not the
     /// framework's (a library's: only its live methods, LiveOnlyTarget).</summary>
-    static bool UnknownReaches(MetadataType t, MemberQuery q) => q.Name != null || q.Kind == QKind.Ctor || !IsFrameworkModule(t);
+    internal static bool UnknownReaches(MetadataType t, MemberQuery q) => q.Name != null || q.Kind == QKind.Ctor || !IsFrameworkModule(t);
 
     /// <summary>The queries of the type being recorded that keep only its live methods (LiveOnlyTarget), or null.</summary>
     HashSet<MemberQuery>? _liveOnly;

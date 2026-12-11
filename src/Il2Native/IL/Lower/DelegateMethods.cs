@@ -52,33 +52,77 @@ public sealed partial class IlCompiler
 
     void TokenQueries(List<MemberQuery> queries)
     {
-        foreach (var o in _tokenMembers)
+        foreach (var o in _tokenMembers) if (TokenQueriesOf(o, queries.Add, AddExtra) is { } owner) Reflectable(owner);
+    }
+
+    /// <summary>The queries one member the code takes the handle of makes (TokenQueries; the scan declares the same, Dependencies.cs ScanRoots):
+    /// the member by name in its own type, with its own scope, and an accessor's property; a generic method instance is a record's extra.
+    /// The owner, which is made reflectable; null for an open or shared owner (no queries).</summary>
+    internal static TypeDesc? TokenQueriesOf(object o, Action<MemberQuery> query, Action<MethodDesc> extra)
+    {
+        var owner = o is FieldDesc fd ? fd.OwningType : ((MethodDesc)o).OwningType;
+        if (owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return null;
+        switch (o)
         {
-            var owner = o is FieldDesc fd ? fd.OwningType : ((MethodDesc)o).OwningType;
-            if (owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
-            Reflectable(owner);
-            switch (o)
+            case FieldDesc f:
             {
-                case FieldDesc f:
-                {
-                    bool st = f.IsStatic;
-                    bool pub = f.GetTypicalFieldDefinition() is Internal.TypeSystem.Ecma.EcmaField ef && (ef.Attributes & System.Reflection.FieldAttributes.FieldAccessMask) == System.Reflection.FieldAttributes.Public;
-                    queries.Add(new MemberQuery(owner, QKind.Field, f.GetName(), (st ? QStatic : QInstance) | (pub ? QPublic : QNonPublic)));
-                    break;
-                }
-                case MethodDesc { IsConstructor: true } c:
-                    queries.Add(new MemberQuery(owner, QKind.Ctor, ".ctor", QInstance | (IsPublic(c) ? QPublic : QNonPublic), c.Signature.Length));
-                    break;
-                case MethodDesc m:
-                    queries.Add(new MemberQuery(owner, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
-                    // (the accessor of a property: Expression.Property(expression, method) finds the property from it, as the expression trees the C# compiler
-                    // writes for `s => s.Length` do, so the property is kept with the accessor)
-                    if (m.GetName() is { Length: > 4 } an && (an.StartsWith("get_", StringComparison.Ordinal) || an.StartsWith("set_", StringComparison.Ordinal)) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsSpecialName: true }
-                        && !s_noAccessorProperties)
-                        queries.Add(new MemberQuery(owner, QKind.Property, an.Substring(4), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
-                    if (m.HasInstantiation && !m.IsGenericMethodDefinition) AddExtra(m);
-                    break;
+                bool st = f.IsStatic;
+                bool pub = f.GetTypicalFieldDefinition() is Internal.TypeSystem.Ecma.EcmaField ef && (ef.Attributes & System.Reflection.FieldAttributes.FieldAccessMask) == System.Reflection.FieldAttributes.Public;
+                query(new MemberQuery(owner, QKind.Field, f.GetName(), (st ? QStatic : QInstance) | (pub ? QPublic : QNonPublic)));
+                break;
             }
+            case MethodDesc { IsConstructor: true } c:
+                query(new MemberQuery(owner, QKind.Ctor, ".ctor", QInstance | (IsPublic(c) ? QPublic : QNonPublic), c.Signature.Length));
+                break;
+            case MethodDesc m:
+                query(new MemberQuery(owner, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+                // (the accessor of a property: Expression.Property(expression, method) finds the property from it, as the expression trees the C# compiler
+                // writes for `s => s.Length` do, so the property is kept with the accessor)
+                if (m.GetName() is { Length: > 4 } an && (an.StartsWith("get_", StringComparison.Ordinal) || an.StartsWith("set_", StringComparison.Ordinal)) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsSpecialName: true }
+                    && !s_noAccessorProperties)
+                    query(new MemberQuery(owner, QKind.Property, an.Substring(4), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+                if (m.HasInstantiation && !m.IsGenericMethodDefinition) extra(m);
+                break;
+        }
+        return owner;
+    }
+
+    readonly Dictionary<MethodDesc, List<object>> _scanTokens = new();
+
+    /// <summary>TokenMembersOfIl of a method's own body (its IL, instantiated), once per method; none for a method with no IL of its own.</summary>
+    List<object> TokenMembersOf(MethodDesc m)
+    {
+        if (_scanTokens.TryGetValue(m, out var l)) return l;
+        l = [];
+        if (m is not ReflectionThunk && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod typical && Internal.IL.EcmaMethodIL.Create(typical) is Internal.IL.MethodIL il)
+        {
+            if (m != typical) il = new Internal.IL.InstantiatedMethodIL(m, il);
+            try { TokenMembersOfIl(il, l.Add); } catch (TypeSystemException) { }
+        }
+        return _scanTokens[m] = l;
+    }
+
+    /// <summary>The members a method's code takes the handle of, as its import makes them LdToken nodes (Ir/Importer.cs ldtoken): every ldtoken
+    /// of a field or method but a field's data for RuntimeHelpers.InitializeArray or CreateSpan. Read from the IL, the scan's view of what lowering
+    /// notes (NoteToken) from the lowered LdToken nodes.</summary>
+    internal static void TokenMembersOfIl(Internal.IL.MethodIL il, Action<object> member)
+    {
+        var rd = new Internal.IL.ILReader(il.GetILBytes());
+        while (rd.HasNext)
+        {
+            var op = rd.ReadILOpcode();
+            if (op != Internal.IL.ILOpcode.ldtoken) { rd.Skip(op); continue; }
+            var tok = il.GetObject(rd.ReadILToken(), Internal.TypeSystem.NotFoundBehavior.ReturnNull);
+            if (tok is not (FieldDesc or MethodDesc)) continue;
+            if (tok is FieldDesc && rd.HasNext && rd.PeekILOpcode() == Internal.IL.ILOpcode.call)
+            {
+                int back = rd.Offset;
+                rd.ReadILOpcode();
+                bool data = il.GetObject(rd.ReadILToken(), Internal.TypeSystem.NotFoundBehavior.ReturnNull) is MethodDesc init && init.GetName() is "InitializeArray" or "CreateSpan";
+                rd.Seek(back);
+                if (data) continue;
+            }
+            member(tok);
         }
     }
 

@@ -911,6 +911,37 @@ public sealed partial class IlCompiler
                     if (n is MethodNode { Method: var dm } && _solver.SummaryOf(dm) is { } ds)
                         foreach (var d in ds.Delegates) if (seenTargets.Add(d.Target)) DelegateMethodQueriesOf(d.Target, constructed, Query, Extra);
             }
+            // (ldtoken of a field, method or constructor in a marked body (FieldInfo.GetFieldFromHandle, MethodBase.GetMethodFromHandle, the
+            // expression trees the C# compiler writes over members): the handle is the record entry, DelegateMethods.cs TokenQueriesOf: its queries,
+            // and a generic instance's invoke thunk)
+            if (Solution != null)
+            {
+                bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
+                void Query(MemberQuery q) { if (q.Target is { } qt && !qt.IsGenericDefinition && NotCanon(qt)) Add(new ReflectedNode(qt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name), "scanner: a member's handle"); }
+                void Extra(MethodDesc xm) { if (invoker && ExtraThunked(xm)) Add(new MethodNode(ReflectionThunk.ForMethod(xm)), "scanner: a handle's generic method's invoke thunk"); }
+                foreach (var n in r.LiveNodes.ToList())
+                    if (n is MethodNode { Method: var tm })
+                        foreach (var o in TokenMembersOf(tm)) TokenQueriesOf(o, Query, Extra);
+            }
+            // (a query whose Type is not followed reaches every type the program has the Type object of, as lowering's anyTarget has them
+            // (MemberRecords.cs RequestMemberRecords: the constructed types and the type objects); the engine's rule follows the constructed ones
+            // (Reflection.cs Reflected), so the type objects it does not construct are reflected here, by lowering's own filter, UnknownReaches)
+            if (Solution != null)
+            {
+                var anyNodes = r.LiveNodes.OfType<ReflectedNode>().Where(rn => (rn.Members & ReflectionSource.AnyType) != 0).ToList();
+                if (anyNodes.Count > 0)
+                {
+                    var constructedSet = r.Set(ReflectionSource.AllConstructed).OfType<TypeDesc>().ToHashSet();
+                    foreach (var x in r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>().ToList())
+                        if (x is MetadataType t && !constructedSet.Contains(t) && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t))
+                            foreach (var rn in anyNodes)
+                            {
+                                var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
+                                if (UnknownReaches(t, new MemberQuery(null, kind, rn.Name, scope, arity)))
+                                    Add(new ReflectedNode(t, rn.Members & ~ReflectionSource.AnyType | ReflectionSource.FromAny, rn.Name), "scanner: a query not followed, on a type object");
+                            }
+                }
+            }
             // (the shared templates of the arrays reflection can make, CanonicalArrays.cs RequestArrayTemplates: the ranks of
             // ReflectedArrayRanks, read from the marked methods and thunks as lowering reads them from the lowered ones)
             if (CanonActive)
