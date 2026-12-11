@@ -1014,8 +1014,12 @@ public sealed partial class IlCompiler
             {
                 var impls = r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>().Concat(r.LiveNodes.OfType<ConstructedNode>().Select(cn => cn.Type)).Where(IsDynamicImplementation).Distinct().ToList();
                 foreach (var n in r.LiveNodes.ToList())
-                    if (n is SlotUseNode { Slot: var ds } && DynamicSlot(ds))
+                {
+                    // (a generic virtual method's call: the slot instantiated as the call is, as lowering's stubs hold it)
+                    MethodDesc? ds = n switch { SlotUseNode { Slot: var su } => su, GvmUseNode g => _ctx.GetInstantiatedMethod(g.Slot, g.Inst), _ => null };
+                    if (ds != null && DynamicSlot(ds))
                         foreach (var impl in impls) if (DynamicDefault(ds, impl) is { } dim) Add(new MethodNode(dim), "scanner: a dynamic cast's default method");
+                }
             }
             // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime)
             if (Groups.Any && DependentsReached() && Groups.CycleTypes.Any(Groups.VisitsDependents)) H("WeakSlots", "VisitDependents", "scanner: a group's dependents");
