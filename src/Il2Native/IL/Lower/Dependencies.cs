@@ -1008,6 +1008,15 @@ public sealed partial class IlCompiler
                 }
             if (fin) foreach (var name in new[] { "Enter", "Leave", "Escaped" }) H("FinalizerThread", name, "scanner: the finalizer thread");
             if (dyn) foreach (var name in new[] { "IsImplemented", "ThrowInvalidCast", "GetImplementation", "ThrowEntryPointNotFound", "StoreFits" }) H("DynamicCastable", name, "scanner: dynamic casts");
+            // (a call through an interface slot on such an object calls the default method of each implementation interface the object may
+            // answer, DynamicCasts.cs DynamicDefault: the interfaces marked [DynamicInterfaceCastableImplementation] the program names or constructs)
+            if (dyn)
+            {
+                var impls = r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>().Concat(r.LiveNodes.OfType<ConstructedNode>().Select(cn => cn.Type)).Where(IsDynamicImplementation).Distinct().ToList();
+                foreach (var n in r.LiveNodes.ToList())
+                    if (n is SlotUseNode { Slot: var ds } && DynamicSlot(ds))
+                        foreach (var impl in impls) if (DynamicDefault(ds, impl) is { } dim) Add(new MethodNode(dim), "scanner: a dynamic cast's default method");
+            }
             // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime)
             if (Groups.Any && DependentsReached() && Groups.CycleTypes.Any(Groups.VisitsDependents)) H("WeakSlots", "VisitDependents", "scanner: a group's dependents");
         }

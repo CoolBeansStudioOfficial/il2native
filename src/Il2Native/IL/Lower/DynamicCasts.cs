@@ -28,6 +28,20 @@ public sealed partial class IlCompiler
         t.IsInterface && !t.IsGenericDefinition && t.GetTypeDefinition() is Internal.TypeSystem.Ecma.EcmaType et && et.HasCustomAttribute("System.Runtime.InteropServices", "DynamicInterfaceCastableImplementationAttribute");
     readonly HashSet<TypeDesc> _dynamicTargets = [];
 
+    /// <summary>A call through an interface a dynamic cast can serve (RequestDynamicCastables' slots).</summary>
+    internal static bool DynamicSlot(MethodDesc slot) => slot.OwningType.IsInterface && !slot.IsGenericMethodDefinition;
+
+    /// <summary>The default method of the implementation interface impl for the slot, which a call through the slot on an object that answers
+    /// impl calls (a generic method: the definition's default method, instantiated as the call is). One rule, two users: RequestDynamicCastables
+    /// and the scan (Dependencies.cs ScanRoots).</summary>
+    internal MethodDesc? DynamicDefault(MethodDesc slot, TypeDesc impl)
+    {
+        if (!impl.CanCastTo(slot.OwningType)) return null;
+        var defSlot = slot.HasInstantiation ? slot.GetMethodDefinition() : slot;
+        if (_ctx.GetVirtualMethodAlgorithmForType(impl).ResolveInterfaceMethodToDefaultImplementationOnType(defSlot, impl, out var dim) != DefaultInterfaceMethodResolution.DefaultImplementation || dim.IsAbstract) return null;
+        return slot.HasInstantiation ? _ctx.GetInstantiatedMethod(dim.GetMethodDefinition(), slot.Instantiation) : dim;
+    }
+
     /// <summary>Once a constructed type implements IDynamicInterfaceCastable: each interface a test or a cast names has its id and
     /// name, and the helper that asks the object is compiled (ResolveDispatch's fixed point).</summary>
     bool RequestDynamicCastables()
@@ -49,16 +63,13 @@ public sealed partial class IlCompiler
         var annotated = _types.Where(IsDynamicImplementation).ToList();
         foreach (var slot in _stubs.Keys.ToList())
         {
-            if (!slot.OwningType.IsInterface || slot.IsGenericMethodDefinition) continue;
+            if (!DynamicSlot(slot)) continue;
             if (_dynamicSlots.Add(slot)) { TypeId(slot.OwningType); Reflectable(slot.OwningType); any = true; }
             foreach (var impl in annotated)
             {
                 if (!impl.CanCastTo(slot.OwningType) || !_dynamicPairs.Add((slot, impl))) continue;
                 any = true;
-                // (a generic method: the definition's default method, instantiated as the call is)
-                var defSlot = slot.HasInstantiation ? slot.GetMethodDefinition() : slot;
-                if (_ctx.GetVirtualMethodAlgorithmForType(impl).ResolveInterfaceMethodToDefaultImplementationOnType(defSlot, impl, out var dim) != DefaultInterfaceMethodResolution.DefaultImplementation || dim.IsAbstract) continue;
-                if (slot.HasInstantiation) dim = _ctx.GetInstantiatedMethod(dim.GetMethodDefinition(), slot.Instantiation);
+                if (DynamicDefault(slot, impl) is not { } dim) continue;
                 FunctionFor(dim);
                 if (!_dynamicImpls.TryGetValue(slot, out var list)) _dynamicImpls[slot] = list = [];
                 list.Add((impl, dim));
