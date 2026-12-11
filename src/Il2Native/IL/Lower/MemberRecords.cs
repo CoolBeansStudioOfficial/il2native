@@ -272,11 +272,10 @@ public sealed partial class IlCompiler
             HashSet<MemberQuery>? liveOnly = null;
             foreach (var q in queries)
             {
-                if (q.Target == null && literalNames != null && q.Name == null && q.Kind != QKind.Ctor && anyTarget.Contains(t) && !UnknownReaches(mt, q))
+                if (literalNames != null && LiteralQuery(q, mt) && anyTarget.Contains(t))
                 {
-                    var indexer = DefaultMemberName(mt);
-                    foreach (var nm in MemberNamesOf(mt))
-                        if ((literalNames.Has(mt, nm) || nm == indexer) && clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                    foreach (var nm in LiteralMemberNames(mt, literalNames))
+                        if (clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
                     continue;
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
@@ -427,6 +426,17 @@ public sealed partial class IlCompiler
     }
     LiteralScope? _literalScope;
     string? _literalScopeKey;
+
+    /// <summary>Whether a query takes the literal member names on a type (MembersOf): no Type followed, no name, not constructors, and a type
+    /// such a query does not reach whole (UnknownReaches: a framework type). One rule, two users: MembersOf and the scan (Dependencies.cs ScanRoots).</summary>
+    static bool LiteralQuery(MemberQuery q, MetadataType t) => q.Target == null && q.Name == null && q.Kind != QKind.Ctor && !UnknownReaches(t, q);
+
+    /// <summary>The names such a query keeps on a type: those the literal scope holds (LiteralScope.Has), and its indexer's.</summary>
+    IEnumerable<string> LiteralMemberNames(MetadataType mt, LiteralScope lit)
+    {
+        var indexer = DefaultMemberName(mt);
+        foreach (var nm in MemberNamesOf(mt)) if (lit.Has(mt, nm) || nm == indexer) yield return nm;
+    }
     readonly Dictionary<TypeDesc, string[]> _memberNames = new();
 
     /// <summary>The names of a type's members (fields, methods, properties, events, nested types), its base types' included.</summary>

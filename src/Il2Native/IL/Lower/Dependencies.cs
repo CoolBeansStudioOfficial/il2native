@@ -942,6 +942,22 @@ public sealed partial class IlCompiler
                             }
                 }
             }
+            // (a query whose Type and name are not followed keeps, on the framework types lowering's anyTarget has (the constructed types and the
+            // type objects), the members whose names a library that needs unreferenced code or the program holds as literals (MemberRecords.cs
+            // MembersOf, LiteralQuery and LiteralMemberNames, over LiteralNames of the scan's flow): each such name is reflected here)
+            if (Solution != null && scanFlow != null && LiteralNames(scanFlow.UnknownUnnamedSinks) is { } scanLiteral)
+            {
+                var anyNodes = r.LiveNodes.OfType<ReflectedNode>().Where(rn => (rn.Members & ReflectionSource.AnyType) != 0 && rn.Name == null).ToList();
+                if (anyNodes.Count > 0)
+                    foreach (var x in r.Set(ReflectionSource.AllConstructed).OfType<TypeDesc>().Concat(r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>()).Distinct().ToList())
+                        if (x is MetadataType t && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t))
+                            foreach (var rn in anyNodes)
+                            {
+                                var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
+                                if (kind == QKind.Array || !LiteralQuery(new MemberQuery(null, kind, null, scope, arity), t)) continue;
+                                foreach (var nm in LiteralMemberNames(t, scanLiteral)) Add(new ReflectedNode(t, rn.Members & ~ReflectionSource.AnyType | ReflectionSource.FromAny, nm), "scanner: a literal member name");
+                            }
+            }
             // (the shared templates of the arrays reflection can make, CanonicalArrays.cs RequestArrayTemplates: the ranks of
             // ReflectedArrayRanks, read from the marked methods and thunks as lowering reads them from the lowered ones)
             if (CanonActive)
