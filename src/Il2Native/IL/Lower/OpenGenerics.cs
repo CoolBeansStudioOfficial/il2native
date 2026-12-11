@@ -19,12 +19,13 @@ public sealed partial class IlCompiler
 {
     static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1";
 
-    List<TypeDesc> OpenGenericInstances()
+    List<TypeDesc> OpenGenericInstances(Il2Native.IL.Reach.FlowSolver? scan = null)
     {
+        var flow = scan ?? Facts.Flow;
         var made = new List<TypeDesc>();
-        if (Facts.Flow.OpenDefs.Count == 0 && !Facts.Flow.OpenUnknownDef) return made;
-        var defs = new HashSet<TypeDesc>(Facts.Flow.OpenDefs);
-        if (Facts.Flow.OpenUnknownDef) foreach (var t in Facts.TypeObjects) if (t is MetadataType { IsGenericDefinition: true, IsInterface: false, IsValueType: false }) defs.Add(t);
+        if (flow.OpenDefs.Count == 0 && !flow.OpenUnknownDef) return made;
+        var defs = new HashSet<TypeDesc>(flow.OpenDefs);
+        if (flow.OpenUnknownDef) foreach (var t in Facts.TypeObjects) if (t is MetadataType { IsGenericDefinition: true, IsInterface: false, IsValueType: false }) defs.Add(t);
         // (the generic instances the program names, and the reference types that are their arguments)
         var named = new HashSet<TypeDesc>();
         var args = new List<TypeDesc>();
@@ -48,7 +49,7 @@ public sealed partial class IlCompiler
             int arity = md.Instantiation.Length;
             // (shared canonical code for a definition the flow names, or, when the definitions cannot be followed, for those one of whose interfaces or base is a generic type the program
             // names: the others cannot be asked for by a request for a service type, and their code would only be size)
-            if (CanonActive && (Facts.Flow.OpenDefs.Contains(def) || NamesSupertypeDefinition(md, named)))
+            if (CanonActive && (flow.OpenDefs.Contains(def) || NamesSupertypeDefinition(md, named)))
             {
                 try
                 {
@@ -72,7 +73,7 @@ public sealed partial class IlCompiler
             // (a definition the flow does not name, a MakeGenericType of any definition the program has a Type object of: with canonical code active a
             // run-time made instance of it is served by its template, made above, so no exact instance is made for it: they were every generic class named by a typeof,
             // over every argument its bases and interfaces allowed, and added a fifth of the System.Text.Json probe's methods)
-            if (CanonActive && !Facts.Flow.OpenDefs.Contains(def)) continue;
+            if (CanonActive && !flow.OpenDefs.Contains(def)) continue;
             var supers = new List<TypeDesc>();
             if (md.BaseType is { HasInstantiation: true } b0) supers.Add(b0);
             foreach (var it in md.RuntimeInterfaces) if (it.HasInstantiation) supers.Add(it);

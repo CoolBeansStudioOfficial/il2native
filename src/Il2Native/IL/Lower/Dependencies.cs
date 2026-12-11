@@ -542,9 +542,11 @@ public sealed partial class IlCompiler
                 foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
                 // (the scanner's rules over the solved program's facts (ScanRoots): what lowering's round steps will ask for, roots of the same
                 // resume as the plan's keys, before anything is lowered)
-                var scanRoots = c.LightSolve || resume - discCount >= MaxResumes ? [] : c.ScanRoots(r);
+                // (closed path: the scan runs to its fixed point, bounded only against a rule that never settles)
+                bool scanLeft = s_closed ? resume < 24 : resume - discCount < MaxResumes;
+                var scanRoots = c.LightSolve || !scanLeft ? [] : c.ScanRoots(r);
                 if (!c.LightSolve) keysSettled = keys.Count == 0;
-                if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && resume - discCount < MaxResumes)
+                if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && scanLeft)
                 {
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");
@@ -818,6 +820,39 @@ public sealed partial class IlCompiler
         if (s_closed)
         {
             void H(string cls, string name, string why) { if (HelperMethod("Il2Native.Runtime", cls, name) is { } hm) Add(new RuntimeHelperNode(hm), why); }
+            // (the canonical instances of the open definitions reflection makes types from, OpenGenerics.cs OpenGenericInstances: reflected
+            // whole as lowering's member records reflect them, MemberRecords.cs RequestMemberRecords)
+            if (Solution != null && scanFlow != null)
+            {
+                // (shared code's run time, asked by the lowering of canonical bodies: CanonicalLookups.cs, CanonicalSpecs.cs)
+                if (CanonActive) foreach (var hn in s_sharedCodeHelpers) { var hp = hn.Split('.'); H(hp[0], hp[1], "scanner: shared code's run time"); }
+                foreach (var gt in OpenGenericInstances(scanFlow))
+                {
+                    // (Activator makes one of a made type through its template's constructor, Activation.cs RequestActivation)
+                    if (r.IsMarked(ActivationNode.Instance) && ActivationOf(gt) is { how: 0 or 3, ctor: { } actor }) Add(new MethodNode(actor), "scanner: a shared instance's constructor");
+                }
+            }
+            if (Solution != null && scanFlow != null)
+                foreach (var gt in OpenGenericInstances(scanFlow))
+                    Add(new ReflectedNode(gt, ReflectionSource.Members(QKind.Member, QInstance | QStatic | QPublic | QNonPublic, -1)), "scanner: an open definition's shared instance");
+            // (the shared templates of the arrays reflection can make, CanonicalArrays.cs RequestArrayTemplates: the ranks of
+            // ReflectedArrayRanks, read from the marked methods and thunks as lowering reads them from the lowered ones)
+            if (CanonActive)
+            {
+                var ranks = new SortedSet<int>();
+                bool anyRank = false;
+                foreach (var cm in ArrayCreators()) if (RankTaking(cm) && r.IsMarked(new MethodNode(ReflectionThunk.ForMethod(cm)))) anyRank = true;
+                foreach (var n in r.LiveNodes)
+                    if (n is MethodNode { Method: var lm } && lm.GetTypicalMethodDefinition() is EcmaMethod em && em.Module != _ctx.SystemModule)
+                        foreach (int k in CreatorSites(em)) { if (k < 0) anyRank = true; else ranks.Add(k); }
+                if (anyRank) for (int k = 1; k <= MaxArrayRank; k++) ranks.Add(k);
+                bool univ = r.IsMarked(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()));
+                foreach (int k in ranks)
+                {
+                    Add(new ConstructedNode(_ctx.CanonType.MakeArrayType(k)), "scanner: a made array's template");
+                    if (univ) Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType(k)), "scanner: a made array's universal template");
+                }
+            }
             // (the thread build's exports and entry, Threads.cs EmitThreadEntry)
             if (ThreadBuild)
             {
@@ -844,6 +879,7 @@ public sealed partial class IlCompiler
         return roots;
     }
 
+    static readonly string[] s_sharedCodeHelpers = ["DynDict.Fill", "DynDict.Of", "DynTypes.Allocate", "DynTypes.CastFailed", "DynTypes.ClosureContext", "DynTypes.ClosureTarget", "DynTypes.ContextFor", "DynTypes.ContextObject", "DynTypes.ContextOf", "DynTypes.FatPointer", "DynTypes.MakeClosure", "DynTypes.MethodContext", "DynTypes.NewRefArray", "DynTypes.ReleaseThreadBlocks"];
     static readonly string[] s_storeRegionHelpers = ["StoreLockIf", "StoreLockAtIf", "StoreUnlockIf", "RegionExchange"];
     static readonly string[] s_retainSlowHelpers = ["LoadRetainSlow", "RunDeferredDestroys"];
     static readonly string[] s_partListHelpers = ["PartListAttach", "PartListDetachAt", "PartListDetachAll", "PartListDetachItem"];
