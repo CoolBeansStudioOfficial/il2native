@@ -859,6 +859,8 @@ public sealed partial class IlCompiler
             // (the exports lowering wraps, IlCompiler.cs LowerPhase: AllExports, Packages.cs, which adds the event loop's host exports of a
             // single-threaded build to the export modules' that the engine roots)
             foreach (var (_, xm) in AllExports(_entryMethod)) Add(new MethodNode(xm), "scanner: an export");
+            // (the live counter a test's compile names, Finish's il2native_live, as LoweringNeeds declares it for the engine's own compiler)
+            if (LiveCounter != null) Add(new RuntimeHelperNode(LiveCounter), "scanner: il2native_live (Finish)");
             // (the canonical instances of the open definitions reflection makes types from, OpenGenerics.cs OpenGenericInstances: reflected
             // whole as lowering's member records reflect them, MemberRecords.cs RequestMemberRecords)
             if (Solution != null && scanFlow != null)
