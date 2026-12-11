@@ -880,6 +880,32 @@ public sealed partial class IlCompiler
             if (Solution != null && scanFlow != null)
                 foreach (var gt in OpenGenericInstances(scanFlow))
                     Add(new ReflectedNode(gt, ReflectionSource.Members(QKind.Member, QInstance | QStatic | QPublic | QNonPublic, -1)), "scanner: an open definition's shared instance");
+            // (the shared instances of the generic methods a MakeGenericMethod not followed can be made on, OpenGenerics.cs OpenGenericMethodInstances,
+            // over the scan's flow and the generic methods the engine reflected: lowering's records list each (MembersOf's extras) with the query of
+            // its name on its owner (MemberRecords.cs MadeMethodQuery), and its invoke thunk once the invoker is reached (ExtraThunked))
+            if (Solution != null && scanFlow != null)
+            {
+                bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
+                foreach (var mm in OpenGenericMethodInstances(scanFlow, r.Set(ReflectionSource.ReflectedGenericMethods).OfType<MethodDesc>()))
+                {
+                    if (MadeMethodQuery(mm) is not { Target: { } qt } mq || qt.IsGenericDefinition || !NotCanon(qt)) continue;
+                    Add(new ReflectedNode(qt, ReflectionSource.Members(mq.Kind, mq.Scope, mq.Arity), mq.Name), "scanner: a shared generic method instance's name");
+                    if (invoker && ExtraThunked(mm)) Add(new MethodNode(ReflectionThunk.ForMethod(mm)), "scanner: a shared generic method instance's invoke thunk");
+                }
+            }
+            // (Delegate.Method is asked (Delegate.GetMethodImpl, which reads Rt.DelegateMethodEntry, is marked): the methods of the delegates the
+            // marked bodies make are listed, DelegateMethods.cs DelegateMethodQueriesOf: their queries, and a generic instance's invoke thunk)
+            if (_solver != null && HelperMethod("System", "Delegate", "GetMethodImpl") is { } gmi && r.IsMarked(new MethodNode(gmi)))
+            {
+                bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
+                var constructed = r.LiveNodes.OfType<ConstructedNode>().Select(cn => cn.Type).ToList();
+                var seenTargets = new HashSet<MethodDesc>();
+                void Query(MemberQuery q) { if (q.Target is { } qt && !qt.IsGenericDefinition && NotCanon(qt)) Add(new ReflectedNode(qt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name), "scanner: a delegate's method"); }
+                void Extra(MethodDesc xm) { if (invoker && ExtraThunked(xm)) Add(new MethodNode(ReflectionThunk.ForMethod(xm)), "scanner: a delegate's generic method's invoke thunk"); }
+                foreach (var n in r.LiveNodes.ToList())
+                    if (n is MethodNode { Method: var dm } && _solver.SummaryOf(dm) is { } ds)
+                        foreach (var d in ds.Delegates) if (seenTargets.Add(d.Target)) DelegateMethodQueriesOf(d.Target, constructed, Query, Extra);
+            }
             // (the shared templates of the arrays reflection can make, CanonicalArrays.cs RequestArrayTemplates: the ranks of
             // ReflectedArrayRanks, read from the marked methods and thunks as lowering reads them from the lowered ones)
             if (CanonActive)

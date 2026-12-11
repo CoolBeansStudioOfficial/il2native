@@ -124,14 +124,17 @@ public sealed partial class IlCompiler
 
     /// <summary>Each generic method definition a MakeGenericMethod call may be made on over arguments the analysis cannot follow, instantiated over __Canon (up to three
     /// arguments): the one body every reference-type instantiation shares, its type context passed in the context global (Boundary/DynTypes.cs MethodContext).</summary>
-    List<MethodDesc> OpenGenericMethodInstances()
+    /// <paramref name="scan"/>, <paramref name="recordDefs"/>: the scan's flow and the generic method definitions the engine reflected
+    /// (ReflectionSource.ReflectedGenericMethods), in place of lowering's flow and its records' (Dependencies.cs ScanRoots, the closed path).
+    List<MethodDesc> OpenGenericMethodInstances(Il2Native.IL.Reach.FlowSolver? scan = null, IEnumerable<MethodDesc>? recordDefs = null)
     {
+        var flow = scan ?? Facts.Flow;
         var made = new List<MethodDesc>();
-        if (!CanonActive || Facts.Flow.OpenMethodDefs.Count == 0 && !Facts.Flow.OpenUnknownMethod) return made;
-        var defs = new HashSet<MethodDesc>(Facts.Flow.OpenMethodDefs);
+        if (!CanonActive || flow.OpenMethodDefs.Count == 0 && !flow.OpenUnknownMethod) return made;
+        var defs = new HashSet<MethodDesc>(flow.OpenMethodDefs);
         // (a MethodInfo the flow cannot follow comes from a record: the generic methods the records list)
-        if (Facts.Flow.OpenUnknownMethod)
-            foreach (var members in _typeMembers.Values) foreach (var r in members.Methods) if (r.Method.IsGenericMethodDefinition && CanonConstraintsOk(r.Method)) defs.Add(r.Method);
+        if (flow.OpenUnknownMethod)
+            foreach (var m in recordDefs ?? _typeMembers.Values.SelectMany(members => members.Methods.Select(r => r.Method))) if (m.IsGenericMethodDefinition && CanonConstraintsOk(m)) defs.Add(m);
         foreach (var def in defs.OrderBy(d => d.ToString(), StringComparer.Ordinal))
         {
             if (def.Instantiation.Length < 1 || def.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;

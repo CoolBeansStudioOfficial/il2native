@@ -88,20 +88,24 @@ public sealed partial class IlCompiler
     void DelegateMethodQueries(List<MemberQuery> queries)
     {
         if (!_delegateMethodUsed) return;
-        foreach (var m in _delegateFnMethods.Values)
-        {
-            if (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
-            queries.Add(new MemberQuery(m.OwningType, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
-            if (m.HasInstantiation && !m.IsGenericMethodDefinition) AddExtra(m);
-            // (a delegate over a virtual method is of what its target's type overrides it with: those are listed too)
-            if (m.IsVirtual && !m.IsFinal && !m.Signature.IsStatic && !m.HasInstantiation)
-                foreach (var t in _constructedOrder.ToList())
-                {
-                    if (t.IsInterface || t.IsValueType || t is not DefType || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !t.CanCastTo(m.OwningType)) continue;
-                    var impl = m.OwningType.IsInterface ? null : t.FindVirtualFunctionTargetMethodOnObjectType(m);
-                    if (impl != null && impl != m) queries.Add(new MemberQuery(impl.OwningType, QKind.Method, impl.GetName(), QInstance | (IsPublic(impl) ? QPublic : QNonPublic)));
-                }
-        }
+        foreach (var m in _delegateFnMethods.Values) DelegateMethodQueriesOf(m, _constructedOrder.ToList(), queries.Add, AddExtra);
+    }
+
+    /// <summary>The queries one delegate's method makes, and the generic method instance it lists (<paramref name="extra"/>): lowering's
+    /// (DelegateMethodQueries, over the delegates it made) and the scan's (Dependencies.cs ScanRoots, over the marked bodies' delegates).</summary>
+    internal static void DelegateMethodQueriesOf(MethodDesc m, IEnumerable<TypeDesc> constructed, Action<MemberQuery> query, Action<MethodDesc> extra)
+    {
+        if (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return;
+        query(new MemberQuery(m.OwningType, QKind.Method, m.GetName(), (m.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(m) ? QPublic : QNonPublic)));
+        if (m.HasInstantiation && !m.IsGenericMethodDefinition) extra(m);
+        // (a delegate over a virtual method is of what its target's type overrides it with: those are listed too)
+        if (m.IsVirtual && !m.IsFinal && !m.Signature.IsStatic && !m.HasInstantiation)
+            foreach (var t in constructed)
+            {
+                if (t.IsInterface || t.IsValueType || t is not DefType || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !t.CanCastTo(m.OwningType)) continue;
+                var impl = m.OwningType.IsInterface ? null : t.FindVirtualFunctionTargetMethodOnObjectType(m);
+                if (impl != null && impl != m) query(new MemberQuery(impl.OwningType, QKind.Method, impl.GetName(), QInstance | (IsPublic(impl) ? QPublic : QNonPublic)));
+            }
     }
 
     void AddExtra(MethodDesc m)

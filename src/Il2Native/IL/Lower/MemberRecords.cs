@@ -218,8 +218,8 @@ public sealed partial class IlCompiler
         if (!hasMeta) return EnumArrays(queries, _constructedOrder.Concat(Facts.TypeObjects).Concat(open)) | made;
         foreach (var mm in _madeMethods)
         {
-            if (mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
-            queries.Add(new MemberQuery(mm.OwningType, QKind.Method, mm.GetName(), (mm.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(mm) ? QPublic : QNonPublic)));
+            if (MadeMethodQuery(mm) is not { } mq) continue;
+            queries.Add(mq);
             AddExtra(mm);
         }
         // (Delegate.Method: the methods of the delegates the program makes, DelegateMethods.cs)
@@ -726,12 +726,14 @@ public sealed partial class IlCompiler
     /// <summary>Whether a record's invoke thunk can be called: the invoker that reads it (RuntimeMethodInfo.InternalInvoke, RuntimeConstructorInfo.InternalInvoke,
     /// RuntimeFieldInfo's GetValueInternal and SetValueInternal) was reached by the round before. Reached sets only shrink from one round to the next
     /// (RoundFacts.ReachedMethods), so a thunk left out here is one no later round reaches; the first round has no round before and makes them all.</summary>
-    bool InvokerReached(string type, params string[] names)
+    bool InvokerReached(string type, params string[] names) => Facts.Previous is not { } prev || InvokerReachedIn(prev.Reached, type, names);
+
+    /// <summary>InvokerReached over a set of reached methods (the scan's: Dependencies.cs ScanRoots, the engine's marked methods).</summary>
+    bool InvokerReachedIn(Func<MethodDesc, bool> reached, string type, params string[] names)
     {
-        if (Facts.Previous is not { } prev) return true;
         var t = _ctx.SystemModule.GetType("System.Reflection"u8, System.Text.Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
         if (t == null) return true;
-        foreach (var m in t.GetMethods()) if (Array.IndexOf(names, m.GetName()) >= 0 && prev.Reached(m)) return true;
+        foreach (var m in t.GetMethods()) if (Array.IndexOf(names, m.GetName()) >= 0 && reached(m)) return true;
         return false;
     }
 
@@ -756,6 +758,11 @@ public sealed partial class IlCompiler
 
     static bool CtorThunkable(MethodDesc c) => !c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate;
+    /// <summary>A shared generic method instance lowering's records list (MembersOf's extras, from OpenGenericMethodInstances): the query of its
+    /// name on its owner, and whether its record entry has an invoke thunk (once the invoker is reached). The scan declares the same (ScanRoots).</summary>
+    internal static MemberQuery? MadeMethodQuery(MethodDesc mm) => mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? null
+        : new MemberQuery(mm.OwningType, QKind.Method, mm.GetName(), (mm.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(mm) ? QPublic : QNonPublic));
+    internal static bool ExtraThunked(MethodDesc xm) => xm.GetTypicalMethodDefinition() is EcmaMethod && Listable(xm) && MethodThunkable(xm);
     static bool MethodThunkable(MethodDesc m) => RecordableSignature(m) && !(m.IsAbstract && m.Signature.IsStatic);
 
     // (the scanner's rule for the thunks: lowering's thunks are misses the engine resumes for)
