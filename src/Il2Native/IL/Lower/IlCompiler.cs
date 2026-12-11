@@ -781,7 +781,7 @@ public sealed partial class IlCompiler
             }
             // (an internal call the runtime does not serve, or a member that needs a capability the module lacks (MissingCapability): what
             // .NET throws where the platform lacks a feature, catchable, instead of a trap that ends the program)
-            if (typical is { IsInternalCall: true } || typical?.HasCustomAttribute("Il2Native.Runtime", "MissingCapabilityAttribute") == true)
+            if (ThrowsNotSupported(typical))
             {
                 Warn(DiagnosticIds.NeedsCapability, $"{m} needs a capability the module does not have: it throws PlatformNotSupportedException", m);
                 var pe = new LowBuilder(f);

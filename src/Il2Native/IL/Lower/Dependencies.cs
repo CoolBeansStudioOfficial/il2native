@@ -226,6 +226,8 @@ public sealed partial class IlCompiler
                 {
                     // (a P/Invoke or an internal call: the runtime's method that serves it, FunctionFor's NativeFunction)
                     if ((em.IsPInvoke || em.IsInternalCall) && NativeMethod(m) is { } server) RuntimeHelper(sink, server, "native server");
+                    // (an internal call no runtime method serves, or a member that needs a missing capability: it throws PlatformNotSupportedException, FunctionFor)
+                    else if (ThrowsNotSupported(em)) Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported", "a member .NET's platform lacks");
                 }
                 break;
             }
@@ -320,6 +322,10 @@ public sealed partial class IlCompiler
     }
 
     void RuntimeHelper(IDepSink sink, MethodDesc m, string why) => sink.Static(new RuntimeHelperNode(m), why);
+
+    /// <summary>A method without IL that lowering lowers as a throw of PlatformNotSupportedException: an internal call (one the natives table
+    /// does not serve) or a member that needs a capability the module lacks. One rule, two users: FunctionFor and LoweringNeeds.</summary>
+    internal static bool ThrowsNotSupported(EcmaMethod? typical) => typical is { IsInternalCall: true } || typical?.HasCustomAttribute("Il2Native.Runtime", "MissingCapabilityAttribute") == true;
 
     void Helper(IDepSink sink, string ns, string type, string name, string why)
     {
