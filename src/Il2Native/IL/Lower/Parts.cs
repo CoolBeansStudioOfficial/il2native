@@ -28,6 +28,14 @@ public sealed partial class IlCompiler
 
     /// <summary>Some class has a part pair this round.</summary>
     internal bool Parts => Groups.AnyParts;
+    /// <summary>The part protocol's helpers the generated destroys call, which Finish asks for before the last compile: the part detach when a
+    /// class has parts, the list slot's detach when a list does. One rule, two users: Finish and the scan (Dependencies.cs ScanRoots).</summary>
+    internal IEnumerable<string> DestroyPartHelpers()
+    {
+        if (!Parts) yield break;
+        if (Groups.PartTypes.Count > 0) yield return "PartDetach";
+        if (Groups.PartListTypes.Any()) yield return "PartListSlotDetach";
+    }
 
     internal LowFunction PartUOffFn => LateFn(ref _partUOffFn, "rt.part_uoff", s_i_i);
     LowFunction? _partListInfoFn;

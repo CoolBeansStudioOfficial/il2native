@@ -861,6 +861,8 @@ public sealed partial class IlCompiler
             foreach (var (_, xm) in AllExports(_entryMethod)) Add(new MethodNode(xm), "scanner: an export");
             // (the live counter a test's compile names, Finish's il2native_live, as LoweringNeeds declares it for the engine's own compiler)
             if (LiveCounter != null) Add(new RuntimeHelperNode(LiveCounter), "scanner: il2native_live (Finish)");
+            // (the part protocol's helpers the generated destroys call, Finish: DestroyPartHelpers, Parts.cs)
+            foreach (var name in DestroyPartHelpers()) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } dh) Add(new RuntimeHelperNode(dh), "scanner: a destroy's part helper (Finish)");
             // (the canonical instances of the open definitions reflection makes types from, OpenGenerics.cs OpenGenericInstances: reflected
             // whole as lowering's member records reflect them, MemberRecords.cs RequestMemberRecords)
             if (Solution != null && scanFlow != null)

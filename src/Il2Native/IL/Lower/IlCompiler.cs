@@ -1662,11 +1662,7 @@ public sealed partial class IlCompiler
         // the destroy function's callee
         Rt.Free = FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", "FreeObject"));
         // (the part protocol's calls the generated destroys make, asked for before the last compile: a call asked for later has no body)
-        if (Parts)
-        {
-            if (Groups.PartTypes.Count > 0) _ = PartDetachFn;
-            if (Groups.PartListTypes.Any()) _ = PartListSlotDetachFn;
-        }
+        foreach (var name in DestroyPartHelpers()) _ = PartRt(name);
         _ = Rt.NonNull;
         _ = ThrowHook; _ = OnCatchFn; // il-runtime: throws the generated parts make (Filters.cs, DebugInfo.cs)
         EmitThreadEntry(); // (the threaded build: __thread_entry, Threads.cs)
