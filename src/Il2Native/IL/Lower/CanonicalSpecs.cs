@@ -110,6 +110,8 @@ public sealed partial class IlCompiler
     internal static int FatSigCount { get { var c = CanonNow; lock (c.Lock) return c.FatSigs?.Count ?? 0; } }
     internal static string SigKey(LowSig t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
     internal static void NoteFatSig(LowSig t) => NoteCanon(1, SigKey(t));
+    /// <summary>The scan's note of the same fact (Dependencies.cs ScanRoots): a function pointer to m is made fat.</summary>
+    internal static void NoteFatSigOf(MethodDesc m) => NoteFatSig(Sig(m));
     internal static bool FatSigPossible(LowSig t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
 
     // The route of the adds: a lowering thread of a wave sets it, so its adds go

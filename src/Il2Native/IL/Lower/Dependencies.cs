@@ -824,6 +824,20 @@ public sealed partial class IlCompiler
             // whole as lowering's member records reflect them, MemberRecords.cs RequestMemberRecords)
             if (Solution != null && scanFlow != null)
             {
+                // (a function pointer shared code takes of a static method is fat, and every calli of its signature tests for one
+                // (FunctionLowering's CallI): the signatures are known before any calli is lowered, from the marked shared bodies' IL)
+                if (CanonActive)
+                    foreach (var n in r.LiveNodes)
+                        if (n is MethodNode { Method: var sm } && sm.IsSharedByGenericInstantiations && sm.GetTypicalMethodDefinition() is EcmaMethod sem && Internal.IL.EcmaMethodIL.Create(sem) is { } sil)
+                        {
+                            var rd = new Internal.IL.ILReader(sil.GetILBytes());
+                            while (rd.HasNext)
+                            {
+                                var op = rd.ReadILOpcode();
+                                if (op == Internal.IL.ILOpcode.ldftn) { if (sil.GetObject(rd.ReadILToken()) is MethodDesc { Signature.IsStatic: true } fat) NoteFatSigOf(fat); }
+                                else rd.Skip(op);
+                            }
+                        }
                 // (shared code's run time, asked by the lowering of canonical bodies: CanonicalLookups.cs, CanonicalSpecs.cs)
                 if (CanonActive) foreach (var hn in s_sharedCodeHelpers) { var hp = hn.Split('.'); H(hp[0], hp[1], "scanner: shared code's run time"); }
                 foreach (var gt in OpenGenericInstances(scanFlow))
