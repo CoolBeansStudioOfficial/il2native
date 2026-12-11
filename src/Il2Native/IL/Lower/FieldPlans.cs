@@ -44,9 +44,9 @@ public sealed partial class IlCompiler
         if (_plans.TryGetValue(t, out var known)) return known;
         _plans[t] = null; // (a struct does not contain itself)
         // (a primitive's Equals and GetHashCode are its own: ValueType's are never reached for it)
-        if (t is not MetadataType { IsValueType: true } mt || t.IsPrimitive || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || mt.IsByRefLike) return null;
+        if (PlanWalked(t) is not { } mt) return null;
         var segs = new List<PlanSeg>();
-        Walk(mt, 0, segs);
+        Walk(mt, 0, segs, PlanBox);
         segs.Sort((x, y) => x.Off.CompareTo(y.Off));
         bool special = false;
         int cursor = 0;
@@ -60,20 +60,30 @@ public sealed partial class IlCompiler
         return _plans[t] = segs.ToArray();
     }
 
+    /// <summary>The value type whose fields PlanOf walks, or null: a primitive's Equals and GetHashCode are its own, and an open or
+    /// by-ref-like type has no plan. One rule, two readers: PlanOf and the engine's declaration of the plan's boxes (ScanRoots).</summary>
+    internal static MetadataType? PlanWalked(TypeDesc t) =>
+        t is MetadataType { IsValueType: true } mt && !t.IsPrimitive && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !mt.IsByRefLike ? mt : null;
+
+    /// <summary>A field type the plan compares by its own Equals and GetHashCode (an override) or boxes as a Nullable's value: its id and
+    /// its box are made.</summary>
+    void PlanBox(TypeDesc t) { TypeId(t); Boxed(t); }
+
     /// <summary>The fields of a struct, flattened through its fields that are compared by their own fields (structs
-    /// without an overriding Equals or GetHashCode), and through its inline array's elements.</summary>
-    void Walk(MetadataType st, int baseOff, List<PlanSeg> segs)
+    /// without an overriding Equals or GetHashCode), and through its inline array's elements; box is told each field type the plan
+    /// boxes (PlanBox when lowering, the engine's ConstructedNode in ScanRoots).</summary>
+    internal static void Walk(MetadataType st, int baseOff, List<PlanSeg> segs, Action<TypeDesc> box)
     {
         int repeat = st.IsInlineArray ? st.GetClassLayout().InlineArrayLength : 1;
         foreach (var f in st.GetFields())
         {
             if (f.IsStatic) continue;
             int stride = SizeOfField(f.FieldType);
-            for (int i = 0; i < repeat; i++) AddField(f.FieldType, baseOff + f.Offset.AsInt + i * stride, segs);
+            for (int i = 0; i < repeat; i++) AddField(f.FieldType, baseOff + f.Offset.AsInt + i * stride, segs, box);
         }
     }
 
-    void AddField(TypeDesc ft, int off, List<PlanSeg> segs)
+    static void AddField(TypeDesc ft, int off, List<PlanSeg> segs, Action<TypeDesc> box)
     {
         int ptr = ft.Context.Target.PointerSize;
         if (ft.IsGCPointer) { segs.Add(new(PlanKind.Ref, off, ptr, null, 0)); return; }
@@ -90,19 +100,17 @@ public sealed partial class IlCompiler
         {
             var value = vt.GetFields().First(f => !f.IsStatic && f.GetName() == "value");
             TypeDesc arg = vt.Instantiation[0];
-            TypeId(arg);
-            Boxed(arg); // (the runtime boxes it to compare and hash it: its own plan is needed too)
+            box(arg); // (the runtime boxes it to compare and hash it: its own plan is needed too)
             segs.Add(new(PlanKind.Nullable, off, size, arg, value.Offset.AsInt));
             return;
         }
         if (ft is MetadataType mt && Overrides(mt))
         {
-            TypeId(ft);
-            Boxed(ft); // (it may override one of Equals and GetHashCode only: the other is ValueType's, by its plan)
+            box(ft); // (it may override one of Equals and GetHashCode only: the other is ValueType's, by its plan)
             segs.Add(new(PlanKind.Override, off, size, ft, 0));
             return;
         }
-        if (ft is MetadataType struct_) { Walk(struct_, off, segs); return; }
+        if (ft is MetadataType struct_) { Walk(struct_, off, segs, box); return; }
         segs.Add(new(PlanKind.Raw, off, size, null, 0));
     }
 

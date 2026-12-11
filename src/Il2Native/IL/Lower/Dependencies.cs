@@ -1027,6 +1027,12 @@ public sealed partial class IlCompiler
                         foreach (var impl in impls) if (DynamicDefault(ds, impl) is { } dim) Add(new MethodNode(dim), "scanner: a dynamic cast's default method");
                 }
             }
+            // (the field plans, once ValueType's Equals and GetHashCode can read them (TypeInfo.FieldPlans in ValueType.PlanOf): each boxed
+            // value type's plan boxes the field types it compares by their own Equals and GetHashCode, FieldPlans.cs Walk, the rule PlanOf uses)
+            if (HelperMethod("System", "ValueType", "PlanOf") is { } vplan && r.IsMarked(new MethodNode(vplan)))
+                foreach (var n in r.LiveNodes.ToList())
+                    if (n is ConstructedNode { Type: var bt } && PlanWalked(bt) is { } bmt)
+                        Walk(bmt, 0, new List<PlanSeg>(), b => Add(new ConstructedNode(b), "scanner: a field plan's box"));
             // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime)
             if (Groups.Any && DependentsReached() && Groups.CycleTypes.Any(Groups.VisitsDependents)) H("WeakSlots", "VisitDependents", "scanner: a group's dependents");
         }
