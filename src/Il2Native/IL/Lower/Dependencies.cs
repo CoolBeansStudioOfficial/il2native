@@ -800,6 +800,19 @@ public sealed partial class IlCompiler
                 if (n is MethodNode { Method: var am } && !am.IsAbstract && !LoweredInline(am))
                     for (int i = am.Signature.IsStatic ? 0 : 1, k = am.Signature.Length + (am.Signature.IsStatic ? 0 : 1); i < k; i++)
                         if (FinalView.ReadsAsBottom(r, new Cell('a', am, i))) Add(new ArgumentUnknownNode(am, i), "scanner: lowered with an argument no call passed");
+        // (closed path: a dispatch the final body makes on an argument whose value its propagation has Top, which the import declared no slot
+        // use for, is lowered as a dispatch, which asks for the slot's use (DispatchFor): declared where the receiver is still Top at the fixed
+        // point (the site's cell, MethodSource.TopReceiverSlots) while the argument's own cell is not (lowering reads that Top as Bottom, and
+        // may then call a known target), and not in a method the rules above give an unknown argument (its import comes again))
+        if (s_closed)
+        {
+            var again = new HashSet<MethodDesc>();
+            foreach (var (rn, _) in roots) if (rn is ReceiverUnknownNode { Method: var um }) again.Add(um); else if (rn is ArgumentUnknownNode { Method: var am2 }) again.Add(am2);
+            foreach (var o in r.Set(MethodSource.TopReceiverSlots))
+                if (o is TopReceiverSlot { Method: var tm, Slot: var ts, Arg: var ta } site && !again.Contains(tm) && r.IsLive(new MethodNode(tm))
+                    && r.Value(new Cell('x', site)).State == Val.S.Top && !FinalView.ReadsAsBottom(r, new Cell('a', tm, ta)))
+                    Add(MethodSource.SlotUse(ts), "scanner: a dispatch on a receiver the engine has none of");
+        }
         // (a box-from-id site is marked: the value types the reach found a type object can exist for (Memory/BoxesFromIds.cs), which
         // lowering constructs when it lowers the site, IlCompiler.BoxFromIdConstructed)
         if (_solver != null && s_closed)

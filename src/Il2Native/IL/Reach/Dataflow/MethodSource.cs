@@ -55,6 +55,17 @@ public sealed record PreinitStatics(
 
 public sealed class MethodSource : IDependencySource, ISummarySource
 {
+    /// <summary>Closed path: the dispatches a final body makes on a receiver its constant propagation has Top (no slot use declared for them,
+    /// ExecutableCalls), each a TopReceiverSlot; the site's own cell, Cell('x', the site), is the meet of its receiver's values over the imports.</summary>
+    public static readonly Cell TopReceiverSlots = new('x', "top receiver slots");
+    readonly ConcurrentDictionary<MethodDesc, bool> _topReceiverMethods = new();
+
+    /// <summary>A dispatch whose receiver is Top has no receiver yet, so it cannot run yet: no slot use (ExecutableCalls).</summary>
+    static bool ReceiverTop(Node n, Sccp sccp) => n.Op == Opc.Call && n.A.Length > 0 && sccp.Operand(n, 0).State == Val.S.Top;
+
+    /// <summary>The node a slot's use is: an instantiated generic virtual slot's GvmUseNode, else its SlotUseNode.</summary>
+    public static DepNode SlotUse(MethodDesc slot) => slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot);
+
     internal static readonly Cell AllConstructed = new('x', "all");
     readonly IDataflowHost _host;
     readonly RoundFacts _view;
@@ -127,7 +138,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
     /// Constructs: the same for the types a newobj, newarr or box makes. Initializes: the same for MethodSummary.Initializes. Statics: the same for the static fields
     /// read, written or addressed (StaticsRead, StaticsWritten).
-    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
+    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first, List<(MethodDesc Slot, int Arg, Val Receiver)>? dispatches = null)
     {
         var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
         var exec = new HashSet<Block>(sccp.ExecutableBlocks);
@@ -163,7 +174,11 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 // call is a dispatch, or a direct call when the value is of one exact class (ProgramFacts.Devirtualize): either way the edges
                 // only grow, Top to a direct call to a dispatch, so the source stays monotone)
                 if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
-                    if (!(n.Op == Opc.Call && n.A.Length > 0 && sccp.Operand(n, 0).State == Val.S.Top)) slots.Add(md);
+                {
+                    if (!ReceiverTop(n, sccp)) slots.Add(md);
+                    // (each dispatch on an argument of the method, with its receiver as this import sees it: TopReceiverSlots, the closed path)
+                    if (dispatches != null && n.Op == Opc.Call && n.A.Length > 0 && n.A[0] is { Op: Opc.Arg } ra) dispatches.Add((md, (int)ra.I, sccp.Operand(n, 0)));
+                }
                 if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct)
                 {
                     // (Generics.New<T..>("Name`n"): no node names the constructor it calls, MethodSummary.NewByName)
@@ -241,7 +256,19 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;
         var meets = s.ArgMeets;
-        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first);
+        var dispatches = Il2Native.IL.Lower.IlCompiler.ClosedPath ? new List<(MethodDesc Slot, int Arg, Val Receiver)>() : null;
+        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first, dispatches);
+        // (closed path: a dispatch on an argument whose receiver is Top here (the argument's value narrowed by the types constructed under
+        // its class: none) declares no slot use, yet lowering lowers the call as a dispatch all the same and asks for the slot's use
+        // (DispatchFor). Each such site is listed (TopReceiverSlots), and its receiver's value is the site's cell: the meet over the imports,
+        // so Top at the fixed point means Top in the final body, where the scan declares the use (ScanRoots))
+        if (dispatches != null)
+        {
+            foreach (var (slot, arg, rv) in dispatches)
+                if (rv.State == Val.S.Top) { sink.Add(TopReceiverSlots, new TopReceiverSlot(m, slot, arg)); _topReceiverMethods.TryAdd(m, true); }
+            if (_topReceiverMethods.ContainsKey(m))
+                foreach (var (slot, arg, rv) in dispatches) if (rv.State != Val.S.Top) sink.Contribute(new Cell('x', new TopReceiverSlot(m, slot, arg)), rv);
+        }
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>();
         foreach (var x in meets) met.Add(x.Callee);
@@ -528,3 +555,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         return r;
     }
 }
+
+/// <summary>A dispatch of a final body on its argument <paramref name="Arg"/>, a receiver the import's constant propagation has Top
+/// (MethodSource.TopReceiverSlots).</summary>
+public sealed record TopReceiverSlot(MethodDesc Method, MethodDesc Slot, int Arg);
