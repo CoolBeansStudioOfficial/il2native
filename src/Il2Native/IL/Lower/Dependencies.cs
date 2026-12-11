@@ -482,9 +482,14 @@ public sealed partial class IlCompiler
         src.Facets.Add(new ShapeFacet(x));
         var sources = new List<IDependencySource> { src, new LoweringNeedsSource(x) };
         // (reflection's sources and facet: what reflection asks of a type is part of the fixed point lowering reads)
-        var rf = new ReflectionSource(h, h.TypeSystem);
+        // (closed path: the dependencies of shared generic code, InstantiationSource (Reach/Dataflow/Instantiation.cs), the source lowering's
+        // own check holds its lowered bodies to (CanonicalSpecs.cs NoteInstDeclared, CheckInstDeclared): what a lookup node of a marked shared
+        // body calls and makes (a static of a template its owner constructed, TryRdStaticAddr), and the specs and records it names)
+        var inst = s_closed ? new InstantiationSource(GenericsSource.Bodies(h)) : null;
+        var rf = new ReflectionSource(h, h.TypeSystem, inst);
         src.Facets.Add(rf);
         sources.AddRange(rf.Sources);
+        if (inst != null) sources.Add(inst);
         // (the single-threaded build is compiled again as the threaded one once Threads.SpawnCore is reached: the engine stops when
         // it marks it rather than at the solve after it; so for the features, Threads.cs EarlyStop)
         o.OnMarked = EarlyStop();
