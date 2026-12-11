@@ -38,13 +38,17 @@ sealed class FinalView(Result r) : IFactView
         var v = r.Value(c);
         // (a return that is Top for a method that was imported: no return of it can run (it always throws), as the engine read it)
         if (v.State == Val.S.Top && c.Kind == 'r' && c.Key is MethodDesc rm && r.Value(new Cell('h', rm)).State != Val.S.Top) return v;
-        if (v.State == Val.S.Top && c.Kind is 'a' or 'r')
+        if (ReadsAsBottom(r, c))
         {
             if (s_trace && r.IsMarked(c.Key is MethodDesc m ? new MethodNode(m) : new KeyNode("-"))) Console.Error.WriteLine($"dataflow: lowering reads Top as Bottom: {c}");
             return Val.Bottom;
         }
         return v;
     }
+    /// <summary>Whether lowering reads the cell as Bottom where the engine's fixed point has it Top: an argument no seen call
+    /// contributed to, or a return, as Value reads them. The one rule both this view and the scan's declaration of unknown arguments
+    /// (IlCompiler.ScanRoots, ArgumentUnknownNode) call.</summary>
+    internal static bool ReadsAsBottom(Result r, Cell c) => c.Kind is 'a' or 'r' && r.Value(c).State == Val.S.Top;
     public TypeSet Types(Cell c) { var t = r.Types(c); return t.IsTop ? TypeSet.Bottom : t; }
     public IReadOnlyCollection<object> Set(Cell c) => r.Set(c);
     public bool IsMarked(DepNode n) => r.IsMarked(n);
@@ -54,7 +58,7 @@ sealed class FinalView(Result r) : IFactView
 /// the import's own source (the engine runs both for the node kinds both handle).</summary>
 sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 {
-    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode;
+    public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or RootNode or GeneratedNode or RuntimeHelperNode or KeyNode or ReceiverUnknownNode or ArgumentUnknownNode;
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink) => c.LoweringNeeds(n, facts, sink);
 }
 
@@ -63,6 +67,9 @@ sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 /// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
 /// <summary>A marked instance method's receiver is unknown (ScanRoots): no way in passed one, yet lowering lowers its body.</summary>
 public sealed record ReceiverUnknownNode(MethodDesc Method) : DepNode { public override string ToString() => "receiver unknown " + Method; }
+/// <summary>A marked method's argument (not `this`) is Top at the fixed point: no seen call passed a value for it, yet lowering lowers
+/// its body reading that argument as Bottom (FinalView.ReadsAsBottom); ScanRoots, the closed path.</summary>
+public sealed record ArgumentUnknownNode(MethodDesc Method, int Index) : DepNode { public override string ToString() => $"argument {Index} unknown " + Method; }
 
 sealed class ShapeFacet(IlCompiler c) : IImportFacet
 {
@@ -174,6 +181,10 @@ public sealed partial class IlCompiler
                 // facts' Top read as Bottom: its `this` unknown, so the engine imports it as lowering lowers it, ScanRoots)
                 sink.Contribute(new Cell('a', rm, 0), Val.Bottom);
                 DispatchFacts.UnknownReceiver(rm, sink);
+                break;
+            case ArgumentUnknownNode { Method: var um, Index: var ui }:
+                // (an argument lowering reads as Bottom, so the engine imports the body as lowering lowers it, ScanRoots)
+                sink.Contribute(new Cell('a', um, ui), Val.Bottom);
                 break;
             case RuntimeHelperNode { Helper: var h }:
                 // (the generated code calls it with arguments of its own)
@@ -782,6 +793,13 @@ public sealed partial class IlCompiler
         foreach (var n in r.LiveNodes)
                 if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
                     roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
+        // (closed path: the marked methods lowered as bodies with an argument other than `this` no seen call passed, which lowering reads
+        // as Bottom (FinalView.ReadsAsBottom): that argument unknown, so the engine reaches what the body calls with it, as lowering lowers it)
+        if (s_closed)
+            foreach (var n in r.LiveNodes)
+                if (n is MethodNode { Method: var am } && !am.IsAbstract && !LoweredInline(am))
+                    for (int i = am.Signature.IsStatic ? 0 : 1, k = am.Signature.Length + (am.Signature.IsStatic ? 0 : 1); i < k; i++)
+                        if (FinalView.ReadsAsBottom(r, new Cell('a', am, i))) Add(new ArgumentUnknownNode(am, i), "scanner: lowered with an argument no call passed");
         // (a box-from-id site is marked: the value types the reach found a type object can exist for (Memory/BoxesFromIds.cs), which
         // lowering constructs when it lowers the site, IlCompiler.BoxFromIdConstructed)
         if (_solver != null && s_closed)
