@@ -1,0 +1,72 @@
+# The middle-end gates (docs/MIDDLE-END-PLAN.md sections 3 and 7) on the owner's Windows desktop, through a self-hosted
+# runner, so that sessions that write the code in the cloud get the slow, memory-heavy test runs from the desk:
+# build, `node tools/middle-gate.mjs closed`, `node tools/middle-gate.mjs bytes` and the quick IL tests
+# (.github/desktop-gates/gates.mjs runs them; it only calls the repository's tools with fixed arguments).
+#
+# Runs on a push to middle-end or to a me/** branch (a cloud session pushes its work there to have it gated before it
+# lands), and on a dispatch, which can pick the gates or run one test prefix alone, on the old or the closed path.
+# Nothing here runs for a pull request: this runner is the owner's own machine, and the repository is public.
+#
+# The checkout is kept between runs (clean: false), so the ignored state the gates compare against stays: the bytes-save
+# modules, baseline-fail.txt, closed-best.txt, closed-skip.txt, the test times and the oracle cache. On the first run it is
+# copied from the checkout named by the repository variable IL2NATIVE_SEED_DIR (that checkout is only read).
+#
+# Reading the results from a cloud session:
+#   gh api repos/CoolBeansStudioOfficial/il2native/actions/runs?branch=<branch>&per_page=5   the run, its id and conclusion
+#   gh api repos/CoolBeansStudioOfficial/il2native/actions/runs/<run id>/jobs                 the job id
+#   gh api repos/CoolBeansStudioOfficial/il2native/actions/jobs/<job id>/logs                 the log; its end is "== GATES PASS|FAIL" ... "== END"
+# The logs of every step, closed.log, closed-groups.txt and the IL tests' shipped.log are the run's artifact "desktop-gates".
+name: desktop-gates
+on:
+  push:
+    branches: [middle-end, 'me/**']
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+    inputs:
+      gates:
+        description: which gates run after the build
+        type: choice
+        options: [all, closed, bytes, quick]
+        default: all
+      test:
+        description: 'one test name prefix (for example f183) to run alone in place of the gates'
+        type: string
+        default: ''
+      closed:
+        description: run that test on the closed path (IL2NATIVE_CLOSED=1)
+        type: boolean
+        default: false
+# one desk: runs never overlap; a newer push waits for the running one, and replaces an older one still waiting
+concurrency:
+  group: desktop-gates
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  gates:
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - name: Gates
+        shell: cmd
+        env:
+          GATES: ${{ inputs.gates || 'all' }}
+          TEST: ${{ inputs.test }}
+          CLOSED: ${{ inputs.closed && 'true' || 'false' }}
+          IL2NATIVE_SEED_DIR: ${{ vars.IL2NATIVE_SEED_DIR }}
+        run: node .github/desktop-gates/gates.mjs
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-gates
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            tests/out/desktop-gates/
+            tests/out/middle/closed.log
+            tests/out/middle/closed-groups.txt
+            tests/out/il-tests/shipped.log
