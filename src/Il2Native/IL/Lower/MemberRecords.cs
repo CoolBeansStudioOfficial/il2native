@@ -749,12 +749,9 @@ public sealed partial class IlCompiler
 
     MethodRecord MakeMethod(MethodDesc m, EcmaMethod em)
     {
-        Reflectable(m.OwningType);
+        foreach (var rt in RecordedTypes(m)) Reflectable(rt);
         var ret = OpenOf(m, RecordedSignature(m).ReturnType);
-        Reflectable(ret.IsVoid ? m.OwningType : ret.IsByRef ? ((ByRefType)ret).ParameterType : ret);
         var pi = ParamInfoOf(m);
-        foreach (var p in pi.Types) Reflectable(p);
-        foreach (var a in m.Instantiation) Reflectable(a);
         if (m.IsGenericMethodDefinition) foreach (var gp in m.Instantiation) if (gp is GenericParameterDesc gpd) _gpMethod[gpd] = m;
         LowFunction? thunk = null;
         if (MethodThunkable(m))
@@ -764,6 +761,18 @@ public sealed partial class IlCompiler
         ParamAttributes(em, pi);
         NotePointerTarget(m);
         return new MethodRecord(m, m.GetName(), pi, ret, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
+    }
+
+    /// <summary>The types a method's or constructor's record names, in the order MakeMethod and MakeCtor make them reflectable (each gets a type
+    /// id): the owner, a method's return (its owner for void, the referred type for a by-ref), the parameters, a method's type arguments. One rule,
+    /// two users: the records and the scan (Dependencies.cs ScanRoots: the delegate types the object-array thunks serve).</summary>
+    internal static IEnumerable<TypeDesc> RecordedTypes(MethodDesc m)
+    {
+        yield return m.OwningType;
+        bool ctor = m.IsConstructor || m.IsStaticConstructor;
+        if (!ctor) { var ret = OpenOf(m, RecordedSignature(m).ReturnType); yield return ret.IsVoid ? m.OwningType : ret.IsByRef ? ((ByRefType)ret).ParameterType : ret; }
+        foreach (var p in ParamInfoOf(m).Types) yield return p;
+        if (!ctor) foreach (var a in m.Instantiation) yield return a;
     }
 
     static bool CtorThunkable(MethodDesc c) => !c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
@@ -784,9 +793,8 @@ public sealed partial class IlCompiler
 
     CtorRecord MakeCtor(MethodDesc c, EcmaMethod em)
     {
-        Reflectable(c.OwningType);
+        foreach (var rt in RecordedTypes(c)) Reflectable(rt);
         var pi = ParamInfoOf(c);
-        foreach (var p in pi.Types) Reflectable(p);
         LowFunction? thunk = null;
         if (CtorThunkable(c))
         {

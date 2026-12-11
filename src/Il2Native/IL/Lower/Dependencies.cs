@@ -882,6 +882,14 @@ public sealed partial class IlCompiler
                     if (r.IsMarked(ActivationNode.Instance) && ActivationOf(gt) is { how: 0 or 3, ctor: { } actor }) Add(new MethodNode(actor), "scanner: a shared instance's constructor");
                 }
             }
+            // (the object-array thunks, DelegateThunks.cs RequestDelegateThunks: once CreateObjectArrayDelegate is reached, every thunkable delegate
+            // type with a type id is constructed; a member record gives the types it names ids (MemberRecords.cs RecordedTypes); the records' members
+            // are those whose invoke thunks are marked)
+            if (HelperMethod("Internal.Runtime.Augments", "DynamicDelegateAugments", "CreateObjectArrayDelegate") is { } coad && r.IsMarked(new MethodNode(coad)))
+                foreach (var n in r.LiveNodes.ToList())
+                    if (n is MethodNode { Method: ReflectionThunk { What: ReflectionThunk.Kind.Method or ReflectionThunk.Kind.Ctor, Ctor: { } rm } })
+                        foreach (var t in RecordedTypes(rm))
+                            if (ThunkableDelegate(t, byRef: true)) Add(new ConstructedNode(t), "scanner: a delegate type a member record names (object-array thunk)");
             if (Solution != null && scanFlow != null)
                 foreach (var gt in OpenGenericInstances(scanFlow))
                     Add(new ReflectedNode(gt, ReflectionSource.Members(QKind.Member, QInstance | QStatic | QPublic | QNonPublic, -1)), "scanner: an open definition's shared instance");
