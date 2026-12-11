@@ -856,6 +856,9 @@ public sealed partial class IlCompiler
         if (s_closed)
         {
             void H(string cls, string name, string why) { if (HelperMethod("Il2Native.Runtime", cls, name) is { } hm) Add(new RuntimeHelperNode(hm), why); }
+            // (the exports lowering wraps, IlCompiler.cs LowerPhase: AllExports, Packages.cs, which adds the event loop's host exports of a
+            // single-threaded build to the export modules' that the engine roots)
+            foreach (var (_, xm) in AllExports(_entryMethod)) Add(new MethodNode(xm), "scanner: an export");
             // (the canonical instances of the open definitions reflection makes types from, OpenGenerics.cs OpenGenericInstances: reflected
             // whole as lowering's member records reflect them, MemberRecords.cs RequestMemberRecords)
             if (Solution != null && scanFlow != null)
