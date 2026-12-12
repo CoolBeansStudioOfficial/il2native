@@ -5,6 +5,7 @@ using System.Linq;
 using Il2Native.IL.Ir;
 using Internal.IL;
 using Internal.TypeSystem;
+using PL = Il2Native.IL.Lower.PhaseLog;
 
 namespace Il2Native.IL.Reach;
 
@@ -48,19 +49,37 @@ public sealed class ProgramFacts : ISccpOracle
     /// null without plugins.</summary>
     public Func<MethodDesc, Body, Body>? Rewrite;
 
-    Body Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null) => Rewrite is { } r ? r(m, Importer.Import(m, il, facts)) : Importer.Import(m, il, facts);
+    Body Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null)
+    {
+        long t0 = PL.Start();
+        var b = Rewrite is { } r ? r(m, Importer.Import(m, il, facts)) : Importer.Import(m, il, facts);
+        PL.End(PL.T.Il, t0);
+        return b;
+    }
+
+    /// <summary>The idioms over a body, timed (ME-P).</summary>
+    void Idioms(Body b)
+    {
+        if (NoIdioms) return;
+        long t0 = PL.Start();
+        try { Il2Native.IL.Lower.ConsoleIdiom.Apply(b, Previous); }
+        finally { PL.End(PL.T.Idioms, t0); }
+    }
 
     public Body Import(MethodDesc m, MethodIL il, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary? summary, out ImportFacts? facts)
     {
         summary = null;
         facts = null;
         // (the round before imported it with facts that answer every read it made as these do: the same import)
-        if (Cache != null && Previous != null && Cache.Hit(m, Previous) is { } hit)
+        long tc = PL.Start();
+        var cached = Cache != null && Previous != null ? Cache.Hit(m, Previous) : null;
+        if (Cache != null && Previous != null) PL.End(PL.T.ImportCache, tc);
+        if (cached is { } hit)
         {
             summary = hit.Summary; facts = hit.Facts;
             // (the same answers as when it was kept: the same idiom decisions)
             var kept = facts == null ? Imported(m, il) : Imported(m, il, facts);
-            if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(kept, Previous);
+            Idioms(kept);
             return kept;
         }
         // (the view's mode is the first read: with the same answers an optimistic view (the engine's live one) and a final one
@@ -73,27 +92,33 @@ public sealed class ProgramFacts : ISccpOracle
         // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
         // facts are recorded with the constant propagation's)
         if (log != null) Previous!.SetLog(log);
-        try { if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
+        try { Idioms(body); }
         finally { if (log != null) Previous!.SetLog(null); }
         if (log != null) Previous!.SetLog(log);
         Sccp s;
+        long ts = PL.Start();
         try { s = Sccp.Solve(body, this); }
-        finally { if (log != null) Previous!.SetLog(null); }
+        finally { if (log != null) Previous!.SetLog(null); PL.End(PL.T.Sccp, ts); }
         if (Previous != null) t_firstSolve = (body, s);
         // (set before the second import: when it throws, the caller still records what the first one saw)
+        long tu = PL.Start();
         summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s);
+        PL.End(PL.T.Summary, tu);
         var final = body;
         // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
         if (facts is { IsEmpty: false })
         {
             final = Imported(m, il, facts);
             if (log != null) Previous!.SetLog(log);
-            try { if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(final, Previous); }
+            try { Idioms(final); }
             finally { if (log != null) Previous!.SetLog(null); }
         }
+        tu = PL.Start();
         summary.AddEdges(final, host);
-        if (log != null) Cache!.Put(m, log, facts, summary);
+        PL.End(PL.T.Summary, tu);
+        tc = PL.Start();
+        if (log != null) { Cache!.Put(m, log, facts, summary); PL.End(PL.T.ImportCache, tc); }
         return final;
     }
 

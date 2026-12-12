@@ -550,7 +550,9 @@ public sealed partial class IlCompiler
         var sw = Stopwatch.StartNew();
         if (s_closed) return CompileClosed(entry);
         var (x, e, src, o) = FlowEngine(entry);
+        PhaseLog.Mark("r0 engine start");
         var r = e.Run();
+        PhaseLog.Mark("r0 engine");
         bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
         void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
@@ -617,7 +619,7 @@ public sealed partial class IlCompiler
                     int marked = e.NodeCount;
                     foreach (var k in keys) e.Root(k, "the memory plan");
                     foreach (var (sn, why) in scanRoots) e.Root(sn, why);
-                    r = e.Run();
+                    r = Resumed(e, c);
                     if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
                     // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
                     if (e.NodeCount != marked && keys.Count == 0 && scanResumes < 3) { scanResumes++; discCount++; }
@@ -687,14 +689,14 @@ public sealed partial class IlCompiler
                     if (mergedWhy != null)
                     {
                         // (with the refused constructors rooted above: one resume for both)
-                        r = e.Run();
+                        r = Resumed(e, c);
                         if (trace) Report($"resume {resume + 1} ({mergedWhy}; boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count})");
                         if (newLive || e.NodeCount != mergedMarked) { discoverNext = DiscoverAfter(discovery, univMade.Count + boxSeeds.Count); continue; }
                         mergedWhy = null;
                     }
                     else
                     {
-                        r = e.Run();
+                        r = Resumed(e, c);
                         if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count}){(discovery ? " [discovery]" : "")}");
                         if (newLive || e.NodeCount != marked) { discoverNext = DiscoverAfter(discovery, univMade.Count + boxSeeds.Count); continue; }
                     }
@@ -703,7 +705,7 @@ public sealed partial class IlCompiler
                 {
                     // (the refused constructors alone, or with this lowering's late imports)
                     if (c._solver?.NeedsAnotherRound == true) foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
-                    r = e.Run();
+                    r = Resumed(e, c);
                     if (trace) Report($"resume {resume + 1} ({mergedWhy})");
                     if (e.NodeCount != mergedMarked) { discoverNext = false; continue; }
                 }
@@ -713,7 +715,7 @@ public sealed partial class IlCompiler
                 {
                     int marked = e.NodeCount;
                     foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
-                    r = e.Run();
+                    r = Resumed(e, c);
                     if (trace) Report($"resume {resume + 1} (late imports){(discovery ? " [discovery]" : "")}");
                     if (e.NodeCount != marked) { discoverNext = false; continue; }
                 }
@@ -723,6 +725,15 @@ public sealed partial class IlCompiler
             }
             finally { RoundFacts.Current = before; }
         }
+    }
+
+    /// <summary>The engine resumed, between two marks of the phase log (ME-P: the engine's runs apart from what is around them).</summary>
+    static Result Resumed(Engine e, IlCompiler c)
+    {
+        PhaseLog.Mark($"r{c._round} before resume");
+        var r = e.Run();
+        PhaseLog.Mark($"r{c._round} engine");
+        return r;
     }
 
     /// <summary>The module of a lowered program and the compile's reports: resumes counted for DataflowResumes, resume the trace's count.</summary>

@@ -68,9 +68,91 @@ public static class PhaseLog
             s_pause = null;
             Thread.Sleep(30_000);
         }
+        Cpu(phase, now - s_last);
         s_last = s_clock.ElapsedMilliseconds;
         s_allocLast = GC.GetTotalAllocatedBytes();
         s_pauseLast = GC.GetTotalPauseDuration();
+    }
+
+    // ---- ME-P, the profile: what each phase cost in CPU, by thread, and the timers below, on a second line per mark ("cpu\t...")
+
+    /// <summary>The timers of the profile (IL2NATIVE_IL_PHASES): time summed over the threads that ran the code, and how often.
+    /// They nest: an import made by lowering is in Il, Sccp, ... and in LowerMethod too.</summary>
+    public enum T
+    {
+        Il, Idioms, Sccp, Summary, ImportCache, ExecCalls, Facets, EngineMethod, EngineOther, EngineRegister, EngineReplay, EngineRun,
+        LowerMethod, LowerMerge, LowerShape, LowerPlan, LowerCode, Count
+    }
+    static readonly long[] s_ticks = new long[(int)T.Count], s_counts = new long[(int)T.Count], s_ticksLast = new long[(int)T.Count], s_countsLast = new long[(int)T.Count];
+
+    /// <summary>A timer's start (0 when the phases are off).</summary>
+    public static long Start() => s_level == 0 ? 0 : Stopwatch.GetTimestamp();
+    /// <summary>A timer's end: the time since start is added to it, on any thread.</summary>
+    public static void End(T what, long start)
+    {
+        if (s_level == 0) return;
+        Interlocked.Add(ref s_ticks[(int)what], Stopwatch.GetTimestamp() - start);
+        Interlocked.Increment(ref s_counts[(int)what]);
+    }
+
+    /// <summary>The host's name of an OS thread (the tests' host reads Windows' thread description: ".NET Server GC", ".NET TP Worker", ...).</summary>
+    public static Func<int, string?>? ThreadName;
+    /// <summary>The OS id of the thread the compile runs on, when the host gives it ("main" in the profile's lines).</summary>
+    public static int MainThread = -1;
+    static readonly Dictionary<int, (string Name, double Ms)> s_threads = new();
+    static double s_cpuLast, s_jitLast;
+    static long s_jitCountLast, s_contentionLast;
+    static readonly int[] s_gcLast = new int[3];
+    static bool s_cpuStarted;
+
+    static void Cpu(string phase, long wallMs)
+    {
+        var sb = new System.Text.StringBuilder();
+        try
+        {
+            using var p = Process.GetCurrentProcess();
+            if (!s_cpuStarted)
+            {
+                s_cpuStarted = true;
+                sb.Append($"cpu\tstart\tprocess started {(DateTime.Now - p.StartTime).TotalMilliseconds - s_clock.ElapsedMilliseconds:F0} ms before the phase clock\tcores={Environment.ProcessorCount}\tserverGC={System.Runtime.GCSettings.IsServerGC}\n");
+            }
+            double total = p.TotalProcessorTime.TotalMilliseconds;
+            // (each thread's CPU since the last mark, by the host's name for it; a thread that ended between two marks is in "total" only)
+            var byName = new SortedDictionary<string, (double Ms, int Threads, int Busy)>(StringComparer.Ordinal);
+            int main = MainThread;
+            foreach (ProcessThread t in p.Threads)
+            {
+                double ms;
+                try { ms = t.TotalProcessorTime.TotalMilliseconds; } catch (Exception) { continue; }
+                if (!s_threads.TryGetValue(t.Id, out var was))
+                {
+                    string? name = t.Id == main ? "main" : null;
+                    try { name ??= ThreadName?.Invoke(t.Id); } catch (Exception) { }
+                    was = (name is { Length: > 0 } ? name : "unnamed", 0);
+                }
+                double d = ms - was.Ms;
+                s_threads[t.Id] = (was.Name, ms);
+                var b = byName.GetValueOrDefault(was.Name);
+                byName[was.Name] = (b.Ms + d, b.Threads + 1, b.Busy + (d >= wallMs * 0.1 && d >= 5 ? 1 : 0));
+            }
+            sb.Append($"cpu\t{phase.Trim()}\twall={wallMs}\tcpu={total - s_cpuLast:F0}");
+            s_cpuLast = total;
+            foreach (var (name, b) in byName) if (b.Ms >= 0.5) sb.Append($"\t[{name}]={b.Ms:F0}/{b.Busy}of{b.Threads}");
+        }
+        catch (Exception e) when (e is PlatformNotSupportedException or InvalidOperationException or System.ComponentModel.Win32Exception) { sb.Append($"cpu\t{phase.Trim()}\twall={wallMs}"); }
+        double jit = System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds;
+        long jitCount = System.Runtime.JitInfo.GetCompiledMethodCount(), contention = Monitor.LockContentionCount;
+        sb.Append($"\tjit={jit - s_jitLast:F0}\tjitted={jitCount - s_jitCountLast}\tcontended={contention - s_contentionLast}");
+        s_jitLast = jit; s_jitCountLast = jitCount; s_contentionLast = contention;
+        for (int g = 0; g < 3; g++) { int c = GC.CollectionCount(g); sb.Append($"\tgen{g}={c - s_gcLast[g]}"); s_gcLast[g] = c; }
+        sb.Append($"\talloc={(GC.GetTotalAllocatedBytes() - s_allocLast) >> 20}\tpause={(GC.GetTotalPauseDuration() - s_pauseLast).TotalMilliseconds:F0}");
+        for (int i = 0; i < (int)T.Count; i++)
+        {
+            long ticks = Interlocked.Read(ref s_ticks[i]), n = Interlocked.Read(ref s_counts[i]);
+            if (n != s_countsLast[i]) sb.Append($"\t{(T)i}={(ticks - s_ticksLast[i]) * 1000.0 / Stopwatch.Frequency:F0}/{n - s_countsLast[i]}");
+            s_ticksLast[i] = ticks; s_countsLast[i] = n;
+        }
+        Console.Error.WriteLine(sb.ToString());
     }
 
     // (the phase's allocations and collector pauses: the bytes are exact whatever else runs on the machine)

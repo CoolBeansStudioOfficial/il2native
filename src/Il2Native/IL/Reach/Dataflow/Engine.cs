@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using PL = Il2Native.IL.Lower.PhaseLog;
 
 // The whole-program fixed point: NativeAOT's DependencyAnalyzer marking loop (static and
 // conditional dependencies, a mark stack, the reason of every edge; dotnet/runtime
@@ -193,10 +194,12 @@ public sealed class Engine
         // (ranges are on in the engine's meets: Val.EngineThread)
         bool wasEngine = Val.EngineThread;
         Val.EngineThread = true;
+        long t0 = PL.Start();
         try { while (_queue.Count > 0) RunBatch(); }
-        finally { Val.EngineThread = wasEngine; }
+        finally { Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0); }
         sw.Stop();
         Ticks += sw.ElapsedTicks;
+        if (s_evaluations != null) WriteEvaluations();
         if (_o.Trace) Console.Error.WriteLine($"dataflow: run {_runs}: {_nodes.Count - before} nodes marked, {_nodes.Count} in all; {Batches} batches, {Processed} processed, {Redone} redone, {Cutoffs} cut off; {sw.ElapsedMilliseconds} ms");
         return new Result(this);
     }
@@ -214,6 +217,7 @@ public sealed class Engine
         }
         else { ids = new int[_queue.Count]; _queue.CopyTo(ids); _queue.Clear(); }
         foreach (var q in ids) _done.Add(q);
+        if (s_evaluations != null) foreach (var q in ids) { while (_evals.Count <= q) _evals.Add(0); _evals[q]++; }
         var ctxs = new Ctx[ids.Length];
         var methods = new List<MethodNode>();
         var at = new Dictionary<DepNode, int>();
@@ -232,8 +236,12 @@ public sealed class Engine
             ex.Run(methods, mn => { int k = at[mn]; ctxs[k] = Buffered(ids[k]); });
         }
         // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
+        long t0 = PL.Start();
         for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k] ?? throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}"));
+        PL.End(PL.T.EngineRegister, t0);
+        t0 = PL.Start();
         for (int k = 0; k < ids.Length; k++) Replay(ids[k], ctxs[k]);
+        PL.End(PL.T.EngineReplay, t0);
         // (the contexts' lists back to the pool: registered and replayed, nothing reads them again)
         if (!s_noCtxPool) foreach (var c in ctxs) c.Recycle(_ctxLists);
         _importsDone += methods.Count;
@@ -247,8 +255,10 @@ public sealed class Engine
         var n = _nodes[id];
         var ctx = new Ctx(this, id, _ctxLists);
         Interlocked.Increment(ref Processed);
+        long t0 = PL.Start();
         foreach (var s in _sources)
             if (s.Handles(n)) s.Dependencies(n, ctx, ctx);
+        PL.End(n is MethodNode ? PL.T.EngineMethod : PL.T.EngineOther, t0);
         return ctx;
     }
 
@@ -458,10 +468,10 @@ public sealed class Engine
     void Changed(Cell c)
     {
         if (_readers.TryGetValue(c, out var rs))
-            foreach (var r in rs) if (_queue.Add(r)) Redone++;
+            foreach (var r in rs) if (_queue.Add(r)) { Redone++; Cause(r, c); }
         // (the askers of Contains(x) for the member just added: AddTo calls this after each addition)
         if (_keyed.TryGetValue(c, out var byKey) && _setOrder.TryGetValue(c, out var order) && order.Count > 0 && byKey.Remove(order[^1], out var woken))
-            foreach (var r in woken) if (_queue.Add(r)) Redone++;
+            foreach (var r in woken) if (_queue.Add(r)) { Redone++; Cause(r, c); }
         if (_askers.TryGetValue(c, out var a) && a.Count > 0)
         {
             var set = SetOf(c);
@@ -470,10 +480,97 @@ public sealed class Engine
                 if (_queue.Contains(r)) continue;
                 bool differs = false;
                 foreach (var q in asked) if (!Equals(q.Question(set), q.Answer)) { differs = true; break; }
-                if (differs) { _queue.Add(r); Redone++; }
+                if (differs) { _queue.Add(r); Redone++; Cause(r, c); }
                 else Cutoffs++;
             }
         }
+    }
+
+    // ---- ME-P, the profile. IL2NATIVE_EVALUATIONS=file: after each run, how often each node was processed and which cell's change
+    // queued it each time (the first change that put it in the queue; changes while it waits there are not counted), to the file.
+    static readonly string? s_evaluations = Environment.GetEnvironmentVariable("IL2NATIVE_EVALUATIONS") is { Length: > 0 } ev ? ev : null;
+    readonly List<int> _evals = [];
+    readonly Dictionary<int, Dictionary<string, int>> _causes = new();
+
+    void Cause(int r, Cell c)
+    {
+        if (s_evaluations == null) return;
+        // (the cell's kind; an argument cell of the reading method itself apart from another method's; a named set by its name)
+        string kind = c.Kind switch
+        {
+            'a' => _nodes[r] is MethodNode mn && ReferenceEquals(c.Key, mn.Method) ? "a own" : "a other",
+            'x' => "x " + (c.Key as string ?? c.Key.GetType().Name),
+            var k => k.ToString(),
+        };
+        if (!_causes.TryGetValue(r, out var d)) _causes[r] = d = new(StringComparer.Ordinal);
+        d[kind] = d.GetValueOrDefault(kind) + 1;
+    }
+
+    void WriteEvaluations()
+    {
+        MethodSource? src = null;
+        foreach (var s in _sources) if (s is MethodSource ms) src = ms;
+        var sb = new System.Text.StringBuilder();
+        var byKind = new SortedDictionary<string, SortedDictionary<int, int>>(StringComparer.Ordinal);
+        var imports = new SortedDictionary<int, int>();
+        var causes = new SortedDictionary<string, SortedDictionary<string, int>>(StringComparer.Ordinal);
+        var total = new SortedDictionary<string, (int Nodes, long Evals)>(StringComparer.Ordinal);
+        long importsAll = 0;
+        for (int i = 0; i < _nodes.Count; i++)
+        {
+            string kind = _nodes[i].GetType().Name;
+            int n = i < _evals.Count ? _evals[i] : 0;
+            if (!byKind.TryGetValue(kind, out var h)) byKind[kind] = h = new();
+            h[n] = h.GetValueOrDefault(n) + 1;
+            var t = total.GetValueOrDefault(kind);
+            total[kind] = (t.Nodes + 1, t.Evals + n);
+            if (_nodes[i] is MethodNode mn && src != null) { int k = src.ImportsOf.GetValueOrDefault(mn.Method); imports[k] = imports.GetValueOrDefault(k) + 1; importsAll += k; }
+            if (_causes.TryGetValue(i, out var cs))
+            {
+                if (!causes.TryGetValue(kind, out var ck)) causes[kind] = ck = new(StringComparer.Ordinal);
+                foreach (var (c, k) in cs) ck[c] = ck.GetValueOrDefault(c) + k;
+            }
+        }
+        sb.Append($"evaluations after run {_runs}: {_nodes.Count} nodes, {Processed} processed, {Redone} queued again, {Cutoffs} cut off, {Batches} batches\n");
+        sb.Append("\nnodes and processings by node kind:\n");
+        foreach (var (k, t) in total) sb.Append($"  {k,-20} {t.Nodes,7} nodes {t.Evals,8} processings  {(t.Nodes > 0 ? (double)t.Evals / t.Nodes : 0):F2} per node\n");
+        sb.Append($"\nmethod nodes by imports made (a processing that found no receiver yet, or an intrinsic, imports nothing): {importsAll} imports\n");
+        foreach (var (n, k) in imports) sb.Append($"  {n,4} imports: {k,7} methods\n");
+        foreach (var (kind, h) in byKind)
+        {
+            sb.Append($"\n{kind} by processings:\n");
+            foreach (var (n, k) in h) sb.Append($"  {n,4} times: {k,7} nodes\n");
+        }
+        foreach (var (kind, ck) in causes)
+        {
+            long all = 0;
+            foreach (var (_, k) in ck) all += k;
+            sb.Append($"\n{kind}: processed again {all} times, by the kind of the cell whose change queued it:\n");
+            var sorted = new List<KeyValuePair<string, int>>(ck);
+            sorted.Sort((a, b) => b.Value.CompareTo(a.Value));
+            foreach (var (c, k) in sorted) sb.Append($"  {c,-28} {k,8}  {100.0 * k / all,5:F1}%\n");
+        }
+        var order = new List<int>();
+        for (int i = 0; i < _evals.Count; i++) order.Add(i);
+        order.Sort((a, b) => _evals[b] != _evals[a] ? _evals[b].CompareTo(_evals[a]) : a.CompareTo(b));
+        string Why(int i)
+        {
+            if (!_causes.TryGetValue(i, out var cs)) return "";
+            var l = new List<KeyValuePair<string, int>>(cs);
+            l.Sort((a, b) => b.Value.CompareTo(a.Value));
+            var parts = new List<string>();
+            foreach (var (c, k) in l) parts.Add(c + ":" + k);
+            return string.Join(" ", parts);
+        }
+        sb.Append("\nthe 30 method nodes processed most (processings, imports, causes, method):\n");
+        int shown = 0;
+        foreach (int i in order)
+            if (_nodes[i] is MethodNode mn && shown++ < 30) sb.Append($"  {_evals[i],4} {(src != null ? src.ImportsOf.GetValueOrDefault(mn.Method) : 0),4}  [{Why(i)}]  {mn.Method}\n");
+        sb.Append("\nthe 15 other nodes processed most (processings, causes, node):\n");
+        shown = 0;
+        foreach (int i in order)
+            if (_nodes[i] is not MethodNode && shown++ < 15) sb.Append($"  {_evals[i],4}  [{Why(i)}]  {_nodes[i].GetType().Name} {_nodes[i]}\n");
+        System.IO.File.WriteAllText(s_evaluations!, sb.ToString());
     }
 
     internal Val ValueOf(Cell c) => _values.TryGetValue(c, out var v) ? v : Val.Top;

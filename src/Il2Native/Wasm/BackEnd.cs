@@ -36,7 +36,8 @@ public static class WasmBackEnd
         // (IL2NATIVE_TIMES=1: the back end's own steps, milliseconds since the last)
         var clock = System.Diagnostics.Stopwatch.StartNew();
         bool times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
-        void Step(string what) { if (times) { Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  back end: {what}"); clock.Restart(); } }
+        var cpu = times ? Environment.CpuUsage.TotalTime : default;
+        void Step(string what) { if (times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  back end: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms)"); cpu = now; clock.Restart(); } }
         bool validate = o.ValidateAlways || m.ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
         if (validate)
         {

@@ -369,6 +369,9 @@ if (cmd === 'speed' || cmd === 'speed-save') {
     for (const m of log.matchAll(/^phase (r\d+ )?\s*(.+?)\s+(\d+) ms/gm)) {
       const n = m[2], ms = +m[3];
       if (n === 'reach') { p.scan += ms; p.scans++; }
+      // (ME-P's marks: the engine's runs and what leads to a resume were inside the next "reach" before; the tests' host's own steps are no phase)
+      else if (n === 'engine' || n === 'engine start' || n === 'before resume') p.scan += ms;
+      else if (n.startsWith('host:')) p.host = (p.host ?? 0) + ms;
       else if (n === 'lower') { p.lower += ms; p.lowers++; }
       else if (n === 'low passes') p.low += ms;
       else if (n === 'back end') p.back += ms;

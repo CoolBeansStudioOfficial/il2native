@@ -26,7 +26,9 @@ public sealed partial class IlCompiler
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var (x, e, src, o) = FlowEngine(entry);
+        PhaseLog.Mark("r0 engine start");
         var r = e.Run();
+        PhaseLog.Mark("r0 engine");
         bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
         string? list = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } lf ? lf : null;
         void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
@@ -53,7 +55,9 @@ public sealed partial class IlCompiler
             int marked = e.NodeCount;
             bool newLive = false;
             foreach (var (n, why) in nodes) { if (!r.IsLive(n)) newLive = true; e.Root(n, why); }
+            PhaseLog.Mark("r0 before resume");
             r = e.Run();
+            PhaseLog.Mark("r0 engine");
             if (trace) Report($"{what}: {nodes.Count} nodes");
             return newLive || e.NodeCount != marked;
         }

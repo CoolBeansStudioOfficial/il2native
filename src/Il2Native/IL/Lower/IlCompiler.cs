@@ -736,8 +736,9 @@ public sealed partial class IlCompiler
     /// code, not by a call the constant propagation saw: ProgramFacts.MarkIndirect).</summary>
     void CompileMethod(MethodDesc m, LowFunction f)
     {
+        long t0 = PhaseLog.Start();
         try { CompileMethodCore(m, f); }
-        finally { _compiling = null; }
+        finally { _compiling = null; PhaseLog.End(PhaseLog.T.LowerMethod, t0); }
     }
 
     static readonly string? s_why = Environment.GetEnvironmentVariable("IL2NATIVE_IL_WHY") is { Length: > 0 } why0 ? why0 : null;
@@ -814,7 +815,9 @@ public sealed partial class IlCompiler
         try
         {
             // (this round's facts from the method's constant propagation, recorded where its import used to be)
+            long tm = PhaseLog.Start();
             if (u.Summary != null) Facts.Merge(u.Summary);
+            PhaseLog.End(PhaseLog.T.LowerMerge, tm);
             u.Error?.Throw();
             if (u.Throws != null)
             {
@@ -824,11 +827,17 @@ public sealed partial class IlCompiler
                 LoweringPos = lp;
             }
             var body = u.TakeBody()!;
+            long ts = PhaseLog.Start();
             Il2Native.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             Il2Native.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
+            PhaseLog.End(PhaseLog.T.LowerShape, ts);
+            long tp = PhaseLog.Start();
             var plan = PlanMethod(m, body, variant);
+            PhaseLog.End(PhaseLog.T.LowerPlan, tp);
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
+            long tl = PhaseLog.Start();
             new FunctionLowering(this, body, plan, f).Run();
+            PhaseLog.End(PhaseLog.T.LowerCode, tl);
         }
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
         {

@@ -7,6 +7,7 @@ using System.Linq;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Internal.TypeSystem;
+using PL = Il2Native.IL.Lower.PhaseLog;
 
 // The dependency source over today's imports and method summaries: the program
 // reached from its roots by the engine, with the facts as cells in the same fixed point.
@@ -73,6 +74,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     readonly ConcurrentDictionary<MethodDesc, MethodSummary> _summaries = new();
     readonly IReadOnlyList<MethodDesc> _roots;
     public int Imports, Hits;
+    /// <summary>ME-P (IL2NATIVE_EVALUATIONS): the imports made of each method.</summary>
+    internal readonly ConcurrentDictionary<MethodDesc, int> ImportsOf = new();
+    static readonly bool s_countImports = Environment.GetEnvironmentVariable("IL2NATIVE_EVALUATIONS") is { Length: > 0 };
     /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, generics), called after
     /// the import on its thread, before the body is dropped.</summary>
     public readonly List<IImportFacet> Facets = [];
@@ -236,6 +240,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // Lowering lowers such a method as a trap, Result.NoReceiver.)
         if (NoReceiver(m, facts)) return;
         System.Threading.Interlocked.Increment(ref Imports);
+        if (s_countImports) ImportsOf.AddOrUpdate(m, 1, static (_, n) => n + 1);
         IReadOnlyCollection<MethodDesc> introduced;
         IReadOnlyList<(MethodDesc Call, bool Slot)> replacedCalls;
         ImportedMethod? imported;
@@ -246,7 +251,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var first = ProgramFacts.TakeFirstSolve();
         // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        long tf = PL.Start();
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
+        PL.End(PL.T.Facets, tf);
         // (the calls a fact-guarded rule replaced: kept on the summary, which a cache hit gives back without the rule running)
         foreach (var (x, slot) in replacedCalls)
         {
@@ -258,7 +265,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         Func<FieldDesc, bool>? executableStatic = null;
         var meets = s.ArgMeets;
         var dispatches = Il2Native.IL.Lower.IlCompiler.ClosedPath ? new List<(MethodDesc Slot, int Arg, Val Receiver)>() : null;
-        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first, dispatches);
+        long te = PL.Start();
+        if (u.Body != null) { (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first, dispatches); PL.End(PL.T.ExecCalls, te); }
         // (closed path: a dispatch on an argument whose receiver is Top here (the argument's value narrowed by the types constructed under
         // its class: none) declares no slot use, yet lowering lowers the call as a dispatch all the same and asks for the slot's use
         // (DispatchFor). Each such site is listed (TopReceiverSlots), and its receiver's value is the site's cell: the meet over the imports,

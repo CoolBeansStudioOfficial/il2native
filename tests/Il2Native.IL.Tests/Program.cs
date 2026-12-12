@@ -18,16 +18,22 @@ if (args.Length == 3 && args[0] == "compile")
 if (args.Length == 4 && args[0] == "framework")
 {
     // (a program against a framework directory, the IL CoreLib and the stock libraries: framework <dir> <program.cs> out.wasm)
+    // (ME-P: with IL2NATIVE_IL_PHASES the host's own steps are marked, and each thread's CPU goes under Windows' name for the thread)
+    if (OperatingSystem.IsWindows()) { Il2Native.IL.Lower.PhaseLog.ThreadName = NoDialogs.ThreadName; Il2Native.IL.Lower.PhaseLog.MainThread = (int)NoDialogs.GetCurrentThreadId(); }
+    Il2Native.IL.Lower.PhaseLog.Mark("host: start");
     var dir = args[1];
     var refs = Directory.GetFiles(dir, "*.dll");
     var dll = Build.Compile(Path.GetFileNameWithoutExtension(args[2]), [File.ReadAllText(args[2])], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
+    Il2Native.IL.Lower.PhaseLog.Mark("host: C# to IL");
     var ctx = new Il2Native.IL.Types.IlContext();
     ctx.AddAssemblies(refs.Append(dll));
     ctx.SetCoreLib();
     var entry = ctx.Load(Path.GetFileNameWithoutExtension(args[2])).EntryPoint!;
     var comp = new Il2Native.IL.Lower.IlCompiler(ctx) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };
     if (File.Exists(Path.Combine(dir, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2native.natives.txt"));
+    Il2Native.IL.Lower.PhaseLog.Mark("host: metadata");
     File.WriteAllBytes(args[3], comp.Compile(entry));
+    Il2Native.IL.Lower.PhaseLog.Mark("host: write");
     foreach (var w in comp.Warnings.Distinct().OrderBy(w => w)) Console.Error.WriteLine("warning: " + w);
     return 0;
 }
@@ -95,6 +101,27 @@ sealed class Checks(string filter)
 static partial class NoDialogs
 {
     [System.Runtime.InteropServices.LibraryImport("kernel32.dll")] internal static partial uint SetErrorMode(uint mode);
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll")] private static partial nint OpenThread(uint access, int inherit, uint id);
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll")] private static partial int CloseHandle(nint h);
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll")] private static partial int GetThreadDescription(nint thread, out nint text);
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll")] private static partial nint LocalFree(nint p);
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll")] internal static partial uint GetCurrentThreadId();
+
+    /// <summary>Windows' description of a thread of this process (the runtime names its own: ".NET Server GC", ".NET TP Worker",
+    /// ".NET Tiered Compilation Worker"), or null.</summary>
+    internal static string? ThreadName(int id)
+    {
+        nint h = OpenThread(0x0800, 0, (uint)id);   // (THREAD_QUERY_LIMITED_INFORMATION)
+        if (h == 0) return null;
+        try
+        {
+            if (GetThreadDescription(h, out nint text) < 0 || text == 0) return null;
+            var s = System.Runtime.InteropServices.Marshal.PtrToStringUni(text);
+            LocalFree(text);
+            return s;
+        }
+        finally { CloseHandle(h); }
+    }
 }
 
 /// <summary>The worker of the parallel runner (tools/il-tests.mjs): one job per line on stdin, run in this process one after

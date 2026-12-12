@@ -18,6 +18,7 @@ static class LowPasses
     public static void Run(LowModule m)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        var cpu = s_times ? Environment.CpuUsage.TotalTime : default;
         void Step(string what)
         {
             if (s_validate) Verify(m, what);
@@ -25,7 +26,7 @@ static class LowPasses
                 foreach (var f in m.Functions)
                     if (!f.IsImport && f.ForwardTo == null && f.Body != null && f.Name.Contains(s_dump, StringComparison.Ordinal))
                         Console.Error.WriteLine($"==== after {what}: {f.Name}\n{LowText.Print(f)}");
-            if (s_times) { Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}"); clock.Restart(); }
+            if (s_times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms)"); cpu = now; clock.Restart(); }
         }
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test
         // ending its entry block, are then where they look)
