@@ -1109,7 +1109,7 @@ public sealed partial class IlCompiler
             // value type's plan boxes the field types it compares by their own Equals and GetHashCode, FieldPlans.cs Walk, the rule PlanOf uses)
             if (HelperMethod("System", "ValueType", "PlanOf") is { } vplan && r.IsMarked(new MethodNode(vplan)))
                 foreach (var n in r.LiveNodes.ToList())
-                    if (n is ConstructedNode { Type: var bt } && PlanWalked(bt) is { } bmt)
+                    if (n is ConstructedNode { Type: var bt } && !bt.IsCanonicalSubtype(CanonicalFormKind.Any) && PlanWalked(bt) is { } bmt) // (a shared form has no field offsets: t483)
                         Walk(bmt, 0, new List<PlanSeg>(), b => Add(new ConstructedNode(b), "scanner: a field plan's box"));
             // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime)
             if (Groups.Any && DependentsReached() && Groups.CycleTypes.Any(Groups.VisitsDependents)) H("WeakSlots", "VisitDependents", "scanner: a group's dependents");
