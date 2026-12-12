@@ -1,13 +1,12 @@
 # Middle-end rebuild: execution plan
 
-The design is `docs/SPEC.md` section 2.1. This file is the work order that reaches it. It is written so that an agent
-with no other context can pick up one task and finish it. It is deleted when the last phase lands.
+The design is `docs/SPEC.md` section 2.1. This file is the work order that reaches it. It is deleted when the last phase lands.
 
-Read sections 1 to 3 before any task. Then do exactly one task from section 4.
+Revised 2026-12-12 after the first run (phases 0 and 5 done, phase 1 at 133 of 157 programs): section 4 is the order from here.
 
 ---
 
-## 1. Why this exists (the facts every agent needs)
+## 1. Why this exists
 
 The compiler today (`src/Il2Native/IL`) does this for one compile:
 
@@ -38,192 +37,121 @@ Vocabulary used below:
 
 ---
 
-## 2. Rules for every agent
+---
 
-1. **One worktree, one branch, one task at a time.** All work happens in the worktree the orchestrator names, on
-   branch `middle-end`, and tasks run one after another, also the ones marked parallel. Commit directly on
-   `middle-end`. Never push. Never touch `main` or the owner's checkout.
-2. **Touch only the files your task names**, plus files you must change to keep the build green. If a task needs a
-   file another running task owns, stop and park (rule 8).
-3. **Do not redesign.** The design is SPEC 2.1 and this file. If the task as written cannot work, park it; do not
-   invent a different approach.
-4. **Do not change `docs/SPEC.md`**, the back end (`src/Il2Native/Wasm`), the runtime sources
-   (`src/Il2Native/Upstream`) or the type system (`src/Il2Native/Core/TypeSystem`).
-5. **No new switches.** Do not add an `IL2NATIVE_*` environment variable unless the task names it. Do not keep an old
-   code path beside a new one unless the task says so.
-6. **Never weaken a test to pass a gate.** Do not edit a test program's expected output, skip a test, or raise a
-   limit. A test your task makes meaningless (it tests code the task deletes) is deleted, and you say so in the commit.
-7. **Commit when the task's gate passes**, with the subject `ME-<id>: <what changed>`. One commit per task is best.
-   The task id in the subject is how progress is tracked: a task is done when `git log --grep "^ME-<id>:"` finds it
-   on the integration branch.
-8. **Parking.** If the gate still fails after 3 honest attempts, or the task is blocked, stop. Append a note to
-   `tests/out/middle/parked.md`: the task id, what you tried, the exact failing output (first 40 lines), and what you
-   think is needed. Leave your branch as it is. Do not commit broken code to it as "done". Then end.
-9. **Run in the foreground.** Run every build and gate as a foreground command with a 10 minute timeout and wait for
-   it. Never start a command in the background. Never run the **full** gate: the orchestrator runs it.
-9a. **Heavy runs.** One full-suite run at a time on the machine. Cap every compile's heap:
-   `DOTNET_GCHeapHardLimit=0x200000000`. Never run the self-compile unless the task says so.
-10. **Report in five lines or fewer**: task id, done or parked, the commit, the gate's result line, anything the
-    next task must know.
+## 2. Rules
+
+1. **One worktree, one branch.** All work is on branch `middle-end`, one task at a time, committed there with the
+   subject `ME-<id>: <what changed>`. `main` and the owner's checkout are not touched; the owner merges.
+2. **Heavy runs are on the homelab** (`ssh homelab`, checkout `C:\Users\Levi\il2native-middle`): every suite, gate
+   and timing. Never on the owner's PC. One full-suite run at a time; every compile's heap is capped
+   (`DOTNET_GCHeapHardLimit=0x200000000`).
+3. **No new switches** beyond the ones a task names, and no old code path kept beside a new one past its task.
+4. **Never weaken a test to pass a gate.** A test a task makes meaningless is deleted, and the commit says so.
+5. **Not changed by this plan**: the back end (`src/Il2Native/Wasm`), the runtime sources (`src/Il2Native/Upstream`),
+   the type system (`src/Il2Native/Core/TypeSystem`).
 
 ---
 
 ## 3. Gates
 
-All commands run from the repository root.
+All commands run from the repository root, on the homelab.
 
 | Gate | Command | Passes when |
 |---|---|---|
 | **build** | `dotnet build il2native.sln -c Release -v q -nologo` | 0 errors |
 | **quick** | `node tools/il-tests.mjs --no-build --modes shipped f0 f1 c0 c1 t0 t1 r0 r5 dataflow solver needs reflect split import size borrows groups` | no failure that is not in `tests/out/middle/baseline-fail.txt` |
 | **full** | `node tools/il-tests.mjs --modes shipped,checked` | the same, over everything |
-| **numbers** | `node tools/middle-gate.mjs compare` (task ME-0.2 writes it) | no number worse than the baseline beyond its tolerance |
-| **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the one built before the task |
+| **numbers** | `node tools/middle-gate.mjs compare` | no number worse than the baseline beyond its tolerance |
+| **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the old path's (`tests/out/middle/bytes`; never `bytes-save` before the cutover) |
+| **closed** | `node tools/middle-gate.mjs closed` | no program that compiled closed stops compiling; each module is identical to the old path's, or its tests pass and its size is within 1% |
+| **order** | `node tools/middle-gate.mjs order` (ME-1.8 writes it) | every module of the closed set is byte-identical when its methods are lowered in the reverse order |
 
-- A task names its gates. `build` is always implied.
-- **same-bytes** is for refactors only: tasks that must not change what the compiler emits. A task that changes
-  output on purpose says so and does not use it.
-- A phase ends with **full** and **numbers**, run by the integrator (section 5).
+- **same-bytes** holds until the cutover (ME-1.11): the old path stays what the closed path is compared with.
+- **closed** writes `tests/out/middle/closed-groups.txt`: what lowering still asked for, grouped, most programs first.
+  A group's text is `node kind | what (gen A < B < C)`: A, B, C are the compiler's own functions that asked, innermost
+  first; with no `(gen ...)` a method's lowering asked.
+- A phase ends with **full** and **numbers**.
 
 ---
 
 ## 4. Tasks
 
-Phases run in order. Inside a phase, tasks run in the order given unless marked **parallel**.
+### Done
 
-### Phase 0: baseline (serial)
+- Phase 0 (baseline, `tools/middle-gate.mjs`, the inventories).
+- ME-1.1: `IL2NATIVE_CLOSED=1` runs the closed path: the engine may still be resumed *before* lowering (the plan's
+  keys, `ScanRoots`; at most 24 times), lowering runs once, and anything lowering asks for that the engine did not
+  mark fails the compile with a list.
+- ME-1.4, about 40 groups: 133 of the quick set's 157 programs compile closed (commit c094af03).
+- Phase 5 but for what its section lists.
 
-**ME-0.1 Build and record the baseline failures.**
-- Run `node tools/build-corelib.mjs` (the framework in `artifacts/framework` must match this commit), then **build**.
-- Run **full** once. Write the names of every failing job, one per line, sorted, to
-  `tests/out/middle/baseline-fail.txt`. Copy `tests/out/il-times.json` beside it.
-- Done when: the file exists and a second run of **quick** reports no failure outside it.
-- No commit (the files are under `tests/out`, which git ignores). Report the pass and fail counts.
+### What the first run taught (each is a rule from here)
 
-**ME-0.2 Write `tools/middle-gate.mjs`.**
-- Read the header comments of `tools/bench.mjs`, `tools/frames.mjs`, `tools/rc-share.mjs`, `tools/size-report.mjs`
-  and `tools/compile-bench.mjs`. Use them; do not reimplement them.
-- `node tools/middle-gate.mjs baseline` records, into `tests/out/middle/baseline.json`:
-  - per benchmark kernel and frames scene: executed share of count operations removed (rc-share), peak memory,
-    worst frame time, module size;
-  - for `hello`, `bench` and test program `f449`: compile wall time, peak private memory, and the number of resumes
-    (count the `dataflow: resume` lines printed with `IL2NATIVE_IL_ROUNDS_TRACE=1`; the line
-    `dataflow: lowered after N resumes` gives N).
-- `... compare` measures the same and exits 1 if: a removed share drops by more than 0.2 points, a module grows by
-  more than 1%, peak run memory grows by more than 2%, a worst frame grows by more than 15% in two runs out of
-  three, compile time grows by more than 10%, or resumes increase. It prints one table.
-- `... bytes-save` builds the quick set's modules into `tests/out/middle/bytes/` (the test runner keeps each
-  program's module; read `tests/Il2Native.IL.Tests/Program.cs` to find where, or add a `--keep-modules <dir>` option
-  to the worker). `... bytes` rebuilds and compares with `cmp`.
-- Gate: run `baseline`, then `compare` twice; both pass. Run `bytes-save`, then `bytes`; it passes.
-- Commit `ME-0.2`.
+- **Marking is emitting.** A marked helper's body is compiled: marking every runtime helper up front grew modules by
+  up to 50%. A helper is declared by lowering's exact condition, as a constructed type is.
+- **One function, two callers.** The condition under which lowering needs a thing is one function that the
+  declaration and lowering both call; the logic is never copied.
+- **`ScanRoots` is debt.** Its closed-path rules run after the fixed point and each may resume the engine. They were
+  put there because a declaration in an engine source changes the old path's bytes. No rule is added to it for a
+  need an engine source can declare under `IlCompiler.ClosedPath`; the ones there are folded in ME-1.12.
+- **Lowering's own state is a hidden round.** A fact lowering fills as it goes and reads elsewhere (`CanonNow`'s
+  fat signatures, f183) worked only because an earlier round filled it. The closed path's error does not see these;
+  the **order** gate does.
 
-**ME-0.3 Inventories.** Write these files under `tests/out/middle/`. No code changes, no commit.
-- `requests.txt`: every request call site in `src/Il2Native/IL/Lower` (file:line, the method called, the enclosing
-  method). Use grep for `FunctionFor(`, `VariantFor(`, `Constructed(`, `DispatchFor(`, `Require(`, `CoreMethod(`,
-  `TryCoreMethod(`.
-- `misses.tsv`: run **quick** with `IL2NATIVE_DATAFLOW_MISSES` set to an absolute path. Then write
-  `misses-summary.txt`: the misses grouped by (node kind, the `what` text with names removed), with a count and three
-  example programs for each group, largest group first.
-- `statics.txt`: every mutable static field in `src/Il2Native/IL` outside `TypeSystem` (a `static` field that is not
-  `readonly` and not `const`, and every `static readonly` field whose type is a mutable collection or holds
-  per-compile data), with file:line and one of: `switch` (read from the environment), `memo`, `per-compile state`,
-  `scratch`, `constant table`.
-- `features.txt`: every read of `Ir.Constants.Threads`, `.Generations`, `.FirstChance`, `.Frames` (grep
-  `Constants\.`), with file:line and whether the reading code runs in the engine or an import (before lowering) or
-  only in lowering.
+### Phase 1: the closed world (the rest)
 
-### Phase 1: the closed world
+**ME-1.7 Time the closed path.** No code change.
+- `node tools/compile-bench.mjs --programs hello,bench,package old= closed=,IL2NATIVE_CLOSED=1` on the homelab, and
+  the same for `f449` with `middle-gate`'s compile part if it compiles closed. Record wall time, peak memory, the
+  engine resumes of each path and the per-phase split into `tests/out/middle/closed-times.txt`.
+- The result orders the rest: if the scan's resumes are a large share of the closed time, ME-1.12 moves before
+  ME-1.10.
 
-This is the phase that matters most. Its end state: every program compiles with one engine run, one solve and one
-lowering, and the loop is deleted.
+**ME-1.8 The order gate.**
+- A diagnostic switch, `IL2NATIVE_LOWER_ORDER=reverse`, lowers the methods in the reverse of the usual order and
+  emits them in the usual one. `middle-gate.mjs order` builds the closed set both ways and compares the bytes.
+- Each difference is a fact lowering fills as it goes: it moves to the scan (as the fat signatures did) or is
+  computed before lowering. Known suspects: `CanonNow.Known`, the two owner sets beside it
+  (`s_rdOwners`, `s_staticOwners`), and `MethodSource`'s `_topReceiverMethods` (order of imports, not of lowering:
+  checked by `IL2NATIVE_ENGINE_WORKERS` 1 against 8).
+- Gates: **closed**, **same-bytes**, **order**. Commit `ME-1.8`.
 
-**The one rule for this phase.** When lowering needs something, the decision of whether it is needed must be made by
-one function that both the engine and lowering call. Find the condition in lowering, move it into a function that
-depends only on the IR operation, the types and the engine's facts, and call that function from an engine source to
-declare the node. Never write a second rule that guesses what lowering will do. `ScanRoots` and `DryScan.cs` are
-examples of the guessing this phase removes; do not extend them.
+**ME-1.9 The solver does not reach** (was ME-2.1; moved here because the largest group left, `Late | late import`,
+is the solver finding methods by itself).
+- On the closed path `ReachPhase` does not discover or import: it loads each live method's import from the engine's
+  result and each constructed type, in id order. A method lowering asks for that the solver does not have is the
+  closed path's error.
+- What only the discovery needed (`ImportBatch`, `LateMethods`, `NeedsAnotherRound`, `RootExternal`, the seeds) is
+  bypassed on the closed path and deleted in ME-1.11.
+- Gates: **closed** (the late-import group is gone or names real misses), **same-bytes**, **quick**. Record
+  `r1 reach` for `f449` before and after (`IL2NATIVE_IL_PHASES=1`). Commit `ME-1.9`.
 
-- A **helper** (a `RuntimeHelperNode`, a core method lowering calls) may be declared whenever it might be needed.
-  Lowering only emits what it asks for, so an unused helper costs nothing in the output.
-- A **constructed type** (`ConstructedNode`) must be declared exactly: by the same condition under which lowering
-  constructs it.
+**ME-1.10 The remaining groups.** One group of `closed-groups.txt` per commit, `ME-1.4: <the group>` as before,
+until all 157 compile closed. Most of what is left is a generator deciding from what lowering has accumulated
+(`RequestArrayTypes`, `BoxFromIdRound`, `RequestActivation`, `RequestMemberRecords`, `AttributeFactory`,
+`RequestFinalizers`): its input becomes the frozen scan result, read by the generator and the declaration alike.
+- Also here: the canonical programs' +1.2% (the whole-type `ReflectedNode` of an open definition's shared instance
+  pulls in the ignore-case lookup): narrowed to the members lowering's records list.
+- Gates per commit: **closed**, **same-bytes**, **quick**, **order**.
 
-**ME-1.1 Add the closed path as a mode.**
-- In `CompileDataflow`, when the environment variable `IL2NATIVE_CLOSED` is `1` (a temporary migration switch, removed
-  in ME-1.6): run the engine once; make one compiler with `FreshRound`; run `ReachPhase`, `SolvePhase` and
-  `LowerPhase` once; do not call `ScanRoots`, `GeneratorScan` or any resume; do not run discovery rounds.
-- After `LowerPhase`, collect what the old path would have resumed for: the unmarked plan keys (`PlanKeys()`), the
-  `FlowMisses` entries, the refused static constructors (`RefusedCctors`), `BoxFromIdSeeds`, and the solver's late
-  methods. If `IL2NATIVE_DATAFLOW_MISSES` is set, append them all to that file (use node kind `PlanKey`, `Refused`,
-  `BoxFromId`, `Late` for the ones that are not `FlowMisses`).
-- If any were collected, the compile fails with one error that lists the first 20.
-- The default path is unchanged. Gates: **quick**, **same-bytes**.
-- Then run **quick** with `IL2NATIVE_CLOSED=1` and the misses file set; it will fail for many programs. Write
-  `tests/out/middle/closed-worklist.txt`: the collected entries grouped as in ME-0.3, largest group first, with the
-  programs each group fails. Commit `ME-1.1`.
+**ME-1.11 Cut over and delete** (was ME-1.5 and ME-1.6, as one step: two paths are what force closed-only rules).
+- When all 157 compile closed: **full** with `IL2NATIVE_CLOSED=1`, and **numbers**. Programs that fail go back to
+  ME-1.10.
+- Then the closed path is the only path. Deleted: the resume loop after lowering and what only it uses in
+  `Dependencies.cs` (`MaxResumes`, discovery rounds, merged resumes, `GeneratorScan`, quick rescans),
+  `IL/Lower/DryScan.cs`, the restart logic in `Threads.cs` (`PredictionMissed`, the speculation statics,
+  `Confirmed`, `EarlyStop`) once features are facts of the fixed point, `SeedNext`, `_seedNeeds`, the solver's
+  discovery (ME-1.9), the `IL2NATIVE_CLOSED` switch, and the tests of the deleted mechanisms (listed in the commit).
+- `bytes-save` is run once after it: the closed path's modules are the new **same-bytes** reference.
+- Gates: **full**, **numbers**. Commit `ME-1.11`.
 
-**ME-1.2 Features become facts.** (Uses `features.txt`.)
-- Today a feature is a static (`Ir.Constants.Threads` and the others), set before the compile, and a compile that
-  finds the feature's method late is run again (`Compile`, `CompilePass`, `EarlyStop` in `Threads.cs`).
-- In the closed path: a feature is on exactly when the engine's fixed point has marked its method (the same methods
-  `EarlyStop` watches). Lowering reads it from the engine's result.
-- Every read listed in `features.txt` as running in the engine or in an import must stop reading the static. It reads
-  an engine cell instead (see how `MethodSource` reads cells through its context, so that the node is processed again
-  when the cell changes), or the code moves to lowering if it only shapes emitted code.
-- In the closed path `Compile` calls `CompilePass` once and never catches `PredictionMissed`.
-- Gates: **quick**, **same-bytes** on the default path; with `IL2NATIVE_CLOSED=1`, the thread programs (prefix `t0`)
-  no longer fail for a feature reason. Commit `ME-1.2`.
-
-**ME-1.3 Helpers are declared up front.**
-- `IL/Memory/LoweringCalls.cs` lists every core method lowering calls by itself. In the closed path,
-  `LoweringNeedsSource` declares a `RuntimeHelperNode` for each, under the narrowest condition that is cheap to state
-  in the engine (for example: only when the threads fact is on, only when some constructed type has a finalizer,
-  only when a cycle-capable type is constructed). When no such condition is obvious, declare it always.
-- A helper's arguments come from generated code: declare them unknown, as `CoreCalled` does today.
-- Check the cost: with `IL2NATIVE_CLOSED=1`, `hello`'s module must not grow by more than 1% against the default
-  path, and its engine must not mark more than 10% more methods (the `dataflow: fixed point:` line). If it does, a
-  helper's body is pulling in code: narrow that helper's condition.
-- Gates: **quick** on the default path; the `RuntimeHelperNode` and `PlanKey` groups are gone from a fresh
-  `closed-worklist.txt`. Commit `ME-1.3`.
-
-**ME-1.4 Remove one group from the worklist.** (Repeat this task until the worklist is empty.)
-- Regenerate `closed-worklist.txt` as in ME-1.1. Take the largest remaining group.
-- Find the request site (the `by` and `what` columns, `requests.txt`, and `IL2NATIVE_DATAFLOW_MISSES`' text).
-- Apply the phase's one rule: move the condition into a shared function and declare the node from an engine source.
-  For a constructed type the condition must be exact.
-- Done when: the group is gone from the worklist for every program of the quick set, no new group appeared, and on
-  the default path **quick** passes. Check `hello` as in ME-1.3.
-- Commit `ME-1.4: <the group>`. If the same group survives three attempts, park it with the three approaches tried,
-  and take the next group.
-- Stop repeating when the worklist is empty, or when every remaining group is parked.
-
-**ME-1.5 Closed is the default.** (Only when the worklist is empty and nothing from ME-1.4 is parked.)
-- The closed path becomes the only path when `IL2NATIVE_CLOSED` is not `0`. Run **full** and **numbers**.
-- This task changes output on purpose. Numbers must hold; sizes may differ within the tolerance.
-- Programs that fail only on the closed path go back to ME-1.4 as worklist groups. Do not commit until **full**
-  passes. Commit `ME-1.5`.
-
-**ME-1.6 Delete the old path.**
-- Delete: the resume loop and everything only it uses in `Dependencies.cs` (`MaxResumes`, discovery rounds, merged
-  resumes, `ScanRoots`, `GeneratorScan`, quick rescans), `IL/Lower/DryScan.cs`, the restart logic in `Threads.cs`
-  (`PredictionMissed`, the speculation statics, `Confirmed`, `EarlyStop`), `SeedNext`, `_seedNeeds`, the
-  `IL2NATIVE_CLOSED` switch, and every `IL2NATIVE_*` switch that only selected among the deleted code.
-- Delete tests that test the deleted mechanisms (resume counts, late requesters, discovery rounds). List them in the
-  commit message.
-- Gates: **full**, **numbers**. Commit `ME-1.6`.
+**ME-1.12 Scan once.** The closed-path rules of `ScanRoots` move into engine sources (`LoweringNeeds`, the
+reflection and instantiation sources), each declared when its node is processed, until the engine is not resumed
+before lowering. A rule that needs the solve's result (the plan's keys, the groups) is the exception: listed in the
+commit with the reason. Gates: **full**, **numbers** (compile time must not grow). Commit `ME-1.12`.
 
 ### Phase 2: import once
-
-**ME-2.1 The solver does not reach.**
-- With the world closed, the program is the engine's live set. `ReachPhase` must not discover or import: it loads
-  each live method's import from the engine's result (the import the engine made last for that method, with its
-  summary and facts) and each constructed type, in id order.
-- Delete from `Memory/Solver.cs` what only the discovery needed: the work queue's imports, `ImportBatch`, late
-  imports (`LateMethods`, `NeedsAnotherRound`), `RootExternal`, the seeds. A method lowering asks for that the solver
-  does not have is a compile error.
-- Gates: **quick**, **numbers**. The phase log's `r1 reach` for `f449` (run with `IL2NATIVE_IL_PHASES=1`) must drop
-  by at least half; put both numbers in the commit message. Commit `ME-2.1`.
 
 **ME-2.2 The engine keeps the raw import.**
 - Today each processing of a `MethodNode` imports the method from IL again (`ImportMethod` in `IL/Lower/Phases.cs`,
@@ -234,22 +162,20 @@ examples of the guessing this phase removes; do not extend them.
   method. If it does, list the reads in the commit message and move each into (b).
 - Gates: **quick**, **same-bytes**. Commit `ME-2.2`.
 
-**ME-2.3 Count the re-evaluations.** No code change beyond the trace line.
-- Add to the `dataflow: fixed point:` trace line the number of raw imports and the number of evaluations. For
-  `hello`, `bench` and `f449`, record raw imports (must equal methods), evaluations, and the engine's time, in
-  `tests/out/middle/import-once.txt`. Commit `ME-2.3`.
+**ME-2.3 Count the re-evaluations.** Add to the `dataflow: fixed point:` trace line the number of raw imports and
+the number of evaluations. For `hello`, `bench` and `f449`, record raw imports (must equal methods), evaluations,
+and the engine's time, in `tests/out/middle/import-once.txt`. Commit `ME-2.3`.
 
 ### Phase 3: one compilation object, then all cores
 
-**ME-3.1 Move per-compile statics into the compilation.** (**Parallel**, one agent per directory of
-`statics.txt`: `IL/Ir`, `IL/Reach`, `IL/Memory`, `IL/Lower`, `IL/Opt`, `IL/Cache`, `IL/Plugins`. Each agent touches
-only files of its directory plus the call sites the build forces.)
+**ME-3.1 Move per-compile statics into the compilation.** (One directory of `statics.txt` at a time: `IL/Ir`,
+`IL/Reach`, `IL/Memory`, `IL/Lower`, `IL/Opt`, `IL/Cache`, `IL/Plugins`.)
 - For every field marked `per-compile state` or `memo`: make it an instance field of the object that already owns
   that part of the compile (`IlCompiler`, `ProgramFacts`, `ProgramSolution`, `Solver`, the engine), reached through a
   parameter or an existing reference. Do not add a new static accessor (no `Current`).
 - `scratch` fields become locals or `[ThreadStatic]`. `switch` and `constant table` fields stay.
 - `RoundFacts.Current`, `Ir.Constants.*` and `Inline.PreinitedType` are per-compile state: they move too.
-- Gates per agent: **quick**, **same-bytes**. Commit `ME-3.1-<directory>`.
+- Gates per directory: **quick**, **same-bytes**. Commit `ME-3.1-<directory>`.
 
 **ME-3.2 Engine imports on all cores by default.**
 - `EngineExecutor()` in `Dependencies.cs`: the default is one worker per core, at most 8 (it is off by default today
@@ -258,7 +184,7 @@ only files of its directory plus the call sites the build forces.)
   byte-identical (use `middle-gate.mjs bytes`). A difference is a remaining shared state: find it with the differing
   program, fix it as in ME-3.1, and run again. Then **full**. Commit `ME-3.2`.
 
-**ME-3.3 Lowering on all cores.** Hard; park early rather than guess.
+**ME-3.3 Lowering on all cores.**
 - With the world closed, a method's plan and lowering read only frozen data. Replace the wave and replay machinery
   (`IL/Lower/ParallelLowering.cs`, `IL/Cache/SymbolLog.cs`, the serial fallbacks) with: the list of methods to lower
   is fixed before lowering starts, in id order; each method is planned and lowered on a worker into its own function
@@ -268,20 +194,21 @@ only files of its directory plus the call sites the build forces.)
   List each such creation first (`requests.txt` is the starting point) and report the list before changing code.
 - Gates: **full**, **numbers**, and byte-identical modules with 1 and 8 workers, three runs. Commit `ME-3.3`.
 
-### Phase 4: the layered solve (not for a small model)
+### Phase 4: the layered solve (decided after phases 1 to 3 are measured)
 
 SPEC 2.1 requires the solve in three layers, each working on what the earlier ones left open. Today's analyses
 (`IL/Memory`: type sets, site tokens, owners, groups, signatures, thread escape) run over the whole program each.
 
-- **ME-4.1 (any agent)**: with `IL2NATIVE_IL_PHASES=1`, record each solve step's time and allocation for `bench`,
+- **ME-4.1**: with `IL2NATIVE_IL_PHASES=1`, record each solve step's time and allocation for `bench`,
   `f449` and the frames program into `tests/out/middle/solve-times.txt`. No code change.
-- **ME-4.2 onward** need a design pass over `IL/Memory` by a strong model before they can be written as tasks:
-  which objects layer 1 and layer 2 settle, and how site tokens and groups are restricted to the rest without
-  losing a proof. Do not attempt them from this file.
+- **ME-4.2 onward** need a design pass over `IL/Memory` first: which objects layer 1 and layer 2 settle, and how
+  site tokens and groups are restricted to the rest without losing a proof. Whether the phase is done at all is
+  decided from ME-4.1's numbers and the compile times measured after phase 3.
 
-### Phase 5: remove the switch bloat (**parallel**, one agent per source directory)
+### Phase 5: remove the switch bloat (done, but for the two batches below and ME-5.2)
 
-SPEC 7 now says optimizations have no switches of their own.
+SPEC 7 now says optimizations have no switches of their own. Left: batches ME-5.1-07 and ME-5.1-34 (their
+patches are in `tests/out/middle` on the first machine and did not pass the gates), and ME-5.2.
 
 **ME-5.1-<directory>** For each file of the directory:
 - Remove every `IL2NATIVE_NO_*` switch and every `IL2NATIVE_*_BREAK`, `*_WITHOUT`, `*_ALWAYS`, `*_FORCE` switch:
@@ -297,70 +224,8 @@ SPEC 7 now says optimizations have no switches of their own.
 the break-twin comment lines in test programs, test checks that set a removed switch, and the CI steps that ran them.
 Gate: **full**. Commit `ME-5.2`.
 
-### Phase 6: flat method bodies (not for a small model)
+### Phase 6: flat method bodies (decided after phases 1 to 3 are measured)
 
 SPEC 2.1's storage rule (bodies as flat arrays addressed by ids) changes `Core/Ir`, the importer, every pass and the
 back end's reader. It needs its own plan, written after phases 1 to 3 have landed and been measured.
 
----
-
-## 5. Orchestration
-
-- **Branch**: `middle-end`, in a worktree of its own. Every task commits on it in turn. `main` is not touched; the
-  owner merges `middle-end`.
-- **The verifier** is an agent that runs after each task: it checks the task's commit is there, runs the task's
-  gates again, and reports pass or fail. A task that fails twice is undone (`git reset --hard` to the commit before
-  it) and parked. At a phase's end the verifier runs **full** and **numbers**; if they fail the run stops.
-- **Order**: phases 0, 1, 2, 3 in sequence; phase 5 may run after phase 1 in parallel with phases 2 and 3 only on
-  directories those phases are not touching at that moment (simplest: run it after phase 3). Phases 4 and 6 are not
-  started by this plan beyond ME-4.1.
-- **ME-1.4 is a loop**: at most 40 iterations, and it ends early when two iterations in a row park.
-- **Resuming**: a task is done when its `ME-<id>:` commit is on `middle-end`. A new run skips done tasks and starts
-  at the first one that is neither done nor parked.
-- **Stop conditions**: a phase-end gate fails; ME-1.4 ends with groups parked (phase 1 cannot finish, so phases 2
-  and 3 do not start); three tasks in a row park.
-- **The final report** lists: tasks done, tasks parked with their notes, the numbers table of the last phase end,
-  and for `hello`, `bench` and `f449` the compile time and resume count against the baseline.
-
-## 6. Prompt for a task agent
-
-```
-You are working in the il2native repository. Read docs/MIDDLE-END-PLAN.md sections 1, 2 and 3 completely, then do
-task <ID> from section 4, and only that task. Work in the worktree you are given, on branch middle-end, and commit there. Follow the rules of section 2 exactly: do not redesign, do not weaken tests, park after three
-failed attempts. Finish with the five-line report of rule 10.
-```
-
-## 7. Phase 1 as it is run (replaces ME-1.2 to ME-1.4 of section 4)
-
-State after ME-1.1 (commit b729d9ee): `IL2NATIVE_CLOSED=1` runs the closed path. The engine may still be resumed *before* lowering (the
-plan's keys and `ScanRoots`), lowering runs once, and anything lowering asks for that the engine did not mark fails the compile with a list.
-78 of the quick set's 157 programs compile this way with the same bytes as the old path.
-
-The gate is `node tools/middle-gate.mjs closed` (about 6 minutes). It prints `closed: N of 157 identical ... PASS|FAIL`, and writes
-`tests/out/middle/closed-groups.txt`: what lowering still asked for, grouped, most programs first, one example each
-(`program: node  <- asking method`). A group's text is `node kind | what (gen A < B < C)`: A, B, C are the compiler's own functions that
-asked, innermost first. With no `(gen ...)` a method's lowering asked: the example's `<-` names that method.
-
-### Task ME-1.4 (repeated; one group per run)
-
-1. Run the closed gate. Read `closed-groups.txt`. Skip the group `Late | late import` (it follows from the others) and every group whose
-   line is in `tests/out/middle/closed-skip.txt`. Take the first group left. If none is left, report status "finished".
-2. Find where the compiler asks: grep the innermost function name under `src/Il2Native/IL/Lower`. The ask is a call of `FunctionFor`,
-   `Constructed`, `CoreMethod`, `TryCoreMethod`, `VariantFor`, `DispatchFor` or `Require`. Work out which fact decides it: which types,
-   attributes, queries or methods the function loops over, and the condition.
-3. Make the engine mark the same nodes before lowering, in `src/Il2Native/IL/Lower/Dependencies.cs`:
-   - if the fact belongs to one node the engine already marks (a constructed type, a method, a reflected member): add to or extend that
-     node's case in `LoweringNeeds`, declaring through `sink` as the existing cases do (see the cases for `KeyNode` and the universal array);
-   - if the fact is a whole-program fact known after the solve: add roots in `ScanRoots` as its existing rules do.
-   The condition must be ONE function that both the generator and the declaration call. If the generator's condition is inline, move it
-   into a function and call it from both. Never copy the logic.
-4. Mark exactly what the generator will ask for. Never mark a constructed type the generator would not ask for: the module changes and
-   the gate reports "differs". A helper method (a `RuntimeHelperNode`) may be marked when unsure.
-5. Gates, all required: build; `node tools/middle-gate.mjs closed` ends in PASS, N is not lower than before, and the group's asks are
-   gone or at most half of what they were; `node tools/middle-gate.mjs bytes` ends in PASS (the old path is unchanged; never run
-   bytes-save); the quick gate of section 3.
-6. Commit: `ME-1.4: <the group, shortened> declared in the scan`. Report the group's full line in the report's `group` field.
-7. If it cannot be done in one attempt: change nothing, append the group's line (the text after "asks: ") to
-   `tests/out/middle/closed-skip.txt`, report "parked" with what you found (which fact decides the ask, and why the engine cannot know it).
-
-Not allowed: changing `tools/`, `tests/`, the `s_closed` code of `CompileDataflow`, or what the old path does.
