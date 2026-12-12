@@ -200,6 +200,12 @@ public sealed class Body
     /// <summary>(BodyCopy) the next id a copy gives, its source's.</summary>
     internal void SetNextId(int next) => _nextId = next;
     public int ValueCount => _nextId;
+    int _version;
+    /// <summary>The body's edit count (ME-B.3): every pass that changes a high-stage body in place bumps it (Edited) when it changed
+    /// anything, unconditionally when it cannot tell. With ValueCount (NextId advancing) it says a body is the one an analysis was made
+    /// for (Memory/Owners.cs FlowLocal.Current: lowering's plan reuses the solve's local part of an unchanged body).</summary>
+    public int Version => _version;
+    public void Edited() => _version++;
 
     /// <summary>Every node of the blocks, each block's phis then its code.</summary>
     public IEnumerable<Node> Nodes()

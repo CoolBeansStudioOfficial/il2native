@@ -63,7 +63,7 @@ static class GuardedDevirt
                 break;
             }
         }
-        if (done > 0) Renumber(body);
+        if (done > 0) { Renumber(body); body.Edited(); }
     }
 
     /// <summary>The blocks on a cycle (a loop's body): the strongly connected components of more than one block, or of one that jumps to itself (Tarjan, iterative).</summary>

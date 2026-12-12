@@ -241,11 +241,38 @@ public sealed partial class OwnerFacts
         {
             if (_askedFlows.TryGetValue(m, out f)) return f;
             if (!_locals.TryGetValue(m, out var l)) return null;
-            // (after the freeze lowering may have changed the held body in place: a local part of the body as it is now, once, as the
-            // flow made on first ask was before)
+            // (the held body's one query flow while the body is the solve's (FlowLocal.Current); after the freeze lowering may have changed
+            // it in place: a local part of the body as it is now, once, as the flow made on first ask was before)
+            if (_solved && (!_sol.Frozen || l.Current)) return _askedFlows[m] = QueryFlow(l, take: false);
             if (_sol.Frozen) l = new FlowLocal(this, m, l.B, held: true);
             return _askedFlows[m] = new BodyFlow(l, solving: false);
         }
+    }
+
+    // (per held body, its one flow under the solved facts (solving: false, the final take keys), made on first ask: the groups' owned
+    // stores (Body), HeldFlow and the first plan of the body while it is still the solve's read the same one. A flow is a function of its
+    // local part and the solved facts, which do not change after the solve: made again it is this one. A plan after the freeze takes it
+    // out (the plan changes the body: Plan.Build bumps its version, so nothing could read it again))
+    readonly Dictionary<MethodDesc, BodyFlow> _queryFlows = new();
+
+    BodyFlow QueryFlow(FlowLocal l, bool take)
+    {
+        if (!_queryFlows.TryGetValue(l.M, out var f) || f.L != l)
+        {
+            f = new BodyFlow(l, solving: false);
+            if (!take) _queryFlows[l.M] = f;
+        }
+        else if (take) _queryFlows.Remove(l.M);
+        return f;
+    }
+
+    /// <summary>A plan's flow (Body): the held body's query flow while the body is the solve's (before the freeze, or after it with no
+    /// change since, FlowLocal.Current); otherwise a local part of the body as it is, once per plan.</summary>
+    BodyFlow PlanFlow(PlanContext c)
+    {
+        bool held = _locals.TryGetValue(c.Method, out var hl) && hl.B == c.Body;
+        if (held && (!_sol.Frozen || hl!.Current)) return QueryFlow(hl!, take: _sol.Frozen);
+        return new BodyFlow(new FlowLocal(this, c.Method, c.Body, held: held), solving: false);
     }
     readonly HashSet<MethodDesc> _external = new();
     internal (long Ms, long Bytes, int Bodies, int Flows, int Iterations, int Keys, int Shared, int Stores, long PeakMb) Stats;
@@ -297,11 +324,10 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) return BodyOwners.Top;
-        // (the held body's local part when the body is the held one and still the solve's (asked inside the solve: the groups' owned
-        // stores); lowering takes the held body and changes it in place (inlined, devirtualized), so a plan after the freeze makes a
-        // local part of its own, once per plan, whatever its body; held as before: the same object)
-        lock (Gate) return s_bodies.GetValue(ctx, c => new BodyOwners(this, new BodyFlow(
-            _locals.TryGetValue(c.Method, out var hl) && hl.B == c.Body && !_sol.Frozen ? hl : new FlowLocal(this, c.Method, c.Body, held: hl != null && hl.B == c.Body), solving: false)));
+        // (the held body's query flow when the body is the held one and still the solve's (asked inside the solve: the groups' owned
+        // stores; or a plan of a body no pass changed since, Body.Version); lowering takes the held body and changes it in place (inlined,
+        // devirtualized), so a plan of a changed body makes a local part of its own, once per plan; held as before: the same object)
+        lock (Gate) return s_bodies.GetValue(ctx, c => new BodyOwners(this, PlanFlow(c)));
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
@@ -2196,6 +2222,7 @@ internal sealed class FlowLocal
     public FlowLocal(OwnerFacts f, MethodDesc m, Body body, bool held, bool takes = true)
     {
         F = f; M = m; B = body; Held = held;
+        _version = body.Version; _values = body.ValueCount; _blocks = body.Blocks.Count;
         int n = body.ValueCount;
         foreach (var b in body.Blocks) { foreach (var x in b.Phis) n = Math.Max(n, x.Id + 1); foreach (var x in b.Code) n = Math.Max(n, x.Id + 1); }
         N = n;
@@ -2217,4 +2244,11 @@ internal sealed class FlowLocal
 
     /// <summary>The takes (the window rule), once.</summary>
     public void FindTakes() => BodyFlow.FindTakes(F, B, Takes, TakeKeys);
+
+    // (the body's version, node count and block count when this part was made: Body.Version)
+    readonly int _version, _values, _blocks;
+
+    /// <summary>The body is as it was when this part was made: no pass changed it since (each bumps Body.Version when it changes
+    /// anything; a new node advances its NextId). A part of it made again now would be this one.</summary>
+    public bool Current => B.Version == _version && B.ValueCount == _values && B.Blocks.Count == _blocks;
 }

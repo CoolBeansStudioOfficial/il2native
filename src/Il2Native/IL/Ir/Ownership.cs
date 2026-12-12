@@ -227,6 +227,7 @@ public static class Ownership
                 for (int i = 0; i < p.Succs.Count; i++) if (p.Succs[i] == s) p.Succs[i] = e;
                 for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == p) s.Preds[i] = e;
                 e.Preds.Add(p); e.Succs.Add(s);
+                body.Edited();
             }
         }
     }

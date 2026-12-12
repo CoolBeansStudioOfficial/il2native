@@ -49,6 +49,8 @@ public sealed class ProgramFacts : ISccpOracle
     {
         long t0 = PL.Start();
         var b = Rewrite is { } r ? r(m, Importer.Import(m, il, facts)) : Importer.Import(m, il, facts);
+        // (the plugins' hooks may have changed it: Body.Version, unconditionally, they do not say)
+        if (Rewrite != null) b.Edited();
         PL.End(PL.T.Il, t0);
         return b;
     }
@@ -60,6 +62,7 @@ public sealed class ProgramFacts : ISccpOracle
         long t0 = PL.Start();
         try { Il2Native.IL.Lower.ConsoleIdiom.Apply(b, Previous); }
         finally { PL.End(PL.T.Idioms, t0); }
+        b.Edited();
     }
 
     /// <summary>A method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies): the import with no facts, the plugins' hooks, and the
@@ -72,6 +75,7 @@ public sealed class ProgramFacts : ISccpOracle
             long t0 = PL.Start();
             try { Il2Native.IL.Lower.ConsoleIdiom.Apply(b, null); }
             finally { PL.End(PL.T.Idioms, t0); }
+            b.Edited();
         }
         return b;
     }

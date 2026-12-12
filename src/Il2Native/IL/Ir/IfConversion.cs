@@ -29,6 +29,7 @@ static class IfConversion
         public readonly Dictionary<Node, List<Node>> Users = new();
         public readonly HashSet<Node> Dead = new();
         public readonly HashSet<Block> Dropped = new();
+        public bool Edited;
         public void Use(Node u)
         {
             foreach (var a in u.A)
@@ -62,6 +63,7 @@ static class IfConversion
                     if (regions.Add(r)) r.Blocks.RemoveAll(st.Dropped.Contains);
             st.Dropped.Clear();
         }
+        if (st.Edited) body.Edited();
     }
 
     static bool Uses(Node u, Node v)
@@ -138,6 +140,8 @@ static class IfConversion
         if (sideOf.Count != m.Preds.Count) return false;
 
         int at = p.Code.IndexOf(term);
+        // (from here the body changes, whatever the result: Body.Edited)
+        st.Edited = true;
         // the operations of both sides, in P before the branch
         foreach (var n in ops0) { n.Block = p; p.Code.Insert(at++, n); }
         foreach (var n in ops1) { n.Block = p; p.Code.Insert(at++, n); }

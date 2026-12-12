@@ -274,6 +274,7 @@ public static class Moves
                 Op = l.Op, Kind = l.Kind, SType = l.SType, Type = l.Type, A = [.. l.A], X = l.X, I = l.I, D = l.D, Sub = l.Sub,
                 Small = l.Small, Volatile = l.Volatile, Block = s2.Block, Id = body.NextId(), ILOffset = l.ILOffset, Inl = l.Inl,
             };
+            body.Edited();
             s1.Block.Code.Remove(s1);
             i2 = code2.IndexOf(s2);
             code2.Insert(i2, s1);

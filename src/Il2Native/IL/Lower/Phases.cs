@@ -164,15 +164,20 @@ public sealed partial class IlCompiler : IReachHost
             {
                 for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
                 {
+                    body.Edited();
                     Canon.Run(ctx, plan, site);
                     if (Pipeline.Verify) Verify.Check(ctx, plan);
                 }
             }
-            finally { Inline.PreinitedType = null; }
+            finally { Inline.PreinitedType = null; body.Edited(); }
             // (what inlining left: a local whose address now only goes into its own loads and stores, out of the frame: Ir/SlotPromotion.cs)
-            if (Il2Native.IL.Ir.SlotPromotion.Run(body) > 0) Canon.Replan(ctx, plan);
+            // (Body.Version bumped after each pass whatever it reports: a planned body is never its solve's again, Plan.Build)
+            int promoted = Il2Native.IL.Ir.SlotPromotion.Run(body);
+            body.Edited();
+            if (promoted > 0) Canon.Replan(ctx, plan);
             // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
             if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
+            body.Edited();
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them)
             foreach (var c in Inline.InlinedInto(plan))
                 if (Solution.Summary(c) is { } s)

@@ -509,6 +509,39 @@ is opened a second time only to be specialised for its own lowering.
     other through the callers' and callees' full flows: their fixed point is not the memo's, so changing them changes answers);
     the released types, type sets, site tokens and thread escape on a stage-1 extraction; lowering's plan (`Borrows`, `Moves`)
     on the shared local part; parallel components of one level.
+- **As written, part two (code-first, build only; not yet tested):**
+  - The groups on the shared flows. What the groups stage builds per body, from the code: the owners' solve (one flow per run of a
+    method in its component: the fixed point, kept, its arrays recycled); one owners' query flow per body the Owned store's cases
+    ask (`OwnedStores` `BodyFacts`, a new `PlanContext` per scan, so one flow per scan before); and the groups' own scans
+    (`BodyScan`: a users index per scan, up to five scans per body (`Run`, `FullFlow`, `SelfFlow`, `HoldsOf` twice), and the flow
+    graph (finally ends, successors, predecessors, reverse post-order) per fresh-object flow, up to three per body). Now: one query
+    flow per held body (`OwnerFacts.QueryFlow`, solving false, the final take keys), shared by `Body` before the freeze, `HeldFlow`
+    and the first plan of an unchanged body; one `GroupBuilder.BodyIndex` per body (users at once, flow graph on first flow),
+    shared by every scan of it. What still repeats, needed: the owners' runs (one per state of the fixed point); the groups' three
+    fresh-object flows of a body (`Prove` over its sites' values, `FullFlow` over every trackable value, `SelfFlow` over `this`:
+    different tracked sets, different facts); the whole-program walks that index calls or stores (`CtorCallers`, the delegate
+    lists, the dependent handles, `OuterDef` sites), each once per solve.
+  - The cross-body group queries (`CtorCallers`, `EntryFresh`, `ArgFresh`, `FreshReturn`, `CallHolds`, `KeepsArg0`) are as they
+    were: memoised recursions whose cycle cut makes answers depend on the order of asks. That order is fixed: `ScanBodies` runs on
+    the solver's thread, one body at a time in method-id order, and every ask comes from a scan or from an ask; no worker count
+    reaches it (the parallel stage-1 pass touches no group memo). They build no owners' flow; the flows they make are their own
+    memoised facts, over the shared `BodyIndex`.
+  - A body's version (`Body.Version`, `Edited`): bumped by `GuardedDevirt.Run` (a site rewritten), `IfConversion.Run` (from the
+    first change of a conversion, also one that then gives up), `Ownership.SplitEdges` (an edge split), `Moves.Prepare` (a store
+    moved), `Plan.Strip` (an earlier plan's nodes taken out), `Planner.InsertReloads` (a reload inserted), `Plan.Build` (at its
+    end, unconditionally: a planned body is never its solve's again), `PlanMethod` around `Inline.Step`, `SlotPromotion` and
+    `RedundantLoads` (unconditionally), and at import the plugins' hooks and the idioms (unconditionally). `FlowLocal` records the
+    version, `ValueCount` and the block count it was made for (`Current`). A plan after the freeze whose body is the held one and
+    `Current` reads the solve's local part and its query flow (taken out of the table: the plan changes the body); otherwise it
+    makes a local part of its own, once per plan, as before. `HeldFlow` after the freeze the same.
+  - Lowering's plan: the owners' flow is made once per `PlanContext` (the memo by context, which `Canon`'s re-plans share: a
+    re-plan after inlining reads the first plan's flow, as before; every re-plan follows a change, so none is on an unchanged
+    body). `Planner.Insert` takes its sets, dictionary, lists and arrays from a per-thread scratch, cleared and not made again
+    (R4).
+  - Not done in part two: the released types, type sets, site tokens and thread escape on one stage-1 walk (point 6 of part
+    one; `ReleasedTypes` asks the type sets per node, so its body-only part is the filters and the frame variables' stores, the
+    queries serial); `Borrows.Analyze`'s own maps, `Moves.Find`, `Ownership.Analyze`'s and the planner's flow graphs (finally
+    ends, exception successors, each made twice per plan) on one shared index: the body changes between them (`InsertTakes`).
 - Gates: **full**, **numbers** (no proof lost), **workers**, **speed**. Commit `ME-B.3`.
 
 **ME-B.4 The scan on all cores.**

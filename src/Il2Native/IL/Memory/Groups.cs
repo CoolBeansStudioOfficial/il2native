@@ -1100,6 +1100,43 @@ public sealed partial class ProgramSolution
             return r;
         }
 
+        /// <summary>What every scan of a body reads of the body alone (ME-B.3): each value's users (made at once) and the flow graph
+        /// (the successors with the finally ends, each block's predecessors, the reverse post-order; made by the first flow). A body
+        /// is scanned up to five times (Run, FullFlow, SelfFlow, HoldsOf of a constructor and of a fresh return); the groups stage
+        /// changes no body, so each is made once per body.</summary>
+        internal sealed class BodyIndex
+        {
+            public readonly Body B;
+            public readonly List<(Node User, int Index)>[] Users;
+            public Dictionary<Block, List<Block>>? Preds;
+            public List<Block>? Order;
+
+            public BodyIndex(Body b)
+            {
+                B = b;
+                Users = new List<(Node, int)>[b.ValueCount];
+                foreach (var bl in b.Blocks)
+                {
+                    foreach (var n in bl.Phis) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
+                    foreach (var n in bl.Code) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
+                }
+            }
+
+            void Use(Node a, Node user, int j)
+            {
+                if (a.Id >= Users.Length) return;
+                (Users[a.Id] ??= []).Add((user, j));
+            }
+        }
+
+        readonly Dictionary<MethodDesc, BodyIndex> _bodyIndex = new();
+
+        BodyIndex IndexOf(MethodDesc m, Body b)
+        {
+            if (_bodyIndex.TryGetValue(m, out var x) && x.B == b) return x;
+            return _bodyIndex[m] = new BodyIndex(b);
+        }
+
         readonly Dictionary<MethodDesc, bool> _entryFresh = new();
 
         /// <summary>At a class constructor's entry, nothing refers to <c>this</c>: every call that runs it is a newobj
@@ -1286,19 +1323,11 @@ public sealed partial class ProgramSolution
             public BodyScan(GroupBuilder g, MethodDesc m, Body b, Dictionary<MethodDesc, List<(MethodDesc, Node)>> calls)
             {
                 G = g; M = m; B = b; _calls = calls;
-                _users = new List<(Node, int)>[b.ValueCount];
-                foreach (var bl in b.Blocks)
-                {
-                    foreach (var n in bl.Phis) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
-                    foreach (var n in bl.Code) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
-                }
+                _index = g.IndexOf(m, b);
+                _users = _index.Users;
             }
 
-            void Use(Node a, Node user, int j)
-            {
-                if (a.Id >= _users.Length) return;
-                (_users[a.Id] ??= []).Add((user, j));
-            }
+            readonly BodyIndex _index;
 
             List<(Node User, int Index)> UsersOf(Node n) => n.Id < _users.Length && _users[n.Id] is { } l ? l : [];
 
@@ -1678,16 +1707,23 @@ public sealed partial class ProgramSolution
             /// point within the passes (no proofs for the body).</summary>
             Dictionary<(Node, Node), (bool Fresh, bool Empty)>? Flow(HashSet<Node> tracked, HashSet<Node> self)
             {
-                var ends = Ownership.FinallyEnds(B);
-                var succs = new Dictionary<Block, List<Block>>();
-                var preds = B.Blocks.ToDictionary(b => b, _ => new List<Block>());
-                foreach (var b in B.Blocks)
+                // (the body's flow graph, made once per body for every flow of it: BodyIndex)
+                if (_index.Order == null)
                 {
-                    var s = b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Distinct().ToList();
-                    succs[b] = s;
-                    foreach (var t in s) preds[t].Add(b);
+                    var ends = Ownership.FinallyEnds(B);
+                    var succs = new Dictionary<Block, List<Block>>();
+                    var preds0 = B.Blocks.ToDictionary(b => b, _ => new List<Block>());
+                    foreach (var b in B.Blocks)
+                    {
+                        var s = b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Distinct().ToList();
+                        succs[b] = s;
+                        foreach (var t in s) preds0[t].Add(b);
+                    }
+                    _index.Preds = preds0;
+                    _index.Order = ReversePostOrder(succs);
                 }
-                var order = ReversePostOrder(succs);
+                var preds = _index.Preds!;
+                var order = _index.Order;
                 var outs = new Dictionary<Block, Dictionary<Node, bool>>();
                 var entry = B.Blocks[0];
                 int passes = 0;

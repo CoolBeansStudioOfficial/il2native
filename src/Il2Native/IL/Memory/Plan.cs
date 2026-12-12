@@ -70,6 +70,8 @@ public static class Plan
         var plan = new Planner(ctx).Run();
         // (the counts of values that can only be immortal instances: Memory/ImmortalInstances.cs)
         ImmortalInstances.ElideCounts(ctx, plan);
+        // (a planned body is changed: its count nodes, its moves. Body.Version, unconditionally)
+        ctx.Body.Edited();
         if (s_slow > 0 && System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds is var ms && ms >= s_slow)
             Console.Error.WriteLine($"plan: {ms:F0} ms for {ctx.Method} ({ctx.Body.Blocks.Count} blocks, {ctx.Body.ValueCount} values)");
         System.Threading.Interlocked.Increment(ref Plans);
@@ -92,7 +94,8 @@ public static class Plan
     {
         foreach (var b in body.Blocks)
         {
-            b.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release || s_inserted.TryGetValue(n, out _));
+            // (the Moves bits are no part of a body's version: no analysis over a body's version reads them, Memory/Owners.cs FlowLocal)
+            if (b.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release || s_inserted.TryGetValue(n, out _)) > 0) body.Edited();
             foreach (var n in b.Phis) n.Moves = 0;
             foreach (var n in b.Code) n.Moves = 0;
         }
@@ -1179,6 +1182,7 @@ public static class Plan
                         var x = new Node { Op = Opc.LdFld, Kind = VK.Ref, SType = StackType.ObjRef, Type = f.FieldType, X = f, A = [cur], Block = b, Id = _body.NextId(), ILOffset = n.ILOffset };
                         MarkInserted(x);
                         b.Code.Insert(++i, x);
+                        _body.Edited();
                         cur = x;
                     }
                     Ownership.ExtraBases.AddOrUpdate(n, [cur]);
@@ -1445,14 +1449,66 @@ public static class Plan
         /// <summary>Operand j of n takes a count (a store of it); a return in a borrowed-return entry takes none.</summary>
         bool Consumes(Node n, int j) => Ownership.Consumes(n, j) && !(n.Op == Opc.Ret && _ctx.Entry.Kind == VariantKind.BorrowReturn);
 
+        /// <summary>Insert's working sets and lists, per thread, cleared and not made again for each block and node (R4: Insert's lists,
+        /// sets and dictionaries were among the plan's hottest allocations). None is iterated in an order its contents do not fix
+        /// (dead is sorted by id), so a reused one gives what a new one gave. A nested use on the thread makes its own.</summary>
+        sealed class InsertScratch
+        {
+            public bool Busy;
+            public readonly HashSet<Node> Live = [], LiveOn = [], Through = [], Seen = [], Dead = [];
+            public readonly Dictionary<Node, int> At = new();
+            public readonly List<Node> Output = [], InOrder = [];
+            public readonly List<List<Node>> Lists = [];
+            public int[] Settle = [];
+            public List<int>?[] Users = [];
+            public List<Node>[] Afters = [], Befores = [];
+            public List<Node>?[] Waiting = [];
+            int _next;
+
+            /// <summary>An empty list from the pool (the block's lists are all given back when the next block starts).</summary>
+            public List<Node> NewList()
+            {
+                if (_next == Lists.Count) Lists.Add([]);
+                var l = Lists[_next++];
+                l.Clear();
+                return l;
+            }
+
+            public void Start(int n)
+            {
+                _next = 0;
+                Live.Clear(); LiveOn.Clear(); Dead.Clear(); At.Clear(); Output.Clear(); InOrder.Clear();
+                if (Settle.Length < n)
+                {
+                    int c = Math.Max(n, 2 * Settle.Length);
+                    Settle = new int[c]; Users = new List<int>?[c]; Afters = new List<Node>[c]; Befores = new List<Node>[c]; Waiting = new List<Node>?[c];
+                }
+                else { Array.Clear(Users, 0, n); Array.Clear(Waiting, 0, n); }
+            }
+        }
+
+        [ThreadStatic] static InsertScratch? t_insert;
+
         void Insert(Block b)
         {
-            var live = new HashSet<Node>(_liveOut[b]);
+            var sc = t_insert ??= new InsertScratch();
+            if (sc.Busy) sc = new InsertScratch();
+            sc.Busy = true;
+            try { Insert(b, sc); }
+            finally { sc.Busy = false; }
+        }
+
+        void Insert(Block b, InsertScratch sc)
+        {
+            sc.Start(b.Code.Count);
+            var live = sc.Live;
+            live.UnionWith(_liveOut[b]);
             if (b.Succs.Distinct().Count() == 1 && b.Succs[0].Phis.Count > 0)
             {
                 var s = b.Succs[0];
                 int pi = s.Preds.IndexOf(b);
-                var liveOn = new HashSet<Node>(_liveIn[s]);
+                var liveOn = sc.LiveOn;
+                liveOn.UnionWith(_liveIn[s]);
                 foreach (var phi in s.Phis)
                 {
                     var v = phi.A[pi];
@@ -1467,18 +1523,18 @@ public static class Plan
                 foreach (var phi in s.Phis) live.UnionWith(Keep(phi.A[pi]));
             }
             var code = b.Code;
-            var output = new List<Node>(code.Count * 2);
+            var output = sc.Output;
             // (the releases a node's operands get at their last use wait until the node's value has been used: until
             // the last node of the block its value reaches through the nodes that use it, so the expression it is part
             // of is complete. A release can run a finalizer, and the code a finalizer runs must not see a statement
             // half done: in `id = task.Id` the task's last use is get_Id, and its exception holder's finalizer raised
             // UnobservedTaskException before the store to id. Never past a terminator)
-            var settle = new int[code.Count];
+            var settle = sc.Settle;
             // (each node's users later in the block, found once: the scan of every later node per node was quadratic in the
             // block's length)
-            var at = new Dictionary<Node, int>(code.Count);
+            var at = sc.At;
             for (int i = 0; i < code.Count; i++) at.TryAdd(code[i], i);
-            var users = new List<int>?[code.Count];
+            var users = sc.Users;
             for (int j = 0; j < code.Count; j++)
             {
                 if (code[j].IsTerminator) continue;
@@ -1492,13 +1548,13 @@ public static class Plan
                 if (n.IsTerminator || n.Kind == VK.Void || users[i] is not { } us) continue;
                 foreach (int j in us) settle[i] = System.Math.Max(settle[i], settle[j]);
             }
-            var afters = new List<Node>[code.Count];
-            var befores = new List<Node>[code.Count];
+            var afters = sc.Afters;
+            var befores = sc.Befores;
             for (int i = code.Count - 1; i >= 0; i--)
             {
                 var n = code[i];
-                var after = new List<Node>();
-                var before = new List<Node>();
+                var after = sc.NewList();
+                var before = sc.NewList();
                 if (Owned(n) && !live.Contains(n) && !n.IsTerminator)
                     after.Add(Count(Opc.Release, n, b, n.Op is Opc.Call or Opc.NewObj or Opc.CallI ? RcCategory.Result : RcCategory.Generic));
                 live.Remove(n);
@@ -1506,10 +1562,12 @@ public static class Plan
                 var variant = _variant.GetValueOrDefault(n);
                 ArgConv[]? conv = call ? new ArgConv[n.A.Length] : null;
                 // (the Owned values the operands keep through a borrow or an address: not moved at this operation)
-                var through = new HashSet<Node>();
+                var through = sc.Through;
+                through.Clear();
                 foreach (var a in n.A) foreach (var k in Keep(a)) if (k != a && !Skip(k, n)) through.Add(k);
                 List<Node>? kept = null;
-                var seen = new HashSet<Node>();
+                var seen = sc.Seen;
+                seen.Clear();
                 for (int k = 0; k < n.A.Length; k++)
                 {
                     var v = n.A[k];
@@ -1575,7 +1633,7 @@ public static class Plan
                 afters[i] = after;
                 befores[i] = before;
             }
-            var waiting = new List<Node>?[code.Count];
+            var waiting = sc.Waiting;
             for (int i = 0; i < code.Count; i++)
             {
                 if (settle[i] == i) continue;
@@ -1584,7 +1642,7 @@ public static class Plan
                 (waiting[settle[i]] ??= []).AddRange(afters[i].Where(r => r.A[0] != n));
                 afters[i] = afters[i].Where(r => r.A[0] == n).ToList();
             }
-            var inOrder = new List<Node>(code.Count * 2);
+            var inOrder = sc.InOrder;
             for (int i = 0; i < code.Count; i++)
             {
                 inOrder.AddRange(befores[i]);
@@ -1593,7 +1651,7 @@ public static class Plan
                 if (waiting[i] is { } w) inOrder.AddRange(w);
             }
             // at the block's entry: what a predecessor (or, for a handler, its try) may hold that is dead here
-            var dead = new HashSet<Node>();
+            var dead = sc.Dead;
             foreach (var p in b.Preds) foreach (var v in _liveOut[p]) dead.Add(v);
             bool handler = false;
             if (b.Preds.Count == 0 && b != _body.Blocks[0])
