@@ -114,10 +114,10 @@ static class LowPasses
         NoReturn.Run(m);
         step("no return");
         // the counts of immortal objects and of null, and the constants the passes since made, computed
-        foreach (var f in Bodies(m)) CountConstants.Run(f.Body!);
+        Each(m, f => CountConstants.Run(f.Body!));
         step("count constants");
         // a conditional step without a branch
-        foreach (var f in Bodies(m)) IfConvert.Run(f.Body!);
+        Each(m, f => IfConvert.Run(f.Body!));
         step("if convert");
     }
 
@@ -157,9 +157,9 @@ static class LowPasses
         step("frame slots again");
         // the loads a loop repeats (on the final bodies: the structs are in variables, the small helpers inlined), then a
         // static's reference read once before a loop that nothing in it can store to
-        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) LoopLoads.Run(f);
+        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => LoopLoads.Run(f));
         step("loop loads");
-        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) StaticLoads.Run(f);
+        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => StaticLoads.Run(f));
         step("static loads");
         CountPairsAll(m);
         step("count pairs again");
@@ -167,7 +167,9 @@ static class LowPasses
 
     static void CountPairsAll(LowModule m)
     {
-        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) CountPairs.Run(f, m.UsesThreads);
+        // (each body alone: of the other functions it reads only the names)
+        bool threads = m.UsesThreads;
+        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => CountPairs.Run(f, threads));
     }
 
     static void Verify(LowModule m, string when)
