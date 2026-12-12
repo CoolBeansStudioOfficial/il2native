@@ -48,10 +48,6 @@ public sealed class ImportedMethod
 /// finalizer).</summary>
 public interface IReachHost
 {
-    /// <summary>The methods lowering imported late in an earlier round and this round roots as seeds, each with the methods that
-    /// asked for it (Lower/Need.cs); null for a seed asked for by generated code (no method). The thread escape analysis treats a
-    /// seed as called from each requester, and one with no requester as run by every thread.</summary>
-    Dictionary<MethodDesc, MethodDesc[]?>? SeedNeeds => null;
     /// <summary>The invoke thunk lowering makes for a reflected method or constructor's record once its invoker is reached
     /// (MemberRecords.MakeMethod, MakeCtor), or null: none. The scanner marks it with the member, so lowering asks for nothing new.</summary>
     MethodDesc? ReflectionThunkOf(MethodDesc member) => null;

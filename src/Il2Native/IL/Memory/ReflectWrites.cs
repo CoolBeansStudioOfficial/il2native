@@ -22,12 +22,10 @@ namespace Il2Native.IL.Memory;
 // TypedReference.MakeTypedReference (GetFieldDataReferenceInternal, GetFieldOffset) and SetTypedReference throw.
 //
 // A record's thunk is made by lowering (MakeField, when the setter path is reached) from the queries the type flow
-// resolved, so it is imported late in the round that makes it and is a seed of every round after: from round 1 on, the
-// solve covers the thunk of every field a record of the round before lists. The round being solved lists no other: a
-// thunk it would import late handles references, which makes another round (Solver.Late: NeedsAnotherRound once the type
-// sets were solved; the encoded round can never be one, CheckEncodable), and the records assert it in the checked build
-// (MemberRecords.cs). Round 0, and a solve without the type sets, cannot know their own late imports, so there every
-// field is settable as soon as a setter is reached (the rule before this piece).
+// resolved; the scan marks it (the request pass runs the same generator), so the solve covers the thunk of every field a
+// record lists. A thunk lowering would import late handles references, which fails the compile (Solver.Late,
+// CheckEncodable), and the records assert it in the checked build (MemberRecords.cs). A solve without the type sets cannot
+// know the late imports, so there every field is settable as soon as a setter is reached (the rule before this piece).
 public sealed partial class ProgramSolution
 {
     static readonly bool s_reflectTrace = Environment.GetEnvironmentVariable("IL2NATIVE_REFLECT_TRACE") == "1";

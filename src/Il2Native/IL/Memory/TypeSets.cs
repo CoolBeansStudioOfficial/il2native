@@ -24,8 +24,8 @@ namespace Il2Native.IL.Memory;
 /// </list>
 /// <para>Reads see the keys a write may have reached (an element key: every element and slot key of a type that may
 /// alias; a field or static: the slot keys) and keep the types the read's static type admits (static types are
-/// truthful, as the cones assume). Used from round 1 on (ProgramState.Solves > 0): a round whose lowering imports a
-/// method late (its stores unseen) needs another round (Solver.NeedsAnotherRound).</para></summary>
+/// truthful, as the cones assume). Solved on every solve: a lowering that imports a method late with references in it
+/// (its stores unseen) fails the compile (Solver.Late, CheckEncodable).</para></summary>
 public sealed partial class ProgramSolution
 {
     public const int Cap = TypeSet.Cap;

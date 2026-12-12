@@ -39,7 +39,7 @@ namespace Il2Native.IL.Memory;
 //      caller: a FieldInfo's (RuntimeFieldInfo.GetValueInternal and SetValueInternal: the field record's thunk, Field or
 //      Literal), a MethodInfo's (Method) or a ConstructorInfo's (Ctor). Any other caller (the attribute factories): unknown.
 //    Sound because the records hold no thunk the solve does not cover in a round whose sets are used: a thunk imported late
-//    handles references, which makes another round (Solver.Late, NeedsAnotherRound), and an uncovered method's result is
+//    handles references, which fails the compile (Solver.Late, CheckEncodable), and an uncovered method's result is
 //    unknown (VarId).
 // 3. Delegate-only external parameters (ExternalParameter, DelegateParamWrites). A method whose address only delegate creations
 //    take (`newobj D(target, ldftn m)`) is called only by D's Invoke (and Invoke of D's variant relatives, and shared code's

@@ -54,18 +54,7 @@ public sealed partial class IlCompiler
     readonly Dictionary<MethodDesc, LowFunction?> _ctorThunks = new();
     readonly HashSet<string> _flowWarned = [];
     List<MemberQuery>? _memberQueries;
-    List<MemberQuery>? _carriedQueries;
-    List<TypeDesc>? _carriedNamed;
-    List<TypeDesc>? _madeTypes, _carriedMadeTypes;
-    List<MethodDesc>? _madeMethods, _carriedMadeMethods;
-    /// <summary>The next round's start: this round's queries and named types (SeedNext).</summary>
-    void CarryQueries(IlCompiler next)
-    {
-        next._carriedQueries = _memberQueries?.Where(q => !Facts.Flow.FallbackQueries.Contains(q)).ToList();
-        next._carriedNamed = [.. Facts.NamedTypes, .. _carriedNamed ?? []];
-        next._carriedMadeTypes = _madeTypes;
-        next._carriedMadeMethods = _madeMethods;
-    }
+    List<MethodDesc>? _madeMethods;
     static readonly bool s_traceMembers = Environment.GetEnvironmentVariable("IL2NATIVE_MEMBERS_TRACE") == "1";
 
     // BindingFlags' bits the queries carry
@@ -134,9 +123,6 @@ public sealed partial class IlCompiler
         // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)
         var seen = new HashSet<MemberQuery>(qs);
         void Add(MemberQuery q) { if (seen.Add(q)) qs.Add(q); }
-        // (what the round before asked for: a round never asks for less, so the thunks the last round makes are the ones the
-        // rounds before seeded, and none is imported late)
-        if (_carriedQueries != null) foreach (var q in _carriedQueries) Add(q);
         // (an attribute's argument naming a type, for an annotated parameter, field or property: Assemblies.AnnotatedAttributeArguments)
         foreach (var (t, mask) in _attributeArgumentTypes.ToList()) FlowSolver.DamQueries(t, mask, Add);
         foreach (var t in _types.ToList())
@@ -201,7 +187,7 @@ public sealed partial class IlCompiler
     {
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
-        foreach (var nt in Facts.NamedTypes.Concat(_carriedNamed ?? [])) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
+        foreach (var nt in Facts.NamedTypes.ToList()) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
         CheckReflectionScope();
         bool hasMeta = _typeTables.ContainsKey("meta");
         // (Enum.GetValues's array of the enum type is no member record: made with or without the records' metadata)
@@ -211,10 +197,9 @@ public sealed partial class IlCompiler
         // (MakeGenericType and MakeGenericMethod over what the flow follows: the instances exist and can be found by their Type objects)
         _extraMethods.Clear();
         var open = OpenGenericInstances();
-        foreach (var gt in Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList())
+        foreach (var gt in Facts.Flow.MadeTypes.Concat(open).Distinct().ToList())
             if (!_typeOfs.Contains(gt)) { Reflectable(gt); NoteTypeOf(gt); made = true; }
-        _madeTypes = Facts.Flow.MadeTypes.Concat(_carriedMadeTypes ?? []).Concat(open).Distinct().ToList();
-        _madeMethods = Facts.Flow.MadeMethods.Concat(_carriedMadeMethods ?? []).Concat(OpenGenericMethodInstances()).Concat(QueryableCounterparts()).Distinct().ToList();
+        _madeMethods = Facts.Flow.MadeMethods.Concat(OpenGenericMethodInstances()).Concat(QueryableCounterparts()).Distinct().ToList();
         if (!hasMeta) return EnumArrays(queries, _constructedOrder.Concat(Facts.TypeObjects).Concat(open)) | made;
         foreach (var mm in _madeMethods)
         {
@@ -307,18 +292,18 @@ public sealed partial class IlCompiler
 
     /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs): a field
     /// a record keeps a writing thunk for is one the solve let reflection set, or its thunk, imported late (it was queued
-    /// by the call before this one, and the loop that calls this drained the queue), made another round
-    /// necessary, so this round is never encoded.</summary>
+    /// by the call before this one, and the loop that calls this drained the queue), is a late import the solve did not see,
+    /// which fails the compile (Solver.CheckEncodable).</summary>
     void CheckReflectionScope()
     {
-        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver.NeedsAnotherRound) return;
+        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver.LateUnseen != null) return;
         if (sol.ReflectionScoped)
             foreach (var (f, thunk) in _fieldThunks)
                 if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
                     throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
         // (FieldThunkValue's guard: the records are a field thunk's only holder, so SetValueInternal is its one caller with
         // arguments; a thunk the IR names, late imports included, must have been refused the modelled value)
-        foreach (var t in Il2Native.IL.Memory.ProgramSolution.ThunksNamedBy(solver.LateMethods.Select(m => solver.SummaryOf(m))))
+        foreach (var t in Il2Native.IL.Memory.ProgramSolution.ThunksNamedBy(solver.LateImported.Select(m => solver.SummaryOf(m))))
             if (sol.FieldThunkValue(t) != null)
                 throw new InvalidOperationException($"reflection scope: {t} is named by code imported late, after the solve gave its read of args[0] SetValueInternal's value (Memory/ReflectWrites.cs FieldThunkValue)");
     }

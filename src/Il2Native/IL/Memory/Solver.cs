@@ -7,191 +7,77 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Memory;
 
-/// <summary>The whole-program fixed point, step 1's skeleton.
-/// <para>Phase 1, reach: from the roots, every method reached is imported (its body kept for lowering) and summarized
-/// (Summary.cs); its edges reach more: direct calls, constructors, function pointers, the static constructors a use
-/// may start, and dispatch: each called slot over each constructed type (rapid type analysis, the dispatch today's
-/// IlCompiler.ResolveDispatch does). Reaching a method only imports it.</para>
-/// <para>Phase 2, solve (<see cref="Solve"/>): the program's solution over what was reached: method ids in a stable
+/// <summary>The whole-program solve over the scan's fixed point.
+/// <para>Phase 1, load (<see cref="Load"/>): the engine's live set (Reach/Dataflow): every live method imported (its body kept for
+/// lowering) and summarized (Summary.cs), the live constructed types, and the slots the summaries call. The solver reaches nothing
+/// itself: the engine's fixed point is the program (SPEC 2.1).</para>
+/// <para>Phase 2, solve (<see cref="Solve"/>): the program's solution over what was loaded: method ids in a stable
 /// order, dispatch targets, receiver types, and the may-facts (Mods, release effects, escape, signatures), each solved
 /// when first asked for. Every fact only grows and the solution is the least fixed point, so it does not depend on the
 /// order of the worklist.</para>
-/// <para>Lowering then plans and lowers each method in the order it is reached from main, as before (IlCompiler's
-/// lowering phase), taking the body imported here. What lowering reaches that the IR does not show (the runtime's
-/// helpers the generated code calls, string's constructors, a type's activation) is imported then: a late import,
-/// counted in <see cref="LateImports"/>, and outside the solution (<see cref="ProgramSolution.Covers"/> is false for it:
-/// a plan treats such a callee as unknown).</para></summary>
+/// <para>Lowering then plans and lowers each method in the order it is reached from main, taking the body imported here. A
+/// method lowering imports itself (a late import, counted in <see cref="LateImports"/>) is outside the solution
+/// (<see cref="ProgramSolution.Covers"/> is false for it: a plan treats such a callee as unknown); one whose code can change what
+/// the solve decided is a gap of the scan, the compile's error (<see cref="CheckEncodable"/>).</para></summary>
 public sealed partial class Solver
 {
-    /// <summary>A discovery round's light solve (IlCompiler.LightSolve): no site tokens, groups or freeze.</summary>
-    public bool Discovery;
     readonly IReachHost _host;
     readonly Dictionary<MethodDesc, ImportedMethod?> _units = new();
     readonly List<MethodDesc> _order = [];
-    readonly Queue<MethodDesc> _work = new();
     readonly List<MethodDesc> _slots = [];
     readonly HashSet<MethodDesc> _slotSet = [];
     readonly List<TypeDesc> _constructed = [];
     readonly HashSet<TypeDesc> _constructedSet = [];
-    /// <summary>Per slot, how many of _constructed (append-only) it was resolved over (the pairs done are a prefix).</summary>
-    readonly Dictionary<MethodDesc, int> _resolvedUpTo = new();
     readonly HashSet<MethodDesc> _taken = [];
-    readonly HashSet<TypeDesc> _initialized = [];
-    /// <summary>IL2NATIVE_MEM_TRACE=1: the reach phase's counts on stderr.</summary>
+    /// <summary>IL2NATIVE_MEM_TRACE=1: the load's counts on stderr.</summary>
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE") == "1";
 
     public Solver(IReachHost host) { _host = host; }
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     static readonly bool s_heap = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE_HEAP") == "1";
 
-    /// <summary>Methods lowering imported itself (not reached here).</summary>
+    /// <summary>Methods lowering imported itself (not loaded here).</summary>
     public int LateImports;
     /// <summary>Methods imported here that lowering never took (their import was work for nothing).</summary>
     public int Unused => _units.Count(u => u.Value != null && !_taken.Contains(u.Key));
 
-    // ------------------------------------------------------------------ phase 1: reach
+    // ------------------------------------------------------------------ phase 1: load
 
-    /// <summary>The methods rooted before the reach began (the entry, the exports, the round before's seeds: what
-    /// code outside the IR calls), for the type sets' unknown parameters.</summary>
+    /// <summary>The loaded methods code outside the IR calls (the compile's roots, the engine's edges the IR does not show), for the
+    /// type sets' unknown parameters.</summary>
     readonly List<MethodDesc> _externalRoots = [];
-    bool _reaching;
 
-    /// <summary>The method whose summary is being walked (diagnostics).</summary>
-    public MethodDesc? Importing;
-    /// <summary>A type whose static constructor a method may start: returns true when the hook decided (a preinitialized type's constructor is not reached).</summary>
-    public Func<TypeDesc, bool>? OnInitialize;
-    readonly HashSet<MethodDesc> _pending = [];
-
-    public void Root(MethodDesc m) => Root(m, false);
-
-    /// <summary>A root whose callers the IR does not show, rooted after Reach has begun (CompileDataflow's seeds the reach did not
-    /// find itself): an external root, as one rooted before Reach is.</summary>
-    public void RootExternal(MethodDesc m)
+    /// <summary>The fixed point's live set: each method imported (in the order given) and its summary's slots taken, the constructed
+    /// types; <paramref name="external"/>: the methods among them that code outside the IR calls. Then the box-from-id types.</summary>
+    public void Load(IEnumerable<MethodDesc> methods, IEnumerable<TypeDesc> constructed, HashSet<MethodDesc> external)
     {
-        if (_reaching && !_units.ContainsKey(m)) _externalRoots.Add(m);
-        Root(m);
+        foreach (var m in methods)
+        {
+            if (_units.ContainsKey(m)) continue;
+            _units[m] = null;
+            _order.Add(m);
+            if (external.Contains(m)) _externalRoots.Add(m);
+        }
+        foreach (var m in _order)
+        {
+            var u = _host.Import(m);
+            _units[m] = u;
+            if (u?.Summary is not { } s) continue;
+            foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
+        }
+        foreach (var t in constructed) if (_constructedSet.Add(t)) _constructed.Add(t);
+        BoxesFromIds();
+        if (s_trace) Console.Error.WriteLine($"mem: loaded {_units.Count} methods ({_units.Count(u => u.Value?.Summary != null)} imported), {_slots.Count} slots, {_constructed.Count} constructed types; {_clock.ElapsedMilliseconds} ms, live heap {(s_heap ? GC.GetTotalMemory(true) / (1 << 20) : -1)} MB, peak {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
     }
 
-    public void Root(MethodDesc m, bool direct)
-    {
-        if (!_reaching) _externalRoots.Add(m);
-        if (_units.ContainsKey(m)) return;
-        _units[m] = null;
-        _order.Add(m);
-        _work.Enqueue(m);
-        _pending.Add(m);
-    }
-
-    public bool IsReached(MethodDesc m) => _units.ContainsKey(m);
-
-    /// <summary>The summaries of the methods the reach imported, in reach order.</summary>
+    /// <summary>The summaries of the methods loaded, in load order.</summary>
     public IEnumerable<MethodSummary> ReachedSummaries()
     {
         foreach (var u in _units.Values) if (u?.Summary is { } s) yield return s;
     }
 
-    /// <summary>Runs one(i) for each i, on any thread (CompileDataflow's lowering: the engine's import threads); null: Reach imports
-    /// one method at a time.</summary>
-    public Action<IReadOnlyList<int>, Action<int>>? ImportBatch;
-    readonly Dictionary<MethodDesc, ImportedMethod?> _ready = new();
-
-    /// <summary>Reaches the program from the roots given: imports every method reached, to a fixed point.</summary>
-    public void Reach()
-    {
-        _reaching = true;
-        for (; ; )
-        {
-            while (_work.Count > 0)
-            {
-                // (the queue's imports at once on several threads (ImportBatch), each taken in its turn as below: an import reads nothing
-                // the turns before it change, so the order and the result are the loop's)
-                if (ImportBatch != null && _work.Count >= 4 && _ready.Count == 0)
-                {
-                    var batch = _work.ToArray();
-                    var got = new ImportedMethod?[batch.Length];
-                    var idx = new int[batch.Length];
-                    for (int i = 0; i < idx.Length; i++) idx[i] = i;
-                    var view = Il2Native.IL.Reach.RoundFacts.Current;
-                    ImportBatch(idx, i =>
-                    {
-                        var had = Il2Native.IL.Reach.RoundFacts.Current;
-                        Il2Native.IL.Reach.RoundFacts.Current = view;
-                        try { got[i] = _host.Import(batch[i]); }
-                        finally { Il2Native.IL.Reach.RoundFacts.Current = had; }
-                    });
-                    for (int i = 0; i < batch.Length; i++) _ready[batch[i]] = got[i];
-                }
-                var m = _work.Dequeue();
-                _pending.Remove(m);
-                var u = _ready.Remove(m, out var pre) ? pre : _host.Import(m);
-                _units[m] = u;
-                if (u?.Summary is not { } s) continue;
-                Importing = m;
-                foreach (var c in s.Calls) Root(c, false);
-                foreach (var t in s.Initializes) if (_initialized.Add(t) && !(OnInitialize?.Invoke(t) ?? false) && t.GetStaticConstructor() is { } cctor) Root(cctor);
-                foreach (var t in s.Constructs) { _irConstructed.Add(t); Construct(t); }
-                foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
-            }
-            if (!Dispatch() && !MarksReached() && !BoxesFromIds()) break;
-        }
-        if (s_trace) Console.Error.WriteLine($"mem: reached {_units.Count} methods ({_units.Count(u => u.Value?.Summary != null)} imported), {_slots.Count} slots, {_constructed.Count} constructed types; {_clock.ElapsedMilliseconds} ms, live heap {(s_heap ? GC.GetTotalMemory(true) / (1 << 20) : -1)} MB, peak {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
-    }
-
-    /// <summary>Once a mark can be set (ObjectMarks.SetAt reached), every destroy calls ObjectMarks.OnDestroy and a
-    /// finalizable one OnFinalize (Lower/Finalizers.cs: generated code, which no IR edge shows): they are rooted, so
-    /// that their facts are solved; out of the solution, every destroy's effects were Wild. True when they were new.</summary>
-    bool MarksReached()
-    {
-        if (_marksRooted) return false;
-        var setAt = _units.Keys.FirstOrDefault(m => m.GetName() == "SetAt" && m.OwningType is MetadataType mt && mt.GetName() == "ObjectMarks" && mt.GetNamespace() == "Il2Native.Runtime");
-        if (setAt == null) return false;
-        _marksRooted = true;
-        bool any = false;
-        foreach (var m in ((MetadataType)setAt.OwningType).GetMethods())
-            if (m.GetName() is "OnDestroy" or "OnFinalize" && !_units.ContainsKey(m)) { Root(m); any = true; }
-        return any;
-    }
-
-    bool _marksRooted;
-
-    void Construct(TypeDesc t)
-    {
-        if (!_constructedSet.Add(t)) return;
-        _constructed.Add(t);
-        foreach (var m in _host.TypeEdges(t)) Root(m);
-        // (a finalizer runs between FinalizerThread.Enter and Leave, and an exception that escapes it goes to Escaped:
-        // Lower/Finalizers.cs, generated code, which no IR edge shows)
-        if (!_finThreadRooted && Il2Native.IL.Lower.IlCompiler.FinalizerOf(t) != null)
-        {
-            _finThreadRooted = true;
-            if (t.Context.SystemModule.GetType("Il2Native.Runtime"u8, "FinalizerThread"u8, throwIfNotFound: false) is MetadataType ft)
-                foreach (var m in ft.GetMethods()) if (m.GetName() is "Enter" or "Leave" or "Escaped") Root(m);
-        }
-    }
-    bool _finThreadRooted;
-
-    /// <summary>Each (constructed type, called slot) pair not yet resolved: its implementation reached. True when
-    /// anything new was reached.</summary>
-    Il2Native.IL.Lower.DispatchIndex? _index;
-    bool Dispatch()
-    {
-        bool any = false;
-        foreach (var slot in _slots.ToList())
-        {
-            int n = _constructed.Count;
-            _index ??= new Il2Native.IL.Lower.DispatchIndex(_host.DispatchDefs);
-            foreach (int i in _index.Candidates(_constructed, slot.OwningType, _resolvedUpTo.GetValueOrDefault(slot), n))
-                foreach (var impl in CanonDispatch.Impls(_host, _constructed[i], slot))
-                {
-                    if (!_units.ContainsKey(impl)) { Root(impl); any = true; }
-                }
-            _resolvedUpTo[slot] = n;
-        }
-        return any || _work.Count > 0;
-    }
-
-    /// <summary>The method as reached here, for lowering (once: its body belongs to the lowering from then on), or null
-    /// when it was not reached here.</summary>
+    /// <summary>The method as loaded here, for lowering (once: its body belongs to the lowering from then on), or null
+    /// when it was not loaded here.</summary>
     /// <summary>What <see cref="Take"/> would return, without taking it (F2's waves decide whether a method joins one).</summary>
     public ImportedMethod? Peek(MethodDesc m) => _units.TryGetValue(m, out var u) && u != null && !_taken.Contains(m) ? u : null;
 
@@ -238,25 +124,23 @@ public sealed partial class Solver
     public HashSet<MethodDesc> LoweredSet() { var r = new HashSet<MethodDesc>(_taken); r.UnionWith(_late); return r; }
     public HashSet<MethodDesc> ReachedSet() { var r = new HashSet<MethodDesc>(); foreach (var m in _order) if (_units[m] is { Summary: not null }) r.Add(m); return r; }
 
-    /// <summary>A method lowering reached and imported itself.</summary>
+    /// <summary>A method lowering imported itself: the scan did not mark it live, so the load did not have it.</summary>
     public void Late(ImportedMethod u)
     {
-        LateImports++; LateMethods.Add(u.Method); _late.Add(u.Method);
+        LateImports++; _late.Add(u.Method);
         if (s_lateTrace) Console.Error.WriteLine("mem: late import " + u.Method);
         if (s_lateTrace && Environment.GetEnvironmentVariable("IL2NATIVE_LATE_STACK") is { Length: > 0 } ls && u.Method.ToString()!.Contains(ls)) Console.Error.WriteLine(Environment.StackTrace);
-        // (the type sets did not see its stores and calls: another round must be made; not for one with no reference
-        // in it, operand or value, which can change no type set: Rt.InitFrameObject, which lowering calls for a frame
-        // object, imported late in the last round. A method it calls that is new is imported late itself)
-        if (_typeSets && !RefFree(u)) _lateRound = true;
-        // (a threaded build: the analysis decided its statics' and counts' plainness before this function was known; the next round
-        // has it as a seed, with the edges from its requesters, so its statics and the covered functions' on the same statics agree)
-        if (Il2Native.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) _lateRound = true;
+        // (the type sets did not see its stores and calls: a gap of the scan; not for one with no reference in it, operand or value,
+        // which can change no type set: Rt.InitFrameObject, which lowering calls for a frame object. A method it calls that is new
+        // is imported late itself)
+        if (_typeSets && !RefFree(u)) _lateUnseen ??= u.Method;
+        // (a threaded build: the analysis decided its statics' and counts' plainness before this function was known)
+        if (Il2Native.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) _lateUnseen ??= u.Method;
         if (ProgramState.IsDependentSetter(u.Method))
         {
-            // (from now on the program has dependents; this round's solve left their releases out, so its plans may be
-            // wrong: another round must be made, whose solve counts them)
+            // (from now on the program has dependents; the solve left their releases out, so its plans may be wrong)
             ProgramState.Of(u.Method.Context).DependentsSeen = true;
-            if (_skipDependents) _lateRound = true;
+            if (_skipDependents) _lateUnseen ??= u.Method;
         }
     }
 
@@ -265,48 +149,27 @@ public sealed partial class Solver
     static bool RefFree(ImportedMethod u) => u.Body is { } b && b.Blocks.All(bl => bl.Phis.Concat(bl.Code).All(n =>
         n.Kind != VK.Ref && !(n.Kind == VK.Ptr && n.Type is ByRefType) && n.A.All(a => a.Kind != VK.Ref && !(a.Kind == VK.Ptr && a.Type is ByRefType))));
 
-    /// <summary>This round's module must not be the one encoded: its solve left out releases a late import showed can
-    /// happen (ObjectMarks' [ReleasesDependents]). The round loop goes on (IlCompiler.Compile).</summary>
-    public bool NeedsAnotherRound => _lateRound || _roundWhy != null;
+    /// <summary>The first late import whose code can change what the solve decided (Late), or null: the module may not be encoded.</summary>
+    public MethodDesc? LateUnseen => _lateUnseen;
+    MethodDesc? _lateUnseen;
 
-    /// <summary>The two reasons for another round, kept apart: a late import the solve did not cover
-    /// (Late), and the types lowering constructed (RequestRound, its reason). CheckEncodable raises each one's own error, so
-    /// IL2NATIVE_BOXFROMID_CHECK=warn can never turn off the release-effects error.</summary>
-    bool _lateRound;
-    string? _roundWhy;
-
-    /// <summary>Lowering asks for another round, for the reason given (IlCompiler.BoxFromIdRound).</summary>
-    public void RequestRound(string why) => _roundWhy ??= why;
-
-    /// <summary>Before a round's module is encoded: a hard error when it needed another round and none is left.</summary>
+    /// <summary>Before the module is encoded: a late import the solve's facts depend on is the compile's error (the closed world: the
+    /// scan marks everything lowering lowers, and nothing is solved again).</summary>
     public void CheckEncodable()
     {
-        if (_lateRound)
-            throw new InvalidOperationException("release effects: a dependent handle's setter was imported late after the last resume, after its solve left dependents' releases out (the engine's resumes ran out)");
-        if (_roundWhy != null) BoxFromIdGap(_roundWhy);
+        if (_lateUnseen != null)
+            throw new InvalidOperationException($"closed world: lowering imported {_lateUnseen}, which the scan did not mark live, and the solve's facts depend on its code (its references, its statics in a threaded build, or a dependent handle's releases)");
     }
     static readonly bool s_verify = Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY") == "1";
     static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2NATIVE_LATE_TRACE") == "1";
     readonly HashSet<MethodDesc> _late = [];
 
-    /// <summary>The methods lowering imported itself, in order: the next round's reach phase starts from them too, so
-    /// that the solve covers what the generated code reaches (the generated parts are made during lowering).</summary>
-    public readonly List<MethodDesc> LateMethods = [];
-
-    /// <summary>A type the reach phase found constructed in the IR (not only seeded).</summary>
-    public bool IsConstructed(TypeDesc t) => _irConstructed.Contains(t);
-    readonly HashSet<TypeDesc> _irConstructed = [];
-
-    /// <summary>Lowering took the method from the reach phase, or imported it itself.</summary>
-    public bool WasLowered(MethodDesc m) => _taken.Contains(m) || _late.Contains(m);
-
-    /// <summary>A type constructed by something the IR does not show (the generated code, the round before's lowering):
-    /// its dispatch and finalizer are reached too.</summary>
-    public void SeedConstructed(TypeDesc t) => Construct(t);
+    /// <summary>The methods lowering imported itself (the checked build's reflection scope reads them: MemberRecords.CheckReflectionScope).</summary>
+    public IReadOnlyCollection<MethodDesc> LateImported => _late;
 
     // ------------------------------------------------------------------ phase 2: solve
 
-    /// <summary>The solution over what was reached (section 3). Called once the reach phase is done.</summary>
+    /// <summary>The solution over what was loaded (section 3). Called once the load is done.</summary>
     public MethodDesc? Entry { get; set; }
 
     public ProgramSolution Solve()
@@ -315,12 +178,11 @@ public sealed partial class Solver
         // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Native.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
-        // ExchangeDependent can run, in any round of this program, a late import included; round 0 cannot know its own
-        // late imports yet, so the rule starts at round 1)
+        // ExchangeDependent can run. The load has every method lowering lowers (a late setter is the compile's error, Late), so the
+        // rule holds from the first solve)
         var state = ProgramState.Of(_order.Count > 0 ? _order[0].Context : null);
         if (_order.Any(ProgramState.IsDependentSetter)) state.DependentsSeen = true;
-        bool skip = !state.DependentsSeen && state.Solves > 0;
-        state.Solves++;
+        bool skip = !state.DependentsSeen;
         _skipDependents = skip;
         sol.DependentsReleased = !skip;
         foreach (var m in _order)
@@ -339,8 +201,9 @@ public sealed partial class Solver
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
         sol.PrepareAddressSites();
-        // (the type sets from round 1 on: round 0 cannot know its own late imports, whose stores they do not see)
-        if (state.Solves > 1) { sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets"); if (!Discovery) sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens"); }
+        // (the type sets on every solve: a late import whose stores they do not see is the compile's error, Late)
+        sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets");
+        sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens");
         _typeSets = sol.TypeSetsSolved;
         // (the released types before the groups: the groups' proofs (OwnedStores, through the owners' body flows) ask
         // for the solved facts, whose release effects are made from them once; asked before, every method released
@@ -356,11 +219,11 @@ public sealed partial class Solver
             }
         Il2Native.IL.Lower.PhaseLog.Mark("   released");
         sol.ReleasedSet = true;
-        if (!Discovery) sol.SolveGroups();
+        sol.SolveGroups();
         Il2Native.IL.Lower.PhaseLog.Mark("   groups");
         // (the freeze, last in the solve: every whole-program answer lowering reads, the ownership facts among them, is
         // computed here; lowering, parallel, only reads)
-        if (!Discovery) sol.Freeze();
+        sol.Freeze();
         Il2Native.IL.Lower.PhaseLog.Mark("   freeze");
         if (s_trace) Console.Error.WriteLine($"mem: solved {sol.Methods.Count} methods, {sol.Slots.Count} slots; {_clock.ElapsedMilliseconds} ms");
         _solution = sol;
@@ -439,9 +302,6 @@ public sealed partial class ProgramSolution
     bool _frozen;
 
     internal ProgramSolution(IReachHost host) { _host = host; }
-
-    /// <summary>The late-imported seeds with their requesters (IReachHost.SeedNeeds).</summary>
-    internal Dictionary<MethodDesc, MethodDesc[]?>? SeedNeeds => _host.SeedNeeds;
 
     internal void SetReleased(MethodDesc m, TypeDesc[]? released, (TypeDesc, int, FieldDesc?, MethodDesc?)[]? releasedReturning)
     {
@@ -1737,13 +1597,12 @@ public sealed partial class ProgramSolution
     }
 }
 
-/// <summary>What the rounds of one program's compilation share (they share its type system context): how many solves
-/// ran, and whether a dependent handle's setter was ever reached or imported late.</summary>
+/// <summary>What the solves of one program's compilation share (they share its type system context): whether a dependent
+/// handle's setter was ever loaded or imported late.</summary>
 sealed class ProgramState
 {
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ProgramState> s_of = new();
     static readonly ProgramState s_none = new();
-    public int Solves;
     public bool DependentsSeen;
 
     public static ProgramState Of(TypeSystemContext? ctx) { if (ctx == null) return s_none; lock (s_of) return s_of.GetValue(ctx, _ => new ProgramState()); }

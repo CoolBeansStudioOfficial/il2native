@@ -10,7 +10,7 @@ using Internal.TypeSystem.Ecma;
 
 namespace Il2Native.IL.Lower;
 
-// The phase split (IlCompiler.Reach: ReachPhase, SolvePhase, LowerPhase): what the reach
+// The phase split (CompileClosed, ClosedPath.cs: LoadPhase, SolvePhase, LowerPhase): what the load
 // phase asks of the compiler (IReachHost), a method's import with no effect on the module, and a method's plan with
 // the ownership hooks (Memory/Plan.cs, Ir/Inline.cs, Memory/Canon.cs, Memory/Verify.cs) between the solve and lowering.
 public sealed partial class IlCompiler : IReachHost
@@ -95,8 +95,6 @@ public sealed partial class IlCompiler : IReachHost
         return ot.GetName() == "RuntimeType" && ot.GetNamespace() == "System" && m.GetName() is "CreateInstanceOfT" or "CreateInstanceMono" or "CallDefaultStructConstructor";
     }
 
-    Dictionary<MethodDesc, MethodDesc[]?>? IReachHost.SeedNeeds => _seedNeeds;
-
     MethodDesc IReachHost.ConstructorTarget(MethodDesc ctor)
     {
         if (ctor.OwningType is not DefType { IsString: true } t) return ctor;
@@ -119,7 +117,7 @@ public sealed partial class IlCompiler : IReachHost
     MethodPlan PlanMethod(MethodDesc m, Body body, Variant entry = default)
     {
         // (a variant's plan is for its own entry: IlCompiler.VariantFor)
-        if (!Pipeline.Planned || Solution == null || Discovery)
+        if (!Pipeline.Planned || Solution == null)
         {
             var info0 = Ownership.Run(body);
             if (Borrows.Stats && Solution != null) Borrows.Analyze(new PlanContext(m, body, Solution, entry), info0);

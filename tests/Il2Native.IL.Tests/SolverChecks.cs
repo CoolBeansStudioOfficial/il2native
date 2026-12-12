@@ -7,8 +7,8 @@ namespace Il2Native.IL.Tests;
 /// <summary>Memory/Solver.cs's release effects on the IL CoreLib (needs the framework; skipped without it):
 /// <list type="bullet">
 /// <item>ObjectMarks' [ReleasesDependents] contract: dependents' releases count only once a dependent handle can be
-/// made. A program without one leaves them out from round 1 on. A program with a ConditionalWeakTable keeps them
-/// (object-typed), and so does round 0 of any program.</item>
+/// made. A program without one leaves them out. A program with a ConditionalWeakTable keeps them
+/// (object-typed).</item>
 /// <item>The check behind the release intrinsics' effects (ProgramSolution.ReleaseViolations) holds on every body
 /// either program reaches.</item>
 /// </list></summary>
@@ -190,8 +190,8 @@ static class SolverChecks
         t = sol.Methods.Items.Select(m => m.OwningType).FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == name)
             ?? sol.Constructed.FirstOrDefault(x => x is Internal.TypeSystem.MetadataType mt && mt.GetName() == name);
 
-    /// <summary>The program's solution from its second solve (the first with type sets, Solver.Solve).</summary>
-    static ProgramSolution SecondSolve(string dir, string name, string source)
+    /// <summary>The program's solution (its fixed point loaded and solved, Solver.Solve).</summary>
+    static ProgramSolution Solved(string dir, string name, string source)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
@@ -200,14 +200,7 @@ static class SolverChecks
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
         var comp = new IlCompiler(ctx);
-        ProgramSolution? sol = null;
-        for (int round = 0; round < 2; round++)
-        {
-            var solver = new Solver(comp);
-            solver.Root(entry);
-            solver.Reach();
-            sol = solver.Solve();
-        }
+        ProgramSolution? sol = comp.ScannedSolver(entry).Solve();
         return sol!;
     }
 
@@ -225,9 +218,7 @@ static class SolverChecks
             var ctx = new IlContext();
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
-            var solver = new Solver(new IlCompiler(ctx));
-            solver.Root(ctx.Load("solver_comparers").EntryPoint!);
-            solver.Reach();
+            var solver = new IlCompiler(ctx).ScannedSolver(ctx.Load("solver_comparers").EntryPoint!);
             var made = solver.Solve().Constructed.Select(t => t.ToString()!).ToList();
             c.True("Comparer<int>.Default: GenericComparer<int> constructed", made.Any(t => t.Contains("GenericComparer`1<int32>")));
             c.True("Comparer<int>.Default: the dead branches' ObjectComparer<int> and EnumComparer<int> are not", !made.Any(t => t.Contains("ObjectComparer`1<int32>") || t.Contains("EnumComparer`1<int32>")));
@@ -235,7 +226,7 @@ static class SolverChecks
         {
             // TypeSets: a store into an array's element reaches a read through a reference the solve
             // cannot place (a span's element, Slot(A)): the virtual call on what it read targets C.F
-            var sol = SecondSolve(dir, "typesets_span", SpanRead);
+            var sol = Solved(dir, "typesets_span", SpanRead);
             var read = sol.Methods.Items.First(m => m.GetName() == "Read" && m.OwningType.ToString()!.EndsWith("P"));
             var call = sol.BodyOf(read)?.Blocks.SelectMany(b => b.Code).FirstOrDefault(n => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is Internal.TypeSystem.MethodDesc f && f.GetName() == "F");
             var targets = call == null ? null : sol.CallTargetsOf(read, call.Id);
@@ -247,7 +238,7 @@ static class SolverChecks
             // reference without one still lands in Slot(its type), the slots every reference the solve cannot place
             // reads (for object: Slot(object), which every field read of a reference type joins); with "elements" it
             // lands in the array elements' key instead (the keys' own sets: KeyTypes)
-            var sol = SecondSolve(dir, "typesets_raw", RawWrites);
+            var sol = Solved(dir, "typesets_raw", RawWrites);
             MetadataTypeOf(sol, "Marker", out var marker); MetadataTypeOf(sol, "Other", out var other);
             List<string>? Of(MemKey k) => sol.KeyTypes(k)?.Select(t => t.ToString()!).ToList();
             string Show(List<string>? l) => l == null ? "unknown" : "{" + string.Join(", ", l) + "}";
@@ -260,7 +251,7 @@ static class SolverChecks
         {
             // a field's read sees the Slot keys' stores only once its address escaped (TypeSets.EscapeKeys; before, every
             // reference field's read joined Slot(object), which in every program on the CoreLib is unknown)
-            var sol = SecondSolve(dir, "typesets_escape", FieldEscape);
+            var sol = Solved(dir, "typesets_escape", FieldEscape);
             List<string>? ReadOf(string method, string field)
             {
                 var m = sol.Methods.Items.First(x => x.GetName() == method && x.OwningType.ToString()!.EndsWith("P"));
@@ -277,7 +268,7 @@ static class SolverChecks
         {
             // the span rule's siblings (Memory/TypeRoots.cs): forward from the middle field reaches the last, not the first; back,
             // and by an unknown offset, reach the first
-            var sol = SecondSolve(dir, "typesets_siblings", FieldSiblings);
+            var sol = Solved(dir, "typesets_siblings", FieldSiblings);
             List<string>? ReadOf(string method, string field)
             {
                 var m = sol.Methods.Items.First(x => x.GetName() == method && x.OwningType.ToString()!.EndsWith("P"));
@@ -295,14 +286,14 @@ static class SolverChecks
         {
             // an ILLink substitution's stub is in the solution with no effects (IL2NATIVE_NO_STUB_SUMMARIES=1: out of it, a
             // call of it is one the solve cannot see, Wild)
-            var sol = SecondSolve(dir, "solver_stubs", Stubs);
+            var sol = Solved(dir, "solver_stubs", Stubs);
             var ie = sol.Methods.Items.FirstOrDefault(m => m.GetName() == "IsEnabled" && m.Signature.Length == 0 && m.OwningType is Internal.TypeSystem.MetadataType et && et.GetName() == "EventSource");
             c.True("solver: EventSource.IsEnabled(), an ILLink stub, is in the solution with no effects (" + (ie == null ? "not reached: " + string.Join(", ", sol.Methods.Items.Where(m => m.ToString()!.Contains("EventSource") || m.ToString()!.Contains("SharedArrayPool")).Select(m => m.ToString()).Take(6)) : "covered " + sol.Covers(ie) + ", Mods " + sol.Facts(ie).Mods) + ")", ie != null && sol.Covers(ie) && !sol.Facts(ie).Mods.Wild && sol.Facts(ie).Mods.IsEmpty);
         }
         {
             // a virtual call whose receiver set is empty (only null reaches it) can only throw: no effects on a borrow
             // (Borrows.CallEffects; IL2NATIVE_NO_EMPTY_TARGETS=1: Wild, and b.S flips)
-            var sol = SecondSolve(dir, "borrows_null_receiver", NullReceiver);
+            var sol = Solved(dir, "borrows_null_receiver", NullReceiver);
             var fm = sol.Methods.Items.First(m => m.GetName() == "F" && m.OwningType.ToString()!.EndsWith("P"));
             var body = sol.BodyOf(fm);
             string kind = "no body";
@@ -319,7 +310,7 @@ static class SolverChecks
             // elements: the effect is taken at the call site by the array's types (ProgramSolution.ElementsClearedAt;
             // IL2NATIVE_NO_SITE_EFFECTS=1: the callee's own, Wild through Il2NativeArrays.ClearElements). On a string[] the
             // callee's own effects stay
-            var sol = SecondSolve(dir, "solver_clears", Clears);
+            var sol = Solved(dir, "solver_clears", Clears);
             Internal.TypeSystem.MethodDesc Find(string name) => sol.Methods.Items.First(m => m.GetName() == name && m.OwningType.ToString()!.EndsWith("P"));
             var wipe = sol.ReturnMods(Find("Wipe"));
             var strs = sol.ReturnMods(Find("WipeStrings"));
@@ -331,7 +322,7 @@ static class SolverChecks
             // a write through MemoryMarshal.GetArrayDataReference<T>(arr) is a write to the array's elements, Elem(T)
             // (TypeSets.ElementAddress; its IL's address is Array.RawData's byte field, which no element read sees.
             // IL2NATIVE_NO_ELEMENT_ADDRESSES=1: the field)
-            var sol = SecondSolve(dir, "typesets_array_data", ArrayDataRef);
+            var sol = Solved(dir, "typesets_array_data", ArrayDataRef);
             MetadataTypeOf(sol, "A", out var at);
             var elem = at == null ? null : sol.KeyTypes(MemKey.Elem(at))?.Select(t => t.ToString()!).ToList();
             bool noAddr = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ELEMENT_ADDRESSES") == "1";
@@ -346,7 +337,7 @@ static class SolverChecks
             // a destroy releases what a load of each field would give: Holder.F, declared object, holds only strings, so
             // Holder's destroy cannot run Fin's finalizer (Solver.HeldTypes, TypeSets.FieldHolds; with
             // IL2NATIVE_NO_DESTROY_FIELD_SETS=1 the declared object admits Fin, and the destroy can run it)
-            var sol = SecondSolve(dir, "solver_destroy_fields", DestroyFields);
+            var sol = Solved(dir, "solver_destroy_fields", DestroyFields);
             MetadataTypeOf(sol, "Holder", out var holder);
             MetadataTypeOf(sol, "Fin", out var fin);
             int finId = fin?.GetFinalizer() is { } fm ? sol.Methods.IdOf(fm) : -1;
@@ -369,80 +360,57 @@ static class SolverChecks
             ctx.SetCoreLib();
             var entry = ctx.Load(name).EntryPoint!;
             var comp = new IlCompiler(ctx);
-            // (two solves of one program: round 0, then a round that can rely on what round 0 reached)
-            ProgramSolution? first = null, second = null;
-            for (int round = 0; round < 2; round++)
+            var sol = comp.ScannedSolver(entry).Solve();
             {
-                var solver = new Solver(comp);
-                solver.Root(entry);
-                solver.Reach();
-                var sol = solver.Solve();
-                if (round == 0) first = sol; else second = sol;
-                if (round == 1)
-                {
-                    int bodies = 0, bad = 0;
-                    string? example = null;
-                    foreach (var m in sol.Methods.Items)
-                        if (sol.BodyOf(m) is { } b)
-                        {
-                            bodies++;
-                            var v = ProgramSolution.ReleaseViolations(b, !sol.DependentsReleased);
-                            if (v.Count > 0) { bad++; example ??= m + ": " + v[0]; }
-                        }
-                    c.True($"{name}: every Rt.Release / ReleaseElements operand is a released type ({bodies} bodies){(example != null ? " first: " + example : "")}", bad == 0 && bodies > 100);
-                    if (hasDependents)
+                int bodies = 0, bad = 0;
+                string? example = null;
+                foreach (var m in sol.Methods.Items)
+                    if (sol.BodyOf(m) is { } b)
                     {
-                        // (a mark can be set: every destroy calls ObjectMarks.OnDestroy, generated code no IR edge shows;
-                        // it is rooted, so a destroy's effects are its facts, not Wild for a method outside the solution.
-                        // IL2NATIVE_NO_MARKS_ROOTS=1: not rooted)
-                        var str = ctx.SystemModule.Context.GetWellKnownType(Internal.TypeSystem.WellKnownType.String);
-                        c.True($"{name}: ObjectMarks.OnDestroy is in the solution once a mark can be set", sol.Methods.Items.Any(m => m.GetName() == "OnDestroy" && m.OwningType is Internal.TypeSystem.MetadataType om && om.GetName() == "ObjectMarks"));
-                        var od = sol.Methods.Items.FirstOrDefault(m => m.GetName() == "OnDestroy" && m.OwningType is Internal.TypeSystem.MetadataType om2 && om2.GetName() == "ObjectMarks");
-                        var odf = od == null ? null : sol.Facts(od);
-                        c.True($"{name}: a string's destroy has OnDestroy's effects (Wild only if they are)", odf != null && sol.DestroyEffects(str).Wild == (odf.Mods.Wild || odf.ReleaseEffects.Wild));
+                        bodies++;
+                        var v = ProgramSolution.ReleaseViolations(b, !sol.DependentsReleased);
+                        if (v.Count > 0) { bad++; example ??= m + ": " + v[0]; }
                     }
+                c.True($"{name}: every Rt.Release / ReleaseElements operand is a released type ({bodies} bodies){(example != null ? " first: " + example : "")}", bad == 0 && bodies > 100);
+                if (hasDependents)
+                {
+                    // (a mark can be set: every destroy calls ObjectMarks.OnDestroy, generated code no IR edge shows;
+                    // it is rooted, so a destroy's effects are its facts, not Wild for a method outside the solution.
+                    // IL2NATIVE_NO_MARKS_ROOTS=1: not rooted)
+                    var str = ctx.SystemModule.Context.GetWellKnownType(Internal.TypeSystem.WellKnownType.String);
+                    c.True($"{name}: ObjectMarks.OnDestroy is in the solution once a mark can be set", sol.Methods.Items.Any(m => m.GetName() == "OnDestroy" && m.OwningType is Internal.TypeSystem.MetadataType om && om.GetName() == "ObjectMarks"));
+                    var od = sol.Methods.Items.FirstOrDefault(m => m.GetName() == "OnDestroy" && m.OwningType is Internal.TypeSystem.MetadataType om2 && om2.GetName() == "ObjectMarks");
+                    var odf = od == null ? null : sol.Facts(od);
+                    c.True($"{name}: a string's destroy has OnDestroy's effects (Wild only if they are)", odf != null && sol.DestroyEffects(str).Wild == (odf.Mods.Wild || odf.ReleaseEffects.Wild));
                 }
             }
+            // (the load has every method lowering lowers: the dependents' releases are counted exactly when a setter is loaded)
+            c.Eq($"{name}: the solve counts the dependents' releases {(hasDependents ? "(a dependent handle can be made)" : "not (none can)")}", sol.DependentsReleased, hasDependents);
             if (!hasDependents)
             {
-                // a dependent handle's setter imported late (lowering reached it, the reach phase did not) after a solve
-                // that left the dependents' releases out: no error, another round, whose solve counts them; a hard
-                // error only if that round's module were the one encoded
-                var solver = new Solver(comp);
-                solver.Root(entry);
-                solver.Reach();
-                var sol = solver.Solve();
-                c.True($"{name}: a further round still leaves them out", !sol.DependentsReleased);
-                {
-                    // (a late import with no reference in it, Rt.InitFrameObject that lowering calls for a frame object,
-                    // changes no type set: no other round; one with references does ask for one)
-                    var rt = (Internal.TypeSystem.MetadataType)ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8);
-                    var ifo = rt.GetMethods().Single(m => m.GetName() == "InitFrameObject");
-                    var il = Internal.IL.EcmaMethodIL.Create((Internal.TypeSystem.Ecma.EcmaMethod)ifo);
-                    var late = new Solver(comp);
-                    late.Root(entry);
-                    late.Reach();
-                    late.Solve();
-                    late.Late(new ImportedMethod(ifo) { Il = il, Body = Il2Native.IL.Ir.Importer.Import(ifo, il) });
-                    c.True($"{name}: a late import with no reference in it asks for no other round", !late.NeedsAnotherRound);
-                    late.Late(new ImportedMethod(rt.GetMethods().First(m => m.GetName() == "Release")));
-                    c.True($"{name}: one the type sets may not have seen does", late.NeedsAnotherRound);
-                }
+                // (a late import (lowering lowered a method the load did not have): one with no reference in it, Rt.InitFrameObject that
+                // lowering calls for a frame object, changes nothing the solve decided; one with references is a gap of the scan)
+                var rt = (Internal.TypeSystem.MetadataType)ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8);
+                var ifo = rt.GetMethods().Single(m => m.GetName() == "InitFrameObject");
+                var il = Internal.IL.EcmaMethodIL.Create((Internal.TypeSystem.Ecma.EcmaMethod)ifo);
+                var late = comp.ScannedSolver(entry);
+                late.Solve();
+                late.Late(new ImportedMethod(ifo) { Il = il, Body = Il2Native.IL.Ir.Importer.Import(ifo, il) });
+                c.True($"{name}: a late import with no reference in it is no gap of the scan", late.LateUnseen == null);
+                late.Late(new ImportedMethod(rt.GetMethods().First(m => m.GetName() == "Release")));
+                c.True($"{name}: one the type sets did not see is", late.LateUnseen != null);
+                // (a dependent handle's setter imported late after a solve that left the dependents' releases out: the module may not be
+                // encoded, the compile's error)
                 var ws = (Internal.TypeSystem.MetadataType)ctx.SystemModule.GetType("Il2Native.Runtime"u8, "WeakSlots"u8);
                 var link = ws.GetMethods().Single(m => m.GetName() == "LinkDependent");
+                var setter = comp.ScannedSolver(entry);
+                setter.Solve();
                 bool threw = false;
-                try { solver.Late(new ImportedMethod(link)); } catch (InvalidOperationException) { threw = true; }
-                c.True($"{name}: the late setter does not fail the compile; the round asks for another", !threw && solver.NeedsAnotherRound);
+                try { setter.Late(new ImportedMethod(link)); } catch (InvalidOperationException) { threw = true; }
                 bool encodable = true;
-                try { solver.CheckEncodable(); } catch (InvalidOperationException) { encodable = false; }
-                c.True($"{name}: that round's module may not be encoded (a hard error if it were the last)", !encodable);
-                var again = new Solver(comp);
-                again.Root(entry);
-                again.Reach();
-                c.True($"{name}: the next round counts the dependents' releases", again.Solve().DependentsReleased);
+                try { setter.CheckEncodable(); } catch (InvalidOperationException) { encodable = false; }
+                c.True($"{name}: a late dependent setter fails the compile when the module is encoded, not before", !threw && !encodable);
             }
-            c.True($"{name}: round 0 counts the dependents' releases", first!.DependentsReleased);
-            c.Eq($"{name}: round 1 counts them {(hasDependents ? "(a dependent handle can be made)" : "not (none can)")}", second!.DependentsReleased, hasDependents);
         }
     }
 }

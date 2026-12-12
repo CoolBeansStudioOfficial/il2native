@@ -496,22 +496,6 @@ static class EndToEnd
                     bool runs = info.Escape != null && ms.Any(info.Escape.WorkerRuns);
                     c.True($"{name}: a worker runs {mn} (the analysis says {(ms.Count == 0 ? "no such method" : runs ? "it does" : "it does not")})", runs);
                 }
-            // ("// late-requesters: System.RuntimeType.get_TypeId 2": a method lowering imported late has at least this many requesters
-            // in the analysis, every method whose lowering asked for it, not only the first, IlCompiler.NoteAsker)
-            foreach (var ql in lines.Where(l => l.StartsWith("// late-requesters: ")))
-            {
-                var words = ql[20..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                int dot = words[0].LastIndexOf('.');
-                string tn = words[0][..dot], mname = words[0][(dot + 1)..];
-                var t = info.Types.Values.OfType<Internal.TypeSystem.MetadataType>().FirstOrDefault(x => x.GetNamespace() + "." + x.GetName() == tn && !x.HasInstantiation);
-                var reqs = t?.GetMethods().Where(x => x.GetName() == mname).Select(x => info.Escape?.Requesters(x)).FirstOrDefault(r => r != null);
-                // (the dataflow engine, the default, declares a call lowering makes as the asking method's need (Reach/Dataflow
-                // MethodSource), so the method is no late import and has no requesters: "worker-runs" above checks the edge itself)
-                if (reqs == null)
-                    c.Info($"{name}: {words[0]} is no late import (the dataflow engine declares it)");
-                else
-                    c.True($"{name}: {words[0]} has at least {words[1]} requesters (the analysis has {(reqs == null ? "none" : string.Join(", ", reqs))})", reqs != null && reqs.Count >= int.Parse(words[1]));
-            }
             int lt = actual.LastIndexOf("live-types: ", StringComparison.Ordinal);
             int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
             if (lt >= 0 && programTypes)

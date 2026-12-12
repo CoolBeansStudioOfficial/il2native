@@ -689,14 +689,12 @@ public sealed partial class OwnerFacts
         var reflWhy = new Why("reflection can set the field (FieldInfo.SetValue reached)");
         if (S.ReflectionSetsFields)
             for (int k = 0; k < S.Keys.Count; k++) if (S.Keys[k].Kind is KeyKind.Field or KeyKind.Static && S.Keys[k].Target is FieldDesc rf && S.ReflectionSettable(rf)) Share(k, reflWhy);
-        var seeds = S.SeedNeeds;
         foreach (var m in methods)
         {
-            bool seed = seeds != null && seeds.ContainsKey(m);
             bool unheld = !bodies.ContainsKey(m) && _methods.TryGetValue(m, out var mo) && mo.StoredParams != 0;
-            if (!seed && !unheld) continue;
+            if (!unheld) continue;
             if (S.Summary(m) is not { } su) continue;
-            var reason = new Why(seed ? "written by a late import of an earlier round: " : "written by a method whose body is not held: ", m);
+            var reason = new Why("written by a method whose body is not held: ", m);
             // (its raw stores, WildStores, are of numbers: a raw store of a reference is TypeSets' RawRefStore, every key)
             // (a store of a number is no reference: a Slot of a number type names no reference slot)
             // (a [RawStores] method's raw stores land where its contract says: "frame", "modeled" (its callers model them) in no

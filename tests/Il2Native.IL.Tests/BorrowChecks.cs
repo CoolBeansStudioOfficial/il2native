@@ -113,9 +113,7 @@ static class BorrowChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load("borrows_releases");
-        var solver = new Solver(new IlCompiler(ctx));
-        solver.Root(mod.EntryPoint!);
-        solver.Reach();
+        var solver = new IlCompiler(ctx).ScannedSolver(mod.EntryPoint!);
         var sol = solver.Solve();
         var type = (MetadataType)mod.GetType(""u8, "B"u8);
         List<(OwnFact Own, bool Flipped)> Loads(string name)
@@ -145,9 +143,7 @@ static class BorrowChecks
         ctx.SetCoreLib();
         var mod = ctx.Load("borrows");
         var comp = new IlCompiler(ctx);
-        var solver = new Solver(comp);
-        solver.Root(mod.EntryPoint!);
-        solver.Reach();
+        var solver = comp.ScannedSolver(mod.EntryPoint!);
         var sol = solver.Solve();
         var type = (MetadataType)mod.GetType(""u8, "B"u8);
 
@@ -175,7 +171,7 @@ static class BorrowChecks
             bool AllBorrowed(string name, Opc? op = null) { var l = Loads(name, op); return l.Count > 0 && l.All(x => x.Own.Kind == OwnKind.Guaranteed); }
             bool AnyFlipped(string name) => Loads(name).Any(x => x.Flipped);
             // (each method's body is taken once from the solver: re-reach for the second pass)
-            if (!planned) { solver = new Solver(comp); solver.Root(mod.EntryPoint!); solver.Reach(); sol = solver.Solve(); }
+            if (!planned) { solver = comp.ScannedSolver(mod.EntryPoint!); sol = solver.Solve(); }
 
             c.True("a field read used by a call that writes nothing: borrowed", AllBorrowed("Field"));
             c.True("a call that writes the field: the borrow flips", AnyFlipped("AcrossCall"));

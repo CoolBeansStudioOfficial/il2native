@@ -11,7 +11,6 @@ namespace Il2Native.IL.Tests;
 /// the keys' pooled place tables (BodyKey.RentPlaces) and the dataflow engine's pooled read and op lists (Engine.cs) and the
 /// write sets past the cap made from their keys alone (Memory/Owners.cs FinishWrites), and the engine's set cells answering
 /// membership from their hash sets (Engine.MemberList).
-/// (The discovery rounds, IL2NATIVE_DISCOVERY_ROUNDS=1, are not among them: they change the module.)
 /// The programs: f110 refuses a preinitialized static and calls pure methods; the threaded one below
 /// starts a thread and handles first-chance exceptions.</summary>
 static class SpeedSwitchChecks

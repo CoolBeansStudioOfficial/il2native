@@ -29,11 +29,12 @@ public sealed partial class IlCompiler
         internal set { _pluginState = value; Facts.Rewrite = value == null || value.HookCount == 0 ? null : value.Rewrite; }
     }
 
-    /// <summary>The plugin pass: the program reached and solved once (as the compile's first round does, with nothing
-    /// lowered), each plugin run on that solution, and what they registered kept for the compile. The program-wide
-    /// solve state (ProgramState) is put back afterwards, so the compile's own rounds start as they would have.</summary>
     /// <summary>A compiler of the plugin pass's analysis (no preinitialization: Emit.PreinitOff).</summary>
     bool _pluginAnalysis;
+
+    /// <summary>The plugin pass: the program scanned and solved once (as the compile does, with nothing lowered), each plugin run
+    /// on that solution, and what they registered kept for the compile. The program-wide solve state (ProgramState) is put back
+    /// afterwards, so the compile's own solve starts as it would have.</summary>
 
     void RunPlugins(MethodDesc entry)
     {
@@ -44,21 +45,16 @@ public sealed partial class IlCompiler
             return x;
         }
         var ps = Il2Native.IL.Memory.ProgramState.Of(_ctx);
-        int solves = ps.Solves; bool dependents = ps.DependentsSeen;
-        IlCompiler a;
+        bool dependents = ps.DependentsSeen;
+        var a = Analysis();
         try
         {
-            // (what the IR does not show, lowering adds: the static constructors that run when a type is first used, and
-            // the objects they make. A first pass lowers the program to learn them, and the analysis the plugins read is
-            // the second pass's reach and solve, started from what the first found: the same way each compile round
-            // starts from the one before's. Only a build with plugins pays for the first pass.)
-            var first = Analysis();
-            first.Reach(entry);
-            a = Analysis();
-            first.SeedNext(a);
-            a.ReachPhase(entry); a.SolvePhase();
+            // (what the IR does not show, lowering adds (the static constructors that run when a type is first used, the objects
+            // they make, the generated parts): the engine declares it, so the analysis the plugins read is the solve of its live set)
+            a.ScannedSolver(entry);
+            a.SolvePhase();
         }
-        finally { ps.Solves = solves; ps.DependentsSeen = dependents; }
+        finally { ps.DependentsSeen = dependents; }
         var state = new PluginState();
         var program = new List<EcmaModule>();
         if (entry.OwningType is MetadataType { Module: EcmaModule em }) program.Add(em);
@@ -75,15 +71,6 @@ public sealed partial class IlCompiler
             Diagnostics.Add(new Diagnostic(d.Severity == PluginSeverity.Warning ? DiagnosticSeverity.Warning : DiagnosticSeverity.Info, d.Id, d.Message) { File = d.Position?.File, Line = d.Position?.Line ?? 0, Column = d.Position?.Column ?? 0, Member = d.Method?.ToString() });
         var errors = state.Diagnostics.Where(d => d.Severity == PluginSeverity.Error).ToList();
         if (errors.Count > 0) throw new InvalidOperationException("plugin errors:\n" + string.Join("\n", errors));
-    }
-
-    /// <summary>The reach phase's roots the plugins add: their sources' exports, the methods they export or clone.</summary>
-    void RootPluginExports()
-    {
-        if (_pluginState is not { } s) return;
-        foreach (var m in s.Modules) foreach (var (_, x) in ExportMethods(m)) _solver!.Root(x);
-        foreach (var (_, x) in s.Exports) _solver!.Root(x);
-        foreach (var (x, _, _) in s.Clones) _solver!.Root(x);
     }
 
     /// <summary>The lowering's exports the plugins add.</summary>

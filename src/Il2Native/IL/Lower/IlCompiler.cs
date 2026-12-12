@@ -185,17 +185,11 @@ public sealed partial class IlCompiler
     byte[] CompileOnce(MethodDesc? entry)
     {
         PhaseLog.Watch();
-        // (plugins: run once, before the compile's first round, PluginHooks.cs)
-        if (Plugins.Count > 0 && entry != null && _pluginState == null && _round == 0) RunPlugins(entry);
-        if (_round == 0) { Facts.Cache = new Il2Native.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache); }
-        // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
-        if (_round == 0) return CompileDataflow(entry);
-        // (a round after the engine's: the program is reached and lowered once, with no facts)
-        var only = Reach(entry);
-        _solver?.CheckEncodable();
-        var one = Emit(only);
-        FinalTypes = FinalTypeMap(); FinalEscape = _escape;
-        return one;
+        // (plugins: run once, before the compile, PluginHooks.cs)
+        if (Plugins.Count > 0 && entry != null && _pluginState == null) RunPlugins(entry);
+        Facts.Cache = new Il2Native.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache);
+        // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), solved and lowered once from its facts)
+        return CompileClosed(entry);
     }
 
     /// <summary>The instance families (Lower/InstanceSharing.cs implements it with SetFamily; without that file the calls
@@ -252,97 +246,17 @@ public sealed partial class IlCompiler
     }
 
     int _round;
-    /// <summary>A discovery round (CompileDataflow): lowering only to find what it asks for outside the fixed point, with a naive
-    /// plan and no site tokens, groups or signatures; its module is never the output.</summary>
-    internal bool Discovery;
-    /// <summary>A discovery round's light solve: no site tokens, groups, freeze or signatures.</summary>
-    internal bool LightSolve;
 
     /// <summary>This round's module is the one encoded (PlanContext.FinalRound; true without rounds).</summary>
     internal bool FinalRound = true;
     readonly List<string> _nativePaths = [];
 
-    /// <summary>One round over the whole program, in the three phases: reach (every method
-    /// reached is imported and summarized, nothing lowered: Memory/Solver.cs), the solve, then lowering from main in
-    /// the order lowering reaches methods (each one planned, then lowered with the body the reach phase imported).</summary>
-    LowFunction? Reach(MethodDesc? entry)
-    {
-        ReachPhase(entry);
-        SolvePhase();
-        var main = LowerPhase(entry);
-        BoxFromIdRound(); // (Runtime2.cs)
-        _solver!.Report();
-        return main;
-    }
-
-    /// <summary>Phase 1: the program reached from its roots (the entry and the exports), each method imported.</summary>
+    /// <summary>The entry the solve was loaded for (LoadPhase, ClosedPath.cs: phase 1, the fixed point's live set loaded).</summary>
     MethodDesc? _entryMethod;
 
     /// <summary>IL2NATIVE_IL_TESTS_DUMP: the methods the last compile on this thread lowered, sorted (the tests write the list beside
     /// the module: tools/middle-gate.mjs order compares it between two lowering orders).</summary>
     [ThreadStatic] public static string[]? LastLowered;
-
-    void ReachPhase(MethodDesc? entry)
-    {
-        _entryMethod = entry;
-        _solver = new Il2Native.IL.Memory.Solver(this) { Entry = entry, Discovery = LightSolve };
-        if (_flow != null) _solver.ImportBatch = ReachImports();
-        if (entry != null) _solver.Root(entry);
-        foreach (var (_, m) in AllExports(entry)) _solver.Root(m);
-        // (what the round before's generated code reached and constructed: the parts lowering makes, which the IR
-        // does not show; each round reaches a subset of the round before's program, so these are a sound start)
-        // (CompileDataflow's seeds are every live method: a seed is rooted before the reach only when it has a caller the reach
-        // doesn't see (_externalSeeds: lowering's late imports and plan keys, reflection, lowering's needs, ...), as a round's late
-        // seeds are; the others are rooted after it only when it did not find them itself, so that the methods the IR alone reaches
-        // are not external roots (handoffs, ArgFresh, TypeRoots) nor indirect ones, as in the rounds.)
-        bool after = _externalSeeds != null;
-        if (_seedMethods != null) foreach (var m in _seedMethods) if (!after || _externalSeeds!.Contains(m)) _solver.Root(m);
-        if (_seedTypes != null) foreach (var t in _seedTypes) _solver.SeedConstructed(t);
-        RootPluginExports();
-        RootStateExports();
-        _solver.Reach();
-        if (after && _seedMethods != null)
-        {
-            bool any = false;
-            foreach (var m in _seedMethods) if (!_solver.IsReached(m)) { _solver.RootExternal(m); any = true; }
-            if (any) _solver.Reach();
-        }
-        PhaseLog.Mark($"r{_round} reach");
-    }
-
-    List<MethodDesc>? _seedMethods;
-    /// <summary>CompileDataflow: the seeds with a caller the solver's reach doesn't see (rooted before the reach, external); null
-    /// outside it.</summary>
-    internal HashSet<MethodDesc>? _externalSeeds;
-    /// <summary>The requesters of the seed methods (Need.cs), from the round that made them late imports.</summary>
-    internal Dictionary<MethodDesc, MethodDesc[]?>? _seedNeeds;
-    List<TypeDesc>? _seedTypes;
-
-    /// <summary>Each seed's requesters: this round's record of the late ones, and the earlier rounds' for a seed carried on.</summary>
-    internal Dictionary<MethodDesc, MethodDesc[]?> NeedsOfSeeds(IEnumerable<MethodDesc> seeds)
-    {
-        var r = new Dictionary<MethodDesc, MethodDesc[]?>();
-        foreach (var m in seeds)
-        {
-            var now = Needs.MethodRequesters(m);
-            if (_seedNeeds != null && _seedNeeds.TryGetValue(m, out var before) && !_lateWhy.ContainsKey(m)) r[m] = before;
-            else r[m] = now;
-        }
-        return r;
-    }
-
-    /// <summary>The next round's seeds from this round: the methods lowering imported itself and this round's seeds
-    /// that were lowered, and the types lowering constructed that the reach phase did not see in the IR.</summary>
-    void SeedNext(IlCompiler next)
-    {
-        next._seedMethods = (_seedMethods ?? []).Where(_solver!.WasLowered).Concat(_solver.LateMethods).Distinct().ToList();
-        next._seedNeeds = NeedsOfSeeds(next._seedMethods);
-        CarryQueries(next);
-        next._seedTypes = _constructedOrder.Where(t => !_solver.IsConstructed(t)).ToList();
-        // (this round's solve is done with: its summaries go)
-        _solver = null;
-        Solution = null;
-    }
 
     /// <summary>Phase 2: the whole-program solution (what plans read).</summary>
     void SolvePhase()
@@ -353,7 +267,7 @@ public sealed partial class IlCompiler
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
         PhaseLog.Track("s" + _round, Solution);
         // (IL2NATIVE_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
-        if (!LightSolve && (Il2Native.IL.Memory.Pipeline.Planned || Il2Native.IL.Memory.Borrows.Stats)) { Il2Native.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
+        if (Il2Native.IL.Memory.Pipeline.Planned || Il2Native.IL.Memory.Borrows.Stats) { Il2Native.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
         PhaseLog.Mark($"r{_round} signatures");
     }
 
@@ -452,11 +366,11 @@ public sealed partial class IlCompiler
     {
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, impl cache {_impl.Count}, preinit scans {(_ctx.PreinitState is Il2Native.IL.Lower.Preinit.PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
         // (IL2NATIVE_THREADS_COMPARE=1: where the interim late-function rule (FunctionLowering.LateMethod) still decides something the
-        // analysis does not cover: the lowered functions outside the solution's call graph, and the late seeds the analysis took in)
+        // analysis does not cover: the lowered functions outside the solution's call graph)
         if (ThreadBuild && Environment.GetEnvironmentVariable("IL2NATIVE_THREADS_COMPARE") == "1" && Solution is { } cs)
         {
             var outside = _functions.Keys.Where(m => !cs.Covers(m)).Select(m => m.ToString()!).OrderBy(x => x, StringComparer.Ordinal).ToList();
-            Console.Error.WriteLine($"threads-compare: round {_round}: {outside.Count} lowered functions outside the analysis (the interim rule's), {_seedNeeds?.Count ?? 0} late seeds with requesters");
+            Console.Error.WriteLine($"threads-compare: round {_round}: {outside.Count} lowered functions outside the analysis (the interim rule's)");
             foreach (var o in outside) Console.Error.WriteLine("threads-compare:   outside: " + o);
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_LIST_FUNCS") is { Length: > 0 } lf) System.IO.File.WriteAllLines(lf, _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal));

@@ -42,14 +42,7 @@ static class HolderChecks
         ctx.SetCoreLib();
         var mod = ctx.Load(name);
         var comp = new IlCompiler(ctx);
-        ProgramSolution? sol = null;
-        for (int round = 0; round < 2; round++)
-        {
-            var solver = new Solver(comp);
-            solver.Root(mod.EntryPoint!);
-            solver.Reach();
-            sol = solver.Solve();
-        }
+        ProgramSolution? sol = comp.ScannedSolver(mod.EntryPoint!).Solve();
         return sol!;
     }
 

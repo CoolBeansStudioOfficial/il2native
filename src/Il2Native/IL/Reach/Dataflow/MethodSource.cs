@@ -205,11 +205,10 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
     }
 
-    /// <summary>An edge of this source to a method that the memory solver's own reach also makes (Memory/Solver.cs Reach): a call of
-    /// a summary (Calls), a constructed type's edges (Construct), a slot's implementation (Dispatch), a type's initializer (Initializes),
-    /// the object marks' hooks (MarksReached). Every other reason (roots, replacements, reflection, lowering's needs, the native
-    /// servers, preinit) is a caller the solver doesn't see: CompileDataflow keeps its target an external root of lowering's solve.
-    /// The reasons are the literals below; a new edge kind of the solver's reach that is added here must be one it makes too.</summary>
+    /// <summary>An edge of this source to a method that the IR shows (the solve's call graph has it): a call of a summary (Calls), a
+    /// constructed type's edges, a slot's implementation, a type's initializer, the object marks' hooks. Every other reason (roots,
+    /// replacements, reflection, lowering's needs, the native servers, preinit) is a caller the solve doesn't see: LoadPhase
+    /// (Lower/ClosedPath.cs) makes its target an external root of the solve. The reasons are the literals below.</summary>
     internal static bool ReachFinds(string reason) => reason is "call" or "call the facts introduced" or "type edge" or "cctor" or "object marks"
         || reason.StartsWith("implementation on ", System.StringComparison.Ordinal);
 
@@ -264,14 +263,13 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;
         var meets = s.ArgMeets;
-        var dispatches = Il2Native.IL.Lower.IlCompiler.ClosedPath ? new List<(MethodDesc Slot, int Arg, Val Receiver)>() : null;
+        var dispatches = new List<(MethodDesc Slot, int Arg, Val Receiver)>();
         long te = PL.Start();
         if (u.Body != null) { (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first, dispatches); PL.End(PL.T.ExecCalls, te); }
-        // (closed path: a dispatch on an argument whose receiver is Top here (the argument's value narrowed by the types constructed under
+        // (a dispatch on an argument whose receiver is Top here (the argument's value narrowed by the types constructed under
         // its class: none) declares no slot use, yet lowering lowers the call as a dispatch all the same and asks for the slot's use
         // (DispatchFor). Each such site is listed (TopReceiverSlots), and its receiver's value is the site's cell: the meet over the imports,
         // so Top at the fixed point means Top in the final body, where the scan declares the use (ScanRoots))
-        if (dispatches != null)
         {
             foreach (var (slot, arg, rv) in dispatches)
                 if (rv.State == Val.S.Top)

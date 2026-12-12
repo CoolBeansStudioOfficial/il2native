@@ -20,8 +20,8 @@ using Internal.TypeSystem.Ecma;
 //   checked against the result; a request for an unmarked node is a compiler bug: IL2NATIVE_DATAFLOW_CHECK=1 fails the
 //   compile naming it and its requester, a shipped compile serves it soundly (imported with every fact it reads at Bottom:
 //   the final view reads Top as Bottom) and counts it;
-// - IlCompiler.CompileDataflow: the engine to its fixed point, then lowering once over its final facts; after the memory
-//   solve, what lowering had to import late becomes roots of the same engine, which resumes (2.5).
+// - IlCompiler.CompileClosed (ClosedPath.cs): the engine to its fixed point, the solve over its live set, then lowering once over
+//   its final facts; a request lowering makes outside the fixed point is the compile's error.
 using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
@@ -76,12 +76,12 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode Node, string Why)>> _seen = new();
     public void Imported(MethodDesc m, Il2Native.IL.Memory.ImportedMethod u, Il2Native.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink)
     {
-        if (c.DataflowNoNeeds || u.Body == null) return;
+        if (u.Body == null) return;
         var add = c.ShapeNeeds(u.Body);
         var all = _seen.AddOrUpdate(m, add, (_, old) => { var r = new List<(DepNode, string)>(old); foreach (var a in add) if (!r.Exists(o => o.Item1.Equals(a.Item1))) r.Add(a); return r; });
         foreach (var (node, why) in all) sink.Static(node, why);
         // (the assembly records: an import that reads them makes the kept attributes' factories, Assemblies.cs AssemblyRecordTypes)
-        if (IlCompiler.ClosedPath && c.ReadsAssemblyRecords(u.Body)) c.AssemblyRecordTypes(facts, sink);
+        if (c.ReadsAssemblyRecords(u.Body)) c.AssemblyRecordTypes(facts, sink);
     }
 }
 
@@ -95,11 +95,6 @@ public sealed partial class IlCompiler
     public int DataflowResumes { get; private set; }
     public int DataflowMisses { get; private set; }
     public int DataflowPrimaryMisses { get; private set; }
-    /// <summary>After a Dataflow compile: the primary misses of every lowering, the ones the engine resumed from included (761).</summary>
-    public int DataflowRequests { get; private set; }
-    int _earlierPrimaryMisses;
-    /// <summary>A test's switch (761): no lowering needs are declared, so the check must find the requests.</summary>
-    public bool DataflowNoNeeds;
     /// <summary>After a Dataflow compile: the methods lowered as a trap because no receiver reaches them (NoReceiver).</summary>
     public int DataflowTraps;
 
@@ -117,7 +112,7 @@ public sealed partial class IlCompiler
     readonly HashSet<DepNode> _softMissed = [];
     internal void Soft(DepNode n, string what)
     {
-        if (!s_closed || _flow == null || _flow.IsMarked(n) || !_softMissed.Add(n)) return;
+        if (_flow == null || _flow.IsMarked(n) || !_softMissed.Add(n)) return;
         SoftMisses.Add((n, _compiling, _compiling != null ? what : what + " " + Asker()));
     }
 
@@ -173,7 +168,6 @@ public sealed partial class IlCompiler
     /// lowering is this compiler's (the engine's host); requests are named by the node they map to (Require).</summary>
     internal void LoweringNeeds(DepNode n, IFactView facts, IDepSink sink)
     {
-        if (DataflowNoNeeds && n is not RuntimeHelperNode) return;
         // (a constructed type's finalizer: the generated destroy runs it on a dying object, through no recorded call
         // (RequestFinalizers, Finalizers.cs), so its argument is unknown)
         if (n is ConstructedNode { Type: var ft } && FinalizerOf(ft) is { } fin)
@@ -185,8 +179,8 @@ public sealed partial class IlCompiler
                 foreach (var name in new[] { "Enter", "Leave", "Escaped" }) Helper(sink, "Il2Native.Runtime", "FinalizerThread", name, "the finalizer thread");
         }
         // (a constructed type is reflectable, and a record leads to the records its tables name: ReflectableClosure)
-        if (s_closed && n is ConstructedNode { Type: var rct }) sink.Static(RecordNode(rct), ConstructedRecord);
-        if (s_closed && n is GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc rt }) RecordNeeds(rt, sink);
+        if (n is ConstructedNode { Type: var rct }) sink.Static(RecordNode(rct), ConstructedRecord);
+        if (n is GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc rt }) RecordNeeds(rt, sink);
         // (the assembly records: lowering makes the factories of the kept assembly attributes, and their types, once the program reads the
         // records, by the intrinsics of TypeInfo.AssemblyNames and ManifestResources or Assembly.GetExecutingAssembly: Assemblies.cs AssemblyRecordTypes)
         switch (n)
@@ -194,7 +188,7 @@ public sealed partial class IlCompiler
             case RootNode:
                 // (the type records' attribute factories: each kept attribute's constructor, the ones RequestTypeAttributes asks for
                 // (Assemblies.cs TypeAttributeCtors, the rule it shares with the lowering loop); the query facts are the engine's cells)
-                if (ClosedPath) TypeAttributeCtors(facts, sink);
+                TypeAttributeCtors(facts, sink);
                 // (the runtime's entry points the generated code always calls: Finish, MainExport, the throw hook and catch, Filters.cs, DebugInfo.cs)
                 Helper(sink, "Il2Native.Runtime", "Rt", "FreeObject", "destroy's free (Finish)");
                 Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "NullReference", "rt.non_null (Finish)");
@@ -410,8 +404,8 @@ public sealed partial class IlCompiler
                 // (an intrinsic the body calls: the tables and records lowering makes for it are decided by the engine from this node, IntrinsicNode)
                 if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc im && IntrinsicKey(im) is { } ik && seen.Add(IntrinsicNode(ik))) r.Add((IntrinsicNode(ik), "intrinsic"));
                 // (a cast or type test: lowering's rt.isinst gives the type an id under shared code (NoteTypeTest), and the generators read the ids:
-                // FunctionLowering's castclass and isinst, the same type. Closed path only)
-                if (ClosedPath && n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst && n.X is TypeDesc ct
+                // FunctionLowering's castclass and isinst, the same type)
+                if (n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst && n.X is TypeDesc ct
                     && TypeTestNode(ct.IsNullable ? ct.Instantiation[0] : ct) is { } ttn && seen.Add(ttn)) r.Add((ttn, "a type test"));
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
                 // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate)
@@ -430,8 +424,8 @@ public sealed partial class IlCompiler
                         if (n.Op == Il2Native.IL.Ir.Opc.StElem && n.A.Length > 2 && n.A[2].Kind == Il2Native.IL.Ir.VK.Ref) H("Il2Native.Runtime", "Rt", "StoreCheck", "stelem.ref");
                         if (n.Op == Il2Native.IL.Ir.Opc.LdElemA) H("System", "ThrowHelper", "ThrowArrayTypeMismatchException", "ldelema");
                         break;
-                    // (a floating remainder is C#'s fmod: FunctionLowering.Binary calls Rt.FMod for IsFloatRem nodes; closed path only)
-                    case Il2Native.IL.Ir.Opc.Bin when ClosedPath && IsFloatRem(n):
+                    // (a floating remainder is C#'s fmod: FunctionLowering.Binary calls Rt.FMod for IsFloatRem nodes)
+                    case Il2Native.IL.Ir.Opc.Bin when IsFloatRem(n):
                         H("Il2Native.Runtime", "Rt", "FMod", "float remainder");
                         break;
                     case Il2Native.IL.Ir.Opc.Bin when n.Kind is Il2Native.IL.Ir.VK.I32 or Il2Native.IL.Ir.VK.I64 or Il2Native.IL.Ir.VK.Ptr:
@@ -454,7 +448,7 @@ public sealed partial class IlCompiler
                         H("Il2Native.Runtime", "Rt", "AllocObject", "allocation");
                         H("Il2Native.Runtime", "Rt", "InitFrameObject", "a frame object");
                         // (a multi-dimensional array's constructor: FunctionLowering.NewObj's MdArrayCtor, MdArrays.cs; the same test: IsMdArrayCtor)
-                        if (ClosedPath && IsMdArrayCtor(n)) H("Il2Native.Runtime", "Rt", "AllocArrayWithHeader", "a multi-dimensional array");
+                        if (IsMdArrayCtor(n)) H("Il2Native.Runtime", "Rt", "AllocArrayWithHeader", "a multi-dimensional array");
                         break;
                     case Il2Native.IL.Ir.Opc.TypeOf:
                         H("System", "Type", "FromId", "typeof");
@@ -517,7 +511,8 @@ public sealed partial class IlCompiler
         var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
-        x.DataflowNoNeeds = DataflowNoNeeds;
+        // (the plugin pass's analysis imports with no preinitialization, Preinit/Emit.cs PreinitOff)
+        x._pluginAnalysis = _pluginAnalysis;
         x.DataflowCheck = DataflowCheck;
         x._flowEntry = entry;
         x._flowHost = true;
@@ -533,14 +528,14 @@ public sealed partial class IlCompiler
         src.Facets.Add(new ShapeFacet(x));
         var sources = new List<IDependencySource> { src, new LoweringNeedsSource(x) };
         // (reflection's sources and facet: what reflection asks of a type is part of the fixed point lowering reads)
-        // (closed path: the dependencies of shared generic code, InstantiationSource (Reach/Dataflow/Instantiation.cs), the source lowering's
+        // (the dependencies of shared generic code, InstantiationSource (Reach/Dataflow/Instantiation.cs), the source lowering's
         // own check holds its lowered bodies to (CanonicalSpecs.cs NoteInstDeclared, CheckInstDeclared): what a lookup node of a marked shared
         // body calls and makes (a static of a template its owner constructed, TryRdStaticAddr), and the specs and records it names)
-        var inst = s_closed ? new InstantiationSource(GenericsSource.Bodies(h)) : null;
+        var inst = new InstantiationSource(GenericsSource.Bodies(h));
         var rf = new ReflectionSource(h, h.TypeSystem, inst);
         src.Facets.Add(rf);
         sources.AddRange(rf.Sources);
-        if (inst != null) sources.Add(inst);
+        sources.Add(inst);
         // (the single-threaded build is compiled again as the threaded one once Threads.SpawnCore is reached: the engine stops when
         // it marks it rather than at the solve after it; so for the features, Threads.cs EarlyStop)
         o.OnMarked = EarlyStop();
@@ -549,213 +544,18 @@ public sealed partial class IlCompiler
         o.Executor = EngineExecutor();
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
-        // (closed path: the keepers' helpers are the plan's own, known before the solve. The solve's picks (groups, parts) and the scanner's roots still resume the engine before lowering: lowering runs once)
-        if (s_closed && Il2Native.IL.Memory.Pipeline.Planned) e.Root(new KeyNode(PlanKeepers), "the memory plan");
+        // (the keepers' helpers are the plan's own, known before the solve. The solve's picks (groups, parts) and the scanner's roots still resume the engine before lowering: lowering runs once)
+        if (Il2Native.IL.Memory.Pipeline.Planned) e.Root(new KeyNode(PlanKeepers), "the memory plan");
         return (x, e, src, o);
     }
 
-    /// <summary>The path before the closed one (IL2NATIVE_CLOSED unset; deleted by ME-A.2's cut over): the program reached by the dataflow
-    /// engine, lowered over its final facts, the engine resumed from what the solve and lowering ask for and the program lowered again.
-    /// The closed path is ClosedPath.cs.</summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    byte[] CompileDataflow(MethodDesc? entry)
-    {
-        var sw = Stopwatch.StartNew();
-        if (s_closed) return CompileClosed(entry);
-        var (x, e, src, o) = FlowEngine(entry);
-        PhaseLog.Mark("r0 engine start");
-        var r = e.Run();
-        PhaseLog.Mark("r0 engine");
-        bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
-        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
-        if (trace) Report("fixed point");
-        // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
-        var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache(sameCompile: true) { ReadFrom = engineCache, HasPlugins = engineCache.HasPlugins, PluginConfig = engineCache.PluginConfig } : null;
-        _earlierPrimaryMisses = 0;
-        IlCompiler? earlier = null;
-        // (discovery rounds: after a lowering that constructed types the fixed point did not mark, the next lowerings only find what
-        // else lowering asks for (a naive plan, and once the plan keys are marked no site tokens, groups or signatures) while they find
-        // constructions; then the full one.
-        // Their resumes do not count against MaxResumes. Off unless IL2NATIVE_DISCOVERY_ROUNDS=1: a naive plan's lowering asks
-        // for some constructions the planned one would not, and the module grows (15 of the suite's 860; f551 +7%))
-        bool discoverNext = false, lastDiscovery = false, keysSettled = false;
-        int discCount = 0, scanResumes = 0;
-        bool ResumeLeft(int resume) => resume - discCount < MaxResumes;
-        for (int resume = 0; ; resume++)
-        {
-            if (lastDiscovery) discCount++;
-            bool discovery = discoverNext && !s_noDiscoveryRounds;
-            lastDiscovery = discovery;
-            // (an earlier lowering's primary misses, which the engine resumed from: counted for DataflowRequests)
-            if (earlier != null) foreach (var m in earlier.FlowMisses) if (m.Primary) _earlierPrimaryMisses++;
-            var c = FreshRound(1 + resume, true);
-            earlier = c;
-            c.Facts.Cache = lowerCache;
-            c._flow = r;
-            c.Facts.NoIdioms = x.Facts.NoIdioms;
-            // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)
-            c.Facts.Previous = new RoundFacts { PreinitValue = c.Facts.PreinitStatic };
-            // (the solve covers every live method and constructed type: lowering takes their imports from it)
-            c._seedMethods = [];
-            c._seedTypes = [];
-            foreach (var n in r.LiveNodes)
-                if (n is MethodNode mn) c._seedMethods.Add(mn.Method);
-                else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
-            // (the seeds with a caller the solver's reach doesn't see: a live edge into them that isn't one the reach makes too (a root,
-            // lowering's late imports and plan keys, reflection, lowering's needs, a replacement: MethodSource.ReachFinds). They stay
-            // external roots of lowering's solve, unknown arguments, even when the reach finds them)
-            c._externalSeeds = [];
-            foreach (var (_, to, why) in r.LiveEdges)
-                if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
-            c._resumeLeft = ResumeLeft(resume);
-            c.Discovery = discovery;
-            // (a discovery round's solve is light (no site tokens, groups, freeze or signatures) once a full solve found every plan key
-            // marked: the plan keys' resume stays where the full rounds have it)
-            c.LightSolve = discovery && keysSettled;
-            var before = RoundFacts.Current;
-            RoundFacts.Current = new FinalView(r);
-            try
-            {
-                c.ReachPhase(entry);
-                c.SolvePhase();
-                // (the helpers the solve's plan picks are roots of the same engine, which resumes; the solve runs again only when
-                // the marked set changed, 2.5)
-                var keys = new List<DepNode>();
-                foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) keys.Add(k);
-                // (the scanner's rules over the solved program's facts (ScanRoots): what lowering's round steps will ask for, roots of the same
-                // resume as the plan's keys, before anything is lowered)
-                bool scanLeft = resume - discCount < MaxResumes;
-                var scanRoots = c.LightSolve || !scanLeft ? [] : c.ScanRoots(r);
-                if (!c.LightSolve) keysSettled = keys.Count == 0;
-                if (!c.LightSolve && keys.Count + scanRoots.Count > 0 && scanLeft)
-                {
-                    int marked = e.NodeCount;
-                    foreach (var k in keys) e.Root(k, "the memory plan");
-                    foreach (var (sn, why) in scanRoots) e.Root(sn, why);
-                    r = Resumed(e, c);
-                    if (trace) Report($"resume {resume + 1} (plan: {string.Join(", ", keys)}; scanner: {scanRoots.Count} nodes)");
-                    // (a resume for the scanner's roots alone lowers nothing: it does not count against MaxResumes, up to three of them)
-                    if (e.NodeCount != marked && keys.Count == 0 && scanResumes < 3) { scanResumes++; discCount++; }
-                    if (e.NodeCount != marked) continue;
-                }
-                c._main = c.LowerPhase(entry);
-                // (a type the engine took as preinitialized that lowering's checks refused (Lower/Preinit/Emit.cs: a cycle-capable
-                // object, a written reference static) keeps its constructor, which writes its statics: the engine resumes from the
-                // constructors, so that no fact reads them as unwritten defaults (c205: Array.Empty<Node>() lowered as null).
-                // (the refused constructors go into one resume with what the rest of this lowering asks below (its boxes from type
-                // ids, its constructions, its helpers, its late imports), rather than a resume of their own and a whole lowering
-                // more only to find those again: f110 lowered three times, now twice.)
-                int mergedMarked = e.NodeCount;
-                string? mergedWhy = null;
-                if (ResumeLeft(resume) && RefusedCctors(x, r) is { Count: > 0 } refused)
-                {
-                    foreach (var cc in refused) e.Root(new MethodNode(cc), "lowering: preinit refused");
-                    mergedWhy = $"preinit refused: {refused.Count} types";
-                }
-                // (the box-from-id round step, as Reach runs it after LowerPhase: the boxable types of lowering's reflectable closure that
-                // nothing constructed are constructed, and are roots below)
-                c.BoxFromIdRound();
-                c._solver!.Report();
-                // (the types lowering constructed for boxes from type ids are roots the engine resumes from, so
-                // that the next lowering reaches, solves and dispatches them as constructed; Solver.RequestRound asked for it)
-                // (the old compiler's RequestRound is satisfied by this resume: the next lowering is a fresh compiler)
-                // (a type lowering constructed that the fixed point did not mark is a root of the same resume, so that the engine
-                // and the solve see its objects: a universal template (UniversalLowering.cs NoteUniversalTemplate, c660), the arrays
-                // reflection makes (Assemblies.cs RequestArrayTypes: Array.CreateInstance(typeof(IPlugin), n), f174), the other
-                // Request* rounds' types)
-                var univMade = new List<TypeDesc>();
-                var univSeen = new HashSet<TypeDesc>();
-                foreach (var (mn0, _, _, _) in c.FlowMisses)
-                    if (mn0 is ConstructedNode { Type: var ut } && univSeen.Add(ut)) univMade.Add(ut);
-                if (trace) foreach (var (mn0, by, what, _) in c.FlowMisses) Report($"  lowering miss: {mn0} <- {by} {what}");
-                univMade.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
-                // (IL2NATIVE_DATAFLOW_MISSES=file: each lowered construction with the request that made it, for the scanner work)
-                if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } missFile)
-                    AppendShared(missFile, c.FlowMisses.Select(x => $"{Program(entry)}\t{resume}\t{x.Node.GetType().Name}\t{x.Primary}\t{x.What}\t{x.By}\t{x.Node}".Replace('\n', ' ')));
-                // (a core method the generated code calls with arguments no seen call gives (IlCompiler.CoreCalled: a dynamic argument
-                // thunk's typeCode into Delegate.DynamicValueArgument) is a root of the same resume, so that the engine takes its
-                // arguments for any (f138: WidenedPrimitive's return folded to null from the seen calls' arguments, and the
-                // ArgumentException after it lowered as unreachable))
-                var helpers = new List<MethodDesc>();
-                var helperSeen = new HashSet<MethodDesc>();
-                foreach (var (mn0, _, _, _) in c.FlowMisses)
-                    if (mn0 is RuntimeHelperNode { Helper: var hm } && helperSeen.Add(hm)) helpers.Add(hm);
-                helpers.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
-                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && ResumeLeft(resume))
-                {
-                    var boxSeeds = c.BoxFromIdSeeds ?? [];
-                    int marked = e.NodeCount;
-                    bool newLive = false;
-                    foreach (var ut in univMade) { var un = new ConstructedNode(ut); if (!r.IsLive(un)) newLive = true; e.Root(un, "lowering: constructed"); }
-                    foreach (var hm in helpers) { var hn = new RuntimeHelperNode(hm); if (!r.IsMarked(hn)) newLive = true; e.Root(hn, "lowering: core method of generated code"); }
-                    foreach (var t in boxSeeds)
-                    {
-                        var cn = new ConstructedNode(t);
-                        if (!r.IsLive(cn)) newLive = true;
-                        e.Root(cn, "lowering: box from id");
-                    }
-                    // (this lowering's late imports are roots of the same resume: the next lowering is a fresh compiler, which would
-                    // import them late again, one resume each (f125: three box resumes, each dropping ~3,200 late methods, left none
-                    // for the late step))
-                    if (c._solver?.NeedsAnotherRound == true)
-                        foreach (var m in c._solver.LateMethods) { var mn = new MethodNode(m); if (!r.IsMarked(mn)) newLive = true; e.Root(mn, "lowering: late import"); }
-                    if (mergedWhy != null)
-                    {
-                        // (with the refused constructors rooted above: one resume for both)
-                        r = Resumed(e, c);
-                        if (trace) Report($"resume {resume + 1} ({mergedWhy}; boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count})");
-                        if (newLive || e.NodeCount != mergedMarked) { discoverNext = DiscoverAfter(discovery, univMade.Count + boxSeeds.Count); continue; }
-                        mergedWhy = null;
-                    }
-                    else
-                    {
-                        r = Resumed(e, c);
-                        if (trace) Report($"resume {resume + 1} (boxes from type ids: {boxSeeds.Count} types, lowered constructions: {univMade.Count}){(discovery ? " [discovery]" : "")}");
-                        if (newLive || e.NodeCount != marked) { discoverNext = DiscoverAfter(discovery, univMade.Count + boxSeeds.Count); continue; }
-                    }
-                }
-                if (mergedWhy != null)
-                {
-                    // (the refused constructors alone, or with this lowering's late imports)
-                    if (c._solver?.NeedsAnotherRound == true) foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
-                    r = Resumed(e, c);
-                    if (trace) Report($"resume {resume + 1} ({mergedWhy})");
-                    if (e.NodeCount != mergedMarked) { discoverNext = false; continue; }
-                }
-                // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so
-                // that its solve covers it, unless no more resumes are left)
-                if (c._solver?.NeedsAnotherRound == true && ResumeLeft(resume))
-                {
-                    int marked = e.NodeCount;
-                    foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
-                    r = Resumed(e, c);
-                    if (trace) Report($"resume {resume + 1} (late imports){(discovery ? " [discovery]" : "")}");
-                    if (e.NodeCount != marked) { discoverNext = false; continue; }
-                }
-                // (a discovery round that asked for nothing more: the full lowering next)
-                if (discovery) { discoverNext = false; if (trace) Report($"discovery round {resume + 1} found nothing more"); continue; }
-                return FlowEmit(c, r, entry, resume - discCount, resume, trace, Report);
-            }
-            finally { RoundFacts.Current = before; }
-        }
-    }
-
-    /// <summary>The engine resumed, between two marks of the phase log (ME-P: the engine's runs apart from what is around them).</summary>
-    static Result Resumed(Engine e, IlCompiler c)
-    {
-        PhaseLog.Mark($"r{c._round} before resume");
-        var r = e.Run();
-        PhaseLog.Mark($"r{c._round} engine");
-        return r;
-    }
-
-    /// <summary>The module of a lowered program and the compile's reports: resumes counted for DataflowResumes, resume the trace's count.</summary>
-    byte[] FlowEmit(IlCompiler c, Result r, MethodDesc? entry, int resumes, int resume, bool trace, Action<string> report)
+    /// <summary>The module of a lowered program and the compile's reports: resumes counted for DataflowResumes.</summary>
+    byte[] FlowEmit(IlCompiler c, Result r, MethodDesc? entry, int resumes, bool trace, Action<string> report)
     {
                 c.WriteLinkSites();
                 c._solver?.CheckEncodable();
                 var bytes = c.Emit(c._main);
-                if (s_closed && Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } softFile)
+                if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } softFile)
                     AppendShared(softFile, c.SoftMisses.Select(x => $"{Program(entry)}	0	Soft	False	{x.What}	{x.By}	{x.Node}".Replace('\n', ' ')));
                 DataflowResumes = resumes;
                 ReportMisses(c, entry);
@@ -763,7 +563,8 @@ public sealed partial class IlCompiler
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
                 if (KeepLowerer) Lowerer = c;
-                if (trace) report($"lowered after {resume} resumes, {c._functions.Count} functions");
+                // (the speed gate reads the count, tools/middle-gate.mjs)
+                if (trace) report($"lowered after {resumes} resumes, {c._functions.Count} functions");
                 // (IL2NATIVE_DATAFLOW_READS=text: each node whose name contains text, its arguments' cells and its last reads, as MethodSource.Probe)
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_READS") is { Length: > 0 } rt)
                     foreach (var n in r.Nodes)
@@ -779,16 +580,6 @@ public sealed partial class IlCompiler
                 return bytes;
     }
 
-    /// <summary>The engine's resumes after the memory solve.</summary>
-    /// (5: with the console text rule, object[] is cycle-capable in reflection-heavy programs, and their preinit refusals come in waves:
-    /// f503 took plan, refused+boxes, boxes, refused again (63 types), then needed a last one for its late imports)
-    /// <summary>IL2NATIVE_CLOSED=1 (a migration switch, removed by ME-1.6): the closed path.</summary>
-    /// <summary>IL2NATIVE_NO_REQUEST_PASS=1 (a migration switch): the closed path without the request pass, to measure what it finds.</summary>
-    static readonly bool s_noRequestPass = Environment.GetEnvironmentVariable("IL2NATIVE_NO_REQUEST_PASS") == "1";
-    static readonly bool s_closedStrict = Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "strict";
-    static readonly bool s_closed = s_closedStrict || Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "1";
-    /// <summary>Whether this compile is the closed path (ShapeFacet's declarations that the old path must not see).</summary>
-    internal static bool ClosedPath => s_closed;
     /// <summary>Lines appended to a file several compiles write at once (the gates' lists): tried again while another holds it.</summary>
     static void AppendShared(string file, IEnumerable<string> lines)
     {
@@ -798,14 +589,8 @@ public sealed partial class IlCompiler
             catch (System.IO.IOException) when (i < 200) { System.Threading.Thread.Sleep(5 + i % 20); }
     }
 
-    const int MaxResumes = 5;
-    static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_ROUNDS") != "1";
-    /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery
-    /// round: after a discovery round, while it still finds any; after a full one, when it found many (a program that reflection
-    /// makes types for: f449 857); a few (f110's 6) the next full lowering seldom adds to.
-    /// IL2NATIVE_DISCOVERY_AFTER=n: after a full one that found n or more (default 50; the tests' 1).</summary>
     /// <summary>The scanner's rules over whole-program facts (2.4, lowering once): the nodes lowering's round steps will ask for that the fixed
-    /// point has not marked, from the facts ReachPhase made of it. The made-types runtime: once shared code can serve instances made at run
+    /// point has not marked, from the facts LoadPhase and the solve made of it. The made-types runtime: once shared code can serve instances made at run
     /// time (CanonActive), RequestDynTypes and UnivArrayConstructed's DynTypes entry points and template arrays (37 of 102 programs in f1 asked
     /// for them after the reach).</summary>
     internal List<(DepNode, string)> ScanRoots(Result r)
@@ -875,18 +660,16 @@ public sealed partial class IlCompiler
         foreach (var n in r.LiveNodes)
                 if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
                     roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
-        // (closed path: the marked methods lowered as bodies with an argument other than `this` no seen call passed, which lowering reads
+        // (the marked methods lowered as bodies with an argument other than `this` no seen call passed, which lowering reads
         // as Bottom (FinalView.ReadsAsBottom): that argument unknown, so the engine reaches what the body calls with it, as lowering lowers it)
-        if (s_closed)
-            foreach (var n in r.LiveNodes)
-                if (n is MethodNode { Method: var am } && !am.IsAbstract && !LoweredInline(am))
-                    for (int i = am.Signature.IsStatic ? 0 : 1, k = am.Signature.Length + (am.Signature.IsStatic ? 0 : 1); i < k; i++)
-                        if (FinalView.ReadsAsBottom(r, new Cell('a', am, i))) Add(new ArgumentUnknownNode(am, i), "scanner: lowered with an argument no call passed");
-        // (closed path: a dispatch the final body makes on an argument whose value its propagation has Top, which the import declared no slot
+        foreach (var n in r.LiveNodes)
+            if (n is MethodNode { Method: var am } && !am.IsAbstract && !LoweredInline(am))
+                for (int i = am.Signature.IsStatic ? 0 : 1, k = am.Signature.Length + (am.Signature.IsStatic ? 0 : 1); i < k; i++)
+                    if (FinalView.ReadsAsBottom(r, new Cell('a', am, i))) Add(new ArgumentUnknownNode(am, i), "scanner: lowered with an argument no call passed");
+        // (a dispatch the final body makes on an argument whose value its propagation has Top, which the import declared no slot
         // use for, is lowered as a dispatch, which asks for the slot's use (DispatchFor): declared where the receiver is still Top at the fixed
         // point (the site's cell, MethodSource.TopReceiverSlots) while the argument's own cell is not (lowering reads that Top as Bottom, and
         // may then call a known target), and not in a method the rules above give an unknown argument (its import comes again))
-        if (s_closed)
         {
             var again = new HashSet<MethodDesc>();
             foreach (var (rn, _) in roots) if (rn is ReceiverUnknownNode { Method: var um }) again.Add(um); else if (rn is ArgumentUnknownNode { Method: var am2 }) again.Add(am2);
@@ -897,7 +680,7 @@ public sealed partial class IlCompiler
         }
         // (a box-from-id site is marked: the value types the reach found a type object can exist for (Memory/BoxesFromIds.cs), which
         // lowering constructs when it lowers the site, IlCompiler.BoxFromIdConstructed)
-        if (_solver != null && s_closed)
+        if (_solver != null)
         {
             bool boxSite = false;
             foreach (var n in r.LiveNodes) if (n is MethodNode { Method: var bm } && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(bm)) { boxSite = true; break; }
@@ -905,16 +688,16 @@ public sealed partial class IlCompiler
         }
         // (a store into a cycle-capable slot of a thread build takes its region's lock and exchanges in it: FunctionLowering.Threads.cs
         // StoreRegionEnter, Threads.cs EmitLinkedStructThreaded, MdArrays.cs, UniversalLowering.cs UnivLinkedFn; the helpers they call)
-        if (s_closed && ThreadBuild && Groups.Any)
+        if (ThreadBuild && Groups.Any)
             foreach (var name in s_storeRegionHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } sm) Add(new RuntimeHelperNode(sm), "scanner: a store's region");
         // (a counted load from a shared slot takes LoadRetainFn (Threads.cs), which asks for Rt.LoadRetainSlow when there are groups: the ask
         // is the function's own, under Groups.Any alone, and LoadRetainFn is made by lowering loads, linked copies and universal copies)
         // (the slow path's body asks for RunDeferredDestroys when lowered, as the same function does)
-        if (s_closed && Groups.Any)
+        if (Groups.Any)
             foreach (var name in s_retainSlowHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } rs) Add(new RuntimeHelperNode(rs), "scanner: a retain's slow path");
         // (an async state machine's catch or filter takes Rt.OnAsyncCatch (FunctionLowering.cs OnAsyncCatchFn, DebugInfo.cs): the handlers
         // lowering gives a try's catches and filters, not its finally or fault blocks)
-        if (s_closed && HelperMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oac)
+        if (HelperMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oac)
             foreach (var n in r.LiveNodes)
                 if (n is MethodNode { Method: var am } && IsAsyncStateMachineMethod(am) && am.GetTypicalMethodDefinition() is EcmaMethod aem
                     && Internal.IL.EcmaMethodIL.Create(aem) is { } ail && ail.GetExceptionRegions().Any(x => x.Kind is Internal.IL.ILExceptionRegionKind.Catch or Internal.IL.ILExceptionRegionKind.Filter))
@@ -924,13 +707,12 @@ public sealed partial class IlCompiler
                 }
         // (a multi-dimensional array's constructor checks its total against the largest array: ThrowHelpers.OutOfMemory, MdArrays.cs MdArrayCtor,
         // which lowering runs for each constructed array that is not a vector, so the same condition: a constructed non-vector array)
-        if (s_closed && HelperMethod("Il2Native.Runtime", "ThrowHelpers", "OutOfMemory") is { } oom && r.LiveNodes.Any(n => n is ConstructedNode { Type: ArrayType { IsSzArray: false } }))
+        if (HelperMethod("Il2Native.Runtime", "ThrowHelpers", "OutOfMemory") is { } oom && r.LiveNodes.Any(n => n is ConstructedNode { Type: ArrayType { IsSzArray: false } }))
             Add(new RuntimeHelperNode(oom), "scanner: a multi-dimensional array's constructor");
         // (a part list's Add, Insert, set_Item, RemoveAt, Clear and Remove, called from outside the list's type, takes Rt.PartListAttach and the
         // detach helpers (FunctionLowering.cs PartListWrap, under Parts and the list's own methods; all four are declared under the same facts)
-        if (s_closed && Groups.AnyParts && Groups.PartListTypes.Any())
+        if (Groups.AnyParts && Groups.PartListTypes.Any())
             foreach (var name in s_partListHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } pl) Add(new RuntimeHelperNode(pl), "scanner: a part list's attach and detach");
-        if (s_closed)
         {
             void H(string cls, string name, string why) { if (HelperMethod("Il2Native.Runtime", cls, name) is { } hm) Add(new RuntimeHelperNode(hm), why); }
             // (the exports lowering wraps, IlCompiler.cs LowerPhase: AllExports, Packages.cs, which adds the event loop's host exports of a
@@ -1073,8 +855,6 @@ public sealed partial class IlCompiler
     static readonly string[] s_retainSlowHelpers = ["LoadRetainSlow", "RunDeferredDestroys"];
     static readonly string[] s_partListHelpers = ["PartListAttach", "PartListDetachAt", "PartListDetachAll", "PartListDetachItem"];
 
-    static bool DiscoverAfter(bool discovery, int made) => discovery ? made > 0 : made >= s_discoverAfter;
-    static readonly int s_discoverAfter = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_AFTER"), out int da) && da > 0 ? da : 50;
     static readonly string[] s_dynTypesHelpers = ["Entry", "Forward", "IsInstance", "Unsupported", "StaticBase", "EnsureStatics", "LookupOn", "ArrayStore", "NewDynArray", "CloneArray", "ArrayFor"];
     static readonly string[] s_univArrayHelpers = ["UnivTypeElemSizeImpl", "UnivRetainContents", "UnivRankCode", "UnivNoteImpl", "UnivExactId", "UnivElemSize", "UnivDestroy", "UnivCounted", "UnivCopy", "UnivClear", "UnivAssign", "UnivArenaVisit", "UnivArenaIsSlot", "UnivArenaClear"];
 
@@ -1089,7 +869,7 @@ public sealed partial class IlCompiler
         foreach (var m in misses) shown.Add((m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Replace('\t', ' ').Replace('\n', ' '));
         var listed = new List<string>(misses.Count);
         foreach (var m in misses) listed.Add($"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}");
-        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowRequests = _earlierPrimaryMisses + misses.Count; DataflowTraps = c.DataflowTraps;
+        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowTraps = c.DataflowTraps;
         if (s_requireLog != null)
             lock (s_requireLogLock)
                 AppendShared(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
@@ -1125,23 +905,15 @@ public sealed partial class IlCompiler
     }
     static EngineImports? s_engineExec;
 
-    /// <summary>Lowering's reach (Solver.Reach): a queue's imports on the engine's threads.</summary>
-    Action<IReadOnlyList<int>, Action<int>>? ReachImports()
-    {
-        if (EngineExecutor() is not EngineImports ex) return null;
-        return (items, one) => ex.RunAny(items, one);
-    }
-
     sealed class EngineImports(Il2Native.IL.Cache.ParallelImportExecutor p, int workers) : Il2Native.IL.Reach.Dataflow.IImportExecutor
     {
         public readonly int Workers = workers;
         int _busy;
         // (a second compile of the process while one runs its batch: its batch one after the other)
-        public void Run(IReadOnlyList<Il2Native.IL.Reach.Dataflow.MethodNode> batch, Action<Il2Native.IL.Reach.Dataflow.MethodNode> importOne) => RunAny(batch, importOne);
-        public void RunAny<T>(IReadOnlyList<T> batch, Action<T> one)
+        public void Run(IReadOnlyList<Il2Native.IL.Reach.Dataflow.MethodNode> batch, Action<Il2Native.IL.Reach.Dataflow.MethodNode> importOne)
         {
-            if (System.Threading.Interlocked.Exchange(ref _busy, 1) == 1) { foreach (var n in batch) one(n); return; }
-            try { p.Run(batch, one); }
+            if (System.Threading.Interlocked.Exchange(ref _busy, 1) == 1) { foreach (var n in batch) importOne(n); return; }
+            try { p.Run(batch, importOne); }
             finally { System.Threading.Volatile.Write(ref _busy, 0); }
         }
     }

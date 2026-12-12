@@ -169,19 +169,12 @@ static class SplitChecks
         var mod = ctx.Load(name);
         var comp = new IlCompiler(ctx);
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
-        return SolveTwice(comp, mod);
+        return SolvedGroups(comp, mod);
     }
 
-    static (ProgramSolution? Sol, GroupFacts? G) SolveTwice(IlCompiler comp, Internal.TypeSystem.Ecma.EcmaModule mod)
+    static (ProgramSolution? Sol, GroupFacts? G) SolvedGroups(IlCompiler comp, Internal.TypeSystem.Ecma.EcmaModule mod)
     {
-        ProgramSolution? sol = null;
-        for (int round = 0; round < 2; round++)
-        {
-            var solver = new Solver(comp);
-            solver.Root(mod.EntryPoint!);
-            solver.Reach();
-            sol = solver.Solve();
-        }
+        ProgramSolution? sol = comp.ScannedSolver(mod.EntryPoint!).Solve();
         return (sol, sol == null ? null : Groups.Of(sol));
     }
 
@@ -193,7 +186,7 @@ static class SplitChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load(name);
-        var (sol, g) = SolveTwice(new IlCompiler(ctx), mod);
+        var (sol, g) = SolvedGroups(new IlCompiler(ctx), mod);
         return (sol, g, mod);
     }
 }

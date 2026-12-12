@@ -73,12 +73,6 @@ public sealed partial class IlCompiler
         e.If(); e.Call(_loopSafePoint); e.End();
     }
 
-    void RootStateExports()
-    {
-        if (!WantsState) return;
-        if (TryCoreMethod("Il2Native.Runtime", "Rt", "HeapUsed") is { } used) _solver!.Root(used);
-    }
-
     void ExportStateParts()
     {
         if (!WantsState) return;

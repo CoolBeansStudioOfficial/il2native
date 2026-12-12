@@ -57,16 +57,17 @@ public sealed class ImportCache
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_IMPORT_DUMP") is { Length: > 0 } d ? d : null;
     static readonly List<ImportCache> s_all = [];
 
-    /// <summary>sameCompile: a second cache of the compile that is running (CompileDataflow's lowering cache over the engine's), which
-    /// must not close the compile's other caches, whose engine resumes after it.</summary>
-    public ImportCache(bool sameCompile = false)
+    /// <summary>A second cache of the compile that is running (CompileClosed's, for the solve and lowering, over the engine's): it reads
+    /// <paramref name="readFrom"/>'s kept imports and keeps its own in memory only. The store holds the engine's imports alone, and the
+    /// compile's cache (Last, ImportCacheChecks) is the engine's.</summary>
+    public ImportCache(ImportCache readFrom)
     {
-        if (sameCompile)
-        {
-            lock (s_live) s_live.Add(this);
-            Last = this;
-            return;
-        }
+        ReadFrom = readFrom;
+        _persistedTried = true;
+    }
+
+    public ImportCache()
+    {
         lock (s_live)
         {
             // (a new compile: the compiles before it in this process are done, their stores are written now; the last one's at exit)
@@ -102,9 +103,9 @@ public sealed class ImportCache
         System.IO.File.WriteAllLines(s_dump!, text);
     }
 
-    /// <summary>A cache this one reads but never writes (CompileDataflow: lowering's own cache over the engine's, so that an import
-    /// lowering made, under its view of the final facts, is never an answer the engine takes when it resumes).</summary>
-    public ImportCache? ReadFrom;
+    /// <summary>A cache this one reads but never writes (CompileClosed: the solve's and lowering's cache over the engine's, so that an
+    /// import they made, under their view of the final facts, is never an answer the engine takes when it resumes).</summary>
+    public readonly ImportCache? ReadFrom;
 
     static void DedupReads(List<(char, object, int, string)> reads)
     {
@@ -157,7 +158,7 @@ public sealed class ImportCache
             if (!_rounds.TryGetValue(facts, out round)) _rounds[facts] = round = Math.Min(_rounds.Count + 1, RoundSlots - 1);
         }
         if (e != null && Same(e.Reads, facts)) { Interlocked.Increment(ref Hits); Interlocked.Increment(ref _byRound[round, 0]); return (e.Facts, e.Summary); }
-        // (lowering's cache over the engine's, CompileDataflow: the engine's kept imports answer it, never the other way)
+        // (the solve's and lowering's cache over the engine's, CompileClosed: the engine's kept imports answer it, never the other way)
         if (ReadFrom?.KeptInMemory(m, facts) is { } read) { Interlocked.Increment(ref Hits); Interlocked.Increment(ref _byRound[round, 0]); return read; }
         // (the recorded reads decide, in any round: an answer the facts give differently is a miss; a stored entry naming a
         // module this compile has not loaded does not decode (SymbolCodec.LoadsModules off), a miss, so it loads nothing)

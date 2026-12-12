@@ -631,14 +631,11 @@ public sealed partial class IlCompiler
                 Il2Native.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, but the reach never constructed it");
     }
 
-    /// <summary>The box-from-id round step, after lowering: in Reach (the single compile with no facts) and in
-    /// CompileDataflow after LowerPhase. When this lowering lowered a box-from-id site, the boxable value types of the
-    /// reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that are not constructed are constructed by
-    /// lowering, in a stable order; CompileDataflow roots them (BoxFromIdSeeds) and resumes the engine, so the next lowering
-    /// reaches them as constructed, and the request (Solver.RequestRound) stands until then. Both sets only grow, so it ends.
-    /// With no facts (IL2NATIVE_NO_SCCP) lowering's construction alone covers them: dispatch and destroy are made from the
-    /// constructed types after lowering; with no resume left, a type that declares virtual methods of its own is the gap error instead
-    /// (the memory analyses' callee lists are the solve's). What GenerateLate alone makes reflectable is CheckBoxesFromIds' hard error.</summary>
+    /// <summary>The box-from-id step, after LowerPhase: when this lowering lowered a box-from-id site, the boxable value types of the
+    /// reflectable closure (ReflectableClosure, CloseTypeIds' own computation) that lowering has not constructed are constructed, in a
+    /// stable order, and listed (BoxFromIdSeeds). One the scan did not mark live is a gap of the scan: CompileClosed fails the compile
+    /// naming it (the solve never saw it, so its methods are missing from the memory analyses' callee lists). What GenerateLate alone
+    /// makes reflectable is CheckBoxesFromIds' hard error.</summary>
     void BoxFromIdRound()
     {
         if (_solver == null) return;
@@ -648,46 +645,19 @@ public sealed partial class IlCompiler
         var missing = new List<TypeDesc>();
         foreach (var t in ReflectableClosure(commit: false))
             if (Il2Native.IL.Memory.Solver.IsBoxableFromId(t) && !_constructed.Contains(t) && Il2Native.IL.Memory.Solver.BoxFromIdSeedable(t)) missing.Add(t);
-        if (missing.Count == 0) return;
         missing.Sort((a, b) => string.CompareOrdinal(Il2Native.IL.Memory.StableKey.Of(a), Il2Native.IL.Memory.StableKey.Of(b)));
-        // (a resume after this lowering: CompileDataflow sets _resumeLeft before LowerPhase, and the engine resumes from the types
-        // constructed here; the single compile with no facts has none)
-        bool roundAfter = _resumeLeft ?? false;
         foreach (var t in missing)
         {
-            // (no round after this one: the memory analyses' callee lists for a Top receiver are the solve's, which never saw t, so
-            // a method t declares itself (an override, or an interface's implementation) is missing from them; a hard error (a warning
-            // under IL2NATIVE_BOXFROMID_CHECK=warn) and not an analysis silently missing a callee. A type with no
-            // method of its own (an enum, a plain struct) runs only its base's methods, which the solve has)
-            if (!roundAfter && DeclaresVirtual(t))
-            {
-                Il2Native.IL.Memory.Solver.BoxFromIdGap($"B11d: a box from a type id can make {t}, which declares virtual methods the solve never saw (lowering made it reflectable after the reach, and no round follows)");
-                continue;
-            }
             if (s_boxFromIdTrace) Console.Error.WriteLine($"b11d: round {_round}: constructed by lowering, for a box from a type id: {t}");
             Constructed(t);
-            // (the types constructed here are the roots CompileDataflow resumes the engine from)
             (BoxFromIdSeeds ??= []).Add(t);
         }
-        // (on the dataflow path the request is satisfied by the engine's resume: the next lowering is a fresh compiler whose solver
-        // never saw it; if no resume follows, CheckEncodable raises the box-from-id error)
-        if (roundAfter)
-            _solver.RequestRound($"B11d: a box from a type id can make {missing[0]}, which lowering made reflectable after the reach (the engine's resumes ran out)");
-    }
-
-    /// <summary>The type declares a virtual method of its own: an override, or a method that implements an interface's.</summary>
-    static bool DeclaresVirtual(TypeDesc t)
-    {
-        foreach (var m in t.GetMethods()) if (m.IsVirtual) return true;
-        return false;
     }
 
     static readonly bool s_boxFromIdTrace = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_TRACE") == "1";
-    /// <summary>The types BoxFromIdRound constructed for boxes from type ids in this lowering (null: none): the roots CompileDataflow
-    /// resumes the engine from.</summary>
+    /// <summary>The types BoxFromIdRound constructed for boxes from type ids in this lowering (null: none): CompileClosed checks each is
+    /// live in the fixed point.</summary>
     internal List<TypeDesc>? BoxFromIdSeeds;
-    /// <summary>On the dataflow path, whether the engine has a resume left after this lowering (CompileDataflow); null on the rounds.</summary>
-    internal bool? _resumeLeft;
 
     readonly HashSet<TypeDesc> _reflectable = [];
     readonly List<TypeDesc> _reflectableOrder = [];

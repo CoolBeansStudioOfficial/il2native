@@ -124,16 +124,9 @@ static class GroupChecks
         ctx.SetCoreLib();
         var mod = ctx.Load("groups");
         var comp = new IlCompiler(ctx);
-        ProgramSolution? sol = null;
-        for (int round = 0; round < 2; round++)
-        {
-            var solver = new Solver(comp);
-            solver.Root(mod.EntryPoint!);
-            solver.Reach();
-            sol = solver.Solve();
-        }
+        ProgramSolution? sol = comp.ScannedSolver(mod.EntryPoint!).Solve();
         var g = Groups.Of(sol!);
-        c.True("the groups were computed on the second solve (type sets solved)", g != null);
+        c.True("the groups were computed (type sets solved)", g != null);
         if (g == null) return;
         TypeDesc T(string name) => mod.GetType(""u8, System.Text.Encoding.UTF8.GetBytes(name));
         var p = (MetadataType)T("P");

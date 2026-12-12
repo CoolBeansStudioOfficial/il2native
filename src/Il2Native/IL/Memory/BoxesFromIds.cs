@@ -13,27 +13,23 @@ namespace Il2Native.IL.Memory;
 // where .NET gives a value. The rule: once one of those sites is reached, every value type a type object can exist for is
 // constructed. "A type object can exist for T" is the closure of the reached methods' type objects (typeof, ldtoken, mkrefany,
 // a constant Type.GetType name) and the constructed types (GetType), over the relations lowering's reflectable types are
-// closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). It grows with the reach (new
-// type objects, new constructed types) and is run to a fixed point in Reach's loop; a pass seeds in a stable order.
-// Lowering makes more types reflectable than the reach sees (attribute data, member records, canonical lookups, ...): those are
-// not mirrored here (twins of lowering-time decisions would drift). At the end of each round's lowering
-// (IlCompiler.BoxFromIdRound) the boxable types of lowering's own reflectable closure that are not constructed are constructed
-// by lowering and seed the next round, which is asked for; with no round after it, lowering's construction alone covers them.
-// The end of lowering checks the rest (IlCompiler.CheckBoxesFromIds): a reflectable value type a lowered site can make that
-// is not constructed (one only GenerateLate made reflectable) is a compile error, not a trap. No switch: off, the trap comes
-// back. IL2NATIVE_BOXFROMID_TRACE=1: the types the round step constructs.
-// IL2NATIVE_BOXFROMID_DROP=<name>: (a test of that check) types whose name holds it are never seeded, by the reach or the round step.
-// IL2NATIVE_BOXFROMID_CHECK=warn (a diagnostic setting): the check's error, and the round step's when no
-// round is left, are printed to stderr once each and the compile goes on, so that a whole suite can be run past a gap.
+// closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). It is computed over the load
+// (Solver.Load); the scan marks its types constructed (IlCompiler.ScanRoots) and the engine resumes, so the next load has them.
+// Lowering makes more types reflectable than the load sees (attribute data, member records, canonical lookups, ...): those are
+// not mirrored here (twins of lowering-time decisions would drift). At the end of lowering (IlCompiler.BoxFromIdRound) the
+// boxable types of lowering's own reflectable closure that are not constructed are constructed by lowering; one the scan did not
+// mark live fails the compile (CompileClosed). The end of lowering checks the rest (IlCompiler.CheckBoxesFromIds): a reflectable
+// value type a lowered site can make that is not constructed (one only GenerateLate made reflectable) is a compile error, not a
+// trap. No switch: off, the trap comes back. IL2NATIVE_BOXFROMID_TRACE=1: the types the step after lowering constructs.
+// IL2NATIVE_BOXFROMID_DROP=<name>: (a test of that check) types whose name holds it are never seeded, by the load or the step.
+// IL2NATIVE_BOXFROMID_CHECK=warn (a diagnostic setting): the check's error is printed to stderr once and the compile goes on,
+// so that a whole suite can be run past a gap.
 public sealed partial class Solver
 {
     static readonly string? s_boxFromIdDrop = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_DROP") is { Length: > 0 } d ? d : null;
 
-    bool _boxFromIdReached;
     readonly HashSet<TypeDesc> _typeObjects = [];
     readonly List<TypeDesc> _typeObjectList = [];
-    int _typeObjectsClosed, _boxScanMethods, _boxScanConstructed;
-    readonly Dictionary<TypeDesc, List<TypeDesc>> _szArraysOf = new();
 
     /// <summary>A method that makes an object of a type given as a type object (its id from a RuntimeType).</summary>
     public static bool IsBoxFromIdSite(MethodDesc m)
@@ -61,57 +57,41 @@ public sealed partial class Solver
         if (_typeObjects.Add(t)) _typeObjectList.Add(t);
     }
 
-    /// <summary>Once a box-from-id site is reached: the closure brought up to date and its value types constructed. True when
-    /// it constructed some (Reach runs again).</summary>
-    bool BoxesFromIds()
+    /// <summary>Once a box-from-id site is loaded: the closure of the loaded methods' type objects and the constructed types, and
+    /// its boxable value types (BoxFromIdTypes). Those not constructed are the scan's to mark (IlCompiler.ScanRoots).</summary>
+    void BoxesFromIds()
     {
-        if (!_boxFromIdReached)
+        bool site = false;
+        foreach (var m in _order) if (IsBoxFromIdSite(m)) { site = true; break; }
+        if (!site) return;
+        // (the sources: the loaded methods' type objects)
+        foreach (var m in _order)
         {
-            foreach (var m in _order) if (IsBoxFromIdSite(m)) { _boxFromIdReached = true; break; }
-            if (!_boxFromIdReached) return false;
-        }
-        // (the sources: the reached methods' type objects)
-        for (; _boxScanMethods < _order.Count; _boxScanMethods++)
-        {
-            var m = _order[_boxScanMethods];
-            // (run when the work queue is empty: every method in _order is imported)
-            if (!_units.TryGetValue(m, out var u) || u?.Summary is not { } s) continue;
+            if (_units[m]?.Summary is not { } s) continue;
             foreach (var t in s.TypeObjects) AddTypeObject(t);
             if (s.Flow != null) foreach (var t in s.Flow.NamedTypes) AddTypeObject(t);
         }
         // (the constructed types)
-        for (; _boxScanConstructed < _constructed.Count; _boxScanConstructed++)
+        var szArraysOf = new Dictionary<TypeDesc, List<TypeDesc>>();
+        foreach (var t in _constructed)
         {
-            var t = _constructed[_boxScanConstructed];
             if (t is ArrayType { IsSzArray: true } sz)
             {
-                if (!_szArraysOf.TryGetValue(sz.ElementType, out var l)) _szArraysOf[sz.ElementType] = l = [];
+                if (!szArraysOf.TryGetValue(sz.ElementType, out var l)) szArraysOf[sz.ElementType] = l = [];
                 l.Add(sz);
             }
             AddTypeObject(t);
         }
         // (closed over the type-object relations, every one; array_of over the constructed single-dimension arrays, the types
         // here that lowering's _types has: an array type only a cast names leads to nothing but its element and System types)
-        for (; _typeObjectsClosed < _typeObjectList.Count; _typeObjectsClosed++)
+        for (int i = 0; i < _typeObjectList.Count; i++)
         {
-            var t = _typeObjectList[_typeObjectsClosed];
-            IlCompiler.TypeObjectRelations(t, _ => true, true, () => _szArraysOf.TryGetValue(t, out var l) ? l : [], AddTypeObject);
+            var t = _typeObjectList[i];
+            IlCompiler.TypeObjectRelations(t, _ => true, true, () => szArraysOf.TryGetValue(t, out var l) ? l : [], AddTypeObject);
         }
-        var seed = new List<TypeDesc>();
-        for (; _boxableScanned < _typeObjectList.Count; _boxableScanned++)
-        {
-            var t = _typeObjectList[_boxableScanned];
-            if (!IsBoxableFromId(t) || !BoxFromIdSeedable(t)) continue;
-            BoxFromIdTypes.Add(t);
-            if (!_constructedSet.Contains(t)) seed.Add(t);
-        }
-        if (seed.Count == 0) return false;
-        seed.Sort((a, b) => string.CompareOrdinal(StableKey.Of(a), StableKey.Of(b)));
-        foreach (var t in seed) Construct(t);
-        return true;
+        foreach (var t in _typeObjectList)
+            if (IsBoxableFromId(t) && BoxFromIdSeedable(t)) BoxFromIdTypes.Add(t);
     }
-
-    int _boxableScanned;
 
     static readonly bool s_boxFromIdWarn = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_CHECK") == "warn";
     static readonly HashSet<string> s_boxFromIdWarned = [];

@@ -92,9 +92,6 @@ public sealed class ThreadEscape : IThreadFacts
     /// <summary>A worker may run the method: it is in the closure from the worker's roots (for the tests, "// worker-runs:").
     /// False when the analysis did not run (no threads, or every object shared).</summary>
     public bool WorkerRuns(MethodDesc m) => _workerMethods != null && _workerMethods.Contains(m);
-    /// <summary>The methods whose lowering asked for a late-imported method, as the analysis has them (IReachHost.SeedNeeds; null:
-    /// not a late seed, or asked for by code no method's lowering made), for the tests ("// late-requesters:").</summary>
-    public IReadOnlyList<MethodDesc>? Requesters(MethodDesc m) => _sol.SeedNeeds is { } sn && sn.TryGetValue(m, out var r) ? r : null;
     /// <summary>The allocation-site tokens that may be reached by two threads (ProgramSolution.SolveSiteTokens), once the closure over
     /// them is done; null: the answer is by type.</summary>
     HashSet<int>? _sharedTokens;
@@ -334,17 +331,8 @@ public sealed class ThreadEscape : IThreadFacts
             foreach (var fp in s.FunctionPointers) functionPointers.Add(fp);
         }
         if (run == null) { Trace("Threads.Run not reached: every object may be shared"); return false; }
-        // (the methods lowering imported late in an earlier round, seeds now: the summaries have no call to them, so the call graph
-        // gets an edge from each requester; a seed asked for by no method is called from anywhere: a worker runs it)
+        // (the call graph's edges no summary has: Type.FromId's requesters, below)
         var calledBy = new Dictionary<MethodDesc, List<MethodDesc>>();
-        var anywhere = new List<MethodDesc>();
-        if (_sol.SeedNeeds is { } sn)
-            foreach (var (lm, reqs) in sn)
-            {
-                if (_sol.Summary(lm) == null) continue;
-                if (reqs == null) { anywhere.Add(lm); continue; }
-                foreach (var r in reqs) { if (!calledBy.TryGetValue(r, out var l)) calledBy[r] = l = []; l.Add(lm); }
-            }
         // (a delegate made by reflection calls a method no construction site names: any delegate may call anything)
         if (methods.Any(m => m.GetName() is "CreateDelegate" or "CreateDelegateInternal" && m.OwningType is MetadataType dt && dt.GetNamespace() is "System" or "System.Reflection"))
         { Trace("delegates made by reflection: every object may be shared"); return false; }
@@ -386,7 +374,6 @@ public sealed class ThreadEscape : IThreadFacts
             void Add(MethodDesc m) { if (w.Add(m)) { q.Enqueue(m); if (s_why != null) _parent[m] = cur; } }
             Add(run);
             foreach (var f in finalizers) Add(f);
-            foreach (var lm in anywhere) Add(lm);
             foreach (var lm in lowering) Add(lm);
             bool pointersSeen = false;
             var invoked = new HashSet<TypeDesc>();

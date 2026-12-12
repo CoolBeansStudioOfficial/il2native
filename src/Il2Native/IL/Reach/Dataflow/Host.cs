@@ -134,8 +134,8 @@ public sealed partial class IlCompiler : IDataflowHost
 
     static Il2Native.IL.Memory.KeyKind KeyKind(FieldDesc f) => f.IsStatic ? Il2Native.IL.Memory.KeyKind.Static : Il2Native.IL.Memory.KeyKind.Field;
 
-    /// <summary>The roots the rounds root (Reach, RootPluginExports, RootStateExports): the entry, the exports of the program's
-    /// export modules, the plugins' exports and clones, the state export's helper.</summary>
+    /// <summary>The compile's roots (the engine's, and the solve's external roots, ClosedPath.cs LoadPhase): the entry, the exports of
+    /// the program's export modules, the plugins' exports and clones, the state export's helper.</summary>
     IEnumerable<MethodDesc> IDataflowHost.Roots(MethodDesc? entry)
     {
         if (entry != null) yield return entry;
