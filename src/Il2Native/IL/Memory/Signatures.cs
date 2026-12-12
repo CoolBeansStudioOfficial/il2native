@@ -111,17 +111,25 @@ public static class Signatures
             if (solution.BodyOf(m) is not { } body) continue;
             st.Locals[m] = Analyze(solution, st, m, body);
         }
+        // (both fixed points below read only callees: bottom-up over the shared call graph's components, CallGraph.Propagate, each
+        // component to its own fixed point reading its callees' finished answers; a read the graph does not have runs its reader's
+        // component again. Their least fixed points, as the round-robin over every method gave them)
+        var graph = solution.CallGraph;
+        var callersOf = new List<int>?[n];
         // the methods that run long when inlined (a loop, or a call that counts): least fixed point
-        for (bool changed = true; changed;)
+        for (int id = 0; id < n; id++)
+            if (st.Locals.TryGetValue(solution.Methods[id], out var cl))
+                foreach (var c in cl.Calls) if (c != null && solution.MethodId(c) is int j and >= 0) (callersOf[j] ??= []).Add(id);
+        bool LongStep(int id)
         {
-            changed = false;
-            for (int id = 0; id < n; id++)
-            {
-                var m = solution.Methods[id];
-                if (st.Long.Contains(m) || !st.Locals.TryGetValue(m, out var l)) continue;
-                if (l.HasLoop || l.Calls.Any(c => c == null || c == m || !NotFurther(solution, st, c))) { st.Long.Add(m); changed = true; }
-            }
+            var m = solution.Methods[id];
+            if (st.Long.Contains(m) || !st.Locals.TryGetValue(m, out var l)) return false;
+            foreach (var c in l.Calls)
+                if (c == null || c == m || !NotFurther(solution, st, c)) { st.Long.Add(m); return true; }
+            if (l.HasLoop) { st.Long.Add(m); return true; }
+            return false;
         }
+        graph.Propagate(n, LongStep, i => (IEnumerable<int>?)callersOf[i] ?? []);
         // the demand: KeepsRunning is local (given Long); Stores grows over the call graph
         var demand = new Dictionary<MethodDesc, OwnershipSignature>();
         for (int id = 0; id < n; id++)
@@ -143,24 +151,30 @@ public static class Signatures
                 if (r != 0) { sig.Params[i] = ParamConv.HandOver; sig.Reasons[i] = r; }
             }
         }
+        // (the demand flows from a callee's parameter to the caller's that is passed to it at its last use: a caller reads its callees'
+        // finished signatures, bottom-up; one pass when every pass is a call edge of the graph)
+        var passersTo = new List<int>?[n];
+        for (int id = 0; id < n; id++)
+            if (st.Locals.TryGetValue(solution.Methods[id], out var pl))
+                foreach (var (_, callee, _) in pl.PassOn) if (solution.MethodId(callee) is int j and >= 0) (passersTo[j] ??= []).Add(id);
         int rounds = 0;
-        for (bool changed = true; changed; rounds++)
+        bool DemandStep(int id)
         {
-            changed = false;
-            for (int id = 0; id < n; id++)
+            var m = solution.Methods[id];
+            if (!st.Locals.TryGetValue(m, out var l)) return false;
+            var sig = demand[m];
+            bool changed = false;
+            foreach (var (p, callee, cp) in l.PassOn)
             {
-                var m = solution.Methods[id];
-                if (!st.Locals.TryGetValue(m, out var l)) continue;
-                var sig = demand[m];
-                foreach (var (p, callee, cp) in l.PassOn)
-                {
-                    if (!demand.TryGetValue(callee, out var cs) || cp >= cs.Params.Length || cs.Params[cp] != ParamConv.HandOver) continue;
-                    var r = sig.Reasons[p] | (cs.Reasons[cp] & (HandOverReason.Stores | HandOverReason.KeepsRunning));
-                    if (sig.Params[p] == ParamConv.HandOver && r == sig.Reasons[p]) continue;
-                    sig.Params[p] = ParamConv.HandOver; sig.Reasons[p] = r; changed = true;
-                }
+                if (!demand.TryGetValue(callee, out var cs) || cp >= cs.Params.Length || cs.Params[cp] != ParamConv.HandOver) continue;
+                var r = sig.Reasons[p] | (cs.Reasons[cp] & (HandOverReason.Stores | HandOverReason.KeepsRunning));
+                if (sig.Params[p] == ParamConv.HandOver && r == sig.Reasons[p]) continue;
+                sig.Params[p] = ParamConv.HandOver; sig.Reasons[p] = r; changed = true;
             }
+            if (changed) rounds++;
+            return changed;
         }
+        graph.Propagate(n, DemandStep, i => (IEnumerable<int>?)passersTo[i] ?? []);
         // (IL2NATIVE_HANDOVER_ONLY=lo-hi, a bisect aid: only a method with a HandOver parameter whose name hashes into [lo, hi)
         // of 65536 keeps its demand; IL2NATIVE_HANDOVER_LIST=1 lists them)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_HANDOVER_ONLY") is { Length: > 0 } only)

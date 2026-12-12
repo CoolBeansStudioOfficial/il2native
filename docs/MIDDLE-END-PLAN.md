@@ -480,6 +480,35 @@ is opened a second time only to be specialised for its own lowering.
   cores (Go's escape analysis: batches bottom-up, parameter tags). Today's `sig:` trace shows 5 rounds over all
   methods.
 - Whether SPEC 2.1's layers 2 and 3 are restructured further is decided from the numbers after this.
+- The design (the orchestrator, from ME-P's profile: one solve 2.7 s on `f449`, `Solve: groups` 56% of it, most of that the owners'
+  per-body flow (`BodyFlow`) made again on every run of its component, in every take pass, on demand and per plan; a third of the
+  CPU the collector): one call graph and one decomposition shared by every analysis over calls; one local flow per method, made
+  once, the iterations only propagating over it; the groups' cross-body queries as per-call-site facts propagated over the graph;
+  signatures bottom-up; the per-method facts of type sets, site tokens, released and thread escape extracted in the same stage-1
+  pass; R4 in all of it.
+- **As written (code-first, build only; not yet tested):**
+  - `Memory/CallGraph.cs`: the call graph over the method ids (the summaries' calls and the virtual calls' per-site targets, each
+    callee once), its components by one Tarjan, callees first, with levels; made once after the released types (mark
+    `Solve: flows`). `CallGraph.Propagate` is a worklist over its components (callees first, each to its own fixed point, a
+    component run again when a node it reads outside it changes): the least fixed point whatever edges an analysis reads. The
+    facts (`SolveFacts`: calls, static constructors, release nodes), the return-path Mods and both of the signatures' fixed
+    points (`Long`, the demand) use it; the owners iterate its components directly (the same graph they built before, so the same
+    components in the same order). The solver's Tarjan is deleted. The signatures' demand no longer round-robins every method.
+  - `Owners.cs FlowLocal`: a held body's local part (node index, frame variables' stores, address-taken variables, returned values,
+    the takes by the window rule, then on first use each node's own path, a call's targets, the address keys of by-ref parameters
+    and results, block reachability), made once per held body in the flows stage (the body-only part on all cores, the takes
+    serially in method order: they intern keys) and kept for the compile. `BodyFlow` takes it and only propagates (provenance,
+    paths, classes, events, the summary) under the callees' summaries, the take keys taken as copies and the widening of that run;
+    a run reuses the arrays of the flow it replaces. The owners' SCC runs, the take passes and the queries inside the solve read the
+    table; after the freeze (lowering changes the held bodies in place) a query or a plan makes a local part of its own, once, as
+    before.
+  - `ImportedMethod.Respecialised` / `ProgramFacts.Respecialise`: a body let go is made again by the facts that specialised it
+    (import, hooks, idioms, the specialised seed); `Solver.BodyOf` and `TakeBody` no longer import bare.
+  - Not done in this commit: the groups' cross-body queries (`EntryFresh`, `ArgFresh`, `FreshReturn`, `CallHolds`, `KeepsArg0`,
+    `CtorCallers`) as propagated facts (they are memoised recursions with a cycle cut, and `ArgFresh` and `FreshReturn` read each
+    other through the callers' and callees' full flows: their fixed point is not the memo's, so changing them changes answers);
+    the released types, type sets, site tokens and thread escape on a stage-1 extraction; lowering's plan (`Borrows`, `Moves`)
+    on the shared local part; parallel components of one level.
 - Gates: **full**, **numbers** (no proof lost), **workers**, **speed**. Commit `ME-B.3`.
 
 **ME-B.4 The scan on all cores.**

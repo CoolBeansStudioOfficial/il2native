@@ -83,12 +83,12 @@ public sealed partial class IlCompiler : IReachHost
     ImportedMethod ImportMethod(MethodDesc m)
     {
         var k = Kept.Get(m, RawImport);
-        var u = new ImportedMethod(m) { Il = k.Il, Throws = k.Throws, Error = k.Error, ErrorBeforeImport = k.ErrorBeforeImport, Substituted = k.Substituted };
+        var u = new ImportedMethod(m) { Il = k.Il, Throws = k.Throws, Error = k.Error, ErrorBeforeImport = k.ErrorBeforeImport, Substituted = k.Substituted, Specialiser = Facts };
         if (k.Raw is not { } raw || k.Il is not { } il) return u;
         Kept.CountSpecialised();
         // (the specialised body's node hashes from the method's own seed: the same body on any worker, HashSeq.Seed; a different seed from
         // the raw body's, whose nodes it shares no set with)
-        int seq = Il2Native.IL.Ir.HashSeq.Seed(unchecked(m.GetHashCode() * 31 + 17));
+        int seq = Il2Native.IL.Ir.HashSeq.Seed(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(m));
         try
         {
             u.Body = Facts.Specialise(m, il, raw, this, out var summary, out u.Facts);

@@ -190,9 +190,49 @@ public sealed partial class OwnerFacts
     string?[] _sharedWhy = [];
     readonly Dictionary<MethodDesc, MethodOwners> _methods = new();
     readonly Dictionary<MethodDesc, BodyFlow> _flows = new();
-    // (after the solve the flows go, to keep its memory to the summaries: a held body's flow is made again when asked, once)
-    readonly Dictionary<MethodDesc, Body> _heldBodies = new();
+    // (the held bodies' local parts, made once in the solve and kept (FlowLocal); after the solve its flows go, to keep its memory to the
+    // summaries and the local parts: a held body's flow is propagated again over its local part when asked, once, under the final facts)
+    readonly Dictionary<MethodDesc, FlowLocal> _locals = new();
     readonly Dictionary<MethodDesc, BodyFlow> _askedFlows = new();
+
+    /// <summary>The solve's stage 1 for the owners (Solver.Solve's "flows" mark, after the released types, before the groups): every held
+    /// body's local part (FlowLocal), the part that reads the body alone on all cores (each into its own slot, joined in id order: one worker
+    /// makes the same table), then the takes, serially in method order (they intern keys).</summary>
+    internal static void PrepareFlows(ProgramSolution sol)
+    {
+        if (!sol.TypeSetsSolved) return;
+        OwnerFacts f;
+        lock (s_of) f = s_of.GetValue(sol, s => new OwnerFacts(s));
+        f.MakeLocals();
+    }
+
+    void MakeLocals()
+    {
+        var methods = _sol.Methods.Items;
+        int n = methods.Count;
+        var bodies = new Body?[n];
+        for (int i = 0; i < n; i++) if (!_locals.ContainsKey(methods[i])) bodies[i] = _sol.HeldBody(methods[i]);
+        var made = new FlowLocal?[n];
+        if (s_flowWorkers < 2 || n < 64)
+            for (int i = 0; i < n; i++) { if (bodies[i] is { } b) made[i] = new FlowLocal(this, methods[i], b, held: true, takes: false); }
+        else
+            System.Threading.Tasks.Parallel.For(0, n, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = s_flowWorkers }, i =>
+            {
+                if (bodies[i] is { } b) made[i] = new FlowLocal(this, methods[i], b, held: true, takes: false);
+            });
+        for (int i = 0; i < n; i++)
+            if (made[i] is { } l) { l.FindTakes(); _locals[methods[i]] = l; }
+    }
+
+    static readonly int s_flowWorkers = Environment.ProcessorCount;
+
+    /// <summary>The held body's local part, made on first use (once per body).</summary>
+    FlowLocal? LocalOf(MethodDesc m, Body? held)
+    {
+        if (_locals.TryGetValue(m, out var l)) return l;
+        if (held == null) return null;
+        return _locals[m] = new FlowLocal(this, m, held, held: true);
+    }
 
     BodyFlow? HeldFlow(MethodDesc m)
     {
@@ -200,8 +240,11 @@ public sealed partial class OwnerFacts
         lock (Gate)
         {
             if (_askedFlows.TryGetValue(m, out f)) return f;
-            if (!_heldBodies.TryGetValue(m, out var b)) return null;
-            return _askedFlows[m] = new BodyFlow(this, m, b, held: true, solving: false);
+            if (!_locals.TryGetValue(m, out var l)) return null;
+            // (after the freeze lowering may have changed the held body in place: a local part of the body as it is now, once, as the
+            // flow made on first ask was before)
+            if (_sol.Frozen) l = new FlowLocal(this, m, l.B, held: true);
+            return _askedFlows[m] = new BodyFlow(l, solving: false);
         }
     }
     readonly HashSet<MethodDesc> _external = new();
@@ -254,7 +297,11 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) return BodyOwners.Top;
-        lock (Gate) return s_bodies.GetValue(ctx, c => new BodyOwners(this, new BodyFlow(this, c.Method, c.Body, held: _heldBodies.TryGetValue(c.Method, out var hb) && hb == c.Body, solving: false)));
+        // (the held body's local part when the body is the held one and still the solve's (asked inside the solve: the groups' owned
+        // stores); lowering takes the held body and changes it in place (inlined, devirtualized), so a plan after the freeze makes a
+        // local part of its own, once per plan, whatever its body; held as before: the same object)
+        lock (Gate) return s_bodies.GetValue(ctx, c => new BodyOwners(this, new BodyFlow(
+            _locals.TryGetValue(c.Method, out var hl) && hl.B == c.Body && !_sol.Frozen ? hl : new FlowLocal(this, c.Method, c.Body, held: hl != null && hl.B == c.Body), solving: false)));
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
@@ -431,44 +478,33 @@ public sealed partial class OwnerFacts
         var bodies = new Dictionary<MethodDesc, Body>();
         foreach (var m in methods) if (S.HeldBody(m) is { } b) bodies[m] = b;
 
-        // the call graph over the held bodies: callees first (Tarjan), for the results' fixed point
+        // the call graph over the held bodies, callees first: the solution's shared one (CallGraph: the summaries' calls and the
+        // virtual calls' targets, its components by one Tarjan), for the results' fixed point
         int n = methods.Count;
-        var succ = new List<int>[n];
-        for (int i = 0; i < n; i++)
-        {
-            var l = new List<int>();
-            if (S.Summary(methods[i]) is { } su)
-            {
-                foreach (var c in su.Calls) if (S.MethodId(c) is int j and >= 0) l.Add(j);
-                foreach (var (slot, recv, nid) in su.SlotCalls) foreach (var c in (nid >= 0 ? S.CallTargetsOf(methods[i], nid) : null) ?? S.Targets(slot, recv)) if (S.MethodId(c) is int j and >= 0) l.Add(j);
-            }
-            succ[i] = l;
-        }
-        var comps = ProgramSolution.OwnersComponents(succ);
-
-        var callers = new List<int>[n];
-        for (int i = 0; i < n; i++) callers[i] = [];
-        for (int i = 0; i < n; i++) foreach (int j in succ[i]) if (j != i) callers[j].Add(i);
+        var graph = S.CallGraph;
+        var comps = graph.Components;
         // (the take keys that may not be taken: the outer iteration of 2.4. A taken value is detached only while its key
         // is Unique, which the stores of such values decide; the Shared set only grows from one pass to the next. A later
         // pass makes again only the bodies with such a take and the callers of a summary that changed)
         var takesShared = new HashSet<int>();
         int iterations = 0, flowsMade = 0;
         HashSet<int>? dirty = null;
+        // (made once for every pass, R4: a member's component tag is its component's whatever pass set it, its runs are reset when its
+        // component starts, the queue is empty and no member queued between components, and the ranks are set per component)
+        var inComp = new int[n];
+        var runs = new int[n];
+        var queued = new bool[n];
+        var work = new PriorityQueue<int, int>();
+        var rank = new int[n];
         for (; ; )
         {
             iterations++;
-            var inComp = new int[n];
-            var runs = new int[n];
-            var queued = new bool[n];
-            var work = new PriorityQueue<int, int>();
-            var rank = new int[n];
-            for (int ci = 0; ci < comps.Count; ci++)
+            for (int ci = 0; ci < comps.Length; ci++)
             {
                 var comp = comps[ci];
-                if (dirty != null && !comp.Any(dirty.Contains)) continue;
+                if (dirty != null && !AnyDirty(comp, dirty)) continue;
                 foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; }
-                RankCallees(comp, succ, inComp, ci + 1, rank);
+                RankCallees(comp, graph, inComp, ci + 1, rank);
                 // (a component's members to their fixed point, a worklist: a member runs again only when the summary of a
                 // callee in the component changed; wide from its eighth run, at most 24 runs)
                 foreach (int i in comp) if (dirty == null || dirty.Contains(i)) { work.Enqueue(i, rank[i]); queued[i] = true; }
@@ -481,7 +517,8 @@ public sealed partial class OwnerFacts
                     MethodOwners mo;
                     if (bodies.TryGetValue(m, out var body))
                     {
-                        var flow = new BodyFlow(this, m, body, held: true, solving: true, takesShared, wide: runs[i] >= 8);
+                        // (the body's local part once, its propagation per run: the flow it replaces gives its arrays)
+                        var flow = new BodyFlow(LocalOf(m, body)!, solving: true, takesShared, wide: runs[i] >= 8, recycle: _flows.GetValueOrDefault(m));
                         flowsMade++;
                         _flows[m] = flow;
                         mo = flow.Summarize();
@@ -492,9 +529,9 @@ public sealed partial class OwnerFacts
                     if (before != null) mo.ParamProv = before.ParamProv;
                     _methods[m] = mo;
                     if (!changed) continue;
-                    if (dirty != null) foreach (int c in callers[i]) dirty.Add(c);
-                    if (succ[i].Contains(i) && runs[i] <= 24 && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
-                    foreach (int c in callers[i]) if (inComp[c] == ci + 1 && runs[c] <= 24 && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
+                    if (dirty != null) foreach (int c in graph.Callers(i)) dirty.Add(c);
+                    if (graph.SelfLoop(i) && runs[i] <= 24 && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
+                    foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && runs[c] <= 24 && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
                 }
             }
             SolveParamProv(methods);
@@ -518,7 +555,8 @@ public sealed partial class OwnerFacts
         foreach (var f in _flows.Values) storeCount += f.Stores.Count;
         Stats = (clock.ElapsedMilliseconds, GC.GetAllocatedBytesForCurrentThread() - bytes0, bodies.Count, flowsMade, iterations, _sharedWhy.Length, sharedCount,
             storeCount, System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20);
-        foreach (var (m, b) in bodies) _heldBodies[m] = b;
+        // (a held body no run made a flow of still gets its local part, for the queries after the solve)
+        foreach (var (m, b) in bodies) LocalOf(m, b);
         _flows.Clear();
         _flows.TrimExcess();
         if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
@@ -526,7 +564,7 @@ public sealed partial class OwnerFacts
 
     /// <summary>The members of a component in the order a depth-first walk over its calls finishes them (callees before their
     /// callers where the cycle allows), so a worklist taken in that order settles in few runs.</summary>
-    static void RankCallees(int[] comp, List<int>[] succ, int[] inComp, int tag, int[] rank)
+    static void RankCallees(int[] comp, CallGraph graph, int[] inComp, int tag, int[] rank)
     {
         int next = 0;
         var seen = new HashSet<int>();
@@ -538,12 +576,18 @@ public sealed partial class OwnerFacts
             while (stack.Count > 0)
             {
                 var (v, e) = stack.Pop();
-                var l = succ[v];
-                while (e < l.Count && (inComp[l[e]] != tag || seen.Contains(l[e]))) e++;
-                if (e < l.Count) { stack.Push((v, e + 1)); seen.Add(l[e]); stack.Push((l[e], 0)); }
+                var l = graph.Callees(v);
+                while (e < l.Length && (inComp[l[e]] != tag || seen.Contains(l[e]))) e++;
+                if (e < l.Length) { stack.Push((v, e + 1)); seen.Add(l[e]); stack.Push((l[e], 0)); }
                 else rank[v] = next++;
             }
         }
+    }
+
+    static bool AnyDirty(int[] comp, HashSet<int> dirty)
+    {
+        foreach (int i in comp) if (dirty.Contains(i)) return true;
+        return false;
     }
 
     static bool SameResult(MethodOwners a, MethodOwners b) => a.ResultIsolated == b.ResultIsolated &&
@@ -929,7 +973,6 @@ public sealed partial class ProgramSolution
     }
     internal static TypeDesc? OwnersArrayDataReference(MethodDesc m) => IsArrayDataReference(m);
     internal string? OwnersRawStores(MethodDesc m) => RawStoresOf(m);
-    internal static List<int[]> OwnersComponents(List<int>[] succ) => Components(succ);
 }
 
 /// <summary>A heap store the flow saw: the keys written (a struct's inner keys for a struct value), the container in
@@ -947,6 +990,8 @@ internal sealed class BodyFlow
 {
     readonly OwnerFacts F;
     readonly ProgramSolution S;
+    /// <summary>The body's local part (FlowLocal), shared by every flow of the body.</summary>
+    internal readonly FlowLocal L;
     public readonly MethodDesc M;
     public readonly Body B;
     readonly bool _held, _solving, _wide;
@@ -957,16 +1002,16 @@ internal sealed class BodyFlow
     readonly bool[] _done;
     readonly int[] _uf;
     /// <summary>Per node: the base path its own path was made from (a step's container), so a pass makes no new path when the
-    /// base is the same object; its own Val path, made once; the call's targets, worked out once.</summary>
+    /// base is the same object. Its own Val path and a call's targets are the local part's, made once per body.</summary>
     readonly AccessPath?[] _pathBase;
     readonly AccessPath?[] _own;
     readonly MethodDesc[]?[] _targets;
     readonly bool[] _targetsDone;
     readonly int[] _pos;
-    readonly Dictionary<int, List<Node>> _varStores = new();
-    readonly HashSet<int> _addressedVars = new();
-    readonly Dictionary<Node, Node> _takes = new();
-    readonly List<Node> _rets = [];
+    readonly Dictionary<int, List<Node>> _varStores;
+    readonly HashSet<int> _addressedVars;
+    readonly Dictionary<Node, Node> _takes;
+    readonly List<Node> _rets;
     // (the body's writes: slots, until past Writes' cap of 64 they fall to their keys, each a wild-container entry)
     readonly HashSet<SlotRef> _writes = [];
     HashSet<int>? _writeKeys;
@@ -985,34 +1030,32 @@ internal sealed class BodyFlow
     public readonly List<PassEv> Passes = [];
     public readonly List<(int Key, Node Site)> DoubleStores = [];
     public readonly List<(int Key, Node Site)> Copies = [];
-    public readonly List<int> TakeKeys = [];
+    /// <summary>The keys of the body's takes (the local part's).</summary>
+    public List<int> TakeKeys => L.TakeKeys;
     /// <summary>Per class root: the store events of its values (a heap store, or a pass to a parameter the callee may store).</summary>
     readonly Dictionary<int, List<(Node Site, IdSet Keys, bool Unknown)>> _events = new();
-    readonly Dictionary<Block, HashSet<Block>> _reach = new();
+    readonly Dictionary<Block, HashSet<Block>> _reach;
 
     static readonly HashSet<int> s_none = [];
 
-    public BodyFlow(OwnerFacts f, MethodDesc m, Body body, bool held, bool solving, HashSet<int>? takesShared = null, bool wide = false)
+    /// <summary>The flow of a body over its local part (made once per body: FlowLocal), under the callees' summaries as they are now
+    /// (<paramref name="solving"/>: a covered callee with none yet is its bottom) and these take keys taken as copies. <paramref name="recycle"/>:
+    /// the flow this one replaces (the same body's, in the solve's iteration), whose per-value arrays it clears and takes over.</summary>
+    public BodyFlow(FlowLocal local, bool solving, HashSet<int>? takesShared = null, bool wide = false, BodyFlow? recycle = null)
     {
-        F = f; S = f.Solution; M = m; B = body; _held = held; _solving = solving; _wide = wide;
-        _takesShared = takesShared ?? f.FinalTakesShared ?? s_none;
-        int n = body.ValueCount;
-        foreach (var b in body.Blocks) { foreach (var x in b.Phis) n = Math.Max(n, x.Id + 1); foreach (var x in b.Code) n = Math.Max(n, x.Id + 1); }
-        _byId = new Node?[n]; _prov = new Prov[n]; _path = new AccessPath?[n]; _done = new bool[n]; _uf = new int[n];
-        _pathBase = new AccessPath?[n]; _own = new AccessPath?[n]; _targets = new MethodDesc[]?[n]; _targetsDone = new bool[n]; _pos = new int[n];
-        for (int i = 0; i < n; i++) _uf[i] = i;
-        foreach (var b in body.Blocks)
+        L = local; F = local.F; S = F.Solution; M = local.M; B = local.B; _held = local.Held; _solving = solving; _wide = wide;
+        _takesShared = takesShared ?? F.FinalTakesShared ?? s_none;
+        int n = local.N;
+        _byId = local.ById; _pos = local.Pos; _own = local.Own; _targets = local.Targets; _targetsDone = local.TargetsDone;
+        _varStores = local.VarStores; _addressedVars = local.AddressedVars; _takes = local.Takes; _rets = local.Rets; _reach = local.Reach;
+        if (recycle != null && recycle.L == local)
         {
-            foreach (var x in b.Phis) { _byId[x.Id] = x; _pos[x.Id] = -1; }
-            for (int i = 0; i < b.Code.Count; i++)
-            {
-                var x = b.Code[i];
-                _byId[x.Id] = x; _pos[x.Id] = i;
-                if (x.Op == Opc.VarSt && x.A.Length > 0) { if (!_varStores.TryGetValue((int)x.I, out var l)) _varStores[(int)x.I] = l = []; l.Add(x.A[0]); }
-                else if (x.Op == Opc.LocA) _addressedVars.Add((int)x.I);
-            }
+            // (the replaced flow's arrays, cleared: the solve's iteration makes a flow per run of a method, R4)
+            _prov = recycle._prov; _path = recycle._path; _done = recycle._done; _uf = recycle._uf; _pathBase = recycle._pathBase;
+            Array.Clear(_prov); Array.Clear(_path); Array.Clear(_done); Array.Clear(_pathBase);
         }
-        FindTakes();
+        else { _prov = new Prov[n]; _path = new AccessPath?[n]; _done = new bool[n]; _uf = new int[n]; _pathBase = new AccessPath?[n]; }
+        for (int i = 0; i < n; i++) _uf[i] = i;
         Fix();
         Classes();
         Events();
@@ -1287,12 +1330,15 @@ internal sealed class BodyFlow
             case Opc.LocA: return (IdSet.Empty, true);
             case Opc.Arg when a.Type is ByRefType:
             {
+                // (the type sets' answer for the parameter, interned once per body: the local part's)
+                if (L.AddrKeys.TryGetValue(a.Id, out var known)) return known;
+                (IdSet, bool)? r = null;
                 if (_held && S.AddrParamKeys(M, (int)a.I) is { } pk)
                 {
                     var ids = pk.Where(k => k.Kind != KeyKind.Var).Select(k => S.Keys.Intern(OwnerFacts.CanonKey(k))).Distinct().ToList();
-                    return (S.Pool.Of(ids), ids.Count == 0);
+                    r = (S.Pool.Of(ids), ids.Count == 0);
                 }
-                return null;
+                return L.AddrKeys[a.Id] = r;
             }
             // (MemoryMarshal.GetArrayDataReference<T>(T[]): the array's first element)
             case Opc.Call when a.X is MethodDesc dm && ProgramSolution.OwnersArrayDataReference(dm) is { } et:
@@ -1322,9 +1368,14 @@ internal sealed class BodyFlow
                 return AddrKeys(a.A[0], depth + 1);
             case Opc.Call when a.X is MethodDesc rm && a.Type is ByRefType && S.Covers(rm) && (CallKind)a.Sub == CallKind.Direct:
             {
-                if (S.AddrRetKeys(rm) is not { } rk) return null;
-                var ids = rk.Where(k => k.Kind != KeyKind.Var).Select(k => S.Keys.Intern(OwnerFacts.CanonKey(k))).Distinct().ToList();
-                return (S.Pool.Of(ids), ids.Count == 0);
+                if (L.AddrKeys.TryGetValue(a.Id, out var known)) return known;
+                (IdSet, bool)? r = null;
+                if (S.AddrRetKeys(rm) is { } rk)
+                {
+                    var ids = rk.Where(k => k.Kind != KeyKind.Var).Select(k => S.Keys.Intern(OwnerFacts.CanonKey(k))).Distinct().ToList();
+                    r = (S.Pool.Of(ids), ids.Count == 0);
+                }
+                return L.AddrKeys[a.Id] = r;
             }
             case Opc.Phi:
             {
@@ -1450,7 +1501,7 @@ internal sealed class BodyFlow
                     case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], MethodSummary.StoredType(n)); break;
                     case Opc.InitObj when n.A.Length > 0: AddressStore(n, n.A[0], null, n.X as TypeDesc); break;
                     case Opc.CpBlk: case Opc.InitBlk: AddWrite(AccessPath.AnyRoot, -1); break;
-                    case Opc.Ret when n.A.Length > 0 && Tracked(n.A[0]): _rets.Add(n.A[0]); break;
+                    // (the returned values are the local part's, FlowLocal.Rets)
                     case Opc.NewObj when n.X is MethodDesc ctor: NewObj(n, ctor); break;
                     case Opc.Call when n.X is MethodDesc cm: Call(n, cm); break;
                     case Opc.CallI: foreach (var a in n.A) if (Tracked(a)) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); } break;
@@ -1711,17 +1762,19 @@ internal sealed class BodyFlow
 
     // ---------------------------------------------------------------------------------------------- takes
 
-    void FindTakes()
+    /// <summary>The body's takes (FlowLocal's, once per body): each slot load with its overwrite.</summary>
+    internal static void FindTakes(OwnerFacts F, Body body, Dictionary<Node, Node> takes, List<int> takeKeys)
     {
-        foreach (var b in B.Blocks)
+        foreach (var b in body.Blocks)
             foreach (var l in b.Code)
             {
                 if (!IsSlotLoad(l)) continue;
-                if (Window(l) is { } s) { _takes[l] = s; TakeKeys.Add(LoadKey(l)); }
+                if (Window(F, l) is { } s) { takes[l] = s; takeKeys.Add(LoadKey(F, l)); }
             }
     }
 
-    int LoadKey(Node l) => l.Op == Opc.LdElem ? ElemKey(((ArrayType)l.A[0].Type!).ElementType) : FieldKey((FieldDesc)l.X!);
+    int LoadKey(Node l) => LoadKey(F, l);
+    static int LoadKey(OwnerFacts F, Node l) => l.Op == Opc.LdElem ? F.ElemKey(((ArrayType)l.A[0].Type!).ElementType) : F.FieldKey((FieldDesc)l.X!);
 
     /// <summary>A counted load of a slot: a static (no literal, no RVA data), a field of an object, an element of a reference array.</summary>
     static bool IsSlotLoad(Node n) => n.Kind == VK.Ref && n.Op switch
@@ -1829,7 +1882,7 @@ internal sealed class BodyFlow
     /// made in this body, or a read of a field of an object already dereferenced), none reads or writes the slot's key, the
     /// loaded value is not counted or released there, and the overwrite cannot throw (an element overwrite stores null).
     /// Null: no take.</summary>
-    Node? Window(Node load)
+    static Node? Window(OwnerFacts F, Node load)
     {
         var before = new List<Node>();
         var deref = new HashSet<Node>();
@@ -1847,26 +1900,24 @@ internal sealed class BodyFlow
                 return n;
             }
             before.Add(n);
-            if (!WindowOp(load, n, deref)) return null;
+            if (!WindowOp(F, load, n, deref)) return null;
         }
         return null;
     }
 
-    bool WindowOp(Node load, Node n, HashSet<Node> deref)
+    static bool WindowOp(OwnerFacts F, Node load, Node n, HashSet<Node> deref)
     {
         if (n.Op is Opc.Retain or Opc.Release) return n.Op == Opc.Retain && !(n.A.Length > 0 && n.A[0] == load);
         if (ReadsKey(load, n) || WritesKey(load, n)) return false;
         if (CannotThrow(n) && Array.IndexOf(n.A, load) < 0) return true;
         // (a store of the load into an object made here, at a field that is not the slot's key)
-        if (n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == load && n.A[0].Op == Opc.NewObj && n.X is FieldDesc f && !f.IsStatic && !KeysAlias(FieldKey(f), LoadKey(load))) return true;
+        if (n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == load && n.A[0].Op == Opc.NewObj && n.X is FieldDesc f && !f.IsStatic && !F.KeysMayAlias(F.FieldKey(f), LoadKey(F, load))) return true;
         // (a field read of the loaded value: its null check fails only when the take moved no object)
         if (n.Op == Opc.LdFld && n.A.Length == 1 && n.A[0] == load && n.Kind != VK.Struct) { deref.Add(load); return true; }
         // (a number read from a field of an object already dereferenced: no check can fail, no count is taken)
         if (n.Op == Opc.LdFld && n.Kind is not (VK.Ref or VK.Struct) && n.A.Length == 1 && n.A[0] != load && (deref.Contains(n.A[0]) || n.A[0].Op == Opc.NewObj)) return true;
         return false;
     }
-
-    bool KeysAlias(int a, int b) => F.KeysMayAlias(a, b);
 
     internal Node? TakeOverwrite(Node load) => _takes.GetValueOrDefault(load);
 
@@ -1897,7 +1948,7 @@ internal sealed class BodyFlow
                         yield return (s, new SlotRef(mine, key));
                 yield break;
             }
-            if (!WindowOp(load, s, deref)) yield break;
+            if (!WindowOp(F, load, s, deref)) yield break;
         }
     }
 
@@ -2107,4 +2158,63 @@ internal sealed class BodyFlow
         mo.Takes = F.Sorted(takes);
         return mo;
     }
+}
+
+/// <summary>The local part of a body's flow (docs/MIDDLE-END-PLAN.md ME-B.3): what BodyFlow reads of the body alone and of the frozen
+/// solve before the owners (the keys, the type sets' call targets and address keys), made once per body and shared by every flow of it:
+/// the solve's runs of its component, the take passes, the queries after the solve (HeldFlow) and a plan of the same body. What varies
+/// between flows (the callees' summaries, the take keys taken as copies, the widening) is read by the flow when it is made.
+/// <para>Its node index, the frame variables' stores and the variables whose address is taken, the returned values and the takes (each
+/// slot load with its overwrite: the window rule) are made at once, in that order, before the first flow's propagation: the keys the
+/// takes intern get the ids they got when each flow found them itself. A node's own path, a call's targets and the blocks a block
+/// reaches are filled on first use, as each flow filled them.</para></summary>
+internal sealed class FlowLocal
+{
+    internal readonly OwnerFacts F;
+    public readonly MethodDesc M;
+    public readonly Body B;
+    /// <summary>The body is the one the solve holds (the type sets' per-site facts are its node ids').</summary>
+    public readonly bool Held;
+    public readonly int N;
+    public readonly Node?[] ById;
+    public readonly int[] Pos;
+    public readonly AccessPath?[] Own;
+    public readonly MethodDesc[]?[] Targets;
+    public readonly bool[] TargetsDone;
+    public readonly Dictionary<int, List<Node>> VarStores = new();
+    public readonly HashSet<int> AddressedVars = new();
+    public readonly Dictionary<Node, Node> Takes = new();
+    public readonly List<int> TakeKeys = [];
+    public readonly List<Node> Rets = [];
+    public readonly Dictionary<Block, HashSet<Block>> Reach = new();
+    /// <summary>Per node: the keys a by-ref parameter or a direct call's by-ref result names (the type sets' answer, interned), filled on
+    /// first use.</summary>
+    public readonly Dictionary<int, (IdSet Keys, bool Frame)?> AddrKeys = new();
+
+    /// <summary>The local part;<paramref name="takes"/> false: all but the takes (they intern keys, in the solution's tables, which are
+    /// not thread-safe), which <see cref="FindTakes"/> adds after: the part that reads the body alone is made on all cores.</summary>
+    public FlowLocal(OwnerFacts f, MethodDesc m, Body body, bool held, bool takes = true)
+    {
+        F = f; M = m; B = body; Held = held;
+        int n = body.ValueCount;
+        foreach (var b in body.Blocks) { foreach (var x in b.Phis) n = Math.Max(n, x.Id + 1); foreach (var x in b.Code) n = Math.Max(n, x.Id + 1); }
+        N = n;
+        ById = new Node?[n]; Pos = new int[n]; Own = new AccessPath?[n]; Targets = new MethodDesc[]?[n]; TargetsDone = new bool[n];
+        foreach (var b in body.Blocks)
+        {
+            foreach (var x in b.Phis) { ById[x.Id] = x; Pos[x.Id] = -1; }
+            for (int i = 0; i < b.Code.Count; i++)
+            {
+                var x = b.Code[i];
+                ById[x.Id] = x; Pos[x.Id] = i;
+                if (x.Op == Opc.VarSt && x.A.Length > 0) { if (!VarStores.TryGetValue((int)x.I, out var l)) VarStores[(int)x.I] = l = []; l.Add(x.A[0]); }
+                else if (x.Op == Opc.LocA) AddressedVars.Add((int)x.I);
+                else if (x.Op == Opc.Ret && x.A.Length > 0 && BodyFlow.Tracked(x.A[0])) Rets.Add(x.A[0]);
+            }
+        }
+        if (takes) FindTakes();
+    }
+
+    /// <summary>The takes (the window rule), once.</summary>
+    public void FindTakes() => BodyFlow.FindTakes(F, B, Takes, TakeKeys);
 }

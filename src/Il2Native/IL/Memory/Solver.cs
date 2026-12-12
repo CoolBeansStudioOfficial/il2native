@@ -175,7 +175,8 @@ public sealed partial class Solver
     {
         var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound };
         // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
-        sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? (u.Body ?? (u.Il != null && u.Error == null && !u.Substituted ? Il2Native.IL.Ir.Importer.Import(u.Method, u.Il, u.Facts) : null)) : null;
+        // (a body let go is made again by the facts that specialised it, ImportedMethod.Respecialised: never a bare import)
+        sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? u.Body ?? u.Respecialised() : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
         // ExchangeDependent can run. The load has every method lowering lowers (a late setter is the compile's error, Late), so the
         // rule holds from the first solve)
@@ -218,6 +219,11 @@ public sealed partial class Solver
             }
         Il2Native.IL.Lower.PhaseLog.Mark("   released");
         sol.ReleasedSet = true;
+        // (stage 1 of the memory solve (ME-B.3): the call graph once, and each held body's local flow once, on all cores; the groups,
+        // the owners' iteration and lowering's plans of the same bodies read them, CallGraph.cs, Owners.cs FlowLocal)
+        _ = sol.CallGraph;
+        OwnerFacts.PrepareFlows(sol);
+        Il2Native.IL.Lower.PhaseLog.Mark("   flows");
         sol.SolveGroups();
         Il2Native.IL.Lower.PhaseLog.Mark("   groups");
         // (the freeze, last in the solve: every whole-program answer lowering reads, the ownership facts among them, is
@@ -848,6 +854,9 @@ public sealed partial class ProgramSolution
     /// ConcurrentDictionary GetOrAdd of a pure function of the key. The
     /// ownership facts (Memory/Owners.cs) are solved here once the type sets are; before them (round 0) they are the top
     /// and cost nothing.</summary>
+    /// <summary>The freeze is done: lowering may take the held bodies (and change them in place) from here.</summary>
+    internal bool Frozen { get; private set; }
+
     internal void Freeze()
     {
         _ = Threaded;
@@ -871,6 +880,7 @@ public sealed partial class ProgramSolution
         // shared one is needed), and F2's waves, which make it before the first wave, gave another module (the cache job's parallel mode,
         // t282)
         if (Threaded) _ = ThreadEscape;
+        Frozen = true;
     }
 
     bool _ids;
@@ -1125,34 +1135,38 @@ public sealed partial class ProgramSolution
             succ[n + k] = [];
             rel[n + k] = targets[0] < 0 ? targets[1..] : targets;
         }
-        // (the components over calls and releases together: a finalizer's releases can reach back)
-        var edges = new List<int>[total];
-        for (int i = 0; i < total; i++) { edges[i] = [.. succ[i]]; edges[i].AddRange(rel[i]); }
+        // (the readers of each node: its callers (succ) and the nodes that release into it (rel). The dependencies are calls, static
+        // constructors and release targets (a finalizer's releases can reach back): a worklist over the shared call graph's components,
+        // CallGraph.Propagate, gives their least fixed point; a release node runs in the last component of its targets)
+        var readers = new List<int>?[total];
+        void Reads(int i, int j) { (readers[j] ??= []).Add(i); }
+        for (int i = 0; i < total; i++) { foreach (int j in succ[i]) Reads(i, j); foreach (int j in rel[i]) Reads(i, j); }
+        var graph = CallGraph;
+        var nodeComp = new int[sets.Count];
+        for (int k = 0; k < sets.Count; k++) { int c = 0; foreach (int j in rel[n + k]) if (j < n) c = Math.Max(c, graph.ComponentOf[j]); nodeComp[k] = c; }
         long tGraph = clock.ElapsedMilliseconds;
-        foreach (var comp in Components(edges))
-            for (bool changed = true; changed;)
+        bool Step(int i)
+        {
+            bool changed = false;
+            var f = facts[i];
+            foreach (int j in succ[i])
             {
-                changed = false;
-                foreach (int i in comp)
-                {
-                    var f = facts[i];
-                    foreach (int j in succ[i])
-                    {
-                        var g = facts[j];
-                        var mods = Join(Join(f.Mods, g.Mods), g.ReleaseEffects);
-                        bool thr = f.MayThrow | g.MayThrow, obs = f.ObservesLifetime | g.ObservesLifetime;
-                        if (mods != f.Mods || thr != f.MayThrow || obs != f.ObservesLifetime) { f.Mods = mods; f.MayThrow = thr; f.ObservesLifetime = obs; changed = true; }
-                    }
-                    if (f.ReleaseEffects.Wild) continue;
-                    foreach (int j in rel[i])
-                    {
-                        var g = facts[j];
-                        var re = Join(Join(f.ReleaseEffects, g.Mods), g.ReleaseEffects);
-                        if (re != f.ReleaseEffects) { f.ReleaseEffects = re; changed = true; }
-                        if (re.Wild) break;
-                    }
-                }
+                var g = facts[j];
+                var mods = Join(Join(f.Mods, g.Mods), g.ReleaseEffects);
+                bool thr = f.MayThrow | g.MayThrow, obs = f.ObservesLifetime | g.ObservesLifetime;
+                if (mods != f.Mods || thr != f.MayThrow || obs != f.ObservesLifetime) { f.Mods = mods; f.MayThrow = thr; f.ObservesLifetime = obs; changed = true; }
             }
+            if (f.ReleaseEffects.Wild) return changed;
+            foreach (int j in rel[i])
+            {
+                var g = facts[j];
+                var re = Join(Join(f.ReleaseEffects, g.Mods), g.ReleaseEffects);
+                if (re != f.ReleaseEffects) { f.ReleaseEffects = re; changed = true; }
+                if (re.Wild) break;
+            }
+            return changed;
+        }
+        graph.Propagate(total, Step, i => (IEnumerable<int>?)readers[i] ?? [], i => nodeComp[i - n]);
         _rsucc = rsucc;
         _local = local;
         FactsTime = (tRelease, tGraph - tRelease, clock.ElapsedMilliseconds - tGraph, sets.Count);
@@ -1193,25 +1207,25 @@ public sealed partial class ProgramSolution
                 if (rmods[i].Wild) break;
             }
         }
-        var rgraph = new List<int>[n];
-        for (int i = 0; i < n; i++) rgraph[i] = rsucc[i].Select(e => e.Callee).Distinct().ToList();
-        foreach (var comp in Components(rgraph))
-            for (bool changed = true; changed;)
+        // (a return-path edge reads the callee's return-path Mods; one inside a try reads its solved facts, which are final: no
+        // dependency. A worklist over the shared call graph's components, CallGraph.Propagate: the least fixed point)
+        var readers = new List<int>?[n];
+        for (int i = 0; i < n; i++) foreach (var (j, full) in rsucc[i]) if (!full) (readers[j] ??= []).Add(i);
+        bool Step(int i)
+        {
+            if (rmods[i].Wild) return false;
+            bool changed = false;
+            foreach (var (j, full) in rsucc[i])
             {
-                changed = false;
-                foreach (int i in comp)
-                {
-                    if (rmods[i].Wild) continue;
-                    foreach (var (j, full) in rsucc[i])
-                    {
-                        // (a callee called inside a try: its whole Mods and release effects; else what it does on
-                        // its returning runs, its own releases there included)
-                        var x = full ? Join(Join(rmods[i], facts[j].Mods), facts[j].ReleaseEffects) : Join(rmods[i], rmods[j]);
-                        if (x != rmods[i]) { rmods[i] = x; changed = true; }
-                        if (x.Wild) break;
-                    }
-                }
+                // (a callee called inside a try: its whole Mods and release effects; else what it does on
+                // its returning runs, its own releases there included)
+                var x = full ? Join(Join(rmods[i], facts[j].Mods), facts[j].ReleaseEffects) : Join(rmods[i], rmods[j]);
+                if (x != rmods[i]) { rmods[i] = x; changed = true; }
+                if (x.Wild) break;
             }
+            return changed;
+        }
+        CallGraph.Propagate(n, Step, i => (IEnumerable<int>?)readers[i] ?? []);
         _returnMods = rmods;
     }
 
@@ -1551,45 +1565,6 @@ public sealed partial class ProgramSolution
         return DeclaredEffects(solution, c) is { Wild: false } d ? d : null;
     }
 
-    /// <summary>Tarjan's strongly connected components, each component after every component it reaches (callees
-    /// first); iterative, in id order.</summary>
-    static List<int[]> Components(List<int>[] succ)
-    {
-        int n = succ.Length, index = 0;
-        var idx = new int[n]; var low = new int[n]; var on = new bool[n];
-        Array.Fill(idx, -1);
-        var stack = new Stack<int>();
-        var result = new List<int[]>();
-        var call = new Stack<(int v, int i)>();
-        for (int root = 0; root < n; root++)
-        {
-            if (idx[root] >= 0) continue;
-            call.Push((root, 0));
-            while (call.Count > 0)
-            {
-                var (v, i) = call.Pop();
-                if (i == 0) { idx[v] = low[v] = index++; stack.Push(v); on[v] = true; }
-                if (i > 0) { int w0 = succ[v][i - 1]; if (on[w0]) low[v] = Math.Min(low[v], low[w0]); }
-                bool pushed = false;
-                for (; i < succ[v].Count; i++)
-                {
-                    int w = succ[v][i];
-                    if (idx[w] < 0) { call.Push((v, i + 1)); call.Push((w, 0)); pushed = true; break; }
-                    if (on[w]) low[v] = Math.Min(low[v], idx[w]);
-                }
-                if (pushed) continue;
-                if (low[v] == idx[v])
-                {
-                    var comp = new List<int>();
-                    int w;
-                    do { w = stack.Pop(); on[w] = false; comp.Add(w); } while (w != v);
-                    comp.Sort();
-                    result.Add(comp.ToArray());
-                }
-            }
-        }
-        return result;
-    }
 }
 
 /// <summary>What the solves of one program's compilation share (they share its type system context): whether a dependent

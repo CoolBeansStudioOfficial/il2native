@@ -91,12 +91,34 @@ public sealed class ProgramFacts : ISccpOracle
         summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, raw, s);
         facts = Sccp.Facts(raw, s);
         PL.End(PL.T.Summary, tu);
-        var final = Imported(m, il, facts is { IsEmpty: false } ? facts : null);
-        Idioms(final);
+        var final = Directed(m, il, facts);
         tu = PL.Start();
         summary.AddEdges(final, host);
         PL.End(PL.T.Summary, tu);
         return final;
+    }
+
+    /// <summary>The specialised body from the method's IL and the decisions its specialisation took (<see cref="Specialise"/>'s import, the
+    /// plugins' hooks and the idioms): the import is deterministic, so this is the body Specialise made, made again for a reader that
+    /// needs it after lowering took the kept one (ImportedMethod.TakeBody, ProgramSolution.BodyOf). Its node hashes start from the
+    /// specialised seed (<see cref="SpecialisedSeed"/>), as Specialise's caller sets it.</summary>
+    public Body Directed(MethodDesc m, MethodIL il, ImportFacts? facts)
+    {
+        var b = Imported(m, il, facts is { IsEmpty: false } ? facts : null);
+        Idioms(b);
+        return b;
+    }
+
+    /// <summary>The node-hash seed of a method's specialised body (HashSeq.Seed): the same body on any worker, and a seed apart from
+    /// the raw body's.</summary>
+    public static int SpecialisedSeed(MethodDesc m) => unchecked(m.GetHashCode() * 31 + 17);
+
+    /// <summary>The specialised body made again (<see cref="Directed"/> under the specialised seed).</summary>
+    public Body Respecialise(MethodDesc m, MethodIL il, ImportFacts? facts)
+    {
+        int seq = HashSeq.Seed(SpecialisedSeed(m));
+        try { return Directed(m, il, facts); }
+        finally { HashSeq.Restore(seq); }
     }
 
     /// <summary>This round's facts from one method's summary: what each import recorded before the phase split, in the

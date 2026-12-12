@@ -32,12 +32,18 @@ public sealed class ImportedMethod
     /// IL they give the same body again (import is deterministic), so the reach phase can let a body go and lowering
     /// import it again (IL2NATIVE_MEM_REIMPORT=1).</summary>
     public Il2Native.IL.Ir.ImportFacts? Facts;
+    /// <summary>The facts that specialised the body (Lower/Phases.cs ImportMethod): a body let go is made again by them alone
+    /// (ProgramFacts.Respecialise: the same import, hooks and idioms), so every body of a method in a compile is its raw one or this.</summary>
+    public ProgramFacts? Specialiser;
     public ImportedMethod(MethodDesc m) { Method = m; }
 
-    /// <summary>The body for lowering: the one kept, or the same one imported again from the IL and the decisions.</summary>
+    /// <summary>The specialised body made again from the IL and the decisions (null: none to make).</summary>
+    public Body? Respecialised() => Il != null && Error == null && !Substituted && Specialiser != null ? Specialiser.Respecialise(Method, Il, Facts) : null;
+
+    /// <summary>The body for lowering: the one kept, or the same one made again (Respecialised).</summary>
     public Body? TakeBody()
     {
-        var b = Body ?? (Il != null && Error == null && !Substituted ? Importer.Import(Method, Il, Facts) : null);
+        var b = Body ?? Respecialised();
         Body = null;
         return b;
     }
