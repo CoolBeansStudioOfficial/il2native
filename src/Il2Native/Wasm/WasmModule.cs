@@ -204,7 +204,7 @@ internal sealed class WasmModule
 
     /// <summary>From how many functions such a pass runs on several threads (IL2NATIVE_PARALLEL_FROM; 1 to check that a
     /// small program's module is the same either way).</summary>
-    static readonly int s_parallelFrom = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_PARALLEL_FROM"), out var pf) && pf > 0 ? pf : 4096;
+    static readonly int s_parallelFrom = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_PARALLEL_FROM"), out var pf) && pf > 0 ? pf : 256;
 
     /// <summary>Runs a pass over every function that is not an import, on several threads. Only for a pass that reads
     /// and writes the one function it is given (its body and locals), and of the others no more than what no pass
@@ -223,10 +223,11 @@ internal sealed class WasmModule
             return;
         }
         var mayThrow = Locals.MayThrow; bool threads = Locals.Threads;
-        const int Chunk = 512;
+        int workers = Math.Min(Environment.ProcessorCount, 16);
+        // (small enough that the large functions do not all fall to one worker)
+        int Chunk = Math.Clamp(n / (workers * 8), 8, 512);
         int next = 0;
         var failures = new System.Collections.Concurrent.ConcurrentDictionary<int, Exception>();
-        int workers = Math.Min(Environment.ProcessorCount, 16);
         Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, _ =>
         {
             var (m0, t0) = (Locals.MayThrow, Locals.Threads);
@@ -269,16 +270,15 @@ internal sealed class WasmModule
             Locals.Threads = UsesThreads;
             try
             {
-                foreach (var f in Functions)
+                EachFunction(f =>
                 {
-                    if (f.IsImport) continue;
                     try { Locals.Run(f); }
                     catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
                     // (the variables that hold one constant, and the branches on them, are the middle end's:
                     // Graph.ConstLocals, IL/Opt/ConstBranches.cs)
                     // (the index checks a loop's own condition has made are the middle end's: IL/Ir/BoundsFacts.cs, on
                     // the high stage, which proves an access in range before lowering writes its check)
-                }
+                });
             }
             finally { Locals.MayThrow = null; }
             Step("locals, const locals, loops");

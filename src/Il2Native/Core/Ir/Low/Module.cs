@@ -279,12 +279,15 @@ public sealed class LowModule
     /// <summary>Checks every body against the low stage's rules (Low/Verifier.cs); the problems are the build's errors.</summary>
     public void Verify(string when)
     {
-        int n = 0;
-        foreach (var f in Functions)
+        // (each function alone, on every core; the problems in the functions' order)
+        var found = new string?[Functions.Count];
+        Work.Each(found.Length, i =>
         {
-            if (f.IsImport || f.ForwardTo != null || f.Body == null) continue;
-            if (LowVerifier.Check(f, this) is { } problem && n++ < 60) ValidationProblems.Add($"invalid low code ({when}): {problem}");
-        }
+            var f = Functions[i];
+            if (!f.IsImport && f.ForwardTo == null && f.Body != null) found[i] = LowVerifier.Check(f, this);
+        });
+        int n = 0;
+        foreach (var problem in found) if (problem != null && n++ < 60) ValidationProblems.Add($"invalid low code ({when}): {problem}");
     }
 
     public static string EscapeLoneSurrogates(string s)

@@ -40,12 +40,10 @@ public static class WasmBackEnd
         bool validate = o.ValidateAlways || m.ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
         if (validate)
         {
+            var found = new string?[m.Functions.Count];
+            Work.Each(found.Length, i => { var f = m.Functions[i]; if (!f.IsImport && f.Body != null) found[i] = LowVerifier.Check(f, m); });
             int n = 0;
-            foreach (var f in m.Functions)
-            {
-                if (f.IsImport || f.Body == null) continue;
-                if (LowVerifier.Check(f, m) is { } problem && n++ < 60) output.ValidationProblems.Add("invalid low code (back end): " + problem);
-            }
+            foreach (var problem in found) if (problem != null && n++ < 60) output.ValidationProblems.Add("invalid low code (back end): " + problem);
             if (output.ValidationProblems.Count > 0) return output;
         }
         Step("verify");
@@ -92,8 +90,12 @@ internal sealed class LowTranslation
 
     public FuncType Type(LowSig s)
     {
-        if (!_types.TryGetValue(s, out var t)) _types[s] = t = new FuncType(s.Params.Select(Val).ToArray(), s.Results.Select(Val).ToArray());
-        return t;
+        // (asked from every worker that translates a body: an indirect call's type)
+        lock (_types)
+        {
+            if (!_types.TryGetValue(s, out var t)) _types[s] = t = new FuncType(s.Params.Select(Val).ToArray(), s.Results.Select(Val).ToArray());
+            return t;
+        }
     }
 
     public WasmFunction Fn(LowFunction f) =>
@@ -182,26 +184,17 @@ internal sealed class LowTranslation
         if (m.StackLo != null) w.StackLo = t.Global(m.StackLo);
         if (m.AfterOptimize is { } after) w.AfterOptimize = fns => after(fns.Where(t._back.ContainsKey).Select(f => t._back[f]));
 
-        // the bodies (on a thread of a large stack: the structuring recurses along the dominator tree)
-        Exception? failure = null;
-        var th = new Thread(() =>
+        // the bodies, each from its own low body into its own function, on every core (threads of a large stack: the
+        // structuring recurses along the dominator tree)
+        Work.Each(m.Functions.Count, i =>
         {
-            try
-            {
-                foreach (var f in m.Functions)
-                {
-                    if (f.IsImport) continue;
-                    var wf = t.Fn(f);
-                    if (f.Body != null) LowStructure.Translate(t, f, wf);
-                    else if (f.ForwardTo != null) Forwarder(wf, t.Fn(f.ForwardTo));
-                    else wf.Body.Add(new Instr { Op = Op.Unreachable, Pos = -1 });
-                }
-            }
-            catch (Exception e) { failure = e; }
+            var f = m.Functions[i];
+            if (f.IsImport) return;
+            var wf = t.Fn(f);
+            if (f.Body != null) LowStructure.Translate(t, f, wf);
+            else if (f.ForwardTo != null) Forwarder(wf, t.Fn(f.ForwardTo));
+            else wf.Body.Add(new Instr { Op = Op.Unreachable, Pos = -1 });
         }, 1 << 30);
-        th.Start();
-        th.Join();
-        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
         return t;
     }
 

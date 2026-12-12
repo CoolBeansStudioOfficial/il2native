@@ -498,7 +498,7 @@ public sealed partial class IlCompiler
         // (IL2NATIVE_DUMP_LOW=name: the low stage of the functions whose name contains it, as the back end gets it)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_DUMP_LOW") is { Length: > 0 } dl)
             foreach (var f in Module.Functions.Where(f => f.Name.Contains(dl))) Console.Error.WriteLine(LowText.Print(f));
-        if (Module.ValidateAlways) Module.Verify("before the back end");
+        // (the back end checks every body before it translates one, and its problems are thrown below)
         if (Module.ValidationProblems.Count > 0) throw new InvalidOperationException("invalid module:\n" + string.Join("\n", Module.ValidationProblems.Take(10)));
         var output = BackEnd.Compile(Module, new BackEndOptions { Optimize = optimize });
         PhaseLog.Mark($"r{_round} back end");
