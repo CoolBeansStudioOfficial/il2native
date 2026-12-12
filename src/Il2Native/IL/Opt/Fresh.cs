@@ -45,8 +45,11 @@ public static class Fresh
             }
         }
         if (grew) return changed; // (no fixpoint: leave everything as it is)
-        foreach (var f in m.Functions)
-            if (f.Body != null && f.ForwardTo == null && Rewrite(f.Body, alloc, WritesOf)) changed.Add(f);
+        // (the summaries are final: each body is rewritten from them alone, on every core)
+        var bodies = m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList();
+        var did = new bool[bodies.Count];
+        BodyKey.Each(bodies.Count, i => did[i] = Rewrite(bodies[i].Body!, alloc, WritesOf));
+        for (int i = 0; i < bodies.Count; i++) if (did[i]) changed.Add(bodies[i]);
         return changed;
     }
 

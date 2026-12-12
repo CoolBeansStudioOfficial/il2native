@@ -91,14 +91,17 @@ public static class ShareConstants
         foreach (var f in live) { if (!byCls.TryGetValue(cls[f], out var l)) byCls[cls[f]] = l = []; l.Add(f); }
         // (a group's members have the same key, not only the same hash of it: a member whose key differs from the
         // first's is left out)
-        var groups = new List<List<LowFunction>>();
-        foreach (var l in byCls.Values)
+        // (each class's keys compared on their own, on every core; the groups in the classes' order)
+        var classes = byCls.Values.Where(l => l.Count >= 2).ToList();
+        var kept = new List<LowFunction>[classes.Count];
+        BodyKey.Each(classes.Count, c =>
         {
-            if (l.Count < 2) continue;
+            var l = classes[c];
             var first = Stream(l[0], cls, mayThrow, m.PosShown, lend, symbols);
-            var g = l.Where((f, i) => i == 0 || Stream(f, cls, mayThrow, m.PosShown, lend, symbols).SequenceEqual(first)).ToList();
-            if (g.Count > 1) groups.Add(g);
-        }
+            kept[c] = l.Where((f, i) => i == 0 || Stream(f, cls, mayThrow, m.PosShown, lend, symbols).SequenceEqual(first)).ToList();
+        });
+        var groups = new List<List<LowFunction>>();
+        foreach (var g in kept) if (g.Count > 1) groups.Add(g);
         return groups;
     }
 

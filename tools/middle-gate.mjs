@@ -383,7 +383,9 @@ if (cmd === 'speed' || cmd === 'speed-save') {
     const n = +opt('--runs', name === 'f449' ? 2 : 3);
     for (const mode of ['off', 'on']) {
       const cacheDir = join(dir, 'cache-' + name);
-      const e = { IL2NATIVE_IL_PHASES: '1', ...(mode === 'off' ? { IL2NATIVE_CACHE: 'off' } : { IL2NATIVE_CACHE_DIR: cacheDir }) };
+      // (the runtime settings of the command line, src/Il2Native.Cli: the server collector and no instrumented tier; the tests'
+      // host has neither, and a compile there pauses for the collector five times as long)
+      const e = { IL2NATIVE_IL_PHASES: '1', DOTNET_gcServer: '1', DOTNET_TieredPGO: '0', ...(mode === 'off' ? { IL2NATIVE_CACHE: 'off' } : { IL2NATIVE_CACHE_DIR: cacheDir }) };
       // (cache on: one run first, to fill it)
       if (mode === 'on') { rmSync(cacheDir, { recursive: true, force: true }); timedCompile(`speed-${name}-fill`, [testsDll, 'framework', fw, src, join(dir, name + '.wasm')], join(dir, name + '.fill.log'), e); }
       let best = null;
