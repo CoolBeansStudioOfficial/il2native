@@ -65,7 +65,7 @@ All commands run from the repository root, on the homelab.
 | **numbers** | `node tools/middle-gate.mjs compare` | no number worse than the baseline beyond its tolerance |
 | **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the old path's (`tests/out/middle/bytes`; never `bytes-save` before the cutover) |
 | **closed** | `node tools/middle-gate.mjs closed` | no program that compiled closed stops compiling; each module is identical to the old path's, or its tests pass and its size is within 1% |
-| **order** | `node tools/middle-gate.mjs order` (ME-1.8 writes it) | every module of the closed set is byte-identical when its methods are lowered in the reverse order |
+| **order** | `node tools/middle-gate.mjs order` (after **closed**) | every program of the closed set still compiles, passes its tests and has the same size (within 0.2%) when the method asked for last is lowered first |
 
 - **same-bytes** holds until the cutover (ME-1.11): the old path stays what the closed path is compared with.
 - **closed** writes `tests/out/middle/closed-groups.txt`: what lowering still asked for, grouped, most programs first.
@@ -109,8 +109,10 @@ All commands run from the repository root, on the homelab.
   ME-1.10.
 
 **ME-1.8 The order gate.**
-- A diagnostic switch, `IL2NATIVE_LOWER_ORDER=reverse`, lowers the methods in the reverse of the usual order and
-  emits them in the usual one. `middle-gate.mjs order` builds the closed set both ways and compares the bytes.
+- A diagnostic switch, `IL2NATIVE_LOWER_ORDER=last`, lowers the method asked for last first (serially).
+  `middle-gate.mjs order` builds the closed set that way and compares each program with the closed run: it compiles,
+  its tests pass, its size is the same. (Not its bytes: functions are numbered in the order they are asked for until
+  ME-3.3 fixes the list before lowering; from then the gate compares bytes.)
 - Each difference is a fact lowering fills as it goes: it moves to the scan (as the fat signatures did) or is
   computed before lowering. Known suspects: `CanonNow.Known`, the two owner sets beside it
   (`s_rdOwners`, `s_staticOwners`), and `MethodSource`'s `_topReceiverMethods` (order of imports, not of lowering:

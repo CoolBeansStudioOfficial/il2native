@@ -322,5 +322,31 @@ if (cmd === 'closed') {
   process.exit(ok ? 0 : 1);
 }
 
-console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed');
+// order: the closed set again with the method asked for last lowered first (IL2NATIVE_LOWER_ORDER=last). The module's order differs, so
+// its bytes do; a program passes when it compiles, its tests pass and its size is within 0.2% of the closed run's (bytes-closed, which
+// `closed` wrote). A failure is a fact lowering fills as it goes and reads elsewhere (docs/MIDDLE-END-PLAN.md ME-1.8).
+if (cmd === 'order') {
+  const dir = join(outDir, 'bytes-order'), closed = join(outDir, 'bytes-closed');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const r = spawnSync(process.execPath, [join(root, 'tools', 'il-tests.mjs'), '--no-build', '--modes', 'shipped', ...QUICK], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...env, IL2NATIVE_CLOSED: '1', IL2NATIVE_LOWER_ORDER: 'last', IL2NATIVE_IL_TESTS_DUMP: dir } });
+  const out = (r.stdout ?? '') + (r.stderr ?? '');
+  writeFileSync(join(outDir, 'order.log'), out);
+  const failed = new Set([...out.matchAll(/== FAILED \S+ \S+ \S+ (\S+)/g)].map((m) => m[1]));
+  const baseFail = existsSync(join(outDir, 'baseline-fail.txt')) ? readFileSync(join(outDir, 'baseline-fail.txt'), 'utf8') : '';
+  const all = readdirSync(closed).filter((f) => f.endsWith('.wasm'));
+  const bad = [];
+  for (const f of all) {
+    const name = f.replace(/^[^.]*\./, '').replace(/\.wasm$/, '');
+    if (!existsSync(join(dir, f))) { bad.push(`${f}: does not compile`); continue; }
+    const a = readFileSync(join(closed, f)).length, b = readFileSync(join(dir, f)).length;
+    if (failed.has(name) && !baseFail.includes(name)) bad.push(`${f}: its tests fail`);
+    else if (Math.abs(a - b) * 500 > a) bad.push(`${f}: ${a} bytes closed, ${b} in the other order`);
+  }
+  console.log(bad.join('\n'));
+  console.log(`order: ${all.length} modules, ${bad.length} depend on the order: ${bad.length ? 'FAIL' : 'PASS'}`);
+  process.exit(bad.length ? 1 : 0);
+}
+
+console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed | order');
 process.exit(2);

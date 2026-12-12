@@ -68,9 +68,25 @@ public sealed partial class IlCompiler
         return true;
     }
 
+    /// <summary>A diagnostic (tools/middle-gate.mjs order): the method asked for last is lowered first, serially. A program must mean
+    /// the same whatever order its methods are lowered in: a difference is a fact lowering fills as it goes and reads elsewhere.</summary>
+    static readonly bool s_lowerLast = Environment.GetEnvironmentVariable("IL2NATIVE_LOWER_ORDER") == "last";
+
     /// <summary>The lowering queue drained: the serial loop, or waves (the module is the same).</summary>
     void DrainQueue()
     {
+        if (s_lowerLast)
+        {
+            var asked = new List<(MethodDesc, LowFunction)>();
+            while (_queue.Count > 0 || asked.Count > 0)
+            {
+                while (_queue.Count > 0) asked.Add(_queue.Dequeue());
+                var (m, f) = asked[^1];
+                asked.RemoveAt(asked.Count - 1);
+                CompileMethod(m, f);
+            }
+            return;
+        }
         if (!(_wavesOn ??= WavesOn()))
         {
             while (_queue.Count > 0) { var (m, f) = _queue.Dequeue(); CompileMethod(m, f); }
