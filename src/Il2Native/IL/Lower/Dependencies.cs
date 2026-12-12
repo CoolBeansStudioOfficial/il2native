@@ -520,7 +520,9 @@ public sealed partial class IlCompiler
         // Their resumes do not count against MaxResumes. Off unless IL2NATIVE_DISCOVERY_ROUNDS=1: a naive plan's lowering asks
         // for some constructions the planned one would not, and the module grows (15 of the suite's 860; f551 +7%))
         bool discoverNext = false, lastDiscovery = false, keysSettled = false;
-        int discCount = 0, scanResumes = 0;
+        int discCount = 0, scanResumes = 0, lowerings = 0;
+        // (closed path: the scan's own resumes are not lowerings; the limit is on the lowerings a compile repeats)
+        bool ResumeLeft(int resume) => s_closed ? lowerings <= MaxResumes : resume - discCount < MaxResumes;
         for (int resume = 0; ; resume++)
         {
             if (lastDiscovery) discCount++;
@@ -547,7 +549,7 @@ public sealed partial class IlCompiler
             c._externalSeeds = [];
             foreach (var (_, to, why) in r.LiveEdges)
                 if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
-            c._resumeLeft = resume - discCount < MaxResumes;
+            c._resumeLeft = ResumeLeft(resume);
             c.Discovery = discovery;
             // (a discovery round's solve is light (no site tokens, groups, freeze or signatures) once a full solve found every plan key
             // marked: the plan keys' resume stays where the full rounds have it)
@@ -580,6 +582,7 @@ public sealed partial class IlCompiler
                     if (e.NodeCount != marked) continue;
                 }
                 c._main = c.LowerPhase(entry);
+                lowerings++;
                 // (a type the engine took as preinitialized that lowering's checks refused (Lower/Preinit/Emit.cs: a cycle-capable
                 // object, a written reference static) keeps its constructor, which writes its statics: the engine resumes from the
                 // constructors, so that no fact reads them as unwritten defaults (c205: Array.Empty<Node>() lowered as null).
@@ -588,7 +591,7 @@ public sealed partial class IlCompiler
                 // more only to find those again: f110 lowered three times, now twice.)
                 int mergedMarked = e.NodeCount;
                 string? mergedWhy = null;
-                if (resume - discCount < MaxResumes && RefusedCctors(x, r) is { Count: > 0 } refused)
+                if (ResumeLeft(resume) && RefusedCctors(x, r) is { Count: > 0 } refused)
                 {
                     foreach (var cc in refused) e.Root(new MethodNode(cc), "lowering: preinit refused");
                     mergedWhy = $"preinit refused: {refused.Count} types";
@@ -630,15 +633,18 @@ public sealed partial class IlCompiler
                         System.IO.File.AppendAllLines(closedFile, asks.Select(a => $"{Program(entry)}\t0\t{a}".Replace('\n', ' ')));
                     int closedCount = asks.Count + c.FlowMisses.Count;
                     foreach (var (n0, by, what, primary) in c.FlowMisses) if (primary && asks.Count < 20) asks.Add($"{n0.GetType().Name}	{what}	{by}	{n0}");
-                    if (closedCount > 0) throw new InvalidOperationException($"closed world: lowering asked for {closedCount} things the scan did not mark:\n" + string.Join("\n", asks.Take(20)));
-                    goto closedEmit;
+                    // (IL2NATIVE_CLOSED=strict: an ask is the compile's error. Otherwise the engine resumes from the asks below, as the old
+                    // path does, and the program is lowered again: each ask left is a lowering to remove, not a program that fails)
+                    if (closedCount == 0) goto closedEmit;
+                    if (s_closedStrict) throw new InvalidOperationException($"closed world: lowering asked for {closedCount} things the scan did not mark:\n" + string.Join("\n", asks.Take(20)));
+                    if (trace) Report($"lowering {lowerings} asked for {closedCount} things the scan did not mark");
                 }
                 var helpers = new List<MethodDesc>();
                 var helperSeen = new HashSet<MethodDesc>();
                 foreach (var (mn0, _, _, _) in c.FlowMisses)
                     if (mn0 is RuntimeHelperNode { Helper: var hm } && helperSeen.Add(hm)) helpers.Add(hm);
                 helpers.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
-                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && resume - discCount < MaxResumes)
+                if ((c.BoxFromIdSeeds != null || univMade.Count > 0 || helpers.Count > 0) && ResumeLeft(resume))
                 {
                     var boxSeeds = c.BoxFromIdSeeds ?? [];
                     int marked = e.NodeCount;
@@ -681,7 +687,7 @@ public sealed partial class IlCompiler
                 }
                 // (lowering imported late what no node declared (a miss, which the check reports): the engine resumes from it, so
                 // that its solve covers it, unless no more resumes are left)
-                if (c._solver?.NeedsAnotherRound == true && resume - discCount < MaxResumes)
+                if (c._solver?.NeedsAnotherRound == true && ResumeLeft(resume))
                 {
                     int marked = e.NodeCount;
                     foreach (var m in c._solver.LateMethods) e.Root(new MethodNode(m), "lowering: late import");
@@ -724,7 +730,8 @@ public sealed partial class IlCompiler
     /// (5: with the console text rule, object[] is cycle-capable in reflection-heavy programs, and their preinit refusals come in waves:
     /// f503 took plan, refused+boxes, boxes, refused again (63 types), then needed a last one for its late imports)
     /// <summary>IL2NATIVE_CLOSED=1 (a migration switch, removed by ME-1.6): the closed path.</summary>
-    static readonly bool s_closed = Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "1";
+    static readonly bool s_closedStrict = Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "strict";
+    static readonly bool s_closed = s_closedStrict || Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "1";
     /// <summary>Whether this compile is the closed path (ShapeFacet's declarations that the old path must not see).</summary>
     internal static bool ClosedPath => s_closed;
     const int MaxResumes = 5;
