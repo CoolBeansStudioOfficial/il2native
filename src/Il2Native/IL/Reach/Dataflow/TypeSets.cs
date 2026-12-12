@@ -40,32 +40,30 @@ public static class DispatchFacts
     /// <summary>Bottom: something dispatches the slot with arguments its 's' cells do not hold.</summary>
     public static Cell Unknown(MethodDesc slot) => new('v', slot);
 
-    /// <summary>A method's dispatches, as contributions (MethodSource.Method calls it with the import's facts): each
+    /// <summary>A method's dispatches, as contributions (MethodSource.Method calls it with its evaluation's, Skeleton.cs): each
     /// recorded call's arguments into the slot's cells; Unknown for a slot this body also dispatches otherwise (a
-    /// ldvirtftn, or more calls of it than were recorded). A primitive's receiver comes only from this processing's final
-    /// body: each recorded receiver is contributed, and a call with none recorded is unknown only if the final body makes it
-    /// in code that runs (executable: MethodSource.ExecutableCalls; null, no final body, so every call counts). A call
+    /// ldvirtftn, or more calls of it than were recorded). A primitive's receiver: each recorded receiver is contributed, and a
+    /// call with none recorded is unknown (the summary's calls are the evaluation's executable ones). A call
     /// in a block that does not run yet contributes nothing, so its later receiver never rises from Bottom
     /// (test 779).</summary>
-    public static void Contribute(MethodSummary s, ImportFacts? f, IDepSink sink, Func<MethodDesc, bool>? executable = null)
+    public static void Contribute(MethodSummary s, IReadOnlyList<(MethodDesc Slot, Val[] Args)> sites, IReadOnlyList<(MethodDesc Method, Val Value)>? receivers, IDepSink sink)
     {
         var recorded = new Dictionary<MethodDesc, int>();
-        if (f != null)
-            foreach (var (slot, args) in f.Sites)
+        foreach (var (slot, args) in sites)
             {
                 recorded[slot] = recorded.GetValueOrDefault(slot) + 1;
                 for (int i = 1; i < args.Length; i++) sink.Contribute(Arg(slot, i), args[i]);
             }
         // (the values behind primitive receivers: Sccp.IsPrimitiveMethod; every direct call of one is recorded, Bottom when unknown)
         var withReceiver = new HashSet<MethodDesc>();
-        if (f != null) foreach (var (pm, v) in f.Receivers)
+        if (receivers != null) foreach (var (pm, v) in receivers)
         {
             withReceiver.Add(pm);
             sink.Contribute(new Cell('a', pm, -1), v);
             if (Sccp.Trace) Console.Error.WriteLine($"values: {pm} receiver in {s.Method}: {v}");
         }
         // (a primitive's method this body calls in code that runs with no receiver recorded, or takes the address of: unknown)
-        foreach (var c in s.Calls) if (!withReceiver.Contains(c) && (executable == null || executable(c))) UnknownReceiver(c, sink);
+        foreach (var c in s.Calls) if (!withReceiver.Contains(c)) UnknownReceiver(c, sink);
         foreach (var c in s.FunctionPointers) UnknownReceiver(c, sink);
         var calls = new Dictionary<MethodDesc, int>();
         foreach (var (slot, _, node) in s.SlotCalls)

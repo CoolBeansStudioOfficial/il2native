@@ -9,13 +9,13 @@ using Il2Native.IL.Memory;
 using Internal.TypeSystem;
 using PL = Il2Native.IL.Lower.PhaseLog;
 
-// The dependency source over today's imports and method summaries: the program
+// The dependency source over the kept raw bodies and their evaluations (Skeleton.cs): the program
 // reached from its roots by the engine, with the facts as cells in the same fixed point.
-// - MethodNode: the method's import (IL, SCCP, the import with its decisions) reads the facts through RoundFacts,
-//   which reads the engine's cells through the node's view: each read recorded, so that the import is made
-//   again when what it read descends. Its dependencies are the calls whose blocks are executable under what it read, the
-//   slots it calls, the types it makes and the static constructors it may start; its contributions are what
-//   ProgramFacts.Merge records in a round: each call's arguments, each field store, each static written, its return, the
+// - MethodNode: one evaluation of the method's kept raw body (imported once, ME-B.1): its constant propagation reads the facts through
+//   RoundFacts, which reads the engine's cells through the node's view: each read recorded, so that the method is evaluated again when
+//   what it read descends. Its dependencies are the skeleton's calls whose blocks are executable under what it read (with the site rules:
+//   what the import directed by those facts would make), the slots it calls, the types it makes and the static constructors it may start;
+//   its contributions are each call's arguments, each field store, each static written, its return, the
 //   types Unsafe.As reinterprets, and Bottom for the arguments of what it reaches other than by a call it saw.
 // - ConstructedNode: the type is added to the constructed set ('x' all) and to the set under each of its bases and
 //   interfaces ('c'); its finalizer.
@@ -28,8 +28,8 @@ using PL = Il2Native.IL.Lower.PhaseLog;
 // - GvmUseNode: an instantiated generic virtual slot's use, resolved as a SlotUseNode over the instantiated slot (piece
 //   reflect's source may add more, into the same 'i' cell).
 // Every source that handles a node runs for it (Engine); the other pieces add to a method's processing through
-// IImportFacet (Facets, after the import). A helper a fact-guarded rule (the idioms) put in place of a call is declared
-// through IDepSink.Replacement (FactGuarded). Lowering is still fed by the rounds (piece needs makes the switch).
+// IImportFacet (Facets, after each evaluation). A helper a fact-guarded rule (the idioms, the format lowering) puts in place of a call
+// is declared through IDepSink.Replacement (Evaluation.Introduced). Lowering is still fed by the rounds (piece needs makes the switch).
 // il2native's code.
 namespace Il2Native.IL.Reach.Dataflow;
 
@@ -42,6 +42,11 @@ public interface IDataflowHost : IReachHost
     PreinitStatics? Preinit(MetadataType t);
     /// <summary>The methods code outside the program calls: the entry, the exports, the plugins' and the state exports.</summary>
     IEnumerable<MethodDesc> Roots(MethodDesc? entry);
+    /// <summary>The method's kept raw body (ME-B.1: imported once per compile with no facts, KeptBodies); null: lowering makes its
+    /// function without IL (an array's method, a delegate's Invoke, an import, a P/Invoke), nothing to import.</summary>
+    KeptBody? Kept(MethodDesc m);
+    /// <summary>The compile's kept raw bodies (shared by the engine's host and the compiler that solves and lowers).</summary>
+    KeptBodies KeptBodies { get; }
 }
 
 /// <summary>A static constructor run at compile time: each static's value as a fact (null: not one), whether a reference
@@ -57,28 +62,28 @@ public sealed record PreinitStatics(
 public sealed class MethodSource : IDependencySource, ISummarySource
 {
     /// <summary>Closed path: the dispatches a final body makes on a receiver its constant propagation has Top (no slot use declared for them,
-    /// ExecutableCalls), each a TopReceiverSlot; the site's own cell, Cell('x', the site), is the meet of its receiver's values over the imports.</summary>
+    /// Evaluation.Dispatches), each a TopReceiverSlot; the site's own cell, Cell('x', the site), is the meet of its receiver's values over the imports.</summary>
     public static readonly Cell TopReceiverSlots = new('x', "top receiver slots");
     /// (a method's sites once listed stay listed by its later imports, in the order found: what a node declares only grows, the check's rule)
     readonly ConcurrentDictionary<MethodDesc, List<TopReceiverSlot>> _topReceiverMethods = new();
-
-    /// <summary>A dispatch whose receiver is Top has no receiver yet, so it cannot run yet: no slot use (ExecutableCalls).</summary>
-    static bool ReceiverTop(Node n, Sccp sccp) => n.Op == Opc.Call && n.A.Length > 0 && sccp.Operand(n, 0).State == Val.S.Top;
 
     /// <summary>The node a slot's use is: an instantiated generic virtual slot's GvmUseNode, else its SlotUseNode.</summary>
     public static DepNode SlotUse(MethodDesc slot) => slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot);
 
     internal static readonly Cell AllConstructed = new('x', "all");
     readonly IDataflowHost _host;
+    /// <summary>The compiler the source runs for (its kept raw bodies: the counts' report, Engine.cs).</summary>
+    internal IDataflowHost Host => _host;
     readonly RoundFacts _view;
     readonly ConcurrentDictionary<MethodDesc, MethodSummary> _summaries = new();
     readonly IReadOnlyList<MethodDesc> _roots;
-    public int Imports, Hits;
-    /// <summary>ME-P (IL2NATIVE_EVALUATIONS): the imports made of each method.</summary>
-    internal readonly ConcurrentDictionary<MethodDesc, int> ImportsOf = new();
-    static readonly bool s_countImports = Environment.GetEnvironmentVariable("IL2NATIVE_EVALUATIONS") is { Length: > 0 };
+    /// <summary>The evaluations made (one constant propagation over a kept raw body each, Skeleton.cs).</summary>
+    public int Evaluations;
+    /// <summary>ME-P (IL2NATIVE_EVALUATIONS): the evaluations made of each method.</summary>
+    internal readonly ConcurrentDictionary<MethodDesc, int> EvaluationsOf = new();
+    static readonly bool s_countEvaluations = Environment.GetEnvironmentVariable("IL2NATIVE_EVALUATIONS") is { Length: > 0 };
     /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, generics), called after
-    /// the import on its thread, before the body is dropped.</summary>
+    /// each evaluation on its thread.</summary>
     public readonly List<IImportFacet> Facets = [];
 
     public MethodSource(IDataflowHost host, IReadOnlyList<MethodDesc> roots)
@@ -133,78 +138,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         for (int i = 0; i < n; i++) sink.Contribute(new Cell('a', m, i), Val.Bottom);
     }
 
-    /// <summary>Which of the final body's calls (MethodSummary.Calls) lie in a block its constant propagation found executable:
-    /// the first import's, when the final body is the first (no facts to import it again with), else the final body solved
-    /// under the facts as they stand. A call no node of an executable block names is out, whether its nodes lie in blocks found
-    /// not executable or the final body has none (an earlier import put it there); Generics.New's constructor, which no node
-    /// names, is added where its Generics.New call is. Meets: each executable direct call's and constructor call's argument values under
-    /// that propagation, in node order (what MethodSummary.ArgMeets records of the first body, here of the final one:
-    /// a call's arguments come from the body the call is in).</summary>
-    /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
-    /// Constructs: the same for the types a newobj, newarr or box makes. Initializes: the same for MethodSummary.Initializes. Statics: the same for the static fields
-    /// read, written or addressed (StaticsRead, StaticsWritten).
-    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first, List<(MethodDesc Slot, int Arg, Val Receiver)>? dispatches = null)
-    {
-        var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
-        var exec = new HashSet<Block>(sccp.ExecutableBlocks);
-        var owner = body.Method.OwningType;
-        HashSet<MethodDesc> calls = [], slots = [];
-        HashSet<TypeDesc> made = [], inits = [];
-        HashSet<FieldDesc> statics = [];
-        var meets = new List<(MethodDesc, Val[])>();
-        // (what MethodSummary.Edges records, block by block, kept only for the executable blocks: declared means "the final
-        // body makes it in executable code", and absent counts as unexecutable.)
-        foreach (var b in body.Blocks)
-        {
-            if (!exec.Contains(b)) continue;
-            foreach (var n in b.Code)
-            {
-                switch (n.Op)
-                {
-                    case Opc.NewObj when n.X is MethodDesc nm:
-                        made.Add(nm.OwningType);
-                        if (nm.OwningType is MetadataType { IsBeforeFieldInit: false } ct && !ct.IsString) inits.Add(ct);
-                        break;
-                    case Opc.NewArr when n.Type is ArrayType at: made.Add(at); break;
-                    case Opc.Box when n.X is TypeDesc bt: made.Add(bt.IsNullable ? bt.Instantiation[0] : bt); break;
-                    case Opc.LdSFld or Opc.LdSFldA or Opc.StSFld when n.X is FieldDesc sf:
-                        statics.Add(sf);
-                        if (sf.OwningType != owner) inits.Add(sf.OwningType);
-                        break;
-                }
-                if (n.X is not MethodDesc md) continue;
-                calls.Add(md);
-                if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) calls.Add(_host.ConstructorTarget(md));
-                // (a dispatch whose receiver is Top has no receiver yet, so it cannot run yet: no slot use. Once the receiver has a value the
-                // call is a dispatch, or a direct call when the value is of one exact class (ProgramFacts.Devirtualize): either way the edges
-                // only grow, Top to a direct call to a dispatch, so the source stays monotone)
-                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
-                {
-                    if (!ReceiverTop(n, sccp)) slots.Add(md);
-                    // (each dispatch on an argument of the method, with its receiver as this import sees it: TopReceiverSlots, the closed path)
-                    if (dispatches != null && n.Op == Opc.Call && n.A.Length > 0 && n.A[0] is { Op: Opc.Arg } ra) dispatches.Add((md, (int)ra.I, sccp.Operand(n, 0)));
-                }
-                if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct)
-                {
-                    // (Generics.New<T..>("Name`n"): no node names the constructor it calls, MethodSummary.NewByName)
-                    if (MethodSummary.NewByName(md, n) is { } byName) { calls.Add(byName); made.Add(byName.OwningType); }
-                    if (!md.IsStaticConstructor && (md.Signature.IsStatic || md.IsConstructor || md.OwningType.IsValueType) && md.OwningType is MetadataType { IsBeforeFieldInit: false } it) inits.Add(it);
-                    var ops = new Val[n.A.Length];
-                    for (int i = 0; i < ops.Length; i++) ops[i] = sccp.Operand(n, i);
-                    meets.Add((md, ops));
-                }
-                else if (n.Op == Opc.NewObj)
-                {
-                    var ops = new Val[n.A.Length + 1];
-                    ops[0] = Val.NonNull;
-                    for (int i = 0; i < n.A.Length; i++) ops[i + 1] = sccp.Operand(n, i);
-                    meets.Add((md, ops));
-                }
-            }
-        }
-        return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
-    }
-
     /// <summary>An edge of this source to a method that the IR shows (the solve's call graph has it): a call of a summary (Calls), a
     /// constructed type's edges, a slot's implementation, a type's initializer, the object marks' hooks. Every other reason (roots,
     /// replacements, reflection, lowering's needs, the native servers, preinit) is a caller the solve doesn't see: LoadPhase
@@ -235,117 +168,89 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // unreachable. IL2NATIVE_NO_THUNK_ARGS=1: not)
         if (!s_noThunkArgs && m is Il2Native.IL.Lower.ReflectionThunk) Unknown(m, sink);
         // (an instance method runs only on an object: while no way in has passed a receiver (`this` Top) its body cannot run, so
-        // it is not imported; it is once the cell descends. A call on null passes Null and imports.
+        // it is not evaluated; it is once the cell descends. A call on null passes Null and evaluates.
         // Lowering lowers such a method as a trap, Result.NoReceiver.)
         if (NoReceiver(m, facts)) return;
-        System.Threading.Interlocked.Increment(ref Imports);
-        if (s_countImports) ImportsOf.AddOrUpdate(m, 1, static (_, n) => n + 1);
-        IReadOnlyCollection<MethodDesc> introduced;
-        IReadOnlyList<(MethodDesc Call, bool Slot)> replacedCalls;
-        ImportedMethod? imported;
-        ProgramFacts.TakeFirstSolve();
-        FactGuarded.Begin();
-        try { imported = _host.Import(m); }
-        finally { introduced = FactGuarded.End(); replacedCalls = FactGuarded.EndReplaced(); }
-        var first = ProgramFacts.TakeFirstSolve();
-        // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
-        if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        // (the kept raw body, imported once (ME-B.1); not one: no IL, a substitution or a failed import, so no return fact, and callers
+        // do not wait on a Top return forever)
+        if (_host.Kept(m) is not { } kept || kept.SkeletonOf(_host) is not { } sk) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        System.Threading.Interlocked.Increment(ref Evaluations);
+        if (s_countEvaluations) EvaluationsOf.AddOrUpdate(m, 1, static (_, n) => n + 1);
+        // (one evaluation: the constant propagation over the raw body under the facts as they stand, and the skeleton in the blocks it found
+        // executable with the site rules: what the import directed by these facts would make, without making it (ME-B.2))
+        var ev = Evaluation.Run(m, sk, _host.ProgramFacts, _view);
+        var s = ev.Summary;
         long tf = PL.Start();
-        foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
+        foreach (var f in Facets) f.Imported(m, ev, s, facts, sink);
         PL.End(PL.T.Facets, tf);
-        // (the calls a fact-guarded rule replaced: kept on the summary, which a cache hit gives back without the rule running)
-        foreach (var (x, slot) in replacedCalls)
-        {
-            if (!s.ReplacedCalls.Contains(x)) s.ReplacedCalls.Add(x);
-            if (slot && !s.ReplacedSlots.Contains(x)) s.ReplacedSlots.Add(x);
-        }
-        Func<MethodDesc, bool>? executable = null, executableSlot = null;
-        Func<TypeDesc, bool>? executableMade = null, executableInit = null;
-        Func<FieldDesc, bool>? executableStatic = null;
-        var meets = s.ArgMeets;
-        var dispatches = new List<(MethodDesc Slot, int Arg, Val Receiver)>();
-        long te = PL.Start();
-        if (u.Body != null) { (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first, dispatches); PL.End(PL.T.ExecCalls, te); }
         // (a dispatch on an argument whose receiver is Top here (the argument's value narrowed by the types constructed under
         // its class: none) declares no slot use, yet lowering lowers the call as a dispatch all the same and asks for the slot's use
-        // (DispatchFor). Each such site is listed (TopReceiverSlots), and its receiver's value is the site's cell: the meet over the imports,
-        // so Top at the fixed point means Top in the final body, where the engine's step at the fixed point declares the use (Lower/Dependencies.cs FixedPointSteps))
+        // (DispatchFor). Each such site is listed (TopReceiverSlots), and its receiver's value is the site's cell: the meet over the evaluations,
+        // so Top at the fixed point means Top in the specialised body, where the engine's step at the fixed point declares the use (Lower/Dependencies.cs FixedPointSteps))
         {
-            foreach (var (slot, arg, rv) in dispatches)
+            foreach (var (slot, arg, rv) in ev.Dispatches)
                 if (rv.State == Val.S.Top)
                 {
                     var listed = _topReceiverMethods.GetOrAdd(m, _ => []);
                     var site = new TopReceiverSlot(m, slot, arg);
-                    if (!listed.Contains(site)) listed.Add(site);
+                    lock (listed) if (!listed.Contains(site)) listed.Add(site);
                 }
             if (_topReceiverMethods.TryGetValue(m, out var sites))
             {
-                // (a listed site this import's body no longer has (its call pruned): its cell is given a value, so the scan declares no use for it)
-                foreach (var site in sites)
+                // (a listed site this evaluation no longer has (its block not executable, or its call made direct): its cell is given a value, so the scan declares no use for it)
+                List<TopReceiverSlot> copy;
+                lock (sites) copy = [.. sites];
+                foreach (var site in copy)
                 {
                     sink.Add(TopReceiverSlots, site);
                     bool present = false;
-                    foreach (var (slot, arg, _) in dispatches) if (slot == site.Slot && arg == site.Arg) { present = true; break; }
+                    foreach (var (slot, arg, _) in ev.Dispatches) if (slot == site.Slot && arg == site.Arg) { present = true; break; }
                     if (!present) sink.Contribute(new Cell('x', site), Val.Bottom);
                 }
-                foreach (var (slot, arg, rv) in dispatches) if (rv.State != Val.S.Top) sink.Contribute(new Cell('x', new TopReceiverSlot(m, slot, arg)), rv);
+                foreach (var (slot, arg, rv) in ev.Dispatches) if (rv.State != Val.S.Top) sink.Contribute(new Cell('x', new TopReceiverSlot(m, slot, arg)), rv);
             }
         }
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>();
-        foreach (var x in meets) met.Add(x.Callee);
-        u.Body = null;
+        foreach (var x in ev.Meets) met.Add(x.Callee);
         _summaries[m] = s;
-        // (the calls of the final body, the one lowering lowers, in the blocks its constant propagation found executable,
-        // and function pointers; a call the facts introduced counts, one they removed is gone. A helper a
-        // fact-guarded rule put in place of a call is a replacement.)
+        // (the calls of the body the facts would make, in the blocks its constant propagation found executable, and function pointers. A
+        // helper a fact-guarded rule put in place of a call is a replacement (the idioms, the format lowering: ME-B.2's site rules), as is a
+        // target the facts made a dispatch call directly (Devirt): "call the facts introduced".)
         var declared = new HashSet<MethodDesc>();
-        foreach (var c in InCallOrder(introduced, s.Calls))
+        foreach (var c in ev.Introduced)
         {
-            // (a helper is declared only if the final body calls it in a block its propagation found executable: not one in an
-            // unexecutable block (00:54), nor one the final body lacks, because an import that a later one replaced, for
-            // example a block pruned by NoWay, put it in place.)
-            if (executable != null && !executable(c)) continue;
             if (!declared.Add(c)) continue;
             sink.Replacement(new MethodNode(c), "fact-guarded replacement");
-            // (a helper the final body calls in executable code has its arguments met there; one called only in code its
-            // propagation found not executable has none: unknown.)
             if (!met.Contains(c)) Unknown(c, sink);
         }
-        // (a call of the final body that the first body's executable code does not make (MethodSummary.Direct and the
-        // constructors' targets: known on a cache hit too) was introduced by the facts the import read: a devirtualized
-        // target, Concat8, a format hole. It is a replacement, as are its argument contributions.)
-        var firstCalls = new HashSet<MethodDesc>(s.Direct);
-        foreach (var d in s.Direct) if (d.IsConstructor && d.OwningType is not ArrayType) firstCalls.Add(_host.ConstructorTarget(d));
         foreach (var c in s.Calls)
         {
-            if (declared.Contains(c)) continue;
-            if (executable != null && !executable(c) && !s.FunctionPointers.Contains(c)) continue;
-            declared.Add(c);
-            if (firstCalls.Contains(c) || s.FunctionPointers.Contains(c)) sink.Static(new MethodNode(c), "call");
-            else sink.Replacement(new MethodNode(c), "call the facts introduced");
+            if (!declared.Add(c)) continue;
+            if (ev.FactCalls != null && ev.FactCalls.Contains(c)) sink.Replacement(new MethodNode(c), "call the facts introduced");
+            else sink.Static(new MethodNode(c), "call");
             if (!met.Contains(c)) Unknown(c, sink);
         }
-        foreach (var t in s.Initializes) if (executableInit == null || executableInit(t)) sink.Static(new InitNode(t), "static use");
-        foreach (var f in s.StaticsRead) if (executableStatic == null || executableStatic(f)) sink.Static(new InitNode(f.OwningType), "static read");
-        foreach (var f in s.StaticsWritten) if (executableStatic == null || executableStatic(f)) sink.Static(new InitNode(f.OwningType), "static written");
-        foreach (var t in s.Constructs) if (executableMade == null || executableMade(t)) sink.Static(new ConstructedNode(t), "new");
+        foreach (var t in s.Initializes) sink.Static(new InitNode(t), "static use");
+        foreach (var f in s.StaticsRead) sink.Static(new InitNode(f.OwningType), "static read");
+        foreach (var f in s.StaticsWritten) sink.Static(new InitNode(f.OwningType), "static written");
+        foreach (var t in s.Constructs) sink.Static(new ConstructedNode(t), "new");
         foreach (var slot in s.Slots)
-            if (executableSlot == null || executableSlot(slot))
+            if (ev.SlotUses.Contains(slot))
                 sink.Static(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot), "callvirt");
         // (once a mark can be set, every destroy calls ObjectMarks.OnDestroy and a finalizable one OnFinalize: Solver.MarksReached)
         if (m.GetName() == "SetAt" && m.OwningType is MetadataType om && om.GetName() == "ObjectMarks" && om.GetNamespace() == "Il2Native.Runtime")
             foreach (var x in om.GetMethods()) if (x.GetName() is "OnDestroy" or "OnFinalize") { sink.Static(new MethodNode(x), "object marks"); Unknown(x, sink); }
 
-        // (the facts: what ProgramFacts.Merge records, as contributions to the cells; the arguments from the final body)
-        foreach (var (c, args) in meets)
+        // (the facts: what ProgramFacts.Merge records, as contributions to the cells; the arguments of the body the facts would make)
+        foreach (var (c, args) in ev.Meets)
             for (int i = 0; i < args.Length; i++) sink.Contribute(new Cell('a', c, i), args[i]);
         // (each dispatch's arguments, for the slot's implementations: DispatchFacts, values')
-        DispatchFacts.Contribute(s, u.Facts, sink, executable);
+        DispatchFacts.Contribute(s, ev.Sites, ev.Facts?.Receivers, sink);
         // (a P/Invoke the runtime serves: the server is called with the call's arguments, and its return is the call's;
         // ProgramFacts.Merge's native facts, on in the engine)
         if (_host.ProgramFacts.Native is { } native)
-            foreach (var (c, args) in meets)
+            foreach (var (c, args) in ev.Meets)
                 if (ProgramFacts.Opaque(c) && native(c) is { } nt && !ProgramFacts.Opaque(nt) && nt.Signature.Length == c.Signature.Length && nt.Signature.IsStatic == c.Signature.IsStatic)
                 {
                     sink.Static(new MethodNode(nt), "native server of " + c);
@@ -367,7 +272,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (a delegate's Invoke is runtime-implemented and never a node either (a call of it calls whatever the delegate holds):
         // its return fact is Bottom, as the rounds read a return no import gave; left Top, a caller that returns what the
         // delegate returns would fold to its other returns, MethodBaseInvoker.InvokeWithNoArgs to null)
-        // (a call a fact-guarded rule replaced: its return is Bottom, as no node may have imported it while every call was replaced;
+        // (a call a fact-guarded rule replaced: its return is Bottom, as no node may have evaluated it while every call was replaced;
         // left Top, the call that comes back once the guard fails would make the code after it not executable, a lost
         // dependency, StreamWriter.Flush's after the console idiom's _isThrowException went 0 to 0..1; IL2NATIVE_NO_REPLACED_RETURNS=1: not)
         if (!s_noReplacedReturns) foreach (var x in s.ReplacedCalls) sink.Contribute(new Cell('r', x), Val.Bottom);
@@ -402,18 +307,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     readonly List<TypeDesc> _constructed = [];
     Il2Native.IL.Lower.DispatchIndex? _index;
 
-    /// <summary>The introduced helpers in the order of the summary's calls, the ones it doesn't call last by name (a stable
-    /// sort: equal keys keep the set's order).</summary>
-    static List<MethodDesc> InCallOrder(IReadOnlyCollection<MethodDesc> introduced, List<MethodDesc> calls)
-    {
-        var keyed = new List<(int At, string Name, int Pos, MethodDesc M)>(introduced.Count);
-        foreach (var x in introduced) keyed.Add((calls.IndexOf(x) is var i and >= 0 ? i : int.MaxValue, x.ToString()!, keyed.Count, x));
-        keyed.Sort(static (a, b) => a.At != b.At ? a.At.CompareTo(b.At) : string.CompareOrdinal(a.Name, b.Name) is var c && c != 0 ? c : a.Pos.CompareTo(b.Pos));
-        var l = new List<MethodDesc>(keyed.Count);
-        foreach (var k in keyed) l.Add(k.M);
-        return l;
-    }
-
     static readonly bool s_noCanonSlots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CANON_SLOTS") == "1";
 
     /// <summary>A canonical slot's implementations on an exact type: the slot on each of its bases (interfaces, for an interface
@@ -437,8 +330,44 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         return r;
     }
 
+    /// <summary>The slot's owner casts only from the types that have it as a base or an interface (Constructed's cell 'c' of it): not a
+    /// canonical owner (CanonImpls looks at every type), not an owner with a variant parameter (an IEnumerable&lt;object&gt; from a
+    /// List&lt;string&gt;, a Func&lt;object&gt; from a Func&lt;string&gt;), not an array's generic interface (an IList&lt;object&gt; from a
+    /// string[]).</summary>
+    static bool NarrowOwner(TypeDesc owner)
+    {
+        if (owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
+        if (owner is not InstantiatedType it) return true;
+        var def = (MetadataType)it.GetTypeDefinition();
+        foreach (var p in def.Instantiation) if (p is GenericParameterDesc { Variance: not GenericVariance.None }) return false;
+        return !(def.Module == def.Context.SystemModule && def.GetNamespace() == "System.Collections.Generic"
+            && def.GetName() is "IList`1" or "ICollection`1" or "IEnumerable`1" or "IReadOnlyList`1" or "IReadOnlyCollection`1");
+    }
+
     void Slot(MethodDesc slot, IFactView facts, IDepSink sink, bool use = true)
     {
+        if (!_slots.TryGetValue(slot, out var st)) st = (0, []);
+        // (narrow wakes, ME-B.2: the types constructed under the owner, so a slot use wakes on a type that may dispatch to it only. The
+        // set only grows, in order: the next processing looks at the new types only. IL2NATIVE_NO_NARROW_SLOTS=1: every constructed type)
+        if (!s_noNarrowSlots && NarrowOwner(slot.OwningType))
+        {
+            var under = facts.Set(new Cell('c', slot.OwningType));
+            int un = under.Count;
+            if (st.UpTo < un)
+            {
+                int k = 0;
+                foreach (TypeDesc t in under)
+                {
+                    if (k++ < st.UpTo) continue;
+                    if (k > un) break;
+                    if (_host.Resolve(t, slot) is { } impl) st.Impls.Add((t, impl));
+                }
+                st = (un, st.Impls);
+                _slots[slot] = st;
+            }
+            SlotImpls(slot, st.Impls, facts, sink, use);
+            return;
+        }
         var all = facts.Set(AllConstructed);
         if (_constructed.Count < all.Count)
         {
@@ -446,7 +375,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             foreach (TypeDesc t in all) if (k++ >= skip) _constructed.Add(t);
         }
         int n = all.Count;
-        if (!_slots.TryGetValue(slot, out var st)) st = (0, []);
         if (st.UpTo < n)
         {
             _index ??= new Il2Native.IL.Lower.DispatchIndex(_host.DispatchDefs);
@@ -465,7 +393,14 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             st = (n, st.Impls);
             _slots[slot] = st;
         }
-        foreach (var (t, impl) in st.Impls)
+        SlotImpls(slot, st.Impls, facts, sink, use);
+    }
+
+    static readonly bool s_noNarrowSlots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NARROW_SLOTS") == "1";
+
+    void SlotImpls(MethodDesc slot, List<(TypeDesc Type, MethodDesc Impl)> impls, IFactView facts, IDepSink sink, bool use)
+    {
+        foreach (var (t, impl) in impls)
         {
             // (a slot set: the implementations as facts only, nothing calls them through it)
             if (!use) { sink.Add(new Cell('i', slot), impl); continue; }
@@ -533,8 +468,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(firstRoot)) if (rootSet.Add(m)) rootList.Add(m);
         foreach (var m in roots) if (rootSet.Add(m)) rootList.Add(m);
-        // (the import cache, across the imports the engine makes again: its key is the reads' answers)
-        h.ProgramFacts.Cache ??= new ImportCache();
         var src = new MethodSource(h, rootList);
         if (facets != null) src.Facets.AddRange(facets);
         var o = options ?? new EngineOptions();
@@ -555,8 +488,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 case InitNode: initNodes++; break;
             }
         foreach (var n in r.LiveNodes) if (n is MethodNode) liveMethods++;
-        var cache = h.ProgramFacts.Cache;
-        Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {constructedTypes} constructed types, {slotUses} slots, {initNodes} initializers marked; {src.Imports} imports{(cache != null ? $" ({cache.Hits} kept, {cache.Misses} made)" : "")}, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} nodes not monotone, {e.ValueRises} value rises" : "")}; {sw.ElapsedMilliseconds} ms");
+        Console.Error.WriteLine($"dataflow: {methods} methods ({liveMethods} live), {constructedTypes} constructed types, {slotUses} slots, {initNodes} initializers marked; {h.KeptBodies.RawImports} raw imports, {src.Evaluations} evaluations, {e.Processed} processed, {e.Redone} redone, {e.Cutoffs} cut off, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} nodes not monotone, {e.ValueRises} value rises" : "")}; {sw.ElapsedMilliseconds} ms");
         if (e.ViolationsOf.Count > 0) Console.Error.WriteLine("dataflow: not monotone: " + string.Join("; ", e.ViolationsOf.GetRange(0, Math.Min(20, e.ViolationsOf.Count))) + (e.ViolationsOf.Count > 20 ? "; ..." : ""));
         // (IL2NATIVE_DATAFLOW_READS=text: each marked node whose name contains text, its arguments' cells and its last reads)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_READS") is { Length: > 0 } rt)

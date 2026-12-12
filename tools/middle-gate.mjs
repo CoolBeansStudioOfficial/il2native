@@ -368,6 +368,9 @@ if (cmd === 'speed' || cmd === 'speed-save') {
       else if (n === 'signatures') { p.solve += ms; p.solves++; }
       // (ME-P's marks: the engine's runs and what leads to a resume were inside the next "reach" before; the tests' host's own steps are no phase)
       else if (n === 'engine' || n === 'engine start') p.scan += ms;
+      // (ME-B.2: the specialisation after the freeze, the live methods' kept raw bodies imported once under the final facts (ClosedPath.cs
+      // LoadPhase), is the scan's last step)
+      else if (n === 'specialise') p.scan += ms;
       // (the engine's steps at the fixed point, ME-A.4 (Engine.Run's AtFixedPoint, Lower/Dependencies.cs FixedPointSteps): part of the
       // scan, before the solve; counted apart too. The request passes and resumes they replace are gone)
       else if (n === 'fixed point step') { p.scan += ms; p.fixedPoint = (p.fixedPoint ?? 0) + ms; p.fixedPointSteps = (p.fixedPointSteps ?? 0) + 1; }

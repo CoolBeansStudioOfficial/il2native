@@ -101,24 +101,29 @@ public sealed class GenericsSource : IDependencySource
     /// compile-time set is complete for it and a filter by it is identity.</summary>
     public static bool Canonical(TypeDesc t) => t is CanonBaseType || t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
-    /// <summary>The generic part of an import: the dictionary dependencies of generic code, through source (MethodSource
-    /// declares each generic virtual call a GvmUseNode).</summary>
-    internal void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink)
+    /// <summary>The generic part of an evaluation: the dictionary dependencies of generic code, through source (MethodSource
+    /// declares each generic virtual call a GvmUseNode), over the kept raw body's blocks the evaluation found executable.</summary>
+    internal void Imported(MethodDesc m, Evaluation ev, MethodSummary s, IFactView facts, IDepSink sink)
     {
         if (_inst != null && (m.HasInstantiation || m.OwningType.HasInstantiation))
         {
             var before = t_body;
-            t_body = (m, u.Body);
+            t_body = (m, ev.Raw, ev);
             try { _inst.Dependencies(m, facts, sink); }
             finally { t_body = before; }
         }
     }
 
-    [ThreadStatic] static (MethodDesc M, Body? B) t_body;
+    [ThreadStatic] static (MethodDesc? M, Body? B, Evaluation? E) t_body;
 
-    /// <summary>For source (its InstantiationSource(Func&lt;MethodDesc, Body?&gt;)): the body the import being told made, while
-    /// IInstantiationSource.Dependencies runs for it on this thread; else the host's import of the method.</summary>
-    public static Func<MethodDesc, Body?> Bodies(IReachHost host) => m => t_body.M == m && t_body.B != null ? t_body.B : host.Import(m)?.Body;
+    /// <summary>Whether the block runs in the evaluation being told on this thread (InstantiationSource reads the body's executable blocks
+    /// only); every block outside an evaluation (lowering's own reads).</summary>
+    public static bool Executing(Body body, Block b) => t_body.E is not { } e || !ReferenceEquals(e.Raw, body) || e.Executable(b);
+
+    /// <summary>For source (its InstantiationSource(Func&lt;MethodDesc, Body?&gt;)): the kept raw body of the evaluation being told, while
+    /// IInstantiationSource.Dependencies runs for it on this thread; else the method's kept raw body (Lower/Phases.cs: a reader of a raw
+    /// body never imports it again).</summary>
+    public static Func<MethodDesc, Body?> Bodies(IDataflowHost host) => m => t_body.M == m && t_body.B != null ? t_body.B : host.Kept(m)?.Raw;
 }
 
 }

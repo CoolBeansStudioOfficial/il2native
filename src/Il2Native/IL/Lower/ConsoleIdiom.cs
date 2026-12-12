@@ -54,30 +54,51 @@ public static class ConsoleIdiom
     public static void Reset() { Applied = false; DecoderApplied = false; TextApplied = false; }
 
     /// <summary>Rewrites the encoder calls of the shape in the body, when the facts prove the encoder is the UTF-8 one.</summary>
+    /// <summary>The idioms over a body: the fact-free one (TypeNameIdiom) always (the kept raw body's: facts null), and the three
+    /// fact-guarded rules where SiteRule holds (the specialised import's, after the freeze).</summary>
     public static void Apply(Body body, RoundFacts? facts)
     {
         TypeNameIdiom.Apply(body);
         if (facts == null) return;
-        var view = new RoundFactsView(facts);
-        if (!DecoderOff) ApplyDecoder(body, view);
-        if (!TextOff) ApplyText(body, view);
-        if (Off) return;
-        Node[]? calls = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.Call && n.X is MethodDesc m && IsGetBytes(m)) calls = [.. calls ?? [], n];
-        if (calls == null) return;
-        var helper = Helper(body.Method.Context);
-        if (helper == null || !Proven(body.Method.Context, view)) return;
-        FactGuarded.Add(helper);
-        foreach (var n in calls)
+            {
+                if (SiteRule(n, facts) is not (var helper, var one)) continue;
+                if (one)
+                {
+                    // (the console's text rule: the call is the constant true)
+                    n.Op = Opc.Const; n.Kind = VK.I32; n.SType = StackType.Int32; n.Type = body.Method.Context.GetWellKnownType(WellKnownType.Int32);
+                    n.A = []; n.X = null; n.I = 1; n.Sub = 0; n.Ovf = false;
+                    TextApplied = true;
+                    continue;
+                }
+                if (DecoderWorkhorse((MethodDesc)n.X!) != null) DecoderApplied = true; else Applied = true;
+                n.X = helper;
+                n.Sub = (byte)CallKind.Direct;
+                n.Ovf = false;
+            }
+    }
+
+    /// <summary>The fact-guarded rules' decision for one call node under the facts: the helper it becomes (the encoder's GetBytes,
+    /// the decoder's workhorses), or One (Il2NativeConsole.PlainUtf8() is the constant true); null: none applies. The one function both the
+    /// specialised import (Apply) and the engine's evaluation of a kept raw body call: the constant propagation's oracle reads it as a leaf
+    /// rule (ProgramFacts.Call: the helper's return, or the constant 1, so branches fold in the same solve), and the evaluation
+    /// declares the helper in place of the call (Reach/Dataflow/Skeleton.cs). Its guards read only global cells, through the view
+    /// (each read the node's in the engine), and only go from proven to not proven as the facts descend.</summary>
+    internal static (MethodDesc? Helper, bool One)? SiteRule(Node n, RoundFacts facts)
+    {
+        if (n.Op != Opc.Call || n.X is not MethodDesc m || m.GetName() is not ("PlainUtf8" or "GetBytes" or "GetCharCountCommon" or "GetCharsCommon")) return null;
+        var ctx = m.Context;
+        if (IsPlainUtf8(m)) return !TextOff && ProvenText(ctx, new RoundFactsView(facts)) ? (null, true) : null;
+        if (DecoderWorkhorse(m) is (var name, var argc))
         {
-            FactGuarded.Replaced((MethodDesc)n.X!, (CallKind)n.Sub != CallKind.Direct);
-            n.X = helper;
-            n.Sub = (byte)CallKind.Direct;
-            n.Ovf = false;
+            if (DecoderOff || ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Utf8Decoder"u8, throwIfNotFound: false) is not MetadataType dh) return null;
+            MethodDesc? h = null;
+            foreach (var x in dh.GetMethods()) if (x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1) { h = x; break; }
+            return h != null && ProvenDecoder(ctx, new RoundFactsView(facts)) ? (h, false) : null;
         }
-        Applied = true;
+        if (IsGetBytes(m)) return !Off && Helper(ctx) is { } eh && Proven(ctx, new RoundFactsView(facts)) ? (eh, false) : null;
+        return null;
     }
 
     /// <summary>The UTF-8 decoder idiom, the same shape the other way: UTF8Encoding's byte-to-char workhorses,
@@ -89,29 +110,7 @@ public static class ConsoleIdiom
     /// every encoding constructed is of the UTF-8 family, none throws on invalid input (_isThrowException 0), and nothing
     /// sets a DecoderFallback (Encoding.set_DecoderFallback, the only way to change a read-only encoding's, on a Clone).
     /// IL2NATIVE_NO_UTF8_DECODER_IDIOM=1 turns it off.</summary>
-    static void ApplyDecoder(Body body, RoundFactsView facts)
-    {
-        Node[]? calls = null;
-        foreach (var b in body.Blocks)
-            foreach (var n in b.Code)
-                if (n.Op == Opc.Call && n.X is MethodDesc m && DecoderWorkhorse(m) != null) calls = [.. calls ?? [], n];
-        if (calls == null) return;
-        var ctx = body.Method.Context;
-        if (ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Utf8Decoder"u8, throwIfNotFound: false) is not MetadataType helper || !ProvenDecoder(ctx, facts)) return;
-        foreach (var n in calls)
-        {
-            var (name, argc) = DecoderWorkhorse((MethodDesc)n.X!)!.Value;
-            MethodDesc? h = null;
-            foreach (var x in helper.GetMethods()) if (x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1) { h = x; break; }
-            if (h == null) return;
-            FactGuarded.Add(h);
-            FactGuarded.Replaced((MethodDesc)n.X!, (CallKind)n.Sub != CallKind.Direct);
-            n.X = h;
-            n.Sub = (byte)CallKind.Direct;
-            n.Ovf = false;
-        }
-        DecoderApplied = true;
-    }
+    // (the decoder rule: SiteRule, ProvenDecoder)
 
     /// <summary>The console's text rule: <c>Il2NativeConsole.PlainUtf8()</c> (System.Console's runtime boundary,
     /// Upstream/System.Console/Boundary/EngineConsole.cs) is true when every encoding the console can be given writes as
@@ -121,31 +120,7 @@ public static class ConsoleIdiom
     /// with each lone surrogate as U+FFFD, which the boundary's writer writes as it is. The call becomes the constant
     /// true, so the constant propagation drops the stock writer's branch; unproven, the call stays (false: the stock
     /// writer). IL2NATIVE_NO_CONSOLE_TEXT=1 turns it off.</summary>
-    static void ApplyText(Body body, RoundFactsView facts)
-    {
-        Node[]? calls = null;
-        foreach (var b in body.Blocks)
-            foreach (var n in b.Code)
-                if (n.Op == Opc.Call && n.X is MethodDesc m && IsPlainUtf8(m)) calls = [.. calls ?? [], n];
-        if (calls == null) return;
-        var ctx = body.Method.Context;
-        if (!ProvenText(ctx, facts)) return;
-        var i32 = ctx.GetWellKnownType(WellKnownType.Int32);
-        foreach (var n in calls)
-        {
-            FactGuarded.Replaced((MethodDesc)n.X!, false);
-            n.Op = Opc.Const;
-            n.Kind = VK.I32;
-            n.SType = StackType.Int32;
-            n.Type = i32;
-            n.A = [];
-            n.X = null;
-            n.I = 1;
-            n.Sub = 0;
-            n.Ovf = false;
-        }
-        TextApplied = true;
-    }
+    // (the text rule: SiteRule, ProvenText)
 
     static bool IsPlainUtf8(MethodDesc m) =>
         m.GetName() == "PlainUtf8" && m.Signature is { IsStatic: true, Length: 0 } sig && sig.ReturnType.Category == TypeFlags.Boolean

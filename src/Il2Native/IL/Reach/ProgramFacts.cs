@@ -15,10 +15,6 @@ namespace Il2Native.IL.Reach;
 /// ImportFacts), so what can never run is never imported and what it calls is never reached Each import also records this round's facts for the next.</summary>
 public sealed class ProgramFacts : ISccpOracle
 {
-    /// <summary>In the engine: this thread's last first import and its constant propagation, so that
-    /// MethodSource finds the executable calls of a final body that is the first without solving it again.</summary>
-    [ThreadStatic] static (Body Body, Sccp Sccp)? t_firstSolve;
-    internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
     public readonly Substitutions Substitutions = new();
     public readonly PureCalls Pure;
     /// <summary>The round before's facts (null in the first round).</summary>
@@ -66,59 +62,40 @@ public sealed class ProgramFacts : ISccpOracle
         finally { PL.End(PL.T.Idioms, t0); }
     }
 
-    public Body Import(MethodDesc m, MethodIL il, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary? summary, out ImportFacts? facts)
+    /// <summary>A method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies): the import with no facts, the plugins' hooks, and the
+    /// idioms that read no fact (TypeNameIdiom). It reads no fact, so it is made once per compile; nothing writes it after.</summary>
+    public Body ImportRaw(MethodDesc m, MethodIL il)
     {
-        summary = null;
-        facts = null;
-        // (the round before imported it with facts that answer every read it made as these do: the same import)
-        long tc = PL.Start();
-        var cached = Cache != null && Previous != null ? Cache.Hit(m, Previous) : null;
-        if (Cache != null && Previous != null) PL.End(PL.T.ImportCache, tc);
-        if (cached is { } hit)
+        var b = Imported(m, il);
+        if (!NoIdioms)
         {
-            summary = hit.Summary; facts = hit.Facts;
-            // (the same answers as when it was kept: the same idiom decisions)
-            var kept = facts == null ? Imported(m, il) : Imported(m, il, facts);
-            Idioms(kept);
-            return kept;
+            long t0 = PL.Start();
+            try { Il2Native.IL.Lower.ConsoleIdiom.Apply(b, null); }
+            finally { PL.End(PL.T.Idioms, t0); }
         }
-        // (the view's mode is the first read: with the same answers an optimistic view (the engine's live one) and a final one
-        // (lowering's) can decide differently (no implementation yet: Top, or unknown), so a stored entry answers only a view
-        // of its mode; lowering's reuse of the engine's imports in memory (ImportCache.KeptInMemory) passes over it, as it
-        // always did. The cache job's verify: G.Pick<__Canon>'s branches.)
-        var log = Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
-        if (log != null) log.Add(('o', m, 0, Previous!.Optimistic ? "1" : "0"));
-        var body = Imported(m, il);
-        // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
-        // facts are recorded with the constant propagation's)
-        if (log != null) Previous!.SetLog(log);
-        try { Idioms(body); }
-        finally { if (log != null) Previous!.SetLog(null); }
-        if (log != null) Previous!.SetLog(log);
+        return b;
+    }
+
+    /// <summary>The specialisation after the freeze (SPEC 2.1; docs/MIDDLE-END-PLAN.md ME-B.2): the constant propagation over the kept
+    /// raw body under these facts (the final view: lowering's compiler, RoundFacts.Current a FinalView), its decisions (ImportFacts), and
+    /// the one import directed by them, with the idioms: the body lowering lowers. Its summary: the propagation's constant facts of the
+    /// raw body and the reach edges and memory facts of the specialised one (as the first and the final import gave them before). A pure
+    /// function of the method and the final facts: the solver's load makes them on all cores.</summary>
+    public Body Specialise(MethodDesc m, MethodIL il, Body raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts)
+    {
         Sccp s;
         long ts = PL.Start();
-        try { s = Sccp.Solve(body, this); }
-        finally { if (log != null) Previous!.SetLog(null); PL.End(PL.T.Sccp, ts); }
-        if (Previous != null) t_firstSolve = (body, s);
-        // (set before the second import: when it throws, the caller still records what the first one saw)
+        try { s = Sccp.Solve(raw, this); }
+        finally { PL.End(PL.T.Sccp, ts); }
         long tu = PL.Start();
-        summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, body, s);
-        facts = Sccp.Facts(body, s);
+        summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, raw, s);
+        facts = Sccp.Facts(raw, s);
         PL.End(PL.T.Summary, tu);
-        var final = body;
-        // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
-        if (facts is { IsEmpty: false })
-        {
-            final = Imported(m, il, facts);
-            if (log != null) Previous!.SetLog(log);
-            try { Idioms(final); }
-            finally { if (log != null) Previous!.SetLog(null); }
-        }
+        var final = Imported(m, il, facts is { IsEmpty: false } ? facts : null);
+        Idioms(final);
         tu = PL.Start();
         summary.AddEdges(final, host);
         PL.End(PL.T.Summary, tu);
-        tc = PL.Start();
-        if (log != null) { Cache!.Put(m, log, facts, summary); PL.End(PL.T.ImportCache, tc); }
         return final;
     }
 
@@ -239,7 +216,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The exact class of a reference the values know not null: an object of exactly that type; a Type object is a
     /// RuntimeType. Not null-or-that-type (Typed): a receiver's cell goes from null to Typed as it descends, and its dispatch
     /// would go from a slot use to a direct call, losing an edge (a source must be monotone); from Top it goes to an exact
-    /// object, then to anything, so its edges go from none (MethodSource.ExecutableCalls) to the direct call to the slot.</summary>
+    /// object, then to anything, so its edges go from none (Evaluation.Run: no slot use for a Top receiver) to the direct call to the slot.</summary>
     internal static TypeDesc? ExactClass(Val v, TypeSystemContext ctx)
     {
         if (v.State != Val.S.NonNull) return null;
@@ -308,6 +285,15 @@ public sealed class ProgramFacts : ISccpOracle
 
     public Val Call(Node call, Val[] args, out bool removable)
     {
+        // (the idioms' fact-guarded rules as leaf rules (ConsoleIdiom.SiteRule): a call the specialised import gives a helper is the helper's
+        // call, and Il2NativeConsole.PlainUtf8() is the constant true, so the branches it decides fold in this solve, as they did when the
+        // idioms rewrote the body before it)
+        if (!NoIdioms && Previous != null && Il2Native.IL.Lower.ConsoleIdiom.SiteRule(call, Previous) is (var idiomHelper, var idiomOne))
+        {
+            if (idiomOne) { removable = true; return Val.Of(1); }
+            removable = false;
+            return Opaque(idiomHelper!) ? Val.Bottom : Previous.Return(idiomHelper!);
+        }
         var v = Pure.CallValue(call, args, out removable);
         // (the live view: a pure static call's value under constant arguments is read only once the callee's own return is known. A
         // call whose arguments are constant now and not later reads the callee's return then, which is Top while the callee is not

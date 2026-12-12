@@ -22,6 +22,12 @@ public sealed partial class Importer
     public static bool ProgramTypedHole;
 
     /// <summary>Environment.FailFast(string), or null.</summary>
+    /// <summary>The report a no-way branch's trap makes first under IL2NATIVE_DATAFLOW_CHECK (NoWay): Environment.FailFast, called with
+    /// NoWayMessage; null: none. The engine's evaluation declares it where its facts have a no-way branch (Reach/Dataflow/Skeleton.cs).</summary>
+    internal static MethodDesc? NoWayReport(TypeSystemContext ctx) =>
+        s_noWayReport && ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env ? FailFastOf(env) : null;
+    internal static string NoWayMessage(MethodDesc m) => $"dataflow: no-way branch reached in {m} (IL2NATIVE_IL_DUMP shows its blocks)";
+
     static MethodDesc? FailFastOf(MetadataType env)
     {
         foreach (var x in env.GetMethods()) if (x.GetName() == "FailFast" && x.Signature.IsStatic && x.Signature.Length == 1 && x.Signature[0].IsString) return x;
@@ -37,6 +43,10 @@ public sealed partial class Importer
         for (int i = 1; i < sig.Length; i++) if (!sig[i].IsObject) return false;
         return m.OwningType is MetadataType ot && (ot.IsString || ot is Internal.TypeSystem.Ecma.EcmaType et && et.GetName() == "SR" && et.GetNamespace() == "System" && Il2Native.IL.Reach.ResourceStrings.KeysOff(et));
     }
+
+    /// <summary>The format lowering's decision (BlockImporter.PlanFormat), for the engine's evaluation of a kept raw body.</summary>
+    internal static (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts)? PlanFormat(TypeSystemContext ctx, string fmt, IReadOnlyList<Node> args, Il2Native.IL.Reach.Val[]? known, bool optimistic)
+        => BlockImporter.PlanFormat(ctx, fmt, args, known, optimistic);
 
     /// <summary>An LdStr's I when its text is an IL literal (ldstr, or string.Empty): string.Intern's pool holds it
     /// (Lower/InternTable.cs). An LdStr the importer folds (a Type's name, a resource string, string.Format) has 0: .NET makes
@@ -1552,9 +1562,8 @@ public sealed partial class Importer
             if (s_noWayReport && Ctx.SystemModule.GetType("System"u8, "Environment"u8, throwIfNotFound: false) is MetadataType env
                 && FailFastOf(env) is { } ff)
             {
-                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} (IL2NATIVE_IL_DUMP shows its blocks)"));
+                Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(NoWayMessage(I._method)));
                 Call(ff, false);
-                Il2Native.IL.Reach.Dataflow.FactGuarded.Add(ff);
             }
             Terminate(Opc.Unreachable);
         }
@@ -1573,79 +1582,17 @@ public sealed partial class Importer
             if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
             int argc = sig.Length - 1;
             var holes = new Node[argc];
-            // (a typed hole: the value type T whose ToString() the hole is, for an argument that is null or a boxed T)
-            var typed = new TypeDesc?[argc];
+            for (int i = 0; i < argc; i++) holes[i] = S[S.Count - argc + i];
             Il2Native.IL.Reach.Val[]? known = null;
             I._facts?.FormatArgs.TryGetValue(_at, out known);
-            // (inside the dataflow engine the argument values are cells still
-            // descending, read optimistically: Top (no value yet) and null are a null hole, which formats as nothing, so the
-            // lowering only gains code as a value goes Top, null, a boxed T, and is given up only at Bottom. The rounds read
-            // settled facts, as before)
-            bool optimistic = Il2Native.IL.Reach.RoundFacts.Current != null;
-            // (an argument proven null: its piece is null, the argument itself still evaluated where it is)
-            var nulled = new bool[argc];
-            bool byFacts = false;
-            for (int i = 0; i < argc; i++)
-            {
-                var a = S[S.Count - argc + i];
-                holes[i] = a;
-                if (a.Op == Opc.LdNull || a.Type is { IsString: true }) continue;
-                if (optimistic && known != null && known[i].State is Il2Native.IL.Reach.Val.S.Top || optimistic && known != null && known[i].Equals(Il2Native.IL.Reach.Val.Null))
-                {
-                    nulled[i] = true;
-                    byFacts = true;
-                    continue;
-                }
-                // (a box of T here, or the constant propagation's value of the argument: null or exactly a boxed T)
-                var t = a.Op == Opc.Box && a.X is TypeDesc bt ? bt
-                    : known != null && known[i] is { State: Il2Native.IL.Reach.Val.S.NonNull or Il2Native.IL.Reach.Val.S.Typed, Obj: null, Type: { } kt } ? kt : null;
-                if (t == null || !HoleIsToString(t)) return false;
-                if (a.Op != Opc.Box) byFacts = true;
-                typed[i] = t;
-            }
-            MethodDesc? holeOf = null;
-            if (Ctx.SystemModule.GetType("Il2Native.Runtime"u8, "FormatHole"u8, throwIfNotFound: false) is MetadataType holes0)
-                foreach (var x in holes0.GetMethods()) if (x.GetName() == "Of") { holeOf = x; break; }
+            if (PlanFormat(Ctx, fmt, holes, known, Il2Native.IL.Reach.RoundFacts.Current != null) is not { } plan) return false;
+            var (pieces, nulled, typed, concat, holeOf, byFacts) = plan;
             bool anyTyped = false;
             foreach (var t in typed) if (t != null) { anyTyped = true; break; }
-            if (holeOf == null && anyTyped) return false;
-            // the pieces: literal text, or an argument's index
-            var pieces = new List<object>();
-            var lit = new StringBuilder();
-            for (int i = 0; i < fmt.Length; i++)
-            {
-                char ch = fmt[i];
-                if (ch == '{')
-                {
-                    if (i + 1 < fmt.Length && fmt[i + 1] == '{') { lit.Append('{'); i++; continue; }
-                    int j = i + 1, idx = 0;
-                    while (j < fmt.Length && fmt[j] >= '0' && fmt[j] <= '9' && j - i <= 6) { idx = idx * 10 + (fmt[j] - '0'); j++; }
-                    if (j == i + 1 || j >= fmt.Length || fmt[j] != '}' || idx >= argc) return false;
-                    if (lit.Length > 0) { pieces.Add(lit.ToString()); lit.Clear(); }
-                    pieces.Add(idx);
-                    i = j;
-                }
-                else if (ch == '}')
-                {
-                    if (i + 1 < fmt.Length && fmt[i + 1] == '}') { lit.Append('}'); i++; continue; }
-                    return false;
-                }
-                else lit.Append(ch);
-            }
-            if (lit.Length > 0) pieces.Add(lit.ToString());
-            if (pieces.Count > 8) return false;
-            var concat = ((MetadataType)Ctx.GetWellKnownType(WellKnownType.String)).GetMethods().FirstOrDefault(x => x.GetName() == "Concat8" && x.Signature.IsStatic && x.Signature.Length == 8);
-            if (concat == null) return false;
             for (int i = 0; i < argc; i++) Pop();
             DropFolded(Pop());
             for (int i = 0; i < argc; i++) if (nulled[i]) holes[i] = Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object));
             if (anyTyped && I._method.OwningType is MetadataType { Module: var mod } && mod != Ctx.SystemModule) ProgramTypedHole = true;
-            // (a lowering that read the facts: the engine's source may lose its helpers when they descend, Reach/Dataflow FactGuarded)
-            if (byFacts)
-            {
-                Il2Native.IL.Reach.Dataflow.FactGuarded.Add(concat);
-                for (int i = 0; i < argc; i++) if (typed[i] is { } ft && pieces.Contains(i)) Il2Native.IL.Reach.Dataflow.FactGuarded.Add(Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ft)));
-            }
             // (each typed hole once, in argument order: FormatHole.Of<T>, the value's ToString() or null)
             for (int i = 0; i < argc; i++)
                 if (typed[i] is { } ht && pieces.Contains(i))
@@ -1660,6 +1607,74 @@ public sealed partial class Importer
             for (int i = pieces.Count; i < 8; i++) Push(Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object)));
             Call(concat, false);
             return true;
+        }
+
+        /// <summary>The format lowering's decision for a format call (the import's LowerFormat and the engine's evaluation of a kept raw body,
+        /// Reach/Dataflow/Skeleton.cs, both call it: what the evaluation declares is what the specialised import makes): its pieces
+        /// (literal text, or an argument's index), the arguments proven null, the typed holes (the value type T whose ToString() the hole
+        /// is, for an argument that is null or a boxed T), string.Concat8 and FormatHole.Of, and whether a fact decided it (ByFacts: the
+        /// raw import, which reads none, did not lower it); null: not lowered. args: the argument nodes after the format; known: the
+        /// constant propagation's values of them (ImportFacts.FormatArgs). Inside the dataflow engine and its final view (optimistic) the
+        /// argument values are cells still descending, read optimistically: Top (no value yet) and null are a null hole, which formats as
+        /// nothing, so the lowering only gains code as a value goes Top, null, a boxed T, and is given up only at Bottom.</summary>
+        internal static (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts)? PlanFormat(TypeSystemContext ctx, string fmt, IReadOnlyList<Node> args, Il2Native.IL.Reach.Val[]? known, bool optimistic)
+        {
+            int argc = args.Count;
+            var typed = new TypeDesc?[argc];
+            // (an argument proven null: its piece is null, the argument itself still evaluated where it is)
+            var nulled = new bool[argc];
+            bool byFacts = false;
+            for (int i = 0; i < argc; i++)
+            {
+                var a = args[i];
+                if (a.Op == Opc.LdNull || a.Type is { IsString: true }) continue;
+                if (optimistic && known != null && known[i].State is Il2Native.IL.Reach.Val.S.Top || optimistic && known != null && known[i].Equals(Il2Native.IL.Reach.Val.Null))
+                {
+                    nulled[i] = true;
+                    byFacts = true;
+                    continue;
+                }
+                // (a box of T here, or the constant propagation's value of the argument: null or exactly a boxed T)
+                var t = a.Op == Opc.Box && a.X is TypeDesc bt ? bt
+                    : known != null && known[i] is { State: Il2Native.IL.Reach.Val.S.NonNull or Il2Native.IL.Reach.Val.S.Typed, Obj: null, Type: { } kt } ? kt : null;
+                if (t == null || !HoleIsToString(t)) return null;
+                if (a.Op != Opc.Box) byFacts = true;
+                typed[i] = t;
+            }
+            MethodDesc? holeOf = null;
+            if (ctx.SystemModule.GetType("Il2Native.Runtime"u8, "FormatHole"u8, throwIfNotFound: false) is MetadataType holes0)
+                foreach (var x in holes0.GetMethods()) if (x.GetName() == "Of") { holeOf = x; break; }
+            bool anyTyped = false;
+            foreach (var t in typed) if (t != null) { anyTyped = true; break; }
+            if (holeOf == null && anyTyped) return null;
+            // the pieces: literal text, or an argument's index
+            var pieces = new List<object>();
+            var lit = new StringBuilder();
+            for (int i = 0; i < fmt.Length; i++)
+            {
+                char ch = fmt[i];
+                if (ch == '{')
+                {
+                    if (i + 1 < fmt.Length && fmt[i + 1] == '{') { lit.Append('{'); i++; continue; }
+                    int j = i + 1, idx = 0;
+                    while (j < fmt.Length && fmt[j] >= '0' && fmt[j] <= '9' && j - i <= 6) { idx = idx * 10 + (fmt[j] - '0'); j++; }
+                    if (j == i + 1 || j >= fmt.Length || fmt[j] != '}' || idx >= argc) return null;
+                    if (lit.Length > 0) { pieces.Add(lit.ToString()); lit.Clear(); }
+                    pieces.Add(idx);
+                    i = j;
+                }
+                else if (ch == '}')
+                {
+                    if (i + 1 < fmt.Length && fmt[i + 1] == '}') { lit.Append('}'); i++; continue; }
+                    return null;
+                }
+                else lit.Append(ch);
+            }
+            if (lit.Length > 0) pieces.Add(lit.ToString());
+            if (pieces.Count > 8) return null;
+            var concat = ((MetadataType)ctx.GetWellKnownType(WellKnownType.String)).GetMethods().FirstOrDefault(x => x.GetName() == "Concat8" && x.Signature.IsStatic && x.Signature.Length == 8);
+            if (concat == null) return null;
+            return (pieces, nulled, typed, concat, holeOf, byFacts);
         }
 
         /// <summary>A value type whose hole in a composite format (no provider, no alignment, no item format) writes what its

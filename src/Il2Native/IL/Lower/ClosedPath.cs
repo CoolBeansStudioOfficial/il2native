@@ -43,7 +43,7 @@ public sealed partial class IlCompiler
         PhaseLog.Mark("r0 engine start");
         var r = e.Run();
         PhaseLog.Mark("r0 engine");
-        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches, {e.FixedPointSteps} steps at the fixed point{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
+        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {x.Kept.RawImports} raw imports, {x.Kept.Specialised} specialised imports, {src.Evaluations} evaluations, {e.Redone} redone, {e.Batches} batches, {e.FixedPointSteps} steps at the fixed point{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
 
         var before = RoundFacts.Current;
@@ -51,15 +51,15 @@ public sealed partial class IlCompiler
         {
             // ---- solve, once: over the live set (lowering takes their imports from it), by the one compiler that lowers
             var c = FreshRound(1, true);
-            // (the solve's and lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of theirs,
-            // and only the engine's go to the store)
-            c.Facts.Cache = x.Facts.Cache is { } engineCache ? new ImportCache(readFrom: engineCache) : null;
+            // (the kept raw bodies are the compile's: the engine's host made them, the specialisation and lowering's readers take them, ME-B.1)
+            c.Kept = x.Kept;
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (its own imports and fact reads see the final facts, read-only, Top read as Bottom)
             c.Facts.Previous = new RoundFacts { PreinitValue = c.Facts.PreinitStatic };
             RoundFacts.Current = new FinalView(r);
             c.LoadPhase(entry, r);
+            if (trace) Report("specialised");
             c.SolvePhase();
             var listed = new List<string>();
             // (the helper families the solve picked are the scan's to have declared (PlanKeys): one it did not mark is its gap)
@@ -96,8 +96,9 @@ public sealed partial class IlCompiler
         finally { RoundFacts.Current = before; }
     }
 
-    /// <summary>Phase 1 of a solve: the solver loads the fixed point's live set (every live method imported under the final facts, its
-    /// summary taken; the live constructed types), and nothing else: the engine's reach is the program's.</summary>
+    /// <summary>Phase 1 of a solve: the specialisation (every live method's kept raw body solved under the final facts and imported once
+    /// directed by them, on all cores: Specialise), and the solver's load of the fixed point's live set (each method's specialised body and
+    /// its summary; the live constructed types), and nothing else: the engine's reach is the program's.</summary>
     void LoadPhase(MethodDesc? entry, Result r)
     {
         _entryMethod = entry;
@@ -107,6 +108,9 @@ public sealed partial class IlCompiler
         foreach (var n in r.LiveNodes)
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
+        var units = Specialise(methods);
+        // (the specialisation is the scan's last step: the speed gate counts it as the scan's, tools/middle-gate.mjs)
+        PhaseLog.Mark("r0 specialise");
         // (the methods code outside the IR calls, the type sets' unknown parameters: the compile's roots (the entry, the exports, the
         // plugins' and the state export's), and every live edge the IR does not show (a root, lowering's needs and plan keys, reflection,
         // a replacement: MethodSource.ReachFinds))
@@ -114,10 +118,37 @@ public sealed partial class IlCompiler
         foreach (var (_, xm) in AllExports(entry)) external.Add(xm);
         foreach (var (_, to, why) in r.LiveEdges)
             if (to is MethodNode tm && !MethodSource.ReachFinds(why)) external.Add(tm.Method);
-        _solver.Load(methods, types, external);
+        _solver.Load(methods, units, types, external);
         // (the mark keeps its name: the speed gate counts it as the scan's, tools/middle-gate.mjs)
         PhaseLog.Mark($"r{_round} reach");
     }
+
+    /// <summary>The specialisation after the freeze (ME-B.2): each method's kept raw body solved under this compiler's facts (the final view,
+    /// RoundFacts.Current) and imported once directed by them (IReachHost.Import, ProgramFacts.Specialise). Each is a function of the method
+    /// and the frozen facts alone, so the list is made on all cores, each item into its own slot, joined in list order (rule 7: one worker
+    /// makes the same list).</summary>
+    Il2Native.IL.Memory.ImportedMethod?[] Specialise(List<MethodDesc> methods)
+    {
+        var units = new Il2Native.IL.Memory.ImportedMethod?[methods.Count];
+        var host = (Il2Native.IL.Memory.IReachHost)this;
+        if (s_specialiseWorkers < 2 || methods.Count < 64)
+        {
+            for (int i = 0; i < units.Length; i++) units[i] = host.Import(methods[i]);
+            return units;
+        }
+        var view = RoundFacts.Current;
+        System.Threading.Tasks.Parallel.For(0, units.Length, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = s_specialiseWorkers }, i =>
+        {
+            // (the final view is the thread's, as lowering's waves set it: ParallelLowering.cs)
+            var had = RoundFacts.Current;
+            RoundFacts.Current = view;
+            try { units[i] = host.Import(methods[i]); }
+            finally { RoundFacts.Current = had; }
+        });
+        return units;
+    }
+
+    static readonly int s_specialiseWorkers = Environment.ProcessorCount;
 
     /// <summary>The solver over the program's fixed point, loaded and not solved, for a compiler that lowers nothing (the plugin pass's
     /// analysis, the solver's checks): the engine run from the entry and this compiler's roots, its live set loaded under its final facts.</summary>
@@ -128,6 +159,7 @@ public sealed partial class IlCompiler
         o.AtFixedPoint = x.FixedPointSteps;
         var r = e.Run();
         _flow = r;
+        Kept = x.Kept;
         Facts.Previous = new RoundFacts { PreinitValue = Facts.PreinitStatic };
         var before = RoundFacts.Current;
         RoundFacts.Current = new FinalView(r);

@@ -140,7 +140,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
 
     // ------------------------------------------------------------------ the facet
 
-    public void Imported(MethodDesc m, ImportedMethod u, MethodSummary s, IFactView facts, IDepSink sink)
+    public void Imported(MethodDesc m, Evaluation ev, MethodSummary s, IFactView facts, IDepSink sink)
     {
         // (the flow facts of every import of the method so far: an import never contributes less than the one before, and the
         // flow node reads their union, so what an earlier import's flow marked stays marked)
@@ -182,7 +182,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         DamOf(m.OwningType, "instantiation", sink);
         foreach (var t in s.Constructs) DamOf(t, "instantiation", sink);
         foreach (var c in s.Calls) { DamOf(c, "instantiation", sink); DamOf(c.OwningType, "instantiation", sink); }
-        Generics.Imported(m, u, s, facts, sink);
+        Generics.Imported(m, ev, s, facts, sink);
     }
 
     /// <summary>A method reached other than by a call an import saw (here: by reflection): Cell('u', m) = Bottom, as MethodSource's Unknown.</summary>

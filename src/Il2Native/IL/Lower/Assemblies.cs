@@ -263,11 +263,13 @@ public sealed partial class IlCompiler
     {
         foreach (var x in b.Blocks)
             foreach (var n in x.Code)
-                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc m
-                    && (m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyNames")) || m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "ManifestResources")) || Il2Native.IL.Ir.Inline.IsExecutingAssembly(m)))
-                    return true;
+                if (ReadsAssemblyRecords(n)) return true;
         return false;
     }
+
+    /// <summary>The node reads the assembly records (ReadsAssemblyRecords' rule, per node: the engine's skeleton, Dependencies.cs ShapeNeedsByNode).</summary>
+    internal bool ReadsAssemblyRecords(Il2Native.IL.Ir.Node n) => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc m
+        && (m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyNames")) || m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "ManifestResources")) || Il2Native.IL.Ir.Inline.IsExecutingAssembly(m));
 
     bool RequestAssemblyRecords()
     {

@@ -47,20 +47,19 @@ public sealed partial class Solver
     /// type sets' unknown parameters.</summary>
     readonly List<MethodDesc> _externalRoots = [];
 
-    /// <summary>The fixed point's live set: each method imported (in the order given) and its summary's slots taken, the constructed
-    /// types; <paramref name="external"/>: the methods among them that code outside the IR calls. Then the box-from-id types.</summary>
-    public void Load(IEnumerable<MethodDesc> methods, IEnumerable<TypeDesc> constructed, HashSet<MethodDesc> external)
+    /// <summary>The fixed point's live set: each method with its specialised body and summary (<paramref name="units"/>, in the order of
+    /// <paramref name="methods"/>: the specialisation after the freeze, Lower/ClosedPath.cs Specialise; the solver imports nothing) and its
+    /// summary's slots taken, the constructed types; <paramref name="external"/>: the methods among them that code outside the IR calls.
+    /// Then the box-from-id types. The node ids the solve keys by (SlotCalls, Delegates, ExactTypes) are the specialised bodies' own.</summary>
+    public void Load(IReadOnlyList<MethodDesc> methods, IReadOnlyList<ImportedMethod?> units, IEnumerable<TypeDesc> constructed, HashSet<MethodDesc> external)
     {
-        foreach (var m in methods)
+        for (int i = 0; i < methods.Count; i++)
         {
+            var m = methods[i];
             if (_units.ContainsKey(m)) continue;
-            _units[m] = null;
             _order.Add(m);
             if (external.Contains(m)) _externalRoots.Add(m);
-        }
-        foreach (var m in _order)
-        {
-            var u = _host.Import(m);
+            var u = units[i];
             _units[m] = u;
             if (u?.Summary is not { } s) continue;
             foreach (var slot in s.Slots) if (_slotSet.Add(slot)) _slots.Add(slot);
@@ -302,6 +301,8 @@ public sealed partial class ProgramSolution
     bool _frozen;
 
     internal ProgramSolution(IReachHost host) { _host = host; }
+    /// <summary>A method's kept raw body, read only (IReachHost.RawBody: never imported again).</summary>
+    internal Body? RawBody(MethodDesc m) => _host.RawBody(m);
 
     internal void SetReleased(MethodDesc m, TypeDesc[]? released, (TypeDesc, int, FieldDesc?, MethodDesc?)[]? releasedReturning)
     {
@@ -459,11 +460,8 @@ public sealed partial class ProgramSolution
         bool r = false;
         try
         {
-            if (Covers(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod typical)
+            if (Covers(m) && RawBody(m) is { } body)
             {
-                Internal.IL.MethodIL il = Internal.IL.EcmaMethodIL.Create(typical);
-                if (m != typical) il = new Internal.IL.InstantiatedMethodIL(m, il);
-                var body = Il2Native.IL.Ir.Importer.Import(m, il);
                 bool any = false, ok = true;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
@@ -588,10 +586,7 @@ public sealed partial class ProgramSolution
         foreach (var writer in writers)
         try
         {
-            if (writer.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod typical) return false;
-            Internal.IL.MethodIL il = Internal.IL.EcmaMethodIL.Create(typical);
-            if (writer != typical) il = new Internal.IL.InstantiatedMethodIL(writer, il);
-            var body = Il2Native.IL.Ir.Importer.Import(writer, il);
+            if (RawBody(writer) is not { } body) return false;
             var looping = new HashSet<Il2Native.IL.Ir.Block>();
             foreach (var b in body.Blocks)
             {

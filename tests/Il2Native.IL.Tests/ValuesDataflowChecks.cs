@@ -183,8 +183,9 @@ static class ValuesDataflowChecks
         // twins, when Fail(1)..Fail(4) sit behind folded conditions (1..8 without the folds)
         c.Eq("779 Never() & dead, AllOnes() | x, Zero() * x and [5, 1000] & 0x40000000 fold; their twins keep Fail(5..8)", recv.Arg("Program.Fail(", 0).ToString(), "5..8");
         {
-            // (the rule itself, on DispatchFacts.Contribute: a call in the final body whose block does not run yet, so no receiver
-            // was recorded, contributes nothing to its receiver cell; once its block runs, either its receiver or Bottom)
+            // (the rule itself, on DispatchFacts.Contribute: a call in a block the evaluation does not find executable yet is not in its
+            // summary (Evaluation.Run applies the executable blocks' items only), so no receiver contribution; once its block runs, either
+            // its receiver or Bottom)
             var ctx = new Il2Native.IL.Types.IlContext();
             ctx.AddAssemblies(Directory.GetFiles(fw, "*.dll"));
             ctx.SetCoreLib();
@@ -192,21 +193,20 @@ static class ValuesDataflowChecks
             MethodDesc? toString = null;
             foreach (var m in i64.GetMethods()) if (m.GetName() == "ToString" && m.Signature.Length == 0) toString = m;
             var main = ((MetadataType)ctx.GetWellKnownType(WellKnownType.Object)).GetMethods().First();
-            var s = new Il2Native.IL.Memory.MethodSummary(main);
-            s.Calls.Add(toString!);
             var receiver = new Cell('a', toString!, -1);
-            string Contributed(Il2Native.IL.Ir.ImportFacts? f, Func<MethodDesc, bool>? executable)
+            string Contributed(Il2Native.IL.Ir.ImportFacts? f, bool runs)
             {
+                var s = new Il2Native.IL.Memory.MethodSummary(main);
+                if (runs) s.Calls.Add(toString!);
                 var sink = new RecordingSink();
-                DispatchFacts.Contribute(s, f, sink, executable);
+                DispatchFacts.Contribute(s, [], f?.Receivers, sink);
                 return string.Join(";", sink.Values.Where(x => x.Cell == receiver).Select(x => x.Value.ToString()));
             }
-            c.Eq("779 a call whose block does not run yet, no receiver recorded: no receiver contribution", Contributed(null, _ => false), "");
-            c.Eq("779 the same call once its block runs, no receiver recorded: Bottom", Contributed(null, _ => true), Val.Bottom.ToString());
-            c.Eq("779 no final body (every call counts), no receiver recorded: Bottom", Contributed(null, null), Val.Bottom.ToString());
+            c.Eq("779 a call whose block does not run yet, no receiver recorded: no receiver contribution", Contributed(null, false), "");
+            c.Eq("779 the same call once its block runs, no receiver recorded: Bottom", Contributed(null, true), Val.Bottom.ToString());
             var f7 = new Il2Native.IL.Ir.ImportFacts();
             f7.Receivers.Add((toString!, Val.Of(7)));
-            c.Eq("779 the call with its receiver recorded: the receiver", Contributed(f7, _ => true), Val.Of(7).ToString());
+            c.Eq("779 the call with its receiver recorded: the receiver", Contributed(f7, true), Val.Of(7).ToString());
         }
     }
 

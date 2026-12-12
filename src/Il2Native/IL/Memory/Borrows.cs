@@ -1288,18 +1288,11 @@ sealed class ProgramBorrows
     }
 
     /// <summary>The constructor's one store of the key is on `this`, in no loop, and it chains to no constructor of its
-    /// type that stores it (the constructor imported again: import is deterministic).</summary>
+    /// type that stores it (its kept raw body).</summary>
     bool OnceOnThis(MethodDesc ctor, MemKey key, List<MethodDesc> writers)
     {
-        Body body;
-        try
-        {
-            if (ctor.GetTypicalMethodDefinition() is not EcmaMethod typical) return false;
-            MethodIL il = EcmaMethodIL.Create(typical);
-            if (ctor != typical) il = new InstantiatedMethodIL(ctor, il);
-            body = Importer.Import(ctor, il);
-        }
-        catch (Exception) { return false; }
+        // (the constructor's kept raw body, read only: IReachHost.RawBody)
+        if (_s.RawBody(ctor) is not { } body) return false;
         var looping = Looping(body);
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)

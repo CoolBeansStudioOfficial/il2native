@@ -114,13 +114,8 @@ public sealed partial class ProgramSolution
     /// excluded type, held by whoever has it, never in a cycle search: a leak of its cycles at worst, with no finalizer to tell.</summary>
     static bool IsReflectionThunk(MethodDesc m) => m.ToString()!.StartsWith("reflect ", StringComparison.Ordinal);
 
-    Body? ImportBody(MethodDesc m)
-    {
-        if (m.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod typical) return null;
-        Internal.IL.MethodIL il = Internal.IL.EcmaMethodIL.Create(typical);
-        if (m != typical) il = new Internal.IL.InstantiatedMethodIL(m, il);
-        return Il2Native.IL.Ir.Importer.Import(m, il);
-    }
+    /// <summary>The method's kept raw body (read only: IReachHost.RawBody).</summary>
+    Body? ImportBody(MethodDesc m) => RawBody(m);
 
     /// <summary>Whether a method other than `except` constructs the type (the summaries' constructed types).</summary>
     bool ConstructedOutside(TypeDesc u, MethodDesc except)

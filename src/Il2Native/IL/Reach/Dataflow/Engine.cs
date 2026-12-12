@@ -546,7 +546,7 @@ public sealed class Engine
             h[n] = h.GetValueOrDefault(n) + 1;
             var t = total.GetValueOrDefault(kind);
             total[kind] = (t.Nodes + 1, t.Evals + n);
-            if (_nodes[i] is MethodNode mn && src != null) { int k = src.ImportsOf.GetValueOrDefault(mn.Method); imports[k] = imports.GetValueOrDefault(k) + 1; importsAll += k; }
+            if (_nodes[i] is MethodNode mn && src != null) { int k = src.EvaluationsOf.GetValueOrDefault(mn.Method); imports[k] = imports.GetValueOrDefault(k) + 1; importsAll += k; }
             if (_causes.TryGetValue(i, out var cs))
             {
                 if (!causes.TryGetValue(kind, out var ck)) causes[kind] = ck = new(StringComparer.Ordinal);
@@ -556,8 +556,8 @@ public sealed class Engine
         sb.Append($"evaluations after run {_runs}: {_nodes.Count} nodes, {Processed} processed, {Redone} queued again, {Cutoffs} cut off, {Batches} batches\n");
         sb.Append("\nnodes and processings by node kind:\n");
         foreach (var (k, t) in total) sb.Append($"  {k,-20} {t.Nodes,7} nodes {t.Evals,8} processings  {(t.Nodes > 0 ? (double)t.Evals / t.Nodes : 0):F2} per node\n");
-        sb.Append($"\nmethod nodes by imports made (a processing that found no receiver yet, or an intrinsic, imports nothing): {importsAll} imports\n");
-        foreach (var (n, k) in imports) sb.Append($"  {n,4} imports: {k,7} methods\n");
+        sb.Append($"\nmethod nodes by evaluations made (a processing that found no receiver yet, or an intrinsic, evaluates nothing): {importsAll} evaluations{(src != null ? $", {src.Host.KeptBodies.RawImports} raw imports" : "")}\n");
+        foreach (var (n, k) in imports) sb.Append($"  {n,4} evaluations: {k,7} methods\n");
         foreach (var (kind, h) in byKind)
         {
             sb.Append($"\n{kind} by processings:\n");
@@ -584,10 +584,10 @@ public sealed class Engine
             foreach (var (c, k) in l) parts.Add(c + ":" + k);
             return string.Join(" ", parts);
         }
-        sb.Append("\nthe 30 method nodes processed most (processings, imports, causes, method):\n");
+        sb.Append("\nthe 30 method nodes processed most (processings, evaluations, causes, method):\n");
         int shown = 0;
         foreach (int i in order)
-            if (_nodes[i] is MethodNode mn && shown++ < 30) sb.Append($"  {_evals[i],4} {(src != null ? src.ImportsOf.GetValueOrDefault(mn.Method) : 0),4}  [{Why(i)}]  {mn.Method}\n");
+            if (_nodes[i] is MethodNode mn && shown++ < 30) sb.Append($"  {_evals[i],4} {(src != null ? src.EvaluationsOf.GetValueOrDefault(mn.Method) : 0),4}  [{Why(i)}]  {mn.Method}\n");
         sb.Append("\nthe 15 other nodes processed most (processings, causes, node):\n");
         shown = 0;
         foreach (int i in order)

@@ -431,33 +431,45 @@ again each time a fact it read changes (six times per method on `f449`), the sol
 lowering takes that import. After phase B a body is imported once, the fixed points run on summaries, and the body
 is opened a second time only to be specialised for its own lowering.
 
-**ME-B.1 The kept body.**
-- `Importer.Import(m, il)` reads no fact (confirmed first; a read that can differ between two evaluations moves
-  into the evaluation or into the specialisation after the freeze).
-- Its result is the method's one body for the compile, in a flat form (R4): nodes and blocks in arrays, operands as
-  32-bit indices, types and members as ids into the compilation's tables (Zig's `InternPool`), allocated in the
-  importing worker's arena. The object-graph `Body` stays as a view over it until its last reader is moved.
-- Deleted: the engine's re-import, the solver's reach import, lowering's "import the method late".
-- Done when the import count of a compile equals its method count. Budget: 0.15 ms of CPU per body.
+**ME-B.1 The kept body.** (written with ME-B.2 as one piece of work)
+- `Importer.Import(m, il, null)` + the plugins' `Rewrite` + the idioms that read no fact (`TypeNameIdiom`) is the
+  method's **kept raw body**, made once per compile in a thread-safe get-or-import table (`Reach/Dataflow/Skeleton.cs`
+  `KeptBodies`; the engine's host and the compiler that solves and lowers share it). Nobody writes it after import;
+  a reader that mutates takes a `BodyCopy`.
+- Every raw-body reader takes it from the table (`IReachHost.RawBody`, `IDataflowHost.Kept`): `PureCalls.BodyOf`,
+  `ComputePersistentGetter`, `Borrows`, `Immortals`, the solver's writer check, `GenericsSource.Bodies`. The engine
+  evaluates it; the specialisation reads it. `CalleeForInline` takes the specialised body (a pure function of the method
+  and the final facts), because the raw body could ask for what the scan never declared.
+- Each body's node hashes start from the method's own seed (`HashSeq.Seed`): a body is the same whichever worker makes it.
+- The flat form (R4: nodes and blocks in arrays, 32-bit operand indices, ids into the compilation's tables, a
+  per-worker arena) is later work; the object-graph `Body` is kept as it is.
+- Done: the raw import count of a compile equals its method count (the `dataflow:` line prints raw imports).
 
-**ME-B.2 The value and reach fixed point on summaries.**
-- Count, per method, its evaluations and the cell whose change caused each (added to the `dataflow: fixed point:`
-  trace). Record for `f10`, `f179`, `f449` in `tests/out/middle/evaluations.txt`.
-- The raw import is kept: `Importer.Import(m, il)` reads no fact (confirmed first; a read that can differ between
-  two evaluations moves into the evaluation).
-- An evaluation does not copy and re-run the body. The import produces a **summary** once: the method's calls,
-  constructions, field and static reads and writes, and the branches that depend on a fact, as a list in order with
-  no loop in it (Dart's type flow summaries). An evaluation applies the summary to the current facts. What needs the
-  whole body (constant propagation for lowering, null and range facts) runs once, after the freeze.
-- Sets saturate: a receiver or type set above a fixed size becomes "any subtype of the declared type" and is never
-  evaluated again for growth (Dart's wide cone, GraalVM's saturation). The size is chosen from the **numbers** gate:
-  the largest that loses no proof on the benchmarks.
-- The engine's order: a node whose inputs are still changing waits for them (callers before callees for
-  arguments, callees before callers for returns: by strongly connected component). Target: at most 2 evaluations
-  per method on average (6 today).
-- Gates: **full**, **numbers**, **speed**. Commit `ME-B.2`.
-- Budget: 0.20 s for `f449`; average evaluations per method no longer matter, because an evaluation is a pass over
-  a summary and not an import.
+**ME-B.2 The value and reach fixed point on the kept body.**
+- A method's **skeleton** is computed once from its kept body (`Skeleton`): per block and node id, the calls, slot
+  calls, `ldvirtftn`s, constructions, initializer triggers, statics read, intrinsics, delegates, throws, shape needs
+  (`ShapeNeedsByNode`) and generic dependencies, as `MethodSummary.ReachOf` items.
+- An **evaluation** (`Evaluation.Run`) is one SCCP over the kept body under the current facts, then the skeleton's items
+  of the executable blocks applied, each site through its **site rule**: one function shared by the evaluation and the
+  specialisation (folded pure calls `ImportFacts.Folds`; the format helpers `BlockImporter.PlanFormat`; the console
+  idiom's encoder, decoder and text rules `ConsoleIdiom.SiteRule`, whose `PlainUtf8` is a leaf rule giving 1 in
+  `ProgramFacts.Call`; devirtualisation `ImportFacts.Devirt`; casts removed and `NoWay`). It decodes no IL, imports
+  nothing and copies nothing; when every block runs and no rule applies, its summary shares the skeleton's lists.
+  `IL2NATIVE_EVALUATIONS=1` counts them; the trace prints raw imports, specialised imports and evaluations.
+- The import cache has no role in the fixed point (an evaluation imports nothing); `ImportCache` is left compiling and
+  unused until ME-D.2 decides it.
+- **Specialisation after the freeze**: for each live method, an SCCP over its kept body under the final view, its
+  `ImportFacts`, and one `Importer.Import(m, il, facts)` + Rewrite + idioms (`ProgramFacts.Specialise`). A pure
+  function of (method, final facts), run on all cores (`ClosedPath.cs Specialise`, PhaseLog mark `r0 specialise`,
+  counted as the scan by `tools/middle-gate.mjs`). `Solver.Load` takes these bodies and their summaries and imports
+  nothing; its tables are rebuilt from the specialised summaries, keyed by the specialised bodies' node ids.
+- **Narrow wakes**: a slot use reads `Cell('c', owner)`, the types constructed under the slot's owner, not every
+  constructed type; a canonical owner, an owner with a variant parameter and an array's generic interface still read
+  them all (`IL2NATIVE_NO_NARROW_SLOTS=1`: always).
+- Later, from the old text: sets that saturate (a wide cone, the size chosen from the **numbers** gate), the engine's
+  order by strongly connected component (target: at most 2 evaluations per method).
+- Gates: **full**, **numbers**, **speed**. Commit `ME-B.1/B.2`.
+- Budget: 0.20 s for `f449`.
 
 **ME-B.3 The memory solve on summaries** (1.9 s per run on `f449`; budget 0.30 s).
 - Every whole-program analysis takes the three-stage shape of GCC's IPA passes and ThinLTO: (1) a per-method

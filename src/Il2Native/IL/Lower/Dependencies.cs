@@ -79,23 +79,33 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
 {
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode Node, string Why)>> _seen = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode? Condition, DepNode Node, string Why)>> _generated = new();
-    public void Imported(MethodDesc m, Il2Native.IL.Memory.ImportedMethod u, Il2Native.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink)
+    public void Imported(MethodDesc m, Evaluation ev, Il2Native.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink)
     {
-        var add = u.Body != null ? c.ShapeNeeds(u.Body) : new List<(DepNode, string)>();
+        // (the shape's needs of each node, made once per kept raw body (the skeleton's), kept for the blocks this evaluation found executable,
+        // but a cast or type test the facts remove: the specialised body has none of it)
+        var sk = ev.Skeleton;
+        if (System.Threading.Volatile.Read(ref sk.Shape) is not List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node Node, DepNode Need, string Why)> byNode)
+        {
+            var made = c.ShapeNeedsByNode(ev.Raw);
+            byNode = System.Threading.Interlocked.CompareExchange(ref sk.Shape, made, null) as List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node, DepNode, string)> ?? made;
+        }
+        var add = new List<(DepNode, string)>();
+        var once = new HashSet<DepNode>();
+        foreach (var (b, n, need, why) in byNode)
+            if (ev.Executable(b) && !ev.CastRemoved(n) && once.Add(need)) add.Add((need, why));
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs
-        // UnivArraysForCreators; lowering reads the merged flag, Facts.ArrayElementUnknown, of which this import's summary is one part)
-        if (s.ArrayElementUnknown) add.Add((c.UniversalArrayNode, "the universal array"));
-        // (the facts of the import the generators' rules read, each a node (GeneratorNeeds.cs), the union over the method's imports as the shape's)
+        // UnivArraysForCreators; lowering reads the merged flag, Facts.ArrayElementUnknown, of which this evaluation's summary is one part)
+        if (s.ArrayElementUnknown && once.Add(c.UniversalArrayNode)) add.Add((c.UniversalArrayNode, "the universal array"));
+        // (the facts of the evaluation the generators' rules read, each a node (GeneratorNeeds.cs), the union over the method's evaluations as the shape's)
         var facts0 = c.GeneratorFacet(s);
         var gen = facts0.Count == 0 && !_generated.ContainsKey(m) ? facts0
             : _generated.AddOrUpdate(m, facts0, (_, old) => { var r = new List<(DepNode?, DepNode, string)>(old); foreach (var a in facts0) if (!r.Exists(o => Equals(o.Item1, a.Item1) && o.Item2.Equals(a.Item2))) r.Add(a); return r; });
         foreach (var (cond, node, why) in gen) if (cond == null) sink.Static(node, why); else sink.Conditional(cond, node, why);
-        if (u.Body == null && add.Count == 0) return;
+        // (the union over every evaluation of the method, so the method's processing stays monotone when a later evaluation's executable
+        // blocks (under weaker facts) do not contain an earlier one's; declaring more costs size, never soundness)
+        if (add.Count == 0 && !_seen.ContainsKey(m)) return;
         var all = _seen.AddOrUpdate(m, add, (_, old) => { var r = new List<(DepNode, string)>(old); foreach (var a in add) if (!r.Exists(o => o.Item1.Equals(a.Item1))) r.Add(a); return r; });
         foreach (var (node, why) in all) sink.Static(node, why);
-        // (the assembly records: an import that reads them makes the kept attributes' factories, each an AttributeNode of the key's,
-        // GeneratorNeeds.cs AssemblyRecordNeeds)
-        if (u.Body != null && c.ReadsAssemblyRecords(u.Body)) sink.Static(new KeyNode(IlCompiler.AssemblyRecordsKey), "the assembly records");
     }
 }
 
@@ -480,16 +490,32 @@ public sealed partial class IlCompiler
     /// <summary>A type test of t lowering lowers (rt.isinst; none for a canonical base type, which every object is): its state is NoteTypeTest's.</summary>
     internal static DepNode? TypeTestNode(TypeDesc t) => t is CanonBaseType ? null : new GeneratedNode(GenKind.TypeTest, t);
 
-    internal List<(DepNode, string)> ShapeNeeds(Il2Native.IL.Ir.Body b)
+    /// <summary>ShapeNeeds of each node of a body, with its block, in node order (the skeleton's, made once per kept raw body: ShapeFacet
+    /// keeps the needs of the blocks an evaluation found executable, but a cast's the facts remove). Repeats are kept: the reader dedupes.</summary>
+    internal List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node Node, DepNode Need, string Why)> ShapeNeedsByNode(Il2Native.IL.Ir.Body b)
     {
-        var r = new List<(DepNode, string)>();
-        var seen = new HashSet<DepNode>();
-        void H(string ns, string type, string name, string why)
-        {
-            if (HelperMethod(ns, type, name) is { } m && seen.Add(new RuntimeHelperNode(m))) r.Add((new RuntimeHelperNode(m), why));
-        }
+        var r = new List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node, DepNode, string)>();
+        var one = new List<(DepNode, string)>();
         foreach (var bl in b.Blocks)
             foreach (var n in bl.Code)
+            {
+                one.Clear();
+                ShapeOf(n, one);
+                // (the assembly records: a body that reads them makes the kept attributes' factories, GeneratorNeeds.cs AssemblyRecordNeeds)
+                if (ReadsAssemblyRecords(n)) one.Add((new KeyNode(AssemblyRecordsKey), "the assembly records"));
+                foreach (var (d, why) in one) r.Add((bl, n, d, why));
+            }
+        return r;
+    }
+
+    /// <summary>What one node's shape makes lowering ask for (ShapeNeeds' rule, per node).</summary>
+    void ShapeOf(Il2Native.IL.Ir.Node n, List<(DepNode, string)> r)
+    {
+        void H(string ns, string type, string name, string why)
+        {
+            if (HelperMethod(ns, type, name) is { } m) r.Add((new RuntimeHelperNode(m), why));
+        }
+        var seen = new HashSet<DepNode>();
             {
                 // (an intrinsic the body calls: the tables and records lowering makes for it are decided by the engine from this node, IntrinsicNode)
                 if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc im && IntrinsicKey(im) is { } ik && seen.Add(IntrinsicNode(ik))) r.Add((IntrinsicNode(ik), "intrinsic"));
@@ -571,7 +597,6 @@ public sealed partial class IlCompiler
                         break;
                 }
             }
-        return r;
     }
 
 
@@ -610,7 +635,6 @@ public sealed partial class IlCompiler
         var roots = new List<MethodDesc>();
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
-        if (x.Facts.Cache == null) { x.Facts.Cache = Facts.Cache ?? new ImportCache(); if (Facts.Cache == null) x.ConfigureImportCache(x.Facts.Cache); }
         var src = new MethodSource(h, roots);
         var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" or "trap" };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)

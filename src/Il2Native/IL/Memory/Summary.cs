@@ -56,6 +56,9 @@ public interface IReachHost
     /// <summary>The method, imported (or why not); null when lowering makes its function without IL (an import, a
     /// P/Invoke, an array's method, a delegate's Invoke): nothing to import.</summary>
     ImportedMethod? Import(MethodDesc m);
+    /// <summary>The method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies: the import with no facts, made once per compile), read
+    /// only; null: none (no IL, a substitution, a failed import). Every analysis that reads a body as its IL gives it takes this one.</summary>
+    Body? RawBody(MethodDesc m) => null;
     /// <summary>Lowering expands a call to this method itself (an intrinsic of il2native's or upstream's).</summary>
     bool LoweredInline(MethodDesc m);
     /// <summary>The method a constructor call becomes (string's static Ctor), or the constructor itself.</summary>
@@ -124,19 +127,19 @@ public sealed class MethodSummary
     /// ProgramBorrows.RefCastTarget.</summary>
     public readonly List<TypeDesc> RefViews = [];
 
-    // ---- reach edges (from the body lowering lowers)
+    // ---- reach edges (from the body lowering lowers; in the engine, from the kept raw body's executable blocks: ShareReach, ApplyReach)
     /// <summary>Direct calls, constructors and function pointers lowering makes a function for.</summary>
-    public readonly List<MethodDesc> Calls = [];
+    public List<MethodDesc> Calls = [];
     /// <summary>The targets of calls and constructor calls in the body (each a reach edge in Calls): the worklist follows one only when its block is executable under the facts the import saw (it is then in Direct).</summary>
-    public readonly HashSet<MethodDesc> CallTargets = [];
+    public HashSet<MethodDesc> CallTargets = [];
     /// <summary>Virtual and interface slots called (each a dispatch over the constructed types).</summary>
-    public readonly List<MethodDesc> Slots = [];
+    public List<MethodDesc> Slots = [];
     /// <summary>Each virtual or interface call's slot with its receiver's static type (null: not a reference, or none),
     /// in node order: the targets are the slot's implementations over the constructed types the receiver admits.</summary>
-    public readonly List<(MethodDesc Slot, TypeDesc? Receiver, int NodeId)> SlotCalls = [];
-    public readonly List<TypeDesc> Constructs = [];
+    public List<(MethodDesc Slot, TypeDesc? Receiver, int NodeId)> SlotCalls = [];
+    public List<TypeDesc> Constructs = [];
     /// <summary>Types whose static constructor a use may start.</summary>
-    public readonly List<TypeDesc> Initializes = [];
+    public List<TypeDesc> Initializes = [];
 
     // ---- memory (the local half of Mods; the solver closes it over the call graph)
     /// <summary>The keys the body stores to directly (fields, elements, statics, slots through a ref; never its own
@@ -147,7 +150,7 @@ public sealed class MethodSummary
     /// <summary>A call whose target is not known here (calli, a delegate's Invoke, an import, a P/Invoke).</summary>
     public bool CallsUnknown;
     /// <summary>Calls lowering expands itself (intrinsics): their effects come from the intrinsic table.</summary>
-    public readonly List<MethodDesc> Intrinsics = [];
+    public List<MethodDesc> Intrinsics = [];
     /// <summary>The intrinsics that write only through their first argument, a ref (Interlocked.Exchange,
     /// CompareExchange, Atomic.*: IntrinsicSignatures' RefSlot), every call of which here passes the address of a known
     /// field, static or element: the keys they write are in <see cref="Stores"/>, not any slot of the type.</summary>
@@ -156,13 +159,13 @@ public sealed class MethodSummary
 
     // ---- threads (Memory/Threads.cs)
     /// <summary>The statics the body reads, stores or takes the address of (a thread's worker statics).</summary>
-    public readonly List<FieldDesc> StaticsRead = [];
+    public List<FieldDesc> StaticsRead = [];
     /// <summary>Each delegate made here (newobj of a delegate type over ldftn): its type, the method it calls and its
     /// target's node (the target's type sets, ProgramSolution.ExactTypes by id).</summary>
-    public readonly List<(TypeDesc Delegate, MethodDesc Target, int Node, int TargetNode, TypeDesc? TargetType)> Delegates = [];
+    public List<(TypeDesc Delegate, MethodDesc Target, int Node, int TargetNode, TypeDesc? TargetType)> Delegates = [];
     /// <summary>The delegate types whose Invoke the body calls.</summary>
-    public readonly List<TypeDesc> DelegateInvokes = [];
-    /// <summary>The calls a fact-guarded rule of the import replaced by its helper (the engine's MethodSource, FactGuarded):
+    public List<TypeDesc> DelegateInvokes = [];
+    /// <summary>The calls a fact-guarded rule of the import replaced by its helper (the engine's evaluation, Evaluation.Run's site rules):
     /// their returns are Bottom, so that the call that comes back when the guard fails is not one whose return is still Top.</summary>
     public readonly List<MethodDesc> ReplacedCalls = [];
     /// <summary>Of those, the virtual calls: their slot's use stays declared while the rule holds (lead 003729, option (a)).</summary>
@@ -342,20 +345,173 @@ public sealed class MethodSummary
         if (!ProgramFacts.Opaque(body.Method) && new Il2Native.IL.Reach.FlowBuilder(body, s).Build() is { Any: true } flow) Flow = flow;
     }
 
+    /// <summary>What a reach edge of one node is (ReachOf): the summary's lists it goes to (ApplyReach).</summary>
+    internal enum ReachKind : byte
+    {
+        /// <summary>A direct call or a constructor's target: Calls and CallTargets.</summary>
+        Call,
+        /// <summary>Calls only: a function pointer (ldftn, a ldvirtftn that is no dispatch), Generics.New's constructor.</summary>
+        CallOnly,
+        /// <summary>A virtual or interface call: Slots and SlotCalls (the node's id).</summary>
+        Slot,
+        /// <summary>A ldvirtftn that dispatches: Slots and SlotCalls (no node: -1).</summary>
+        VirtFtn,
+        Construct, Init, StaticRead, Intrinsic,
+        /// <summary>A delegate over a ldftn (Delegates: the node's and its target's ids).</summary>
+        Delegate,
+        DelegateInvoke,
+        /// <summary>A throw, a rethrow, a node that may throw by itself: the throw edges (FinishReach).</summary>
+        Throw, Rethrow, Implicit,
+        /// <summary>A direct call or a newobj whose arguments meet at its callee (no list: the engine's evaluation reads it).</summary>
+        Meet,
+    }
+
+    /// <summary>One reach edge of one node of a body, with its block (the engine's skeleton keeps them, Reach/Dataflow/Skeleton.cs).</summary>
+    internal readonly record struct ReachItem(Block Block, Node Node, ReachKind Kind, object? X, TypeDesc? Type = null);
+
+    /// <summary>The reach edges of one node: the one function both Edges (the body lowering lowers) and the engine's skeleton of a
+    /// kept raw body (Reach/Dataflow/Skeleton.cs) call, so what the scan declares of a node is what the summary of its body has.</summary>
+    internal static void ReachOf(Block b, Node n, MethodDesc method, IReachHost host, List<ReachItem> into)
+    {
+        if (!CannotThrowByItself(n.Op)) into.Add(new(b, n, ReachKind.Implicit, null));
+        var owner = method.OwningType;
+        switch (n.Op)
+        {
+            case Opc.Call when n.X is MethodDesc m:
+                if ((CallKind)n.Sub == CallKind.Direct) into.Add(new(b, n, ReachKind.Meet, m));
+                if (host.LoweredInline(m))
+                {
+                    into.Add(new(b, n, ReachKind.Intrinsic, m));
+                    // (Generics.New<T..>("Name`n"): lowering allocates Name<T..> and calls its default
+                    // constructor, IlCompiler.cs: a constructed type and a call edge like a newobj's)
+                    if (NewByName(m, n) is { } made) { into.Add(new(b, n, ReachKind.Construct, made.OwningType)); into.Add(new(b, n, ReachKind.CallOnly, made)); }
+                    break;
+                }
+                if (Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { into.Add(new(b, n, ReachKind.DelegateInvoke, m.OwningType)); break; }
+                if ((CallKind)n.Sub == CallKind.Direct)
+                {
+                    into.Add(new(b, n, ReachKind.Call, m));
+                    if (!m.IsStaticConstructor && (m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType) && m.OwningType is MetadataType { IsBeforeFieldInit: false } it) into.Add(new(b, n, ReachKind.Init, it));
+                }
+                else into.Add(new(b, n, ReachKind.Slot, m, n.A.Length > 0 && n.A[0].Kind == VK.Ref ? n.A[0].Type : null));
+                break;
+            case Opc.NewObj when n.X is MethodDesc ctor:
+            {
+                into.Add(new(b, n, ReachKind.Meet, ctor));
+                if (ctor.OwningType is ArrayType) { into.Add(new(b, n, ReachKind.Construct, ctor.OwningType)); break; }
+                var t = ctor.OwningType;
+                if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn)
+                {
+                    into.Add(new(b, n, ReachKind.Construct, t));
+                    if (n.A[1].X is MethodDesc dm) into.Add(new(b, n, ReachKind.Delegate, dm, t));
+                    break;
+                }
+                if (!t.IsValueType) into.Add(new(b, n, ReachKind.Construct, t));
+                into.Add(new(b, n, ReachKind.Call, host.ConstructorTarget(ctor)));
+                if (t is MetadataType { IsBeforeFieldInit: false } ct && !t.IsString) into.Add(new(b, n, ReachKind.Init, ct));
+                break;
+            }
+            case Opc.LdFtn when n.X is MethodDesc fm:
+                into.Add(new(b, n, ReachKind.CallOnly, fm));
+                break;
+            case Opc.LdVirtFtn when n.X is MethodDesc vm:
+                into.Add(vm.IsVirtual && !vm.IsFinal ? new(b, n, ReachKind.VirtFtn, vm, n.A.Length > 0 && n.A[0].Kind == VK.Ref ? n.A[0].Type : null) : new(b, n, ReachKind.CallOnly, vm));
+                break;
+            case Opc.NewArr when n.Type is ArrayType at:
+                into.Add(new(b, n, ReachKind.Construct, at));
+                break;
+            case Opc.Box when n.X is TypeDesc bt:
+                // (a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only)
+                if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType) break;
+                into.Add(new(b, n, ReachKind.Construct, bt.IsNullable ? bt.Instantiation[0] : bt));
+                break;
+            case Opc.LdSFld or Opc.LdSFldA or Opc.StSFld when n.X is FieldDesc sf:
+                if (n.Op == Opc.StSFld) into.Add(new(b, n, ReachKind.StaticRead, sf));
+                if (sf.OwningType != owner) into.Add(new(b, n, ReachKind.Init, sf.OwningType));
+                if (n.Op != Opc.StSFld) into.Add(new(b, n, ReachKind.StaticRead, sf));
+                break;
+            case Opc.Throw: into.Add(new(b, n, ReachKind.Throw, null)); break;
+            case Opc.Rethrow: into.Add(new(b, n, ReachKind.Rethrow, null)); break;
+        }
+    }
+
+    bool _throwSite, _rethrowSite, _implicitSite;
+
+    /// <summary>One reach item into this summary's lists (ReachOf's kinds).</summary>
+    internal void ApplyReach(in ReachItem it)
+    {
+        switch (it.Kind)
+        {
+            case ReachKind.Call: Calls.Add((MethodDesc)it.X!); CallTargets.Add((MethodDesc)it.X!); break;
+            case ReachKind.CallOnly: Calls.Add((MethodDesc)it.X!); break;
+            case ReachKind.Slot: Slots.Add((MethodDesc)it.X!); SlotCalls.Add(((MethodDesc)it.X!, it.Type, it.Node.Id)); break;
+            case ReachKind.VirtFtn: Slots.Add((MethodDesc)it.X!); SlotCalls.Add(((MethodDesc)it.X!, it.Type, -1)); break;
+            case ReachKind.Construct: Constructs.Add((TypeDesc)it.X!); break;
+            case ReachKind.Init: Initializes.Add((TypeDesc)it.X!); break;
+            case ReachKind.StaticRead: StaticsRead.Add((FieldDesc)it.X!); break;
+            case ReachKind.Intrinsic: Intrinsics.Add((MethodDesc)it.X!); break;
+            case ReachKind.Delegate:
+            {
+                var n = it.Node;
+                Delegates.Add((it.Type!, (MethodDesc)it.X!, n.Id, n.A[0].Id, n.A[0].Kind == VK.Ref ? n.A[0].Type : null));
+                break;
+            }
+            case ReachKind.DelegateInvoke: DelegateInvokes.Add((TypeDesc)it.X!); break;
+            case ReachKind.Throw: _throwSite = true; break;
+            case ReachKind.Rethrow: _rethrowSite = true; break;
+            case ReachKind.Implicit: _implicitSite = true; break;
+        }
+    }
+
+    /// <summary>The throw edges of the sites ApplyReach saw (after the last item).</summary>
+    internal void FinishReach(TypeSystemContext ctx)
+    {
+        // (a throw is a call lowering adds, and so its effects are the method's, as a call's (backlog 162817, t804):
+        // - a throw: Rt.OnThrow (FunctionLowering's ThrowHook), and through it the program's FirstChanceException handlers when it can add
+        //   one (FirstChanceWanted folds);
+        // - a rethrow: Rt.RaiseFirstChance, only when lowering emits it (Ir.Constants.FirstChance); its first pass runs filters, whose
+        //   code is the methods' own (FilterMods for the frames up the stack);
+        // - a node that may throw by itself: the throw helpers lowering may call for it, every ThrowHelpers entry of LoweringCalls, each of
+        //   which throws through Rt.OnThrow. Coarse on purpose: every node but a local, a constant, a move or
+        //   control flow (CannotThrowByItself), not the opcodes that set MayThrow, which miss a division (DivideByZero), checked
+        //   arithmetic (Overflow), a null receiver (NullReference), an allocation (OutOfMemory) and a class constructor check
+        //   (TypeInitFailed); no list to keep in step with lowering's requesters (t809).
+        // Only when the program can add a first-chance handler (Ir.Constants.FirstChance, the one fact FunctionLowering's rethrow and Rt.OnThrow's
+        // FirstChanceWanted fold from): the handlers are program code, so Wild for a method that may throw is the true answer there; without one,
+        // OnThrow's own writes (class 1) are not covered yet, with t805 and t808 as tests.
+        if (Ir.Constants.FirstChance && (_throwSite || _rethrowSite || _implicitSite))
+        {
+            var te = ThrowEdgesOf(ctx);
+            if (_throwSite && te.OnThrow != null) Calls.Add(te.OnThrow);
+            if (_rethrowSite && te.RaiseFirstChance != null) Calls.Add(te.RaiseFirstChance);
+            if (_implicitSite) foreach (var h in te.Helpers) Calls.Add(h);
+        }
+    }
+
+    /// <summary>The engine's evaluation of a kept raw body whose blocks all run and whose sites no rule changed: the reach lists of the
+    /// skeleton's full summary, shared (not copied: nothing writes them after).</summary>
+    internal void ShareReach(MethodSummary full)
+    {
+        Calls = full.Calls; CallTargets = full.CallTargets; Slots = full.Slots; SlotCalls = full.SlotCalls; Constructs = full.Constructs;
+        Initializes = full.Initializes; StaticsRead = full.StaticsRead; Intrinsics = full.Intrinsics; Delegates = full.Delegates; DelegateInvokes = full.DelegateInvokes;
+    }
+
     void Edges(Body body, IReachHost host)
     {
-        var owner = body.Method.OwningType;
-        bool throwSite = false, rethrowSite = false, implicitSite = false;
+        var items = new List<ReachItem>();
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
-                if (!implicitSite && !CannotThrowByItself(n.Op)) implicitSite = true;
+                items.Clear();
+                ReachOf(b, n, body.Method, host, items);
+                foreach (var it in items) ApplyReach(it);
+                // (the memory facts; the reach edges are ReachOf's)
                 switch (n.Op)
                 {
                     case Opc.Call when n.X is MethodDesc m:
                         if (host.LoweredInline(m))
                         {
-                            Intrinsics.Add(m); MayThrow = true;
+                            MayThrow = true;
                             if (IntrinsicSignatures.WritesThroughFirstRef(m))
                             {
                                 if (n.A.Length > 0 && AddressKey(n.A[0]) is { } ak) { Stores.Add(ak); if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m); }
@@ -385,63 +541,21 @@ public sealed class MethodSummary
                                 }
                                 else { _unaddressed.Add(m); IntrinsicsByAddress.Remove(m); }
                             }
-                            // (Generics.New<T..>("Name`n"): lowering allocates Name<T..> and calls its default
-                            // constructor, IlCompiler.cs: a constructed type and a call edge like a newobj's)
-                            if (NewByName(m, n) is { } made) { Constructs.Add(made.OwningType); Calls.Add(made); }
                             break;
                         }
                         MayThrow = true;
-                        if (Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { CallsUnknown = true; DelegateInvokes.Add(m.OwningType); break; }
-                        if ((CallKind)n.Sub == CallKind.Direct)
-                        {
-                            Calls.Add(m); CallTargets.Add(m);
-                            if (!m.IsStaticConstructor && (m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType) && m.OwningType is MetadataType { IsBeforeFieldInit: false } it) Initializes.Add(it);
-                        }
-                        else { Slots.Add(m); SlotCalls.Add((m, n.A.Length > 0 && n.A[0].Kind == VK.Ref ? n.A[0].Type : null, n.Id)); }
+                        if (Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { CallsUnknown = true; break; }
                         if (m.OwningType is MetadataType gc && gc.GetName() == "GC" && gc.GetNamespace() == "System" && m.GetName() == "KeepAlive") ObservesLifetime = true;
                         break;
                     case Opc.CallI:
                         CallsUnknown = true; MayThrow = true; CallsIndirect = true;
                         break;
-                    case Opc.NewObj when n.X is MethodDesc ctor:
-                    {
+                    case Opc.NewObj when n.X is MethodDesc:
+                    case Opc.NewArr when n.Type is ArrayType:
                         MayThrow = true;
-                        if (ctor.OwningType is ArrayType) { Constructs.Add(ctor.OwningType); break; }
-                        var t = ctor.OwningType;
-                        if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn)
-                        {
-                            Constructs.Add(t);
-                            if (n.A[1].X is MethodDesc dm) Delegates.Add((t, dm, n.Id, n.A[0].Id, n.A[0].Kind == VK.Ref ? n.A[0].Type : null));
-                            break;
-                        }
-                        if (!t.IsValueType) Constructs.Add(t);
-                        var target = host.ConstructorTarget(ctor);
-                        Calls.Add(target); CallTargets.Add(target);
-                        if (t is MetadataType { IsBeforeFieldInit: false } ct && !t.IsString) Initializes.Add(ct);
-                        break;
-                    }
-                    case Opc.LdFtn when n.X is MethodDesc fm:
-                        Calls.Add(fm);
-                        break;
-                    case Opc.LdVirtFtn when n.X is MethodDesc vm:
-                        if (vm.IsVirtual && !vm.IsFinal) { Slots.Add(vm); SlotCalls.Add((vm, n.A.Length > 0 && n.A[0].Kind == VK.Ref ? n.A[0].Type : null, -1)); } else Calls.Add(vm);
-                        break;
-                    case Opc.NewArr when n.Type is ArrayType at:
-                        Constructs.Add(at); MayThrow = true;
-                        break;
-                    case Opc.Box when n.X is TypeDesc bt:
-                        // (a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only)
-                        if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType) break;
-                        Constructs.Add(bt.IsNullable ? bt.Instantiation[0] : bt);
-                        break;
-                    case Opc.LdSFld or Opc.LdSFldA when n.X is FieldDesc sf:
-                        if (sf.OwningType != owner) Initializes.Add(sf.OwningType);
-                        StaticsRead.Add(sf);
                         break;
                     case Opc.StSFld when n.X is FieldDesc sf:
                         Stores.Add(MemKey.Static(sf));
-                        StaticsRead.Add(sf);
-                        if (sf.OwningType != owner) Initializes.Add(sf.OwningType);
                         break;
                     case Opc.StFld when n.X is FieldDesc f:
                         Stores.Add(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f));
@@ -461,7 +575,7 @@ public sealed class MethodSummary
                         WildStores = true;
                         break;
                     case Opc.Throw: case Opc.Rethrow:
-                        MayThrow = true; if (n.Op == Opc.Throw) throwSite = true; else rethrowSite = true;
+                        MayThrow = true;
                         break;
                     case Opc.Ret:
                         MayReturn = true;
@@ -471,26 +585,7 @@ public sealed class MethodSummary
                         break;
                 }
             }
-        // (a throw is a call lowering adds, and so its effects are the method's, as a call's (backlog 162817, t804):
-        // - a throw: Rt.OnThrow (FunctionLowering's ThrowHook), and through it the program's FirstChanceException handlers when it can add
-        //   one (FirstChanceWanted folds);
-        // - a rethrow: Rt.RaiseFirstChance, only when lowering emits it (Ir.Constants.FirstChance); its first pass runs filters, whose
-        //   code is the methods' own (FilterMods for the frames up the stack);
-        // - a node that may throw by itself: the throw helpers lowering may call for it, every ThrowHelpers entry of LoweringCalls, each of
-        //   which throws through Rt.OnThrow. Coarse on purpose: every node but a local, a constant, a move or
-        //   control flow (CannotThrowByItself), not the opcodes that set MayThrow, which miss a division (DivideByZero), checked
-        //   arithmetic (Overflow), a null receiver (NullReference), an allocation (OutOfMemory) and a class constructor check
-        //   (TypeInitFailed); no list to keep in step with lowering's requesters (t809).
-        // Only when the program can add a first-chance handler (Ir.Constants.FirstChance, the one fact FunctionLowering's rethrow and Rt.OnThrow's
-        // FirstChanceWanted fold from): the handlers are program code, so Wild for a method that may throw is the true answer there; without one,
-        // OnThrow's own writes (class 1) are not covered yet, with t805 and t808 as tests.
-        if (Ir.Constants.FirstChance && (throwSite || rethrowSite || implicitSite))
-        {
-            var te = ThrowEdgesOf(body.Method.Context);
-            if (throwSite && te.OnThrow != null) Calls.Add(te.OnThrow);
-            if (rethrowSite && te.RaiseFirstChance != null) Calls.Add(te.RaiseFirstChance);
-            if (implicitSite) foreach (var h in te.Helpers) Calls.Add(h);
-        }
+        FinishReach(body.Method.Context);
     }
 
     /// <summary>A node whose lowering can request no throw helper: a local, a constant, a move, a branch or a return

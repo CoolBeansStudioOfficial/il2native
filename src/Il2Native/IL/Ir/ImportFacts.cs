@@ -37,5 +37,10 @@ public sealed class ImportFacts
     /// <summary>The virtual and interface calls (by IL offset) whose receiver is null or an object of one exact class (the dataflow
     /// engine only, Reach/ProgramFacts.cs Devirtualize): the importer makes each a direct call of that class's implementation.</summary>
     public readonly Dictionary<int, MethodDesc> Devirt = new();
+    /// <summary>The import with these facts folds the call node (Importer's Call: a known object, or a static call's constant or nothing):
+    /// no call is left of it. The one rule both the import (its order: before the format lowering and Devirt) and the engine's evaluation
+    /// of a kept raw body (Reach/Dataflow/Skeleton.cs) follow. (The import does not fold a constrained call; a raw node does not say
+    /// it was one: to verify.)</summary>
+    public bool Folds(Node n) => n.ILOffset >= 0 && n.X is MethodDesc m && (Objects.ContainsKey(n.ILOffset) || m.Signature.IsStatic && Calls.ContainsKey(n.ILOffset));
     public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0 && Casts.Count == 0 && Devirt.Count == 0;
 }

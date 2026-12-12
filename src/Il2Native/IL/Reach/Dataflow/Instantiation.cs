@@ -146,6 +146,9 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
                 if (n.Op == Opc.NewObj && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) delegateLdFtns.Add(n.A[1]);
         bool any = false;
         foreach (var b in body.Blocks)
+        {
+            // (the engine's evaluation: the blocks it found executable, as the specialised body has them; GenericsSource.Executing)
+            if (!GenericsSource.Executing(body, b)) continue;
             foreach (var n in b.Code)
             {
                 if (n.I == 0 || RdTypeOf(m, n, Expressible) is not { } owner) continue;
@@ -165,6 +168,7 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
                     ExpressionNeeds(sgo, sink, "lookup in " + m);
                 NodeNeeds(m, n, owner, delegateLdFtns.Contains(n), sink);
             }
+        }
     }
 
     /// <summary>What lowering a lookup node calls and makes (CanonicalLookups: TryRdOp, TryRdStaticAddr, PushContextValue;

@@ -151,6 +151,9 @@ public sealed class PureCalls
         public override int GetHashCode() => _hash;
     }
 
+    /// <summary>The compile's kept raw bodies (Lower/Phases.cs IReachHost.RawBody), read only; null outside a compiler: the IL imported here.</summary>
+    public Func<MethodDesc, Body?>? RawBodies;
+
     Body? BodyOf(MethodDesc m)
     {
         if (_bodies.TryGetValue(m, out var b)) return b;
@@ -163,7 +166,7 @@ public sealed class PureCalls
             if (il != null && il.GetILBytes().Length <= MaxIL && il.GetExceptionRegions().Length == 0)
             {
                 if (m != em) il = new InstantiatedMethodIL(m, il);
-                try { b = Importer.Import(m, il); }
+                try { b = RawBodies != null ? RawBodies(m) : Importer.Import(m, il); }
                 catch (Exception e) when (e is NotSupportedException or InvalidProgramException or TypeSystemException) { b = null; }
             }
         }

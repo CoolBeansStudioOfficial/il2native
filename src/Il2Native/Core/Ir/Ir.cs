@@ -60,6 +60,11 @@ static class HashSeq
 {
     [System.ThreadStatic] static int t_next;
     public static int Next() => unchecked(++t_next * -1640531535);
+    /// <summary>Starts this thread's sequence at a seed (the method's, for a body made on any thread: its nodes' hashes then depend on the
+    /// method alone, not on the thread or the order the bodies are made in: the kept raw bodies and the specialisation on all cores,
+    /// IL/Lower/Phases.cs); the old position, for Restore.</summary>
+    public static int Seed(int seed) { int old = t_next; t_next = seed; return old; }
+    public static void Restore(int old) => t_next = old;
 }
 
 public sealed class Node
