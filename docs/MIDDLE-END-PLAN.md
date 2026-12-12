@@ -107,6 +107,12 @@ All commands run from the repository root, on the homelab.
   engine resumes of each path and the per-phase split into `tests/out/middle/closed-times.txt`.
 - The result orders the rest: if the scan's resumes are a large share of the closed time, ME-1.12 moves before
   ME-1.10.
+- **Done (2026-12-12, homelab, 81 programs).** A program the old path never resumes (most) takes the same time closed.
+  One it resumes 2 to 4 times is 8 to 15% faster closed, with 1 or 2 scan resumes left; `f449` is 73 s old and 38 s
+  closed (it does not compile closed yet). The split of `f179` closed: the engine's first fixed point is most of
+  `r1 reach` (4,612 imports, 4,163 of them redone) and the solver's own reach 0.3 s of it; each scan resume pays a
+  solve and signatures again (two of three thrown away); lower, the low passes and the back end are half the total,
+  the low passes the largest single phase.
 
 **ME-1.8 The order gate.**
 - A diagnostic switch, `IL2NATIVE_LOWER_ORDER=last`, lowers the method asked for last first (serially).
@@ -118,6 +124,8 @@ All commands run from the repository root, on the homelab.
   (`s_rdOwners`, `s_staticOwners`), and `MethodSource`'s `_topReceiverMethods` (order of imports, not of lowering:
   checked by `IL2NATIVE_ENGINE_WORKERS` 1 against 8).
 - Gates: **closed**, **same-bytes**, **order**. Commit `ME-1.8`.
+- **Done (2026-12-12).** `order: 133 modules, 0 depend on the order: PASS`. Both orders lower the same methods. The
+  modules still differ by a function or two in 45 programs: the low passes work in function-index order (ME-3.3).
 
 **ME-1.9 The solver does not reach** (was ME-2.1; moved here because the largest group left, `Late | late import`,
 is the solver finding methods by itself).
@@ -128,6 +136,8 @@ is the solver finding methods by itself).
   bypassed on the closed path and deleted in ME-1.11.
 - Gates: **closed** (the late-import group is gone or names real misses), **same-bytes**, **quick**. Record
   `r1 reach` for `f449` before and after (`IL2NATIVE_IL_PHASES=1`). Commit `ME-1.9`.
+- **Measured (ME-1.7):** the late imports are methods the scan never marked (ME-1.10's work, not this task's), and
+  the solver's reach is 0.3 s of `f179`'s 7 s reach. This task is a cleanup, not a speed-up.
 
 **ME-1.10 The remaining groups.** One group of `closed-groups.txt` per commit, `ME-1.4: <the group>` as before,
 until all 157 compile closed. Most of what is left is a generator deciding from what lowering has accumulated
