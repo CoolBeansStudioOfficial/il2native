@@ -288,17 +288,15 @@ public static class NullChecks
 
     /// <summary>The functions a loop calls, and the functions they call, to the depth given (each call in a loop's body:
     /// what runs as often as the loop does).</summary>
-    public static HashSet<LowFunction> CalledFromLoops(IEnumerable<LowFunction> fns, int depth)
+    public static HashSet<LowFunction> CalledFromLoops(IReadOnlyList<LowFunction> fns, int depth)
     {
         var hot = new HashSet<LowFunction>();
         var frontier = new List<LowFunction>();
-        foreach (var f in fns)
+        var loopCalls = Graph.LoopCalls(fns);
+        for (int i = 0; i < fns.Count; i++)
         {
-            if (f.Body == null || f.ForwardTo != null) continue;
-            HashSet<Block>? loops = null;
-            foreach (var b in f.Body.Blocks)
-                foreach (var n in b.Code)
-                    if (n.Op == Opc.Call && n.X is LowFunction g && Target(g) is { } t && (loops ??= Graph.LoopBlocks(f.Body)).Contains(b) && hot.Add(t)) frontier.Add(t);
+            if (fns[i].ForwardTo != null || loopCalls[i] is not { } l) continue;
+            foreach (var g in l) if (Target(g) is { } t && hot.Add(t)) frontier.Add(t);
         }
         for (int d = 1; d < depth && frontier.Count > 0; d++)
         {
@@ -327,6 +325,8 @@ public static class NullChecks
         var hot = CalledFromLoops(m.Functions, Depth);
         var families = hot.Where(f => f.Family != null).Select(f => f.Family!).ToHashSet();
         if (families.Count > 0) foreach (var f in m.Functions) if (f.Family != null && families.Contains(f.Family) && f.Body != null) hot.Add(f);
-        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null) Expand(f, thr, hot.Contains(f));
+        // (each body alone, on every core: a check's expansion splits its own blocks and names only the helper)
+        var fns = m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList();
+        BodyKey.Each(fns.Count, i => Expand(fns[i], thr, hot.Contains(fns[i])));
     }
 }

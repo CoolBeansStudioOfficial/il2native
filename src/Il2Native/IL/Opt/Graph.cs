@@ -556,16 +556,29 @@ public static class Graph
         var callers = new Dictionary<LowFunction, List<LowFunction>>();
         var work = new Stack<LowFunction>();
         void Edge(LowFunction callee, LowFunction caller) { if (!callers.TryGetValue(callee, out var l)) callers[callee] = l = []; l.Add(caller); }
-        foreach (var f in m.Functions)
+        // (each body read on its own, on every core: whether it throws itself and whom it calls, in its order; the edges are
+        // then added in the functions' order, as one loop over the bodies would)
+        var fns = m.Functions;
+        var throws = new bool[fns.Count];
+        var calls = new List<LowFunction>?[fns.Count];
+        BodyKey.Each(fns.Count, i =>
         {
+            var f = fns[i];
             bool t = f.IsImport;
+            List<LowFunction>? cs = null;
             if (f.Body != null)
                 foreach (var b in f.Body.Blocks)
                     foreach (var n in b.Code)
                         if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) t = true;
-                        else if (n.Op == Opc.Call && n.X is LowFunction g) Edge(g, f);
+                        else if (n.Op == Opc.Call && n.X is LowFunction g) (cs ??= []).Add(g);
+            throws[i] = t; calls[i] = cs;
+        });
+        for (int i = 0; i < fns.Count; i++)
+        {
+            var f = fns[i];
+            if (calls[i] is { } cs) foreach (var g in cs) Edge(g, f);
             if (f.ForwardTo != null) Edge(f.ForwardTo, f);
-            if (t && may.Add(f)) work.Push(f);
+            if (throws[i] && may.Add(f)) work.Push(f);
         }
         while (work.Count > 0)
             if (callers.TryGetValue(work.Pop(), out var cs))
@@ -586,6 +599,24 @@ public static class Graph
     }
 
     /// <summary>The blocks inside a loop (a natural loop's).</summary>
+    /// <summary>For each function of the list, the functions its loops' blocks call, in the body's order (null: none). Each
+    /// body is read on its own, on every core.</summary>
+    public static List<LowFunction>?[] LoopCalls(IReadOnlyList<LowFunction> fns)
+    {
+        var r = new List<LowFunction>?[fns.Count];
+        BodyKey.Each(fns.Count, i =>
+        {
+            if (fns[i].Body is not { } body) return;
+            HashSet<Block>? loops = null;
+            List<LowFunction>? l = null;
+            foreach (var b in body.Blocks)
+                foreach (var n in b.Code)
+                    if (n.Op == Opc.Call && n.X is LowFunction g && (loops ??= LoopBlocks(body)).Contains(b)) (l ??= []).Add(g);
+            r[i] = l;
+        });
+        return r;
+    }
+
     public static HashSet<Block> LoopBlocks(Body body)
     {
         var r = new HashSet<Block>();

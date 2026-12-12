@@ -621,18 +621,8 @@ public static class Inliner
     {
         var hot = new HashSet<LowFunction>();
         var frontier = new List<LowFunction>();
-        foreach (var f in m.Functions)
-        {
-            if (f.Body == null) continue;
-            HashSet<Block>? loops = null;
-            foreach (var b in f.Body.Blocks)
-                foreach (var n in b.Code)
-                    if (n.Op == Opc.Call && n.X is LowFunction g && !g.IsImport)
-                    {
-                        loops ??= Graph.LoopBlocks(f.Body);
-                        if (loops.Contains(b) && hot.Add(g)) frontier.Add(g);
-                    }
-        }
+        foreach (var l in Graph.LoopCalls(m.Functions))
+            if (l != null) foreach (var g in l) if (!g.IsImport && hot.Add(g)) frontier.Add(g);
         for (int d = 1; d < depth && frontier.Count > 0; d++)
         {
             var next = new List<LowFunction>();

@@ -511,14 +511,7 @@ public static class ShareConstants
     static HashSet<LowFunction> LoopCalled(LowModule m)
     {
         var r = new HashSet<LowFunction>();
-        foreach (var f in m.Functions)
-        {
-            if (f.Body == null) continue;
-            HashSet<Block>? loops = null;
-            foreach (var b in f.Body.Blocks)
-                foreach (var n in b.Code)
-                    if (n.Op == Opc.Call && n.X is LowFunction g && (loops ??= Graph.LoopBlocks(f.Body)).Contains(b)) r.Add(g);
-        }
+        foreach (var l in Graph.LoopCalls(m.Functions)) if (l != null) r.UnionWith(l);
         return r;
     }
 
