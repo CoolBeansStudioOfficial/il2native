@@ -45,7 +45,7 @@ public sealed partial class IlCompiler
         var typeId = rtt.GetMethods().First(x => x.GetName() == "get_TypeId");
         fl.PushArgs(n);
         int a = e.AddLocal(VK.I32), b = e.AddLocal(VK.I32);
-        _ = CreateInstanceFn; _ = StructCtorFn;
+        NoteActivation();
         switch (name)
         {
             case "CreateInstanceOfT": e.Call(FunctionFor(typeId)); e.I32(0); e.I32(1); e.Call(CreateInstanceFn); break;
@@ -55,6 +55,10 @@ public sealed partial class IlCompiler
         fl.SetResult(n);
         return true;
     }
+
+    /// <summary>The state lowering Activator's entry points leaves: the switch's functions exist (RequestActivation reads them). One function, two
+    /// callers: TryActivation and the request pass's seed of the engine's ActivationNode (RequestPass.cs).</summary>
+    internal void NoteActivation() { _ = CreateInstanceFn; _ = StructCtorFn; }
 
     static bool IsPublic(MethodDesc m) => m.GetTypicalMethodDefinition() is EcmaMethod em && (em.Attributes & System.Reflection.MethodAttributes.MemberAccessMask) == System.Reflection.MethodAttributes.Public;
 

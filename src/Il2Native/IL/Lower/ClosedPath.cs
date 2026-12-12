@@ -62,7 +62,8 @@ public sealed partial class IlCompiler
             return newLive || e.NodeCount != marked;
         }
 
-        int compilers = 0, steps = 0;
+        // (afterSolve: the engine's resumes after a solve, the plan's keys' and the scan rules' and a lowering's, DataflowResumes)
+        int compilers = 0, steps = 0, afterSolve = 0;
         IlCompiler? earlier = null;
         for (int lowerings = 1; ; lowerings++)
         {
@@ -81,6 +82,7 @@ public sealed partial class IlCompiler
                         g._resumeLeft = true;
                         RoundFacts.Current = new FinalView(r);
                         var requests = g.RequestPass(entry, r);
+                        PhaseLog.Mark("r0 request pass");
                         if (requests.Count == 0) break;
                         if (list != null) AppendShared(list, requests.Select(q => $"{Program(entry)}\t{pass}\tRequest\tFalse\t{q.Why}\t\t{q.Node}".Replace('\n', ' ')));
                         if (trace) foreach (var (rn, why) in requests.Take(12)) Console.Error.WriteLine($"  request: {rn} ({why})");
@@ -106,6 +108,7 @@ public sealed partial class IlCompiler
                     foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) found.Add((k, "the memory plan"));
                     found.AddRange(c.ScanRoots(r));
                     if (found.Count == 0 || steps >= 24) break;
+                    afterSolve++;
                     if (!Resume(found, "scan")) break;
                 }
                 earlier = c;
@@ -153,9 +156,9 @@ public sealed partial class IlCompiler
                         throw new InvalidOperationException($"closed world: lowering asked for {count} things the scan did not mark:\n" + string.Join("\n", listed.Take(20)));
                     }
                     if (trace) Report($"lowering {lowerings} asked for {count} things the scan did not mark");
-                    if (asks.Count > 0 && lowerings <= MaxResumes && Resume(asks, $"lowering {lowerings}'s asks")) continue;
+                    if (asks.Count > 0 && lowerings <= MaxResumes) { afterSolve++; if (Resume(asks, $"lowering {lowerings}'s asks")) continue; }
                 }
-                return FlowEmit(c, r, entry, lowerings - 1, lowerings - 1, trace, Report);
+                return FlowEmit(c, r, entry, afterSolve, lowerings - 1, trace, Report);
             }
             finally { RoundFacts.Current = before; }
         }

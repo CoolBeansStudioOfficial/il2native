@@ -136,6 +136,12 @@ public sealed partial class IlCompiler
         TypeObjectRelations(t, _ => false, true, () => [], x => sink.Conditional(IntrinsicNode("TypeInfo.Instances"), RecordNode(x), "a record's definition"));
     }
 
+    const string ConstructedRecord = "a constructed type's record";
+
+    /// <summary>An edge to a record that is ReflectableClosure's (a constructed type's, or one a record's tables lead to: RecordNeeds), not
+    /// one that code or a generator asks for. Lowering computes the closure after its generators (CloseTypeIds).</summary>
+    internal static bool IsClosureRecord(string why) => why == ConstructedRecord || why.StartsWith("a record's ", StringComparison.Ordinal);
+
     /// <summary>Lowering's check: the node a request maps to must be marked.</summary>
     internal void Require(DepNode n, string what)
     {
@@ -179,7 +185,7 @@ public sealed partial class IlCompiler
                 foreach (var name in new[] { "Enter", "Leave", "Escaped" }) Helper(sink, "Il2Native.Runtime", "FinalizerThread", name, "the finalizer thread");
         }
         // (a constructed type is reflectable, and a record leads to the records its tables name: ReflectableClosure)
-        if (s_closed && n is ConstructedNode { Type: var rct }) sink.Static(RecordNode(rct), "a constructed type's record");
+        if (s_closed && n is ConstructedNode { Type: var rct }) sink.Static(RecordNode(rct), ConstructedRecord);
         if (s_closed && n is GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc rt }) RecordNeeds(rt, sink);
         // (the assembly records: lowering makes the factories of the kept assembly attributes, and their types, once the program reads the
         // records, by the intrinsics of TypeInfo.AssemblyNames and ManifestResources or Assembly.GetExecutingAssembly: Assemblies.cs AssemblyRecordTypes)
@@ -387,6 +393,9 @@ public sealed partial class IlCompiler
     /// type table, a records flag) is read by the engine's rules as this node, and lowering requires it where it lowers the call.</summary>
     internal static KeyNode IntrinsicNode(string key) => new("intrinsic: " + key);
 
+    /// <summary>A type test of t lowering lowers (rt.isinst; none for a canonical base type, which every object is): its state is NoteTypeTest's.</summary>
+    internal static DepNode? TypeTestNode(TypeDesc t) => t is CanonBaseType ? null : new GeneratedNode(GenKind.TypeTest, t);
+
     internal List<(DepNode, string)> ShapeNeeds(Il2Native.IL.Ir.Body b)
     {
         var r = new List<(DepNode, string)>();
@@ -400,6 +409,10 @@ public sealed partial class IlCompiler
             {
                 // (an intrinsic the body calls: the tables and records lowering makes for it are decided by the engine from this node, IntrinsicNode)
                 if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc im && IntrinsicKey(im) is { } ik && seen.Add(IntrinsicNode(ik))) r.Add((IntrinsicNode(ik), "intrinsic"));
+                // (a cast or type test: lowering's rt.isinst gives the type an id under shared code (NoteTypeTest), and the generators read the ids:
+                // FunctionLowering's castclass and isinst, the same type. Closed path only)
+                if (ClosedPath && n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst && n.X is TypeDesc ct
+                    && TypeTestNode(ct.IsNullable ? ct.Instantiation[0] : ct) is { } ttn && seen.Add(ttn)) r.Add((ttn, "a type test"));
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
                 // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate)
                 if (n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2

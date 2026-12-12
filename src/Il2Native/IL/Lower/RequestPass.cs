@@ -37,11 +37,24 @@ public sealed partial class IlCompiler
         foreach (var n in live)
             if (n is KeyNode { Key: var k } && k.StartsWith(IntrinsicPrefix, System.StringComparison.Ordinal)) SeedIntrinsic(k[IntrinsicPrefix.Length..]);
         foreach (var t in new List<TypeDesc>(Facts.TypeObjects)) NoteTypeOf(t);
+        // (a record lowering makes reflectable as it lowers: one some code or generator asks for. The records of the constructed types and
+        // what their tables lead to are ReflectableClosure's, which lowering computes after its generators (CloseTypeIds): seeded, they give
+        // ids to every interface of every constructed type, and the generators that read the ids (the arrays of collection interfaces'
+        // elements, RequestArrayTypes) ask for far more than lowering does (f174: KeyValuePair<nint, Dir>[], then date formatting))
+        var asked = new HashSet<DepNode>();
+        foreach (var (_, to, why) in r.LiveEdges)
+            if (to is GeneratedNode { Kind: GenKind.ReflectionRecord } && !IsClosureRecord(why)) asked.Add(to);
         foreach (var n in live)
             switch (n)
             {
                 case ConstructedNode { Type: var t }: Constructed(t); break;
-                case GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc t }: Reflectable(t); break;
+                case GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc t } when asked.Contains(n): Reflectable(t); break;
+                // (a type test a marked body makes: the id lowering's rt.isinst gives the type, f155's MethodBase[] cast in DefaultBinder that
+                // RequestArrayTypes makes the array of)
+                case GeneratedNode { Kind: GenKind.TypeTest, Key: TypeDesc t }: NoteTypeTest(t); break;
+                // (Activator's switch is made: what lowering RuntimeType's CreateInstanceOfT, CreateInstanceMono or CallDefaultStructConstructor
+                // leaves, Activation.cs TryActivation; RequestActivation reads it)
+                case ActivationNode: NoteActivation(); break;
                 case MethodNode { Method: var m }: SeedFunction(m); break;
                 case SlotUseNode { Slot: var slot }: SeedStub(slot); break;
                 case GvmUseNode { Slot: var def, Inst: var inst }: SeedStub(_ctx.GetInstantiatedMethod(def, inst)); break;
@@ -118,6 +131,7 @@ public sealed partial class IlCompiler
             any |= RequestMarshalRecords();
             any |= RequestMemberRecords();
             any |= RequestBoxesFromIds();
+            any |= RequestSharedDispatch();
             if (!any) break;
         }
         var asks = new List<(DepNode, string)>();
@@ -128,6 +142,21 @@ public sealed partial class IlCompiler
             Ask(n is MethodNode { Method: var m } ? new RuntimeHelperNode(m) : n, "generated: " + what);
         foreach (var (n, _, what) in SoftMisses) Ask(n, "generated: " + what);
         return asks;
+    }
+
+    /// <summary>ResolveDispatch's cases that the engine's slots do not make (IlCompiler.cs): the templates that serve a used slot of an
+    /// instance over reference arguments (TemplateDispatch) and the universal templates' implementations (RequestUniversalCases), over the
+    /// seeded slots and templates. The exact implementations over the constructed types are the engine's own (SlotUseNode).</summary>
+    bool RequestSharedDispatch()
+    {
+        bool any = false;
+        foreach (var slot in new List<MethodDesc>(_stubs.Keys))
+        {
+            foreach (var (tmpl, cslot, _) in TemplateDispatch(slot))
+                if (Implementation(tmpl, cslot) is { } timpl && !_functions.ContainsKey(timpl)) { FunctionFor(timpl); any = true; }
+            RequestUniversalCasesHook(slot, ref any);
+        }
+        return any;
     }
 
     /// <summary>The box-from-id step as a request (Runtime2.cs BoxFromIdRound, which is lowering's): once a site that makes an object of a

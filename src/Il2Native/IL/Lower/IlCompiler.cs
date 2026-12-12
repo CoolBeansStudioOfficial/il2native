@@ -1048,10 +1048,17 @@ public sealed partial class IlCompiler
         if (_isinst.TryGetValue(t, out var f)) return f;
         f = Module.AddFunction("rt.isinst " + t, new LowSig([VK.I32], [VK.I32]));
         _isinst[t] = f;
-        // (a type test against an instance a made instance may be: the instance is a type with an id, a name and arguments, so that the made instance's interfaces find it: DynTypes.Intern)
+        NoteTypeTest(t);
+        return f;
+    }
+
+    /// <summary>The state a type test of t leaves: under shared code, the type has an id (and, an instance a made instance may be, a name and
+    /// arguments, so that the made instance's interfaces find it: DynTypes.Intern). One function, two callers: IsInstFn and the request
+    /// pass's seed of the engine's type tests (RequestPass.cs, GenKind.TypeTest, declared from the imported bodies by ShapeNeeds).</summary>
+    internal void NoteTypeTest(TypeDesc t)
+    {
         if (CanonActive && t is MetadataType { HasInstantiation: true } && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)) Reflectable(t);
         else if (CanonActive) TypeId(t);
-        return f;
     }
 
     internal LowFunction CastFn(TypeDesc t)

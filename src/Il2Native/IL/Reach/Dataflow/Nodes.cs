@@ -45,6 +45,8 @@ public enum GenKind : byte
     Statics, Export, UnsafeAccessor, FrameMethod,
     // (generic code: an exact instantiation's dictionary, a universal-canonical descriptor and adapter)
     Dictionary, UnivDescriptor, UnivAdapter,
+    // (a cast or type test of a type: lowering's rt.isinst, which gives the type an id where shared code can make instances, IlCompiler.NoteTypeTest)
+    TypeTest,
 }
 
 /// <summary>A part lowering generates (keyed by a type, a method or a signature).</summary>

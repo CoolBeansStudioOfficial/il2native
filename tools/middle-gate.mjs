@@ -371,6 +371,8 @@ if (cmd === 'speed' || cmd === 'speed-save') {
       if (n === 'reach') { p.scan += ms; p.scans++; }
       // (ME-P's marks: the engine's runs and what leads to a resume were inside the next "reach" before; the tests' host's own steps are no phase)
       else if (n === 'engine' || n === 'engine start' || n === 'before resume') p.scan += ms;
+      // (the closed path's request passes, ME-A.1: part of the scan, before the solve; counted apart too)
+      else if (n === 'request pass') { p.scan += ms; p.requests = (p.requests ?? 0) + ms; p.requestPasses = (p.requestPasses ?? 0) + 1; }
       else if (n.startsWith('host:')) p.host = (p.host ?? 0) + ms;
       else if (n === 'lower') { p.lower += ms; p.lowers++; }
       else if (n === 'low passes') p.low += ms;
