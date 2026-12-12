@@ -10,9 +10,10 @@ namespace Il2Native.IL.Lower;
 
 // The compile's driver (SPEC 2.1, docs/MIDDLE-END-PLAN.md phase A): scan to the fixed point, solve once, lower once, emit.
 //
-//   scan    the engine's fixed point; then, until a pass adds no node: the generators' requests and the scan's steps that read the
-//           fixed point whole (RequestPass.cs, Dependencies.cs ScanSteps), which need no solve. The memory plan's helper families are
-//           declared by the engine's sources (LoweringNeeds' plan keys), so nothing the solve finds resumes the engine.
+//   scan    the engine's fixed point, one run: lowering's generators are rules of its nodes (Dependencies.cs LoweringNeeds,
+//           GeneratorNeeds.cs), and the few rules that read the fixed point whole are its steps at the fixed point (Dependencies.cs
+//           FixedPointSteps), which root what they find and let the run go on. The memory plan's helper families are declared by the
+//           engine's sources (LoweringNeeds' plan keys), so nothing the solve finds resumes the engine.
 //   solve   once, over the live set.
 //   lower   every marked method and the generated parts, once, over the solved program.
 //   emit    the module.
@@ -26,61 +27,37 @@ public sealed partial class IlCompiler
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var (x, e, src, o) = FlowEngine(entry);
+        bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
+        string? list = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } lf ? lf : null;
+        // (the steps at the fixed point (Dependencies.cs FixedPointSteps), inside the engine's run: what each finds unmarked is rooted and the
+        // run goes on; listed with the misses file's other lines)
+        int step = 0;
+        o.AtFixedPoint = at =>
+        {
+            var add = x.FixedPointSteps(at);
+            if (list != null && add.Count > 0) AppendShared(list, add.Select(q => $"{Program(entry)}\t{step}\tFixedPoint\tFalse\t{q.Why}\t\t{q.Node}".Replace('\n', ' ')));
+            if (trace) foreach (var (rn, why) in add.Take(12)) Console.Error.WriteLine($"  fixed point step {step}: {rn} ({why})");
+            step++;
+            return add;
+        };
         PhaseLog.Mark("r0 engine start");
         var r = e.Run();
         PhaseLog.Mark("r0 engine");
-        bool trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1" || Environment.GetEnvironmentVariable("IL2NATIVE_IL_ROUNDS_TRACE") == "1";
-        string? list = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } lf ? lf : null;
-        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
+        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {src.Imports} imports, {e.Redone} redone, {e.Batches} batches, {e.FixedPointSteps} steps at the fixed point{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
-        // (the solve's and lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of theirs,
-        // and only the engine's go to the store)
-        var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache(readFrom: engineCache) : null;
 
-        // (a compiler over the fixed point as it stands: lowering's, or a request pass's)
-        IlCompiler Over(Result at, int n)
-        {
-            var c = FreshRound(n, true);
-            c.Facts.Cache = lowerCache;
-            c._flow = at;
-            c.Facts.NoIdioms = x.Facts.NoIdioms;
-            // (its own imports and fact reads see the final facts, read-only, Top read as Bottom)
-            c.Facts.Previous = new RoundFacts { PreinitValue = c.Facts.PreinitStatic };
-            return c;
-        }
-
-        // (the engine resumes from the nodes; whether the fixed point grew)
-        bool Resume(List<(DepNode Node, string Why)> nodes, string what)
-        {
-            int marked = e.NodeCount;
-            bool newLive = false;
-            foreach (var (n, why) in nodes) { if (!r.IsLive(n)) newLive = true; e.Root(n, why); }
-            PhaseLog.Mark("r0 before resume");
-            r = e.Run();
-            PhaseLog.Mark("r0 engine");
-            if (trace) Report($"{what}: {nodes.Count} nodes");
-            return newLive || e.NodeCount != marked;
-        }
-
-        int compilers = 0;
         var before = RoundFacts.Current;
         try
         {
-            // ---- scan: the generators' requests and the scan's steps, each pass over the fixed point as it stands, until a pass adds nothing
-            for (int pass = 0; pass < 24; pass++)
-            {
-                var g = Over(r, ++compilers);
-                RoundFacts.Current = new FinalView(r);
-                var requests = g.RequestPass(entry, r);
-                PhaseLog.Mark("r0 request pass");
-                if (requests.Count == 0) break;
-                if (list != null) AppendShared(list, requests.Select(q => $"{Program(entry)}\t{pass}\tRequest\tFalse\t{q.Why}\t\t{q.Node}".Replace('\n', ' ')));
-                if (trace) foreach (var (rn, why) in requests.Take(12)) Console.Error.WriteLine($"  request: {rn} ({why})");
-                if (!Resume(requests, $"request pass {pass + 1}")) break;
-            }
-
-            // ---- solve, once: over the live set (lowering takes their imports from it)
-            var c = Over(r, ++compilers);
+            // ---- solve, once: over the live set (lowering takes their imports from it), by the one compiler that lowers
+            var c = FreshRound(1, true);
+            // (the solve's and lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of theirs,
+            // and only the engine's go to the store)
+            c.Facts.Cache = x.Facts.Cache is { } engineCache ? new ImportCache(readFrom: engineCache) : null;
+            c._flow = r;
+            c.Facts.NoIdioms = x.Facts.NoIdioms;
+            // (its own imports and fact reads see the final facts, read-only, Top read as Bottom)
+            c.Facts.Previous = new RoundFacts { PreinitValue = c.Facts.PreinitStatic };
             RoundFacts.Current = new FinalView(r);
             c.LoadPhase(entry, r);
             c.SolvePhase();
@@ -146,7 +123,9 @@ public sealed partial class IlCompiler
     /// analysis, the solver's checks): the engine run from the entry and this compiler's roots, its live set loaded under its final facts.</summary>
     internal Il2Native.IL.Memory.Solver ScannedSolver(MethodDesc? entry)
     {
-        var (_, e, _, _) = FlowEngine(entry);
+        var (x, e, _, o) = FlowEngine(entry);
+        // (the same fixed point as the closed path's: its steps at the fixed point too)
+        o.AtFixedPoint = x.FixedPointSteps;
         var r = e.Run();
         _flow = r;
         Facts.Previous = new RoundFacts { PreinitValue = Facts.PreinitStatic };

@@ -171,6 +171,14 @@ public sealed partial class IlCompiler
     {
         var ranks = new SortedSet<int>();
         bool any = false;
+        // (with the fixed point, the ranks are its ArrayRank nodes (-1: not fixed), which the same sites declare (Lower/GeneratorNeeds.cs
+        // MethodGeneratorNeeds): lowering reads the nodes)
+        if (_flow != null)
+        {
+            foreach (var n in _flow.NodesOf<Il2Native.IL.Reach.Dataflow.GeneratedNode>())
+                if (n is { Kind: Il2Native.IL.Reach.Dataflow.GenKind.ArrayRank, Key: int r } && _flow.IsLive(n)) { if (r < 0) any = true; else ranks.Add(r); }
+            return (ranks, any);
+        }
         foreach (var m in ArrayCreators())
             if (RankTaking(m) && _methodThunks.ContainsKey(m)) { any = true; if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: reflection thunk of {m}"); }
         var methods = new List<MethodDesc>(_functions.Keys);

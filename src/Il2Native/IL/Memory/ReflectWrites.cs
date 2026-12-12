@@ -22,7 +22,7 @@ namespace Il2Native.IL.Memory;
 // TypedReference.MakeTypedReference (GetFieldDataReferenceInternal, GetFieldOffset) and SetTypedReference throw.
 //
 // A record's thunk is made by lowering (MakeField, when the setter path is reached) from the queries the type flow
-// resolved; the scan marks it (the request pass runs the same generator), so the solve covers the thunk of every field a
+// resolved; the scan marks it (the engine reflects the same queries: its flow, its step at the fixed point, Lower/Dependencies.cs FixedPointSteps), so the solve covers the thunk of every field a
 // record lists. A thunk lowering would import late handles references, which fails the compile (Solver.Late,
 // CheckEncodable), and the records assert it in the checked build (MemberRecords.cs). A solve without the type sets cannot
 // know the late imports, so there every field is settable as soon as a setter is reached (the rule before this piece).

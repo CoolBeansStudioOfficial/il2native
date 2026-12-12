@@ -967,8 +967,8 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The state a type test of t leaves: under shared code, the type has an id (and, an instance a made instance may be, a name and
-    /// arguments, so that the made instance's interfaces find it: DynTypes.Intern). One function, two callers: IsInstFn and the request
-    /// pass's seed of the engine's type tests (RequestPass.cs, GenKind.TypeTest, declared from the imported bodies by ShapeNeeds).</summary>
+    /// arguments, so that the made instance's interfaces find it: DynTypes.Intern). The engine's form of the test is
+    /// its node (GenKind.TypeTest, declared from the imported bodies by ShapeNeeds), whose rules are Lower/GeneratorNeeds.cs TypeWithIdNeeds.</summary>
     internal void NoteTypeTest(TypeDesc t)
     {
         if (CanonActive && t is MetadataType { HasInstantiation: true } && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)) Reflectable(t);

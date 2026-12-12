@@ -75,7 +75,6 @@ public sealed partial class IlCompiler
     /// <summary>The lowering queue drained: the serial loop, or waves (the module is the same).</summary>
     void DrainQueue()
     {
-        if (_requesting) throw new InvalidOperationException("the request pass lowers no body (RequestPass.cs)");
         if (s_lowerLast)
         {
             var asked = new List<(MethodDesc, LowFunction)>();

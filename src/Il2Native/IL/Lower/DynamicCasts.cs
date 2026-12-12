@@ -33,7 +33,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The default method of the implementation interface impl for the slot, which a call through the slot on an object that answers
     /// impl calls (a generic method: the definition's default method, instantiated as the call is). One rule, two users: RequestDynamicCastables
-    /// and the scan (Dependencies.cs ScanSteps).</summary>
+    /// and the engine's DynamicImplementation node (Lower/GeneratorNeeds.cs).</summary>
     internal MethodDesc? DynamicDefault(MethodDesc slot, TypeDesc impl)
     {
         if (!impl.CanCastTo(slot.OwningType)) return null;
@@ -46,8 +46,12 @@ public sealed partial class IlCompiler
     /// name, and the helper that asks the object is compiled (ResolveDispatch's fixed point).</summary>
     bool RequestDynamicCastables()
     {
-        for (; _dynamicScan < _constructedOrder.Count; _dynamicScan++)
-            if (_constructedOrder[_dynamicScan].IsIDynamicInterfaceCastable) _dynamicCasts = true;
+        // (with the fixed point, its key and its nodes: a dynamic cast is possible, and the interfaces it can answer with (GenKind.DynamicImplementation),
+        // the same rules (Lower/GeneratorNeeds.cs): lowering reads the nodes)
+        if (_flow != null) _dynamicCasts = _flow.IsLive(new Il2Native.IL.Reach.Dataflow.KeyNode(DynamicCastsKey));
+        else
+            for (; _dynamicScan < _constructedOrder.Count; _dynamicScan++)
+                if (_constructedOrder[_dynamicScan].IsIDynamicInterfaceCastable) _dynamicCasts = true;
         if (!_dynamicCasts) return false;
         bool any = false;
         if (_dynamicHelper == null)
@@ -60,7 +64,9 @@ public sealed partial class IlCompiler
             any = true;
         }
         // the calls through interfaces: each slot's implementation interfaces and their methods 
-        var annotated = _types.Where(IsDynamicImplementation).ToList();
+        var annotated = _flow != null
+            ? _flow.NodesOf<Il2Native.IL.Reach.Dataflow.GeneratedNode>().Where(n => n.Kind == Il2Native.IL.Reach.Dataflow.GenKind.DynamicImplementation && _flow.IsLive(n)).Select(n => (TypeDesc)n.Key).ToList()
+            : _types.Where(IsDynamicImplementation).ToList();
         foreach (var slot in _stubs.Keys.ToList())
         {
             if (!DynamicSlot(slot)) continue;

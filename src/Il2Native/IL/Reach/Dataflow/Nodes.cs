@@ -47,6 +47,21 @@ public enum GenKind : byte
     Dictionary, UnivDescriptor, UnivAdapter,
     // (a cast or type test of a type: lowering's rt.isinst, which gives the type an id where shared code can make instances, IlCompiler.NoteTypeTest)
     TypeTest,
+    // (ME-A.4, lowering's generators as nodes (Lower/GeneratorNeeds.cs): the program has the Type object of a type; Activator can make a
+    // type; the array of a type is made for reflection; a type's marshalling record; a delegate type's object-array and dynamic thunks; an
+    // interface a dynamic cast can answer with; a summary's fact about a type (a DynamicMethod's type, an array creator's element, a
+    // marshalling call's type, an attribute query's target and type, a delegate's method); a template (or a definition with one); an array
+    // rank reflection can make; a type of the box-from-id closure; a type whose attributes are kept; a method a record lists as made)
+    TypeObject, Activated, ArrayOf, MarshalRecord, ObjectArrayThunk, DynamicThunk, DynamicImplementation,
+    EmitType, ArrayElement, MarshalTarget, AttributeTarget, AttributeQueryType, DelegateMethod,
+    TemplateDefinition, ArrayRank, BoxFromIdClosure, AttributesKept, MadeMethod,
+}
+
+/// <summary>A custom attribute lowering makes a factory for (Lower/Assemblies.cs AttributeFactory): of an assembly (Owner: its module) or
+/// of a type (Owner: the type), by its handle in the owner's metadata.</summary>
+public sealed record AttributeNode(object Owner, System.Reflection.Metadata.CustomAttributeHandle Handle) : DepNode
+{
+    public override string ToString() => "attribute " + System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken((System.Reflection.Metadata.EntityHandle)Handle).ToString("x") + " of " + Owner;
 }
 
 /// <summary>A part lowering generates (keyed by a type, a method or a signature).</summary>

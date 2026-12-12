@@ -108,7 +108,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// <summary>The sources to give the engine beside MethodSource (MethodSource.Probe's sources); this object is also the facet.</summary>
     public IEnumerable<IDependencySource> Sources => [this, Generics];
 
-    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or UninitializedNode or ConstructedNode;
+    public bool Handles(DepNode n) => n is FlowNode or ReflectedNode or GenericDamNode or ActivationNode or ConstructedNode or GeneratedNode { Kind: GenKind.Activated or GenKind.TypeObject };
 
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
     {
@@ -117,11 +117,26 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             case FlowNode { Method: var m }: Flow(m, facts, sink); break;
             case ReflectedNode r: Reflected(r, facts, sink); break;
             case GenericDamNode { Instance: var x }: GenericDam(x, sink); break;
-            case ActivationNode: Activation(facts, sink); break;
-            case UninitializedNode: Uninitialized(facts, sink); break;
-            case ConstructedNode { Type: var t }: DamOf(t, "instantiation", sink); break;
+            case ActivationNode: Activation(sink); break;
+            case ConstructedNode { Type: var t }: DamOf(t, "instantiation", sink); Activatable(t, sink); break;
+            // (a type the program has the Type object of: in the set; reflectable (lowering's ReflectableClosure starts from the type objects);
+            // Activator and GetUninitializedObject can be asked for it)
+            case GeneratedNode { Kind: GenKind.TypeObject, Key: TypeDesc t }:
+                sink.Add(TypeObjects, t);
+                sink.Static(new GeneratedNode(GenKind.ReflectionRecord, t), "a type object");
+                Activatable(t, sink);
+                break;
+            case GeneratedNode { Kind: GenKind.Activated, Key: TypeDesc t }: Activated(t, sink); break;
         }
     }
+
+    /// <summary>A type the program has the Type object of (typeof, a name, MakeGenericType; lowering's NoteTypeOf): its node (GenKind.TypeObject),
+    /// which adds it to the set (TypeObjects) and makes its record; the rules over the type objects are each type's own node's, woken by it alone.</summary>
+    public static void TypeObject(TypeDesc t, string why, IDepSink sink) => sink.Static(new GeneratedNode(GenKind.TypeObject, t), why);
+
+    /// <summary>The ReflectedNodes whose Type is not followed (AnyType): each type object's node reads them (Lower/GeneratorNeeds.cs), as
+    /// Reflected reads the constructed types for them.</summary>
+    public static readonly Cell AnyTypeQueries = new('x', "queries of a Type not followed");
 
     // ------------------------------------------------------------------ the facet
 
@@ -147,14 +162,14 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         }
         foreach (var t in s.TypeObjects)
         {
-            sink.Add(TypeObjects, t);
             // (a type object's type is reflectable: lowering's ReflectableClosure starts from the type objects)
-            sink.Static(new GeneratedNode(GenKind.ReflectionRecord, t), "typeof");
+            TypeObject(t, "typeof", sink);
             if (t.IsGenericDefinition) sink.Add(TypeOfDefinitions, t);
             DamOf(t, "typeof", sink);
         }
-        foreach (var nt in s.Flow?.NamedTypes ?? []) { sink.Add(TypeObjects, nt); sink.Static(new GeneratedNode(GenKind.ReflectionRecord, nt), "Type.GetType(name)"); }
-        // (the attribute queries: the type records' factories lowering makes are declared from these, TypeAttributeCtors)
+        foreach (var nt in s.Flow?.NamedTypes ?? []) TypeObject(nt, "Type.GetType(name)", sink);
+        // (the attribute queries, as sets; the type records' factories lowering makes are declared per query by their own nodes, Lower/GeneratorNeeds.cs
+        // GeneratorFacet)
         foreach (var q in s.AttributeQueryTargets) sink.Add(AttributeQueryTargets, q);
         if (s.AttributeQueryUnknownTarget) sink.Add(AttributeQueryTargets, UnknownAttributeQuery);
         foreach (var q in s.AttributeQueryTypes) sink.Add(AttributeQueryTypes, q);
@@ -406,8 +421,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             if (s_trace) Console.Error.WriteLine($"make {mk.Site}: def {(mk.Def == null ? "?" : string.Join(",", Eval(mk.Def, f).Types))} args {(mk.Args == null ? "?" : ArgsText(mk.Args, f))} -> {string.Join(",", made.Types)}{(made.Unknown ? " unknown" : "")}");
             foreach (var t in ByName(made.Types))
             {
-                sink.Static(new GeneratedNode(GenKind.ReflectionRecord, t), "MakeGenericType");
-                sink.Add(TypeObjects, t);
+                TypeObject(t, "MakeGenericType", sink);
                 DamOf(t, "MakeGenericType", sink);
             }
             if (!made.Unknown || mk.Def == null) return;
@@ -478,6 +492,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         var (kind, scope, arity, any) = Decode(r.Members);
         if (any)
         {
+            // (and each type the program has the Type object of, by that type's node, Lower/GeneratorNeeds.cs TypeObjectNeeds)
+            sink.Add(AnyTypeQueries, r);
             // (a Type not followed: each type the program constructs; a framework type only for a named member or constructors, as the rounds)
             foreach (var x in f.Set(AllConstructed))
                 if (x is MetadataType t && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
@@ -686,9 +702,9 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     static bool IsActivation(MethodDesc m) => m.OwningType is MetadataType { Name: var _ } ot && ot.GetName() == "RuntimeType" && ot.GetNamespace() == "System"
         && ot.Module == ot.Context.SystemModule && m.GetName() is "CreateInstanceOfT" or "CreateInstanceMono" or "CallDefaultStructConstructor";
 
-    /// <summary>Lower/Activation.cs's switch, as dependencies: each type the program constructs or takes the Type object of, its parameterless
-    /// constructor (and the object made), and the helpers that throw what CoreCLR throws.</summary>
-    void Activation(IFactView f, IDepSink sink)
+    /// <summary>Lower/Activation.cs's switch, as dependencies: the helpers that throw what CoreCLR throws and the Type's id; each type's case is
+    /// the type's own node's (Activatable), conditional on this one.</summary>
+    void Activation(IDepSink sink)
     {
         foreach (var name in new[] { "CannotCreate", "InvocationFailed" })
             if (MethodNamed(_ctx.SystemModule.GetType("Il2Native.Runtime"u8, "ThrowHelpers"u8, throwIfNotFound: false), name) is { } h)
@@ -701,34 +717,25 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         // (the switch takes the Type's id: RuntimeType.get_TypeId on the Type it is given, whatever that Type is)
         if (MethodNamed(_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false), "get_TypeId") is { } typeId)
             Invocable(typeId, "Activator", sink);
-        foreach (var cell in new[] { TypeObjects, AllConstructed })
-            foreach (var x in f.Set(cell))
-            {
-                if (x is not DefType dt || dt.IsString || dt.IsInterface || dt.IsNullable || dt.IsArray || dt.IsGenericDefinition || dt.IsByRefLike || dt.IsDelegate
-                    || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
-                if (dt is MetadataType { IsAbstract: true } && !dt.IsValueType) continue;
-                MethodDesc? ctor = null;
-                foreach (var m in dt.GetMethods()) if (m.IsConstructor && !m.Signature.IsStatic && m.Signature.Length == 0) { ctor = m; break; }
-                if (ctor == null && !dt.IsValueType) continue;
-                sink.Static(new ConstructedNode(dt), "Activator");
-                if (ctor != null) Invocable(ctor, "Activator", sink);
-            }
     }
 
     static readonly bool s_noScanUninitialized = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCAN_UNINITIALIZED") == "1";
 
-    /// <summary>Lower/Activation.cs RequestActivation's first rule: GetUninitializedObject makes an object of any type the program constructs or has
-    /// the Type object of, without a constructor; each it can make (ActivationOf's 0, 3 and 6 that are DefTypes) is constructed.</summary>
-    void Uninitialized(IFactView f, IDepSink sink)
+    /// <summary>A type the program constructs or has the Type object of: once Activator is reached, its case of the switch (when it has one,
+    /// Lower/Activation.cs ActivatorMakes); once GetUninitializedObject is, its object (UninitializedMakes). The rules lowering's
+    /// RequestActivation reads, per type: no node reads the set of every type.</summary>
+    static void Activatable(TypeDesc t, IDepSink sink)
     {
-        foreach (var cell in new[] { TypeObjects, AllConstructed })
-            foreach (var x in f.Set(cell))
-            {
-                if (x is not DefType dt || dt.IsString || dt.IsInterface || dt.IsNullable || dt.IsArray || dt.IsGenericDefinition || dt.IsByRefLike || dt.IsDelegate
-                    || dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || dt.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
-                if (dt is MetadataType { IsAbstract: true } && !dt.IsValueType) continue;
-                sink.Static(new ConstructedNode(dt), "GetUninitializedObject");
-            }
+        if (Il2Native.IL.Lower.IlCompiler.ActivatorMakes(t, out _)) sink.Conditional(ActivationNode.Instance, new GeneratedNode(GenKind.Activated, t), "Activator");
+        if (!s_noScanUninitialized && Il2Native.IL.Lower.IlCompiler.UninitializedMakes(t)) sink.Conditional(UninitializedNode.Instance, new ConstructedNode(t), "GetUninitializedObject");
+    }
+
+    /// <summary>Activator's case of a type: the object made, its parameterless constructor called with the switch's arguments.</summary>
+    void Activated(TypeDesc t, IDepSink sink)
+    {
+        if (!Il2Native.IL.Lower.IlCompiler.ActivatorMakes(t, out var ctor)) return;
+        sink.Static(new ConstructedNode(t), "Activator");
+        if (ctor != null) Invocable(ctor, "Activator", sink);
     }
 
     // ------------------------------------------------------------------ DAM on generic parameters

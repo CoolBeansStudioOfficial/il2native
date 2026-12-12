@@ -19,18 +19,27 @@ public sealed partial class IlCompiler
 {
     static readonly bool s_traceCanon = Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1";
 
-    List<TypeDesc> OpenGenericInstances(Il2Native.IL.Reach.FlowSolver? scan = null)
+    /// <summary>Lowering's: over its flow, its type objects and the types it gives ids or constructs.</summary>
+    List<TypeDesc> OpenGenericInstances()
     {
-        var flow = scan ?? Facts.Flow;
+        if (Facts.Flow.OpenDefs.Count == 0 && !Facts.Flow.OpenUnknownDef) return [];
+        return OpenGenericInstances(Facts.Flow, Facts.TypeObjects.ToList(), _types.Concat(_constructedOrder).ToList(), CanonActive);
+    }
+
+    /// <summary>The instances over a flow, the Type objects the program has, the types it names (lowering's ids and constructed types; the
+    /// engine's step at the fixed point: its records, constructed types and type tests, Dependencies.cs FixedPointSteps) and whether shared
+    /// code serves made instances. One rule, two users.</summary>
+    internal List<TypeDesc> OpenGenericInstances(Il2Native.IL.Reach.FlowSolver flow, IEnumerable<TypeDesc> typeObjects, IEnumerable<TypeDesc> namedTypes, bool canonActive)
+    {
         var made = new List<TypeDesc>();
         if (flow.OpenDefs.Count == 0 && !flow.OpenUnknownDef) return made;
         var defs = new HashSet<TypeDesc>(flow.OpenDefs);
-        if (flow.OpenUnknownDef) foreach (var t in Facts.TypeObjects) if (t is MetadataType { IsGenericDefinition: true, IsInterface: false, IsValueType: false }) defs.Add(t);
+        if (flow.OpenUnknownDef) foreach (var t in typeObjects) if (t is MetadataType { IsGenericDefinition: true, IsInterface: false, IsValueType: false }) defs.Add(t);
         // (the generic instances the program names, and the reference types that are their arguments)
         var named = new HashSet<TypeDesc>();
         var args = new List<TypeDesc>();
         var seenArg = new HashSet<TypeDesc>();
-        foreach (var t in _types.Concat(_constructedOrder).ToList())
+        foreach (var t in namedTypes)
         {
             if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } g || g.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
                 || g.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
@@ -49,7 +58,7 @@ public sealed partial class IlCompiler
             int arity = md.Instantiation.Length;
             // (shared canonical code for a definition the flow names, or, when the definitions cannot be followed, for those one of whose interfaces or base is a generic type the program
             // names: the others cannot be asked for by a request for a service type, and their code would only be size)
-            if (CanonActive && (flow.OpenDefs.Contains(def) || NamesSupertypeDefinition(md, named)))
+            if (canonActive && (flow.OpenDefs.Contains(def) || NamesSupertypeDefinition(md, named)))
             {
                 try
                 {
@@ -73,7 +82,7 @@ public sealed partial class IlCompiler
             // (a definition the flow does not name, a MakeGenericType of any definition the program has a Type object of: with canonical code active a
             // run-time made instance of it is served by its template, made above, so no exact instance is made for it: they were every generic class named by a typeof,
             // over every argument its bases and interfaces allowed, and added a fifth of the System.Text.Json probe's methods)
-            if (CanonActive && !flow.OpenDefs.Contains(def)) continue;
+            if (canonActive && !flow.OpenDefs.Contains(def)) continue;
             var supers = new List<TypeDesc>();
             if (md.BaseType is { HasInstantiation: true } b0) supers.Add(b0);
             foreach (var it in md.RuntimeInterfaces) if (it.HasInstantiation) supers.Add(it);
@@ -125,12 +134,13 @@ public sealed partial class IlCompiler
     /// <summary>Each generic method definition a MakeGenericMethod call may be made on over arguments the analysis cannot follow, instantiated over __Canon (up to three
     /// arguments): the one body every reference-type instantiation shares, its type context passed in the context global (Boundary/DynTypes.cs MethodContext).</summary>
     /// <paramref name="scan"/>, <paramref name="recordDefs"/>: the scan's flow and the generic method definitions the engine reflected
-    /// (ReflectionSource.ReflectedGenericMethods), in place of lowering's flow and its records' (Dependencies.cs ScanSteps, the closed path).
-    List<MethodDesc> OpenGenericMethodInstances(Il2Native.IL.Reach.FlowSolver? scan = null, IEnumerable<MethodDesc>? recordDefs = null)
+    /// (ReflectionSource.ReflectedGenericMethods), in place of lowering's flow and its records' (Dependencies.cs FixedPointSteps); <paramref name="canonActive"/>:
+    /// the step's view of CanonActive.
+    List<MethodDesc> OpenGenericMethodInstances(Il2Native.IL.Reach.FlowSolver? scan = null, IEnumerable<MethodDesc>? recordDefs = null, bool? canonActive = null)
     {
         var flow = scan ?? Facts.Flow;
         var made = new List<MethodDesc>();
-        if (!CanonActive || flow.OpenMethodDefs.Count == 0 && !flow.OpenUnknownMethod) return made;
+        if (flow.OpenMethodDefs.Count == 0 && !flow.OpenUnknownMethod || !(canonActive ?? CanonActive)) return made;
         var defs = new HashSet<MethodDesc>(flow.OpenMethodDefs);
         // (a MethodInfo the flow cannot follow comes from a record: the generic methods the records list)
         if (flow.OpenUnknownMethod)
@@ -189,7 +199,7 @@ public sealed partial class IlCompiler
     /// made with MakeGenericMethod: the instance is made here, so reflection finds exact code (a value-type argument needs it: shared code has none for one).</summary>
     List<MethodDesc> QueryableCounterparts() => QueryableCounterparts(_functions.Keys.ToList());
 
-    /// <summary>Over the given methods (lowering: those it has functions for; the scan, Dependencies.cs ScanSteps: the marked ones).</summary>
+    /// <summary>Over the given methods (lowering: those it has functions for; the engine: each marked one, Lower/GeneratorNeeds.cs MethodGeneratorNeeds).</summary>
     List<MethodDesc> QueryableCounterparts(IEnumerable<MethodDesc> methods)
     {
         var made = new List<MethodDesc>();

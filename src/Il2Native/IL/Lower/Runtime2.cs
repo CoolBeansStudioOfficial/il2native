@@ -643,7 +643,12 @@ public sealed partial class IlCompiler
         foreach (var m in _functions.Keys) if (Il2Native.IL.Memory.Solver.IsBoxFromIdSite(m)) { site = true; break; }
         if (!site) return;
         var missing = new List<TypeDesc>();
-        foreach (var t in ReflectableClosure(commit: false))
+        // (with the fixed point, the closure is its nodes (GenKind.BoxFromIdClosure, Lower/GeneratorNeeds.cs: BoxFromIdTypesOf's relations, a type
+        // at a time): lowering reads the nodes)
+        var closure = _flow != null
+            ? _flow.NodesOf<Il2Native.IL.Reach.Dataflow.GeneratedNode>().Where(n => n.Kind == Il2Native.IL.Reach.Dataflow.GenKind.BoxFromIdClosure && _flow.IsLive(n)).Select(n => (TypeDesc)n.Key).ToList()
+            : ReflectableClosure(commit: false);
+        foreach (var t in closure)
             if (Il2Native.IL.Memory.Solver.IsBoxableFromId(t) && !_constructed.Contains(t) && Il2Native.IL.Memory.Solver.BoxFromIdSeedable(t)) missing.Add(t);
         missing.Sort((a, b) => string.CompareOrdinal(Il2Native.IL.Memory.StableKey.Of(a), Il2Native.IL.Memory.StableKey.Of(b)));
         foreach (var t in missing)

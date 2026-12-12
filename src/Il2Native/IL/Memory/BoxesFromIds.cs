@@ -14,7 +14,7 @@ namespace Il2Native.IL.Memory;
 // constructed. "A type object can exist for T" is the closure of the reached methods' type objects (typeof, ldtoken, mkrefany,
 // a constant Type.GetType name) and the constructed types (GetType), over the relations lowering's reflectable types are
 // closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). It is computed over the load
-// (Solver.Load); the scan's step marks its types constructed before the solve (IlCompiler.ScanSteps, the same closure), so the load has them.
+// (Solver.Load); the engine marks its types constructed before the solve (the BoxFromIdClosure nodes, Lower/GeneratorNeeds.cs: the same closure, a type at a time), so the load has them.
 // Lowering makes more types reflectable than the load sees (attribute data, member records, canonical lookups, ...): those are
 // not mirrored here (twins of lowering-time decisions would drift). At the end of lowering (IlCompiler.BoxFromIdRound) the
 // boxable types of lowering's own reflectable closure that are not constructed are constructed by lowering; one the scan did not
@@ -50,7 +50,7 @@ public sealed partial class Solver
         && !t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
     /// <summary>Once a box-from-id site is loaded: the closure of the loaded methods' type objects and the constructed types, and
-    /// its boxable value types (BoxFromIdTypes). The scan marked them, before the solve (IlCompiler.ScanSteps).</summary>
+    /// its boxable value types (BoxFromIdTypes). The engine marked them, before the solve (Lower/GeneratorNeeds.cs, GenKind.BoxFromIdClosure).</summary>
     void BoxesFromIds()
     {
         bool site = false;
@@ -62,7 +62,7 @@ public sealed partial class Solver
     }
 
     /// <summary>The boxable value types a type object can exist for: the closure of the summaries' type objects and the constructed types.
-    /// One rule, two users: the solver's load (BoxesFromIds) and the scan's step (IlCompiler.ScanSteps), over the same live set.</summary>
+    /// The solver's load (BoxesFromIds); the engine's form is its relations a type at a time (Lower/GeneratorNeeds.cs, GenKind.BoxFromIdClosure, by IlCompiler.TypeObjectRelations), over the same live set.</summary>
     public static List<TypeDesc> BoxFromIdTypesOf(IEnumerable<MethodSummary> summaries, IEnumerable<TypeDesc> constructed)
     {
         var typeObjects = new HashSet<TypeDesc>();

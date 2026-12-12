@@ -54,6 +54,14 @@ public sealed partial class IlCompiler
     {
         get
         {
+            // (with the fixed point, its node (IlCompiler.CanonNode: marked by the made arrays' facet and the flow's step at the fixed point,
+            // Dependencies.cs FixedPointSteps): lowering reads the node, not its own flow)
+            if (_flow != null)
+            {
+                bool live = _flow.IsLive(CanonNode);
+                if (live && !s_canonKnown) NoteCanon(0, true);
+                return live;
+            }
             if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) { NoteCanon(0, true); return true; }
             return s_canonKnown;
         }

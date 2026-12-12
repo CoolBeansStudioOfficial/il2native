@@ -39,17 +39,26 @@ public sealed partial class IlCompiler
     {
         if (!_objectArrayUsed && !_dynamicUsed) return false;
         bool any = false;
-        foreach (var t in _types.ToList())
+        // (with the fixed point, the thunks are its nodes (GenKind.ObjectArrayThunk and DynamicThunk, Lower/GeneratorNeeds.cs: the same rules, each
+        // a type's), and what they need is theirs (DelegateThunkNeeds): lowering reads the nodes)
+        IEnumerable<TypeDesc> candidates = _types.ToList();
+        if (_flow != null)
+        {
+            var live = _flow.NodesOf<Il2Native.IL.Reach.Dataflow.GeneratedNode>().Where(n => n.Kind is Il2Native.IL.Reach.Dataflow.GenKind.ObjectArrayThunk or Il2Native.IL.Reach.Dataflow.GenKind.DynamicThunk && _flow.IsLive(n)).ToList();
+            candidates = live.Select(n => (TypeDesc)n.Key).Distinct().ToList();
+        }
+        bool LiveThunk(Il2Native.IL.Reach.Dataflow.GenKind kind, TypeDesc t) => _flow == null || _flow.IsLive(new Il2Native.IL.Reach.Dataflow.GeneratedNode(kind, t));
+        foreach (var t in candidates)
         {
             if (!ThunkableDelegate(t, byRef: _objectArrayUsed)) continue;
-            if (_objectArrayUsed && !_objectArrayThunks.ContainsKey(t))
+            if (_objectArrayUsed && !_objectArrayThunks.ContainsKey(t) && LiveThunk(Il2Native.IL.Reach.Dataflow.GenKind.ObjectArrayThunk, t))
             {
                 // (made by the dispatch at run time: its destructor and its dispatch cases are needed)
                 _objectArrayThunks[t] = ObjectArrayThunk(t);
                 Constructed(t);
                 any = true;
             }
-            if (_dynamicUsed && !_dynamicThunks.ContainsKey(t) && _constructed.Contains(t) && ThunkableDelegate(t, byRef: false))
+            if (_dynamicUsed && !_dynamicThunks.ContainsKey(t) && (_flow != null ? LiveThunk(Il2Native.IL.Reach.Dataflow.GenKind.DynamicThunk, t) : _constructed.Contains(t)) && ThunkableDelegate(t, byRef: false))
             {
                 _argumentThunks[t] = ArgumentsThunk(t);
                 _dynamicThunks[t] = DynamicThunk(t);

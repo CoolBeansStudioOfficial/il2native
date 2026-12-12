@@ -56,8 +56,8 @@ public sealed partial class IlCompiler
         return true;
     }
 
-    /// <summary>The state lowering Activator's entry points leaves: the switch's functions exist (RequestActivation reads them). One function, two
-    /// callers: TryActivation and the request pass's seed of the engine's ActivationNode (RequestPass.cs).</summary>
+    /// <summary>The state lowering Activator's entry points leaves: the switch's functions exist (RequestActivation reads them; the engine's
+    /// form is ActivationNode, Reach/Dataflow/Reflection.cs).</summary>
     internal void NoteActivation() { _ = CreateInstanceFn; _ = StructCtorFn; }
 
     static bool IsPublic(MethodDesc m) => m.GetTypicalMethodDefinition() is EcmaMethod em && (em.Attributes & System.Reflection.MethodAttributes.MemberAccessMask) == System.Reflection.MethodAttributes.Public;
@@ -87,27 +87,51 @@ public sealed partial class IlCompiler
         return (!IsPublic(ctor) ? 3 : 0, ctor);
     }
 
+    /// <summary>Activator's case of t (Reflection.cs Activated).</summary>
+    static Il2Native.IL.Reach.Dataflow.DepNode ActivatedNode(TypeDesc t) => new Il2Native.IL.Reach.Dataflow.GeneratedNode(Il2Native.IL.Reach.Dataflow.GenKind.Activated, t);
+
     IEnumerable<TypeDesc> ActivationCandidates() => _typeOfOrder.Concat(_constructedOrder).Where(t => !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t)).Distinct();
 
-    /// <summary>Once Activator is reached: each candidate's constructor compiled (ResolveDispatch's fixed point).</summary>
+    /// <summary>Activator has a case that makes an object of t (ActivationOf's 0 and 3: a constructor, or a struct's zero value), its
+    /// constructor or null. One rule, two users: RequestActivation and the engine's node of the case (Reach/Dataflow/Reflection.cs Activatable,
+    /// GenKind.Activated, conditional on ActivationNode).</summary>
+    internal static bool ActivatorMakes(TypeDesc t, out MethodDesc? ctor)
+    {
+        ctor = null;
+        if (t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !NotCanon(t)) return false;
+        var (how, c) = ActivationOf(t);
+        if (how is not (0 or 3)) return false;
+        ctor = c;
+        return true;
+    }
+
+    /// <summary>RuntimeHelpers.GetUninitializedObject can make an object of t without a constructor (ActivationOf's 0, 3 and 6 that are DefTypes).
+    /// One rule, two users: RequestActivation and the engine's conditional on UninitializedNode (Reflection.cs Activatable).</summary>
+    internal static bool UninitializedMakes(TypeDesc t) =>
+        !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t) && ActivationOf(t).how is 0 or 3 or 6
+        && t is DefType && !t.IsArray && !t.IsGenericDefinition && !t.IsByRefLike && !t.IsDelegate && !t.IsPointer && !t.IsByRef && !t.IsFunctionPointer;
+
+    /// <summary>Once Activator is reached: each candidate's constructor compiled (ResolveDispatch's fixed point). The cases that make an
+    /// object are those whose node the fixed point has (GenKind.Activated, live): lowering reads the marked nodes, it does not decide again.</summary>
     bool RequestActivation()
     {
         bool any = false;
-        if (UninitializedReached()) foreach (var t in ActivationCandidates().ToList())
-            {
-                // (RuntimeHelpers.GetUninitializedObject makes an object of any of these types without a constructor: each that can be
-                // instantiated is a type the program constructs, a value type's box too, so its type tests, dispatch and destroy see it)
-                if (_constructed.Contains(t) || ActivationOf(t).how is not (0 or 3 or 6) || t is not DefType || t.IsArray || t.IsGenericDefinition || t.IsByRefLike || t.IsDelegate || t.IsPointer || t.IsByRef || t.IsFunctionPointer) continue;
-                Constructed(t);
-                any = true;
-            }
+        // (RuntimeHelpers.GetUninitializedObject makes an object of any of these types without a constructor: each that can be
+        // instantiated is a type the program constructs, a value type's box too, so its type tests, dispatch and destroy see it)
+        if (UninitializedReached())
+            foreach (var t in ActivationCandidates().ToList())
+                if (!_constructed.Contains(t) && UninitializedMakes(t) && _flow?.IsLive(new Il2Native.IL.Reach.Dataflow.ConstructedNode(t)) != false) { Constructed(t); any = true; }
         if (_createInstance == null) return any;
-        foreach (var t in ActivationCandidates().ToList())
+        var cases = ActivationCandidates().ToList();
+        // (and the types the fixed point made a case for that lowering has not named itself)
+        if (_flow != null)
+            foreach (var n in _flow.NodesOf<Il2Native.IL.Reach.Dataflow.GeneratedNode>())
+                if (n is { Kind: Il2Native.IL.Reach.Dataflow.GenKind.Activated, Key: TypeDesc at } && _flow.IsLive(n)) cases.Add(at);
+        foreach (var t in cases)
         {
             if (!_activationSeen.Add(t)) continue;
             _activationOrder.Add(t);
-            var (how, ctor) = ActivationOf(t);
-            if (how is 0 or 3)
+            if (ActivatorMakes(t, out var ctor) && _flow?.IsLive(ActivatedNode(t)) != false)
             {
                 if (!_constructed.Contains(t)) { Constructed(t); any = true; }
                 if (ctor != null && !_functions.ContainsKey(ctor)) { FunctionFor(ctor); any = true; }
@@ -130,6 +154,8 @@ public sealed partial class IlCompiler
             _uninitializedLooked = true;
             _uninitialized = _ctx.SystemModule.GetType("System.Runtime.CompilerServices"u8, "RuntimeHelpers"u8, throwIfNotFound: false)?.GetMethods().FirstOrDefault(m => m.GetName() == "GetUninitializedObjectInternal");
         }
+        // (lowering reads the fixed point's node, which the import of GetUninitializedObjectInternal marks (Reflection.cs))
+        if (_flow != null) return _flow.IsLive(Il2Native.IL.Reach.Dataflow.UninitializedNode.Instance);
         return _uninitialized != null && (_functions.ContainsKey(_uninitialized) || Facts.Previous is { } prev && prev.Reached(_uninitialized));
     }
 
@@ -151,6 +177,8 @@ public sealed partial class IlCompiler
             {
                 var (how, ctor) = ActivationOf(t);
                 if (how == 6) continue;
+                // (a case the fixed point has no node for makes nothing: the not-found answer, as for a type with no constructor)
+                if (how is 0 or 3 && _flow?.IsLive(ActivatedNode(t)) == false) continue;
                 e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
                 if (how is 1 or 2 or 4) { e.Get(0); e.I32(how); e.Call(cannot); e.Unreachable(); e.End(); continue; }
                 if (how == 5) { e.I32(0); e.Return(); e.End(); continue; }
@@ -175,7 +203,7 @@ public sealed partial class IlCompiler
             int ex = e.AddLocal(VK.I32);
             foreach (var t in _activationOrder)
             {
-                if (!t.IsValueType || ActivationOf(t) is not (0, { } ctor)) continue;
+                if (!t.IsValueType || ActivationOf(t) is not (0, { } ctor) || _flow?.IsLive(ActivatedNode(t)) == false) continue;
                 e.Get(0); e.I32(final(t)); e.Op(LOp.I32Eq); e.If();
                 EmitCtorCall(e, ctor, 1, ex, invocation, null);
                 e.Return();

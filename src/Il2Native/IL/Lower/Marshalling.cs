@@ -43,7 +43,11 @@ public sealed partial class IlCompiler
     {
         if (!_typeTables.ContainsKey("marshal")) return false;
         bool any = false;
-        IEnumerable<TypeDesc> roots = Facts.MarshalUnknown
+        // (the records are those the fixed point has (GenKind.MarshalRecord, Lower/GeneratorNeeds.cs: the closure's every step is a node, by
+        // MarshalStep): lowering reads the nodes)
+        IEnumerable<TypeDesc> roots = _flow != null
+            ? _flow.NodesOf<Il2Native.IL.Reach.Dataflow.GeneratedNode>().Where(n => n.Kind == Il2Native.IL.Reach.Dataflow.GenKind.MarshalRecord && _flow.IsLive(n)).Select(n => (TypeDesc)n.Key)
+            : Facts.MarshalUnknown
             ? _types.ToList().Where(IsMarshalCandidate)
             : Facts.MarshalTargets.Where(IsMarshalCandidate).ToList();
         foreach (var t in roots.ToList()) any |= WantMarshal(t);
@@ -58,26 +62,9 @@ public sealed partial class IlCompiler
     {
         if (!_marshalWanted.Add(t)) return false;
         TypeId(t);
-        if (BaseOf(t) is { } b) WantMarshal(b);
-        foreach (var f in ((DefType)t).GetFields())
-        {
-            if (f.IsStatic) continue;
-            var ft = f.FieldType;
-            if (FixedBufferElement(ft) is { } buffered) WantMarshalMember(buffered);
-            else if (ft is ArrayType at && MarshalDescriptor(f) is { Native: NativeFixedArray })
-            {
-                Constructed(ft);
-                WantMarshalMember(at.ElementType);
-            }
-            else WantMarshalMember(ft);
-        }
+        // (one step of the closure, the rule the engine's MarshalRecord node runs: Lower/GeneratorNeeds.cs)
+        MarshalStep(t, ct => Constructed(ct), wt => WantMarshal(wt));
         return true;
-    }
-
-    void WantMarshalMember(TypeDesc ft)
-    {
-        if (ft is DefType { IsValueType: true } && !ft.IsPrimitive && !ft.IsEnum && !ft.IsString) WantMarshal(ft);
-        else if (IsFormattedClass(ft)) { Constructed(ft); WantMarshal(ft); }
     }
 
     static bool DerivesFrom(TypeDesc t, string name)

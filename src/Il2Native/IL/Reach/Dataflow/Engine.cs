@@ -53,6 +53,11 @@ public sealed class EngineOptions
     /// reaches in any order, but for what depends on the order of the steps: a range widened after RangeWidening changes, a value
     /// rise (f549: one more box from a type id, 314 B). IL2NATIVE_NO_FRESH_FIRST=1: every queued node in each batch.</summary>
     public bool FreshFirst = Environment.GetEnvironmentVariable("IL2NATIVE_NO_FRESH_FIRST") != "1";
+    /// <summary>The step at the fixed point (ME-A.4): called by Run each time the queue is empty, with the fixed point as it stands; the
+    /// nodes it returns are rooted and the same run goes on, until it returns none the graph has not marked. Only for the rules that cannot
+    /// be a node's (a cell that is still Top at the fixed point is not a monotone fact; a resolution over the whole program), each named
+    /// where the step is written (Lower/Dependencies.cs FixedPointSteps).</summary>
+    public Func<Result, List<(DepNode Node, string Why)>>? AtFixedPoint;
 }
 
 /// <summary>Runs a batch's imports. The batch is the whole queue's MethodNodes at that point, never sized
@@ -110,6 +115,7 @@ public sealed class Engine
     // each node's dependencies as its last processing declared them (static targets; conditionals with their condition)
     readonly Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> _lastDeps = new();
     readonly List<(DepNode Node, string Reason)> _roots = [];
+    readonly HashSet<DepNode> _rootSet = [];
 
     // the check: each node's last dependencies, set members and contributions
     readonly Dictionary<int, HashSet<object>>? _depsOf;
@@ -117,7 +123,7 @@ public sealed class Engine
 
     // the queue: node ids to process; a node is in it at most once
     readonly SortedSet<int> _queue = new();
-    public int Processed, Redone, Batches, Resumes, Cutoffs, Violations;
+    public int Processed, Redone, Batches, Resumes, Cutoffs, Violations, FixedPointSteps;
     long _importsDone;
     /// <summary>The value or type contributions that rose downstream of a lost replacement, accepted: counted, and listed under CheckLog.</summary>
     public int ValueRises;
@@ -144,9 +150,7 @@ public sealed class Engine
     /// grows, so a resumed run reaches the same fixed point as one that had the root from the start.</summary>
     public void Root(DepNode n, string reason)
     {
-        bool known = false;
-        foreach (var r in _roots) if (r.Node.Equals(n)) { known = true; break; }
-        if (!known) _roots.Add((n, reason));
+        if (_rootSet.Add(n)) _roots.Add((n, reason));
         Mark(n, -1, reason);
     }
 
@@ -195,7 +199,25 @@ public sealed class Engine
         bool wasEngine = Val.EngineThread;
         Val.EngineThread = true;
         long t0 = PL.Start();
-        try { while (_queue.Count > 0) RunBatch(); }
+        try
+        {
+            for (; ; )
+            {
+                while (_queue.Count > 0) RunBatch();
+                if (_o.AtFixedPoint == null) break;
+                // (the step at the fixed point: what it finds unmarked is rooted, and the run goes on from it. Its time is a phase of its own:
+                // the batches' before it are "engine")
+                PL.Mark("r0 engine");
+                var add = _o.AtFixedPoint(new Result(this));
+                FixedPointSteps++;
+                PL.Mark("r0 fixed point step");
+                // (a node the step asks for is a root, so it is live, whether or not another node marked it before)
+                // (and a new root can make live what was marked and not live, which the step reads: it runs again until it adds no root)
+                bool grew = false;
+                foreach (var (n, why) in add) if (!_rootSet.Contains(n)) { Root(n, why); grew = true; }
+                if (!grew) break;
+            }
+        }
         finally { Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0); }
         sw.Stop();
         Ticks += sw.ElapsedTicks;

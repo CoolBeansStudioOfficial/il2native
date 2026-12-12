@@ -117,11 +117,13 @@ public sealed partial class IlCompiler
         // reference types, which need no code of their own beyond the array type's: a value-type element keeps the clear exception)
         if (Facts.ArrayElementUnknown)
             elements = elements.Concat(_types.ToList().OfType<ArrayType>().Where(a => a.IsSzArray && !a.ElementType.IsValueType && !a.ElementType.IsPointer).Select(a => a.ElementType));
+        // (the elements are those the fixed point has (GenKind.ArrayOf, Lower/GeneratorNeeds.cs: the rules above, each a node's): lowering reads the nodes)
+        if (_flow != null)
+            elements = _flow.NodesOf<Il2Native.IL.Reach.Dataflow.GeneratedNode>().Where(n => n.Kind == Il2Native.IL.Reach.Dataflow.GenKind.ArrayOf && _flow.IsLive(n)).Select(n => (TypeDesc)n.Key);
         var kept = new List<TypeDesc>();
         foreach (var t in elements.ToList())
         {
-            if (t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
-                || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+            if (!ArrayOfElement(t)) continue;
             kept.Add(t);
             var at = t.MakeArrayType();
             if (_constructed.Contains(at)) continue;
@@ -174,7 +176,9 @@ public sealed partial class IlCompiler
                 || !t.IsGenericDefinition && t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
             // (an attribute class keeps its own [AttributeUsage]: what the inheritance and multiplicity rules of a query over the types that carry it read)
             bool attributeClass = attributeType != null && IsSubclassOf(t, attributeType);
-            if (!TypeAttributesKept(t, anyTarget, targets, attributeClass)) continue;
+            // (with the fixed point, an attribute is kept when its node is live (AttributeNode, Lower/GeneratorNeeds.cs KeptAttributesNeeds: the
+            // same rules, each a node's): lowering reads the nodes)
+            if (_flow == null && !TypeAttributesKept(t, anyTarget, targets, attributeClass)) continue;
             if (t.GetTypeDefinition() is not EcmaType et) { _typeAttributesDone.Add(t); continue; }
             _typeAttributesDone.Add(t);
             var m = (EcmaModule)et.Module;
@@ -185,7 +189,7 @@ public sealed partial class IlCompiler
                 var ca = md.GetCustomAttribute(h);
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { Warn(DiagnosticIds.AttributeNotKept, $"an attribute of {t} has a constructor that cannot be resolved: not kept"); continue; }
                 var at = ctor.OwningType;
-                if (!TypeAttributeWanted(t, at, anyType, attributeClass, Facts.AttributeQueryTypes)) continue;
+                if (_flow != null ? !_flow.IsLive(new Il2Native.IL.Reach.Dataflow.AttributeNode(t, h)) : !TypeAttributeWanted(t, at, anyType, attributeClass, Facts.AttributeQueryTypes)) continue;
                 var f = AttributeFactory(m, ca, ctor);
                 if (f == null) continue;
                 list.Add((at, f));
@@ -198,7 +202,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The query targets with their bases (a query on a type reads the attributes its bases carry): the set RequestTypeAttributes
-    /// and the engine's declaration (TypeAttributeCtors) both read.</summary>
+    /// reads without the fixed point (the engine's form: GenKind.AttributeTarget per base, Lower/GeneratorNeeds.cs GeneratorFacet).</summary>
     internal static HashSet<TypeDesc> AttributeTargetsWithBases(IEnumerable<TypeDesc> queries)
     {
         var targets = new HashSet<TypeDesc>();
@@ -206,72 +210,21 @@ public sealed partial class IlCompiler
         return targets;
     }
 
-    /// <summary>Whether a reflectable type's attributes are kept at all (RequestTypeAttributes' gate, shared with TypeAttributeCtors): a query
+    /// <summary>Whether a reflectable type's attributes are kept at all (RequestTypeAttributes' gate without the fixed point; the
+    /// engine's form, each case a condition of the type's AttributesKept node: Lower/GeneratorNeeds.cs RecordAttributeNeeds): a query
     /// can ask of the type (any target, or the type is one of the targets' bases), its assembly is kept whole, or it is an attribute class
     /// (its own [AttributeUsage] is read).</summary>
     internal bool TypeAttributesKept(TypeDesc t, bool anyTarget, HashSet<TypeDesc> targets, bool attributeClass)
         => anyTarget || targets.Contains(t) || KeptWhole(t) || attributeClass;
 
-    /// <summary>Whether an attribute <paramref name="at"/> of type <paramref name="t"/> is kept (RequestTypeAttributes' rule, shared with
-    /// TypeAttributeCtors): any query type unknown, the type kept whole, a query names the attribute or a base of it, or it is the
+    /// <summary>Whether an attribute <paramref name="at"/> of type <paramref name="t"/> is kept (RequestTypeAttributes' rule without the fixed point; the
+    /// engine's form, each case a condition of the AttributeNode: Lower/GeneratorNeeds.cs KeptAttributesNeeds): any query type unknown, the type kept whole, a query names the attribute or a base of it, or it is the
     /// AttributeUsage of an attribute class.</summary>
     internal bool TypeAttributeWanted(TypeDesc t, TypeDesc at, bool anyType, bool attributeClass, HashSet<TypeDesc> queryTypes)
     {
         if (anyType || KeptWhole(t) || Il2Native.IL.Reach.ProgramFacts.ContainsInChain(queryTypes, at)) return true;
         return attributeClass && at is MetadataType { Name: var _ } um && um.GetName() == "AttributeUsageAttribute" && um.GetNamespace() == "System";
     }
-
-    /// <summary>The engine's declaration of what RequestTypeAttributes asks for: for each candidate type (the constructed types, the Type
-    /// objects the program takes, and the query targets with their bases), the constructor of each attribute its record keeps
-    /// (TypeAttributeWanted), so that AttributeFactory's call of it is marked before lowering. The query facts are the engine's cells
-    /// (ReflectionSource.AttributeQueryTargets and AttributeQueryTypes: the imports' summaries). Not a meta table's test: the engine
-    /// declares it whether or not lowering makes the table (an attribute constructor's import makes no construction).</summary>
-    internal void TypeAttributeCtors(Il2Native.IL.Reach.Dataflow.IFactView facts, Il2Native.IL.Reach.Dataflow.IDepSink sink)
-    {
-        var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
-        var targetFacts = facts.Set(Il2Native.IL.Reach.Dataflow.ReflectionSource.AttributeQueryTargets);
-        var typeFacts = facts.Set(Il2Native.IL.Reach.Dataflow.ReflectionSource.AttributeQueryTypes);
-        bool anyTarget = targetFacts.Contains(Il2Native.IL.Reach.Dataflow.ReflectionSource.UnknownAttributeQuery);
-        bool anyType = typeFacts.Contains(Il2Native.IL.Reach.Dataflow.ReflectionSource.UnknownAttributeQuery);
-        var targets = AttributeTargetsWithBases(targetFacts.OfType<TypeDesc>());
-        var queryTypes = new HashSet<TypeDesc>(typeFacts.OfType<TypeDesc>());
-        var candidates = new HashSet<TypeDesc>(facts.Set(Il2Native.IL.Reach.Dataflow.ReflectionSource.AllConstructed).OfType<TypeDesc>());
-        candidates.UnionWith(facts.Set(Il2Native.IL.Reach.Dataflow.ReflectionSource.TypeObjects).OfType<TypeDesc>());
-        candidates.UnionWith(targets);
-        foreach (var t in candidates)
-        {
-            if (t is not MetadataType || !t.IsGenericDefinition && t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) continue;
-            bool attributeClass = attributeType != null && IsSubclassOf(t, attributeType);
-            if (!TypeAttributesKept(t, anyTarget, targets, attributeClass)) continue;
-            if (t.GetTypeDefinition() is not EcmaType et) continue;
-            var m = (EcmaModule)et.Module;
-            var md = m.MetadataReader;
-            foreach (var h in md.GetTypeDefinition(et.Handle).GetCustomAttributes())
-            {
-                var ca = md.GetCustomAttribute(h);
-                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
-                var at = ctor.OwningType;
-                if (!TypeAttributeWanted(t, at, anyType, attributeClass, queryTypes)) continue;
-                // (AttributeFactory decodes the value first: an attribute that does not decode is not made, and its constructor is not called)
-                CustomAttributeValue<TypeDesc> v;
-                try { v = DecodeAttributeValue(m, ca, ctor); }
-                catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { continue; }
-                // (AttributeFactory calls the constructor, then the setter of each named property: FunctionFor(ctor), FunctionFor(setter))
-                sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(ctor), "type attribute's constructor");
-                foreach (var na in v.NamedArguments)
-                {
-                    if (na.Kind == CustomAttributeNamedArgumentKind.Field) continue;
-                    if (AttributeNamedSetter(at, na.Name) is { } setter) sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(setter), "type attribute's setter");
-                }
-                // (AttributeFactory makes the attribute's type, the arrays of it and of its bases, and the AttributeUsage array: Constructed)
-                sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(at), "type attribute's type");
-                for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(b.MakeArrayType()), "type attribute's array");
-                if (_ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false) is { } usage)
-                    sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(usage.MakeArrayType()), "type attribute's usage array");
-            }
-        }
-    }
-
 
     /// <summary>A type's reflection record for Meta: ten words (Boundary/Meta.cs): the fields, properties, methods and
     /// constructors the program can ask for (words 0 to 7: MemberRecords.cs), nattrs (word 8) and attrs (word 9, a list of
@@ -298,8 +251,8 @@ public sealed partial class IlCompiler
     /// <summary>The assemblies' attributes the program can ask for, with their factories; true when anything new was
     /// made (its code is to be compiled).</summary>
     /// <summary>Whether an assembly attribute of type <paramref name="at"/> is kept: every one when System.Attribute's Type object is
-    /// named (all), else the ones the program's typeof set names (or a base of them). Shared by RequestAssemblyRecords and the
-    /// engine's declaration (AssemblyRecordTypes), so that the two read one rule.</summary>
+    /// named (all), else the ones the program's typeof set names (or a base of them). RequestAssemblyRecords' rule without the fixed
+    /// point; the engine's form, a condition per type of the chain: Lower/GeneratorNeeds.cs AssemblyRecordNeeds.</summary>
     internal static bool AssemblyAttributeWanted(bool all, HashSet<TypeDesc> typeObjects, TypeDesc at, TypeDesc? attributeType)
         => all || Il2Native.IL.Reach.ProgramFacts.ContainsInChain(typeObjects, at, attributeType);
 
@@ -314,45 +267,6 @@ public sealed partial class IlCompiler
                     && (m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyNames")) || m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "ManifestResources")) || Il2Native.IL.Ir.Inline.IsExecutingAssembly(m)))
                     return true;
         return false;
-    }
-
-    /// <summary>The engine's declaration of what RequestAssemblyRecords constructs (the rule of its loop: each assembly attribute
-    /// AssemblyAttributeWanted keeps has its type constructed, with the arrays of the type and its bases and the AttributeUsage
-    /// array, which AttributeFactory asks for). Declared when the program reads the assembly records (the intrinsics
-    /// TypeInfo.AssemblyNames and ManifestResources, Assembly.GetExecutingAssembly: Runtime2.cs, the flag _assembliesWanted).</summary>
-    internal void AssemblyRecordTypes(Il2Native.IL.Reach.Dataflow.IFactView facts, Il2Native.IL.Reach.Dataflow.IDepSink sink)
-    {
-        var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
-        var typeObjects = new HashSet<TypeDesc>(facts.Set(Il2Native.IL.Reach.Dataflow.ReflectionSource.TypeObjects).OfType<TypeDesc>());
-        bool all = attributeType != null && typeObjects.Contains(attributeType);
-        var usage = _ctx.SystemModule.GetType("System"u8, "AttributeUsageAttribute"u8, throwIfNotFound: false);
-        foreach (var m in _ctx.Modules)
-        {
-            var md = m.MetadataReader;
-            foreach (var h in md.GetAssemblyDefinition().GetCustomAttributes())
-            {
-                var ca = md.GetCustomAttribute(h);
-                if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
-                var at = ctor.OwningType;
-                if (!AssemblyAttributeWanted(all, typeObjects, at, attributeType)) continue;
-                sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(at), "assembly attribute");
-                // (AttributeFactory calls the constructor: FunctionFor(ctor))
-                sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(ctor), "assembly attribute's constructor");
-                // (AttributeFactory calls the setter of each named property after the constructor: FunctionFor(setter))
-                CustomAttributeValue<TypeDesc> v;
-                try { v = DecodeAttributeValue(m, ca, ctor); }
-                catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { continue; }
-                foreach (var na in v.NamedArguments)
-                {
-                    if (na.Kind == CustomAttributeNamedArgumentKind.Field || AttributeNamedSetter(at, na.Name) is not { } setter) continue;
-                    sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(setter), "assembly attribute's setter");
-                    // (AttributeFactory calls Meta.AttributeSetter with the property's name before the setter: FunctionFor(it))
-                    if (HelperMethod("Il2Native.Runtime", "Meta", "AttributeSetter") is { } attributeSetter) { sink.Static(new Il2Native.IL.Reach.Dataflow.MethodNode(attributeSetter), "assembly attribute's setter helper"); RuntimeHelper(sink, attributeSetter, "assembly attribute's setter helper (called with the generated code's arguments)"); }
-                }
-                for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(b.MakeArrayType()), "assembly attribute's array");
-                if (usage != null) sink.Static(new Il2Native.IL.Reach.Dataflow.ConstructedNode(usage.MakeArrayType()), "assembly attribute's usage array");
-            }
-        }
     }
 
     bool RequestAssemblyRecords()
@@ -373,7 +287,8 @@ public sealed partial class IlCompiler
                 var ca = md.GetCustomAttribute(h);
                 if (m.GetObject(ca.Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) { _attributesDone.Add((m, h)); continue; }
                 var at = ctor.OwningType;
-                if (!AssemblyAttributeWanted(all, Facts.TypeObjects, at, attributeType)) continue;
+                // (with the fixed point, kept when its node is live (Lower/GeneratorNeeds.cs AssemblyRecordNeeds): lowering reads the nodes)
+                if (_flow != null ? !_flow.IsLive(new Il2Native.IL.Reach.Dataflow.AttributeNode(m, h)) : !AssemblyAttributeWanted(all, Facts.TypeObjects, at, attributeType)) continue;
                 _attributesDone.Add((m, h));
                 var f = AttributeFactory(m, ca, ctor);
                 if (f == null) continue;
@@ -395,7 +310,7 @@ public sealed partial class IlCompiler
 
     /// <summary>A custom attribute's value: the library's decoder, or (it does not read an enum nested in a generic class) the blob read from
     /// the constructor's signature. Throws (BadImageFormatException, TypeSystemException) when neither decodes. Shared by AttributeFactory and
-    /// the engine's declaration (TypeAttributeCtors), which read one value.</summary>
+    /// the engine's AttributeNode (Lower/GeneratorNeeds.cs AttributeNeeds), which read one value.</summary>
     internal static CustomAttributeValue<TypeDesc> DecodeAttributeValue(EcmaModule m, CustomAttribute ca, MethodDesc ctor)
     {
         try { return ca.DecodeValue(new CustomAttributeTypeProvider(m)); }

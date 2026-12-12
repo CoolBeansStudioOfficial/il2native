@@ -415,6 +415,14 @@ scratch on each pass, in a fresh compiler. That is one rule set, which is what p
 cost. Each generator becomes a rule of its node (a type's record makes its members' records; a constructed delegate
 type makes its thunk), evaluated when the node is marked, as ME-A.3 does for `ScanRoots`. Done when
 `RequestPass.cs` is deleted. Commit `ME-A.4`.
+- As written (untested): the generators' rules are `Lower/GeneratorNeeds.cs` (a node per fact a rule needs:
+  `GenKind.TypeObject`, `ArrayOf`, `MarshalRecord`, `AttributeNode`, the thunks, ...; sets keyed per base or element),
+  each decision one function lowering shares, and lowering reads the live nodes where it read its own state. What reads
+  the fixed point whole is the engine's step at the fixed point (`EngineOptions.AtFixedPoint`,
+  `Dependencies.cs FixedPointSteps`: the final view's unknown receivers and arguments and Top-receiver slots, and the
+  records' flow resolution), which roots what it finds and lets the same run go on. `CompileClosed` is one `Run`, one
+  solve, one lowering; `RequestPass.cs` and `ScanSteps` are deleted. The speed gate counts the step's mark
+  ("fixed point step") as the scan's.
 
 ### Phase B: one import, analyses on summaries (R1, R2, R4; about 30 s to 14 s)
 

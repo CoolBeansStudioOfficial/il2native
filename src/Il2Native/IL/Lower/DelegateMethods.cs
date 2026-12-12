@@ -55,7 +55,7 @@ public sealed partial class IlCompiler
         foreach (var o in _tokenMembers) if (TokenQueriesOf(o, queries.Add, AddExtra) is { } owner) Reflectable(owner);
     }
 
-    /// <summary>The queries one member the code takes the handle of makes (TokenQueries; the scan declares the same, Dependencies.cs ScanSteps):
+    /// <summary>The queries one member the code takes the handle of makes (TokenQueries; the engine declares the same per marked body, Lower/GeneratorNeeds.cs TokenNeeds):
     /// the member by name in its own type, with its own scope, and an accessor's property; a generic method instance is a record's extra.
     /// The owner, which is made reflectable; null for an open or shared owner (no queries).</summary>
     internal static TypeDesc? TokenQueriesOf(object o, Action<MemberQuery> query, Action<MethodDesc> extra)
@@ -136,7 +136,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The queries one delegate's method makes, and the generic method instance it lists (<paramref name="extra"/>): lowering's
-    /// (DelegateMethodQueries, over the delegates it made) and the scan's (Dependencies.cs ScanSteps, over the marked bodies' delegates).</summary>
+    /// (DelegateMethodQueries, over the delegates it made) and the engine's (the DelegateMethod node of each delegate a marked body makes, Lower/GeneratorNeeds.cs).</summary>
     internal static void DelegateMethodQueriesOf(MethodDesc m, IEnumerable<TypeDesc> constructed, Action<MemberQuery> query, Action<MethodDesc> extra)
     {
         if (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || m.OwningType.IsCanonicalSubtype(CanonicalFormKind.Any)) return;

@@ -108,15 +108,21 @@ public sealed partial class IlCompiler
     bool KeptWhole(TypeDesc t) { KeptTypes(); return _keptSet!.Contains(t); }
     bool _attrAll;
 
+    /// <summary>How a flow makes the types and methods MakeGenericType and MakeGenericMethod ask for, and finds a type's generic methods: one
+    /// wiring, two users: lowering's records (ResolveMemberQueries) and the engine's step at the fixed point (Dependencies.cs FixedPointSteps).</summary>
+    internal static void WireFlow(FlowSolver flow)
+    {
+        flow.MakeType = (d, a) => d is MetadataType md && md.Instantiation.Length == a.Length && md.IsGenericDefinition && md.GetTypeDefinition() == md
+            ? md.Context.GetInstantiatedType(md, new Instantiation(a)) is var t && t.CheckConstraints() ? t : null : null;
+        flow.MakeMethod = (d, a) => d.IsGenericMethodDefinition && d.Instantiation.Length == a.Length
+            ? d.Context.GetInstantiatedMethod(d, new Instantiation(a)) is var m && m.CheckConstraints() ? m : null : null;
+        flow.GenericMethods = (t, name, scope) => GenericMethodsOf(t, name, scope);
+    }
+
     /// <summary>The queries the program's reflection can make, from the type flow (Facts.Flow), as of now.</summary>
     List<MemberQuery> ResolveMemberQueries()
     {
-        var ctx = _ctx;
-        Facts.Flow.MakeType = (d, a) => d is MetadataType md && md.Instantiation.Length == a.Length && md.IsGenericDefinition && md.GetTypeDefinition() == md
-            ? md.Context.GetInstantiatedType(md, new Instantiation(a)) is var t && t.CheckConstraints() ? t : null : null;
-        Facts.Flow.MakeMethod = (d, a) => d.IsGenericMethodDefinition && d.Instantiation.Length == a.Length
-            ? d.Context.GetInstantiatedMethod(d, new Instantiation(a)) is var m && m.CheckConstraints() ? m : null : null;
-        Facts.Flow.GenericMethods = (t, name, scope) => GenericMethodsOf(t, name, scope);
+        WireFlow(Facts.Flow);
         Facts.Flow.ExactTypes = (m, n) => Solution?.ExactTypes(m, n);
         Facts.Flow.TypeSetsReady = () => Solution?.TypeSetsSolved == true;
         var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warn(DiagnosticIds.ReflectionUnfollowed, "reflection: " + w); });
@@ -413,7 +419,7 @@ public sealed partial class IlCompiler
     string? _literalScopeKey;
 
     /// <summary>Whether a query takes the literal member names on a type (MembersOf): no Type followed, no name, not constructors, and a type
-    /// such a query does not reach whole (UnknownReaches: a framework type). One rule, two users: MembersOf and the scan (Dependencies.cs ScanSteps).</summary>
+    /// such a query does not reach whole (UnknownReaches: a framework type). One rule, two users: MembersOf and the engine's step at the fixed point (Dependencies.cs FixedPointSteps).</summary>
     static bool LiteralQuery(MemberQuery q, MetadataType t) => q.Target == null && q.Name == null && q.Kind != QKind.Ctor && !UnknownReaches(t, q);
 
     /// <summary>The names such a query keeps on a type: those the literal scope holds (LiteralScope.Has), and its indexer's.</summary>
@@ -723,7 +729,7 @@ public sealed partial class IlCompiler
     /// (RoundFacts.ReachedMethods), so a thunk left out here is one no later round reaches; the first round has no round before and makes them all.</summary>
     bool InvokerReached(string type, params string[] names) => Facts.Previous is not { } prev || InvokerReachedIn(prev.Reached, type, names);
 
-    /// <summary>InvokerReached over a set of reached methods (the scan's: Dependencies.cs ScanSteps, the engine's marked methods).</summary>
+    /// <summary>InvokerReached over a set of reached methods (InvokerReached's rule; the engine's form is a condition on the invokers' nodes, Lower/GeneratorNeeds.cs ExtraNeeds).</summary>
     bool InvokerReachedIn(Func<MethodDesc, bool> reached, string type, params string[] names)
     {
         var t = _ctx.SystemModule.GetType("System.Reflection"u8, System.Text.Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
@@ -750,7 +756,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The types a method's or constructor's record names, in the order MakeMethod and MakeCtor make them reflectable (each gets a type
     /// id): the owner, a method's return (its owner for void, the referred type for a by-ref), the parameters, a method's type arguments. One rule,
-    /// two users: the records and the scan (Dependencies.cs ScanSteps: the delegate types the object-array thunks serve).</summary>
+    /// two users: the records and the scan.</summary>
     internal static IEnumerable<TypeDesc> RecordedTypes(MethodDesc m)
     {
         yield return m.OwningType;
@@ -763,7 +769,7 @@ public sealed partial class IlCompiler
     static bool CtorThunkable(MethodDesc c) => !c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate;
     /// <summary>A shared generic method instance lowering's records list (MembersOf's extras, from OpenGenericMethodInstances): the query of its
-    /// name on its owner, and whether its record entry has an invoke thunk (once the invoker is reached). The scan declares the same (ScanSteps).</summary>
+    /// name on its owner, and whether its record entry has an invoke thunk (once the invoker is reached). The engine declares the same (the MadeMethod node, Lower/GeneratorNeeds.cs MadeMethodNeeds).</summary>
     internal static MemberQuery? MadeMethodQuery(MethodDesc mm) => mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? null
         : new MemberQuery(mm.OwningType, QKind.Method, mm.GetName(), (mm.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(mm) ? QPublic : QNonPublic));
     internal static bool ExtraThunked(MethodDesc xm) => xm.GetTypicalMethodDefinition() is EcmaMethod && Listable(xm) && MethodThunkable(xm);

@@ -55,7 +55,9 @@ public sealed partial class IlCompiler
                 any = true;
             }
         }
-        if (!_marks && TryCoreMethod("Il2Native.Runtime", "ObjectMarks", "SetAt") is { } set && _functions.ContainsKey(set))
+        // (a mark can be set: with the fixed point, its method's node is live (the hooks are that node's rule, Dependencies.cs LoweringNeeds); lowering
+        // reads the node, not the functions it has made so far)
+        if (!_marks && TryCoreMethod("Il2Native.Runtime", "ObjectMarks", "SetAt") is { } set && (_flow != null ? _flow.IsLive(new Il2Native.IL.Reach.Dataflow.MethodNode(set)) : _functions.ContainsKey(set)))
         {
             _marks = true;
             _onDestroy = CoreMethod("Il2Native.Runtime", "ObjectMarks", "OnDestroy");
