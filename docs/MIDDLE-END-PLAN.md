@@ -25,21 +25,19 @@ NativeAOT's compiler plus its linker (`ilc.exe` over the published response file
 
 Measured 2026-12-12 on the homelab by `tools/nativeaot-time.ps1` (best of three ilc runs) and the **speed** gate.
 
-**The two real projects** (the owner, 2026-12-12). They are the proof that IL2Native works on real projects and
-makes them better with no change to their source, so the goal holds for them too:
+**The real project: Roslyn** (the owner, 2026-12-12). It is the proof that IL2Native works on a real program and
+makes it better with no change to its source, so the goal holds for it too:
 
 | Project | What is compiled | NativeAOT: ilc | link | total | Ours |
 |---|---|---|---|---|---|
 | Roslyn | `tools/selfhost-il/Csc`: the C# compiler from `Microsoft.CodeAnalysis.CSharp` 5.12.0 behind a command line (190 reference assemblies) | 20.3 s | 1.2 s | 21.5 s | not measured |
-| Stride | `tools/stride-bench`: `new Game().Run()` on `Stride.Engine` 4.3.0.2507 (279 reference assemblies) | 38.4 s | 1.4 s | 39.8 s | not measured |
 
 - Ours is not measured now, on the owner's word: the compile would take days of wall clock. It is measured when the
   small programs' numbers say it fits in an hour (`f449` under about 10 s), and at the end of every phase after that.
-- NativeAOT's Roslyn build has 2 trim warnings; its Stride build has 102, and whether that executable runs was not
-  checked (Stride does not claim NativeAOT support). The time is the bar either way.
-- "Works" and "better" are not defined here yet. Roslyn has its check (the module's DLLs equal the .NET build's byte
-  for byte, `tools/selfhost-il.mjs`). Stride has none: which game, on which graphics API in a browser, and which
-  measures (size, frame time, memory) against which baseline are the owner's to set.
+- Its check that it works exists: the module's DLLs equal the .NET build's byte for byte (`tools/selfhost-il.mjs`).
+- **Later: Stride**, the game engine itself (it is written in C#), as the second real project. Not part of this
+  plan's goal. A first number for when it is taken up: NativeAOT compiles `new Game().Run()` on `Stride.Engine`
+  4.3.0.2507 (`tools/stride-bench`) in 38.4 s plus 1.4 s of linking, with 102 trim and AOT warnings.
 
 What the goal costs, from these numbers:
 - `f449` has about 16,000 method bodies. NativeAOT spends under 0.1 ms of wall per body on 16 cores. We spend 6.5 ms
