@@ -41,3 +41,22 @@ foreach ($k in $progs.Keys) {
   Pop-Location
 }
 $rows | ConvertTo-Json | Out-File "$root\tests\out\middle\nativeaot.json" -Encoding utf8
+
+# The two real projects (the plan's section 0): Roslyn's compiler as a program (tools/selfhost-il/Csc) and a Stride game
+# (tools/stride-bench). One publish each; the times are MSBuild's own for the IlcCompile and LinkNative targets.
+$projects = [ordered]@{ roslyn = "$root\tools\selfhost-il\Csc"; stride = "$root\tools\stride-bench" }
+$big = @()
+foreach ($k in $projects.Keys) {
+  $d = "$work\$k"; Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item $projects[$k] $d -Recurse
+  Remove-Item "$d\bin", "$d\obj" -Recurse -Force -ErrorAction SilentlyContinue
+  Push-Location $d
+  $o = dotnet publish -c Release -r win-x64 -p:PublishAot=true -clp:PerformanceSummary -v:n 2>&1
+  if ($LASTEXITCODE -ne 0) { "$k`: publish failed"; Pop-Location; continue }
+  $link = 0; $ilcMs = 0
+  foreach ($line in $o) { if ($line -match '^\s*(\d+) ms\s+LinkNative\s+\d+ calls') { $link = [int]$Matches[1] }; if ($line -match '^\s*(\d+) ms\s+IlcCompile\s+\d+ calls') { $ilcMs = [int]$Matches[1] } }
+  $warn = ($o | ? { $_ -match 'warning IL' } | Measure-Object).Count
+  "{0,-6} ilc {1,5} ms  link {2,4} ms  total {3,5} ms  ({4} trim and AOT warnings)" -f $k, $ilcMs, $link, ($ilcMs + $link), $warn
+  $big += [pscustomobject]@{ name = $k; ilc = $ilcMs; link = $link; total = $ilcMs + $link; warnings = $warn }
+  Pop-Location
+}
+$big | ConvertTo-Json | Out-File "$root\tests\out\middle\nativeaot-projects.json" -Encoding utf8
