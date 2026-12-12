@@ -6,6 +6,39 @@ Revised 2026-12-12 (third revision): the plan is ordered by compile time. Every 
 measured by the **speed** gate, and structural work is in the plan where it removes time or is needed by a task
 that does. Section 6 lists the methods taken from other compilers and the task each lands in.
 
+Fourth revision, 2026-12-12 (the owner's two decisions): the plan has a hard goal, below, and phase A is the
+structural work (one dependency graph that the generators are part of), not scan rules added group by group.
+
+---
+
+## 0. The goal
+
+**A compile is faster than NativeAOT's of the same source on the same machine**: IL to the finished module, against
+NativeAOT's compiler plus its linker (`ilc.exe` over the published response file, plus `LinkNative`), cache off.
+
+| Program | NativeAOT: ilc | link | total | Ours now | Times slower |
+|---|---|---|---|---|---|
+| `hello` | 0.53 s | 0.10 s | 0.63 s | 2.2 s | 3.5 |
+| `f179` | 0.97 s | 0.12 s | 1.09 s | 7.7 s | 7 |
+| `bench` | 0.79 s | 0.11 s | 0.90 s | 4.9 s | 5.4 |
+| `f449` | 1.42 s | 0.15 s | 1.57 s | 50 s | 32 |
+
+Measured 2026-12-12 on the homelab by `tools/nativeaot-time.ps1` (best of three ilc runs) and the **speed** gate.
+
+What the goal costs, from these numbers:
+- `f449` has about 16,000 method bodies. NativeAOT spends under 0.1 ms of wall per body on 16 cores. We spend 6.5 ms
+  of CPU per body (100 s of CPU) and use 2 cores on average. The goal is 1.5 s of wall: at most about 20 s of CPU with
+  every phase on all cores, and no serial part longer than a few tenths of a second.
+- NativeAOT's compiler is itself compiled ahead of time. Ours starts under the JIT: `hello` cannot reach 0.6 s
+  until the compiler ships compiled (ME-C.3 is now a requirement, not a tidy-up).
+- NativeAOT does no whole-program value analysis and no memory solve. Ours stay (SPEC 2.1 rules out trading the
+  memory model for build time), so they must cost about what NativeAOT's scan costs: one visit per body, summaries
+  met over the call graph, nothing imported twice. Today the engine imports 51,609 bodies and redoes 64,895 for
+  19,603 methods.
+- Whether the analyses fit in that budget is not known. The targets of sections 1 and 4 (`f449` 9 s) are the steps
+  that are designed; the gap from there to 1.5 s is ME-C.5's, measured again at the end of each phase. The plan is
+  not done until the **goal** gate passes or the owner changes the goal.
+
 ---
 
 ## 1. Where the time goes
@@ -89,6 +122,7 @@ All commands run from the repository root, on the homelab.
 
 | Gate | Command | Passes when |
 |---|---|---|
+| **goal** | `tools/nativeaot-time.ps1`, then `node tools/middle-gate.mjs speed` | each program's wall is under NativeAOT's total (section 0). Reported at the end of every phase; required at the end of the plan |
 | **build** | `dotnet build il2native.sln -c Release -v q -nologo` | 0 errors |
 | **quick** | `node tools/il-tests.mjs --no-build --modes shipped f0 f1 c0 c1 t0 t1 r0 r5 dataflow solver needs reflect split import size borrows groups` | no failure that is not in `tests/out/middle/baseline-fail.txt` |
 | **full** | `node tools/il-tests.mjs --modes shipped,checked` | the same, over everything |
@@ -141,46 +175,44 @@ adds CPU time and the per-phase sums of `IL2NATIVE_IL_PHASES=1`, solve steps inc
 recorded beside the cache-off ones: the cache is what a user runs with, and no task may make it slower.
 The first saved numbers are section 1's table. Commit `ME-S`.
 
-### Phase A: everything once (71 s to about 42 s for `f449`)
+### Phase A: one graph, everything once (50 s to about 30 s for `f449`)
 
-**ME-A.1 The remaining groups.** One group of `closed-groups.txt` per commit until all 157 compile closed. Most of
-what is left is a generator deciding from what lowering has accumulated (`RequestMemberRecords` and the types its
-records' signatures make reflectable, `RequestArrayTypes`, `BoxFromIdRound`, `RequestActivation`,
-`AttributeFactory`, `RequestFinalizers`): its input becomes the scan's result, computed by one function the scan
-and the generator both call.
-- Also here: the canonical programs' +1.2% size, then the **closed** gate's size tolerance stays at 1%.
-- Gates per commit: **closed**, **same-bytes**, **quick**, **order**.
-- **Changed 2026-12-12: an ask is no longer a failure.** On the closed path the engine resumes from what lowering
-  asked for and the program is lowered again (`IL2NATIVE_CLOSED=strict` keeps the error). All 157 compile closed
-  and pass; 133 lower once. So ME-A.2 no longer waits for this task: each group left costs the programs that have
-  it one more lowering, and is removed here one at a time.
-- Left (`closed-groups.txt`, 24 programs): late imports (15 programs, mostly what follows from the others), boxes
-  from type ids (10), `RequestArrayTypes` (10), dispatches and methods asked again by every lowering (6:
-  `ICollection<T>.get_Count` on a read-only collection, `Span<ValueTuple<__Canon,__Canon>>..ctor`),
-  `RequestActivation` (5), `AttributeFactory` (3), `MakeCtor` (3).
-- `f449` closed: lowered 3 times, 60 s; its first lowering asks for 249 things (was 998). With the box rule below it
-  lowers twice, 54.7 s; lowered once it would be about 38 s.
-- Rules learned: a scan rule that marks more than lowering asks for costs size, and the **closed** gate's size
-  check finds it. (a) Boxes of the value types the marked members' records name: lowering constructs fewer
-  (`ReflectableClosure` reads the ids and tables lowering made), and `DateTime`'s box brought date formatting in.
-  Not adopted. (b) The collection interfaces of every constructed type as array elements: lowering reads only the
-  types it gave ids; the owners of the marked methods and slots are the nearest set the scan has.
-- The box rule needs `ReflectableClosure` over the scan's result: the types with ids and the tables read are
-  lowering's state today. That function taking a view both the scan and lowering give is the next step here.
-- Closed-path tests that fail for a reason of their own: the import cache group (511 to 515: the store holds only
-  what lowering imports, which closed is nothing; ME-C.4 replaces the store). `f1001_destroy_shapes` fails on both
-  paths (it did before this plan's work: "short gone, alive 0" for 9).
+The cause of the repeated lowerings is structural: lowering has a second fixed point of its own. Its generators
+(`RequestMemberRecords`, `RequestArrayTypes`, `RequestTypeAttributes`, `RequestActivation`, `BoxFromIdRound`,
+`ReflectableClosure`, the delegate thunks, the tokens, the finalizers) decide what else the program needs from
+state lowering accumulates (the types it gave ids, the tables its bodies read, the thunks it made), and the engine
+never sees those decisions. `ScanRoots` copies some of the rules by hand; a copy that marks less costs a lowering,
+one that marks more costs size (both seen on 2026-12-12). NativeAOT has one graph: every such decision is a node
+whose dependencies are computed from facts the scan has, and the compile only emits what the scan marked.
+
+**ME-A.1 The generators are sources of the engine.**
+- New node kinds for what the generators read today as lowering state: a type has an id, a type is reflectable, a
+  type table is read (declared by the body that reads it), a member has a record, a member has an invoke thunk. The
+  exact set comes from the map of every generator's inputs (made first, kept in this task's first commit).
+- Each generator is split in two: a source that declares what it needs when its nodes are marked (conditional
+  dependencies: "the array of T when the array-of table is read and T is a collection interface's argument"), and
+  an emitter in lowering that walks the marked nodes and constructs nothing new. One generator per commit, the ones
+  others read first (type ids and tables, the reflectable closure, member records, then arrays, boxes, activation,
+  attributes, delegate thunks, tokens, finalizers).
+- With each generator moved, its copy in `ScanRoots` is deleted and its misses must be zero under
+  `IL2NATIVE_CLOSED=strict` over the quick set.
+- State on 2026-12-12: the closed path compiles all 157 (133 lower once; the rest fall back to another lowering,
+  which this task removes). Rules learned by the copies: boxes of the types the records name need the real
+  reflectable closure (a copy over the marked thunks made `DateTime`'s box and brought date formatting in); the
+  array elements need the types lowering gave ids (every constructed type's interfaces is too many).
+- Known beside it: the import cache tests 511 to 515 fail closed (the store holds what lowering imports, which is
+  nothing now; ME-C.4); `f1001`, `f670`, `fil06` and the LINQ count check fail on both paths on the homelab.
+- Gates per commit: **closed**, **same-bytes**, **quick**, **order**. At the end: **full** closed, strict.
 
 **ME-A.2 Cut over and delete.**
-- When all 157 compile closed: **full** with `IL2NATIVE_CLOSED=1`, and **numbers**. Failures go back to ME-A.1.
-- Then the closed path is the only path. Deleted: the resume loop after lowering and what only it uses in
-  `Dependencies.cs` (`MaxResumes`, discovery rounds, merged resumes, `GeneratorScan`, quick rescans),
-  `IL/Lower/DryScan.cs`, the restart logic in `Threads.cs` once features are facts of the fixed point, `SeedNext`,
+- The closed path is the only path, and an ask is an error. Deleted: the fallback, the resume loop after lowering
+  and what only it uses in `Dependencies.cs` (`MaxResumes`, discovery rounds, merged resumes), `ScanRoots`'s
+  remaining copies, the restart logic in `Threads.cs` once features are facts of the fixed point, `SeedNext`,
   `_seedNeeds`, the solver's own discovery (`Solver.Reach`'s closure, `ImportBatch`, `LateMethods`,
-  `NeedsAnotherRound`, `RootExternal`: the solver loads the live set), the `IL2NATIVE_CLOSED` switch, and the tests
-  of the deleted mechanisms (listed in the commit).
+  `NeedsAnotherRound`, `RootExternal`: the solver loads the live set), the `IL2NATIVE_CLOSED` switch, and the
+  tests of the deleted mechanisms (listed in the commit). The import cache stores the engine's imports.
 - `bytes-save` after it.
-- Gates: **full**, **numbers**, **speed** (`f449` at most 56 s). Commit `ME-A.2`.
+- Gates: **full**, **numbers**, **speed** (`f449` at most 38 s), **goal** reported. Commit `ME-A.2`.
 
 **ME-A.3 Scan once, solve once.** After the cutover a compile still runs the engine, solves, then resumes the
 engine for what only the solve knows (the plan's keys, the groups) and for the `ScanRoots` rules, and solves again.
