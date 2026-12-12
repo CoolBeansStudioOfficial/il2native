@@ -8,16 +8,17 @@ using Internal.TypeSystem;
 
 namespace Il2Native.IL.Lower;
 
-// The compile's driver (SPEC 2.1, docs/MIDDLE-END-PLAN.md phase A): scan to the fixed point, solve, lower once, emit.
+// The compile's driver (SPEC 2.1, docs/MIDDLE-END-PLAN.md phase A): scan to the fixed point, solve once, lower once, emit.
 //
-//   scan    the engine's fixed point; then, until neither adds a node:
-//             the generators' requests (RequestPass.cs), which need no solve;
-//             the solve over the live set, then the memory plan's keys and the rules that read the solve (ScanRoots).
+//   scan    the engine's fixed point; then, until a pass adds no node: the generators' requests and the scan's steps that read the
+//           fixed point whole (RequestPass.cs, Dependencies.cs ScanSteps), which need no solve. The memory plan's helper families are
+//           declared by the engine's sources (LoweringNeeds' plan keys), so nothing the solve finds resumes the engine.
+//   solve   once, over the live set.
 //   lower   every marked method and the generated parts, once, over the solved program.
 //   emit    the module.
 //
-// What lowering asks for that the scan did not mark is a gap of the scan: the compile's error, naming the asks. Lowering is
-// never run again.
+// What the solve or lowering asks for that the scan did not mark is a gap of the scan: the compile's error, naming the asks. The
+// engine is never resumed after the solve, and lowering is never run again.
 public sealed partial class IlCompiler
 {
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -61,38 +62,33 @@ public sealed partial class IlCompiler
             return newLive || e.NodeCount != marked;
         }
 
-        // (afterSolve: the engine's resumes after a solve, the plan's keys' and the scan rules', DataflowResumes; ME-A.3 removes them)
-        int compilers = 0, afterSolve = 0;
+        int compilers = 0;
         var before = RoundFacts.Current;
         try
         {
-            // ---- scan: the generators' requests, then the solve and what reads it, until nothing is added
-            IlCompiler c;
-            for (int steps = 0; ; steps++)
+            // ---- scan: the generators' requests and the scan's steps, each pass over the fixed point as it stands, until a pass adds nothing
+            for (int pass = 0; pass < 24; pass++)
             {
-                for (int pass = 0; pass < 24; pass++)
-                {
-                    var g = Over(r, ++compilers);
-                    RoundFacts.Current = new FinalView(r);
-                    var requests = g.RequestPass(entry, r);
-                    PhaseLog.Mark("r0 request pass");
-                    if (requests.Count == 0) break;
-                    if (list != null) AppendShared(list, requests.Select(q => $"{Program(entry)}\t{pass}\tRequest\tFalse\t{q.Why}\t\t{q.Node}".Replace('\n', ' ')));
-                    if (trace) foreach (var (rn, why) in requests.Take(12)) Console.Error.WriteLine($"  request: {rn} ({why})");
-                    if (!Resume(requests, $"request pass {pass + 1}")) break;
-                }
-                c = Over(r, ++compilers);
+                var g = Over(r, ++compilers);
                 RoundFacts.Current = new FinalView(r);
-                // (the solve covers the live set: lowering takes their imports from it)
-                c.LoadPhase(entry, r);
-                c.SolvePhase();
-                var found = new List<(DepNode, string)>();
-                foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) found.Add((k, "the memory plan"));
-                found.AddRange(c.ScanRoots(r));
-                if (found.Count == 0 || steps >= 24) break;
-                afterSolve++;
-                if (!Resume(found, "scan")) break;
+                var requests = g.RequestPass(entry, r);
+                PhaseLog.Mark("r0 request pass");
+                if (requests.Count == 0) break;
+                if (list != null) AppendShared(list, requests.Select(q => $"{Program(entry)}\t{pass}\tRequest\tFalse\t{q.Why}\t\t{q.Node}".Replace('\n', ' ')));
+                if (trace) foreach (var (rn, why) in requests.Take(12)) Console.Error.WriteLine($"  request: {rn} ({why})");
+                if (!Resume(requests, $"request pass {pass + 1}")) break;
             }
+
+            // ---- solve, once: over the live set (lowering takes their imports from it)
+            var c = Over(r, ++compilers);
+            RoundFacts.Current = new FinalView(r);
+            c.LoadPhase(entry, r);
+            c.SolvePhase();
+            var listed = new List<string>();
+            // (the helper families the solve picked are the scan's to have declared (PlanKeys): one it did not mark is its gap)
+            foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) listed.Add($"PlanKey\tTrue\tthe memory plan\t\t{k}");
+            // (lowering's state the scan decides that no node stands for: the fat signatures, Dependencies.cs NoteFatSignatures)
+            c.NoteFatSignatures(r);
 
             // ---- lower, once
             c._main = c.LowerPhase(entry);
@@ -100,8 +96,7 @@ public sealed partial class IlCompiler
             c.BoxFromIdRound();
             c._solver!.Report();
 
-            // ---- what lowering asked for that the scan did not mark: the compile's error
-            var listed = new List<string>();
+            // ---- what the solve and lowering asked for that the scan did not mark: the compile's error
             // (a type the engine took as preinitialized that lowering's checks refused keeps its constructor, which writes its statics)
             foreach (var cc in RefusedCctors(x, r)) listed.Add($"Refused\tTrue\tpreinit refused\t\t{cc}");
             if (c.BoxFromIdSeeds != null)
@@ -119,7 +114,7 @@ public sealed partial class IlCompiler
                 foreach (var (n, by, what, primary) in c.FlowMisses) if (primary && listed.Count < 20) listed.Add($"{n.GetType().Name}\t{what}\t{by}\t{n}");
                 throw new InvalidOperationException($"closed world: lowering asked for {count} things the scan did not mark:\n" + string.Join("\n", listed.Take(20)));
             }
-            return FlowEmit(c, r, entry, afterSolve, trace, Report);
+            return FlowEmit(c, r, entry, trace, Report);
         }
         finally { RoundFacts.Current = before; }
     }

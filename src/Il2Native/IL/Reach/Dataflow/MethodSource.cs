@@ -269,7 +269,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (a dispatch on an argument whose receiver is Top here (the argument's value narrowed by the types constructed under
         // its class: none) declares no slot use, yet lowering lowers the call as a dispatch all the same and asks for the slot's use
         // (DispatchFor). Each such site is listed (TopReceiverSlots), and its receiver's value is the site's cell: the meet over the imports,
-        // so Top at the fixed point means Top in the final body, where the scan declares the use (ScanRoots))
+        // so Top at the fixed point means Top in the final body, where the scan declares the use (ScanSteps))
         {
             foreach (var (slot, arg, rv) in dispatches)
                 if (rv.State == Val.S.Top)

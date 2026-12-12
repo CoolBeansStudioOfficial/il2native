@@ -13,9 +13,8 @@
 //   bench         tools/bench.mjs --runs 3 --json: the module's size and peak memory, the kernels' best times
 //                 (needs the NativeAOT build for WebAssembly: tests/out/bench/naot-wasm, published with EMSDK if absent)
 //   compile:hello, compile:bench, compile:f449
-//                 wall time, peak private memory (psapi PeakPagefileUsage: committed private bytes), peak working set
-//                 (PeakWorkingSetSize) and the resumes (the last `dataflow: lowered after N resumes` of a compile with
-//                 IL2NATIVE_IL_ROUNDS_TRACE=1).
+//                 wall time, peak private memory (psapi PeakPagefileUsage: committed private bytes) and peak working set
+//                 (PeakWorkingSetSize). (The resumes after the solve were counted here until ME-A.3, which removed them.)
 //                 hello and bench: the framework mode of the IL tests (Program.cs), as tools/il-build.mjs builds them;
 //                 f449: the same framework mode on its FrameworkPrograms source (f449_expression_trees_captures.cs).
 //                 Each run is a child process started by PowerShell (Windows: getrusage is not available); the median over --runs.
@@ -28,7 +27,7 @@
 //
 // compare thresholds (plan section 3): a removed share (executed, avoidable) drops by more than 0.2 points; a bench module
 // grows by more than 1%; peak run memory (bench module, frames' module) grows by more than 2%; a frames worst frame grows
-// by more than 15%; a compile's median wall time grows by more than 10%; the resumes of any compile increase.
+// by more than 15%; a compile's median wall time grows by more than 10%.
 // The bytes gate: every module of the quick set (QUICK below) is written by the IL tests' dump
 // (IL2NATIVE_IL_TESTS_DUMP, tests/Il2Native.IL.Tests/EndToEnd.cs) and must be byte-identical to the bytes-save run.
 import { spawnSync } from 'node:child_process';
@@ -143,9 +142,8 @@ function timedCompile(name, args, logFile, extraEnv = { IL2NATIVE_CACHE: 'off', 
   if (!m) throw new Error(`${name}: no result from the timed run: ${r.stdout} ${r.stderr}`);
   if (m[5] !== 'True') throw new Error(`${name}: GetProcessMemoryInfo failed`);
   const log = readFileSync(logFile, 'utf8');
-  const res = [...log.matchAll(/dataflow: lowered after (\d+) resumes/g)].map((x) => +x[1]);
   if (+m[4] !== 0) throw new Error(`${name}: the compile exited ${m[4]}\n${log.split('\n').slice(0, 40).join('\n')}`);
-  return { wall: +m[1], privateMB: +m[2], rssMB: +m[3], cpu: +m[6], log, resumes: res.length ? res.at(-1) : null };
+  return { wall: +m[1], privateMB: +m[2], rssMB: +m[3], cpu: +m[6], log };
 }
 
 function measureCompile(name, n) {
@@ -171,9 +169,7 @@ function measureCompile(name, n) {
     }
   }
   const med = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
-  const resumes = samples.map((s) => s.resumes);
-  if (resumes.some((r) => r == null)) throw new Error(`${name}: a compile printed no resume count (IL2NATIVE_IL_ROUNDS_TRACE)`);
-  return { wall: med(samples.map((s) => s.wall)), privateMB: med(samples.map((s) => s.privateMB)), rssMB: med(samples.map((s) => s.rssMB)), resumes: Math.max(...resumes), walls: samples.map((s) => s.wall), runs: n };
+  return { wall: med(samples.map((s) => s.wall)), privateMB: med(samples.map((s) => s.privateMB)), rssMB: med(samples.map((s) => s.rssMB)), walls: samples.map((s) => s.wall), runs: n };
 }
 
 // (a measurement: { rc?, frames?, bench?, compile? }, holding only the parts asked for)
@@ -249,7 +245,6 @@ if (cmd === 'compare') {
     const b = base.compile?.[c], n = now.compile[c];
     if (!b) continue;
     row(`${c} wall (ms, median)`, b.wall, n.wall, '> +10%', pct(n.wall, b.wall) > 10);
-    row(`${c} resumes`, b.resumes, n.resumes, 'any increase', n.resumes > b.resumes);
     console.log(`  (${c}: peak private ${b.privateMB} -> ${n.privateMB} MB, peak working set ${b.rssMB} -> ${n.rssMB} MB; not gated)`);
   }
   console.log(rows.join('\n'));
@@ -365,10 +360,12 @@ if (cmd === 'speed' || cmd === 'speed-save') {
   const only = opt('--part', null)?.split(',');
   // (a phase line: "phase r2 low passes   294 ms  at ..."; a solve step: "phase    groups   106 ms  at ...")
   const phases = (log) => {
-    const p = { scan: 0, solve: 0, lower: 0, late: 0, low: 0, back: 0, scans: 0, lowers: 0 };
+    const p = { scan: 0, solve: 0, lower: 0, late: 0, low: 0, back: 0, scans: 0, solves: 0, lowers: 0 };
     for (const m of log.matchAll(/^phase (r\d+ )?\s*(.+?)\s+(\d+) ms/gm)) {
       const n = m[2], ms = +m[3];
+      // ("reach" is the solve's load of the live set (ClosedPath.cs LoadPhase), counted as the scan's; "signatures" ends each solve)
       if (n === 'reach') { p.scan += ms; p.scans++; }
+      else if (n === 'signatures') { p.solve += ms; p.solves++; }
       // (ME-P's marks: the engine's runs and what leads to a resume were inside the next "reach" before; the tests' host's own steps are no phase)
       else if (n === 'engine' || n === 'engine start' || n === 'before resume') p.scan += ms;
       // (the closed path's request passes, ME-A.1: part of the scan, before the solve; counted apart too)
@@ -415,8 +412,10 @@ if (cmd === 'speed' || cmd === 'speed-save') {
   for (const [k, v] of Object.entries(now)) {
     const was = saved[k];
     const slower = was && v.wall > was.wall * 1.05 + 100;
-    if (slower) bad++;
-    console.log(row(k, v) + (was ? `   was ${was.wall} ms (${((v.wall / was.wall - 1) * 100).toFixed(1)}%)${slower ? '  SLOWER' : ''}` : '   (new)'));
+    // (ME-A.3: a compile loads, solves and lowers once; more than one of any is a resume after the solve)
+    const again = v.scans > 1 || v.solves > 1 || v.lowers > 1;
+    if (slower || again) bad++;
+    console.log(row(k, v) + (was ? `   was ${was.wall} ms (${((v.wall / was.wall - 1) * 100).toFixed(1)}%)${slower ? '  SLOWER' : ''}` : '   (new)') + (again ? `  MORE THAN ONCE (${v.scans} loads, ${v.solves} solves, ${v.lowers} lowerings)` : ''));
   }
   console.log(`speed: ${Object.keys(now).length} rows, ${bad} slower than saved: ${bad ? 'FAIL' : 'PASS'}`);
   process.exit(bad ? 1 : 0);

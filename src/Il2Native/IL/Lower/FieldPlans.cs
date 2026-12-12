@@ -61,7 +61,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The value type whose fields PlanOf walks, or null: a primitive's Equals and GetHashCode are its own, and an open or
-    /// by-ref-like type has no plan. One rule, two readers: PlanOf and the engine's declaration of the plan's boxes (ScanRoots).</summary>
+    /// by-ref-like type has no plan. One rule, two readers: PlanOf and the engine's declaration of the plan's boxes (Dependencies.cs LoweringNeeds).</summary>
     internal static MetadataType? PlanWalked(TypeDesc t) =>
         t is MetadataType { IsValueType: true } mt && !t.IsPrimitive && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !mt.IsByRefLike ? mt : null;
 
@@ -71,7 +71,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The fields of a struct, flattened through its fields that are compared by their own fields (structs
     /// without an overriding Equals or GetHashCode), and through its inline array's elements; box is told each field type the plan
-    /// boxes (PlanBox when lowering, the engine's ConstructedNode in ScanRoots).</summary>
+    /// boxes (PlanBox when lowering, the engine's ConstructedNode in LoweringNeeds).</summary>
     internal static void Walk(MetadataType st, int baseOff, List<PlanSeg> segs, Action<TypeDesc> box)
     {
         int repeat = st.IsInlineArray ? st.GetClassLayout().InlineArrayLength : 1;

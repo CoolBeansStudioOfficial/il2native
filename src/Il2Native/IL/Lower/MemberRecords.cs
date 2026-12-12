@@ -413,7 +413,7 @@ public sealed partial class IlCompiler
     string? _literalScopeKey;
 
     /// <summary>Whether a query takes the literal member names on a type (MembersOf): no Type followed, no name, not constructors, and a type
-    /// such a query does not reach whole (UnknownReaches: a framework type). One rule, two users: MembersOf and the scan (Dependencies.cs ScanRoots).</summary>
+    /// such a query does not reach whole (UnknownReaches: a framework type). One rule, two users: MembersOf and the scan (Dependencies.cs ScanSteps).</summary>
     static bool LiteralQuery(MemberQuery q, MetadataType t) => q.Target == null && q.Name == null && q.Kind != QKind.Ctor && !UnknownReaches(t, q);
 
     /// <summary>The names such a query keeps on a type: those the literal scope holds (LiteralScope.Has), and its indexer's.</summary>
@@ -723,7 +723,7 @@ public sealed partial class IlCompiler
     /// (RoundFacts.ReachedMethods), so a thunk left out here is one no later round reaches; the first round has no round before and makes them all.</summary>
     bool InvokerReached(string type, params string[] names) => Facts.Previous is not { } prev || InvokerReachedIn(prev.Reached, type, names);
 
-    /// <summary>InvokerReached over a set of reached methods (the scan's: Dependencies.cs ScanRoots, the engine's marked methods).</summary>
+    /// <summary>InvokerReached over a set of reached methods (the scan's: Dependencies.cs ScanSteps, the engine's marked methods).</summary>
     bool InvokerReachedIn(Func<MethodDesc, bool> reached, string type, params string[] names)
     {
         var t = _ctx.SystemModule.GetType("System.Reflection"u8, System.Text.Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
@@ -750,7 +750,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The types a method's or constructor's record names, in the order MakeMethod and MakeCtor make them reflectable (each gets a type
     /// id): the owner, a method's return (its owner for void, the referred type for a by-ref), the parameters, a method's type arguments. One rule,
-    /// two users: the records and the scan (Dependencies.cs ScanRoots: the delegate types the object-array thunks serve).</summary>
+    /// two users: the records and the scan (Dependencies.cs ScanSteps: the delegate types the object-array thunks serve).</summary>
     internal static IEnumerable<TypeDesc> RecordedTypes(MethodDesc m)
     {
         yield return m.OwningType;
@@ -763,7 +763,7 @@ public sealed partial class IlCompiler
     static bool CtorThunkable(MethodDesc c) => !c.IsStaticConstructor && NotCanon(c.OwningType) && !c.OwningType.IsGenericDefinition && Enumerable.Range(0, c.Signature.Length).All(i => Plain(c.Signature[i] is ByRefType br ? br.ParameterType : c.Signature[i]) && !c.Signature[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
             && c.OwningType is MetadataType { IsAbstract: false, IsByRefLike: false } && !c.OwningType.IsDelegate;
     /// <summary>A shared generic method instance lowering's records list (MembersOf's extras, from OpenGenericMethodInstances): the query of its
-    /// name on its owner, and whether its record entry has an invoke thunk (once the invoker is reached). The scan declares the same (ScanRoots).</summary>
+    /// name on its owner, and whether its record entry has an invoke thunk (once the invoker is reached). The scan declares the same (ScanSteps).</summary>
     internal static MemberQuery? MadeMethodQuery(MethodDesc mm) => mm.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? null
         : new MemberQuery(mm.OwningType, QKind.Method, mm.GetName(), (mm.Signature.IsStatic ? QStatic : QInstance) | (IsPublic(mm) ? QPublic : QNonPublic));
     internal static bool ExtraThunked(MethodDesc xm) => xm.GetTypicalMethodDefinition() is EcmaMethod && Listable(xm) && MethodThunkable(xm);

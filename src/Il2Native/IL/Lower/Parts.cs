@@ -29,7 +29,7 @@ public sealed partial class IlCompiler
     /// <summary>Some class has a part pair this round.</summary>
     internal bool Parts => Groups.AnyParts;
     /// <summary>The part protocol's helpers the generated destroys call, which Finish asks for before the last compile: the part detach when a
-    /// class has parts, the list slot's detach when a list does. One rule, two users: Finish and the scan (Dependencies.cs ScanRoots).</summary>
+    /// class has parts, the list slot's detach when a list does. Finish's; the scan declares each under the plan's parts (Dependencies.cs LoweringNeeds).</summary>
     internal IEnumerable<string> DestroyPartHelpers()
     {
         if (!Parts) yield break;

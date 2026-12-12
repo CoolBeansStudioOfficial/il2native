@@ -14,7 +14,7 @@ namespace Il2Native.IL.Memory;
 // constructed. "A type object can exist for T" is the closure of the reached methods' type objects (typeof, ldtoken, mkrefany,
 // a constant Type.GetType name) and the constructed types (GetType), over the relations lowering's reflectable types are
 // closed over (IlCompiler.TypeObjectRelations, every relation here: a superset of CloseTypeIds'). It is computed over the load
-// (Solver.Load); the scan marks its types constructed (IlCompiler.ScanRoots) and the engine resumes, so the next load has them.
+// (Solver.Load); the scan's step marks its types constructed before the solve (IlCompiler.ScanSteps, the same closure), so the load has them.
 // Lowering makes more types reflectable than the load sees (attribute data, member records, canonical lookups, ...): those are
 // not mirrored here (twins of lowering-time decisions would drift). At the end of lowering (IlCompiler.BoxFromIdRound) the
 // boxable types of lowering's own reflectable closure that are not constructed are constructed by lowering; one the scan did not
@@ -27,9 +27,6 @@ namespace Il2Native.IL.Memory;
 public sealed partial class Solver
 {
     static readonly string? s_boxFromIdDrop = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_DROP") is { Length: > 0 } d ? d : null;
-
-    readonly HashSet<TypeDesc> _typeObjects = [];
-    readonly List<TypeDesc> _typeObjectList = [];
 
     /// <summary>A method that makes an object of a type given as a type object (its id from a RuntimeType).</summary>
     public static bool IsBoxFromIdSite(MethodDesc m)
@@ -52,28 +49,34 @@ public sealed partial class Solver
         // it has no layout of its own, a box of one is of a made instance, a type of its own at run time).
         && !t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
-    void AddTypeObject(TypeDesc t)
-    {
-        if (_typeObjects.Add(t)) _typeObjectList.Add(t);
-    }
-
     /// <summary>Once a box-from-id site is loaded: the closure of the loaded methods' type objects and the constructed types, and
-    /// its boxable value types (BoxFromIdTypes). Those not constructed are the scan's to mark (IlCompiler.ScanRoots).</summary>
+    /// its boxable value types (BoxFromIdTypes). The scan marked them, before the solve (IlCompiler.ScanSteps).</summary>
     void BoxesFromIds()
     {
         bool site = false;
         foreach (var m in _order) if (IsBoxFromIdSite(m)) { site = true; break; }
         if (!site) return;
+        var summaries = new List<MethodSummary>();
+        foreach (var m in _order) if (_units[m]?.Summary is { } s) summaries.Add(s);
+        BoxFromIdTypes.AddRange(BoxFromIdTypesOf(summaries, _constructed));
+    }
+
+    /// <summary>The boxable value types a type object can exist for: the closure of the summaries' type objects and the constructed types.
+    /// One rule, two users: the solver's load (BoxesFromIds) and the scan's step (IlCompiler.ScanSteps), over the same live set.</summary>
+    public static List<TypeDesc> BoxFromIdTypesOf(IEnumerable<MethodSummary> summaries, IEnumerable<TypeDesc> constructed)
+    {
+        var typeObjects = new HashSet<TypeDesc>();
+        var typeObjectList = new List<TypeDesc>();
+        void AddTypeObject(TypeDesc t) { if (typeObjects.Add(t)) typeObjectList.Add(t); }
         // (the sources: the loaded methods' type objects)
-        foreach (var m in _order)
+        foreach (var s in summaries)
         {
-            if (_units[m]?.Summary is not { } s) continue;
             foreach (var t in s.TypeObjects) AddTypeObject(t);
             if (s.Flow != null) foreach (var t in s.Flow.NamedTypes) AddTypeObject(t);
         }
         // (the constructed types)
         var szArraysOf = new Dictionary<TypeDesc, List<TypeDesc>>();
-        foreach (var t in _constructed)
+        foreach (var t in constructed)
         {
             if (t is ArrayType { IsSzArray: true } sz)
             {
@@ -84,13 +87,15 @@ public sealed partial class Solver
         }
         // (closed over the type-object relations, every one; array_of over the constructed single-dimension arrays, the types
         // here that lowering's _types has: an array type only a cast names leads to nothing but its element and System types)
-        for (int i = 0; i < _typeObjectList.Count; i++)
+        for (int i = 0; i < typeObjectList.Count; i++)
         {
-            var t = _typeObjectList[i];
+            var t = typeObjectList[i];
             IlCompiler.TypeObjectRelations(t, _ => true, true, () => szArraysOf.TryGetValue(t, out var l) ? l : [], AddTypeObject);
         }
-        foreach (var t in _typeObjectList)
-            if (IsBoxableFromId(t) && BoxFromIdSeedable(t)) BoxFromIdTypes.Add(t);
+        var boxable = new List<TypeDesc>();
+        foreach (var t in typeObjectList)
+            if (IsBoxableFromId(t) && BoxFromIdSeedable(t)) boxable.Add(t);
+        return boxable;
     }
 
     static readonly bool s_boxFromIdWarn = Environment.GetEnvironmentVariable("IL2NATIVE_BOXFROMID_CHECK") == "warn";

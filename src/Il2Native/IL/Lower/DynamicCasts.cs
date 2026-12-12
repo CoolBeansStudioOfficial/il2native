@@ -33,7 +33,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The default method of the implementation interface impl for the slot, which a call through the slot on an object that answers
     /// impl calls (a generic method: the definition's default method, instantiated as the call is). One rule, two users: RequestDynamicCastables
-    /// and the scan (Dependencies.cs ScanRoots).</summary>
+    /// and the scan (Dependencies.cs ScanSteps).</summary>
     internal MethodDesc? DynamicDefault(MethodDesc slot, TypeDesc impl)
     {
         if (!impl.CanCastTo(slot.OwningType)) return null;

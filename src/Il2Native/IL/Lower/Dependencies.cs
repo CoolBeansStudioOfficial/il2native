@@ -20,8 +20,9 @@ using Internal.TypeSystem.Ecma;
 //   checked against the result; a request for an unmarked node is a compiler bug: IL2NATIVE_DATAFLOW_CHECK=1 fails the
 //   compile naming it and its requester, a shipped compile serves it soundly (imported with every fact it reads at Bottom:
 //   the final view reads Top as Bottom) and counts it;
-// - IlCompiler.CompileClosed (ClosedPath.cs): the engine to its fixed point, the solve over its live set, then lowering once over
-//   its final facts; a request lowering makes outside the fixed point is the compile's error.
+// - IlCompiler.CompileClosed (ClosedPath.cs): the engine to its fixed point (with the request passes and the scan's steps, ScanSteps),
+//   the solve once over its live set, then lowering once over its final facts; a request lowering makes outside the fixed point is the
+//   compile's error.
 using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Lower;
@@ -47,7 +48,7 @@ sealed class FinalView(Result r) : IFactView
     }
     /// <summary>Whether lowering reads the cell as Bottom where the engine's fixed point has it Top: an argument no seen call
     /// contributed to, or a return, as Value reads them. The one rule both this view and the scan's declaration of unknown arguments
-    /// (IlCompiler.ScanRoots, ArgumentUnknownNode) call.</summary>
+    /// (IlCompiler.ScanSteps, ArgumentUnknownNode) call.</summary>
     internal static bool ReadsAsBottom(Result r, Cell c) => c.Kind is 'a' or 'r' && r.Value(c).State == Val.S.Top;
     public TypeSet Types(Cell c) { var t = r.Types(c); return t.IsTop ? TypeSet.Bottom : t; }
     public IReadOnlyCollection<object> Set(Cell c) => r.Set(c);
@@ -65,10 +66,10 @@ sealed class LoweringNeedsSource(IlCompiler c) : IDependencySource
 /// <summary>The runtime helpers an import's IR shape makes lowering call:
 /// the union over every import of the method, so the method's processing stays monotone when a later import's shape (under
 /// weaker facts) does not contain an earlier one's; declaring more costs size, never soundness.</summary>
-/// <summary>A marked instance method's receiver is unknown (ScanRoots): no way in passed one, yet lowering lowers its body.</summary>
+/// <summary>A marked instance method's receiver is unknown (ScanSteps): no way in passed one, yet lowering lowers its body.</summary>
 public sealed record ReceiverUnknownNode(MethodDesc Method) : DepNode { public override string ToString() => "receiver unknown " + Method; }
 /// <summary>A marked method's argument (not `this`) is Top at the fixed point: no seen call passed a value for it, yet lowering lowers
-/// its body reading that argument as Bottom (FinalView.ReadsAsBottom); ScanRoots, the closed path.</summary>
+/// its body reading that argument as Bottom (FinalView.ReadsAsBottom); ScanSteps, before the solve.</summary>
 public sealed record ArgumentUnknownNode(MethodDesc Method, int Index) : DepNode { public override string ToString() => $"argument {Index} unknown " + Method; }
 
 sealed class ShapeFacet(IlCompiler c) : IImportFacet
@@ -76,12 +77,15 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<(DepNode Node, string Why)>> _seen = new();
     public void Imported(MethodDesc m, Il2Native.IL.Memory.ImportedMethod u, Il2Native.IL.Memory.MethodSummary s, IFactView facts, IDepSink sink)
     {
-        if (u.Body == null) return;
-        var add = c.ShapeNeeds(u.Body);
+        var add = u.Body != null ? c.ShapeNeeds(u.Body) : new List<(DepNode, string)>();
+        // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs
+        // UnivArraysForCreators; lowering reads the merged flag, Facts.ArrayElementUnknown, of which this import's summary is one part)
+        if (s.ArrayElementUnknown) add.Add((c.UniversalArrayNode, "the universal array"));
+        if (u.Body == null && add.Count == 0) return;
         var all = _seen.AddOrUpdate(m, add, (_, old) => { var r = new List<(DepNode, string)>(old); foreach (var a in add) if (!r.Exists(o => o.Item1.Equals(a.Item1))) r.Add(a); return r; });
         foreach (var (node, why) in all) sink.Static(node, why);
         // (the assembly records: an import that reads them makes the kept attributes' factories, Assemblies.cs AssemblyRecordTypes)
-        if (c.ReadsAssemblyRecords(u.Body)) c.AssemblyRecordTypes(facts, sink);
+        if (u.Body != null && c.ReadsAssemblyRecords(u.Body)) c.AssemblyRecordTypes(facts, sink);
     }
 }
 
@@ -90,9 +94,8 @@ public sealed partial class IlCompiler
     /// <summary>Lowering's check against the fixed point (IL2NATIVE_DATAFLOW_CHECK): "1" a miss fails the compile, "trap" only the no-receiver traps report (misses counted), "log" lists the
     /// misses, null counts them.</summary>
     public string? DataflowCheck = s_flowCheck;
-    /// <summary>After a Dataflow compile: the engine's resumes after the memory solve (2.5), and lowering's requests outside the
-    /// fixed point (all, and those asked by marked code or generated parts).</summary>
-    public int DataflowResumes { get; private set; }
+    /// <summary>After a Dataflow compile: lowering's requests outside the fixed point (all, and those asked by marked code or generated
+    /// parts). (The engine is never resumed after the solve: ME-A.3.)</summary>
     public int DataflowMisses { get; private set; }
     public int DataflowPrimaryMisses { get; private set; }
     /// <summary>After a Dataflow compile: the methods lowered as a trap because no receiver reaches them (NoReceiver).</summary>
@@ -181,6 +184,21 @@ public sealed partial class IlCompiler
         // (a constructed type is reflectable, and a record leads to the records its tables name: ReflectableClosure)
         if (n is ConstructedNode { Type: var rct }) sink.Static(RecordNode(rct), ConstructedRecord);
         if (n is GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc rt }) RecordNeeds(rt, sink);
+        if (n is ConstructedNode { Type: var ct })
+        {
+            // (the memory plan's helper families, which the solve picks: declared by the types that make them possible, a superset the scan
+            // knows without the solve (ME-A.3); a family the solve does not pick leaves its helpers unused)
+            if (GroupCapable(ct)) sink.Static(new KeyNode(PlanGroups), "a type a cycle group can hold");
+            if (PartCapable(ct)) sink.Static(new KeyNode(PlanParts), "a type a part pair can hold");
+            // (a multi-dimensional array's constructor checks its total against the largest array: ThrowHelpers.OutOfMemory, MdArrays.cs
+            // MdArrayCtor, which lowering runs for each constructed array that is not a vector)
+            if (ct is ArrayType { IsSzArray: false }) Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "OutOfMemory", "a multi-dimensional array's constructor");
+            // (the field plans, once ValueType's Equals and GetHashCode can read them (TypeInfo.FieldPlans in ValueType.PlanOf): each boxed
+            // value type's plan boxes the field types it compares by their own Equals and GetHashCode, FieldPlans.cs Walk, the rule PlanOf uses;
+            // a shared form has no field offsets: t483)
+            if (!ct.IsCanonicalSubtype(CanonicalFormKind.Any) && PlanWalked(ct) is { } pmt && HelperMethod("System", "ValueType", "PlanOf") is { } vplan)
+                Walk(pmt, 0, new List<PlanSeg>(), b => sink.Conditional(new MethodNode(vplan), new ConstructedNode(b), "a field plan's box"));
+        }
         // (the assembly records: lowering makes the factories of the kept assembly attributes, and their types, once the program reads the
         // records, by the intrinsics of TypeInfo.AssemblyNames and ManifestResources or Assembly.GetExecutingAssembly: Assemblies.cs AssemblyRecordTypes)
         switch (n)
@@ -203,15 +221,20 @@ public sealed partial class IlCompiler
                 if (LiveCounter != null) RuntimeHelper(sink, LiveCounter, "il2native_live");
                 if (Ir.Constants.MemStats) Helper(sink, "Il2Native.Runtime", "Rt", "MemStatsReport", "il2native_memstats");
                 if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
+                // (the exports lowering wraps, IlCompiler.cs LowerPhase: AllExports, Packages.cs, which adds the event loop's host exports of a
+                // single-threaded build to the export modules' that the engine roots; called from outside, with arguments of their own)
+                foreach (var (_, xm) in AllExports(_flowEntry)) RuntimeHelper(sink, xm, "an export");
+                // (the thread build's exports and entry, Threads.cs EmitThreadEntry)
+                if (ThreadBuild) foreach (var name in new[] { "ParkAll", "ResumeAll", "ParkedCount", "LiveCount", "Run" }) Helper(sink, "Il2Native.Runtime", "Threads", name, "the thread entry");
                 break;
             case ReceiverUnknownNode { Method: var rm }:
                 // (a marked method no way in passed a receiver to, which lowering lowers as a body all the same (FunctionFor, the inliner), its
-                // facts' Top read as Bottom: its `this` unknown, so the engine imports it as lowering lowers it, ScanRoots)
+                // facts' Top read as Bottom: its `this` unknown, so the engine imports it as lowering lowers it, ScanSteps)
                 sink.Contribute(new Cell('a', rm, 0), Val.Bottom);
                 DispatchFacts.UnknownReceiver(rm, sink);
                 break;
             case ArgumentUnknownNode { Method: var um, Index: var ui }:
-                // (an argument lowering reads as Bottom, so the engine imports the body as lowering lowers it, ScanRoots)
+                // (an argument lowering reads as Bottom, so the engine imports the body as lowering lowers it, ScanSteps)
                 sink.Contribute(new Cell('a', um, ui), Val.Bottom);
                 break;
             case RuntimeHelperNode { Helper: var h }:
@@ -222,9 +245,26 @@ public sealed partial class IlCompiler
             case KeyNode { Key: PlanGroups }:
                 // (the memory plan has cycle groups: the group fallback's runtime, Groups.cs RequestGroupRuntime and the arena stores)
                 foreach (var name in s_arenaHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "the plan's groups");
+                // (a counted load from a shared slot takes LoadRetainFn (Threads.cs), which asks for Rt.LoadRetainSlow when there are groups: the
+                // ask is the function's own, under Groups.Any alone; the slow path's body asks for RunDeferredDestroys when lowered)
+                foreach (var name in s_retainSlowHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "a retain's slow path");
+                // (a store into a cycle-capable slot of a thread build takes its region's lock and exchanges in it: FunctionLowering.Threads.cs
+                // StoreRegionEnter, Threads.cs EmitLinkedStructThreaded, MdArrays.cs, UniversalLowering.cs UnivLinkedFn; the thread entry's
+                // ArenaRetainSlow, ArenaReleaseSlow and RunDeferredDestroys are in the lists above)
+                if (ThreadBuild) foreach (var name in s_storeRegionHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "a store's region");
+                // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime: once a dependent handle's setter is marked, which is
+                // DependentsReached's condition over the marked methods)
+                if (HelperMethod("Il2Native.Runtime", "WeakSlots", "VisitDependents") is { } vd)
+                    foreach (var name in new[] { "LinkDependent", "ExchangeDependent" })
+                        if (HelperMethod("Il2Native.Runtime", "WeakSlots", name) is { } dm) sink.Conditional(new MethodNode(dm), new RuntimeHelperNode(vd), "a group's dependents");
                 break;
             case KeyNode { Key: PlanParts }:
                 foreach (var name in new[] { "PartRetainSlow", "PartReleaseSlow", "PartAttach", "PartDetach", "UpStore" }) Helper(sink, "Il2Native.Runtime", "Rt", name, "the plan's parts");
+                // (the part protocol's helpers the generated destroys call, Finish: DestroyPartHelpers, Parts.cs; a part list's detach)
+                Helper(sink, "Il2Native.Runtime", "Rt", "PartListSlotDetach", "a destroy's part helper (Finish)");
+                // (a part list's Add, Insert, set_Item, RemoveAt, Clear and Remove, called from outside the list's type, take Rt.PartListAttach and
+                // the detach helpers, FunctionLowering.cs PartListWrap)
+                foreach (var name in s_partListHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "a part list's attach and detach");
                 break;
             case KeyNode { Key: PlanKeepers }:
                 // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
@@ -256,6 +296,11 @@ public sealed partial class IlCompiler
                     if ((em.IsPInvoke || em.IsInternalCall) && NativeMethod(m) is { } server) RuntimeHelper(sink, server, "native server");
                     // (an internal call no runtime method serves, or a member that needs a missing capability: it throws PlatformNotSupportedException, FunctionFor)
                     else if (ThrowsNotSupported(em)) Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported", "a member .NET's platform lacks");
+                    // (an async state machine's catch or filter takes Rt.OnAsyncCatch (FunctionLowering.cs OnAsyncCatchFn, DebugInfo.cs): the
+                    // handlers lowering gives a try's catches and filters, not its finally or fault blocks)
+                    if (IsAsyncStateMachineMethod(m) && Internal.IL.EcmaMethodIL.Create(em) is { } ail
+                        && ail.GetExceptionRegions().Any(x => x.Kind is Internal.IL.ILExceptionRegionKind.Catch or Internal.IL.ILExceptionRegionKind.Filter))
+                        Helper(sink, "Il2Native.Runtime", "Rt", "OnAsyncCatch", "an async catch");
                 }
                 break;
             }
@@ -328,7 +373,9 @@ public sealed partial class IlCompiler
         "ArenaArrayCopy", "ArenaArrayClear", "ArenaLink", "ArenaUnlink", "ArenaLinkAt", "ArenaUnlinkAt", "ArenaPin", "ArenaPinElements", "ArenaLinkFresh",
         "ArenaUnlinkFresh", "ArenaMove", "ArenaLinkDependent", "ArenaUnlinkDependent", "ArenaRetainSlow", "ArenaReleaseSlow", "LinkSite"];
 
-    /// <summary>The plan's helper families the solve picked: roots of the engine after the solve.</summary>
+    /// <summary>The plan's helper families the solve picked. The scan declares each before the solve (the keepers at the root, FlowEngine; the
+    /// groups and the parts from the constructed types that make them possible, GroupCapable and PartCapable): one the solve picked that the
+    /// scan did not mark is the scan's gap, the compile's error (CompileClosed), never a resume.</summary>
     IEnumerable<DepNode> PlanKeys()
     {
         if (Groups.Any) yield return new KeyNode(PlanGroups);
@@ -337,6 +384,39 @@ public sealed partial class IlCompiler
         if (Groups.AnyParts) yield return new KeyNode(PlanParts);
     }
     internal const string PlanParts = "plan: parts";
+
+    /// <summary>Objects of the type can be in a cycle group: a member type of the groups (Memory/Groups.cs GroupFactsAdapter.IsMemberType)
+    /// with a counted slot of its own (a class's counted field, its own or a base's; a vector's counted elements; a counted struct's box). A
+    /// type without one has no edge out and is on no cycle. A superset of the solve's cycle types (Groups.Any), which the scan evaluates
+    /// without the solve; only the group helpers' reachability is over-approximated.</summary>
+    internal static bool GroupCapable(TypeDesc t)
+    {
+        if (t is ArrayType at) return CountedSlot(at.ElementType);
+        if (t is not DefType { IsInterface: false } dt || t.IsString) return false;
+        if (dt.IsValueType) return !dt.IsNullable && CountedSlot(dt);
+        for (DefType? b = dt; b != null; b = b.BaseType)
+            foreach (var f in b.GetFields())
+                if (!f.IsStatic && CountedSlot(f.FieldType)) return true;
+        return false;
+    }
+
+    /// <summary>A slot of the type holds a counted reference (Kinds.Counted); an open type may (a type variable says nothing: counted).</summary>
+    static bool CountedSlot(TypeDesc t) => t.IsGenericParameter || t.IsSignatureVariable || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || Il2Native.IL.Ir.Kinds.Counted(t);
+
+    /// <summary>Objects of the type can be a part or an owner of a part pair or a part list: a class with an instance field of a class type (the
+    /// Up field and the slot are such fields, Memory/Groups.cs DetectParts and DetectPartLists). A superset of the solve's pairs
+    /// (Groups.AnyParts), which the scan evaluates without the solve; only the part helpers' reachability is over-approximated.</summary>
+    internal static bool PartCapable(TypeDesc t)
+    {
+        if (t is not DefType { IsValueType: false, IsInterface: false } dt || t.IsString || t.IsArray) return false;
+        for (DefType? b = dt; b != null; b = b.BaseType)
+            foreach (var f in b.GetFields())
+                if (!f.IsStatic && f.FieldType is DefType { IsValueType: false, IsInterface: false } && !f.FieldType.IsString) return true;
+        return false;
+    }
+
+    /// <summary>The universal array's node (an array creator over an element the flow does not follow, with universal code).</summary>
+    internal DepNode UniversalArrayNode => new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType());
 
     /// <summary>The entry of the program the engine reaches (its host's), for the main export's needs.</summary>
     MethodDesc? _flowEntry;
@@ -544,27 +624,26 @@ public sealed partial class IlCompiler
         o.Executor = EngineExecutor();
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
-        // (the keepers' helpers are the plan's own, known before the solve. The solve's picks (groups, parts) and the scanner's roots still resume the engine before lowering: lowering runs once)
+        // (the keepers' helpers are the plan's own, known before the solve; the groups' and the parts' are declared by the constructed types
+        // that make them possible (LoweringNeeds): the engine is never resumed after the solve)
         if (Il2Native.IL.Memory.Pipeline.Planned) e.Root(new KeyNode(PlanKeepers), "the memory plan");
         return (x, e, src, o);
     }
 
-    /// <summary>The module of a lowered program and the compile's reports: resumes counted for DataflowResumes.</summary>
-    byte[] FlowEmit(IlCompiler c, Result r, MethodDesc? entry, int resumes, bool trace, Action<string> report)
+    /// <summary>The module of a lowered program and the compile's reports.</summary>
+    byte[] FlowEmit(IlCompiler c, Result r, MethodDesc? entry, bool trace, Action<string> report)
     {
                 c.WriteLinkSites();
                 c._solver?.CheckEncodable();
                 var bytes = c.Emit(c._main);
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } softFile)
                     AppendShared(softFile, c.SoftMisses.Select(x => $"{Program(entry)}	0	Soft	False	{x.What}	{x.By}	{x.Node}".Replace('\n', ' ')));
-                DataflowResumes = resumes;
                 ReportMisses(c, entry);
                 c.ReportRequiresWarnings(r);
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
                 if (KeepLowerer) Lowerer = c;
-                // (the speed gate reads the count, tools/middle-gate.mjs)
-                if (trace) report($"lowered after {resumes} resumes, {c._functions.Count} functions");
+                if (trace) report($"lowered once, {c._functions.Count} functions");
                 // (IL2NATIVE_DATAFLOW_READS=text: each node whose name contains text, its arguments' cells and its last reads, as MethodSource.Probe)
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_READS") is { Length: > 0 } rt)
                     foreach (var n in r.Nodes)
@@ -589,80 +668,89 @@ public sealed partial class IlCompiler
             catch (System.IO.IOException) when (i < 200) { System.Threading.Thread.Sleep(5 + i % 20); }
     }
 
-    /// <summary>The scanner's rules over whole-program facts (2.4, lowering once): the nodes lowering's round steps will ask for that the fixed
-    /// point has not marked, from the facts LoadPhase and the solve made of it. The made-types runtime: once shared code can serve instances made at run
-    /// time (CanonActive), RequestDynTypes and UnivArrayConstructed's DynTypes entry points and template arrays (37 of 102 programs in f1 asked
-    /// for them after the reach).</summary>
-    internal List<(DepNode, string)> ScanRoots(Result r)
+    /// <summary>The scan's steps that read the fixed point whole (ME-A.3), run by the request pass (RequestPass.cs) each time the engine stops,
+    /// before the solve: what they find that the fixed point has not marked is rooted and the engine resumes, as for a generator's request. No
+    /// step reads the solve. Three kinds, none of which a source can declare as its node is processed:
+    /// - the final view's rules: a cell Top at the fixed point that lowering reads as Bottom (FinalView.ReadsAsBottom). "Is Top" is not
+    ///   monotone (a later contribution makes it false), so it is asked of the fixed point, not of a node's processing;
+    /// - the closures over the program's reflection flow: the records' queries and what they make, resolved once over every live summary. An
+    ///   object the flow asks the Type of is any constructed type its static type admits (FlowSolver's fallback), never fewer than the type
+    ///   sets give lowering's records after the solve;
+    /// - the box-from-id closure (Memory/BoxesFromIds.cs, the rule the solver's load uses).
+    /// The made-types runtime: once shared code can serve instances made at run time (CanonActive), RequestDynTypes and UnivArrayConstructed's
+    /// DynTypes entry points and template arrays.</summary>
+    internal List<(DepNode, string)> ScanSteps(Result r)
     {
         var roots = new List<(DepNode, string)>();
         void Add(DepNode n, string why) { if (!r.IsMarked(n)) roots.Add((n, why)); }
-        // (the reflection facts as lowering's request loop reads them, from the solved type sets: MakeGenericType's definitions)
-        List<MemberQuery>? queries = null;
-        if (Solution != null) { PremergeFlags(); queries = ResolveMemberQueries(); }
+        var live = new List<DepNode>(r.LiveNodes);
+        var summaries = new List<Il2Native.IL.Memory.MethodSummary>();
+        foreach (var n in live) if (n is MethodNode { Method: var lm } && r.Summary(lm) is { } ls) summaries.Add(ls);
+        var constructed = new List<TypeDesc>();
+        foreach (var n in live) if (n is ConstructedNode cn) constructed.Add(cn.Type);
+        // (lowering's flow wired as its records wire it (MakeType, MakeMethod, GenericMethods: MemberRecords.cs ResolveMemberQueries) over the
+        // summaries the request pass merged)
+        ResolveMemberQueries();
+        // (the scan's flow: every live method's, resolved once)
+        var scanFlow = new FlowSolver();
+        var indirect = new HashSet<MethodDesc>();
+        foreach (var s in summaries) { if (s.Flow != null) scanFlow.Add(s.Flow); foreach (var fm in s.FunctionPointers) indirect.Add(fm); }
+        scanFlow.MakeType = Facts.Flow.MakeType; scanFlow.MakeMethod = Facts.Flow.MakeMethod; scanFlow.GenericMethods = Facts.Flow.GenericMethods;
+        // (no solve: an object's types are its static type's constructed cone (FlowSolver.Merge's fallback), a superset of the type sets')
+        scanFlow.ExactTypes = (_, _) => null; scanFlow.TypeSetsReady = () => true;
+        IEnumerable<TypeDesc> derived(TypeDesc st)
+        {
+            foreach (var t in constructed)
+                if (t == st || t is not ParameterizedType && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
+        }
+        var scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
+        // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
+        foreach (var q in scanQueries.Distinct())
+        {
+            if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
+            int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
+            Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "scanner: a query the records answer");
+        }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: queries {scanQueries.Count} sinks {scanFlow.UnknownUnnamedSinks.Count}");
         // (the members a library that needs unreferenced code finds by a name it or the program holds as a string literal, on the framework
         // types the program constructs or names (MemberRecords.LiteralNames, the record's rule): reflected by name, so the engine marks their
         // bodies and thunks as it does any named query's)
-        // (lowering's own flow facts grow as it merges the methods it lowers: the scan resolves the flows of every method the reach imported)
-        FlowSolver? scanFlow = null;
-        List<MemberQuery>? scanQueries = null;
-        if (queries != null && _solver != null)
-        {
-            scanFlow = new FlowSolver();
-            var indirect = new HashSet<MethodDesc>();
-            foreach (var s in _solver.ReachedSummaries()) { if (s.Flow != null) scanFlow.Add(s.Flow); foreach (var fm in s.FunctionPointers) indirect.Add(fm); }
-            scanFlow.MakeType = Facts.Flow.MakeType; scanFlow.MakeMethod = Facts.Flow.MakeMethod; scanFlow.GenericMethods = Facts.Flow.GenericMethods;
-            scanFlow.ExactTypes = Facts.Flow.ExactTypes; scanFlow.TypeSetsReady = Facts.Flow.TypeSetsReady;
-            var constructed = new List<TypeDesc>();
-            foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) constructed.Add(cn.Type);
-            IEnumerable<TypeDesc> derived(TypeDesc st)
-            {
-                foreach (var t in constructed)
-                    if (t == st || t is not ParameterizedType && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
-            }
-            scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
-            // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
-            foreach (var q in scanQueries.Distinct())
-            {
-                if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
-                int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
-                Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "scanner: a query the records answer");
-            }
-        }
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: queries {scanQueries?.Count} sinks {scanFlow?.UnknownUnnamedSinks.Count}");
-        if (scanFlow != null && scanQueries != null && LiteralNames(scanFlow.UnknownUnnamedSinks) is { } lit)
+        var scanLiteral = LiteralNames(scanFlow.UnknownUnnamedSinks);
+        if (scanLiteral != null)
         {
             var unnamed = scanQueries.Where(q => q.Target == null && q.Name == null && q.Kind is not (QKind.Ctor or QKind.Array)).Distinct().ToList();
             if (unnamed.Count > 0)
             {
-                var targets = new HashSet<TypeDesc>();
-                foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) targets.Add(cn.Type);
+                var targets = new HashSet<TypeDesc>(constructed);
                 targets.UnionWith(Facts.TypeObjects);
                 foreach (var t in targets.OrderBy(t => t.ToString(), StringComparer.Ordinal))
                 {
                     if (t is not MetadataType mt || mt.IsGenericDefinition || mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !NotCanon(mt) || !IsFrameworkModule(mt)) continue;
                     var indexer = DefaultMemberName(mt);
                     foreach (var nm in MemberNamesOf(mt))
-                        if (lit.Has(mt, nm) || nm == indexer)
+                        if (scanLiteral.Has(mt, nm) || nm == indexer)
                             foreach (var q in unnamed) Add(new ReflectedNode(mt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity) | ReflectionSource.FromAny, nm), "scanner: a member a literal names");
                 }
             }
         }
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {CanonActive} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()} makes solution {Solution != null}");
-        if (CanonActive)
+        bool canon = CanonActive;
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_SCAN_TRACE") == "1") Console.Error.WriteLine($"scan: canon {canon} opendefs {Facts.Flow.OpenDefs.Count} unknown {Facts.Flow.OpenUnknownDef} methods {Facts.Flow.OpenMethodDefs.Count} made arrays {MadeArraysWanted()}");
+        if (canon)
         {
             foreach (var name in s_dynTypesHelpers) if (HelperMethod("Il2Native.Runtime", "DynTypes", name) is { } hm) Add(new RuntimeHelperNode(hm), "scanner: made types' runtime");
             Add(new ConstructedNode(_ctx.CanonType.MakeArrayType()), "scanner: made arrays' template");
             Add(new ConstructedNode(_ctx.CanonType.MakePointerType().MakeArrayType()), "scanner: made pointer vectors' template");
+            // (shared code's run time, asked by the lowering of canonical bodies: CanonicalLookups.cs, CanonicalSpecs.cs)
+            foreach (var hn in s_sharedCodeHelpers) { var hp = hn.Split('.'); if (HelperMethod("Il2Native.Runtime", hp[0], hp[1]) is { } sh) Add(new RuntimeHelperNode(sh), "scanner: shared code's run time"); }
         }
         // (the marked instance methods no receiver reached, which the engine did not import but lowering lowers (their facts' Top read as
         // Bottom): their receiver unknown, so the engine reaches what their bodies call)
-        foreach (var n in r.LiveNodes)
-                if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
-                    roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
+        foreach (var n in live)
+            if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm))
+                roots.Add((new ReceiverUnknownNode(rm), "scanner: lowered with no receiver"));
         // (the marked methods lowered as bodies with an argument other than `this` no seen call passed, which lowering reads
         // as Bottom (FinalView.ReadsAsBottom): that argument unknown, so the engine reaches what the body calls with it, as lowering lowers it)
-        foreach (var n in r.LiveNodes)
+        foreach (var n in live)
             if (n is MethodNode { Method: var am } && !am.IsAbstract && !LoweredInline(am))
                 for (int i = am.Signature.IsStatic ? 0 : 1, k = am.Signature.Length + (am.Signature.IsStatic ? 0 : 1); i < k; i++)
                     if (FinalView.ReadsAsBottom(r, new Cell('a', am, i))) Add(new ArgumentUnknownNode(am, i), "scanner: lowered with an argument no call passed");
@@ -678,176 +766,109 @@ public sealed partial class IlCompiler
                     && r.Value(new Cell('x', site)).State == Val.S.Top && !FinalView.ReadsAsBottom(r, new Cell('a', tm, ta)))
                     Add(MethodSource.SlotUse(ts), "scanner: a dispatch on a receiver the engine has none of");
         }
-        // (a box-from-id site is marked: the value types the reach found a type object can exist for (Memory/BoxesFromIds.cs), which
-        // lowering constructs when it lowers the site, IlCompiler.BoxFromIdConstructed)
-        if (_solver != null)
+        // (a box-from-id site is marked: the value types a type object can exist for (Memory/BoxesFromIds.cs, the closure the solver's load
+        // computes), which lowering constructs when it lowers the site, IlCompiler.BoxFromIdConstructed)
+        bool boxSite = false;
+        foreach (var n in live) if (n is MethodNode { Method: var bm } && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(bm)) { boxSite = true; break; }
+        if (boxSite) foreach (var bt in Il2Native.IL.Memory.Solver.BoxFromIdTypesOf(summaries, constructed)) Add(new ConstructedNode(bt), "scanner: a box from a type id");
+        // (the canonical instances of the open definitions reflection makes types from, OpenGenerics.cs OpenGenericInstances: reflected
+        // whole as lowering's member records reflect them, MemberRecords.cs RequestMemberRecords)
+        foreach (var gt in OpenGenericInstances(scanFlow))
         {
-            bool boxSite = false;
-            foreach (var n in r.LiveNodes) if (n is MethodNode { Method: var bm } && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(bm)) { boxSite = true; break; }
-            if (boxSite) foreach (var bt in _solver.BoxFromIdTypes) Add(new ConstructedNode(bt), "scanner: a box from a type id");
+            // (Activator makes one of a made type through its template's constructor, Activation.cs RequestActivation)
+            if (r.IsMarked(ActivationNode.Instance) && ActivationOf(gt) is { how: 0 or 3, ctor: { } actor }) Add(new MethodNode(actor), "scanner: a shared instance's constructor");
+            Add(new ReflectedNode(gt, ReflectionSource.Members(QKind.Member, QInstance | QStatic | QPublic | QNonPublic, -1)), "scanner: an open definition's shared instance");
         }
-        // (a store into a cycle-capable slot of a thread build takes its region's lock and exchanges in it: FunctionLowering.Threads.cs
-        // StoreRegionEnter, Threads.cs EmitLinkedStructThreaded, MdArrays.cs, UniversalLowering.cs UnivLinkedFn; the helpers they call)
-        if (ThreadBuild && Groups.Any)
-            foreach (var name in s_storeRegionHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } sm) Add(new RuntimeHelperNode(sm), "scanner: a store's region");
-        // (a counted load from a shared slot takes LoadRetainFn (Threads.cs), which asks for Rt.LoadRetainSlow when there are groups: the ask
-        // is the function's own, under Groups.Any alone, and LoadRetainFn is made by lowering loads, linked copies and universal copies)
-        // (the slow path's body asks for RunDeferredDestroys when lowered, as the same function does)
-        if (Groups.Any)
-            foreach (var name in s_retainSlowHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } rs) Add(new RuntimeHelperNode(rs), "scanner: a retain's slow path");
-        // (an async state machine's catch or filter takes Rt.OnAsyncCatch (FunctionLowering.cs OnAsyncCatchFn, DebugInfo.cs): the handlers
-        // lowering gives a try's catches and filters, not its finally or fault blocks)
-        if (HelperMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oac)
-            foreach (var n in r.LiveNodes)
-                if (n is MethodNode { Method: var am } && IsAsyncStateMachineMethod(am) && am.GetTypicalMethodDefinition() is EcmaMethod aem
-                    && Internal.IL.EcmaMethodIL.Create(aem) is { } ail && ail.GetExceptionRegions().Any(x => x.Kind is Internal.IL.ILExceptionRegionKind.Catch or Internal.IL.ILExceptionRegionKind.Filter))
-                {
-                    Add(new RuntimeHelperNode(oac), "scanner: an async catch");
-                    break;
-                }
-        // (a multi-dimensional array's constructor checks its total against the largest array: ThrowHelpers.OutOfMemory, MdArrays.cs MdArrayCtor,
-        // which lowering runs for each constructed array that is not a vector, so the same condition: a constructed non-vector array)
-        if (HelperMethod("Il2Native.Runtime", "ThrowHelpers", "OutOfMemory") is { } oom && r.LiveNodes.Any(n => n is ConstructedNode { Type: ArrayType { IsSzArray: false } }))
-            Add(new RuntimeHelperNode(oom), "scanner: a multi-dimensional array's constructor");
-        // (a part list's Add, Insert, set_Item, RemoveAt, Clear and Remove, called from outside the list's type, takes Rt.PartListAttach and the
-        // detach helpers (FunctionLowering.cs PartListWrap, under Parts and the list's own methods; all four are declared under the same facts)
-        if (Groups.AnyParts && Groups.PartListTypes.Any())
-            foreach (var name in s_partListHelpers) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } pl) Add(new RuntimeHelperNode(pl), "scanner: a part list's attach and detach");
+        bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
+        // (the shared instances of the generic methods a MakeGenericMethod not followed can be made on, OpenGenerics.cs OpenGenericMethodInstances,
+        // over the scan's flow and the generic methods the engine reflected: lowering's records list each (MembersOf's extras) with the query of
+        // its name on its owner (MemberRecords.cs MadeMethodQuery), and its invoke thunk once the invoker is reached (ExtraThunked))
         {
-            void H(string cls, string name, string why) { if (HelperMethod("Il2Native.Runtime", cls, name) is { } hm) Add(new RuntimeHelperNode(hm), why); }
-            // (the exports lowering wraps, IlCompiler.cs LowerPhase: AllExports, Packages.cs, which adds the event loop's host exports of a
-            // single-threaded build to the export modules' that the engine roots)
-            foreach (var (_, xm) in AllExports(_entryMethod)) Add(new MethodNode(xm), "scanner: an export");
-            // (the live counter a test's compile names, Finish's il2native_live, as LoweringNeeds declares it for the engine's own compiler)
-            if (LiveCounter != null) Add(new RuntimeHelperNode(LiveCounter), "scanner: il2native_live (Finish)");
-            // (the part protocol's helpers the generated destroys call, Finish: DestroyPartHelpers, Parts.cs)
-            foreach (var name in DestroyPartHelpers()) if (HelperMethod("Il2Native.Runtime", "Rt", name) is { } dh) Add(new RuntimeHelperNode(dh), "scanner: a destroy's part helper (Finish)");
-            // (the canonical instances of the open definitions reflection makes types from, OpenGenerics.cs OpenGenericInstances: reflected
-            // whole as lowering's member records reflect them, MemberRecords.cs RequestMemberRecords)
-            if (Solution != null && scanFlow != null)
+            // (and the Enumerable methods a marked Queryable method stands for, OpenGenerics.cs QueryableCounterparts: made methods as those are)
+            var queryable = new List<MethodDesc>();
+            foreach (var n in live) if (n is MethodNode { Method: { HasInstantiation: true } qm }) queryable.Add(qm);
+            foreach (var mm in OpenGenericMethodInstances(scanFlow, r.Set(ReflectionSource.ReflectedGenericMethods).OfType<MethodDesc>()).Concat(QueryableCounterparts(queryable)).Distinct().ToList())
             {
-                // (a function pointer shared code takes of a static method is fat, and every calli of its signature tests for one
-                // (FunctionLowering's CallI): the signatures are known before any calli is lowered, from the marked shared bodies' IL)
-                if (CanonActive)
-                    foreach (var n in r.LiveNodes)
-                        if (n is MethodNode { Method: var sm } && sm.IsSharedByGenericInstantiations && sm.GetTypicalMethodDefinition() is EcmaMethod sem && Internal.IL.EcmaMethodIL.Create(sem) is { } sil0)
+                if (MadeMethodQuery(mm) is not { Target: { } qt } mq || qt.IsGenericDefinition || !NotCanon(qt)) continue;
+                Add(new ReflectedNode(qt, ReflectionSource.Members(mq.Kind, mq.Scope, mq.Arity), mq.Name), "scanner: a shared generic method instance's name");
+                if (invoker && ExtraThunked(mm)) Add(new MethodNode(ReflectionThunk.ForMethod(mm)), "scanner: a shared generic method instance's invoke thunk");
+            }
+        }
+        // (Delegate.Method is asked (Delegate.GetMethodImpl, which reads Rt.DelegateMethodEntry, is marked): the methods of the delegates the
+        // marked bodies make are listed, DelegateMethods.cs DelegateMethodQueriesOf: their queries, and a generic instance's invoke thunk)
+        if (HelperMethod("System", "Delegate", "GetMethodImpl") is { } gmi && r.IsMarked(new MethodNode(gmi)))
+        {
+            var seenTargets = new HashSet<MethodDesc>();
+            void Query(MemberQuery q) { if (q.Target is { } qt && !qt.IsGenericDefinition && NotCanon(qt)) Add(new ReflectedNode(qt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name), "scanner: a delegate's method"); }
+            void Extra(MethodDesc xm) { if (invoker && ExtraThunked(xm)) Add(new MethodNode(ReflectionThunk.ForMethod(xm)), "scanner: a delegate's generic method's invoke thunk"); }
+            foreach (var s in summaries)
+                foreach (var d in s.Delegates) if (seenTargets.Add(d.Target)) DelegateMethodQueriesOf(d.Target, constructed, Query, Extra);
+        }
+        // (ldtoken of a field, method or constructor in a marked body (FieldInfo.GetFieldFromHandle, MethodBase.GetMethodFromHandle, the
+        // expression trees the C# compiler writes over members): the handle is the record entry, DelegateMethods.cs TokenQueriesOf: its queries,
+        // and a generic instance's invoke thunk)
+        {
+            void Query(MemberQuery q) { if (q.Target is { } qt && !qt.IsGenericDefinition && NotCanon(qt)) Add(new ReflectedNode(qt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name), "scanner: a member's handle"); }
+            void Extra(MethodDesc xm) { if (invoker && ExtraThunked(xm)) Add(new MethodNode(ReflectionThunk.ForMethod(xm)), "scanner: a handle's generic method's invoke thunk"); }
+            foreach (var n in live)
+                if (n is MethodNode { Method: var tm })
+                    foreach (var o in TokenMembersOf(tm)) TokenQueriesOf(o, Query, Extra);
+        }
+        // (a query whose Type is not followed reaches every type the program has the Type object of, as lowering's anyTarget has them
+        // (MemberRecords.cs RequestMemberRecords: the constructed types and the type objects); the engine's rule follows the constructed ones
+        // (Reflection.cs Reflected), so the type objects it does not construct are reflected here, by lowering's own filter, UnknownReaches)
+        var anyNodes = live.OfType<ReflectedNode>().Where(rn => (rn.Members & ReflectionSource.AnyType) != 0).ToList();
+        if (anyNodes.Count > 0)
+        {
+            var constructedSet = r.Set(ReflectionSource.AllConstructed).OfType<TypeDesc>().ToHashSet();
+            foreach (var x in r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>().ToList())
+                if (x is MetadataType t && !constructedSet.Contains(t) && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t))
+                    foreach (var rn in anyNodes)
+                    {
+                        var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
+                        if (UnknownReaches(t, new MemberQuery(null, kind, rn.Name, scope, arity)))
+                            Add(new ReflectedNode(t, rn.Members & ~ReflectionSource.AnyType | ReflectionSource.FromAny, rn.Name), "scanner: a query not followed, on a type object");
+                    }
+        }
+        // (a query whose Type and name are not followed keeps, on the framework types lowering's anyTarget has (the constructed types and the
+        // type objects), the members whose names a library that needs unreferenced code or the program holds as literals (MemberRecords.cs
+        // MembersOf, LiteralQuery and LiteralMemberNames, over LiteralNames of the scan's flow): each such name is reflected here)
+        if (scanLiteral != null)
+        {
+            var unnamedNodes = anyNodes.Where(rn => rn.Name == null).ToList();
+            if (unnamedNodes.Count > 0)
+                foreach (var x in r.Set(ReflectionSource.AllConstructed).OfType<TypeDesc>().Concat(r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>()).Distinct().ToList())
+                    if (x is MetadataType t && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t))
+                        foreach (var rn in unnamedNodes)
                         {
-                            // (the tokens read in the shared body's own instantiation: a method of the definition's has !!0 in its signature (f199))
-                            Internal.IL.MethodIL sil = sm != sem ? new Internal.IL.InstantiatedMethodIL(sm, sil0) : sil0;
-                            var rd = new Internal.IL.ILReader(sil.GetILBytes());
-                            while (rd.HasNext)
-                            {
-                                var op = rd.ReadILOpcode();
-                                if (op == Internal.IL.ILOpcode.ldftn) { if (sil.GetObject(rd.ReadILToken()) is MethodDesc { Signature.IsStatic: true } fat) NoteFatSigOf(fat); }
-                                else rd.Skip(op);
-                            }
+                            var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
+                            if (kind == QKind.Array || !LiteralQuery(new MemberQuery(null, kind, null, scope, arity), t)) continue;
+                            foreach (var nm in LiteralMemberNames(t, scanLiteral)) Add(new ReflectedNode(t, rn.Members & ~ReflectionSource.AnyType | ReflectionSource.FromAny, nm), "scanner: a literal member name");
                         }
-                // (shared code's run time, asked by the lowering of canonical bodies: CanonicalLookups.cs, CanonicalSpecs.cs)
-                if (CanonActive) foreach (var hn in s_sharedCodeHelpers) { var hp = hn.Split('.'); H(hp[0], hp[1], "scanner: shared code's run time"); }
-                foreach (var gt in OpenGenericInstances(scanFlow))
-                {
-                    // (Activator makes one of a made type through its template's constructor, Activation.cs RequestActivation)
-                    if (r.IsMarked(ActivationNode.Instance) && ActivationOf(gt) is { how: 0 or 3, ctor: { } actor }) Add(new MethodNode(actor), "scanner: a shared instance's constructor");
-                }
-            }
-            if (Solution != null && scanFlow != null)
-                foreach (var gt in OpenGenericInstances(scanFlow))
-                    Add(new ReflectedNode(gt, ReflectionSource.Members(QKind.Member, QInstance | QStatic | QPublic | QNonPublic, -1)), "scanner: an open definition's shared instance");
-            // (the shared instances of the generic methods a MakeGenericMethod not followed can be made on, OpenGenerics.cs OpenGenericMethodInstances,
-            // over the scan's flow and the generic methods the engine reflected: lowering's records list each (MembersOf's extras) with the query of
-            // its name on its owner (MemberRecords.cs MadeMethodQuery), and its invoke thunk once the invoker is reached (ExtraThunked))
-            if (Solution != null && scanFlow != null)
-            {
-                bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
-                // (and the Enumerable methods a marked Queryable method stands for, OpenGenerics.cs QueryableCounterparts: made methods as those are)
-                var queryable = new List<MethodDesc>();
-                foreach (var n in r.LiveNodes) if (n is MethodNode { Method: { HasInstantiation: true } qm }) queryable.Add(qm);
-                foreach (var mm in OpenGenericMethodInstances(scanFlow, r.Set(ReflectionSource.ReflectedGenericMethods).OfType<MethodDesc>()).Concat(QueryableCounterparts(queryable)).Distinct().ToList())
-                {
-                    if (MadeMethodQuery(mm) is not { Target: { } qt } mq || qt.IsGenericDefinition || !NotCanon(qt)) continue;
-                    Add(new ReflectedNode(qt, ReflectionSource.Members(mq.Kind, mq.Scope, mq.Arity), mq.Name), "scanner: a shared generic method instance's name");
-                    if (invoker && ExtraThunked(mm)) Add(new MethodNode(ReflectionThunk.ForMethod(mm)), "scanner: a shared generic method instance's invoke thunk");
-                }
-            }
-            // (Delegate.Method is asked (Delegate.GetMethodImpl, which reads Rt.DelegateMethodEntry, is marked): the methods of the delegates the
-            // marked bodies make are listed, DelegateMethods.cs DelegateMethodQueriesOf: their queries, and a generic instance's invoke thunk)
-            if (_solver != null && HelperMethod("System", "Delegate", "GetMethodImpl") is { } gmi && r.IsMarked(new MethodNode(gmi)))
-            {
-                bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
-                var constructed = r.LiveNodes.OfType<ConstructedNode>().Select(cn => cn.Type).ToList();
-                var seenTargets = new HashSet<MethodDesc>();
-                void Query(MemberQuery q) { if (q.Target is { } qt && !qt.IsGenericDefinition && NotCanon(qt)) Add(new ReflectedNode(qt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name), "scanner: a delegate's method"); }
-                void Extra(MethodDesc xm) { if (invoker && ExtraThunked(xm)) Add(new MethodNode(ReflectionThunk.ForMethod(xm)), "scanner: a delegate's generic method's invoke thunk"); }
-                foreach (var n in r.LiveNodes.ToList())
-                    if (n is MethodNode { Method: var dm } && _solver.SummaryOf(dm) is { } ds)
-                        foreach (var d in ds.Delegates) if (seenTargets.Add(d.Target)) DelegateMethodQueriesOf(d.Target, constructed, Query, Extra);
-            }
-            // (ldtoken of a field, method or constructor in a marked body (FieldInfo.GetFieldFromHandle, MethodBase.GetMethodFromHandle, the
-            // expression trees the C# compiler writes over members): the handle is the record entry, DelegateMethods.cs TokenQueriesOf: its queries,
-            // and a generic instance's invoke thunk)
-            if (Solution != null)
-            {
-                bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
-                void Query(MemberQuery q) { if (q.Target is { } qt && !qt.IsGenericDefinition && NotCanon(qt)) Add(new ReflectedNode(qt, ReflectionSource.Members(q.Kind, q.Scope, q.Arity), q.Name), "scanner: a member's handle"); }
-                void Extra(MethodDesc xm) { if (invoker && ExtraThunked(xm)) Add(new MethodNode(ReflectionThunk.ForMethod(xm)), "scanner: a handle's generic method's invoke thunk"); }
-                foreach (var n in r.LiveNodes.ToList())
-                    if (n is MethodNode { Method: var tm })
-                        foreach (var o in TokenMembersOf(tm)) TokenQueriesOf(o, Query, Extra);
-            }
-            // (a query whose Type is not followed reaches every type the program has the Type object of, as lowering's anyTarget has them
-            // (MemberRecords.cs RequestMemberRecords: the constructed types and the type objects); the engine's rule follows the constructed ones
-            // (Reflection.cs Reflected), so the type objects it does not construct are reflected here, by lowering's own filter, UnknownReaches)
-            if (Solution != null)
-            {
-                var anyNodes = r.LiveNodes.OfType<ReflectedNode>().Where(rn => (rn.Members & ReflectionSource.AnyType) != 0).ToList();
-                if (anyNodes.Count > 0)
-                {
-                    var constructedSet = r.Set(ReflectionSource.AllConstructed).OfType<TypeDesc>().ToHashSet();
-                    foreach (var x in r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>().ToList())
-                        if (x is MetadataType t && !constructedSet.Contains(t) && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t))
-                            foreach (var rn in anyNodes)
-                            {
-                                var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
-                                if (UnknownReaches(t, new MemberQuery(null, kind, rn.Name, scope, arity)))
-                                    Add(new ReflectedNode(t, rn.Members & ~ReflectionSource.AnyType | ReflectionSource.FromAny, rn.Name), "scanner: a query not followed, on a type object");
-                            }
-                }
-            }
-            // (a query whose Type and name are not followed keeps, on the framework types lowering's anyTarget has (the constructed types and the
-            // type objects), the members whose names a library that needs unreferenced code or the program holds as literals (MemberRecords.cs
-            // MembersOf, LiteralQuery and LiteralMemberNames, over LiteralNames of the scan's flow): each such name is reflected here)
-            if (Solution != null && scanFlow != null && LiteralNames(scanFlow.UnknownUnnamedSinks) is { } scanLiteral)
-            {
-                var anyNodes = r.LiveNodes.OfType<ReflectedNode>().Where(rn => (rn.Members & ReflectionSource.AnyType) != 0 && rn.Name == null).ToList();
-                if (anyNodes.Count > 0)
-                    foreach (var x in r.Set(ReflectionSource.AllConstructed).OfType<TypeDesc>().Concat(r.Set(ReflectionSource.TypeObjects).OfType<TypeDesc>()).Distinct().ToList())
-                        if (x is MetadataType t && !t.IsGenericDefinition && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && NotCanon(t))
-                            foreach (var rn in anyNodes)
-                            {
-                                var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
-                                if (kind == QKind.Array || !LiteralQuery(new MemberQuery(null, kind, null, scope, arity), t)) continue;
-                                foreach (var nm in LiteralMemberNames(t, scanLiteral)) Add(new ReflectedNode(t, rn.Members & ~ReflectionSource.AnyType | ReflectionSource.FromAny, nm), "scanner: a literal member name");
-                            }
-            }
-            // (the thread build's exports and entry, Threads.cs EmitThreadEntry)
-            if (ThreadBuild)
-            {
-                foreach (var name in new[] { "ParkAll", "ResumeAll", "ParkedCount", "LiveCount", "Run" }) H("Threads", name, "scanner: the thread entry");
-                if (Groups.Any) foreach (var name in new[] { "ArenaRetainSlow", "ArenaReleaseSlow", "RunDeferredDestroys" }) H("Rt", name, "scanner: the thread entry");
-            }
-            // (the field plans, once ValueType's Equals and GetHashCode can read them (TypeInfo.FieldPlans in ValueType.PlanOf): each boxed
-            // value type's plan boxes the field types it compares by their own Equals and GetHashCode, FieldPlans.cs Walk, the rule PlanOf uses)
-            if (HelperMethod("System", "ValueType", "PlanOf") is { } vplan && r.IsMarked(new MethodNode(vplan)))
-                foreach (var n in r.LiveNodes.ToList())
-                    if (n is ConstructedNode { Type: var bt } && !bt.IsCanonicalSubtype(CanonicalFormKind.Any) && PlanWalked(bt) is { } bmt) // (a shared form has no field offsets: t483)
-                        Walk(bmt, 0, new List<PlanSeg>(), b => Add(new ConstructedNode(b), "scanner: a field plan's box"));
-            // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime)
-            if (Groups.Any && DependentsReached() && Groups.CycleTypes.Any(Groups.VisitsDependents)) H("WeakSlots", "VisitDependents", "scanner: a group's dependents");
         }
-        // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs UnivArraysForCreators)
-        if (Facts.ArrayElementUnknown)
-            Add(new ConstructedNode(_ctx.UniversalCanonType.MakeArrayType()), "scanner: the universal array");
         return roots;
+    }
+
+    /// <summary>Lowering's state that the scan decides and that no node stands for (ME-A.3: once, after the solve and before lowering; the
+    /// scan is not touched): a function pointer shared code takes of a static method is fat, and every calli of its signature tests for one
+    /// (FunctionLowering's CallI), so the signatures are known before any calli is lowered, from the marked shared bodies' IL. CanonActive is
+    /// the compilation's (CanonState.Known), which the scan's steps settled.</summary>
+    internal void NoteFatSignatures(Result r)
+    {
+        if (!CanonActive) return;
+        foreach (var n in r.LiveNodes)
+            if (n is MethodNode { Method: var sm } && sm.IsSharedByGenericInstantiations && sm.GetTypicalMethodDefinition() is EcmaMethod sem && Internal.IL.EcmaMethodIL.Create(sem) is { } sil0)
+            {
+                // (the tokens read in the shared body's own instantiation: a method of the definition's has !!0 in its signature (f199))
+                Internal.IL.MethodIL sil = sm != sem ? new Internal.IL.InstantiatedMethodIL(sm, sil0) : sil0;
+                var rd = new Internal.IL.ILReader(sil.GetILBytes());
+                while (rd.HasNext)
+                {
+                    var op = rd.ReadILOpcode();
+                    if (op == Internal.IL.ILOpcode.ldftn) { if (sil.GetObject(rd.ReadILToken()) is MethodDesc { Signature.IsStatic: true } fat) NoteFatSigOf(fat); }
+                    else rd.Skip(op);
+                }
+            }
     }
 
     static readonly string[] s_sharedCodeHelpers = ["DynDict.Fill", "DynDict.Of", "DynTypes.Allocate", "DynTypes.CastFailed", "DynTypes.ClosureContext", "DynTypes.ClosureTarget", "DynTypes.ContextFor", "DynTypes.ContextObject", "DynTypes.ContextOf", "DynTypes.FatPointer", "DynTypes.MakeClosure", "DynTypes.MethodContext", "DynTypes.NewRefArray", "DynTypes.ReleaseThreadBlocks"];

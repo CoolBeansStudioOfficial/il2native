@@ -125,7 +125,7 @@ public sealed partial class IlCompiler
     /// <summary>Each generic method definition a MakeGenericMethod call may be made on over arguments the analysis cannot follow, instantiated over __Canon (up to three
     /// arguments): the one body every reference-type instantiation shares, its type context passed in the context global (Boundary/DynTypes.cs MethodContext).</summary>
     /// <paramref name="scan"/>, <paramref name="recordDefs"/>: the scan's flow and the generic method definitions the engine reflected
-    /// (ReflectionSource.ReflectedGenericMethods), in place of lowering's flow and its records' (Dependencies.cs ScanRoots, the closed path).
+    /// (ReflectionSource.ReflectedGenericMethods), in place of lowering's flow and its records' (Dependencies.cs ScanSteps, the closed path).
     List<MethodDesc> OpenGenericMethodInstances(Il2Native.IL.Reach.FlowSolver? scan = null, IEnumerable<MethodDesc>? recordDefs = null)
     {
         var flow = scan ?? Facts.Flow;
@@ -189,7 +189,7 @@ public sealed partial class IlCompiler
     /// made with MakeGenericMethod: the instance is made here, so reflection finds exact code (a value-type argument needs it: shared code has none for one).</summary>
     List<MethodDesc> QueryableCounterparts() => QueryableCounterparts(_functions.Keys.ToList());
 
-    /// <summary>Over the given methods (lowering: those it has functions for; the scan, Dependencies.cs ScanRoots: the marked ones).</summary>
+    /// <summary>Over the given methods (lowering: those it has functions for; the scan, Dependencies.cs ScanSteps: the marked ones).</summary>
     List<MethodDesc> QueryableCounterparts(IEnumerable<MethodDesc> methods)
     {
         var made = new List<MethodDesc>();

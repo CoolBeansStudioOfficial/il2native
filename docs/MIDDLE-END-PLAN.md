@@ -184,8 +184,8 @@ Vocabulary:
 - **a miss**: one `FlowMisses` entry. `IL2NATIVE_DATAFLOW_MISSES=<file>` appends every miss of a compile to a file.
 - **a request**: a call in lowering to `FunctionFor`, `VariantFor`, `Constructed`, `DispatchFor`, `Require`,
   `CoreMethod` or `TryCoreMethod`.
-- **the old path / the closed path**: the resume loop of `CompileDataflow` (`IL/Lower/Dependencies.cs`) / the
-  single pass (`IL2NATIVE_CLOSED=1` until the cutover).
+- **the old path / the closed path**: the resume loop of `CompileDataflow` (deleted by ME-A.2) / the single pass
+  (`CompileClosed`, `IL/Lower/ClosedPath.cs`, the only path since ME-A.2).
 
 ---
 
@@ -376,18 +376,29 @@ whose dependencies are computed from facts the scan has, and the compile only em
   nothing now; ME-C.4); `f1001`, `f670`, `fil06` and the LINQ count check fail on both paths on the homelab.
 - Gates per commit: **closed**, **same-bytes**, **quick**, **order**. At the end: **full** closed, strict.
 
-**ME-A.2 Cut over and delete.**
+**ME-A.2 Cut over and delete.** Written, not yet tested (ca1a108b).
 - The closed path is the only path, and an ask is an error. Deleted: the fallback, the resume loop after lowering
   and what only it uses in `Dependencies.cs` (`MaxResumes`, discovery rounds, merged resumes), `ScanRoots`'s
   remaining copies, the restart logic in `Threads.cs` once features are facts of the fixed point, `SeedNext`,
   `_seedNeeds`, the solver's own discovery (`Solver.Reach`'s closure, `ImportBatch`, `LateMethods`,
-  `NeedsAnotherRound`, `RootExternal`: the solver loads the live set), the `IL2NATIVE_CLOSED` switch, and the
+  `NeedsAnotherRound`, `RootExternal`: the solver loads the live set), the switch that chose the path, and the
   tests of the deleted mechanisms (listed in the commit). The import cache stores the engine's imports.
 - `bytes-save` after it.
 - Gates: **full**, **numbers**, **speed** (`f449` at most 38 s), **goal** reported. Commit `ME-A.2`.
 
-**ME-A.3 Scan once, solve once.** After the cutover a compile still runs the engine, solves, then resumes the
-engine for what only the solve knows (the plan's keys, the groups) and for the `ScanRoots` rules, and solves again.
+**ME-A.3 Scan once, solve once.** Written, not yet tested (commit `ME-A.3`). After the cutover a compile still ran
+the engine, solved, then resumed the engine for what only the solve knows (the plan's keys, the groups) and for the
+`ScanRoots` rules, and solved again.
+- As written: `CompileClosed` is the engine to its fixed point with the request passes, one load and solve, one
+  lowering. `ScanRoots` is deleted. Its per-node rules are the engine's (`LoweringNeeds`, `ShapeFacet`: static and
+  conditional dependencies); its rules that read the fixed point whole (the final view's unknown receivers and
+  arguments and Top-receiver dispatches; the closures over the reflection flow; the box-from-id closure) are
+  `ScanSteps`, run in each request pass, before the solve; the fat signatures are noted once after the solve
+  (`NoteFatSignatures`, no node). The plan's keys are declared by the scan: the keepers at the root, the groups and
+  the parts by each constructed type that a group or a pair can hold (`GroupCapable`, `PartCapable`: a superset of
+  the solve's; only helper reachability is over-approximated). A key the solve picks that the scan did not mark is
+  the compile's error. The reflection flow resolves an object's types as its static type's constructed cone (no
+  exact types before the solve).
 - Each `ScanRoots` rule moves into an engine source, declared when its node is processed. A rule of the form "B is
   needed when A and C are both live" (a member record when its type is reflected and its method live; a dispatch
   case when the slot is used and the type constructed) is a conditional dependency of the engine, as in NativeAOT's

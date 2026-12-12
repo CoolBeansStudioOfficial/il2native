@@ -14,7 +14,8 @@ namespace Il2Native.IL.Lower;
 // solve, a compiler that lowers no body takes that state from the engine's result (Seed) and runs the same generators
 // (one rule, not a copy in the scan). What they ask for that the fixed point has not marked is rooted, the engine
 // resumes, and the pass runs again on the new result, until it asks for nothing: the generators' fixed point is the
-// engine's own. The solve and lowering then run once, and lowering's generators ask only for what is marked.
+// engine's own. The scan's steps that read the fixed point whole (Dependencies.cs ScanSteps) run in the same pass. The solve and
+// lowering then run once, and lowering's generators ask only for what is marked.
 //
 // The pass's compiler is thrown away: the code its generators emit (thunks, factories) is made again by lowering, from
 // the solved program.
@@ -141,6 +142,8 @@ public sealed partial class IlCompiler
             // (a method the generated code calls is called with arguments of its own: a helper's node, every argument unknown)
             Ask(n is MethodNode { Method: var m } ? new RuntimeHelperNode(m) : n, "generated: " + what);
         foreach (var (n, _, what) in SoftMisses) Ask(n, "generated: " + what);
+        // (the scan's steps that read the fixed point whole, Dependencies.cs ScanSteps: before the solve, never after it)
+        foreach (var (n, why) in ScanSteps(r)) Ask(n, why);
         return asks;
     }
 

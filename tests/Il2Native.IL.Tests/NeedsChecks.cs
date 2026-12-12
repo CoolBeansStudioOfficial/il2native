@@ -106,7 +106,7 @@ static class NeedsChecks
         if (shapes != null) c.Eq("760 the program prints what .NET prints", EndToEnd.Run(shapes, "n760", false), ShapesOut);
 
         var (cycle, cc) = Compile(dir, "n762", Cycle, cm => cm.DataflowCheck = "1");
-        c.True($"762 the plan's helpers are roots after the solve: the engine resumed ({cc?.DataflowResumes}) and nothing was missed", cycle != null && cc!.DataflowResumes >= 1 && cc.DataflowMisses == 0);
+        c.True($"762 the plan's helpers are declared by the scan, before the solve: nothing was missed ({cc?.DataflowMisses} misses)", cycle != null && cc!.DataflowMisses == 0);
         if (cycle != null) c.Eq("762 the program prints what .NET prints", EndToEnd.Run(cycle, "n762", false), "55\n");
 
         var list = Path.Combine(Build.Dir, "n763.funcs");
