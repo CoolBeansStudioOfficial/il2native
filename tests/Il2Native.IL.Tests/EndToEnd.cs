@@ -213,7 +213,7 @@ static class EndToEnd
     /// compilers' output byte for byte).</summary>
     public static byte[] Dump(string name, byte[] wasm)
     {
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_TESTS_DUMP") is { Length: > 0 } d) { Directory.CreateDirectory(d); File.WriteAllBytes(Path.Combine(d, name + ".wasm"), wasm); }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_TESTS_DUMP") is { Length: > 0 } d) { Directory.CreateDirectory(d); File.WriteAllBytes(Path.Combine(d, name + ".wasm"), wasm); if (IlCompiler.LastLowered is { } l) { File.WriteAllLines(Path.Combine(d, name + ".funcs"), l); IlCompiler.LastLowered = null; } }
         return wasm;
     }
 

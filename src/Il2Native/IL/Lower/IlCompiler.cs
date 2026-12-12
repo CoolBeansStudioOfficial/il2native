@@ -278,6 +278,10 @@ public sealed partial class IlCompiler
     /// <summary>Phase 1: the program reached from its roots (the entry and the exports), each method imported.</summary>
     MethodDesc? _entryMethod;
 
+    /// <summary>IL2NATIVE_IL_TESTS_DUMP: the methods the last compile on this thread lowered, sorted (the tests write the list beside
+    /// the module: tools/middle-gate.mjs order compares it between two lowering orders).</summary>
+    [ThreadStatic] public static string[]? LastLowered;
+
     void ReachPhase(MethodDesc? entry)
     {
         _entryMethod = entry;
@@ -456,6 +460,7 @@ public sealed partial class IlCompiler
             foreach (var o in outside) Console.Error.WriteLine("threads-compare:   outside: " + o);
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_LIST_FUNCS") is { Length: > 0 } lf) System.IO.File.WriteAllLines(lf, _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal));
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_TESTS_DUMP") is { Length: > 0 }) LastLowered = _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal).ToArray();
         _lateClosed = true;
         GenerateLate();
         AddPluginSections();

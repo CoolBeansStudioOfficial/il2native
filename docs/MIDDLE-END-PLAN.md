@@ -65,7 +65,7 @@ All commands run from the repository root, on the homelab.
 | **numbers** | `node tools/middle-gate.mjs compare` | no number worse than the baseline beyond its tolerance |
 | **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the old path's (`tests/out/middle/bytes`; never `bytes-save` before the cutover) |
 | **closed** | `node tools/middle-gate.mjs closed` | no program that compiled closed stops compiling; each module is identical to the old path's, or its tests pass and its size is within 1% |
-| **order** | `node tools/middle-gate.mjs order` (after **closed**) | every program of the closed set still compiles, passes its tests and has the same types, functions, exports and data segments by count and the same size within 0.5% (renumbered functions move a few bytes of index encoding) when the method asked for last is lowered first |
+| **order** | `node tools/middle-gate.mjs order` (after **closed**) | every program of the closed set still compiles, passes its tests and lowers the same methods (the list the tests write beside each module) and has the same size within 1% (the low passes work in function-index order: ME-3.3) when the method asked for last is lowered first |
 
 - **same-bytes** holds until the cutover (ME-1.11): the old path stays what the closed path is compared with.
 - **closed** writes `tests/out/middle/closed-groups.txt`: what lowering still asked for, grouped, most programs first.

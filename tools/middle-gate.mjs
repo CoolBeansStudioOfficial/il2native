@@ -336,22 +336,16 @@ if (cmd === 'order') {
   const baseFail = existsSync(join(outDir, 'baseline-fail.txt')) ? readFileSync(join(outDir, 'baseline-fail.txt'), 'utf8') : '';
   const all = readdirSync(closed).filter((f) => f.endsWith('.wasm'));
   const bad = [];
-  // The entry counts of the type, function, export and data sections: a different order renumbers functions, which moves
-  // a few bytes of index encoding, and must not add or drop anything.
-  const counts = (m) => {
-    let p = 8; const got = {};
-    const leb = () => { let v = 0, sh = 0, x; do { x = m[p++]; v |= (x & 127) << sh; sh += 7; } while (x & 128); return v >>> 0; };
-    while (p < m.length) { const id = m[p++], n = leb(), end = p + n; if (id === 1 || id === 3 || id === 7 || id === 11) got[id] = leb(); p = end; }
-    return [1, 3, 7, 11].map((id) => got[id] ?? 0).join(',');
-  };
+  // (the low passes number and merge functions in index order, so the module differs by a little: the methods lowered must not)
   for (const f of all) {
     const name = f.replace(/^[^.]*\./, '').replace(/\.wasm$/, '');
     if (!existsSync(join(dir, f))) { bad.push(`${f}: does not compile`); continue; }
     const ma = readFileSync(join(closed, f)), mb = readFileSync(join(dir, f)), a = ma.length, b = mb.length;
-    const ca = counts(ma), cb = counts(mb);
+    const fn = f.replace(/wasm$/, 'funcs');
+    const ca = existsSync(join(closed, fn)) ? readFileSync(join(closed, fn), 'utf8') : 'no list', cb = existsSync(join(dir, fn)) ? readFileSync(join(dir, fn), 'utf8') : 'no list either';
     if (failed.has(name) && !baseFail.includes(name)) bad.push(`${f}: its tests fail`);
-    else if (ca !== cb) bad.push(`${f}: types,functions,exports,data segments ${ca} closed, ${cb} in the other order`);
-    else if (Math.abs(a - b) * 200 > a) bad.push(`${f}: ${a} bytes closed, ${b} in the other order`);
+    else if (ca !== cb) bad.push(`${f}: lowers ${ca.split('\n').length - 1} methods closed, ${cb.split('\n').length - 1} in the other order, and not the same ones`);
+    else if (Math.abs(a - b) * 100 > a) bad.push(`${f}: ${a} bytes closed, ${b} in the other order`);
   }
   console.log(bad.join('\n'));
   console.log(`order: ${all.length} modules, ${bad.length} depend on the order: ${bad.length ? 'FAIL' : 'PASS'}`);
