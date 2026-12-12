@@ -33,6 +33,10 @@ public static class WasmBackEnd
     public static WasmOutput Compile(LowModule m, WasmOptions o)
     {
         var output = new WasmOutput();
+        // (IL2NATIVE_TIMES=1: the back end's own steps, milliseconds since the last)
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        bool times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
+        void Step(string what) { if (times) { Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  back end: {what}"); clock.Restart(); } }
         bool validate = o.ValidateAlways || m.ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
         if (validate)
         {
@@ -44,12 +48,16 @@ public static class WasmBackEnd
             }
             if (output.ValidationProblems.Count > 0) return output;
         }
+        Step("verify");
         var t = LowTranslation.Run(m);
         var w = t.Wasm;
+        Step("translate");
         w.ValidateAlways = validate;
         var enc = w.Encode(o.Optimize);
+        Step("encode");
         foreach (var (lf, wf) in t.Functions) lf.Index = wf.Index;
         output.Bytes = WasmDebugSections.With(enc, m, w, out output.SourceMap);
+        Step("debug sections");
         output.ValidationProblems.AddRange(w.ValidationProblems);
         return output;
     }
