@@ -105,7 +105,7 @@ function measureBench() {
 }
 
 // one compile, as a child process of PowerShell, which reports its wall time and its peak memory on exit
-function timedCompile(name, args, logFile) {
+function timedCompile(name, args, logFile, extraEnv = { IL2NATIVE_CACHE: 'off', IL2NATIVE_IL_ROUNDS_TRACE: '1' }) {
   const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
   // (peak memory: psapi's GetProcessMemoryInfo on the child's handle; the Process object's Peak properties read as empty here)
   const script = [
@@ -123,8 +123,7 @@ function timedCompile(name, args, logFile) {
     '$si.RedirectStandardError = $true',
     '$si.RedirectStandardOutput = $true',
     `$si.EnvironmentVariables['DOTNET_GCHeapHardLimit'] = ${q(env.DOTNET_GCHeapHardLimit)}`,
-    `$si.EnvironmentVariables['IL2NATIVE_CACHE'] = ${q('off')}`,
-    `$si.EnvironmentVariables['IL2NATIVE_IL_ROUNDS_TRACE'] = ${q('1')}`,
+    ...Object.entries(extraEnv).map(([k, v]) => `$si.EnvironmentVariables[${q(k)}] = ${q(v)}`),
     '$sw = [System.Diagnostics.Stopwatch]::StartNew()',
     '$p = [System.Diagnostics.Process]::Start($si)',
     '$errTask = $p.StandardError.ReadToEndAsync()',
@@ -135,18 +134,18 @@ function timedCompile(name, args, logFile) {
     '$c.cb = [uint32][System.Runtime.InteropServices.Marshal]::SizeOf([type]([PeakMem+PMC]))',
     '$ok = [PeakMem]::GetProcessMemoryInfo($p.Handle, [ref]$c, $c.cb)',
     `[System.IO.File]::WriteAllText(${q(logFile)}, $errTask.Result + $outTask.Result)`,
-    'Write-Output ("RESULT " + $sw.ElapsedMilliseconds + " " + [math]::Round($c.PeakPagefileUsage.ToUInt64() / 1MB, 1) + " " + [math]::Round($c.PeakWorkingSetSize.ToUInt64() / 1MB, 1) + " " + $p.ExitCode + " " + $ok)',
+    'Write-Output ("RESULT " + $sw.ElapsedMilliseconds + " " + [math]::Round($c.PeakPagefileUsage.ToUInt64() / 1MB, 1) + " " + [math]::Round($c.PeakWorkingSetSize.ToUInt64() / 1MB, 1) + " " + $p.ExitCode + " " + $ok + " " + [int]$p.TotalProcessorTime.TotalMilliseconds)',
   ].join('\n');
   const ps1 = join(scratch, `timed-${name.replace(/[:]/g, '-')}.ps1`);
   writeFileSync(ps1, script);
   const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-File', ps1], { encoding: 'utf8', env });
-  const m = /RESULT (\d+) ([\d.]+) ([\d.]+) (-?\d+) (True|False)/.exec(r.stdout ?? '');
+  const m = /RESULT (\d+) ([\d.]+) ([\d.]+) (-?\d+) (True|False) (\d+)/.exec(r.stdout ?? '');
   if (!m) throw new Error(`${name}: no result from the timed run: ${r.stdout} ${r.stderr}`);
   if (m[5] !== 'True') throw new Error(`${name}: GetProcessMemoryInfo failed`);
   const log = readFileSync(logFile, 'utf8');
   const res = [...log.matchAll(/dataflow: lowered after (\d+) resumes/g)].map((x) => +x[1]);
   if (+m[4] !== 0) throw new Error(`${name}: the compile exited ${m[4]}\n${log.split('\n').slice(0, 40).join('\n')}`);
-  return { wall: +m[1], privateMB: +m[2], rssMB: +m[3], resumes: res.length ? res.at(-1) : null };
+  return { wall: +m[1], privateMB: +m[2], rssMB: +m[3], cpu: +m[6], log, resumes: res.length ? res.at(-1) : null };
 }
 
 function measureCompile(name, n) {
@@ -352,5 +351,69 @@ if (cmd === 'order') {
   process.exit(bad.length ? 1 : 0);
 }
 
-console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed | order');
+// ---- speed (docs/MIDDLE-END-PLAN.md section 3): wall, CPU and each phase of five compiles, cache off and cache on.
+// speed-save writes tests/out/middle/speed.json; speed compares with it (a wall time more than 5% above fails).
+if (cmd === 'speed' || cmd === 'speed-save') {
+  const file = join(outDir, 'speed.json');
+  const dir = join(scratch, 'speed');
+  mkdirSync(dir, { recursive: true });
+  const fwProgram = (n) => join(root, 'tests', 'Il2Native.IL.Tests', 'FrameworkPrograms', n + '.cs');
+  const hello = join(dir, 'hello.cs'), bench = join(dir, 'bench.cs');
+  writeFileSync(hello, 'using System;\nclass P { static int Main() { Console.WriteLine("Hello, World!"); return 0; } }\n');
+  writeFileSync(bench, readFileSync(join(root, 'tools', 'bench', 'Programs.cs'), 'utf8') + '\nstatic class IlMain { static void Main() => Bench.RunAll(); }\n');
+  const programs = { hello, f10: fwProgram('f10_string_empty'), f179: fwProgram('f179_canonical_lookups'), bench, f449: fwProgram('f449_expression_trees_captures') };
+  const only = opt('--part', null)?.split(',');
+  // (a phase line: "phase r2 low passes   294 ms  at ..."; a solve step: "phase    groups   106 ms  at ...")
+  const phases = (log) => {
+    const p = { scan: 0, solve: 0, lower: 0, late: 0, low: 0, back: 0, scans: 0, lowers: 0 };
+    for (const m of log.matchAll(/^phase (r\d+ )?\s*(.+?)\s+(\d+) ms/gm)) {
+      const n = m[2], ms = +m[3];
+      if (n === 'reach') { p.scan += ms; p.scans++; }
+      else if (n === 'lower') { p.lower += ms; p.lowers++; }
+      else if (n === 'low passes') p.low += ms;
+      else if (n === 'back end') p.back += ms;
+      else if (n === 'generate late' || n.includes('layout')) p.late += ms;
+      else p.solve += ms;
+    }
+    return p;
+  };
+  const now = {};
+  for (const [name, src] of Object.entries(programs)) {
+    if (only && !only.includes(name)) continue;
+    const n = +opt('--runs', name === 'f449' ? 2 : 3);
+    for (const mode of ['off', 'on']) {
+      const cacheDir = join(dir, 'cache-' + name);
+      const e = { IL2NATIVE_IL_PHASES: '1', ...(mode === 'off' ? { IL2NATIVE_CACHE: 'off' } : { IL2NATIVE_CACHE_DIR: cacheDir }) };
+      // (cache on: one run first, to fill it)
+      if (mode === 'on') { rmSync(cacheDir, { recursive: true, force: true }); timedCompile(`speed-${name}-fill`, [testsDll, 'framework', fw, src, join(dir, name + '.wasm')], join(dir, name + '.fill.log'), e); }
+      let best = null;
+      for (let i = 0; i < n; i++) {
+        const r = timedCompile(`speed-${name}-${mode}-${i}`, [testsDll, 'framework', fw, src, join(dir, name + '.wasm')], join(dir, `${name}.${mode}.${i}.log`), e);
+        if (!best || r.wall < best.wall) best = r;
+      }
+      now[`${name}:${mode}`] = { wall: best.wall, cpu: best.cpu, privateMB: best.privateMB, ...phases(best.log) };
+    }
+  }
+  const row = (k, v) => `${k.padEnd(10)} wall ${String(v.wall).padStart(6)} ms  cpu ${String(v.cpu).padStart(6)}  mem ${String(Math.round(v.privateMB)).padStart(5)} MB  scan ${String(v.scan).padStart(5)} (${v.scans})  solve ${String(v.solve).padStart(5)}  lower ${String(v.lower).padStart(5)} (${v.lowers})  late ${String(v.late).padStart(4)}  low ${String(v.low).padStart(5)}  back ${String(v.back).padStart(5)}`;
+  if (cmd === 'speed-save') {
+    const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    writeFileSync(file, JSON.stringify({ ...saved, ...now, commit: head() }, null, 1));
+    for (const [k, v] of Object.entries(now)) console.log(row(k, v));
+    console.log(`speed-save: ${Object.keys(now).length} rows in ${file}`);
+    process.exit(0);
+  }
+  if (!existsSync(file)) throw new Error(`no ${file}: run speed-save first`);
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  let bad = 0;
+  for (const [k, v] of Object.entries(now)) {
+    const was = saved[k];
+    const slower = was && v.wall > was.wall * 1.05 + 100;
+    if (slower) bad++;
+    console.log(row(k, v) + (was ? `   was ${was.wall} ms (${((v.wall / was.wall - 1) * 100).toFixed(1)}%)${slower ? '  SLOWER' : ''}` : '   (new)'));
+  }
+  console.log(`speed: ${Object.keys(now).length} rows, ${bad} slower than saved: ${bad ? 'FAIL' : 'PASS'}`);
+  process.exit(bad ? 1 : 0);
+}
+
+console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed | order | speed-save|speed [--part hello,f10,f179,bench,f449] [--runs N]');
 process.exit(2);

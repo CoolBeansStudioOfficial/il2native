@@ -86,7 +86,7 @@ All commands run from the repository root, on the homelab.
 | **quick** | `node tools/il-tests.mjs --no-build --modes shipped f0 f1 c0 c1 t0 t1 r0 r5 dataflow solver needs reflect split import size borrows groups` | no failure that is not in `tests/out/middle/baseline-fail.txt` |
 | **full** | `node tools/il-tests.mjs --modes shipped,checked` | the same, over everything |
 | **numbers** | `node tools/middle-gate.mjs compare` | no number of the generated code worse than the baseline beyond its tolerance |
-| **speed** | `node tools/middle-gate.mjs speed` (ME-S) | prints wall, CPU and each phase for `f10`, `f179`, `f449`, `bench` and `package`, best of 3, cache off and cache on; fails when a wall time is more than 5% above the last saved (`speed-save`) |
+| **speed** | `node tools/middle-gate.mjs speed` (ME-S) | prints wall, CPU and each phase for `hello`, `f10`, `f179`, `bench` and `f449`, best of 3 (`f449`: of 2), cache off and cache on; fails when a wall time is more than 5% above the last saved (`speed-save`) |
 | **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the reference (`tests/out/middle/bytes`) |
 | **workers** | `node tools/middle-gate.mjs workers` (ME-B) | the quick set's modules are byte-identical with 1 worker and with all cores, three runs each |
 | **closed** | `node tools/middle-gate.mjs closed` | no program that compiled closed stops compiling; each module is identical to the old path's, or its tests pass and its size is within 1% |
