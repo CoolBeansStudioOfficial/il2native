@@ -148,6 +148,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         foreach (var t in s.TypeObjects)
         {
             sink.Add(TypeObjects, t);
+            // (a type object's type is reflectable: lowering's ReflectableClosure starts from the type objects)
+            sink.Static(new GeneratedNode(GenKind.ReflectionRecord, t), "typeof");
             if (t.IsGenericDefinition) sink.Add(TypeOfDefinitions, t);
             DamOf(t, "typeof", sink);
         }

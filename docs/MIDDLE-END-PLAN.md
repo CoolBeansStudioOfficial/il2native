@@ -203,6 +203,22 @@ whose dependencies are computed from facts the scan has, and the compile only em
 - New node kinds for what the generators read today as lowering state: a type has an id, a type is reflectable, a
   type table is read (declared by the body that reads it), a member has a record, a member has an invoke thunk. The
   exact set comes from the map of every generator's inputs (made first, kept in this task's first commit).
+- **How it is built (2026-12-12, written code-first on the owner's word; not yet tested).** The generators are not
+  copied into engine rules: they run themselves, as requests.
+  - `Lower/RequestPass.cs`: before the solve, a compiler that lowers no body takes lowering's state from the fixed
+    point (`Seed`: the summaries merged, the intrinsics' tables and flags, the type objects, the types with records,
+    the constructed types, the marked methods and slots) and runs every generator. What they ask for that is not
+    marked is rooted, the engine resumes, and the pass runs again until it asks for nothing. One rule each, no copy.
+  - `Lower/ClosedPath.cs`: the closed path's own driver. Scan (requests, then the solve and the rules that read it,
+    until nothing is added), lower once, emit. What lowering still asks for is listed; `strict` makes it the error.
+  - New nodes: `IntrinsicNode` (a marked body calls the intrinsic) and the type record
+    (`GeneratedNode(ReflectionRecord, t)`: a constructed type, a type object, and what its tables lead to).
+  - Deleted from `ScanRoots`: its copies of the array, array template, finalizer, dynamic cast and delegate thunk
+    generators. The old loop (`CompileDataflow`) has no closed branch left; ME-A.2 deletes it.
+  - Known open, for the testing that follows: the pass seeds every live method and constructed type, where lowering
+    has only the ones it reached, so it can mark more (size); state only a body's lowering sets (a cast's type test, a
+    box) is not seeded; the rules that read the solve still cost a solve per resume; lowering's generators still run
+    and decide again, inside what is marked.
 - The map (2026-12-12, from reading every generator). Lowering checks the engine only for methods, constructed
   types, dispatch slots and core helpers (`Require`); type ids, reflectability, type-of, boxes and the type tables
   are never checked, and they are what the generators read. Their inputs, and what the engine gets for each:

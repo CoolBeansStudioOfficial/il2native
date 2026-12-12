@@ -526,6 +526,14 @@ public sealed partial class IlCompiler
     internal bool TryTypeInfo(LowBuilder e, string name)
     {
         if (name == "MdArrays") { e.I32Addr(MdArraysTable); return true; }
+        if (TypeInfoTable(name) is not { } kind) return false;
+        e.Call(TypeTable(kind));
+        return true;
+    }
+
+    /// <summary>The table by type id a TypeInfo intrinsic reads, or null (the intrinsic is not a table's).</summary>
+    internal static string? TypeInfoTable(string name)
+    {
         string? kind = name switch
         {
             "FullName" => "name", "Name" => "short_name", "Namespace" => "namespace", "Flags" => "flags", "Flags2" => "flags2",
@@ -536,9 +544,7 @@ public sealed partial class IlCompiler
             "DelegateArity" => "delegate_arity",
             _ => null,
         };
-        if (kind == null) return false;
-        e.Call(TypeTable(kind));
-        return true;
+        return kind;
     }
 
     /// <summary>Every type the tables name has an id: bases, elements, interfaces, generic arguments, containing types.</summary>
@@ -687,7 +693,7 @@ public sealed partial class IlCompiler
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;
 
-    internal void Reflectable(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.Reflectable, t); return; } TypeId(t); if (_reflectable.Add(t)) _reflectableOrder.Add(t); }
+    internal void Reflectable(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.Reflectable, t); return; } TypeId(t); if (_reflectable.Add(t)) { _reflectableOrder.Add(t); Soft(RecordNode(t), "reflectable"); } }
 
     /// <summary>A type whose name and table entries the program can see.</summary>
     bool IsReflectable(TypeDesc t) => _allTypesReflectable || _reflectable.Contains(t);
