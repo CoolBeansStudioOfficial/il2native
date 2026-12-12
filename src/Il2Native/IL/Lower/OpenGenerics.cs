@@ -187,11 +187,14 @@ public sealed partial class IlCompiler
     /// <summary>The Enumerable methods a reached Queryable method stands for: EnumerableRewriter maps the Queryable.ThenBy&lt;Person, int&gt; of a query's expression tree to the Enumerable method of
     /// the same name with the same generic arguments (found by name, generic arity and parameter count at run time: every overload that has them is made over the arguments, matching or not, before the parameter types are compared) and
     /// made with MakeGenericMethod: the instance is made here, so reflection finds exact code (a value-type argument needs it: shared code has none for one).</summary>
-    List<MethodDesc> QueryableCounterparts()
+    List<MethodDesc> QueryableCounterparts() => QueryableCounterparts(_functions.Keys.ToList());
+
+    /// <summary>Over the given methods (lowering: those it has functions for; the scan, Dependencies.cs ScanRoots: the marked ones).</summary>
+    List<MethodDesc> QueryableCounterparts(IEnumerable<MethodDesc> methods)
     {
         var made = new List<MethodDesc>();
         var seen = new HashSet<MethodDesc>();
-        foreach (var m in _functions.Keys.ToList())
+        foreach (var m in methods)
         {
             if (!m.HasInstantiation || m.IsGenericMethodDefinition || m.OwningType is not MetadataType { } q || q.GetName() != "Queryable" || q.GetNamespace() != "System.Linq"
                 || (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || Enumerable.Range(0, m.Instantiation.Length).Any(i => m.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) || m.IsCanonicalMethod(CanonicalFormKind.Any)) continue;

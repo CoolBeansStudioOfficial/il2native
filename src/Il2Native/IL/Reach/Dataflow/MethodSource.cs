@@ -274,7 +274,14 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 }
             if (_topReceiverMethods.TryGetValue(m, out var sites))
             {
-                foreach (var site in sites) sink.Add(TopReceiverSlots, site);
+                // (a listed site this import's body no longer has (its call pruned): its cell is given a value, so the scan declares no use for it)
+                foreach (var site in sites)
+                {
+                    sink.Add(TopReceiverSlots, site);
+                    bool present = false;
+                    foreach (var (slot, arg, _) in dispatches) if (slot == site.Slot && arg == site.Arg) { present = true; break; }
+                    if (!present) sink.Contribute(new Cell('x', site), Val.Bottom);
+                }
                 foreach (var (slot, arg, rv) in dispatches) if (rv.State != Val.S.Top) sink.Contribute(new Cell('x', new TopReceiverSlot(m, slot, arg)), rv);
             }
         }

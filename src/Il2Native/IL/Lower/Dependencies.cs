@@ -615,7 +615,7 @@ public sealed partial class IlCompiler
                 univMade.Sort((a, b) => string.CompareOrdinal(a.ToString(), b.ToString()));
                 // (IL2NATIVE_DATAFLOW_MISSES=file: each lowered construction with the request that made it, for the scanner work)
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } missFile)
-                    System.IO.File.AppendAllLines(missFile, c.FlowMisses.Select(x => $"{Program(entry)}\t{resume}\t{x.Node.GetType().Name}\t{x.Primary}\t{x.What}\t{x.By}\t{x.Node}".Replace('\n', ' ')));
+                    AppendShared(missFile, c.FlowMisses.Select(x => $"{Program(entry)}\t{resume}\t{x.Node.GetType().Name}\t{x.Primary}\t{x.What}\t{x.By}\t{x.Node}".Replace('\n', ' ')));
                 // (a core method the generated code calls with arguments no seen call gives (IlCompiler.CoreCalled: a dynamic argument
                 // thunk's typeCode into Delegate.DynamicValueArgument) is a root of the same resume, so that the engine takes its
                 // arguments for any (f138: WidenedPrimitive's return folded to null from the seen calls' arguments, and the
@@ -630,7 +630,7 @@ public sealed partial class IlCompiler
                     if (c.BoxFromIdSeeds != null) foreach (var t in c.BoxFromIdSeeds) if (!r.IsLive(new ConstructedNode(t))) asks.Add($"BoxFromId	True	box from id		{t}");
                     if (c._solver?.NeedsAnotherRound == true) foreach (var m in c._solver.LateMethods) if (!r.IsMarked(new MethodNode(m))) asks.Add($"Late	True	late import		{m}");
                     if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } closedFile)
-                        System.IO.File.AppendAllLines(closedFile, asks.Select(a => $"{Program(entry)}\t0\t{a}".Replace('\n', ' ')));
+                        AppendShared(closedFile, asks.Select(a => $"{Program(entry)}\t0\t{a}".Replace('\n', ' ')));
                     int closedCount = asks.Count + c.FlowMisses.Count;
                     foreach (var (n0, by, what, primary) in c.FlowMisses) if (primary && asks.Count < 20) asks.Add($"{n0.GetType().Name}	{what}	{by}	{n0}");
                     // (IL2NATIVE_CLOSED=strict: an ask is the compile's error. Otherwise the engine resumes from the asks below, as the old
@@ -734,6 +734,22 @@ public sealed partial class IlCompiler
     static readonly bool s_closed = s_closedStrict || Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "1";
     /// <summary>Whether this compile is the closed path (ShapeFacet's declarations that the old path must not see).</summary>
     internal static bool ClosedPath => s_closed;
+    /// <summary>The CoreLib methods that read the array-of table (TypeInfo.ArrayOf, an intrinsic with no node of its own).</summary>
+    IEnumerable<MethodDesc> ArrayOfReaders()
+    {
+        foreach (var (ns, type, name) in new[] { ("System", "Delegate", "NewList"), ("Il2Native.Runtime", "DynTypes", "ArrayFor"), ("Il2Native.Runtime", "DynTypes", "ArrayTemplateFor"), ("Il2Native.Runtime", "DynTypes", "get_CanonArrayId") })
+            if (HelperMethod(ns, type, name) is { } m) yield return m;
+    }
+
+    /// <summary>Lines appended to a file several compiles write at once (the gates' lists): tried again while another holds it.</summary>
+    static void AppendShared(string file, IEnumerable<string> lines)
+    {
+        var text = lines.ToList();
+        for (int i = 0; ; i++)
+            try { System.IO.File.AppendAllLines(file, text); return; }
+            catch (System.IO.IOException) when (i < 200) { System.Threading.Thread.Sleep(5 + i % 20); }
+    }
+
     const int MaxResumes = 5;
     static readonly bool s_noDiscoveryRounds = Environment.GetEnvironmentVariable("IL2NATIVE_DISCOVERY_ROUNDS") != "1";
     /// <summary>Whether the lowering after one that constructed <paramref name="made"/> types outside the fixed point is a discovery
@@ -921,7 +937,10 @@ public sealed partial class IlCompiler
             if (Solution != null && scanFlow != null)
             {
                 bool invoker = InvokerReachedIn(m => r.IsMarked(new MethodNode(m)), "RuntimeMethodInfo", "InternalInvoke");
-                foreach (var mm in OpenGenericMethodInstances(scanFlow, r.Set(ReflectionSource.ReflectedGenericMethods).OfType<MethodDesc>()))
+                // (and the Enumerable methods a marked Queryable method stands for, OpenGenerics.cs QueryableCounterparts: made methods as those are)
+                var queryable = new List<MethodDesc>();
+                foreach (var n in r.LiveNodes) if (n is MethodNode { Method: { HasInstantiation: true } qm }) queryable.Add(qm);
+                foreach (var mm in OpenGenericMethodInstances(scanFlow, r.Set(ReflectionSource.ReflectedGenericMethods).OfType<MethodDesc>()).Concat(QueryableCounterparts(queryable)).Distinct().ToList())
                 {
                     if (MadeMethodQuery(mm) is not { Target: { } qt } mq || qt.IsGenericDefinition || !NotCanon(qt)) continue;
                     Add(new ReflectedNode(qt, ReflectionSource.Members(mq.Kind, mq.Scope, mq.Arity), mq.Name), "scanner: a shared generic method instance's name");
@@ -987,6 +1006,56 @@ public sealed partial class IlCompiler
                                 if (kind == QKind.Array || !LiteralQuery(new MemberQuery(null, kind, null, scope, arity), t)) continue;
                                 foreach (var nm in LiteralMemberNames(t, scanLiteral)) Add(new ReflectedNode(t, rn.Members & ~ReflectionSource.AnyType | ReflectionSource.FromAny, nm), "scanner: a literal member name");
                             }
+            }
+            // (the arrays reflection can make of the element types the program names, Assemblies.cs RequestArrayTypes, once a marked body reads the
+            // array-of table: the same element rules over the reached summaries, the constructed types and the type objects, and the exact arrays of
+            // other ranks, CanonicalArrays.cs RequestArrayTemplates)
+            if (s_closed && _solver != null && HelperMethod("Il2Native.Runtime", "TypeInfo", "ArrayOf") is { } arrayOf && (r.IsMarked(new MethodNode(arrayOf)) || ArrayOfReaders().Any(m => r.IsMarked(new MethodNode(m)))))
+            {
+                var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
+                var live = new List<TypeDesc>();
+                foreach (var n in r.LiveNodes) if (n is ConstructedNode cn) live.Add(cn.Type);
+                var elements = new List<TypeDesc>();
+                foreach (var sm in _solver.ReachedSummaries())
+                {
+                    elements.AddRange(sm.ArrayElementTypes); elements.AddRange(sm.EmitTypes);
+                    if (attributeType != null) foreach (var qa in sm.AttributeQueryTypes) if (IsSubclassOf(qa, attributeType)) elements.Add(qa);
+                }
+                if (Facts.AttributeQueryUnknownType && attributeType != null) foreach (var to in Facts.TypeObjects) if (IsSubclassOf(to, attributeType)) elements.Add(to);
+                if (TryCoreMethod("System", "Delegate", "NewList") is not null)
+                    foreach (var dt in live)
+                        if (dt is not ArrayType && dt.IsDelegate && !dt.IsGenericDefinition && !dt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !dt.IsCanonicalSubtype(CanonicalFormKind.Any))
+                            Add(new ConstructedNode(dt.MakeArrayType()), "scanner: a delegate type's list");
+                if (Facts.ArrayElementUnknown)
+                {
+                    var seenI = new HashSet<TypeDesc>();
+                    // (lowering reads the types it gave ids and its stubs' owners: here the constructed types, the type objects, and the owners of
+                    // the marked methods and of the dispatched slots)
+                    var owners = new List<TypeDesc>();
+                    foreach (var n in r.LiveNodes) { if (n is MethodNode { Method: var om }) owners.Add(om.OwningType); else if (n is SlotUseNode { Slot: var os }) owners.Add(os.OwningType); }
+                    foreach (var t in live.Concat(Facts.TypeObjects).Concat(owners).ToList())
+                    {
+                        if (t is MetadataType mt0 && IsCollectionInterfaceInstance(mt0) && seenI.Add(mt0)) elements.Add(mt0.Instantiation[0]);
+                        if (t is ArrayType { IsSzArray: true } at0 && !at0.ElementType.IsValueType && !at0.ElementType.IsPointer) elements.Add(at0.ElementType);
+                    }
+                }
+                var exact = new SortedSet<int>();
+                bool anyExact = false;
+                foreach (var cm in ArrayCreators()) if (RankTaking(cm) && r.IsMarked(new MethodNode(ReflectionThunk.ForMethod(cm)))) anyExact = true;
+                foreach (var n in r.LiveNodes)
+                    if (n is MethodNode { Method: var lm } && lm.GetTypicalMethodDefinition() is EcmaMethod em && em.Module != _ctx.SystemModule)
+                        foreach (int k in CreatorSites(em)) { if (k < 0) anyExact = true; else exact.Add(k); }
+                if (anyExact) { exact.Add(1); exact.Add(2); exact.Add(3); }
+                bool canonNow = CanonActive;
+                var seenE = new HashSet<TypeDesc>();
+                foreach (var t in elements)
+                {
+                    if (!seenE.Add(t) || t.IsByRef || t.IsFunctionPointer || t.IsVoid || t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)
+                        || t is MetadataType { IsByRefLike: true } || t.IsCanonicalSubtype(CanonicalFormKind.Any)) continue;
+                    Add(new ConstructedNode(t.MakeArrayType()), "scanner: an array reflection can make");
+                    if (canonNow && !t.IsValueType) continue;
+                    foreach (int k in exact) Add(new ConstructedNode(t.MakeArrayType(k)), "scanner: an array of another rank reflection can make");
+                }
             }
             // (the shared templates of the arrays reflection can make, CanonicalArrays.cs RequestArrayTemplates: the ranks of
             // ReflectedArrayRanks, read from the marked methods and thunks as lowering reads them from the lowered ones)
@@ -1075,7 +1144,7 @@ public sealed partial class IlCompiler
         DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowRequests = _earlierPrimaryMisses + misses.Count; DataflowTraps = c.DataflowTraps;
         if (s_requireLog != null)
             lock (s_requireLogLock)
-                System.IO.File.AppendAllLines(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
+                AppendShared(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +
                     string.Join(" | ", shown) + $"\t{c.DataflowTraps}"]);
         if (all.Count == 0) return;
         var text = string.Join("\n", listed);
