@@ -32,13 +32,20 @@ Three causes, in the order of what they cost:
 A fourth, for small programs: `f10` spends about 1 s outside every phase (the compiler's own start), and its second
 scan run costs 1.1 s for 160 new methods.
 
-**Targets** (homelab, cache off; estimates from the table, each checked by the **speed** gate as the phases land):
+**The table above was measured in the tests' host**, which runs the workstation collector with the instrumented JIT
+tier. The command line (`src/Il2Native.Cli`) runs the server collector without that tier, and there `f449` pauses
+for the collector 2.6 s instead of 12 s. The **speed** gate uses the command line's settings from ME-S on; its first
+saved numbers (after the first part of ME-B.1) are the "now" column below.
 
-| Program | Now | After phase A (once) | After phase B (all cores) | After phase C (less work) |
+**Targets** (homelab, cache off; estimates, each checked by the **speed** gate as the phases land):
+
+| Program | Now (2026-12-12) | After phase A (once) | After phase B (all cores) | After phase C (less work) |
 |---|---|---|---|---|
-| `f10` | 3.6 s | 2.8 s | 2.5 s | 1.5 s |
-| `f179` | 13.5 s | 9 s | 4.5 s | 3.5 s |
-| `f449` | 71 s | 42 s | 15 s | 11 s |
+| `hello` | 2.2 s | 1.9 s | 1.7 s | 1.0 s |
+| `f179` | 7.7 s | 5.5 s | 3 s | 2.5 s |
+| `f449` | 50 s | 30 s | 12 s | 9 s |
+
+The cache (`IL2NATIVE_CACHE_DIR`) changes none of these numbers by more than noise today (ME-C.4).
 
 The design the phases reach is SPEC 2.1: scan once, freeze, solve once, lower once. A lowering request for
 something unmarked is a build error. No resume, no round, no restart.
@@ -188,6 +195,15 @@ cutover.
   depends on the order lowering asked in (the 45 modules of ME-1.8).
 - Gates: **full**, **numbers**, **workers**, **speed** (low passes plus back end: `f449` at most 4 s). `bytes-save`.
   Commit `ME-B.1`.
+- **First part done (2026-12-12, bytes unchanged in all 157 modules).** `Work.Each` (a fixed list, deep-stack
+  workers); on every core now: the low verifier (and once, not twice), the bodies' translation, the encoder's locals
+  pass, count pairs, loop loads, static loads, count constants, if convert, the null checks' expansion, `Fresh`'s
+  rewrite, `MayThrow`'s and the loop-callee scans, share constants' key compare. In the tests' host `f449`'s low
+  passes plus back end went from 13.5 s to 9.3 s; with the command line's settings they are 6.6 s (low 5.2, back 1.4).
+- **Left** (`IL2NATIVE_TIMES=1`, `f449`): share constants 1.0 s, the inliner's two rounds 0.9 s, frame slots 0.8 s
+  (it inlines callees' bodies while promoting: it needs the callees' bodies fixed first), the merges 0.7 s, the
+  translation 0.7 s (it scales 2.8 times on 16 cores: allocation), no return 0.2 s; the key-based references and the
+  sorted function list; the **workers** gate. Done after phase A, whose seconds are larger.
 
 **ME-B.2 Lowering on all cores** (6.2 s of `f449` once phase A is done).
 - With the world closed, the list of methods to lower is the frozen live set, in stable-key order. Each method is
