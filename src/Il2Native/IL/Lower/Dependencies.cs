@@ -884,8 +884,10 @@ public sealed partial class IlCompiler
                 // (FunctionLowering's CallI): the signatures are known before any calli is lowered, from the marked shared bodies' IL)
                 if (CanonActive)
                     foreach (var n in r.LiveNodes)
-                        if (n is MethodNode { Method: var sm } && sm.IsSharedByGenericInstantiations && sm.GetTypicalMethodDefinition() is EcmaMethod sem && Internal.IL.EcmaMethodIL.Create(sem) is { } sil)
+                        if (n is MethodNode { Method: var sm } && sm.IsSharedByGenericInstantiations && sm.GetTypicalMethodDefinition() is EcmaMethod sem && Internal.IL.EcmaMethodIL.Create(sem) is { } sil0)
                         {
+                            // (the tokens read in the shared body's own instantiation: a method of the definition's has !!0 in its signature (f199))
+                            Internal.IL.MethodIL sil = sm != sem ? new Internal.IL.InstantiatedMethodIL(sm, sil0) : sil0;
                             var rd = new Internal.IL.ILReader(sil.GetILBytes());
                             while (rd.HasNext)
                             {

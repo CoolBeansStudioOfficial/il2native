@@ -58,7 +58,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// <summary>Closed path: the dispatches a final body makes on a receiver its constant propagation has Top (no slot use declared for them,
     /// ExecutableCalls), each a TopReceiverSlot; the site's own cell, Cell('x', the site), is the meet of its receiver's values over the imports.</summary>
     public static readonly Cell TopReceiverSlots = new('x', "top receiver slots");
-    readonly ConcurrentDictionary<MethodDesc, bool> _topReceiverMethods = new();
+    /// (a method's sites once listed stay listed by its later imports, in the order found: what a node declares only grows, the check's rule)
+    readonly ConcurrentDictionary<MethodDesc, List<TopReceiverSlot>> _topReceiverMethods = new();
 
     /// <summary>A dispatch whose receiver is Top has no receiver yet, so it cannot run yet: no slot use (ExecutableCalls).</summary>
     static bool ReceiverTop(Node n, Sccp sccp) => n.Op == Opc.Call && n.A.Length > 0 && sccp.Operand(n, 0).State == Val.S.Top;
@@ -265,9 +266,17 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (dispatches != null)
         {
             foreach (var (slot, arg, rv) in dispatches)
-                if (rv.State == Val.S.Top) { sink.Add(TopReceiverSlots, new TopReceiverSlot(m, slot, arg)); _topReceiverMethods.TryAdd(m, true); }
-            if (_topReceiverMethods.ContainsKey(m))
+                if (rv.State == Val.S.Top)
+                {
+                    var listed = _topReceiverMethods.GetOrAdd(m, _ => []);
+                    var site = new TopReceiverSlot(m, slot, arg);
+                    if (!listed.Contains(site)) listed.Add(site);
+                }
+            if (_topReceiverMethods.TryGetValue(m, out var sites))
+            {
+                foreach (var site in sites) sink.Add(TopReceiverSlots, site);
                 foreach (var (slot, arg, rv) in dispatches) if (rv.State != Val.S.Top) sink.Contribute(new Cell('x', new TopReceiverSlot(m, slot, arg)), rv);
+            }
         }
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>();
