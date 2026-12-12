@@ -2,9 +2,9 @@
 
 The design is `docs/SPEC.md` section 2.1. This file is the work order that reaches it. It is deleted when the last phase lands.
 
-Revised 2026-12-12 (second revision): the plan is ordered by compile time. Every task names the seconds it removes,
+Revised 2026-12-12 (third revision): the plan is ordered by compile time. Every task names the seconds it removes,
 measured by the **speed** gate, and structural work is in the plan where it removes time or is needed by a task
-that does.
+that does. Section 6 lists the methods taken from other compilers and the task each lands in.
 
 ---
 
@@ -68,7 +68,10 @@ Vocabulary:
 5. **Never weaken a test to pass a gate.** A test a task makes meaningless is deleted, and the commit says so.
 6. **Runtime behaviour is the same on every platform** for the same source and compiler version. Module bytes may
    change between tasks; within one build they do not depend on the worker count or the machine.
-7. **Not changed by this plan**: the runtime sources (`src/Il2Native/Upstream`), the type system
+7. **One worker gives the same bytes.** The compiler also runs as WASM in a browser worker (SPEC 14), where there
+   may be one thread: every parallel step is a list processed in order when there is one worker, and phases A and C
+   are what make that host fast.
+8. **Not changed by this plan**: the runtime sources (`src/Il2Native/Upstream`), the type system
    (`src/Il2Native/Core/TypeSystem`). The back end (`src/Il2Native/Wasm`) is changed only to run on all cores (ME-B.1).
 
 ---
@@ -154,7 +157,10 @@ and the generator both call.
 
 **ME-A.3 Scan once, solve once.** After the cutover a compile still runs the engine, solves, then resumes the
 engine for what only the solve knows (the plan's keys, the groups) and for the `ScanRoots` rules, and solves again.
-- Each `ScanRoots` rule moves into an engine source, declared when its node is processed.
+- Each `ScanRoots` rule moves into an engine source, declared when its node is processed. A rule of the form "B is
+  needed when A and C are both live" (a member record when its type is reflected and its method live; a dispatch
+  case when the slot is used and the type constructed) is a conditional dependency of the engine, as in NativeAOT's
+  dependency graph, and not a pass over the live set after the fixed point.
 - What the solve feeds back (`plan: groups`, `plan: keepers`, `plan: parts`) is listed with the nodes each adds
   (`IL2NATIVE_IL_ROUNDS_TRACE=1` prints them). Each is either declared by the scan without the solve (a superset the
   condition of which the scan can evaluate), or computed after the one solve without touching the scan.
@@ -170,9 +176,14 @@ cutover.
 **ME-B.1 The low passes and the back end** (13.8 s of `f449`, 2.8 s of `f179`).
 - First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps
   are serial. Known serial work: the whole-module passes (`ShareConstants`, `BodyKey`'s merging) and the encode.
-- Per-function passes run on all cores over a fixed function list. Whole-module passes are split into a parallel
-  part that computes per-function keys and a serial part that only merges them in list order. Function bodies are
-  encoded on all cores into their own buffers and written in index order.
+- Per-function passes run on all cores over a fixed function list, under Binaryen's rule: a per-function pass may
+  read the module's frozen state, never write it, and never read another function's body.
+- Whole-module passes are split as Binaryen's duplicate-function elimination is: a parallel part that fills one
+  slot per function in a table sized beforehand (a hash, a key), and a serial part that only groups and merges in
+  list order.
+- Function bodies are encoded on all cores into their own buffers and written in index order. A body refers to
+  functions, types and data by key until then; indices are assigned once, after the list is sorted (what a linker's
+  relocations do), so no pass depends on the order lowering asked in.
 - The function list the low passes see is sorted by a stable key before they run, so their result no longer
   depends on the order lowering asked in (the 45 modules of ME-1.8).
 - Gates: **full**, **numbers**, **workers**, **speed** (low passes plus back end: `f449` at most 4 s). `bytes-save`.
@@ -180,10 +191,16 @@ cutover.
 
 **ME-B.2 Lowering on all cores** (6.2 s of `f449` once phase A is done).
 - With the world closed, the list of methods to lower is the frozen live set, in stable-key order. Each method is
-  planned and lowered on a worker into its own function object; functions join the module in list order.
+  planned, lowered, run through the per-function low passes and encoded as one job on one worker, with no barrier
+  between those steps (Zig's pipeline: analysis feeds code generation jobs, one thread joins the results). Only the
+  whole-module passes wait for all functions.
+- Each worker keeps its scratch state (arenas, work lists, the function builder) and reuses it for the next method
+  (rustc's per-worker arenas, Cranelift's reused context): `f179` allocates 600 MB in lowering today.
 - Whatever lowering still creates on demand while lowering one method (a function for a callee, a type id, a data
-  block, a string literal) is created before the parallel part from the frozen program, or is a lookup. The list of
-  such creations is made first (`requests.txt` is the start) and reported before code changes.
+  block, a string literal) is created before the parallel part from the frozen program, or is a reference by key
+  resolved at the join. No lock is taken on a path every method takes: rustc's parallel front end stops scaling past
+  4 threads on locked shared tables. Where a shared table is unavoidable it is sharded and read without a lock (Zig's
+  `InternPool`). The list of such creations is made first (`requests.txt` is the start) and reported before code changes.
 - Deleted: the wave and replay machinery (`IL/Lower/ParallelLowering.cs`, `IL/Cache/SymbolLog.cs`, the serial
   fallbacks), `IL2NATIVE_PARALLEL`, `IL2NATIVE_LOWER_ORDER` (the **workers** gate replaces **order**).
 - Statics that lowering writes move into the compilation as they are met (the inventory is `statics.txt`); only
@@ -208,21 +225,43 @@ Each task starts from the **speed** gate's numbers after phase B, and the order 
 - Count, per method, its evaluations and the cell whose change caused each (added to the `dataflow: fixed point:`
   trace). Record for `f10`, `f179`, `f449` in `tests/out/middle/evaluations.txt`.
 - The raw import is kept: `Importer.Import(m, il)` reads no fact (confirmed first; a read that can differ between
-  two evaluations moves into the evaluation), each evaluation copies it (`Ir/BodyCopy.cs`) and runs the part that
-  reads facts.
+  two evaluations moves into the evaluation).
+- An evaluation does not copy and re-run the body. The import produces a **summary** once: the method's calls,
+  constructions, field and static reads and writes, and the branches that depend on a fact, as a list in order with
+  no loop in it (Dart's type flow summaries). An evaluation applies the summary to the current facts. What needs the
+  whole body (constant propagation for lowering, null and range facts) runs once, after the freeze.
+- Sets saturate: a receiver or type set above a fixed size becomes "any subtype of the declared type" and is never
+  evaluated again for growth (Dart's wide cone, GraalVM's saturation). The size is chosen from the **numbers** gate:
+  the largest that loses no proof on the benchmarks.
 - The engine's order: a node whose inputs are still changing waits for them (callers before callees for
   arguments, callees before callers for returns: by strongly connected component). Target: at most 2 evaluations
   per method on average (6 today).
 - Gates: **full**, **numbers**, **speed**. Commit `ME-C.1`.
 
-**ME-C.2 The solve** (3 s of `f449` once, 1.8 s of it the groups, 0.5 s the type sets). A profile, then the steps
-that are per-method run on all cores; whether the layered solve of SPEC 2.1 is built is decided from these numbers.
+**ME-C.2 The solve** (3 s of `f449` once, 1.8 s of it the groups, 0.5 s the type sets).
+- Every whole-program analysis takes the three-stage shape of GCC's IPA passes and ThinLTO: (1) a per-method
+  summary, made on all cores from the method's body alone; (2) propagation over the summaries and the call graph,
+  which never opens a body; (3) per-method use of the result, in lowering.
+- Signatures (owned or borrowed, per parameter and result) are solved bottom-up over the call graph's strongly
+  connected components, one pass, callers reading their callees' finished tags, components of one level on all
+  cores (Go's escape analysis: batches bottom-up, parameter tags). Today's `sig:` trace shows 5 rounds over all
+  methods.
+- Whether SPEC 2.1's layers 2 and 3 are restructured further is decided from the numbers after this.
+- Gates: **full**, **numbers** (no proof lost), **workers**, **speed**. Commit `ME-C.2`.
 
 **ME-C.3 Small programs** (`f10`: about 1 s outside the phases). Measure the compiler's start (JIT, loading the
 framework's metadata, the cache's open) with `IL2NATIVE_IL_PHASES=1` marks at the start of `Compile`; publish the
 compiler ReadyToRun if the JIT is most of it.
 
-**ME-C.4 Decide the rest from the numbers**: flat method bodies (allocation was 600 MB to 800 MB per phase in
+**ME-C.4 Reuse between builds.** The cache (`IL/Cache`: a method's import and its lowered body) is re-keyed for the
+closed world as ThinLTO keys its backends: a method's lowered body is reused when its IL hash and the hash of the
+frozen facts its lowering read are unchanged. The reads are recorded in order during lowering and compared by hash
+(rustc's red-green marking), so a change elsewhere in the program that does not reach a method's facts does not
+lower it again. Per-method summaries (ME-C.1, ME-C.2) are kept the same way, keyed by the IL hash alone. Target: a
+second build of `f449` after a one-line change to the program lowers under 5% of its methods.
+Gates: **full**, **workers**, the cache's own checks, **speed** (cache-on numbers). Commit `ME-C.4`.
+
+**ME-C.5 Decide the rest from the numbers**: flat method bodies (allocation was 600 MB to 800 MB per phase in
 `f179`), the layered solve, anything the **speed** gate shows above 15% of a compile.
 
 ---
@@ -235,3 +274,42 @@ compiler ReadyToRun if the JIT is most of it.
   has stopped moving.
 - Moving every per-compile static into a compilation object (`statics.txt`): done only for the statics ME-B.2 and
   ME-B.3 meet. The rest is cleanup after phase C.
+
+---
+
+## 6. Methods taken from other compilers
+
+Checked against each project's own documentation or source on 2026-12-12, but for the rows marked *not checked*
+(the page could not be read; the method is from memory and is confirmed before its task starts).
+
+| Method | From | Lands in |
+|---|---|---|
+| The scan is the compile with no back end, so it is a superset by construction; its results are reused, never recomputed | NativeAOT `ILCompiler` (IL scanner) | rule "one function, two callers", ME-A.1 |
+| Static, conditional and (rare, expensive) dynamic dependencies; marking ends when no dependency is new | NativeAOT dependency graph | ME-A.3 |
+| A method's summary is built once and applied to new facts; summaries are linear, with no loops | Dart type flow analysis | ME-C.1 |
+| A set that grows too large widens to a cone and stops growing | Dart (wide cone); GraalVM Native Image saturation (*not checked*) | ME-C.1 |
+| Interprocedural analysis bottom-up over call-graph components, callees summarized as parameter tags, flow-insensitive | Go escape analysis | ME-C.2 |
+| Summary per function in parallel, whole-program propagation on summaries only, transformation per function in parallel | GCC IPA (LGEN, WPA, LTRANS); LLVM ThinLTO | ME-C.2 |
+| Reuse keyed by the hash of the body and of the analysis results that reach it | LLVM ThinLTO cache | ME-C.4 |
+| Reads recorded in order; a result is reused when the hashes of what it read are unchanged | rustc red-green incremental compilation | ME-C.4 |
+| A per-function pass may read frozen module state, never write it, never read another function | Binaryen function-parallel passes | ME-B.1 |
+| Duplicate elimination: hashes computed in parallel into a pre-sized table, merged in order | Binaryen `DuplicateFunctionElimination` | ME-B.1 |
+| Analysis feeds per-function code generation jobs on many threads; one thread joins results (27% wall time on Zig's own build) | Zig self-hosted back ends | ME-B.2 |
+| Shared tables sharded, read without a lock, 32-bit indices instead of pointers | Zig `InternPool` | ME-B.2, ME-C.5 (flat bodies) |
+| Locked shared tables stop scaling past 4 threads; arenas are per worker | rustc parallel front end | ME-B.2, ME-B.3 |
+| Functions share no data and are compiled independently; the compile context is reused (*reuse not checked*) | Cranelift | ME-B.2 |
+| Every step parallel; a conflict is decided by a stable priority, never by arrival order | mold (*not checked*) | rule 6, ME-B.1 |
+| All items to generate are collected from the roots before code generation, in parallel | rustc monomorphization collector | the freeze (ME-A.2), ME-B.3 |
+
+Looked at and not taken:
+
+- **Demand-driven queries for the whole compile** (rustc, Roslyn): good for an editor, but a whole-program fixed point
+  cannot be asked for piecemeal. Only the reuse rule (red-green) is taken.
+- **Code generation partitions** (rustc's codegen units, GCC's LTRANS partitions): they exist to feed a slow external
+  back end. Here the unit is the method.
+- **A separate optimizing mid-end pass manager** (LLVM, Binaryen's pass lists): passes stay fused per method.
+  Cranelift's move of GVN, LICM and alias analysis into one pass is the direction for the low passes if ME-C.5's
+  numbers point at them.
+- **A baseline tier** (V8 Liftoff: one pass, no IR, code 50 to 70% slower): a fast build mode that skips part of the
+  solve would be the equivalent. It trades the memory model for build time, which SPEC 2.1 rules out; it is the
+  owner's decision and is not planned here.
