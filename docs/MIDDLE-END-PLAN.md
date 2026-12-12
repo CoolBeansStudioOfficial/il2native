@@ -2,12 +2,11 @@
 
 The design is `docs/SPEC.md` section 2.1. This file is the work order that reaches it. It is deleted when the last phase lands.
 
-Revised 2026-12-12 (third revision): the plan is ordered by compile time. Every task names the seconds it removes,
-measured by the **speed** gate, and structural work is in the plan where it removes time or is needed by a task
-that does. Section 6 lists the methods taken from other compilers and the task each lands in.
-
-Fourth revision, 2026-12-12 (the owner's two decisions): the plan has a hard goal, below, and phase A is the
-structural work (one dependency graph that the generators are part of), not scan rules added group by group.
+Fifth revision, 2026-12-12 (the owner, after the plan was checked against the goal). The fourth revision ended at
+about 9 s for `f449`, six times short of the goal, and left the rest to "decide from the numbers". This revision is
+built from the goal backwards: a time budget per stage (section 1), five requirements that the budget forces
+(section 1), and phases ordered so that each requirement is met by design and not found later. Tasks have new
+numbers; the old ones are mapped at the top of section 4.
 
 ---
 
@@ -40,18 +39,17 @@ makes it better with no change to its source, so the goal holds for it too:
   4.3.0.2507 (`tools/stride-bench`) in 38.4 s plus 1.4 s of linking, with 102 trim and AOT warnings.
 
 What the goal costs, from these numbers:
-- `f449` has about 16,000 method bodies. NativeAOT spends under 0.1 ms of wall per body on 16 cores. We spend 6.5 ms
-  of CPU per body (100 s of CPU) and use 2 cores on average. The goal is 1.5 s of wall: at most about 20 s of CPU with
-  every phase on all cores, and no serial part longer than a few tenths of a second.
-- NativeAOT's compiler is itself compiled ahead of time. Ours starts under the JIT: `hello` cannot reach 0.6 s
-  until the compiler ships compiled (ME-C.3 is now a requirement, not a tidy-up).
-- NativeAOT does no whole-program value analysis and no memory solve. Ours stay (SPEC 2.1 rules out trading the
-  memory model for build time), so they must cost about what NativeAOT's scan costs: one visit per body, summaries
-  met over the call graph, nothing imported twice. Today the engine imports 51,609 bodies and redoes 64,895 for
-  19,603 methods.
-- Whether the analyses fit in that budget is not known. The targets of sections 1 and 4 (`f449` 9 s) are the steps
-  that are designed; the gap from there to 1.5 s is ME-C.5's, measured again at the end of each phase. The plan is
-  not done until the **goal** gate passes or the owner changes the goal.
+- `f449` has about 16,000 method bodies. 1.57 s of wall on 16 cores is 15 to 20 s of CPU at best: **about 1 ms of
+  CPU per body over every stage together**, and no serial part longer than a few tenths of a second. Today a body
+  costs 6.5 ms of CPU (100 s) and the compile uses 2 cores on average.
+- NativeAOT pays for a scan and for RyuJIT (SSA, register allocation, instruction selection) per body. WebAssembly
+  needs no register allocation and no instruction selection, so our code generation can cost less per body than
+  RyuJIT's. That difference is the only thing that can pay for what we do and NativeAOT does not: the whole-program
+  value analysis and the memory solve (SPEC 2.1 rules out trading the memory model for build time).
+- NativeAOT's compiler is compiled ahead of time; ours starts under the JIT.
+- **Whether the goal can be reached is not known.** The budget below adds up on paper. Its weakest line is the
+  memory solve. The plan measures first (ME-P), checks the budget again at the end of every phase, and is not done
+  until the **goal** gate passes or the owner changes the goal.
 
 ---
 
@@ -84,15 +82,47 @@ tier. The command line (`src/Il2Native.Cli`) runs the server collector without t
 for the collector 2.6 s instead of 12 s. The **speed** gate uses the command line's settings from ME-S on; its first
 saved numbers (after the first part of ME-B.1) are the "now" column below.
 
-**Targets** (homelab, cache off; estimates, each checked by the **speed** gate as the phases land):
+**The budget** (`f449`, homelab, 16 cores, cache off). Estimates until ME-P replaces them with measurements; from
+then on a task is done when its stage is inside its line.
 
-| Program | Now (2026-12-12) | After phase A (once) | After phase B (all cores) | After phase C (less work) |
+| Stage | Today (wall) | Budget (wall) | Budget (CPU per body) | Requirement |
 |---|---|---|---|---|
-| `hello` | 2.2 s | 1.9 s | 1.7 s | 1.0 s |
-| `f179` | 7.7 s | 5.5 s | 3 s | 2.5 s |
-| `f449` | 50 s | 30 s | 12 s | 9 s |
+| Start, metadata loaded | about 1 s | 0.05 s | | R5 |
+| Import: every reached body, IL to the kept form, once | in the scan: 12 s over 6 runs, 6 evaluations per method | 0.20 s | 0.15 ms | R1, R4 |
+| Value and reach fixed point | in the scan | 0.20 s | summaries only, no body opened | R2 |
+| Memory solve | 1.9 s per run, 6 runs | 0.30 s | summaries only | R2 |
+| Per-method back half: specialise, plan, lower, low passes, encode | lower 5.9 s per run, low passes 5.2 s, late 1.6 s | 0.60 s | 0.5 ms | R3, R4 |
+| Whole-module work and the write | back end 1.4 s | 0.15 s | | R3 |
+| **Total** | **50 s** | **1.5 s** | **about 1 ms** | |
 
-The cache (`IL2NATIVE_CACHE_DIR`) changes none of these numbers by more than noise today (ME-C.4).
+Garbage collection is inside each line: 2.6 s of pauses today, at most 0.1 s in the budget (R4).
+
+**The five requirements.** Each is a property of the design. A task that keeps the old shape and makes it faster
+does not meet them.
+
+- **R1 One import per method.** A body is read from IL once per compile, into a form that reads no fact. Nothing
+  re-imports it: not the scan when a fact changes, not the solve, not lowering.
+- **R2 Analyses run on summaries.** The value and reach fixed point and the memory solve work on per-method
+  summaries and the call graph. They never open a body. A body is specialised to the final facts once, after the
+  freeze, as the first step of its back half.
+- **R3 A pure per-method back half.** After the freeze, everything a method's code needs is marked. Specialise,
+  plan, lower, the low passes and the encode of one method are one job that reads frozen data and writes its own
+  output. Jobs run on every core with no lock on a path every method takes. Whole-module work is linear, and its
+  serial part only merges.
+- **R4 Flat, allocation-light data.** Bodies, summaries and the low form are arrays indexed by 32-bit ids in
+  per-worker arenas that are reused, not object graphs the collector traces.
+- **R5 The compiler ships compiled.** No JIT at start; start to first import in 50 ms.
+
+**Targets** (homelab, cache off; estimates, checked by the **speed** gate as the phases land):
+
+| Program | Now | After phase A (closed world) | After phase B (one import, summaries) | After phase C (back half) | After phase D (the compiler) | Goal |
+|---|---|---|---|---|---|---|
+| `hello` | 2.2 s | 1.9 s | 1.6 s | 1.4 s | 0.5 s | 0.63 s |
+| `f179` | 7.7 s | 5.5 s | 3.5 s | 1.5 s | 1.0 s | 1.09 s |
+| `f449` | 50 s | 30 s | 14 s | 2.5 s | 1.5 s | 1.57 s |
+| Roslyn | not measured | not measured | measured | measured | under 21.5 s | 21.5 s |
+
+The cache (`IL2NATIVE_CACHE_DIR`) is off in every number here; ME-D.2 is what a second build gains.
 
 The design the phases reach is SPEC 2.1: scan once, freeze, solve once, lower once. A lowering request for
 something unmarked is a build error. No resume, no round, no restart.
@@ -126,7 +156,14 @@ Vocabulary:
    may be one thread: every parallel step is a list processed in order when there is one worker, and phases A and C
    are what make that host fast.
 8. **Not changed by this plan**: the runtime sources (`src/Il2Native/Upstream`), the type system
-   (`src/Il2Native/Core/TypeSystem`). The back end (`src/Il2Native/Wasm`) is changed only to run on all cores (ME-B.1).
+   (`src/Il2Native/Core/TypeSystem`). The back end (`src/Il2Native/Wasm`) may change: its 1.4 s is over the
+   budget by itself.
+9. **Written whole, then tested** (the owner, 2026-12-12). Inside a phase the code is written to the design, with
+   only the **build** gate, and pushed. The correctness and speed gates run when the phase's structure is complete.
+   No gate run per slice.
+10. **The budget is checked, not assumed.** At the end of each phase the **goal** gate's numbers go into section 1.
+    A stage more than twice over its budget line after its phase is reported to the owner with the options, before
+    the next phase starts.
 
 ---
 
@@ -156,6 +193,22 @@ All commands run from the repository root, on the homelab.
 
 ## 4. Tasks
 
+Old task numbers (fourth revision) and where they are now:
+
+| Old | New |
+|---|---|
+| ME-A.1, ME-A.2, ME-A.3 | the same |
+| ME-B.1 low passes and back end | ME-C.2 |
+| ME-B.2 lowering on all cores | ME-C.1 |
+| ME-B.3 the scan on all cores | ME-B.4 |
+| ME-C.1 the scan evaluates less | ME-B.2, now the design and not an optimisation |
+| ME-C.2 the solve | ME-B.3 |
+| ME-C.3 small programs | ME-D.1, now a requirement |
+| ME-C.4 reuse between builds | ME-D.2 |
+| ME-C.5 decide the rest (flat bodies) | ME-B.1 (flat bodies); the rest is rule 10 |
+
+Where kept text below gives an older time target, section 1's budget wins.
+
 ### Done
 
 - Phase 0 (baseline, `tools/middle-gate.mjs`, the inventories) and the switch removal, but for batches ME-5.1-07,
@@ -168,7 +221,7 @@ All commands run from the repository root, on the homelab.
   15% faster; `f449` 71 s old, about 55 s closed (it does not compile closed yet). The closed path still scans and
   solves up to 4 times: only ME-A.3 removes that.
 - ME-1.8: the **order** gate. Both orders lower the same methods in all 133 programs. 45 modules differ by a
-  function or two: the low passes work in function-index order (ME-B.1 fixes the order they see).
+  function or two: the low passes work in function-index order (ME-C.2 fixes the order they see).
 
 ### Rules learned (each holds from here)
 
@@ -189,7 +242,22 @@ adds CPU time and the per-phase sums of `IL2NATIVE_IL_PHASES=1`, solve steps inc
 recorded beside the cache-off ones: the cache is what a user runs with, and no task may make it slower.
 The first saved numbers are section 1's table. Commit `ME-S`.
 
-### Phase A: one graph, everything once (50 s to about 30 s for `f449`)
+### ME-P: the profile (first)
+
+The budget's lines are estimates because only wall time per phase is known. One run of `f449` and one of `f179` on
+the homelab, command-line settings, with:
+- CPU by stage and by thread (`dotnet-trace`, or the phase marks plus per-thread CPU): import, fold, summary, the
+  engine's bookkeeping, the solve's steps, plan, lowering, each low pass, the encode, the collector, the JIT;
+- per method: its evaluations and the cell whose change caused each (`tests/out/middle/evaluations.txt`);
+- bytes allocated per stage.
+The numbers replace the "today" column of the budget, and a line whose estimate was wrong by more than two is
+re-planned before its phase. Commit `ME-P`. Nothing else waits for it: phase A's testing starts beside it.
+
+### Phase A: the closed world (R3's precondition; 50 s to about 30 s for `f449`)
+
+Phase A removes the repeated lowerings, which is worth about 20 s. Its value for the goal is larger than its
+seconds: only when everything a method's code needs is marked before lowering is the back half a pure function of
+one method (R3).
 
 The cause of the repeated lowerings is structural: lowering has a second fixed point of its own. Its generators
 (`RequestMemberRecords`, `RequestArrayTypes`, `RequestTypeAttributes`, `RequestActivation`, `BoxFromIdRound`,
@@ -281,37 +349,73 @@ engine for what only the solve knows (the plan's keys, the groups) and for the `
 - Gates: **full**, **numbers**, **speed** (`f449` at most 43 s, `f179` at most 9.5 s, one scan and one solve in each
   trace). Commit `ME-A.3`.
 
-### Phase B: all cores (about 42 s to 15 s)
+**After ME-A.3: the generators are incremental.** The request pass (ME-A.1 as built) runs every generator from
+scratch on each pass, in a fresh compiler. That is one rule set, which is what phase A needs, but it is a repeated
+cost. Each generator becomes a rule of its node (a type's record makes its members' records; a constructed delegate
+type makes its thunk), evaluated when the node is marked, as ME-A.3 does for `ScanRoots`. Done when
+`RequestPass.cs` is deleted. Commit `ME-A.4`.
 
-Order: B.1 does not depend on phase A and is done first, while ME-A.1's gate runs are short. B.2 and B.3 need the
-cutover.
+### Phase B: one import, analyses on summaries (R1, R2, R4; about 30 s to 14 s)
 
-**ME-B.1 The low passes and the back end** (13.8 s of `f449`, 2.8 s of `f179`).
-- First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps
-  are serial. Known serial work: the whole-module passes (`ShareConstants`, `BodyKey`'s merging) and the encode.
-- Per-function passes run on all cores over a fixed function list, under Binaryen's rule: a per-function pass may
-  read the module's frozen state, never write it, and never read another function's body.
-- Whole-module passes are split as Binaryen's duplicate-function elimination is: a parallel part that fills one
-  slot per function in a table sized beforehand (a hash, a key), and a serial part that only groups and merges in
-  list order.
-- Function bodies are encoded on all cores into their own buffers and written in index order. A body refers to
-  functions, types and data by key until then; indices are assigned once, after the list is sorted (what a linker's
-  relocations do), so no pass depends on the order lowering asked in.
-- The function list the low passes see is sorted by a stable key before they run, so their result no longer
-  depends on the order lowering asked in (the 45 modules of ME-1.8).
-- Gates: **full**, **numbers**, **workers**, **speed** (low passes plus back end: `f449` at most 4 s). `bytes-save`.
-  Commit `ME-B.1`.
-- **First part done (2026-12-12, bytes unchanged in all 157 modules).** `Work.Each` (a fixed list, deep-stack
-  workers); on every core now: the low verifier (and once, not twice), the bodies' translation, the encoder's locals
-  pass, count pairs, loop loads, static loads, count constants, if convert, the null checks' expansion, `Fresh`'s
-  rewrite, `MayThrow`'s and the loop-callee scans, share constants' key compare. In the tests' host `f449`'s low
-  passes plus back end went from 13.5 s to 9.3 s; with the command line's settings they are 6.6 s (low 5.2, back 1.4).
-- **Left** (`IL2NATIVE_TIMES=1`, `f449`): share constants 1.0 s, the inliner's two rounds 0.9 s, frame slots 0.8 s
-  (it inlines callees' bodies while promoting: it needs the callees' bodies fixed first), the merges 0.7 s, the
-  translation 0.7 s (it scales 2.8 times on 16 cores: allocation), no return 0.2 s; the key-based references and the
-  sorted function list; the **workers** gate. Done after phase A, whose seconds are larger.
+The scan and the solve are redesigned, not tuned. Today the engine reaches its fixed point by importing a method
+again each time a fact it read changes (six times per method on `f449`), the solve's reach imports it again, and
+lowering takes that import. After phase B a body is imported once, the fixed points run on summaries, and the body
+is opened a second time only to be specialised for its own lowering.
 
-**ME-B.2 Lowering on all cores** (6.2 s of `f449` once phase A is done).
+**ME-B.1 The kept body.**
+- `Importer.Import(m, il)` reads no fact (confirmed first; a read that can differ between two evaluations moves
+  into the evaluation or into the specialisation after the freeze).
+- Its result is the method's one body for the compile, in a flat form (R4): nodes and blocks in arrays, operands as
+  32-bit indices, types and members as ids into the compilation's tables (Zig's `InternPool`), allocated in the
+  importing worker's arena. The object-graph `Body` stays as a view over it until its last reader is moved.
+- Deleted: the engine's re-import, the solver's reach import, lowering's "import the method late".
+- Done when the import count of a compile equals its method count. Budget: 0.15 ms of CPU per body.
+
+**ME-B.2 The value and reach fixed point on summaries.**
+- Count, per method, its evaluations and the cell whose change caused each (added to the `dataflow: fixed point:`
+  trace). Record for `f10`, `f179`, `f449` in `tests/out/middle/evaluations.txt`.
+- The raw import is kept: `Importer.Import(m, il)` reads no fact (confirmed first; a read that can differ between
+  two evaluations moves into the evaluation).
+- An evaluation does not copy and re-run the body. The import produces a **summary** once: the method's calls,
+  constructions, field and static reads and writes, and the branches that depend on a fact, as a list in order with
+  no loop in it (Dart's type flow summaries). An evaluation applies the summary to the current facts. What needs the
+  whole body (constant propagation for lowering, null and range facts) runs once, after the freeze.
+- Sets saturate: a receiver or type set above a fixed size becomes "any subtype of the declared type" and is never
+  evaluated again for growth (Dart's wide cone, GraalVM's saturation). The size is chosen from the **numbers** gate:
+  the largest that loses no proof on the benchmarks.
+- The engine's order: a node whose inputs are still changing waits for them (callers before callees for
+  arguments, callees before callers for returns: by strongly connected component). Target: at most 2 evaluations
+  per method on average (6 today).
+- Gates: **full**, **numbers**, **speed**. Commit `ME-B.2`.
+- Budget: 0.20 s for `f449`; average evaluations per method no longer matter, because an evaluation is a pass over
+  a summary and not an import.
+
+**ME-B.3 The memory solve on summaries** (1.9 s per run on `f449`; budget 0.30 s).
+- Every whole-program analysis takes the three-stage shape of GCC's IPA passes and ThinLTO: (1) a per-method
+  summary, made on all cores from the method's body alone; (2) propagation over the summaries and the call graph,
+  which never opens a body; (3) per-method use of the result, in lowering.
+- Signatures (owned or borrowed, per parameter and result) are solved bottom-up over the call graph's strongly
+  connected components, one pass, callers reading their callees' finished tags, components of one level on all
+  cores (Go's escape analysis: batches bottom-up, parameter tags). Today's `sig:` trace shows 5 rounds over all
+  methods.
+- Whether SPEC 2.1's layers 2 and 3 are restructured further is decided from the numbers after this.
+- Gates: **full**, **numbers** (no proof lost), **workers**, **speed**. Commit `ME-B.3`.
+
+**ME-B.4 The scan on all cores.**
+- The engine evaluates a batch of ready nodes on workers and merges their results in node order (it already
+  batches: `EngineExecutor`, `IL2NATIVE_ENGINE_WORKERS`, off because imports are not thread-safe, and worth only
+  24 s to 17 s when on). Two parts: make the evaluation thread-safe (the statics an import touches move into the
+  compilation or become per-thread: found with the **workers** gate, one differing program at a time), and make
+  batches large (a profile of why 8 workers give 1.4 times: batch sizes, the serial merge, locks).
+- `MethodSource`'s `_topReceiverMethods` depends on the order of imports: it becomes a fact of the fixed point.
+- On by default, one worker per core. `IL2NATIVE_ENGINE_WORKERS` is deleted.
+- Gates: **full**, **numbers**, **workers**, **speed** (scan: `f449` at most 5 s). Commit `ME-B.4`.
+- With ME-B.1 and ME-B.2 the parallel part is the import (independent per method, no shared writes) and the
+  per-component propagation; the engine's own bookkeeping stays serial and small.
+
+### Phase C: the per-method back half (R3, R4; about 14 s to 2.5 s)
+
+**ME-C.1 One job per method.**
 - With the world closed, the list of methods to lower is the frozen live set, in stable-key order. Each method is
   planned, lowered, run through the per-function low passes and encoded as one job on one worker, with no barrier
   between those steps (Zig's pipeline: analysis feeds code generation jobs, one thread joins the results). Only the
@@ -327,64 +431,61 @@ cutover.
   fallbacks), `IL2NATIVE_PARALLEL`, `IL2NATIVE_LOWER_ORDER` (the **workers** gate replaces **order**).
 - Statics that lowering writes move into the compilation as they are met (the inventory is `statics.txt`); only
   those, not every static.
-- Gates: **full**, **numbers**, **workers**, **speed** (lower: `f449` at most 1.5 s). `bytes-save`. Commit `ME-B.2`.
+- Gates: **full**, **numbers**, **workers**, **speed** (lower: `f449` at most 1.5 s). `bytes-save`. Commit `ME-C.1`.
+- The first step of the job is the specialisation of ME-B.2: the kept body folded with the frozen facts.
+- Budget: 0.5 ms of CPU per body for the whole job, the low passes and the encode included.
 
-**ME-B.3 The scan on all cores** (about 17 s of `f449` once phase A is done).
-- The engine evaluates a batch of ready nodes on workers and merges their results in node order (it already
-  batches: `EngineExecutor`, `IL2NATIVE_ENGINE_WORKERS`, off because imports are not thread-safe, and worth only
-  24 s to 17 s when on). Two parts: make the evaluation thread-safe (the statics an import touches move into the
-  compilation or become per-thread: found with the **workers** gate, one differing program at a time), and make
-  batches large (a profile of why 8 workers give 1.4 times: batch sizes, the serial merge, locks).
-- `MethodSource`'s `_topReceiverMethods` depends on the order of imports: it becomes a fact of the fixed point.
-- On by default, one worker per core. `IL2NATIVE_ENGINE_WORKERS` is deleted.
-- Gates: **full**, **numbers**, **workers**, **speed** (scan: `f449` at most 5 s). Commit `ME-B.3`.
+**ME-C.2 The low passes and the back end.**
+- First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps
+  are serial. Known serial work: the whole-module passes (`ShareConstants`, `BodyKey`'s merging) and the encode.
+- Per-function passes run on all cores over a fixed function list, under Binaryen's rule: a per-function pass may
+  read the module's frozen state, never write it, and never read another function's body.
+- Whole-module passes are split as Binaryen's duplicate-function elimination is: a parallel part that fills one
+  slot per function in a table sized beforehand (a hash, a key), and a serial part that only groups and merges in
+  list order.
+- Function bodies are encoded on all cores into their own buffers and written in index order. A body refers to
+  functions, types and data by key until then; indices are assigned once, after the list is sorted (what a linker's
+  relocations do), so no pass depends on the order lowering asked in.
+- The function list the low passes see is sorted by a stable key before they run, so their result no longer
+  depends on the order lowering asked in (the 45 modules of ME-1.8).
+- Gates: **full**, **numbers**, **workers**, **speed** (low passes plus back end: `f449` at most 4 s). `bytes-save`.
+  Commit `ME-C.2`.
+- **First part done (2026-12-12, bytes unchanged in all 157 modules).** `Work.Each` (a fixed list, deep-stack
+  workers); on every core now: the low verifier (and once, not twice), the bodies' translation, the encoder's locals
+  pass, count pairs, loop loads, static loads, count constants, if convert, the null checks' expansion, `Fresh`'s
+  rewrite, `MayThrow`'s and the loop-callee scans, share constants' key compare. In the tests' host `f449`'s low
+  passes plus back end went from 13.5 s to 9.3 s; with the command line's settings they are 6.6 s (low 5.2, back 1.4).
+- **Left** (`IL2NATIVE_TIMES=1`, `f449`): share constants 1.0 s, the inliner's two rounds 0.9 s, frame slots 0.8 s
+  (it inlines callees' bodies while promoting: it needs the callees' bodies fixed first), the merges 0.7 s, the
+  translation 0.7 s (it scales 2.8 times on 16 cores: allocation), no return 0.2 s; the key-based references and the
+  sorted function list; the **workers** gate. Done after phase A, whose seconds are larger.
+- The per-function low passes move into ME-C.1's job. What is left here is whole-module: its budget is 0.15 s for
+  `f449`, so each such pass is linear in the module and its serial part only merges. A pass that cannot meet that
+  (the inliner's rounds, frame slots reading callees' bodies) is redesigned to run per function on frozen callee
+  summaries, or removed with the **numbers** gate showing what it was worth.
 
-### Phase C: less work (about 15 s to 11 s; `f10` 2.5 s to 1.5 s)
+### Phase D: the compiler itself (R5; about 2.5 s to 1.5 s, `hello` 1.4 s to 0.5 s)
 
-Each task starts from the **speed** gate's numbers after phase B, and the order below is redone from them.
+**ME-D.1 The compiler ships compiled.** Published ahead of time (NativeAOT; ReadyToRun only if something blocks
+it), server collector, with what breaks under it fixed (reflection in the compiler's own code, the type system's
+lazy loading). Start to first import in 50 ms, measured by a phase mark at the start of `Compile`. This task does
+not depend on phases A to C and is done as soon as ME-P is: it also shortens every gate run.
 
-**ME-C.1 The scan evaluates less.**
-- Count, per method, its evaluations and the cell whose change caused each (added to the `dataflow: fixed point:`
-  trace). Record for `f10`, `f179`, `f449` in `tests/out/middle/evaluations.txt`.
-- The raw import is kept: `Importer.Import(m, il)` reads no fact (confirmed first; a read that can differ between
-  two evaluations moves into the evaluation).
-- An evaluation does not copy and re-run the body. The import produces a **summary** once: the method's calls,
-  constructions, field and static reads and writes, and the branches that depend on a fact, as a list in order with
-  no loop in it (Dart's type flow summaries). An evaluation applies the summary to the current facts. What needs the
-  whole body (constant propagation for lowering, null and range facts) runs once, after the freeze.
-- Sets saturate: a receiver or type set above a fixed size becomes "any subtype of the declared type" and is never
-  evaluated again for growth (Dart's wide cone, GraalVM's saturation). The size is chosen from the **numbers** gate:
-  the largest that loses no proof on the benchmarks.
-- The engine's order: a node whose inputs are still changing waits for them (callers before callees for
-  arguments, callees before callers for returns: by strongly connected component). Target: at most 2 evaluations
-  per method on average (6 today).
-- Gates: **full**, **numbers**, **speed**. Commit `ME-C.1`.
-
-**ME-C.2 The solve** (3 s of `f449` once, 1.8 s of it the groups, 0.5 s the type sets).
-- Every whole-program analysis takes the three-stage shape of GCC's IPA passes and ThinLTO: (1) a per-method
-  summary, made on all cores from the method's body alone; (2) propagation over the summaries and the call graph,
-  which never opens a body; (3) per-method use of the result, in lowering.
-- Signatures (owned or borrowed, per parameter and result) are solved bottom-up over the call graph's strongly
-  connected components, one pass, callers reading their callees' finished tags, components of one level on all
-  cores (Go's escape analysis: batches bottom-up, parameter tags). Today's `sig:` trace shows 5 rounds over all
-  methods.
-- Whether SPEC 2.1's layers 2 and 3 are restructured further is decided from the numbers after this.
-- Gates: **full**, **numbers** (no proof lost), **workers**, **speed**. Commit `ME-C.2`.
-
-**ME-C.3 Small programs** (`f10`: about 1 s outside the phases). Measure the compiler's start (JIT, loading the
-framework's metadata, the cache's open) with `IL2NATIVE_IL_PHASES=1` marks at the start of `Compile`; publish the
-compiler ReadyToRun if the JIT is most of it.
-
-**ME-C.4 Reuse between builds.** The cache (`IL/Cache`: a method's import and its lowered body) is re-keyed for the
+**ME-D.2 Reuse between builds.** Outside the goal (the goal is cache off); kept because it is what a user's second
+build costs. The cache (`IL/Cache`: a method's import and its lowered body) is re-keyed for the
 closed world as ThinLTO keys its backends: a method's lowered body is reused when its IL hash and the hash of the
 frozen facts its lowering read are unchanged. The reads are recorded in order during lowering and compared by hash
 (rustc's red-green marking), so a change elsewhere in the program that does not reach a method's facts does not
-lower it again. Per-method summaries (ME-C.1, ME-C.2) are kept the same way, keyed by the IL hash alone. Target: a
+lower it again. Per-method summaries (ME-B.2, ME-B.3) are kept the same way, keyed by the IL hash alone. Target: a
 second build of `f449` after a one-line change to the program lowers under 5% of its methods.
-Gates: **full**, **workers**, the cache's own checks, **speed** (cache-on numbers). Commit `ME-C.4`.
+Gates: **full**, **workers**, the cache's own checks, **speed** (cache-on numbers). Commit `ME-D.2`.
 
-**ME-C.5 Decide the rest from the numbers**: flat method bodies (allocation was 600 MB to 800 MB per phase in
-`f179`), the layered solve, anything the **speed** gate shows above 15% of a compile.
+
+### The end
+
+The **goal** gate on `hello`, `f179`, `bench`, `f449` and Roslyn. Roslyn is first compiled when `f449` is under
+about 10 s (after phase B) and at the end of every phase after that. The plan is done when the gate passes, or the
+owner changes the goal on rule 10's report.
 
 ---
 
@@ -394,8 +495,8 @@ Gates: **full**, **workers**, the cache's own checks, **speed** (cache-on number
   did not pass the gates) and ME-5.2 (delete what tested the switches: `tools/break-check.mjs`,
   `SpeedSwitchChecks.cs`, the break-twin comment lines, the CI steps). Done after phase B, when the code they touch
   has stopped moving.
-- Moving every per-compile static into a compilation object (`statics.txt`): done only for the statics ME-B.2 and
-  ME-B.3 meet. The rest is cleanup after phase C.
+- Moving every per-compile static into a compilation object (`statics.txt`): done only for the statics ME-C.1 and
+  ME-B.4 meet. The rest is cleanup after phase C.
 
 ---
 
@@ -408,20 +509,20 @@ Checked against each project's own documentation or source on 2026-12-12, but fo
 |---|---|---|
 | The scan is the compile with no back end, so it is a superset by construction; its results are reused, never recomputed | NativeAOT `ILCompiler` (IL scanner) | rule "one function, two callers", ME-A.1 |
 | Static, conditional and (rare, expensive) dynamic dependencies; marking ends when no dependency is new | NativeAOT dependency graph | ME-A.3 |
-| A method's summary is built once and applied to new facts; summaries are linear, with no loops | Dart type flow analysis | ME-C.1 |
-| A set that grows too large widens to a cone and stops growing | Dart (wide cone); GraalVM Native Image saturation (*not checked*) | ME-C.1 |
-| Interprocedural analysis bottom-up over call-graph components, callees summarized as parameter tags, flow-insensitive | Go escape analysis | ME-C.2 |
-| Summary per function in parallel, whole-program propagation on summaries only, transformation per function in parallel | GCC IPA (LGEN, WPA, LTRANS); LLVM ThinLTO | ME-C.2 |
-| Reuse keyed by the hash of the body and of the analysis results that reach it | LLVM ThinLTO cache | ME-C.4 |
-| Reads recorded in order; a result is reused when the hashes of what it read are unchanged | rustc red-green incremental compilation | ME-C.4 |
-| A per-function pass may read frozen module state, never write it, never read another function | Binaryen function-parallel passes | ME-B.1 |
-| Duplicate elimination: hashes computed in parallel into a pre-sized table, merged in order | Binaryen `DuplicateFunctionElimination` | ME-B.1 |
-| Analysis feeds per-function code generation jobs on many threads; one thread joins results (27% wall time on Zig's own build) | Zig self-hosted back ends | ME-B.2 |
-| Shared tables sharded, read without a lock, 32-bit indices instead of pointers | Zig `InternPool` | ME-B.2, ME-C.5 (flat bodies) |
-| Locked shared tables stop scaling past 4 threads; arenas are per worker | rustc parallel front end | ME-B.2, ME-B.3 |
-| Functions share no data and are compiled independently; the compile context is reused (*reuse not checked*) | Cranelift | ME-B.2 |
-| Every step parallel; a conflict is decided by a stable priority, never by arrival order | mold (*not checked*) | rule 6, ME-B.1 |
-| All items to generate are collected from the roots before code generation, in parallel | rustc monomorphization collector | the freeze (ME-A.2), ME-B.3 |
+| A method's summary is built once and applied to new facts; summaries are linear, with no loops | Dart type flow analysis | ME-B.2 |
+| A set that grows too large widens to a cone and stops growing | Dart (wide cone); GraalVM Native Image saturation (*not checked*) | ME-B.2 |
+| Interprocedural analysis bottom-up over call-graph components, callees summarized as parameter tags, flow-insensitive | Go escape analysis | ME-B.3 |
+| Summary per function in parallel, whole-program propagation on summaries only, transformation per function in parallel | GCC IPA (LGEN, WPA, LTRANS); LLVM ThinLTO | ME-B.3 |
+| Reuse keyed by the hash of the body and of the analysis results that reach it | LLVM ThinLTO cache | ME-D.2 |
+| Reads recorded in order; a result is reused when the hashes of what it read are unchanged | rustc red-green incremental compilation | ME-D.2 |
+| A per-function pass may read frozen module state, never write it, never read another function | Binaryen function-parallel passes | ME-C.2 |
+| Duplicate elimination: hashes computed in parallel into a pre-sized table, merged in order | Binaryen `DuplicateFunctionElimination` | ME-C.2 |
+| Analysis feeds per-function code generation jobs on many threads; one thread joins results (27% wall time on Zig's own build) | Zig self-hosted back ends | ME-C.1 |
+| Shared tables sharded, read without a lock, 32-bit indices instead of pointers | Zig `InternPool` | ME-C.1, ME-B.1 (flat bodies) |
+| Locked shared tables stop scaling past 4 threads; arenas are per worker | rustc parallel front end | ME-C.1, ME-B.4 |
+| Functions share no data and are compiled independently; the compile context is reused (*reuse not checked*) | Cranelift | ME-C.1 |
+| Every step parallel; a conflict is decided by a stable priority, never by arrival order | mold (*not checked*) | rule 6, ME-C.2 |
+| All items to generate are collected from the roots before code generation, in parallel | rustc monomorphization collector | the freeze (ME-A.2), ME-B.4 |
 
 Looked at and not taken:
 
@@ -430,7 +531,7 @@ Looked at and not taken:
 - **Code generation partitions** (rustc's codegen units, GCC's LTRANS partitions): they exist to feed a slow external
   back end. Here the unit is the method.
 - **A separate optimizing mid-end pass manager** (LLVM, Binaryen's pass lists): passes stay fused per method.
-  Cranelift's move of GVN, LICM and alias analysis into one pass is the direction for the low passes if ME-C.5's
+  Cranelift's move of GVN, LICM and alias analysis into one pass is the direction for the low passes if ME-B.1's
   numbers point at them.
 - **A baseline tier** (V8 Liftoff: one pass, no IR, code 50 to 70% slower): a fast build mode that skips part of the
   solve would be the equivalent. It trades the memory model for build time, which SPEC 2.1 rules out; it is the
