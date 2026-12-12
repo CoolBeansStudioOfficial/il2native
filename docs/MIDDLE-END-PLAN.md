@@ -82,8 +82,58 @@ tier. The command line (`src/Il2Native.Cli`) runs the server collector without t
 for the collector 2.6 s instead of 12 s. The **speed** gate uses the command line's settings from ME-S on; its first
 saved numbers (after the first part of ME-B.1) are the "now" column below.
 
-**The budget** (`f449`, homelab, 16 cores, cache off). Estimates until ME-P replaces them with measurements; from
-then on a task is done when its stage is inside its line.
+**Measured by ME-P** (2026-12-12, `f449`, old path, command-line settings; raw files on the homelab under
+`tests/out/middle/mep`). Wall 50.0 s, CPU 102.5 s, 40.5 GB allocated.
+
+| Stage | Runs | Wall | CPU | Of which collector threads | Allocated | Once (last run) |
+|---|---|---|---|---|---|---|
+| Scan (the engine) | 6 | 10.0 s | 17.9 s | 7.5 s | 8.2 GB | 5.9 s (first run) |
+| Solve: reach (re-imports every body) | 6 | 1.7 s | 3.7 s | 2.1 s | 1.7 GB | 0.36 s |
+| Solve: groups | 6 | 7.2 s | 12.1 s | 5.0 s | 2.9 GB | about 2.0 s |
+| Solve: type sets, released, signatures, rest | 6 | 3.9 s | 6.4 s | 2.3 s | 2.2 GB | about 0.7 s |
+| Lower: the memory plan | 3 | 11.5 s | (with lowering) 29.0 s | 11.7 s | 14.3 GB | 4.0 s |
+| Lower: lowering proper, and outside the methods | 3 | 5.1 s | | | | 1.7 s |
+| Late generation, layout | 1 | 1.7 s | 2.5 s | 0.8 s | 0.8 GB | 1.7 s |
+| Low passes | 1 | 5.2 s | 21.7 s | 3.4 s | 6.2 GB | 5.2 s |
+| Back end | 1 | 1.4 s | 7.8 s | 1.2 s | 4.1 GB | 1.4 s |
+| The tests' host compiling the test's C# (not the compiler) | 1 | 0.8 s | 1.1 s | | | 0.8 s |
+
+What the measurement changed:
+- **Done once each, the phases add to about 28 s**, not 42 s.
+- **A third of all CPU is the collector**: 34 s on its threads for 2.5 s of pauses. One thread does the compile for 44
+  of the 50 s. R4 is not a late tidy-up: allocation (2 MB per method) is the largest single cost.
+- **The import is cheap**: 0.031 ms a body. It runs 9 times per method (176,000 imports: 66,000 in the engine,
+  96,000 in the solver's reach, 14,000 in lowering) and still costs only 3.4 s. The scan's cost is the fold: the
+  constant propagation runs twice per evaluation (2.9 s and 1.15 s of the scan's 10 s). A method is evaluated 2.8
+  times, not 6.
+- **791 dispatch nodes are processed 23,500 times** (each wakes when any type is constructed), and the engine's own
+  bookkeeping is 1.3 s: together a quarter of the scan.
+- **The solve is the cycle groups** (7.2 of 12.8 s), which walk every body to build its flow (`BodyFlow`); the same
+  flow is built again by the owners analysis and by the memory plan.
+- **Lowering is the memory plan**: 0.235 ms a method against 0.063 ms for lowering proper.
+- **The low passes cost the most CPU per method** (1.06 ms), and their wall is serial: the main thread is busy 4.5
+  of 5.2 s. Sharing constants alone is 7 s of CPU.
+- **The JIT is 6 s on `f449`, 1.5 of `f10`'s 2.6 s.** The compiler's own start is 0.08 s.
+- **Every number of "ours" in section 0 includes about 0.75 s of the tests' host compiling the test's C# source**,
+  which NativeAOT's number does not. The **goal** gate must time the compiler alone (ME-D.1).
+- Per method, done once and without the collector: scan 0.5 ms, solve 0.16, plan and lowering 0.33, low passes
+  1.06, back end 0.39: about 2.4 ms. The budget is 1 ms, on every core.
+
+Decisions taken from it (the orchestrator, 2026-12-12):
+- R1 is relaxed to **two imports per method**: the raw one the scan keeps, and one directed by the final facts after
+  the freeze. A body-to-body specialiser is not written while an import costs 0.03 ms.
+- The scan's evaluation is one constant propagation over the kept raw body; the second propagation
+  (`ExecutableCalls`) and the re-import inside the fixed point go (ME-B.2). The solver's reach import goes.
+- A dispatch node wakes only for types under its slot's owner, not for every constructed type.
+- A method's flow (`BodyFlow`) is built once and shared by the groups, the owners and the plan (ME-B.3).
+- R4 first as reuse, then as layout: per-worker scratch (lists, dictionaries, builders) that is cleared and not
+  reallocated, before any flat body form. The flat form is decided after that is measured, because the same node
+  classes serve the low stage.
+- The low passes are ME-C.2 and start now, beside phase A: they do not depend on the closed world.
+- Build-out runs in parallel, one agent and one worktree per area (`../il2native-me-*`, branches `me-*`), merged into
+  `middle-end` by the orchestrator after review. Rule 1's "one task at a time" holds per area.
+
+**The budget** (`f449`, homelab, 16 cores, cache off). A task is done when its stage is inside its line.
 
 | Stage | Today (wall) | Budget (wall) | Budget (CPU per body) | Requirement |
 |---|---|---|---|---|
