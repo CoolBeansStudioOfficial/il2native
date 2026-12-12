@@ -129,9 +129,9 @@ Decisions taken from it (the orchestrator, 2026-12-12):
 - R4 first as reuse, then as layout: per-worker scratch (lists, dictionaries, builders) that is cleared and not
   reallocated, before any flat body form. The flat form is decided after that is measured, because the same node
   classes serve the low stage.
-- The low passes are ME-C.2 and start now, beside phase A: they do not depend on the closed world.
-- Build-out runs in parallel, one agent and one worktree per area (`../il2native-me-*`, branches `me-*`), merged into
-  `middle-end` by the orchestrator after review. Rule 1's "one task at a time" holds per area.
+- Build-out is by agents, one task at a time in the one worktree (rule 1), in the plan's order: the phases build on
+  each other and are not parallel. The orchestrator reviews each task's diff and its gate results before the next
+  starts, and only then pushes.
 
 **The budget** (`f449`, homelab, 16 cores, cache off). A task is done when its stage is inside its line.
 
