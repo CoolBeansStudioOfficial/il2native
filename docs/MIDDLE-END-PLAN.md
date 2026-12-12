@@ -150,6 +150,26 @@ records' signatures make reflectable, `RequestArrayTypes`, `BoxFromIdRound`, `Re
 and the generator both call.
 - Also here: the canonical programs' +1.2% size, then the **closed** gate's size tolerance stays at 1%.
 - Gates per commit: **closed**, **same-bytes**, **quick**, **order**.
+- **Changed 2026-12-12: an ask is no longer a failure.** On the closed path the engine resumes from what lowering
+  asked for and the program is lowered again (`IL2NATIVE_CLOSED=strict` keeps the error). All 157 compile closed
+  and pass; 133 lower once. So ME-A.2 no longer waits for this task: each group left costs the programs that have
+  it one more lowering, and is removed here one at a time.
+- Left (`closed-groups.txt`, 24 programs): late imports (15 programs, mostly what follows from the others), boxes
+  from type ids (10), `RequestArrayTypes` (10), dispatches and methods asked again by every lowering (6:
+  `ICollection<T>.get_Count` on a read-only collection, `Span<ValueTuple<__Canon,__Canon>>..ctor`),
+  `RequestActivation` (5), `AttributeFactory` (3), `MakeCtor` (3).
+- `f449` closed: lowered 3 times, 60 s; its first lowering asks for 249 things (was 998). With the box rule below it
+  lowers twice, 54.7 s; lowered once it would be about 38 s.
+- Rules learned: a scan rule that marks more than lowering asks for costs size, and the **closed** gate's size
+  check finds it. (a) Boxes of the value types the marked members' records name: lowering constructs fewer
+  (`ReflectableClosure` reads the ids and tables lowering made), and `DateTime`'s box brought date formatting in.
+  Not adopted. (b) The collection interfaces of every constructed type as array elements: lowering reads only the
+  types it gave ids; the owners of the marked methods and slots are the nearest set the scan has.
+- The box rule needs `ReflectableClosure` over the scan's result: the types with ids and the tables read are
+  lowering's state today. That function taking a view both the scan and lowering give is the next step here.
+- Closed-path tests that fail for a reason of their own: the import cache group (511 to 515: the store holds only
+  what lowering imports, which closed is nothing; ME-C.4 replaces the store). `f1001_destroy_shapes` fails on both
+  paths (it did before this plan's work: "short gone, alive 0" for 9).
 
 **ME-A.2 Cut over and delete.**
 - When all 157 compile closed: **full** with `IL2NATIVE_CLOSED=1`, and **numbers**. Failures go back to ME-A.1.
