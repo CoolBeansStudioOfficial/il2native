@@ -189,6 +189,30 @@ whose dependencies are computed from facts the scan has, and the compile only em
 - New node kinds for what the generators read today as lowering state: a type has an id, a type is reflectable, a
   type table is read (declared by the body that reads it), a member has a record, a member has an invoke thunk. The
   exact set comes from the map of every generator's inputs (made first, kept in this task's first commit).
+- The map (2026-12-12, from reading every generator). Lowering checks the engine only for methods, constructed
+  types, dispatch slots and core helpers (`Require`); type ids, reflectability, type-of, boxes and the type tables
+  are never checked, and they are what the generators read. Their inputs, and what the engine gets for each:
+
+  | Lowering state | Set when | Engine form |
+  |---|---|---|
+  | `_typeTables[kind]` and the flags `_assembliesWanted`, `_boxesElements`, `_objectArrayUsed`, `_dynamicUsed`, `_attributeData`, `_programTypes`, `_memberTokens`, `_instances`, `_createInstance`, `_delegateMethodUsed`, `_fieldPlansWanted` | a body that calls the intrinsic is lowered | `IntrinsicNode(key)`, declared from the imported body (`ShapeNeeds`), required by `TryIntrinsic` (**done**) |
+  | `Facts.EmitTypes`, `ArrayElementTypes`, `ArrayElementUnknown`, `MarshalTargets`, `MarshalUnknown`, `NamedTypes` | a method's summary is merged as it is lowered | sets of the engine, contributed per import; lowering reads the sets |
+  | `_types` (a type has an id), `_reflectable`, `_typeOfs` | `TypeId`, `Reflectable`, `NoteTypeOf`, from everywhere | a type-record node (`GeneratedNode(ReflectionRecord, t)` exists and is unchecked) and an id node; `TypeObjectRelations`' closure is their source |
+  | `_typeMembers`, `_methodThunks`, `_ctorThunks`, `_fieldThunks`, `_extraMethods`, `_tokenMembers`, `_delegateFnMethods` | `RequestMemberRecords` | `ReflectedNode` (exists) is the record; the thunks are method nodes already; `InvokerReached` reads the invoker's node and not the round before |
+  | `_attributeValues`, `_attributeDataIds` | `AttributeFactory` | attribute nodes (`GenKind.Attribute` exists) |
+  | `_isinst`, `_cast` | cast lowering | a type-test node |
+  | the shared code's owners and fat signatures (thread-static) | shared bodies' lowering | sets of the engine, from `InstantiationSource` |
+  | boxes (`Boxed`) | generators and field plans | a box node |
+
+- The generators form one cycle through `_types`, `_constructed` and `_reflectable` (member records, arrays,
+  attributes, marshal records, delegate thunks, boxed elements, dispatch), and `RequestMemberRecords` reads its own
+  output. In the engine that cycle is the fixed point itself. No engine rule exists at all for
+  `RequestAttributeData`, `RequestProgramTypes`, `RequestMemberTokens` or `RequestMarshalRecords`.
+- Order: intrinsic nodes (done); the summary facts as sets; type ids and type records with the reflectable closure
+  as their source, required by `TypeId` and `Reflectable` (this makes every remaining gap visible as a miss);
+  then one generator per commit: program types and member tokens (they switch others on), member records,
+  attributes and attribute data, arrays and array templates, boxes from ids, marshal records, delegate thunks,
+  activation, dynamic types and casts, finalizers.
 - Each generator is split in two: a source that declares what it needs when its nodes are marked (conditional
   dependencies: "the array of T when the array-of table is read and T is a collection interface's argument"), and
   an emitter in lowering that walks the marked nodes and constructs nothing new. One generator per commit, the ones

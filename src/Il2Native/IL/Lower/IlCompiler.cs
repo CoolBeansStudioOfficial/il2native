@@ -1245,6 +1245,7 @@ public sealed partial class IlCompiler
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return false;
         if (!em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")) return TryUpstreamIntrinsic(e, m, n, fl);
         var key = ((MetadataType)m.OwningType).GetName() + "." + m.GetName();
+        Require(IntrinsicNode(key), "intrinsic");
         fl.PushArgs(n);
         if (key.StartsWith("TypeInfo.") && TryTypeInfo(e, key[9..])) { fl.SetResult(n); return true; }
         bool shifted = false;

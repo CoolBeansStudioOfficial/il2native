@@ -355,6 +355,10 @@ public sealed partial class IlCompiler
     /// <summary>What an import's IR shape makes lowering ask for: the runtime
     /// helpers FunctionLowering and the rt.* parts call for its operations. Conservative where lowering's choice depends on a
     /// fact it reads later (a null or bounds check lowering may drop): declaring more costs size, never soundness.</summary>
+    /// <summary>A marked body calls the intrinsic (its key: "TypeInfo.ArrayOf"). Lowering's state that follows from lowering such a call (a
+    /// type table, a records flag) is read by the engine's rules as this node, and lowering requires it where it lowers the call.</summary>
+    internal static KeyNode IntrinsicNode(string key) => new("intrinsic: " + key);
+
     internal List<(DepNode, string)> ShapeNeeds(Il2Native.IL.Ir.Body b)
     {
         var r = new List<(DepNode, string)>();
@@ -366,6 +370,8 @@ public sealed partial class IlCompiler
         foreach (var bl in b.Blocks)
             foreach (var n in bl.Code)
             {
+                // (an intrinsic the body calls: the tables and records lowering makes for it are decided by the engine from this node, IntrinsicNode)
+                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc im && IntrinsicKey(im) is { } ik && seen.Add(IntrinsicNode(ik))) r.Add((IntrinsicNode(ik), "intrinsic"));
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
                 // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate)
                 if (n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2
@@ -734,13 +740,6 @@ public sealed partial class IlCompiler
     static readonly bool s_closed = s_closedStrict || Environment.GetEnvironmentVariable("IL2NATIVE_CLOSED") == "1";
     /// <summary>Whether this compile is the closed path (ShapeFacet's declarations that the old path must not see).</summary>
     internal static bool ClosedPath => s_closed;
-    /// <summary>The CoreLib methods that read the array-of table (TypeInfo.ArrayOf, an intrinsic with no node of its own).</summary>
-    IEnumerable<MethodDesc> ArrayOfReaders()
-    {
-        foreach (var (ns, type, name) in new[] { ("System", "Delegate", "NewList"), ("Il2Native.Runtime", "DynTypes", "ArrayFor"), ("Il2Native.Runtime", "DynTypes", "ArrayTemplateFor"), ("Il2Native.Runtime", "DynTypes", "get_CanonArrayId") })
-            if (HelperMethod(ns, type, name) is { } m) yield return m;
-    }
-
     /// <summary>Lines appended to a file several compiles write at once (the gates' lists): tried again while another holds it.</summary>
     static void AppendShared(string file, IEnumerable<string> lines)
     {
@@ -1010,7 +1009,7 @@ public sealed partial class IlCompiler
             // (the arrays reflection can make of the element types the program names, Assemblies.cs RequestArrayTypes, once a marked body reads the
             // array-of table: the same element rules over the reached summaries, the constructed types and the type objects, and the exact arrays of
             // other ranks, CanonicalArrays.cs RequestArrayTemplates)
-            if (s_closed && _solver != null && HelperMethod("Il2Native.Runtime", "TypeInfo", "ArrayOf") is { } arrayOf && (r.IsMarked(new MethodNode(arrayOf)) || ArrayOfReaders().Any(m => r.IsMarked(new MethodNode(m)))))
+            if (s_closed && _solver != null && r.IsMarked(IntrinsicNode("TypeInfo.ArrayOf")))
             {
                 var attributeType = _ctx.SystemModule.GetType("System"u8, "Attribute"u8, throwIfNotFound: false);
                 var live = new List<TypeDesc>();
