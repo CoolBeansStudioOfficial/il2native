@@ -1,0 +1,760 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using Internal.TypeSystem;
+
+// The flat IR (docs/MIDDLE-END-REARCH.md 3.1, stage 1): a body is arrays. Nodes, blocks, regions and variables are rows addressed by
+// dense int indices that never change while the body lives (index = identity: a node removed is only out of its block's list); the
+// lists of a body (a node's operands, a block's phis, code, successors and predecessors, a region's handlers, children and blocks,
+// the body's blocks, regions and arguments) are segments of one int pool; the members a node names (its type, method, field,
+// string, inlined frame) go through the body's operand table, so a later stage can put the holes of a template there. No node or
+// block is an object, so nothing hashes one: side tables are arrays indexed by node or block. A body built is in a reentrant
+// arena of the thread (Work.Rent); Freeze copies what is kept into exact arrays once, Release hands the arena back.
+//
+// Two versions say which analyses still hold: ShapeVersion moves on an edit of the control flow (a successor or predecessor list,
+// the body's block list), ValueVersion on any other edit (a node's fields or operands, a block's phis or code). The analyses
+// (uses, dominators) are cached against them and published once (a frozen body's are shared by every reader on every core).
+namespace Il2Native.IL.Ir;
+
+/// <summary>A list in a body's int pool: its first slot, its length and its room.</summary>
+public struct FSeg { public int Start, Count, Cap; }
+
+[Flags]
+public enum FFlags : byte { None = 0, Ovf = 1, Unsigned = 2, Volatile = 4, NonNullThis = 8 }
+
+/// <summary>A node's row: as <see cref="Node"/>'s fields, the members by operand-table index (0: none), the operands a segment.</summary>
+public struct FNodeRow
+{
+    public Opc Op;
+    public VK Kind;
+    public StackType SType;
+    public byte Sub, Small;
+    public FFlags Flags;
+    public int Type, X, Inl;
+    public long I;
+    public double D;
+    public int Args, Block, Id, ILOffset, Birth;
+}
+
+public struct FBlockRow
+{
+    public int Id, ILStart, Region, Birth;
+    public bool NoBranchFact;
+    public int Phis, Code, Succs, Preds;
+}
+
+public struct FRegionRow
+{
+    public RegionKind Kind;
+    public int Parent, Entry, Try, Filter, CatchType, Start, End;
+    public int Handlers, Children, Blocks;
+}
+
+public struct FVarRow
+{
+    public VK Kind;
+    public bool InFrame;
+    public int Type, ArgIndex, Offset;
+}
+
+/// <summary>A handle of a flat list's element kind (a node, a block, a region): made from the body and the index, -1 the null one.</summary>
+public interface IFHandle<T> where T : struct, IFHandle<T>
+{
+    static abstract T Make(FBody body, int ix);
+    int Ix { get; }
+}
+
+/// <summary>The arrays a body is built in, rented from the thread's pool and handed back when the body is frozen or released
+/// (nested imports rent one each: the pool is a stack per thread).</summary>
+public sealed class FArena
+{
+    internal FNodeRow[] Nodes = new FNodeRow[256];
+    internal FBlockRow[] Blocks = new FBlockRow[32];
+    internal FRegionRow[] Regions = new FRegionRow[8];
+    internal FVarRow[] Vars = new FVarRow[8];
+    internal FSeg[] Segs = new FSeg[512];
+    internal int[] Pool = new int[2048];
+    internal object?[] Ops = new object?[64];
+    internal int[] OpHash = new int[128];
+
+    [ThreadStatic] static Stack<FArena>? t_free;
+
+    public static FArena Rent() => t_free is { Count: > 0 } s ? s.Pop() : new FArena();
+
+    public static void Return(FArena a, int opsUsed)
+    {
+        Array.Clear(a.Ops, 0, Math.Min(opsUsed, a.Ops.Length));
+        Array.Clear(a.OpHash);
+        (t_free ??= new Stack<FArena>()).Push(a);
+    }
+}
+
+/// <summary>A method's body in the flat form.</summary>
+public sealed class FBody
+{
+    public MethodDesc Method = null!;
+    FArena? _arena;
+    FNodeRow[] _nodes;
+    FBlockRow[] _blocks;
+    FRegionRow[] _regions;
+    FVarRow[] _vars;
+    FSeg[] _segs;
+    int[] _pool;
+    object?[] _ops;
+    int[] _opHash;
+    int _nodeCount, _blockCount, _regionCount, _varCount, _segCount, _poolLen, _opCount;
+    readonly int _blockList, _regionList, _argList;
+    int _root = -1;
+    int _nextId, _edits, _births;
+    int _shape, _value;
+    bool _frozen;
+
+    /// <summary>The method allocates on the shadow stack (localloc).</summary>
+    public bool UsesLocAlloc;
+    /// <summary>A filter reads a struct argument: the method's filters run in one pass (Body.FiltersOnePass).</summary>
+    public bool FiltersOnePass;
+    /// <summary>(temporary, stages 3-4) the thread's hash sequence when the body was begun: the adapter gives each node and block the hash
+    /// the Node form had (HashSeq), so what is keyed by them downstream iterates as before.</summary>
+    public readonly int HashBase;
+
+    public FBody(MethodDesc method)
+    {
+        Method = method;
+        HashBase = HashSeq.Peek();
+        var a = _arena = FArena.Rent();
+        _nodes = a.Nodes; _blocks = a.Blocks; _regions = a.Regions; _vars = a.Vars; _segs = a.Segs; _pool = a.Pool; _ops = a.Ops; _opHash = a.OpHash;
+        _opCount = 1;
+        _blockList = NewSeg(8); _regionList = NewSeg(4); _argList = NewSeg(4);
+    }
+
+    // ---- counts, versions, identity
+
+    public int NodeCount => _nodeCount;
+    public int BlockCount => _blockCount;
+    public int RegionCount => _regionCount;
+    public int VarCount => _varCount;
+    /// <summary>Nodes and blocks made (the hash sequence's advance).</summary>
+    public int Births => _births;
+    public bool Frozen => _frozen;
+    public int ShapeVersion => _shape;
+    public int ValueVersion => _value;
+    public int NextId() => _nextId++;
+    public int ValueCount => _nextId;
+    /// <summary>Body.Version's count: a pass that changed the body says so.</summary>
+    public int Version => _edits;
+    public void Edited() => _edits++;
+
+    internal void Shape() { if (_frozen) Thawed(); _shape++; }
+    internal void Value() { if (_frozen) Thawed(); _value++; }
+    static void Thawed() => throw new InvalidOperationException("a frozen flat body is edited");
+
+    internal ref FNodeRow N(int ix) => ref _nodes[ix];
+    internal ref FBlockRow B(int ix) => ref _blocks[ix];
+    internal ref FRegionRow R(int ix) => ref _regions[ix];
+    internal ref FVarRow V(int ix) => ref _vars[ix];
+
+    // ---- the operand table
+
+    /// <summary>The operand index of a member (0: null), one per object by reference.</summary>
+    public int Op(object? o)
+    {
+        if (o == null) return 0;
+        if (_opCount * 2 >= _opHash.Length) GrowOps();
+        int mask = _opHash.Length - 1;
+        int h = RuntimeHelpers.GetHashCode(o) & mask;
+        for (; ; h = (h + 1) & mask)
+        {
+            int k = _opHash[h];
+            if (k == 0) break;
+            if (ReferenceEquals(_ops[k], o)) return k;
+        }
+        if (_frozen) Thawed();
+        if (_opCount == _ops.Length) Array.Resize(ref _ops, _ops.Length * 2);
+        _ops[_opCount] = o;
+        _opHash[h] = _opCount;
+        return _opCount++;
+    }
+
+    void GrowOps()
+    {
+        var t = new int[_opHash.Length * 2];
+        int mask = t.Length - 1;
+        for (int k = 1; k < _opCount; k++)
+        {
+            int h = RuntimeHelpers.GetHashCode(_ops[k]!) & mask;
+            while (t[h] != 0) h = (h + 1) & mask;
+            t[h] = k;
+        }
+        _opHash = t;
+    }
+
+    public object? Operand(int k) => _ops[k];
+    public int OperandCount => _opCount;
+
+    // ---- segments
+
+    internal int NewSeg(int cap)
+    {
+        if (_segCount == _segs.Length) Array.Resize(ref _segs, _segs.Length * 2);
+        if (_poolLen + cap > _pool.Length) Array.Resize(ref _pool, Math.Max(_pool.Length * 2, _poolLen + cap));
+        _segs[_segCount] = new FSeg { Start = _poolLen, Count = 0, Cap = cap };
+        _poolLen += cap;
+        return _segCount++;
+    }
+
+    internal ref FSeg Seg(int s) => ref _segs[s];
+    internal int[] PoolArray => _pool;
+
+    /// <summary>Room for <paramref name="need"/> in the segment: moved to the pool's end, twice as long, when full.</summary>
+    internal void Reserve(int s, int need)
+    {
+        ref var g = ref _segs[s];
+        if (need <= g.Cap) return;
+        int cap = Math.Max(4, Math.Max(g.Cap * 2, need));
+        if (_poolLen + cap > _pool.Length) Array.Resize(ref _pool, Math.Max(_pool.Length * 2, _poolLen + cap));
+        g = ref _segs[s];
+        Array.Copy(_pool, g.Start, _pool, _poolLen, g.Count);
+        g.Start = _poolLen; g.Cap = cap;
+        _poolLen += cap;
+    }
+
+    // ---- making rows
+
+    public FNode NewNode(Opc op, VK kind, StackType st, TypeDesc? type = null, object? x = null, int argCap = 0)
+    {
+        Value();
+        if (_nodeCount == _nodes.Length) Array.Resize(ref _nodes, _nodes.Length * 2);
+        int ix = _nodeCount++;
+        _nodes[ix] = new FNodeRow { Op = op, Kind = kind, SType = st, Type = Op(type), X = Op(x), Args = NewSeg(argCap), Block = -1, ILOffset = -1, Birth = _births++ };
+        return new FNode(this, ix);
+    }
+
+    public FBlock NewBlock(int id, int ilStart, FRegion region)
+    {
+        Value();
+        if (_blockCount == _blocks.Length) Array.Resize(ref _blocks, _blocks.Length * 2);
+        int ix = _blockCount++;
+        _blocks[ix] = new FBlockRow { Id = id, ILStart = ilStart, Region = region.Ix, Birth = _births++, Phis = NewSeg(0), Code = NewSeg(4), Succs = NewSeg(2), Preds = NewSeg(2) };
+        return new FBlock(this, ix);
+    }
+
+    public FRegion NewRegion(RegionKind kind)
+    {
+        Value();
+        if (_regionCount == _regions.Length) Array.Resize(ref _regions, _regions.Length * 2);
+        int ix = _regionCount++;
+        _regions[ix] = new FRegionRow { Kind = kind, Parent = -1, Entry = -1, Try = -1, Filter = -1, Handlers = NewSeg(0), Children = NewSeg(0), Blocks = NewSeg(0) };
+        return new FRegion(this, ix);
+    }
+
+    public FVar NewVar(VK kind, TypeDesc type)
+    {
+        Value();
+        if (_varCount == _vars.Length) Array.Resize(ref _vars, _vars.Length * 2);
+        int ix = _varCount++;
+        _vars[ix] = new FVarRow { Kind = kind, Type = Op(type), ArgIndex = -1 };
+        return new FVar(this, ix);
+    }
+
+    // ---- the body's lists
+
+    public FList<FBlock> Blocks => new(this, _blockList, true);
+    public FList<FRegion> Regions => new(this, _regionList, false);
+    public FList<FNode> Args => new(this, _argList, false);
+    public FRegion Root { get => FRegion.Make(this, _root); set { Value(); _root = value.Ix; } }
+    public FVar Var(int ix) => new(this, ix);
+    public FNode Node(int ix) => new(this, ix);
+    public FBlock Block(int ix) => new(this, ix);
+
+    /// <summary>Every node in the blocks, each block's phis then its code (Body.Nodes' order).</summary>
+    public IEnumerable<FNode> Nodes()
+    {
+        foreach (var b in Blocks)
+        {
+            foreach (var n in b.Phis) yield return n;
+            foreach (var n in b.Code) yield return n;
+        }
+    }
+
+    // ---- life
+
+    /// <summary>The body kept: its rows and lists copied once into exact arrays (each list compacted to its length, in the pool's order
+    /// of the lists), the arena handed back; edits are refused from here on.</summary>
+    public void Freeze()
+    {
+        if (_frozen) return;
+        int total = 0;
+        for (int s = 0; s < _segCount; s++) total += _segs[s].Count;
+        var pool = new int[total];
+        var segs = new FSeg[_segCount];
+        int at = 0;
+        for (int s = 0; s < _segCount; s++)
+        {
+            var g = _segs[s];
+            Array.Copy(_pool, g.Start, pool, at, g.Count);
+            segs[s] = new FSeg { Start = at, Count = g.Count, Cap = g.Count };
+            at += g.Count;
+        }
+        var nodes = _nodes.AsSpan(0, _nodeCount).ToArray();
+        var blocks = _blocks.AsSpan(0, _blockCount).ToArray();
+        var regions = _regions.AsSpan(0, _regionCount).ToArray();
+        var vars = _vars.AsSpan(0, _varCount).ToArray();
+        var ops = _ops.AsSpan(0, _opCount).ToArray();
+        var hash = new int[Math.Max(4, (int)BitOperations.RoundUpToPowerOf2((uint)(_opCount * 2 + 1)))];
+        int mask = hash.Length - 1;
+        for (int k = 1; k < _opCount; k++)
+        {
+            int h = RuntimeHelpers.GetHashCode(ops[k]!) & mask;
+            while (hash[h] != 0) h = (h + 1) & mask;
+            hash[h] = k;
+        }
+        GiveBack();
+        _nodes = nodes; _blocks = blocks; _regions = regions; _vars = vars;
+        _segs = segs; _pool = pool; _poolLen = total;
+        _ops = ops; _opHash = hash;
+        _frozen = true;
+    }
+
+    /// <summary>The body is no longer needed (a specialised import once the adapter has made its Node form): the arena goes back.</summary>
+    public void Release()
+    {
+        if (_frozen || _arena == null) return;
+        GiveBack();
+        _nodes = []; _blocks = []; _regions = []; _vars = []; _segs = []; _pool = []; _ops = []; _opHash = [];
+        _nodeCount = _blockCount = _regionCount = _varCount = _segCount = _opCount = 0;
+        _frozen = true;
+    }
+
+    void GiveBack()
+    {
+        if (_arena is not { } a) return;
+        // (the arena keeps the largest arrays the body grew to)
+        a.Nodes = Bigger(a.Nodes, _nodes); a.Blocks = Bigger(a.Blocks, _blocks); a.Regions = Bigger(a.Regions, _regions);
+        a.Vars = Bigger(a.Vars, _vars); a.Segs = Bigger(a.Segs, _segs); a.Pool = Bigger(a.Pool, _pool);
+        a.Ops = Bigger(a.Ops, _ops); a.OpHash = Bigger(a.OpHash, _opHash);
+        FArena.Return(a, a.Ops.Length);
+        _arena = null;
+    }
+
+    static T[] Bigger<T>(T[] a, T[] b) => b.Length > a.Length ? b : a;
+
+    // ---- analyses, cached against the versions
+
+    sealed class Cached(long key, object value) { public readonly long Key = key; public readonly object Value = value; }
+    Cached? _uses, _dom;
+
+    long Key => ((long)_shape << 32) | (uint)_value;
+
+    T Get<T>(ref Cached? slot, long key, Func<FBody, T> make) where T : class
+    {
+        var c = Volatile.Read(ref slot);
+        if (c != null && c.Key == key) return (T)c.Value;
+        var v = make(this);
+        Volatile.Write(ref slot, new Cached(key, v));
+        return v;
+    }
+
+    /// <summary>Each node's users (the nodes of the blocks that take it as an operand, once per operand slot, in Nodes' order).</summary>
+    public FUses Uses => Get(ref _uses, Key, static b => new FUses(b));
+
+    /// <summary>Reverse post order along the successors from the first block, and the immediate dominators (Cooper, Harvey, Kennedy).</summary>
+    public FDominators Dominators => Get(ref _dom, (long)_shape << 32, static b => new FDominators(b));
+}
+
+/// <summary>A node of a flat body: the body and the index; the fields read and written in the body's row.</summary>
+public readonly struct FNode : IFHandle<FNode>, IEquatable<FNode>
+{
+    public readonly FBody Body;
+    public readonly int Ix;
+    public FNode(FBody body, int ix) { Body = body; Ix = ix; }
+    public static FNode Make(FBody body, int ix) => ix < 0 ? default : new FNode(body, ix);
+    int IFHandle<FNode>.Ix => Body == null ? -1 : Ix;
+    public bool IsNull => Body == null;
+
+    ref FNodeRow R => ref Body.N(Ix);
+    public Opc Op { get => R.Op; set { Body.Value(); R.Op = value; } }
+    public VK Kind { get => R.Kind; set { Body.Value(); R.Kind = value; } }
+    public StackType SType { get => R.SType; set { Body.Value(); R.SType = value; } }
+    public TypeDesc? Type { get => (TypeDesc?)Body.Operand(R.Type); set { int k = Body.Op(value); Body.Value(); R.Type = k; } }
+    public object? X { get => Body.Operand(R.X); set { int k = Body.Op(value); Body.Value(); R.X = k; } }
+    public InlineFrame? Inl { get => (InlineFrame?)Body.Operand(R.Inl); set { int k = Body.Op(value); Body.Value(); R.Inl = k; } }
+    /// <summary>The operand-table indices of the type and the member.</summary>
+    public int TypeRef => R.Type;
+    public int XRef => R.X;
+    public long I { get => R.I; set { Body.Value(); R.I = value; } }
+    public double D { get => R.D; set { Body.Value(); R.D = value; } }
+    public byte Sub { get => R.Sub; set { Body.Value(); R.Sub = value; } }
+    public byte Small { get => R.Small; set { Body.Value(); R.Small = value; } }
+    public bool Ovf { get => (R.Flags & FFlags.Ovf) != 0; set => Flag(FFlags.Ovf, value); }
+    public bool Unsigned { get => (R.Flags & FFlags.Unsigned) != 0; set => Flag(FFlags.Unsigned, value); }
+    public bool Volatile { get => (R.Flags & FFlags.Volatile) != 0; set => Flag(FFlags.Volatile, value); }
+    public bool NonNullThis { get => (R.Flags & FFlags.NonNullThis) != 0; set => Flag(FFlags.NonNullThis, value); }
+    void Flag(FFlags f, bool on) { Body.Value(); ref var r = ref R; r.Flags = on ? r.Flags | f : r.Flags & ~f; }
+    public int Id { get => R.Id; set { Body.Value(); R.Id = value; } }
+    public int ILOffset { get => R.ILOffset; set { Body.Value(); R.ILOffset = value; } }
+    public int Birth => R.Birth;
+    public FBlock Block { get => FBlock.Make(Body, R.Block); set { Body.Value(); R.Block = value.IsNull ? -1 : value.Ix; } }
+    public bool HasBlock => R.Block >= 0;
+
+    /// <summary>The operands (a phi's null one: the default node).</summary>
+    public FList<FNode> A => new(Body, R.Args, false);
+    public void SetArgs(params ReadOnlySpan<FNode> args)
+    {
+        var a = A;
+        a.Clear();
+        foreach (var x in args) a.Add(x);
+    }
+
+    public bool IsPhi => Op == Opc.Phi;
+    public bool IsTerminator => Op >= Opc.Br;
+    public bool HasValue => Kind != VK.Void;
+
+    public bool Equals(FNode o) => Ix == o.Ix && ReferenceEquals(Body, o.Body);
+    public override bool Equals(object? o) => o is FNode n && Equals(n);
+    public override int GetHashCode() => Body == null ? -1 : Ix;
+    public static bool operator ==(FNode a, FNode b) => a.Equals(b);
+    public static bool operator !=(FNode a, FNode b) => !a.Equals(b);
+    public override string ToString() => IsNull ? "null" : "v" + Id;
+}
+
+public readonly struct FBlock : IFHandle<FBlock>, IEquatable<FBlock>
+{
+    public readonly FBody Body;
+    public readonly int Ix;
+    public FBlock(FBody body, int ix) { Body = body; Ix = ix; }
+    public static FBlock Make(FBody body, int ix) => ix < 0 ? default : new FBlock(body, ix);
+    int IFHandle<FBlock>.Ix => Body == null ? -1 : Ix;
+    public bool IsNull => Body == null;
+
+    ref FBlockRow R => ref Body.B(Ix);
+    public int Id { get => R.Id; set { Body.Value(); R.Id = value; } }
+    public int ILStart { get => R.ILStart; set { Body.Value(); R.ILStart = value; } }
+    public bool NoBranchFact { get => R.NoBranchFact; set { Body.Value(); R.NoBranchFact = value; } }
+    public FRegion Region { get => FRegion.Make(Body, R.Region); set { Body.Value(); R.Region = value.Ix; } }
+    public int Birth => R.Birth;
+    public FList<FNode> Phis => new(Body, R.Phis, false);
+    public FList<FNode> Code => new(Body, R.Code, false);
+    public FList<FBlock> Succs => new(Body, R.Succs, true);
+    public FList<FBlock> Preds => new(Body, R.Preds, true);
+    /// <summary>The last node of the code when it is a terminator (default: none).</summary>
+    public FNode Term { get { var c = Code; return c.Count > 0 && c[^1].IsTerminator ? c[^1] : default; } }
+
+    public bool Equals(FBlock o) => Ix == o.Ix && ReferenceEquals(Body, o.Body);
+    public override bool Equals(object? o) => o is FBlock n && Equals(n);
+    public override int GetHashCode() => Body == null ? -1 : Ix;
+    public static bool operator ==(FBlock a, FBlock b) => a.Equals(b);
+    public static bool operator !=(FBlock a, FBlock b) => !a.Equals(b);
+    public override string ToString() => "b" + Id;
+}
+
+public readonly struct FRegion : IFHandle<FRegion>, IEquatable<FRegion>
+{
+    public readonly FBody Body;
+    public readonly int Ix;
+    public FRegion(FBody body, int ix) { Body = body; Ix = ix; }
+    public static FRegion Make(FBody body, int ix) => ix < 0 ? default : new FRegion(body, ix);
+    int IFHandle<FRegion>.Ix => Body == null ? -1 : Ix;
+    public bool IsNull => Body == null;
+
+    ref FRegionRow R => ref Body.R(Ix);
+    public RegionKind Kind { get => R.Kind; set { Body.Value(); R.Kind = value; } }
+    public FRegion Parent { get => Make(Body, R.Parent); set { Body.Value(); R.Parent = value.IsNull ? -1 : value.Ix; } }
+    public FBlock Entry { get => FBlock.Make(Body, R.Entry); set { Body.Value(); R.Entry = value.IsNull ? -1 : value.Ix; } }
+    public FRegion Try { get => Make(Body, R.Try); set { Body.Value(); R.Try = value.IsNull ? -1 : value.Ix; } }
+    public FRegion Filter { get => Make(Body, R.Filter); set { Body.Value(); R.Filter = value.IsNull ? -1 : value.Ix; } }
+    public TypeDesc? CatchType { get => (TypeDesc?)Body.Operand(R.CatchType); set { int k = Body.Op(value); Body.Value(); R.CatchType = k; } }
+    public int Start { get => R.Start; set { Body.Value(); R.Start = value; } }
+    public int End { get => R.End; set { Body.Value(); R.End = value; } }
+    public FList<FRegion> Handlers => new(Body, R.Handlers, false);
+    public FList<FRegion> Children => new(Body, R.Children, false);
+    public FList<FBlock> Blocks => new(Body, R.Blocks, false);
+    public bool IsHandler => Kind is RegionKind.Catch or RegionKind.Filter or RegionKind.Finally or RegionKind.Fault;
+    public bool Contains(FRegion r) { for (var x = r; !x.IsNull; x = x.Parent) if (x == this) return true; return false; }
+
+    public bool Equals(FRegion o) => Ix == o.Ix && ReferenceEquals(Body, o.Body);
+    public override bool Equals(object? o) => o is FRegion n && Equals(n);
+    public override int GetHashCode() => Body == null ? -1 : Ix;
+    public static bool operator ==(FRegion a, FRegion b) => a.Equals(b);
+    public static bool operator !=(FRegion a, FRegion b) => !a.Equals(b);
+    public override string ToString() => $"{Kind}@{Start:x}";
+}
+
+public readonly struct FVar
+{
+    public readonly FBody Body;
+    public readonly int Ix;
+    public FVar(FBody body, int ix) { Body = body; Ix = ix; }
+    ref FVarRow R => ref Body.V(Ix);
+    public VK Kind { get => R.Kind; set { Body.Value(); R.Kind = value; } }
+    public TypeDesc Type { get => (TypeDesc)Body.Operand(R.Type)!; set { int k = Body.Op(value); Body.Value(); R.Type = k; } }
+    public bool InFrame { get => R.InFrame; set { Body.Value(); R.InFrame = value; } }
+    public int ArgIndex { get => R.ArgIndex; set { Body.Value(); R.ArgIndex = value; } }
+    public int Offset { get => R.Offset; set { Body.Value(); R.Offset = value; } }
+}
+
+/// <summary>A list of a flat body (operands, phis, code, edges, a region's lists, the body's): a view over its segment, read again
+/// at each access (a list that grows moves). An edit of a successor or predecessor list, or of the body's block list, is a shape edit.</summary>
+public readonly struct FList<T> where T : struct, IFHandle<T>
+{
+    readonly FBody _body;
+    readonly int _seg;
+    readonly bool _shape;
+    internal FList(FBody body, int seg, bool shape) { _body = body; _seg = seg; _shape = shape; }
+
+    void Edit() { if (_shape) _body.Shape(); else _body.Value(); }
+
+    public int Count => _body.Seg(_seg).Count;
+    public bool Any => Count > 0;
+
+    public T this[int i]
+    {
+        get
+        {
+            ref var g = ref _body.Seg(_seg);
+            if ((uint)i >= (uint)g.Count) throw new ArgumentOutOfRangeException(nameof(i));
+            return T.Make(_body, _body.PoolArray[g.Start + i]);
+        }
+        set
+        {
+            Edit();
+            ref var g = ref _body.Seg(_seg);
+            if ((uint)i >= (uint)g.Count) throw new ArgumentOutOfRangeException(nameof(i));
+            _body.PoolArray[g.Start + i] = value.Ix;
+        }
+    }
+
+    /// <summary>The raw indices (-1: a null element), valid until the list or another list of the body grows.</summary>
+    public ReadOnlySpan<int> Ixs { get { var g = _body.Seg(_seg); return new ReadOnlySpan<int>(_body.PoolArray, g.Start, g.Count); } }
+
+    public void Add(T x)
+    {
+        Edit();
+        int c = _body.Seg(_seg).Count;
+        _body.Reserve(_seg, c + 1);
+        ref var g = ref _body.Seg(_seg);
+        _body.PoolArray[g.Start + c] = x.Ix;
+        g.Count = c + 1;
+    }
+
+    public void Insert(int at, T x)
+    {
+        Edit();
+        int c = _body.Seg(_seg).Count;
+        if ((uint)at > (uint)c) throw new ArgumentOutOfRangeException(nameof(at));
+        _body.Reserve(_seg, c + 1);
+        ref var g = ref _body.Seg(_seg);
+        var p = _body.PoolArray;
+        Array.Copy(p, g.Start + at, p, g.Start + at + 1, c - at);
+        p[g.Start + at] = x.Ix;
+        g.Count = c + 1;
+    }
+
+    public void InsertRange(int at, ReadOnlySpan<T> xs)
+    {
+        if (xs.Length == 0) return;
+        Edit();
+        int c = _body.Seg(_seg).Count;
+        if ((uint)at > (uint)c) throw new ArgumentOutOfRangeException(nameof(at));
+        _body.Reserve(_seg, c + xs.Length);
+        ref var g = ref _body.Seg(_seg);
+        var p = _body.PoolArray;
+        Array.Copy(p, g.Start + at, p, g.Start + at + xs.Length, c - at);
+        for (int i = 0; i < xs.Length; i++) p[g.Start + at + i] = xs[i].Ix;
+        g.Count = c + xs.Length;
+    }
+
+    public void AddRange(ReadOnlySpan<T> xs) => InsertRange(Count, xs);
+
+    public void RemoveAt(int at)
+    {
+        Edit();
+        ref var g = ref _body.Seg(_seg);
+        if ((uint)at >= (uint)g.Count) throw new ArgumentOutOfRangeException(nameof(at));
+        var p = _body.PoolArray;
+        Array.Copy(p, g.Start + at + 1, p, g.Start + at, g.Count - at - 1);
+        g.Count--;
+    }
+
+    public void RemoveRange(int at, int count)
+    {
+        if (count == 0) return;
+        Edit();
+        ref var g = ref _body.Seg(_seg);
+        if (at < 0 || count < 0 || at + count > g.Count) throw new ArgumentOutOfRangeException(nameof(at));
+        var p = _body.PoolArray;
+        Array.Copy(p, g.Start + at + count, p, g.Start + at, g.Count - at - count);
+        g.Count -= count;
+    }
+
+    public bool Remove(T x)
+    {
+        int i = IndexOf(x);
+        if (i < 0) return false;
+        RemoveAt(i);
+        return true;
+    }
+
+    public int IndexOf(T x)
+    {
+        var g = _body.Seg(_seg);
+        int ix = x.Ix;
+        var p = _body.PoolArray;
+        for (int i = 0; i < g.Count; i++) if (p[g.Start + i] == ix) return i;
+        return -1;
+    }
+
+    public int LastIndexOf(T x)
+    {
+        var g = _body.Seg(_seg);
+        int ix = x.Ix;
+        var p = _body.PoolArray;
+        for (int i = g.Count - 1; i >= 0; i--) if (p[g.Start + i] == ix) return i;
+        return -1;
+    }
+
+    public bool Contains(T x) => IndexOf(x) >= 0;
+
+    public int FindIndex(Func<T, bool> f) { for (int i = 0, c = Count; i < c; i++) if (f(this[i])) return i; return -1; }
+    public int FindLastIndex(Func<T, bool> f) { for (int i = Count - 1; i >= 0; i--) if (f(this[i])) return i; return -1; }
+
+    public int RemoveAll(Func<T, bool> f)
+    {
+        int c = Count, w = 0;
+        bool any = false;
+        for (int r = 0; r < c; r++)
+        {
+            var x = this[r];
+            if (f(x)) { any = true; continue; }
+            if (w != r) _body.PoolArray[_body.Seg(_seg).Start + w] = x.Ix;
+            w++;
+        }
+        if (!any) return 0;
+        Edit();
+        _body.Seg(_seg).Count = w;
+        return c - w;
+    }
+
+    public void Clear() { if (Count == 0) return; Edit(); _body.Seg(_seg).Count = 0; }
+
+    public T[] ToArray() { var r = new T[Count]; for (int i = 0; i < r.Length; i++) r[i] = this[i]; return r; }
+
+    public Enumerator GetEnumerator() => new(this);
+
+    /// <summary>Walks the list as it is at each step (as List's index loop: an element added during the walk is reached).</summary>
+    public struct Enumerator
+    {
+        readonly FList<T> _l;
+        int _i;
+        internal Enumerator(FList<T> l) { _l = l; _i = -1; }
+        public bool MoveNext() => ++_i < _l.Count;
+        public T Current => _l[_i];
+    }
+}
+
+/// <summary>The users of each node of a body (compressed rows: node ix → its users, once per operand slot, in Nodes' order).</summary>
+public sealed class FUses
+{
+    readonly int[] _start, _users;
+    readonly FBody _body;
+
+    internal FUses(FBody b)
+    {
+        _body = b;
+        var start = new int[b.NodeCount + 1];
+        foreach (var n in b.Nodes()) foreach (int a in n.A.Ixs) if (a >= 0) start[a + 1]++;
+        for (int i = 0; i < b.NodeCount; i++) start[i + 1] += start[i];
+        var users = new int[start[b.NodeCount]];
+        var fill = (int[])start.Clone();
+        foreach (var n in b.Nodes()) foreach (int a in n.A.Ixs) if (a >= 0) users[fill[a]++] = n.Ix;
+        _start = start; _users = users;
+    }
+
+    public int Count(FNode n) => _start[n.Ix + 1] - _start[n.Ix];
+    public ReadOnlySpan<int> Of(FNode n) => new(_users, _start[n.Ix], _start[n.Ix + 1] - _start[n.Ix]);
+    public FNode User(int ix) => new(_body, ix);
+}
+
+/// <summary>Reverse post order along the successors from the body's first block (blocks not reached are not in it, their order -1) and
+/// each reached block's immediate dominator (the entry's own: itself).</summary>
+public sealed class FDominators
+{
+    /// <summary>Block indices in reverse post order.</summary>
+    public readonly int[] Rpo;
+    /// <summary>Each block's position in Rpo, by block index (-1: not reached).</summary>
+    public readonly int[] Order;
+    /// <summary>Each block's immediate dominator, by block index (-1: not reached).</summary>
+    public readonly int[] Idom;
+
+    internal FDominators(FBody b)
+    {
+        int nb = b.BlockCount;
+        Order = new int[nb]; Idom = new int[nb];
+        Array.Fill(Order, -1); Array.Fill(Idom, -1);
+        var post = new List<int>(nb);
+        if (b.Blocks.Count > 0)
+        {
+            var seen = new bool[nb];
+            var stack = new Stack<(int Block, int Next)>();
+            int entry = b.Blocks[0].Ix;
+            seen[entry] = true; stack.Push((entry, 0));
+            while (stack.Count > 0)
+            {
+                var (x, k) = stack.Pop();
+                var succs = new FBlock(b, x).Succs;
+                if (k < succs.Count)
+                {
+                    stack.Push((x, k + 1));
+                    int s = succs[k].Ix;
+                    if (!seen[s]) { seen[s] = true; stack.Push((s, 0)); }
+                }
+                else post.Add(x);
+            }
+        }
+        post.Reverse();
+        Rpo = post.ToArray();
+        for (int i = 0; i < Rpo.Length; i++) Order[Rpo[i]] = i;
+        if (Rpo.Length == 0) return;
+        Idom[Rpo[0]] = Rpo[0];
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            for (int i = 1; i < Rpo.Length; i++)
+            {
+                int x = Rpo[i], nd = -1;
+                foreach (int p in new FBlock(b, x).Preds.Ixs)
+                {
+                    if (Idom[p] < 0) continue;
+                    nd = nd < 0 ? p : Intersect(p, nd);
+                }
+                if (nd >= 0 && Idom[x] != nd) { Idom[x] = nd; changed = true; }
+            }
+        }
+    }
+
+    int Intersect(int a, int c)
+    {
+        while (a != c)
+        {
+            while (Order[a] > Order[c]) a = Idom[a];
+            while (Order[c] > Order[a]) c = Idom[c];
+        }
+        return a;
+    }
+
+    /// <summary>a dominates c (both reached).</summary>
+    public bool Dominates(FBlock a, FBlock c)
+    {
+        int x = c.Ix;
+        if (Order[x] < 0 || Order[a.Ix] < 0) return false;
+        for (; ; )
+        {
+            if (x == a.Ix) return true;
+            int d = Idom[x];
+            if (d == x) return false;
+            x = d;
+        }
+    }
+}

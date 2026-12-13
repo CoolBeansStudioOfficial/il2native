@@ -65,11 +65,18 @@ static class HashSeq
     /// IL/Lower/Phases.cs); the old position, for Restore.</summary>
     public static int Seed(int seed) { int old = t_next; t_next = seed; return old; }
     public static void Restore(int old) => t_next = old;
+    /// <summary>The thread's position (a flat body's HashBase: Flat.cs).</summary>
+    public static int Peek() => t_next;
+    /// <summary>The hash the sequence gives at position <paramref name="at"/> (the next after <paramref name="at"/> - 1).</summary>
+    public static int At(int at) => unchecked(at * -1640531535);
 }
 
 public sealed class Node
 {
-    readonly int _hash = HashSeq.Next();
+    readonly int _hash;
+    public Node() { _hash = HashSeq.Next(); }
+    /// <summary>(temporary, stages 3-4: FlatToNodes) a node with the hash its flat row's birth gives.</summary>
+    internal Node(int hash) { _hash = hash; }
     public override int GetHashCode() => _hash;
     public Opc Op;
     public VK Kind;
@@ -156,7 +163,10 @@ public sealed class Region
 
 public sealed class Block
 {
-    readonly int _hash = HashSeq.Next();
+    readonly int _hash;
+    public Block() { _hash = HashSeq.Next(); }
+    /// <summary>(temporary, stages 3-4: FlatToNodes) a block with the hash its flat row's birth gives.</summary>
+    internal Block(int hash) { _hash = hash; }
     public override int GetHashCode() => _hash;
     public int Id;
     public int ILStart;
