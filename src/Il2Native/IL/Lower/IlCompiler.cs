@@ -910,9 +910,13 @@ public sealed partial class IlCompiler
     internal void NoteTypeTest(TypeDesc t)
     {
         if (InJob) { Later(() => NoteTypeTest(t)); return; } // (at the join)
-        if (CanonActive && t is MetadataType { HasInstantiation: true } && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)) Reflectable(t);
+        if (CanonActive && TestedTypeReflectable(t)) Reflectable(t);
         else if (CanonActive) TypeId(t);
     }
+
+    /// <summary>A type a test names that, under shared code, is reflectable (NoteTypeTest; the engine's rule, GeneratorNeeds' TypeTest case):
+    /// an exact instance of a generic type, which a made instance may be.</summary>
+    internal static bool TestedTypeReflectable(TypeDesc t) => t is MetadataType { HasInstantiation: true } && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any);
 
     internal LowFunction CastFn(TypeDesc t)
     {

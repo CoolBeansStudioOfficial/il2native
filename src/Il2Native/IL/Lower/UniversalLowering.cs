@@ -819,7 +819,10 @@ sealed partial class FunctionLowering
         }
         if (owner == null)
         {
-            if (_univSlots.Count > 0) UniversalTrap("universal values outside universal code");
+            // (and a generic method over several arguments, one universal, of an owner with none (Unsafe.BitCast<U,short>, which universal code
+            // calls, Array.IndexOf<U>): no descriptor reaches it, so a universal value in it is outside universal code too)
+            if (_univSlots.Count > 0 || _body.Method.HasInstantiation && IlCompiler.AnyUniversalArgument(_body.Method) && UsesUniversalValues())
+                UniversalTrap("universal values outside universal code");
             return;
         }
         // (a generic method of a universal template over a type argument of its own: two universal levels, both __UniversalCanon here, which one

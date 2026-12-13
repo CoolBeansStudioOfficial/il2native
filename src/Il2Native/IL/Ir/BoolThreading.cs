@@ -53,18 +53,19 @@ static class BoolThreading
             var d = b.Succs[drop];
             int ix = d.Preds.IndexOf(b);
             if (ix < 0) continue;
-            d.Preds.RemoveAt(ix);
-            foreach (var ph in d.Phis) ph.A = ph.A.Where((_, i) => i != ix).ToArray();
+            DropPred(d, ix);
             b.Succs.RemoveAt(drop);
             term.Op = Opc.Br; term.A = [];
             b.NoBranchFact = true;
             folded = true;
         }
         if (!folded) return;
-        var heads = new HashSet<Block>(body.Blocks.Where(x => x.ILStart < 0));
+        var heads = new HashSet<Block>();
+        foreach (var x in body.Blocks) if (x.ILStart < 0) heads.Add(x);
         foreach (var r in body.Regions) heads.Add(r.Entry);
         var gone = new HashSet<Block>();
-        var work = new Stack<Block>(body.Blocks.Where(x => x.Preds.Count == 0 && !heads.Contains(x)));
+        var work = new Stack<Block>();
+        foreach (var x in body.Blocks) if (x.Preds.Count == 0 && !heads.Contains(x)) work.Push(x);
         while (work.Count > 0)
         {
             var x = work.Pop();
@@ -73,12 +74,23 @@ static class BoolThreading
             {
                 int ix = s.Preds.IndexOf(x);
                 if (ix < 0) continue;
-                s.Preds.RemoveAt(ix);
-                foreach (var ph in s.Phis) ph.A = ph.A.Where((_, i) => i != ix).ToArray();
+                DropPred(s, ix);
                 if (s.Preds.Count == 0 && !heads.Contains(s)) work.Push(s);
             }
         }
         body.Blocks.RemoveAll(gone.Contains);
+    }
+
+    /// <summary>A block's predecessor ix leaves it, and its phis' input from it.</summary>
+    static void DropPred(Block d, int ix)
+    {
+        d.Preds.RemoveAt(ix);
+        foreach (var ph in d.Phis)
+        {
+            var a = new Node[ph.A.Length - 1];
+            for (int i = 0, j = 0; i < ph.A.Length; i++) if (i != ix) a[j++] = ph.A[i];
+            ph.A = a;
+        }
     }
 
     static bool Thread(Body body, Block m, HashSet<Block> gone)

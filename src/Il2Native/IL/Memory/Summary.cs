@@ -439,8 +439,9 @@ public sealed class MethodSummary
                 into.Add(new(b, n, ReachKind.Construct, at));
                 break;
             case Opc.Box when n.X is TypeDesc bt:
-                // (a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only)
-                if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType) break;
+                // (a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only; of a struct over it
+                // (List<U>.Enumerator), a box of the made instance's boxed id: universal lowering's DynLayout.BoxValue for each Kinds.IsUniversal type)
+                if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType || Kinds.IsUniversal(bt)) break;
                 into.Add(new(b, n, ReachKind.Construct, bt.IsNullable ? bt.Instantiation[0] : bt));
                 break;
             case Opc.LdSFld or Opc.LdSFldA or Opc.StSFld when n.X is FieldDesc sf:
@@ -651,7 +652,9 @@ public sealed class MethodSummary
         if (n.A.Length == 0 || n.A[0].Op != Opc.LdStr || n.A[0].X is not string name || name.LastIndexOf('.') is not (> 0 and var dot)) return null;
         if (m.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(name[..dot]), System.Text.Encoding.UTF8.GetBytes(name[(dot + 1)..]), throwIfNotFound: false) is not MetadataType gd) return null;
         var args = Enumerable.Range(0, m.Instantiation.Length).Select(i => m.Instantiation[i]).ToArray();
-        if (m.GetName() == "NewOfNullableArg") { if (!args[0].IsNullable) return null; args = [args[0].Instantiation[0]]; }
+        // (over a universal argument, universal code makes the instance over T's exact type at run time, from the universal template of the
+        // definition (UniversalLowering.cs UniversalGenericsNew): that template's constructor, for NewOfNullableArg too)
+        if (m.GetName() == "NewOfNullableArg" && args[0] != m.Context.UniversalCanonType) { if (!args[0].IsNullable) return null; args = [args[0].Instantiation[0]]; }
         if (args.Length != gd.Instantiation.Length) return null;
         try { return ((DefType)gd.MakeInstantiatedType(args)).GetDefaultConstructor(); }
         catch (Exception) { return null; }

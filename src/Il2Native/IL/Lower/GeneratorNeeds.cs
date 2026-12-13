@@ -101,6 +101,8 @@ public sealed partial class IlCompiler
                 TypeWithIdNeeds(t, sink);
                 // (RequestDynamicCastables: an interface a test or a cast names has its id and name once a dynamic cast can ask of it)
                 if (t.IsInterface) sink.Conditional(new KeyNode(DynamicCastsKey), RecordNode(t), "a dynamic cast's interface");
+                // (NoteTypeTest: under shared code, an exact generic instance a test names is reflectable)
+                if (TestedTypeReflectable(t)) sink.Conditional(CanonNode, RecordNode(t), "a generic instance a test names, under shared code");
                 break;
             case GeneratedNode { Kind: GenKind.TypeObject, Key: TypeDesc t }: TypeObjectNeeds(t, facts, sink); break;
             case GeneratedNode { Kind: var k, Key: var key }: GeneratedNeeds(k, key, facts, sink); break;
@@ -152,7 +154,9 @@ public sealed partial class IlCompiler
                     sink.Add(new Cell('x', new CanonSupertypes(cb)), (t, (TypeDesc)bi));
     }
 
-    static readonly string[] s_univTemplateHelpers = ["ReleaseFields", "InstanceSize", "RetainFields", "StaticAddress", "DescOf", "FieldAddress", "CtxLayout", "ArenaVisitFields", "ArenaIsSlotField", "ArenaClearFields"];
+    static readonly string[] s_univTemplateHelpers = ["ReleaseFields", "InstanceSize", "RetainFields", "StaticAddress", "DescOf", "FieldAddress", "CtxLayout", "ArenaVisitFields", "ArenaIsSlotField", "ArenaClearFields",
+        // (universal code's Generics.New: the instance over T's exact type, UniversalLowering.cs UniversalGenericsNew)
+        "MadeInstanceFor"];
 
     /// <summary>A universal template that joins the program (UniversalLowering.cs NoteUniversalTemplate, at its type id; its code's lowering):
     /// the layout run time its objects, statics, fields and arenas call (DynLayout), its object constructed, its records, and the universal array
@@ -184,6 +188,13 @@ public sealed partial class IlCompiler
         // (RequestMemberRecords: an instance of a generic definition the project keeps (KeptTypes' definitions) keeps its members)
         if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } ki && !ki.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && KeptDefinition(ki))
             KeptNeeds(ki, "a kept definition's instance", sink);
+        // (RequestDynTypes: a shared generic struct with an id (a test of it, its record) is reflectable, with its definition, once shared code
+        // serves made instances: a made instance's record finds its template among them. Constructed, Instantiation.cs declares it.)
+        if (IlContext.IsCanonStruct(t))
+        {
+            sink.Conditional(CanonNode, RecordNode(t), "a shared struct with an id");
+            sink.Conditional(CanonNode, RecordNode(t.GetTypeDefinition()), "a shared struct with an id");
+        }
     }
 
     /// <summary>The rules of a type the program has the Type object of (ReflectionSource's TypeObject node).</summary>

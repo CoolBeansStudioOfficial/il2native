@@ -841,6 +841,29 @@ public sealed partial class IlCompiler
         // the resolution's unnamed sinks): each such name is reflected, so the engine marks its bodies and thunks as any named query's)
         if (LiteralNames(scanFlow.UnknownUnnamedSinks) is { } scanLiteral)
         {
+            // (the definitions of the framework instances the program has, whose records lowering lists for the runtime binder (MemberRecords.cs
+            // RequestMemberRecords: the members a literal names, and those a query that names a member or asks for constructors reaches, UnknownReaches):
+            // records alone, Reflection.cs Reflect's definition case)
+            var defs = new SortedDictionary<string, MetadataType>(StringComparer.Ordinal);
+            foreach (var tl in new[] { constructed, typeObjects })
+            foreach (var t in tl)
+                if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gm && IsFrameworkModule(gm) && gm.GetTypeDefinition() is MetadataType gd) defs[gd.ToString()!] = gd;
+            var reaching = new List<(QKind Kind, int Scope, int Arity, string? Name)>();
+            foreach (var q in scanQueries.Distinct())
+                if (q.Target == null && q.Kind != QKind.Array && (q.Name != null || q.Kind == QKind.Ctor)) reaching.Add((q.Kind, q.Scope, q.Arity, q.Name));
+            foreach (var rn in live.OfType<ReflectedNode>())
+                if ((rn.Members & ReflectionSource.AnyType) != 0)
+                {
+                    var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
+                    if (kind != QKind.Array && (rn.Name != null || kind == QKind.Ctor)) reaching.Add((kind, scope, arity, rn.Name));
+                }
+            foreach (var gd in defs.Values)
+            {
+                Add(new GeneratedNode(GenKind.ReflectionRecord, gd), "at the fixed point: a framework instance's definition");
+                foreach (var (kind, scope, arity, name) in reaching)
+                    if (UnknownReaches(gd, new MemberQuery(null, kind, name, scope, arity)))
+                        Add(new ReflectedNode(gd, ReflectionSource.Members(kind, scope, arity) | ReflectionSource.FromAny, name), "at the fixed point: a query on a framework instance's definition");
+            }
             var unnamed = new List<(QKind Kind, int Scope, int Arity, int Members)>();
             foreach (var q in scanQueries.Distinct())
                 if (q.Target == null && q.Name == null && q.Kind is not (QKind.Ctor or QKind.Array)) unnamed.Add((q.Kind, q.Scope, q.Arity, ReflectionSource.Members(q.Kind, q.Scope, q.Arity)));
@@ -854,9 +877,10 @@ public sealed partial class IlCompiler
             {
                 var targets = new HashSet<TypeDesc>(constructed);
                 targets.UnionWith(typeObjects);
+                targets.UnionWith(defs.Values);
                 foreach (var t in targets.OrderBy(t => t.ToString(), StringComparer.Ordinal))
                 {
-                    if (t is not MetadataType mt || mt.IsGenericDefinition || mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || !NotCanon(mt)) continue;
+                    if (t is not MetadataType mt || !defs.ContainsKey(mt.ToString()!) && (mt.IsGenericDefinition || mt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(mt)) continue;
                     foreach (var (kind, scope, arity, members) in unnamed)
                     {
                         if (!LiteralQuery(new MemberQuery(null, kind, null, scope, arity), mt)) continue;

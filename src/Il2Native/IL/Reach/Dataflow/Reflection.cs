@@ -514,7 +514,9 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             return;
         }
         var type = r.Type;
-        if (type.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
+        // (a generic definition: its record only, which lowering lists for the framework instances' definitions (MemberRecords.cs
+        // RequestMemberRecords, the runtime binder's lookups): its members' entries, with no thunks and no bodies (Reflect's definition case))
+        if (type.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !(type.IsGenericDefinition && type is MetadataType)) return;
         int matched = 0;
         Reflect(r, type, kind, scope, arity, sink, ref matched);
         if ((r.Members & FromAny) == 0 || matched > 0) sink.Static(new GeneratedNode(GenKind.ReflectionRecord, type), "reflected");
@@ -527,7 +529,9 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             if (type.IsEnum) { sink.Static(new ConstructedNode(type.MakeArrayType()), "Enum.GetValues"); matched++; }
             return;
         }
-        if (type is not MetadataType mt || type.IsGenericDefinition) return;
+        if (type is not MetadataType mt) return;
+        // (a generic definition's record lists entries alone: their types and attributes, RecordedMemberNeeds; nothing of it runs)
+        bool def = type.IsGenericDefinition;
         bool Named(string name) => r.Name == null || string.Equals(r.Name, name, (scope & IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         bool InScope(bool isStatic, bool isPublic) => ((isStatic ? Static : Instance) & scope) != 0 && ((isPublic ? Public : NonPublic) & scope) != 0;
         bool want(QKind k) => kind == k || kind == QKind.Member;
@@ -536,8 +540,10 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             foreach (var c in mt.GetMethods())
                 if (c.IsConstructor && !c.Signature.IsStatic && InScope(false, IsPublic(c)) && (arity < 0 || c.Signature.Length == arity) && (r.Name == null || r.Name == ".ctor" || kind == QKind.Member && Named(".ctor")))
                 {
+                    matched++;
+                    if (def) { _host.RecordedMemberNeeds(c, sink); continue; }
                     if (!mt.IsAbstract && !mt.IsInterface) sink.Static(new ConstructedNode(mt), "reflected constructor");
-                    Invocable(c, "reflected constructor", sink); matched++;
+                    Invocable(c, "reflected constructor", sink);
                 }
         // (the members of the type and of its bases: more than BindingFlags gives without FlattenHierarchy, never fewer)
         for (var b = mt; b != null; b = b.BaseType as MetadataType)
@@ -548,6 +554,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                     if (m.IsConstructor || m.IsStaticConstructor || !Named(m.GetName()) || !InScope(m.Signature.IsStatic, IsPublic(m))) continue;
                     matched++;
                     _host.RecordedMemberNeeds(m, sink);
+                    if (def) continue;
                     if (m.IsGenericMethodDefinition) { sink.Add(ReflectedGenericMethods, m); continue; }
                     Invocable(m, "reflected method", sink);
                 }
@@ -556,6 +563,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 {
                     if (!Named(fd.GetName()) || !InScope(fd.IsStatic, IsPublic(fd))) continue;
                     _host.RecordedMemberNeeds(fd, sink);
+                    if (def) { matched++; continue; }
                     // (the record's get and set thunk, which lowering makes once FieldInfo's GetValue or SetValue is reached: marked with them)
                     if (_host.ReflectionThunkOf(fd) is { } fthunk) foreach (var fi in FieldInvokers()) sink.Conditional(fi, new MethodNode(fthunk), "reflected field (its thunk)");
                     if (fd.IsLiteral) continue;
@@ -576,8 +584,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                     var get = acc.Getter.IsNil ? null : Accessor(b, pe, acc.Getter);
                     var set = acc.Setter.IsNil ? null : Accessor(b, pe, acc.Setter);
                     if (!(get != null && InScope(get.Signature.IsStatic, IsPublic(get)) || set != null && InScope(set.Signature.IsStatic, IsPublic(set)))) continue;
-                    if (get != null) { Invocable(get, "reflected property", sink); matched++; }
-                    if (set != null) { Invocable(set, "reflected property", sink); matched++; }
+                    if (get != null) { if (def) _host.RecordedMemberNeeds(get, sink); else Invocable(get, "reflected property", sink); matched++; }
+                    if (set != null) { if (def) _host.RecordedMemberNeeds(set, sink); else Invocable(set, "reflected property", sink); matched++; }
                 }
             }
             if (want(QKind.Event) && b.GetTypeDefinition() is EcmaType ee)
@@ -589,13 +597,13 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                     if (!Named(md.GetString(ev.Name))) continue;
                     var acc = ev.GetAccessors();
                     foreach (var ah in new[] { acc.Adder, acc.Remover, acc.Raiser })
-                        if (!ah.IsNil && Accessor(b, ee, ah) is { } am && InScope(am.Signature.IsStatic, IsPublic(am))) { Invocable(am, "reflected event", sink); matched++; }
+                        if (!ah.IsNil && Accessor(b, ee, ah) is { } am && InScope(am.Signature.IsStatic, IsPublic(am))) { if (def) _host.RecordedMemberNeeds(am, sink); else Invocable(am, "reflected event", sink); matched++; }
                 }
             }
             if (want(QKind.Nested) && b == mt)
                 foreach (var nt in mt.GetNestedTypes())
                     // (GetNestedType hands out the nested type's Type object: Activator and GetUninitializedObject can be asked for it)
-                    if (!nt.IsGenericDefinition && Named(nt.GetName())) { TypeObject(nt, "reflected nested type", sink); matched++; }
+                    if (!def && !nt.IsGenericDefinition && Named(nt.GetName())) { TypeObject(nt, "reflected nested type", sink); matched++; }
         }
     }
 
