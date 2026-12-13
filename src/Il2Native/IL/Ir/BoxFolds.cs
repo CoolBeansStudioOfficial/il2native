@@ -38,16 +38,16 @@ public sealed partial class Importer
 
     sealed partial class BlockImporter
     {
-        static bool IsNonNullBox(Node n) => n.Op == Opc.Box && n.X is TypeDesc t && BoxNeverNull(t);
+        static bool IsNonNullBox(FNode n) => n.Op == Opc.Box && n.X is TypeDesc t && BoxNeverNull(t);
 
-        /// <summary>unbox.any T of a box of T: the boxed value (null: no fold).</summary>
-        Node? UnboxOfBox(Node o, TypeDesc t)
+        /// <summary>unbox.any T of a box of T: the boxed value (none: no fold).</summary>
+        FNode UnboxOfBox(FNode o, TypeDesc t)
         {
-            if (o.Op != Opc.Box || o.X is not TypeDesc bt) return null;
-            if (bt != t) return null;
+            if (o.Op != Opc.Box || o.X is not TypeDesc bt) return default;
+            if (bt != t) return default;
             // (the box seen by nothing else: no one can have changed what is in it, through an interface call on it,
             // since it was made. A box stored in a local and unboxed later is a box, NetWasm's fixture-rtti cases)
-            if (!Unused(o)) return null;
+            if (!Unused(o)) return default;
             var v = o.A[0];
             if (bt != t) v = AddOfType(Opc.LdFld, t, v).WithX(((DefType)bt).GetField("value"u8));
             DropFolded(o);
@@ -55,11 +55,11 @@ public sealed partial class Importer
         }
 
         /// <summary>isinst T or castclass T of a box of T: the box (it is a T).</summary>
-        static bool CastOfBox(Node o, TypeDesc t) => o.Op == Opc.Box && o.X == t && !t.IsNullable;
+        static bool CastOfBox(FNode o, TypeDesc t) => o.Op == Opc.Box && o.X == t && !t.IsNullable;
 
         /// <summary>isinst or castclass of a box of T to another type t: whether a T converts to t (an interface it
         /// implements, object, ValueType), null when that is not known here.</summary>
-        bool? BoxCastKnown(Node o, TypeDesc t)
+        bool? BoxCastKnown(FNode o, TypeDesc t)
         {
             // (the whole program's facts proved the cast: ImportFacts.Casts, the dataflow engine's)
             if (I._facts is { Casts.Count: > 0 } cf && cf.Casts.Contains(_at)) { System.Threading.Interlocked.Increment(ref CastsByFacts); return true; }
@@ -72,14 +72,14 @@ public sealed partial class Importer
         internal static int CastsByFacts;
 
         /// <summary>A box that is never null compared with null (ceq, cgt.un, and the branches on it): a constant.</summary>
-        Node? CompareBoxWithNull(CmpOp op, Node a, Node b)
+        FNode CompareBoxWithNull(CmpOp op, FNode a, FNode b)
         {
-            if (op is not (CmpOp.Eq or CmpOp.Ne or CmpOp.GtUn or CmpOp.LtUn)) return null;
-            Node box;
+            if (op is not (CmpOp.Eq or CmpOp.Ne or CmpOp.GtUn or CmpOp.LtUn)) return default;
+            FNode box;
             bool nonNullFirst;
             if (IsNonNullBox(a) && b.Op == Opc.LdNull) { box = a; nonNullFirst = true; }
             else if (a.Op == Opc.LdNull && IsNonNullBox(b)) { box = b; nonNullFirst = false; }
-            else return null;
+            else return default;
             // (box != null, box >un null, null <un box: true; box == null, and the other orders: false)
             bool r = op switch
             {

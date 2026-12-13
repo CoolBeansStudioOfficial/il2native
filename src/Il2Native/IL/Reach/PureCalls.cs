@@ -166,7 +166,7 @@ public sealed class PureCalls
             if (il != null && il.GetILBytes().Length <= MaxIL && il.GetExceptionRegions().Length == 0)
             {
                 if (m != em) il = new InstantiatedMethodIL(m, il);
-                try { b = RawBodies != null ? RawBodies(m) : Importer.Import(m, il); }
+                try { b = RawBodies != null ? RawBodies(m) : Importer.ImportNodes(m, il); }
                 catch (Exception e) when (e is NotSupportedException or InvalidProgramException or TypeSystemException) { b = null; }
             }
         }

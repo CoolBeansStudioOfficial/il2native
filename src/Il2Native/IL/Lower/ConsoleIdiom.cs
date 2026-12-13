@@ -57,7 +57,7 @@ public static class ConsoleIdiom
     /// <summary>Rewrites the encoder calls of the shape in the body, when the facts prove the encoder is the UTF-8 one.</summary>
     /// <summary>The idioms over a body: the fact-free one (TypeNameIdiom) always (the kept raw body's: facts null), and the three
     /// fact-guarded rules where SiteRule holds (the specialised import's, after the freeze).</summary>
-    public static void Apply(Body body, RoundFacts? facts)
+    public static void Apply(FBody body, RoundFacts? facts)
     {
         TypeNameIdiom.Apply(body);
         if (facts == null) return;
@@ -69,7 +69,7 @@ public static class ConsoleIdiom
                 {
                     // (the console's text rule: the call is the constant true)
                     n.Op = Opc.Const; n.Kind = VK.I32; n.SType = StackType.Int32; n.Type = body.Method.Context.GetWellKnownType(WellKnownType.Int32);
-                    n.A = []; n.X = null; n.I = 1; n.Sub = 0; n.Ovf = false;
+                    n.A.Clear(); n.X = null; n.I = 1; n.Sub = 0; n.Ovf = false;
                     TextApplied = true;
                     continue;
                 }
@@ -86,7 +86,7 @@ public static class ConsoleIdiom
     /// rule (ProgramFacts.Call: the helper's return, or the constant 1, so branches fold in the same solve), and the evaluation
     /// declares the helper in place of the call (Reach/Dataflow/Skeleton.cs). Its guards read only global cells, through the view
     /// (each read the node's in the engine), and only go from proven to not proven as the facts descend.</summary>
-    internal static (MethodDesc? Helper, bool One)? SiteRule(Node n, RoundFacts facts)
+    internal static (MethodDesc? Helper, bool One)? SiteRule<T>(T n, RoundFacts facts) where T : IIrNode<T>
     {
         if (n.Op != Opc.Call || n.X is not MethodDesc m || m.GetName() is not ("PlainUtf8" or "GetBytes" or "GetCharCountCommon" or "GetCharsCommon")) return null;
         var ctx = m.Context;

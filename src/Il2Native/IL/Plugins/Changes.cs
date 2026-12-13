@@ -50,7 +50,7 @@ public sealed partial class PluginContext
         var sig = hook.Signature;
         var args = sig.Length switch
         {
-            0 => Array.Empty<Func<Node, Body, Node?>>(),
+            0 => Array.Empty<Func<FNode, FBody, FNode>>(),
             1 when Is(sig[0], WellKnownType.Int32) => [HookArgs.Int(tag, Int32)],
             _ => throw new ArgumentException($"a statement hook takes () or (int tag): {hook}"),
         };
@@ -71,10 +71,10 @@ public sealed partial class PluginContext
         CheckHook(hook); CheckSite(m, write);
         if (write.Op is not (Opc.StFld or Opc.StSFld)) throw new ArgumentException($"{write.Op} is not a field's write");
         var sig = hook.Signature;
-        Func<Node, Body, Node?> recv = write.Op == Opc.StFld ? HookArgs.Path((n, _) => n.A[0], Object) : HookArgs.Null(Object);
+        Func<FNode, FBody, FNode> recv = write.Op == Opc.StFld ? HookArgs.Path((n, _) => n.A[0], Object) : HookArgs.Null(Object);
         var args = sig.Length switch
         {
-            0 => Array.Empty<Func<Node, Body, Node?>>(),
+            0 => Array.Empty<Func<FNode, FBody, FNode>>(),
             1 when Is(sig[0], WellKnownType.Int32) => [HookArgs.Int(tag, Int32)],
             1 when sig[0].IsObject => [recv],
             2 when sig[0].IsObject && Is(sig[1], WellKnownType.Int32) => [recv, HookArgs.Int(tag, Int32)],
@@ -97,8 +97,8 @@ public sealed partial class PluginContext
         CheckSite(m, op);
         var sig = hook.Signature;
         // (the receiver is found again in the body being compiled: the nodes of the analysis copy are not its nodes)
-        var recv = HookArgs.Path((at, body) => ResolveCollection(HookArgs.DefUseOf(body), at.A[0]) is { } r ? r.Receiver : null, Object);
-        var args = new List<Func<Node, Body, Node?>>();
+        var recv = HookArgs.Path((at, body) => ResolveCollection(HookArgs.DefUseOf(body), at.A[0]) is { } r ? r.Receiver : default, Object);
+        var args = new List<Func<FNode, FBody, FNode>>();
         if (sig.Length == 4)
         {
             if (!sig[0].IsObject || !Is(sig[2], WellKnownType.Boolean) || !Is(sig[3], WellKnownType.Int32)) throw new ArgumentException($"a keyed entry hook takes (object receiver, TKey key, bool keyed, int tag): {hook}");
@@ -127,16 +127,10 @@ public sealed partial class PluginContext
         _state.Add(m, new HookSpec(SiteKey.Of(BodyOf(m)!, op), HookKind.After, hook, args.ToArray()));
     }
 
-    Func<Node, Body, Node?> DefaultOf(TypeDesc t)
+    Func<FNode, FBody, FNode> DefaultOf(TypeDesc t)
     {
         var k = Kinds.Of(t);
-        return (at, body) =>
-        {
-            var c = new Node { Op = Opc.Const, Kind = k, SType = Kinds.StackOf(t), Type = t, Id = body.NextId(), ILOffset = -1, Block = at.Block };
-            var code = at.Block.Code;
-            code.Insert(code.FindLastIndex(x => x.Op == Opc.Arg) + 1, c);
-            return c;
-        };
+        return (at, body) => HookArgs.Pending(body, at, body.NewNode(Opc.Const, k, Kinds.StackOf(t), t));
     }
 
     /// <summary>The value of an operation goes through <paramref name="hook"/> each time it is computed: a static

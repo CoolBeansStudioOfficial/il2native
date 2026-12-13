@@ -10,6 +10,13 @@ namespace Il2Native.IL.Ir;
 /// counted from the body's HashBase), so what downstream keys by them iterates as before.</summary>
 public static class FlatToNodes
 {
+    /// <summary>The Node form of a flat body made by this thread's import (the hash sequence advanced past it), the flat body released.</summary>
+    public static Body Take(FBody f)
+    {
+        try { return ToBody(f, advance: true); }
+        finally { f.Release(); }
+    }
+
     /// <summary>The Node form of a flat body. <paramref name="advance"/>: the thread's hash sequence is left where the Node import would
     /// have left it (the import's own thread, in its seeded window).</summary>
     public static Body ToBody(FBody f, bool advance = false)
@@ -22,9 +29,13 @@ public static class FlatToNodes
         var blocks = new Block?[f.BlockCount];
         var regions = new Region?[f.RegionCount];
 
+        // (each block made, in the order made: those not in the body's list (a region's entry the import never filled) get their
+        // lists here, as the Node import's objects kept theirs)
+        var madeBlocks = new List<int>(f.BlockCount);
         Block BlockOf(FBlock b)
         {
             if (blocks[b.Ix] is { } x) return x;
+            madeBlocks.Add(b.Ix);
             x = blocks[b.Ix] = new Block(HashSeq.At(hb + b.Birth + 1)) { Id = b.Id, ILStart = b.ILStart, NoBranchFact = b.NoBranchFact };
             return x;
         }
@@ -43,24 +54,15 @@ public static class FlatToNodes
                 Ovf = n.Ovf, Unsigned = n.Unsigned, Volatile = n.Volatile, NonNullThis = n.NonNullThis, Id = n.Id, ILOffset = n.ILOffset, Inl = n.Inl,
             };
         }
+        var listed = new bool[f.BlockCount];
         foreach (var b in f.Blocks)
         {
+            listed[b.Ix] = true;
             BlockOf(b);
             foreach (var n in b.Phis) NodeOf(n);
             foreach (var n in b.Code) NodeOf(n);
         }
         foreach (var n in f.Args) NodeOf(n);
-        for (int j = 0; j < made.Count; j++)
-        {
-            int i = made[j];
-            var x = nodes[i]!;
-            var n = f.Node(i);
-            var a = n.A;
-            var args = a.Count == 0 ? [] : new Node[a.Count];
-            for (int k = 0; k < args.Length; k++) args[k] = NodeOf(a[k])!;
-            x.A = args;
-            if (n.HasBlock) x.Block = BlockOf(n.Block);
-        }
 
         foreach (var r in f.Regions) body.Regions.Add(RegionOf(r)!);
         for (int i = 0; i < f.RegionCount; i++)
@@ -76,6 +78,31 @@ public static class FlatToNodes
             foreach (var b in r.Blocks) x.Blocks.Add(BlockOf(b));
         }
         body.Root = RegionOf(f.Root)!;
+
+        // (the nodes' operands and blocks, and the lists of the blocks outside the body's list, until nothing new is made)
+        for (int j = 0, k = 0; j < made.Count || k < madeBlocks.Count;)
+        {
+            if (j < made.Count)
+            {
+                int i = made[j++];
+                var x = nodes[i]!;
+                var n = f.Node(i);
+                var a = n.A;
+                var args = a.Count == 0 ? [] : new Node[a.Count];
+                for (int q = 0; q < args.Length; q++) args[q] = NodeOf(a[q])!;
+                x.A = args;
+                if (n.HasBlock) x.Block = BlockOf(n.Block);
+                continue;
+            }
+            int bi = madeBlocks[k++];
+            if (listed[bi]) continue;
+            var fb = f.Block(bi);
+            var xb = blocks[bi]!;
+            foreach (var n in fb.Phis) xb.Phis.Add(NodeOf(n)!);
+            foreach (var n in fb.Code) xb.Code.Add(NodeOf(n)!);
+            foreach (var s in fb.Succs) xb.Succs.Add(BlockOf(s));
+            foreach (var p in fb.Preds) xb.Preds.Add(BlockOf(p));
+        }
 
         foreach (var b in f.Blocks)
         {

@@ -27,11 +27,12 @@ public sealed partial class Importer
     {
         /// <summary>The base for an ldfld: a struct value just made for it, turned into the address it was read
         /// from; otherwise the value itself.</summary>
-        Node InPlace(Node o)
+        FNode InPlace(FNode o)
         {
             if (o.Kind != VK.Struct || o.Type == null || Kinds.Counted(o.Type)) return o;
-            if (o.Block != B || B.Code.Count == 0 || B.Code[^1] != o || S.Contains(o)) return o;
-            if (I._cur.TryGetValue(B, out var vars) && vars.ContainsValue(o)) return o;
+            var code = B.Code;
+            if (o.Block != B || code.Count == 0 || code[^1] != o || S.Contains(o)) return o;
+            if (I._cur[B.Ix] is { } vars && vars.ContainsValue(o.Ix)) return o;
             var byref = o.Type.MakeByRefType();
             switch (o.Op)
             {
@@ -40,7 +41,7 @@ public sealed partial class Importer
                 case Opc.LdElem: o.Op = Opc.LdElemA; o.Ovf = false; break;
                 case Opc.LdSFld: o.Op = Opc.LdSFldA; break;
                 case Opc.LdObj:
-                    B.Code.RemoveAt(B.Code.Count - 1);
+                    code.RemoveAt(code.Count - 1);
                     return o.A[0];
                 default: return o;
             }

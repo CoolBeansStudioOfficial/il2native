@@ -29,14 +29,17 @@ public sealed partial class PluginContext
 
     /// <summary>The field a collection operand is loaded from (ldfld or ldsfld right there, through casts), with the
     /// load's receiver (null for a static); null when it is not a field's.</summary>
-    public static (FieldDesc Field, Node Load, Node? Receiver)? CollectionField(Node collection)
+    public static (FieldDesc Field, Node Load, Node? Receiver)? CollectionField(Node collection) => CollectionFieldOf(collection);
+
+    /// <summary>CollectionField over either form (the plugins' Node bodies, the flat body a hook's argument is found in: Rewrite.cs).</summary>
+    static (FieldDesc Field, T Load, T? Receiver)? CollectionFieldOf<T>(T collection) where T : IIrNode<T>
     {
         var n = collection;
-        while (n.Op is Opc.CastClass or Opc.Conv) n = n.A[0];
+        while (n.Op is Opc.CastClass or Opc.Conv) n = n.Arg(0);
         return n.Op switch
         {
-            Opc.LdFld when IsCollection(((FieldDesc)n.X!).FieldType) => ((FieldDesc)n.X!, n, n.A[0].Kind == VK.Ref ? n.A[0] : null),
-            Opc.LdSFld when IsCollection(((FieldDesc)n.X!).FieldType) => ((FieldDesc)n.X!, n, null),
+            Opc.LdFld when IsCollection(((FieldDesc)n.X!).FieldType) => ((FieldDesc)n.X!, n, n.Arg(0).Kind == VK.Ref ? n.Arg(0) : default),
+            Opc.LdSFld when IsCollection(((FieldDesc)n.X!).FieldType) => ((FieldDesc)n.X!, n, default),
             _ => null,
         };
     }
@@ -44,30 +47,31 @@ public sealed partial class PluginContext
     /// <summary>The field a collection operand comes from, also through the variables and phis the importer makes of
     /// a receiver kept across a compound assignment (<c>d[k] += 1</c>: the dictionary and the key are spilled to
     /// temporaries) when every store into them is a load of the same field. The receiver is then kept only when it is
-    /// an argument (it dominates every use).</summary>
-    internal static (FieldDesc Field, Node Load, Node? Receiver)? ResolveCollection(DefUse du, Node collection, int depth = 0)
+    /// an argument (it dominates every use). Over either form: the variables' stores and address-takings from <paramref name="du"/>.</summary>
+    internal static (FieldDesc Field, T Load, T? Receiver)? ResolveCollection<T>(ISlotUses<T> du, T collection, int depth = 0) where T : IIrNode<T>
     {
-        if (CollectionField(collection) is { } direct) return direct;
+        if (CollectionFieldOf(collection) is { } direct) return direct;
         var n = collection;
-        while (n.Op is Opc.CastClass or Opc.Conv) n = n.A[0];
+        while (n.Op is Opc.CastClass or Opc.Conv) n = n.Arg(0);
         if (depth > 8) return null;
-        IEnumerable<Node> sources;
+        List<T> sources = [];
         if (n.Op == Opc.VarLd)
         {
-            if (du.AddressesOf((int)n.I).Count > 0) return null;
-            sources = du.StoresOf((int)n.I).Select(s => s.A[0]);
+            if (du.AddressCount((int)n.I) > 0) return null;
+            foreach (var st in du.StoresOf((int)n.I)) sources.Add(st.Arg(0));
         }
-        else if (n.Op == Opc.Phi) sources = n.A;
+        else if (n.Op == Opc.Phi) for (int i = 0; i < n.ArgCount; i++) sources.Add(n.Arg(i));
         else return null;
-        (FieldDesc Field, Node Load, Node? Receiver)? found = null;
+        (FieldDesc Field, T Load, T? Receiver)? found = null;
+        var eq = EqualityComparer<T?>.Default;
         foreach (var src in sources)
         {
             if (ResolveCollection(du, src, depth + 1) is not { } r) return null;
             if (found == null) found = r;
             else if (found.Value.Field != r.Field) return null;
-            else if (found.Value.Receiver != r.Receiver) found = (r.Field, found.Value.Load, null);
+            else if (!eq.Equals(found.Value.Receiver, r.Receiver)) found = (r.Field, found.Value.Load, default);
         }
-        if (found is { Receiver: { } rc } f && rc.Op != Opc.Arg) found = (f.Field, f.Load, null);
+        if (found is { } f && f.Receiver is { } rc && !T.Nil(rc) && rc.Op != Opc.Arg) found = (f.Field, f.Load, default);
         return found;
     }
 

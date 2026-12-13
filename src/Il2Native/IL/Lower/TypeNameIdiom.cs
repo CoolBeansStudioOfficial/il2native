@@ -15,31 +15,34 @@ namespace Il2Native.IL.Lower;
 /// GetType().ToString().</summary>
 public static class TypeNameIdiom
 {
-    public static void Apply(Body body)
+    public static void Apply(FBody body)
     {
-        List<(Node Outer, Node Get, Block B)>? found = null;
+        List<(FNode Outer, FNode Get, FBlock B)>? found = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.A.Length == 1 && n.X is MethodDesc m && IsRuntimeTypeToString(m)
-                    && n.A[0] is { Op: Opc.Call, A.Length: 1 } g && g.X is MethodDesc gm && IsObjectGetType(gm) && Block(body, g) is { } gb)
+                if ((CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc m && Shape(n, m) is { IsNull: false } g && Block(body, g) is { IsNull: false } gb)
                     (found ??= []).Add((n, g, gb));
         if (found == null) return;
         var helper = Helper(body.Method.Context);
         if (helper == null) return;
-        var uses = new Dictionary<Node, int>();
-        foreach (var b in body.Blocks)
-        {
-            foreach (var p in b.Phis) foreach (var a in p.A) uses[a] = uses.GetValueOrDefault(a) + 1;
-            foreach (var n in b.Code) foreach (var a in n.A) uses[a] = uses.GetValueOrDefault(a) + 1;
-        }
+        var uses = body.Uses;
         foreach (var (outer, get, gb) in found)
         {
-            if (uses.GetValueOrDefault(get) != 1) continue;
+            if (uses.Count(get) != 1) continue;
             outer.X = helper;
-            outer.A = [get.A[0]];
+            outer.SetArgs(get.A[0]);
             outer.Ovf = false;
             gb.Code.Remove(get);
         }
+    }
+
+    /// <summary>The rule's shape over either form: <paramref name="n"/> a call of RuntimeType.ToString (<paramref name="target"/>, as
+    /// called or as the facts devirtualized it) whose one operand is a call of object.GetType(): that GetType call (none: not the shape).</summary>
+    static T? Shape<T>(T n, MethodDesc target) where T : IIrNode<T>
+    {
+        if (n.Op != Opc.Call || n.ArgCount != 1 || !IsRuntimeTypeToString(target)) return default;
+        var g = n.Arg(0);
+        return !T.Nil(g) && g.Op == Opc.Call && g.ArgCount == 1 && g.X is MethodDesc gm && IsObjectGetType(gm) ? g : default;
     }
 
     /// <summary>The helper the call <paramref name="n"/> of the body becomes when its target is <paramref name="target"/> (the facts'
@@ -47,8 +50,7 @@ public static class TypeNameIdiom
     /// what the scan declares is what the specialised body calls. Null: the call stays.</summary>
     public static MethodDesc? HelperFor(Body body, Node n, MethodDesc target)
     {
-        if (n.Op != Opc.Call || n.A.Length != 1 || !IsRuntimeTypeToString(target)) return null;
-        if (n.A[0] is not { Op: Opc.Call, A.Length: 1 } g || g.X is not MethodDesc gm || !IsObjectGetType(gm) || Block(body, g) == null) return null;
+        if (Shape(n, target) is not { } g || Block(body, g) == null) return null;
         int uses = 0;
         foreach (var b in body.Blocks)
         {
@@ -56,6 +58,12 @@ public static class TypeNameIdiom
             foreach (var x in b.Code) foreach (var a in x.A) if (a == g) uses++;
         }
         return uses == 1 ? Helper(body.Method.Context) : null;
+    }
+
+    static FBlock Block(FBody body, FNode n)
+    {
+        foreach (var b in body.Blocks) if (b.Code.Contains(n)) return b;
+        return default;
     }
 
     static Block? Block(Body body, Node n)

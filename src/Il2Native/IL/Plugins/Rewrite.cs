@@ -13,34 +13,43 @@ namespace Il2Native.IL.Plugins;
 /// the operations of that kind at that offset; an argument by its number.</summary>
 readonly record struct SiteKey(Opc Op, int ILOffset, int Ordinal)
 {
-    public static SiteKey Of(Body body, Node n)
+    /// <summary>The key of an operation of a body in the Node form (the plugins' view of a method).</summary>
+    public static SiteKey Of(Body body, Node n) => n.Op == Opc.Arg ? new SiteKey(Opc.Arg, -1, (int)n.I)
+        : Of(body.Nodes(), n) ?? throw new ArgumentException($"{n} is not an operation of {body.Method}");
+
+    /// <summary>The operation the key names in a body being imported (none: not there).</summary>
+    public FNode Find(FBody body)
     {
-        if (n.Op == Opc.Arg) return new SiteKey(Opc.Arg, -1, (int)n.I);
-        int k = 0;
-        foreach (var b in body.Blocks)
-            foreach (var x in b.Phis.Concat(b.Code))
-            {
-                if (x == n) return new SiteKey(n.Op, n.ILOffset, k);
-                if (x.Op == n.Op && x.ILOffset == n.ILOffset) k++;
-            }
-        throw new ArgumentException($"{n} is not an operation of {body.Method}");
+        if (Op == Opc.Arg) return Ordinal < body.Args.Count ? body.Args[Ordinal] : default;
+        return Find(body.Nodes());
     }
 
-    public Node? Find(Body body)
+    /// <summary>The key of n among the operations in order: its place among those of its kind at its offset (null: not among them).</summary>
+    static SiteKey? Of<T>(IEnumerable<T> nodes, T n) where T : IIrNode<T>
     {
-        if (Op == Opc.Arg) return Ordinal < body.Args.Length ? body.Args[Ordinal] : null;
         int k = 0;
-        foreach (var b in body.Blocks)
-            foreach (var x in b.Phis.Concat(b.Code))
-                if (x.Op == Op && x.ILOffset == ILOffset) { if (k == Ordinal) return x; k++; }
+        foreach (var x in nodes)
+        {
+            if (EqualityComparer<T>.Default.Equals(x, n)) return new SiteKey(n.Op, n.ILOffset, k);
+            if (x.Op == n.Op && x.ILOffset == n.ILOffset) k++;
+        }
         return null;
+    }
+
+    T? Find<T>(IEnumerable<T> nodes) where T : IIrNode<T>
+    {
+        int k = 0;
+        foreach (var x in nodes)
+            if (x.Op == Op && x.ILOffset == ILOffset) { if (k == Ordinal) return x; k++; }
+        return default;
     }
 }
 
 enum HookKind { Before, After, Value }
 
-/// <summary>One hook: at an operation, call <see cref="Hook"/> with these arguments (each built from the operation).</summary>
-sealed record HookSpec(SiteKey Site, HookKind Kind, MethodDesc Hook, Func<Node, Body, Node?>[] Args);
+/// <summary>One hook: at an operation, call <see cref="Hook"/> with these arguments (each built from the operation in the body being
+/// imported; none: no argument).</summary>
+sealed record HookSpec(SiteKey Site, HookKind Kind, MethodDesc Hook, Func<FNode, FBody, FNode>[] Args);
 
 /// <summary>What the plugins of one build registered (version 8): the hooks per method, the modules their generated
 /// sources became, the clones, the custom sections and the diagnostics. It is applied to every import of a method
@@ -72,18 +81,18 @@ public sealed class PluginState
 
     /// <summary>The method's body with its hooks: each a call node (no IL offset of its own), so every pass after it
     /// sees a call like any other. Several hooks at one operation run in the order they were added.</summary>
-    public Body Rewrite(MethodDesc m, Body body)
+    public FBody Rewrite(MethodDesc m, FBody body)
     {
         if (!_hooks.TryGetValue(m.GetTypicalMethodDefinition(), out var hooks)) return body;
         // (every site found first: the hooks added change the ordinals of none of the program's own operations, as
         // their offset is -1, but values intercepted are replaced in the operands)
         var at = hooks.Select(h => (h, n: h.Site.Find(body))).ToList();
-        var latest = new Dictionary<Node, Node>();
-        var lastArgHook = new Dictionary<Block, Node>();
-        var lastAfter = new Dictionary<Node, Node>();   // (hooks after one operation run in the order added)   // (hooks on arguments run in the order added, after the arguments)
+        var latest = new Dictionary<int, FNode>();
+        var lastArgHook = new Dictionary<int, FNode>();
+        var lastAfter = new Dictionary<int, FNode>();   // (hooks after one operation run in the order added)   // (hooks on arguments run in the order added, after the arguments)
         foreach (var (h, n) in at)
         {
-            if (n == null) continue;
+            if (n.IsNull) continue;
             switch (h.Kind)
             {
                 case HookKind.Before:
@@ -98,27 +107,26 @@ public sealed class PluginState
                     var call = Call(body, n.Block, h, n);
                     var code = n.Block.Code;
                     // (after the hooks already after it)
-                    int i = lastAfter.TryGetValue(n, out var prevAfter) ? code.IndexOf(prevAfter) + 1 : n.IsPhi ? 0 : code.IndexOf(n) + 1;
+                    int i = lastAfter.TryGetValue(n.Ix, out var prevAfter) ? code.IndexOf(prevAfter) + 1 : n.IsPhi ? 0 : code.IndexOf(n) + 1;
                     Place(code, i, call);
-                    lastAfter[n] = call;
+                    lastAfter[n.Ix] = call;
                     break;
                 }
                 case HookKind.Value:
                 {
                     // (a second hook on the same value takes the first one's result)
-                    var v = latest.GetValueOrDefault(n, n);
+                    var v = latest.GetValueOrDefault(n.Ix, n);
                     var call = Call(body, v.Block, h, v);
                     var code = v.Block.Code;
                     int i;
-                    if (v.Op == Opc.Arg) i = lastArgHook.TryGetValue(v.Block, out var prev) ? code.IndexOf(prev) + 1 : code.FindLastIndex(x => x.Op == Opc.Arg) + 1;
+                    if (v.Op == Opc.Arg) i = lastArgHook.TryGetValue(v.Block.Ix, out var prev) ? code.IndexOf(prev) + 1 : code.FindLastIndex(x => x.Op == Opc.Arg) + 1;
                     else if (v.IsPhi) i = code.FindLastIndex(x => x.Op == Opc.Const && x.ILOffset == -1) + 1;
                     else i = code.IndexOf(v) + 1;
                     Place(code, i, call);
-                    if (v.Op == Opc.Arg) lastArgHook[v.Block] = call;
-                    foreach (var b in body.Blocks)
-                        foreach (var x in b.Phis.Concat(b.Code))
-                            if (x != call) for (int k = 0; k < x.A.Length; k++) if (x.A[k] == v) x.A[k] = call;
-                    latest[n] = call;
+                    if (v.Op == Opc.Arg) lastArgHook[v.Block.Ix] = call;
+                    foreach (var x in body.Nodes())
+                        if (x != call) { var xa = x.A; for (int k = 0; k < xa.Count; k++) if (xa[k] == v) xa[k] = call; }
+                    latest[n.Ix] = call;
                     break;
                 }
             }
@@ -128,23 +136,21 @@ public sealed class PluginState
 
     /// <summary>Inserts a hook call at <paramref name="at"/>, or after the last of its operands made in the block
     /// (a constant is placed at the block's start, which can be after the place asked for).</summary>
-    static void Place(List<Node> code, int at, Node call)
+    static void Place(FList<FNode> code, int at, FNode call)
     {
         foreach (var a in call.A) if (a.Block == call.Block && code.IndexOf(a) is var k and >= 0 && k + 1 > at) at = k + 1;
         code.Insert(at, call);
     }
 
-    static Node Call(Body body, Block b, HookSpec h, Node at)
+    static FNode Call(FBody body, FBlock b, HookSpec h, FNode at)
     {
-        var args = new List<Node>();
-        foreach (var make in h.Args) if (make(at, body) is { } a) { a.Block ??= b; args.Add(a); }
+        var args = new List<FNode>();
+        foreach (var make in h.Args) { var a = make(at, body); if (a.IsNull) continue; if (!a.HasBlock) a.Block = b; args.Add(a); }
         // (an argument made here is an operation of its own, placed before the call)
         var rt = h.Hook.Signature.ReturnType;
-        var call = new Node
-        {
-            Op = Opc.Call, Kind = rt.IsVoid ? VK.Void : Kinds.Of(rt), SType = rt.IsVoid ? StackType.None : Kinds.StackOf(rt), Type = rt.IsVoid ? null : rt,
-            X = h.Hook, A = args.ToArray(), Sub = (byte)CallKind.Direct, Block = b, Id = body.NextId(), ILOffset = -1,
-        };
+        var call = body.NewNode(Opc.Call, rt.IsVoid ? VK.Void : Kinds.Of(rt), rt.IsVoid ? StackType.None : Kinds.StackOf(rt), rt.IsVoid ? null : rt, h.Hook, args.Count);
+        call.A.AddRange(args.ToArray());
+        call.Sub = (byte)CallKind.Direct; call.Block = b; call.Id = body.NextId(); call.ILOffset = -1;
         return call;
     }
 }
@@ -153,23 +159,23 @@ public sealed class PluginState
 /// by <see cref="Materialize"/>.</summary>
 static class HookArgs
 {
-    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Body, DefUse> s_defUse = new();
-    /// <summary>The def-use chains of a body being rewritten (kept while it is: the hooks added so far are not in them,
-    /// but none is a collection's load or a store).</summary>
-    public static DefUse DefUseOf(Body body) => s_defUse.GetValue(body, b => new DefUse(b));
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FBody, SlotUses> s_defUse = new();
+    /// <summary>The variables' stores and address-takings of a body being rewritten (kept while it is: the hooks added so far are not in
+    /// them, but none is a collection's load or a store).</summary>
+    public static SlotUses DefUseOf(FBody body) => s_defUse.GetValue(body, b => new SlotUses(b));
 
-    public static Func<Node, Body, Node?> Int(int v, TypeDesc int32) => (at, body) => Pending(body, at, new Node { Op = Opc.Const, Kind = VK.I32, SType = StackType.Int32, Type = int32, I = v });
-    public static Func<Node, Body, Node?> Bool(bool v, TypeDesc boolean) => (at, body) => Pending(body, at, new Node { Op = Opc.Const, Kind = VK.I32, SType = StackType.Int32, Type = boolean, I = v ? 1 : 0 });
-    public static Func<Node, Body, Node?> Null(TypeDesc obj) => (at, body) => Pending(body, at, new Node { Op = Opc.LdNull, Kind = VK.Ref, SType = StackType.ObjRef, Type = obj });
-    public static Func<Node, Body, Node?> Self() => (at, _) => at;
-    public static Func<Node, Body, Node?> Operand(int i) => (at, _) => at.A[i];
+    public static Func<FNode, FBody, FNode> Int(int v, TypeDesc int32) => (at, body) => Pending(body, at, body.NewNode(Opc.Const, VK.I32, StackType.Int32, int32).WithI(v));
+    public static Func<FNode, FBody, FNode> Bool(bool v, TypeDesc boolean) => (at, body) => Pending(body, at, body.NewNode(Opc.Const, VK.I32, StackType.Int32, boolean).WithI(v ? 1 : 0));
+    public static Func<FNode, FBody, FNode> Null(TypeDesc obj) => (at, body) => Pending(body, at, body.NewNode(Opc.LdNull, VK.Ref, StackType.ObjRef, obj));
+    public static Func<FNode, FBody, FNode> Self() => (at, _) => at;
+    public static Func<FNode, FBody, FNode> Operand(int i) => (at, _) => at.A[i];
     /// <summary>The operand that names the object a receiver comes from (a field's object), resolved at the site.</summary>
-    public static Func<Node, Body, Node?> Path(Func<Node, Body, Node?> find, TypeDesc obj) => (at, body) => find(at, body) is { Kind: VK.Ref } n ? n : Pending(body, at, new Node { Op = Opc.LdNull, Kind = VK.Ref, SType = StackType.ObjRef, Type = obj });
+    public static Func<FNode, FBody, FNode> Path(Func<FNode, FBody, FNode> find, TypeDesc obj) => (at, body) => find(at, body) is { IsNull: false, Kind: VK.Ref } n ? n : Pending(body, at, body.NewNode(Opc.LdNull, VK.Ref, StackType.ObjRef, obj));
 
     /// <summary>A constant for a hook call at <paramref name="at"/>: inserted in its block right before the call goes
     /// in (the call is inserted at or after the operation, the constant right before the operation's place... so it
     /// is put just before the operation itself when the hook runs before, else after it).</summary>
-    static Node Pending(Body body, Node at, Node c)
+    internal static FNode Pending(FBody body, FNode at, FNode c)
     {
         c.Id = body.NextId(); c.ILOffset = -1; c.Block = at.Block;
         // (placed at the block's start, after its phis and its arguments: a constant depends on nothing)
@@ -178,4 +184,24 @@ static class HookArgs
         code.Insert(i, c);
         return c;
     }
+}
+
+/// <summary>The stores (VarSt) and address-takings (LocA) of each variable of a flat body: what resolving a collection's receiver reads
+/// (PluginContext.ResolveCollection), as DefUse gives them in the Node form.</summary>
+sealed class SlotUses : ISlotUses<FNode>
+{
+    readonly Dictionary<long, List<FNode>> _stores = new();
+    readonly Dictionary<long, int> _addresses = new();
+
+    public SlotUses(FBody body)
+    {
+        foreach (var n in body.Nodes())
+        {
+            if (n.Op == Opc.VarSt) { if (!_stores.TryGetValue(n.I, out var l)) _stores[n.I] = l = []; l.Add(n); }
+            else if (n.Op == Opc.LocA) _addresses[n.I] = _addresses.GetValueOrDefault(n.I) + 1;
+        }
+    }
+
+    public int AddressCount(int variable) => _addresses.GetValueOrDefault(variable);
+    public IEnumerable<FNode> StoresOf(int variable) => _stores.TryGetValue(variable, out var l) ? l : [];
 }

@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
@@ -11,7 +12,8 @@ namespace Il2Native.IL.Ir;
 // the pointer read freed memory (the checked build's poison: every Console.WriteLine's pinned buffers).
 public sealed partial class Importer
 {
-    readonly System.Collections.Generic.Dictionary<int, int> _pinOf = new();
+    /// <summary>The hidden reference variable of each pinned local of an address (by IL variable; -1: none; null: no pinned local).</summary>
+    int[]? _pinOf;
 
     void PinSlots()
     {
@@ -22,21 +24,23 @@ public sealed partial class Importer
             var t = VarType(v);
             if (Kinds.Of(t) == VK.Ref)
             {
-                if (!_slotOf.ContainsKey(v)) { _slotOf[v] = _body.Vars.Count; _body.Vars.Add(new Var { Kind = VK.Ref, Type = t }); }
+                if (SlotOf(v) < 0) NewSlot(v, VK.Ref, t);
                 continue;
             }
-            _pinOf[v] = _body.Vars.Count;
-            _body.Vars.Add(new Var { Kind = VK.Ref, Type = _ctx.GetWellKnownType(WellKnownType.Object) });
+            if (_pinOf == null) { _pinOf = new int[_nArgs + _nLocals]; Array.Fill(_pinOf, -1); }
+            _pinOf[v] = _body.VarCount;
+            _body.NewVar(VK.Ref, _ctx.GetWellKnownType(WellKnownType.Object));
         }
     }
 
     sealed partial class BlockImporter
     {
         /// <summary>A store of val to the IL variable v: if v is a pinned local, its object is held (null: let go).</summary>
-        void Pin(int v, Node val)
+        void Pin(int v, FNode val)
         {
-            if (!I._pinOf.TryGetValue(v, out int slot)) return;
-            var root = Ownership.RootOf(val) ?? Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object));
+            if (I._pinOf is not { } pins || (uint)v >= (uint)pins.Length || pins[v] is not (>= 0 and var slot)) return;
+            var root = Ownership.RootOf(val);
+            if (root.IsNull) root = Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object));
             var n = Add(Opc.VarSt, VK.Void, StackType.None, null, root);
             n.I = slot;
         }

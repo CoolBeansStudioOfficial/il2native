@@ -45,7 +45,7 @@ public sealed partial class Importer
     }
 
     /// <summary>The format lowering's decision (BlockImporter.PlanFormat), for the engine's evaluation of a kept raw body.</summary>
-    internal static (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts)? PlanFormat(TypeSystemContext ctx, string fmt, IReadOnlyList<Node> args, Il2Native.IL.Reach.Val[]? known, bool optimistic)
+    internal static (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts)? PlanFormat<T>(TypeSystemContext ctx, string fmt, IReadOnlyList<T> args, Il2Native.IL.Reach.Val[]? known, bool optimistic) where T : IIrNode<T>
         => BlockImporter.PlanFormat(ctx, fmt, args, known, optimistic);
 
     /// <summary>An LdStr's I when its text is an IL literal (ldstr, or string.Empty): string.Intern's pool holds it
@@ -99,39 +99,50 @@ public sealed partial class Importer
     readonly MethodDesc _method;
     readonly MethodIL _il;
     readonly byte[] _code;
-    readonly Body _body = new();
+    readonly FBody _body;
     readonly TypeSystemContext _ctx;
     readonly int _nArgs, _nLocals;
     readonly TypeDesc[] _argTypes;
     readonly LocalVariableDefinition[] _locals;
-    readonly SortedDictionary<int, Block> _blockAt = new();
-    readonly Dictionary<Block, int> _blockEnd = new();
-    /// <summary>The IL variables (by number) that are VarLd/VarSt variables, with their variable index.</summary>
-    readonly Dictionary<int, int> _slotOf = new();
-    // SSA construction
-    readonly Dictionary<Block, Dictionary<int, Node>> _cur = new();
-    readonly Dictionary<Block, List<(int v, Node phi)>> _incomplete = new();
-    readonly HashSet<Block> _sealed = [], _filled = [];
-    readonly Dictionary<Block, List<(VK k, StackType s, TypeDesc? t)>> _entryStack = new();
-    readonly Dictionary<Block, int> _handlerOf = new();
-    Block _entry = null!;
+    /// <summary>The block that starts at each IL offset (by offset, the code's length included; -1: none).</summary>
+    int[] _blockAt = [];
+    /// <summary>Each block's IL end (by block index).</summary>
+    int[] _blockEnd = [];
+    /// <summary>The IL variables (by number) that are VarLd/VarSt variables, with their variable index (-1: none), and those variables in
+    /// the order they were given one.</summary>
+    int[] _slotOf = [];
+    readonly List<int> _slotVars = [];
+    // SSA construction, by block index: the values of the variables written in the block (variable to node index), the phis of a block
+    // not yet sealed, sealed and filled, the stack's shape at its entry, and whether it is a handler's (or a filter's) entry
+    Dictionary<int, int>?[] _cur = [];
+    List<(int v, int phi)>?[] _incomplete = [];
+    bool[] _sealed = [], _filled = [], _handlerEntry = [];
+    List<(VK k, StackType s, TypeDesc? t)>?[] _entryStack = [];
+    FBlock _entry;
 
     /// <summary>What a whole-program analysis proved about this method's code (ImportFacts.cs): branches that go one
     /// way, static calls with a known value. Null: none.</summary>
     readonly ImportFacts? _facts;
 
-    public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null)
+    /// <summary>The method's body from its IL, in the flat form (Core/Ir/Flat.cs): built in an arena of the thread; the caller converts
+    /// it (FlatToNodes) and releases it, or keeps it.</summary>
+    public static FBody Import(MethodDesc method, MethodIL il, ImportFacts? facts = null)
     {
         // (ME-D.1: the start-up trace's last mark, the first body read from IL, once per process)
         if (s_imported == 0 && System.Threading.Interlocked.Exchange(ref s_imported, 1) == 0) Il2Native.IL.Lower.PhaseLog.Startup("first import");
-        return new Importer(method, il, facts).Run();
+        var imp = new Importer(method, il, facts);
+        try { return imp.Run(); }
+        catch { imp._body.Release(); throw; }
     }
     static int s_imported;
+
+    /// <summary>(temporary, stages 3-4) The import in the Node form: the flat body converted at once (FlatToNodes), the thread's hash
+    /// sequence advanced as the Node import advanced it, the flat body released.</summary>
+    public static Body ImportNodes(MethodDesc method, MethodIL il, ImportFacts? facts = null) => FlatToNodes.Take(Import(method, il, facts));
 
     Importer(MethodDesc method, MethodIL il, ImportFacts? facts)
     {
         _method = method; _il = il; _code = il.GetILBytes(); _ctx = method.Context; _facts = facts;
-        _body.Method = method;
         var sig = method.Signature;
         bool hasThis = !sig.IsStatic;
         _nArgs = sig.Length + (hasThis ? 1 : 0);
@@ -140,13 +151,20 @@ public sealed partial class Importer
         for (int i = 0; i < sig.Length; i++) _argTypes[i + (hasThis ? 1 : 0)] = sig[i];
         _locals = il.GetLocals();
         _nLocals = _locals.Length;
+        _body = new FBody(method);
     }
 
     TypeDesc VarType(int v) => v < _nArgs ? _argTypes[v] : _locals[v - _nArgs].Type;
 
-    Node NewNode(Opc op, VK kind, Block b, params Node[] a) => new() { Op = op, Kind = kind, A = a, Block = b, Id = _body.NextId() };
+    FNode NewNode(Opc op, VK kind, FBlock b, params ReadOnlySpan<FNode> a)
+    {
+        var n = _body.NewNode(op, kind, StackType.None, argCap: a.Length);
+        n.Block = b; n.Id = _body.NextId();
+        if (a.Length > 0) n.A.AddRange(a);
+        return n;
+    }
 
-    Body Run()
+    FBody Run()
     {
         FindBlocks();
         BuildRegions();
@@ -154,11 +172,12 @@ public sealed partial class Importer
         LinkBlocks();
         Fill();
         RemoveTrivialPhis();
-        _body.Blocks.RemoveAll(b => !_filled.Contains(b));
+        _body.Blocks.RemoveAll(b => !_filled[b.Ix]);
         BoolThreading.Run(_body); // (a condition materialized as 0 or 1 and branched on, as a Debug build writes it: BoolThreading.cs)
         ForeachList.Run(_body); // (`foreach` over a List without its enumerator: ForeachList.cs)
         foreach (var b in _body.Blocks) b.Region.Blocks.Add(b);
-        for (int i = 0; i < _body.Blocks.Count; i++) _body.Blocks[i].Id = i;
+        var blocks = _body.Blocks;
+        for (int i = 0; i < blocks.Count; i++) { var bk = blocks[i]; bk.Id = i; }
         Il2Native.IL.Memory.Idioms.Apply(_body);
         return _body;
     }
@@ -169,14 +188,21 @@ public sealed partial class Importer
     static bool EndsBlock(ILOpcode op) => IsBranch(op) || op is ILOpcode.switch_ or ILOpcode.ret or ILOpcode.throw_ or ILOpcode.rethrow
         or ILOpcode.endfinally or ILOpcode.endfilter or ILOpcode.jmp;
 
-    Block BlockAt(int off)
+    FBlock BlockAt(int off)
     {
-        if (!_blockAt.TryGetValue(off, out var b)) { b = new Block { ILStart = off }; _blockAt[off] = b; }
-        return b;
+        if ((uint)off > (uint)_code.Length) throw new InvalidProgramException($"{_method}: a branch or region at {off:x} out of the method");
+        if (_blockAt[off] < 0) _blockAt[off] = _body.NewBlock(0, off, default).Ix;
+        return _body.Block(_blockAt[off]);
     }
+
+    /// <summary>The block that starts at an offset (KeyNotFoundException: none, as the offsets' map gave it).</summary>
+    FBlock At(int off) => (uint)off < (uint)_blockAt.Length && _blockAt[off] >= 0 ? _body.Block(_blockAt[off]) : throw new KeyNotFoundException($"{_method}: no block at {off:x}");
+    bool HasBlockAt(int off) => (uint)off < (uint)_blockAt.Length && _blockAt[off] >= 0;
 
     void FindBlocks()
     {
+        _blockAt = new int[_code.Length + 1];
+        Array.Fill(_blockAt, -1);
         BlockAt(0);
         foreach (var r in Regions())
         {
@@ -197,51 +223,66 @@ public sealed partial class Importer
             else rd.Skip(op);
             if (EndsBlock(op) && rd.HasNext) BlockAt(rd.Offset);
         }
-        _blockAt.Remove(_code.Length);
-        var starts = _blockAt.Keys.ToList();
-        for (int i = 0; i < starts.Count; i++) _blockEnd[_blockAt[starts[i]]] = i + 1 < starts.Count ? starts[i + 1] : _code.Length;
-        _entry = new Block { ILStart = -1 };
-        _body.Blocks.Add(_entry);
-        _body.Blocks.AddRange(_blockAt.Values);
+        // (a block at the code's end is made, and dropped: no code starts there)
+        _blockAt[_code.Length] = -1;
+        _entry = _body.NewBlock(0, -1, default);
+        int nb = _body.BlockCount;
+        _blockEnd = new int[nb];
+        _cur = new Dictionary<int, int>?[nb];
+        _incomplete = new List<(int, int)>?[nb];
+        _sealed = new bool[nb]; _filled = new bool[nb]; _handlerEntry = new bool[nb];
+        _entryStack = new List<(VK, StackType, TypeDesc?)>?[nb];
+        var blocks = _body.Blocks;
+        blocks.Add(_entry);
+        int last = -1;
+        for (int off = 0; off < _code.Length; off++)
+        {
+            if (_blockAt[off] < 0) continue;
+            if (last >= 0) _blockEnd[_blockAt[last]] = off;
+            last = off;
+            blocks.Add(_body.Block(_blockAt[off]));
+        }
+        if (last >= 0) _blockEnd[_blockAt[last]] = _code.Length;
     }
 
     // ---------------------------------------------------------------- regions
 
     void BuildRegions()
     {
-        _body.Root = new Region { Kind = RegionKind.Root, Start = 0, End = _code.Length };
-        var all = new List<Region>();
-        var tries = new Dictionary<(int, int), Region>();
+        var root = _body.NewRegion(RegionKind.Root);
+        root.Start = 0; root.End = _code.Length;
+        _body.Root = root;
+        var all = new List<FRegion>();
+        var tries = new Dictionary<(int, int), FRegion>();
         foreach (var c in Regions())
         {
             if (!tries.TryGetValue((c.TryOffset, c.TryLength), out var t))
             {
-                t = new Region { Kind = RegionKind.Try, Start = c.TryOffset, End = c.TryOffset + c.TryLength };
+                t = _body.NewRegion(RegionKind.Try);
+                t.Start = c.TryOffset; t.End = c.TryOffset + c.TryLength;
                 tries[(c.TryOffset, c.TryLength)] = t;
                 all.Add(t);
             }
-            var h = new Region
+            var h = _body.NewRegion(c.Kind switch
             {
-                Kind = c.Kind switch
-                {
-                    ILExceptionRegionKind.Catch => RegionKind.Catch, ILExceptionRegionKind.Filter => RegionKind.Catch,
-                    ILExceptionRegionKind.Finally => RegionKind.Finally, _ => RegionKind.Fault,
-                },
-                Start = c.HandlerOffset, End = c.HandlerOffset + c.HandlerLength, Try = t,
-            };
+                ILExceptionRegionKind.Catch => RegionKind.Catch, ILExceptionRegionKind.Filter => RegionKind.Catch,
+                ILExceptionRegionKind.Finally => RegionKind.Finally, _ => RegionKind.Fault,
+            });
+            h.Start = c.HandlerOffset; h.End = c.HandlerOffset + c.HandlerLength; h.Try = t;
             if (c.Kind == ILExceptionRegionKind.Catch) h.CatchType = (TypeDesc)_il.GetObject(c.ClassToken);
             t.Handlers.Add(h);
             all.Add(h);
             if (c.Kind == ILExceptionRegionKind.Filter)
             {
-                var f = new Region { Kind = RegionKind.Filter, Start = c.FilterOffset, End = c.HandlerOffset, Try = t };
+                var f = _body.NewRegion(RegionKind.Filter);
+                f.Start = c.FilterOffset; f.End = c.HandlerOffset; f.Try = t;
                 h.Filter = f;
                 all.Add(f);
             }
         }
         // nesting by containment: outer (earlier start, longer) first
         all.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : (b.End - b.Start).CompareTo(a.End - a.Start));
-        var stack = new List<Region> { _body.Root };
+        var stack = new List<FRegion> { root };
         foreach (var r in all)
         {
             while (!(stack[^1].Start <= r.Start && r.End <= stack[^1].End)) stack.RemoveAt(stack.Count - 1);
@@ -250,19 +291,20 @@ public sealed partial class Importer
             stack[^1].Children.Add(r);
             stack.Add(r);
         }
-        _body.Regions.Add(_body.Root);
-        _body.Regions.AddRange(all);
-        _entry.Region = _body.Root;
-        foreach (var b in _blockAt.Values) b.Region = Innermost(b.ILStart);
+        var regions = _body.Regions;
+        regions.Add(root);
+        foreach (var r in all) regions.Add(r);
+        _entry.Region = root;
+        foreach (var b in _body.Blocks) if (b != _entry) b.Region = Innermost(b.ILStart);
         foreach (var r in all)
         {
-            r.Entry = _blockAt[r.Start];
+            r.Entry = At(r.Start);
             if (r.Entry.Region != r && !r.Contains(r.Entry.Region)) throw new InvalidProgramException($"{_method}: region at {r.Start:x} has no entry");
         }
-        foreach (var r in all) if (r.IsHandler || r.Kind == RegionKind.Filter) _handlerOf[r.Entry] = 0;
+        foreach (var r in all) if (r.IsHandler || r.Kind == RegionKind.Filter) _handlerEntry[r.Entry.Ix] = true;
     }
 
-    Region Innermost(int off)
+    FRegion Innermost(int off)
     {
         var r = _body.Root;
         for (bool deeper = true; deeper;)
@@ -273,16 +315,28 @@ public sealed partial class Importer
         return r;
     }
 
+    /// <summary>A variable of the body for the IL variable v (the next index), recorded as its slot.</summary>
+    int NewSlot(int v, VK kind, TypeDesc t)
+    {
+        int si = _body.VarCount;
+        _body.NewVar(kind, t);
+        _slotOf[v] = si;
+        _slotVars.Add(v);
+        return si;
+    }
+
     /// <summary>The variables that cannot be SSA values: written inside a try body (an exception can leave it between
     /// any two of its instructions) or inside a finally, fault or filter (they run on paths SSA does not see).</summary>
     void FindSlots()
     {
+        _slotOf = new int[_nArgs + _nLocals];
+        Array.Fill(_slotOf, -1);
         // struct locals and arguments are variables (in the frame; an argument in the caller's copy)
         for (int v = 0; v < _nArgs + _nLocals; v++)
         {
             if (!Kinds.IsStruct(VarType(v))) continue;
-            _slotOf[v] = _body.Vars.Count;
-            _body.Vars.Add(new Var { Kind = VK.Struct, Type = VarType(v), InFrame = v >= _nArgs, ArgIndex = v < _nArgs ? v : -1 });
+            var x = _body.Var(NewSlot(v, VK.Struct, VarType(v)));
+            x.InFrame = v >= _nArgs; x.ArgIndex = v < _nArgs ? v : -1;
         }
         var rd = new ILReader(_code);
         while (rd.HasNext)
@@ -307,18 +361,15 @@ public sealed partial class Importer
             if (v < 0) continue;
             if (addr)
             {
-                if (!_slotOf.TryGetValue(v, out int si)) { _slotOf[v] = si = _body.Vars.Count; _body.Vars.Add(new Var { Kind = Kinds.Of(VarType(v)), Type = VarType(v) }); }
-                if (_body.Vars[si].ArgIndex < 0) _body.Vars[si].InFrame = true;
+                int si = SlotOf(v);
+                if (si < 0) si = NewSlot(v, Kinds.Of(VarType(v)), VarType(v));
+                if (_body.Var(si).ArgIndex < 0) _body.Var(si).InFrame = true;
                 continue;
             }
             bool protectedWrite = false;
-            for (var r = Innermost(at); r != null; r = r.Parent)
+            for (var r = Innermost(at); !r.IsNull; r = r.Parent)
                 if (r.Kind is RegionKind.Try or RegionKind.Finally or RegionKind.Fault or RegionKind.Filter) { protectedWrite = true; break; }
-            if (protectedWrite && !_slotOf.ContainsKey(v))
-            {
-                _slotOf[v] = _body.Vars.Count;
-                _body.Vars.Add(new Var { Kind = Kinds.Of(VarType(v)), Type = VarType(v) });
-            }
+            if (protectedWrite && SlotOf(v) < 0) NewSlot(v, Kinds.Of(VarType(v)), VarType(v));
         }
         // il-runtime: what a filter uses is in the frame (the filter runs as a function of its own: FilterSlots.cs)
         FilterSlots();
@@ -326,16 +377,22 @@ public sealed partial class Importer
         PinSlots();
     }
 
+    /// <summary>The variable index of IL variable v (-1: an SSA value). An index out of the IL's variables is the dictionary's miss
+    /// (KeyNotFoundException where it is read as a slot), as before.</summary>
+    int SlotOf(int v) => (uint)v < (uint)_slotOf.Length ? _slotOf[v] : -1;
+
     // ---------------------------------------------------------------- the control flow graph
 
     void LinkBlocks()
     {
-        void Edge(Block a, Block b) { a.Succs.Add(b); b.Preds.Add(a); }
-        Edge(_entry, _blockAt[0]);
-        foreach (var b in _blockAt.Values)
+        static void Edge(FBlock a, FBlock b) { a.Succs.Add(b); b.Preds.Add(a); }
+        Edge(_entry, At(0));
+        for (int off = 0; off < _code.Length; off++)
         {
+            if (_blockAt[off] < 0) continue;
+            var b = _body.Block(_blockAt[off]);
             var rd = new ILReader(_code, b.ILStart);
-            int end = _blockEnd[b];
+            int end = _blockEnd[b.Ix];
             ILOpcode last = ILOpcode.nop;
             int lastAt = b.ILStart;
             int prevAt = -1;
@@ -344,38 +401,38 @@ public sealed partial class Importer
             rd.ReadILOpcode();
             // (a conditional branch or switch the facts decided: only the way taken)
             if ((IsBranch(last) && last is not (ILOpcode.br or ILOpcode.br_s or ILOpcode.leave or ILOpcode.leave_s) || last == ILOpcode.switch_)
-                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && (to == ImportFacts.NoWay || _blockAt.ContainsKey(to)))
+                && _facts?.BranchTo.TryGetValue(b.ILStart, out int to) == true && (to == ImportFacts.NoWay || HasBlockAt(to)))
             {
                 // (ImportFacts.NoWay: neither way yet, the block ends in a trap)
-                if (to != ImportFacts.NoWay) Edge(b, _blockAt[to]);
+                if (to != ImportFacts.NoWay) Edge(b, At(to));
             }
             else if (IsBranch(last))
             {
-                var t = _blockAt[rd.ReadBranchDestination(last)];
+                var t = At(rd.ReadBranchDestination(last));
                 if (last is ILOpcode.br or ILOpcode.br_s or ILOpcode.leave or ILOpcode.leave_s) Edge(b, t);
                 else if (last is ILOpcode.brtrue or ILOpcode.brtrue_s or ILOpcode.brfalse or ILOpcode.brfalse_s && prevAt >= b.ILStart && ConstantCallAt(prevAt) is long c)
                 {
                     // a branch on a constant getter (IsSupported, IsHardwareAccelerated: CoreLib's substitutions): the
                     // other way is never compiled
                     bool taken = (c != 0) == (last is ILOpcode.brtrue or ILOpcode.brtrue_s);
-                    Edge(b, taken ? t : _blockAt[end]);
+                    Edge(b, taken ? t : At(end));
                 }
                 else if (last is ILOpcode.brtrue or ILOpcode.brtrue_s or ILOpcode.brfalse or ILOpcode.brfalse_s && prevAt >= b.ILStart && NonNullBoxAt(prevAt))
                     // a branch on the box of a value type that is not a Nullable: never null (BoxFolds.cs)
-                    Edge(b, last is ILOpcode.brtrue or ILOpcode.brtrue_s ? t : _blockAt[end]);
-                else { Edge(b, t); Edge(b, _blockAt[end]); }
+                    Edge(b, last is ILOpcode.brtrue or ILOpcode.brtrue_s ? t : At(end));
+                else { Edge(b, t); Edge(b, At(end)); }
             }
             else if (last == ILOpcode.switch_)
             {
                 uint n = rd.ReadILUInt32();
                 int baseOff = rd.Offset + (int)n * 4;
-                for (uint i = 0; i < n; i++) Edge(b, _blockAt[baseOff + (int)rd.ReadILUInt32()]);
-                Edge(b, _blockAt[end]);
+                for (uint i = 0; i < n; i++) Edge(b, At(baseOff + (int)rd.ReadILUInt32()));
+                Edge(b, At(end));
             }
             else if (!EndsBlock(last))
             {
                 if (end >= _code.Length) throw new InvalidProgramException($"{_method}: control falls off the end of the method");
-                Edge(b, _blockAt[end]);
+                Edge(b, At(end));
             }
         }
     }
@@ -473,30 +530,31 @@ public sealed partial class Importer
     }
 
     /// <summary>Reverse postorder over the flow edges, with each handler entered from its try's entry.</summary>
-    List<Block> Order()
+    List<FBlock> Order()
     {
-        var handlerEdges = new Dictionary<Block, List<Block>>();
+        var handlerEdges = new List<FBlock>?[_body.BlockCount];
         foreach (var r in _body.Regions)
         {
             if (!(r.IsHandler || r.Kind == RegionKind.Filter)) continue;
-            var from = r.Try!.Entry;
-            if (!handlerEdges.TryGetValue(from, out var l)) handlerEdges[from] = l = [];
-            l.Add(r.Kind == RegionKind.Catch && r.Filter != null ? r.Filter.Entry : r.Entry);
-            if (r.Filter != null) l.Add(r.Entry);
+            var from = r.Try.Entry;
+            var l = handlerEdges[from.Ix] ??= [];
+            l.Add(r.Kind == RegionKind.Catch && !r.Filter.IsNull ? r.Filter.Entry : r.Entry);
+            if (!r.Filter.IsNull) l.Add(r.Entry);
         }
-        var seen = new HashSet<Block>();
-        var post = new List<Block>();
-        var stack = new Stack<(Block b, int i)>();
-        stack.Push((_entry, 0)); seen.Add(_entry);
+        var seen = new bool[_body.BlockCount];
+        var post = new List<FBlock>();
+        var stack = new Stack<(FBlock b, int i)>();
+        stack.Push((_entry, 0)); seen[_entry.Ix] = true;
         while (stack.Count > 0)
         {
             var (b, i) = stack.Pop();
-            var next = b.Succs.Concat(handlerEdges.GetValueOrDefault(b) ?? []).ToList();
-            if (i < next.Count)
+            var succs = b.Succs;
+            int ns = succs.Count, nh = handlerEdges[b.Ix]?.Count ?? 0;
+            if (i < ns + nh)
             {
                 stack.Push((b, i + 1));
-                var s = next[i];
-                if (seen.Add(s)) stack.Push((s, 0));
+                var s = i < ns ? succs[i] : handlerEdges[b.Ix]![i - ns];
+                if (!seen[s.Ix]) { seen[s.Ix] = true; stack.Push((s, 0)); }
             }
             else post.Add(b);
         }
@@ -508,40 +566,40 @@ public sealed partial class Importer
 
     int StackVar(int i) => _nArgs + _nLocals + i;
 
-    VK KindOfVar(int v, Block b, out StackType st, out TypeDesc? t)
+    VK KindOfVar(int v, FBlock b, out StackType st, out TypeDesc? t)
     {
         if (v < _nArgs + _nLocals) { t = VarType(v); st = Kinds.StackOf(t); return Kinds.Of(t); }
-        var e = _entryStack[b][v - _nArgs - _nLocals];
+        var e = (_entryStack[b.Ix] ?? throw new KeyNotFoundException($"{_method}: no stack at {b}"))[v - _nArgs - _nLocals];
         st = e.s; t = e.t; return e.k;
     }
 
-    void Write(int v, Block b, Node n)
+    void Write(int v, FBlock b, FNode n) => (_cur[b.Ix] ??= Pool.Rent())[v] = n.Ix;
+
+    /// <summary>The value variable v has at the end of block b as written there (default: none).</summary>
+    FNode Current(int v, FBlock b) => _cur[b.Ix] is { } d && d.TryGetValue(v, out int n) ? _body.Node(n) : default;
+
+    FNode Read(int v, FBlock b)
     {
-        if (!_cur.TryGetValue(b, out var d)) _cur[b] = d = new();
-        d[v] = n;
+        var n = Current(v, b);
+        return n.IsNull ? ReadRec(v, b) : n;
     }
 
-    Node Read(int v, Block b)
+    FNode ReadRec(int v, FBlock b)
     {
-        if (_cur.TryGetValue(b, out var d) && d.TryGetValue(v, out var n)) return n;
-        return ReadRec(v, b);
-    }
-
-    Node ReadRec(int v, Block b)
-    {
-        Node val;
-        if (_handlerOf.ContainsKey(b))
+        FNode val;
+        if (_handlerEntry[b.Ix])
         {
             // a handler sees what its try saw on entry (nothing it reads is written inside the try: FindSlots)
-            var r = _body.Regions.First(x => x.Entry == b && (x.IsHandler || x.Kind == RegionKind.Filter));
-            val = Read(v, r.Try!.Entry);
+            FRegion r = default;
+            foreach (var x in _body.Regions) if (x.Entry == b && (x.IsHandler || x.Kind == RegionKind.Filter)) { r = x; break; }
+            if (r.IsNull) throw new InvalidOperationException("Sequence contains no matching element");
+            val = Read(v, r.Try.Entry);
         }
         else if (b == _entry) val = Initial(v);
-        else if (!_sealed.Contains(b))
+        else if (!_sealed[b.Ix])
         {
             val = NewPhi(v, b);
-            if (!_incomplete.TryGetValue(b, out var l)) _incomplete[b] = l = [];
-            l.Add((v, val));
+            (_incomplete[b.Ix] ??= []).Add((v, val.Ix));
         }
         else if (b.Preds.Count == 1) val = Read(v, b.Preds[0]);
         else
@@ -554,7 +612,7 @@ public sealed partial class Importer
         return val;
     }
 
-    Node NewPhi(int v, Block b)
+    FNode NewPhi(int v, FBlock b)
     {
         var k = KindOfVar(v, b, out var st, out var t);
         var phi = NewNode(Opc.Phi, k, b);
@@ -563,25 +621,31 @@ public sealed partial class Importer
         return phi;
     }
 
-    void AddPhiOperands(int v, Node phi)
+    void AddPhiOperands(int v, FNode phi)
     {
         var b = phi.Block;
-        phi.A = new Node[b.Preds.Count];
-        for (int i = 0; i < b.Preds.Count; i++) phi.A[i] = _filled.Contains(b.Preds[i]) || b.Preds[i] == _entry ? Read(v, b.Preds[i]) : null!;
+        var preds = b.Preds;
+        var a = new FNode[preds.Count];
+        for (int i = 0; i < a.Length; i++) a[i] = _filled[preds[i].Ix] || preds[i] == _entry ? Read(v, preds[i]) : default;
+        phi.SetArgs(a);
     }
 
-    readonly Dictionary<int, Node> _initial = new();
-    Node Initial(int v)
+    int[]? _initial;
+    FNode Initial(int v)
     {
-        if (_initial.TryGetValue(v, out var n)) return n;
+        _initial ??= Fill(new int[_nArgs + _nLocals], -1);
+        if ((uint)v < (uint)_initial.Length && _initial[v] >= 0) return _body.Node(_initial[v]);
+        FNode n;
         if (v < _nArgs) n = _body.Args[v];
         else if (v < _nArgs + _nLocals) n = Zero(VarType(v), _entry);
         else throw new InvalidProgramException($"{_method}: a stack slot read on entry");
-        _initial[v] = n;
+        _initial[v] = n.Ix;
         return n;
     }
 
-    Node Zero(TypeDesc t, Block b)
+    static int[] Fill(int[] a, int x) { Array.Fill(a, x); return a; }
+
+    FNode Zero(TypeDesc t, FBlock b)
     {
         var k = Kinds.Of(t);
         var n = NewNode(k == VK.Ref ? Opc.LdNull : Opc.Const, k, b);
@@ -590,43 +654,67 @@ public sealed partial class Importer
         return n;
     }
 
-    void Seal(Block b)
+    void Seal(FBlock b)
     {
-        if (!_sealed.Add(b)) return;
-        if (_incomplete.Remove(b, out var l))
-            foreach (var (v, phi) in l) AddPhiOperands(v, phi);
+        if (_sealed[b.Ix]) return;
+        _sealed[b.Ix] = true;
+        if (_incomplete[b.Ix] is { } l)
+        {
+            _incomplete[b.Ix] = null;
+            foreach (var (v, phi) in l) AddPhiOperands(v, _body.Node(phi));
+        }
     }
-
-    readonly Dictionary<Node, Node> _replaced = new();
-    Node Resolve(Node n) { while (_replaced.TryGetValue(n, out var r)) n = r; return n; }
 
     void RemoveTrivialPhis()
     {
+        var replaced = Fill(new int[_body.NodeCount], -1);
+        int Resolve(int n) { while (n >= 0 && replaced[n] >= 0) n = replaced[n]; return n; }
         for (bool changed = true; changed;)
         {
             changed = false;
             foreach (var b in _body.Blocks)
-                foreach (var phi in b.Phis.ToList())
+                foreach (var phi in b.Phis.ToArray())
                 {
-                    if (_replaced.ContainsKey(phi)) continue;
-                    Node? same = null;
+                    if (replaced[phi.Ix] >= 0) continue;
+                    int same = -1;
                     bool trivial = true;
-                    foreach (var a0 in phi.A)
+                    foreach (int a0 in phi.A.Ixs)
                     {
-                        if (a0 == null) continue;
-                        var a = Resolve(a0);
-                        if (a == phi || a == same) continue;
-                        if (same != null) { trivial = false; break; }
+                        if (a0 < 0) continue;
+                        int a = Resolve(a0);
+                        if (a == phi.Ix || a == same) continue;
+                        if (same >= 0) { trivial = false; break; }
                         same = a;
                     }
-                    if (trivial && same != null) { _replaced[phi] = same; b.Phis.Remove(phi); changed = true; }
+                    if (trivial && same >= 0) { replaced[phi.Ix] = same; b.Phis.Remove(phi); changed = true; }
                 }
         }
         foreach (var b in _body.Blocks)
         {
-            foreach (var n in b.Phis) for (int i = 0; i < n.A.Length; i++) n.A[i] = Resolve(n.A[i]);
-            foreach (var n in b.Code) for (int i = 0; i < n.A.Length; i++) n.A[i] = Resolve(n.A[i]);
+            foreach (var n in b.Phis) ResolveArgs(n, replaced);
+            foreach (var n in b.Code) ResolveArgs(n, replaced);
         }
+        // (the maps of the blocks go back to the pool: nothing reads them after the phis are settled)
+        for (int i = 0; i < _cur.Length; i++) if (_cur[i] is { } d) { _cur[i] = null; Pool.Return(d); }
+
+        void ResolveArgs(FNode n, int[] replaced)
+        {
+            var a = n.A;
+            for (int i = 0, c = a.Count; i < c; i++)
+            {
+                int x = a.Ixs[i];
+                if (x < 0 || replaced[x] < 0) continue;
+                a[i] = _body.Node(Resolve(x));
+            }
+        }
+    }
+
+    /// <summary>The maps of variables to values, reused across the imports of a thread.</summary>
+    static class Pool
+    {
+        [ThreadStatic] static Stack<Dictionary<int, int>>? t_free;
+        public static Dictionary<int, int> Rent() => t_free is { Count: > 0 } s ? s.Pop() : new Dictionary<int, int>();
+        public static void Return(Dictionary<int, int> d) { if (d.Count > 1024) return; d.Clear(); (t_free ??= new()).Push(d); }
     }
 
     // ---------------------------------------------------------------- filling the blocks
@@ -634,42 +722,51 @@ public sealed partial class Importer
     void Fill()
     {
         // the arguments: values of the entry block
-        _body.Args = new Node[_nArgs];
+        var args = _body.Args;
         for (int i = 0; i < _nArgs; i++)
         {
             var t = _argTypes[i];
             // (a struct argument is the address of the caller's copy)
             var a = NewNode(Opc.Arg, Kinds.Of(t) == VK.Struct ? VK.Ptr : Kinds.Of(t), _entry);
             a.I = i; a.Type = t; a.SType = Kinds.StackOf(t);
-            _body.Args[i] = a;
+            args.Add(a);
             _entry.Code.Add(a);
         }
         // slot variables start with their argument's value
-        foreach (var (v, slot) in _slotOf)
-            if (v < _nArgs && _body.Vars[slot].ArgIndex < 0) { var st = NewNode(Opc.VarSt, VK.Void, _entry, _body.Args[v]); st.I = slot; _entry.Code.Add(st); }
+        foreach (int v in _slotVars)
+        {
+            int slot = _slotOf[v];
+            if (v < _nArgs && _body.Var(slot).ArgIndex < 0) { var st = NewNode(Opc.VarSt, VK.Void, _entry, args[v]); st.I = slot; _entry.Code.Add(st); }
+        }
         var br = NewNode(Opc.Br, VK.Void, _entry);
         _entry.Code.Add(br);
-        _filled.Add(_entry); _sealed.Add(_entry);
+        _filled[_entry.Ix] = true; _sealed[_entry.Ix] = true;
         var order = Order();
-        var reachable = order.ToHashSet();
-        foreach (var b in _body.Blocks) b.Preds.RemoveAll(p => !reachable.Contains(p));
+        var reachable = new bool[_body.BlockCount];
+        foreach (var b in order) reachable[b.Ix] = true;
+        foreach (var b in _body.Blocks) b.Preds.RemoveAll(p => !reachable[p.Ix]);
         foreach (var b in order)
         {
             if (b == _entry) continue;
-            if (b.Preds.All(p => _filled.Contains(p))) Seal(b);
+            if (AllFilled(b.Preds)) Seal(b);
             FillBlock(b);
-            _filled.Add(b);
-            foreach (var s in b.Succs) if (s.Preds.All(p => _filled.Contains(p))) Seal(s);
+            _filled[b.Ix] = true;
+            foreach (var s in b.Succs) if (AllFilled(s.Preds)) Seal(s);
         }
         foreach (var b in order) Seal(b);
     }
 
-    void FillBlock(Block b)
+    bool AllFilled(FList<FBlock> l)
     {
-        var stack = new List<Node>();
+        foreach (int p in l.Ixs) if (!_filled[p]) return false;
+        return true;
+    }
+
+    void FillBlock(FBlock b)
+    {
+        var stack = new List<FNode>();
         var reg = b.Region;
-        if (_handlerOf.ContainsKey(b) && reg.Entry == b && reg.Kind is RegionKind.Catch or RegionKind.Filter
-            || reg.Kind == RegionKind.Catch && reg.Filter == null && false)
+        if (_handlerEntry[b.Ix] && reg.Entry == b && reg.Kind is RegionKind.Catch or RegionKind.Filter)
         {
             var cv = NewNode(Opc.CatchVal, VK.Ref, b);
             cv.Type = reg.CatchType ?? _ctx.GetWellKnownType(WellKnownType.Object);
@@ -677,13 +774,13 @@ public sealed partial class Importer
             b.Code.Add(cv);
             stack.Add(cv);
         }
-        else if (_entryStack.TryGetValue(b, out var shape))
+        else if (_entryStack[b.Ix] is { } shape)
             for (int i = 0; i < shape.Count; i++) stack.Add(Read(StackVar(i), b));
         new BlockImporter(this, b, stack).Run();
     }
 
     /// <summary>The stack at a block's end, handed to its successors as the stack variables.</summary>
-    void EndStack(Block b, List<Node> stack, IEnumerable<Block> succs)
+    void EndStack(FBlock b, List<FNode> stack, FList<FBlock> succs)
     {
         // (stack slots that meet a wider kind at a join: int32 with native int, float32 with float64, widened first,
         // MergeWidening)
@@ -693,7 +790,7 @@ public sealed partial class Importer
         {
             var shape = new List<(VK Kind, StackType SType, TypeDesc? Type)>(stack.Count);
             foreach (var n in stack) shape.Add((n.Kind, n.SType, n.Type));
-            if (_entryStack.TryGetValue(s, out var have))
+            if (_entryStack[s.Ix] is { } have)
             {
                 if (have.Count != shape.Count) throw new InvalidProgramException($"{_method}: stack depths differ at IL_{s.ILStart:x4}");
                 for (int i = 0; i < shape.Count; i++)
@@ -703,7 +800,7 @@ public sealed partial class Importer
                     if (have[i].t != shape[i].Type) have[i] = (have[i].k, have[i].s, have[i].k == VK.Ref ? _ctx.GetWellKnownType(WellKnownType.Object) : have[i].t);
                 }
             }
-            else _entryStack[s] = shape;
+            else _entryStack[s.Ix] = shape;
         }
     }
 
@@ -721,23 +818,24 @@ public sealed partial class Importer
         : (StackType.Float, ctx.GetWellKnownType(WellKnownType.Double));
 
     /// <summary>A conversion of v to the wider kind, in block b (before its terminator when it has one).</summary>
-    Node Widened(Block b, Node v, VK to, bool beforeLast)
+    FNode Widened(FBlock b, FNode v, VK to, bool beforeLast)
     {
         var (st, t) = WideOf(to, _ctx);
         var n = NewNode(Opc.Conv, to, b, v);
         n.Sub = (byte)to; n.SType = st; n.Type = t; n.ILOffset = v.ILOffset;
-        if (beforeLast && b.Code.Count > 0) b.Code.Insert(b.Code.Count - 1, n); else b.Code.Add(n);
+        var code = b.Code;
+        if (beforeLast && code.Count > 0) code.Insert(code.Count - 1, n); else code.Add(n);
         return n;
     }
 
     /// <summary>Before b hands its stack to its successors: a slot whose kind differs from what another predecessor gave a
     /// successor, the two merging to a wider kind (MergeWidening), is widened here; where the other predecessors gave the
     /// narrower one, their values are widened at their ends (the successor not yet filled: nothing has read them).</summary>
-    void WidenAtJoins(Block b, List<Node> stack, IEnumerable<Block> succs)
+    void WidenAtJoins(FBlock b, List<FNode> stack, FList<FBlock> succs)
     {
         foreach (var s in succs)
         {
-            if (!_entryStack.TryGetValue(s, out var have) || have.Count != stack.Count) continue;
+            if (_entryStack[s.Ix] is not { } have || have.Count != stack.Count) continue;
             for (int i = 0; i < stack.Count; i++)
             {
                 if (have[i].k == stack[i].Kind || MergeWidening(have[i].k, stack[i].Kind) is not VK wide) continue;
@@ -745,20 +843,20 @@ public sealed partial class Importer
                 if (have[i].k == wide) continue;
                 // (the predecessors that gave the narrower slot: filled before b, s not yet; each hands its stack to s alone,
                 // or to successors not yet filled whose slot is the same narrow kind, widened with it)
-                if (_filled.Contains(s)) continue;
-                var writers = new List<Block>();
+                if (_filled[s.Ix]) continue;
+                var writers = new List<FBlock>();
                 foreach (var p in s.Preds)
-                    if (p != b && _filled.Contains(p) && _cur.TryGetValue(p, out var d) && d.ContainsKey(StackVar(i)) && !writers.Contains(p)) writers.Add(p);
+                    if (p != b && _filled[p.Ix] && _cur[p.Ix] is { } d && d.ContainsKey(StackVar(i)) && !writers.Contains(p)) writers.Add(p);
                 bool ok = true;
                 foreach (var p in writers)
                     foreach (var o in p.Succs)
-                        if (o != s && (_filled.Contains(o) || !_entryStack.TryGetValue(o, out var oh) || oh.Count <= i || oh[i].k != have[i].k)) ok = false;
+                        if (o != s && (_filled[o.Ix] || _entryStack[o.Ix] is not { } oh || oh.Count <= i || oh[i].k != have[i].k)) ok = false;
                 if (!ok) continue;
                 var (wst, wt) = WideOf(wide, _ctx);
                 foreach (var p in writers)
                 {
-                    _cur[p][StackVar(i)] = Widened(p, _cur[p][StackVar(i)], wide, beforeLast: true);
-                    foreach (var o in p.Succs) { var oh = _entryStack[o]; oh[i] = (wide, wst, wt); }
+                    Write(StackVar(i), p, Widened(p, Current(StackVar(i), p), wide, beforeLast: true));
+                    foreach (var o in p.Succs) { var oh = _entryStack[o.Ix]!; oh[i] = (wide, wst, wt); }
                 }
                 have[i] = (wide, wst, wt);
             }
@@ -770,24 +868,24 @@ public sealed partial class Importer
     sealed partial class BlockImporter
     {
         readonly Importer I;
-        readonly Block B;
-        readonly List<Node> S;
+        readonly FBlock B;
+        readonly List<FNode> S;
         readonly TypeSystemContext Ctx;
         TypeDesc? _constrained;
         /// <summary>readonly. before an ldelema: the address is not written through, so no exact-type check.</summary>
         bool _readonly, _volatile;
 
-        public BlockImporter(Importer imp, Block b, List<Node> stack) { I = imp; B = b; S = stack; Ctx = imp._ctx; }
+        public BlockImporter(Importer imp, FBlock b, List<FNode> stack) { I = imp; B = b; S = stack; Ctx = imp._ctx; }
 
-        Node Pop()
+        FNode Pop()
         {
             if (S.Count == 0) throw new InvalidProgramException($"{I._method}: stack underflow at IL_{_at:x4}");
             var n = S[^1]; S.RemoveAt(S.Count - 1); return n;
         }
-        void Push(Node n) => S.Add(n);
+        void Push(FNode n) => S.Add(n);
         /// <summary>A typeof a fold consumed: removed when nothing else uses it (it is pure; left in, it was a
         /// Type.FromId call and a release per test, 62% of ListSort's count operations through GenericArraySortHelper).</summary>
-        void DropFolded(Node n)
+        void DropFolded(FNode n)
         {
             if (n.Op is not (Opc.TypeOf or Opc.Box or Opc.LdStr) || !Unused(n)) return;
             B.Code.Remove(n);
@@ -795,17 +893,17 @@ public sealed partial class Importer
 
         /// <summary>Nothing uses the value made in this block: not on the stack, not an operand, not in a variable
         /// (all its uses so far are these; a value of another block may have uses this importer does not see).</summary>
-        bool Unused(Node n)
+        bool Unused(FNode n)
         {
             if (n.Block != B || S.Contains(n)) return false;
-            foreach (var x in B.Code) foreach (var o in x.A) if (o == n) return false;
-            if (I._cur.TryGetValue(B, out var vars) && vars.ContainsValue(n)) return false;
+            foreach (var x in B.Code) foreach (int o in x.A.Ixs) if (o == n.Ix) return false;
+            if (I._cur[B.Ix] is { } vars && vars.ContainsValue(n.Ix)) return false;
             return true;
         }
         int _at;
 
         int _rdPending;
-        Node Add(Opc op, VK k, StackType st, TypeDesc? t, params Node[] a)
+        FNode Add(Opc op, VK k, StackType st, TypeDesc? t, params ReadOnlySpan<FNode> a)
         {
             var n = I.NewNode(op, k, B, a);
             if (_rdPending != 0 && op is Opc.CastClass or Opc.IsInst or Opc.TypeOf or Opc.NewArr or Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call or Opc.LdFtn) { n.I = _rdPending; _rdPending = 0; }
@@ -816,36 +914,39 @@ public sealed partial class Importer
             return n;
         }
 
-        Node AddOfType(Opc op, TypeDesc t, params Node[] a) => Add(op, Kinds.Of(t), Kinds.StackOf(t), t, a);
+        FNode AddOfType(Opc op, TypeDesc t, params ReadOnlySpan<FNode> a) => Add(op, Kinds.Of(t), Kinds.StackOf(t), t, a);
 
-        Node Const(VK k, long v) => Add(Opc.Const, k, k == VK.I64 ? StackType.Int64 : StackType.Int32, Ctx.GetWellKnownType(k == VK.I64 ? WellKnownType.Int64 : WellKnownType.Int32)).WithI(v);
-        Node ConstF(VK k, double v) { var n = Add(Opc.Const, k, StackType.Float, Ctx.GetWellKnownType(k == VK.F32 ? WellKnownType.Single : WellKnownType.Double)); n.D = v; return n; }
+        FNode Const(VK k, long v) => Add(Opc.Const, k, k == VK.I64 ? StackType.Int64 : StackType.Int32, Ctx.GetWellKnownType(k == VK.I64 ? WellKnownType.Int64 : WellKnownType.Int32)).WithI(v);
+        FNode ConstF(VK k, double v) { var n = Add(Opc.Const, k, StackType.Float, Ctx.GetWellKnownType(k == VK.F32 ? WellKnownType.Single : WellKnownType.Double)); n.D = v; return n; }
 
-        Node LoadVar(int v)
+        FNode LoadVar(int v)
         {
-            if (I._slotOf.TryGetValue(v, out int slot)) { var n = AddOfType(Opc.VarLd, I.VarType(v)); n.I = slot; return n; }
+            int slot = I.SlotOf(v);
+            if (slot >= 0) { var n = AddOfType(Opc.VarLd, I.VarType(v)); n.I = slot; return n; }
             return I.Read(v, B);
         }
 
-        Node Address(int v)
+        FNode Address(int v)
         {
             var t = I.VarType(v);
             var n = Add(Opc.LocA, VK.Ptr, StackType.ByRef, t.MakeByRefType());
-            n.I = I._slotOf[v];
+            int slot = I.SlotOf(v);
+            n.I = slot >= 0 ? slot : throw new KeyNotFoundException($"{I._method}: IL variable {v} has no variable");
             return n;
         }
 
-        void StoreVar(int v, Node val)
+        void StoreVar(int v, FNode val)
         {
             val = Coerce(val, I.VarType(v));
             Pin(v, val); // il-runtime: Pinning.cs
-            if (I._slotOf.TryGetValue(v, out int slot)) { var n = Add(Opc.VarSt, VK.Void, StackType.None, null, val); n.I = slot; return; }
+            int slot = I.SlotOf(v);
+            if (slot >= 0) { var n = Add(Opc.VarSt, VK.Void, StackType.None, null, val); n.I = slot; return; }
             I.Write(v, B, val);
         }
 
         /// <summary>A stored value as the destination's type holds it (int32 and native int are both i32 here; a
         /// float's precision is the destination's).</summary>
-        Node Coerce(Node val, TypeDesc to)
+        FNode Coerce(FNode val, TypeDesc to)
         {
             var k = Kinds.Of(to);
             if (val.Kind == k || (k is VK.I32 or VK.Ptr && val.Kind is VK.I32 or VK.Ptr)) return val;
@@ -858,7 +959,7 @@ public sealed partial class Importer
             throw new InvalidProgramException($"{I._method}: a {val.Kind} value stored as {to} at IL_{_at:x4}");
         }
 
-        Node Conv(Node v, VK to, byte small, bool unsignedTarget, bool fromUnsigned, bool ovf)
+        FNode Conv(FNode v, VK to, byte small, bool unsignedTarget, bool fromUnsigned, bool ovf)
         {
             var st = to switch { VK.I64 => StackType.Int64, VK.F32 or VK.F64 => StackType.Float, VK.Ptr => StackType.NativeInt, _ => StackType.Int32 };
             var n = Add(Opc.Conv, to == VK.Ptr ? VK.Ptr : to, st, null, v);
@@ -868,14 +969,14 @@ public sealed partial class Importer
 
         /// <summary>conv.r4. An unsigned integer converted by conv.r.un (to F) and then conv.r4 is one conversion to a single
         /// (C#'s (float)ulong): through the double it would round twice, which the CLR's JIT does not do.</summary>
-        Node ConvToSingle(Node v)
+        FNode ConvToSingle(FNode v)
         {
-            if (v.Op == Opc.Conv && v.Sub == (byte)VK.F64 && v.I == 1 && v.A.Length == 1 && v.A[0].Kind is VK.I32 or VK.I64)
+            if (v.Op == Opc.Conv && v.Sub == (byte)VK.F64 && v.I == 1 && v.A.Count == 1 && v.A[0].Kind is VK.I32 or VK.I64)
                 return Conv(v.A[0], VK.F32, 0, false, true, false);
             return Conv(v, VK.F32, 0, false, false, false);
         }
 
-        void Terminate(Opc op, params Node[] a)
+        void Terminate(Opc op, params ReadOnlySpan<FNode> a)
         {
             var n = I.NewNode(op, VK.Void, B, a);
             n.ILOffset = _at;
@@ -885,7 +986,7 @@ public sealed partial class Importer
         public void Run()
         {
             var rd = new ILReader(I._code, B.ILStart);
-            int end = I._blockEnd[B];
+            int end = I._blockEnd[B.Ix];
             while (rd.Offset < end)
             {
                 _at = rd.Offset;
@@ -1007,7 +1108,7 @@ public sealed partial class Importer
                     if (leave && I.Regions().Length != I._il.GetExceptionRegions().Length)
                     {
                         bool exits = false;
-                        for (var r = I.Innermost(_at); r != null && r.Kind != RegionKind.Root; r = r.Parent)
+                        for (var r = I.Innermost(_at); !r.IsNull && r.Kind != RegionKind.Root; r = r.Parent)
                             if (!(r.Start <= to && to < r.End)) exits = true;
                         leave = exits;
                     }
@@ -1019,7 +1120,7 @@ public sealed partial class Importer
                 {
                     rd.ReadBranchDestination(op);
                     var v = Pop();
-                    Node cond = v;
+                    FNode cond = v;
                     if (op is ILOpcode.brfalse or ILOpcode.brfalse_s) cond = CompareWith(CmpOp.Eq, v, ZeroOf(v));
                     else if (v.Kind is not (VK.I32 or VK.Ptr)) cond = CompareWith(CmpOp.Ne, v, ZeroOf(v));
                     I.EndStack(B, S, B.Succs);
@@ -1289,7 +1390,7 @@ public sealed partial class Importer
                         Push(Add(Opc.CastClass, VK.Ref, StackType.ObjRef, t, o).WithX(t));
                         return true;
                     }
-                    if (UnboxOfBox(o, t) is { } boxed) { Push(boxed); return true; } // (BoxFolds.cs)
+                    if (UnboxOfBox(o, t) is { IsNull: false } boxed) { Push(boxed); return true; } // (BoxFolds.cs)
                     Push(AddOfType(Opc.UnboxAny, t, o).WithX(t));
                     return true;
                 }
@@ -1368,7 +1469,7 @@ public sealed partial class Importer
                     var csig = (MethodSignature)I._il.GetObject(rd.ReadILToken());
                     var fp = Pop();
                     int n = csig.Length + (csig.IsStatic ? 0 : 1);
-                    var args = new Node[n + 1];
+                    var args = new FNode[n + 1];
                     for (int i = n - 1; i >= 0; i--) args[i] = Pop();
                     for (int i = 0; i < csig.Length; i++) args[i + (csig.IsStatic ? 0 : 1)] = Coerce(args[i + (csig.IsStatic ? 0 : 1)], csig[i]);
                     args[n] = fp;
@@ -1465,7 +1566,7 @@ public sealed partial class Importer
 
         Exception Invalid(string what) => new InvalidProgramException($"{I._method}: {what} at IL_{_at:x4}");
 
-        Node ZeroOf(Node v) => v.Kind switch
+        FNode ZeroOf(FNode v) => v.Kind switch
         {
             VK.Ref => Add(Opc.LdNull, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.Object)),
             VK.I64 => Const(VK.I64, 0),
@@ -1475,12 +1576,12 @@ public sealed partial class Importer
 
         /// <summary>An int32 used as an address (ldind, stind, ldobj, ldfld and the like): a native int, as CoreCLR's importer
         /// takes it (the same value on a 32-bit target).</summary>
-        Node AsAddress(Node v) => v.Kind == VK.I32 && v.SType == StackType.Int32 ? Conv(v, VK.Ptr, 0, false, false, false) : v;
+        FNode AsAddress(FNode v) => v.Kind == VK.I32 && v.SType == StackType.Int32 ? Conv(v, VK.Ptr, 0, false, false, false) : v;
 
         /// <summary>Operands ECMA-335's table III.2 does not pair but CoreCLR's importer does (impGetByRefResultType): an int64
         /// with an int32 or a native int (the narrower one widened, zero-extended for an unsigned operation), and a byref with an
         /// int64 (the int64 narrowed to the target's native int).</summary>
-        (Node, Node) LenientOperands(Node a, Node b, bool un)
+        (FNode, FNode) LenientOperands(FNode a, FNode b, bool un)
         {
             if (a.SType == StackType.Int64 && b.SType is StackType.Int32 or StackType.NativeInt) b = Conv(b, VK.I64, 0, false, un, false);
             else if (b.SType == StackType.Int64 && a.SType is StackType.Int32 or StackType.NativeInt) a = Conv(a, VK.I64, 0, false, un, false);
@@ -1530,11 +1631,11 @@ public sealed partial class Importer
 
         void Compare(CmpOp op) { var b = Pop(); var a = Pop(); Push(CompareWith(op, a, b)); }
 
-        Node CompareWith(CmpOp op, Node a, Node b)
+        FNode CompareWith(CmpOp op, FNode a, FNode b)
         {
             // (typeof(A) and typeof(B) compared as references: the same Type object exactly when the same type)
             if (a.Op == Opc.TypeOf && b.Op == Opc.TypeOf && a.I == 0 && b.I == 0 && op is CmpOp.Eq or CmpOp.Ne) return Const(VK.I32, (op == CmpOp.Eq) == (a.X == b.X) ? 1 : 0);
-            if (CompareBoxWithNull(op, a, b) is { } boxCmp) return boxCmp; // (BoxFolds.cs)
+            if (CompareBoxWithNull(op, a, b) is { IsNull: false } boxCmp) return boxCmp; // (BoxFolds.cs)
             bool ok = a.SType == b.SType && a.SType != StackType.None
                 || a.SType is StackType.Int32 or StackType.NativeInt && b.SType is StackType.Int32 or StackType.NativeInt
                 || a.SType is StackType.ByRef or StackType.NativeInt && b.SType is StackType.ByRef or StackType.NativeInt
@@ -1551,13 +1652,13 @@ public sealed partial class Importer
             return n;
         }
 
-        Node LdElem(Node arr, Node idx, TypeDesc et)
+        FNode LdElem(FNode arr, FNode idx, TypeDesc et)
         {
             if (arr.Kind != VK.Ref || idx.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("ldelem");
             return AddOfType(Opc.LdElem, et, arr, idx).WithX(et);
         }
 
-        void StElem(Node arr, Node idx, Node val, TypeDesc et, bool checkType)
+        void StElem(FNode arr, FNode idx, FNode val, TypeDesc et, bool checkType)
         {
             if (arr.Kind != VK.Ref || idx.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("stelem");
             var n = Add(Opc.StElem, VK.Void, StackType.None, null, arr, idx, Coerce(val, et)).WithX(et);
@@ -1594,7 +1695,7 @@ public sealed partial class Importer
             if (!IsFormatCall(m)) return false;
             if (S.Count < sig.Length || S[^sig.Length] is not { Op: Opc.LdStr, X: string fmt }) return false;
             int argc = sig.Length - 1;
-            var holes = new Node[argc];
+            var holes = new FNode[argc];
             for (int i = 0; i < argc; i++) holes[i] = S[S.Count - argc + i];
             Il2Native.IL.Reach.Val[]? known = null;
             I._facts?.FormatArgs.TryGetValue(_at, out known);
@@ -1630,7 +1731,7 @@ public sealed partial class Importer
         /// constant propagation's values of them (ImportFacts.FormatArgs). Inside the dataflow engine and its final view (optimistic) the
         /// argument values are cells still descending, read optimistically: Top (no value yet) and null are a null hole, which formats as
         /// nothing, so the lowering only gains code as a value goes Top, null, a boxed T, and is given up only at Bottom.</summary>
-        internal static (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts)? PlanFormat(TypeSystemContext ctx, string fmt, IReadOnlyList<Node> args, Il2Native.IL.Reach.Val[]? known, bool optimistic)
+        internal static (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts)? PlanFormat<T>(TypeSystemContext ctx, string fmt, IReadOnlyList<T> args, Il2Native.IL.Reach.Val[]? known, bool optimistic) where T : IIrNode<T>
         {
             int argc = args.Count;
             var typed = new TypeDesc?[argc];
@@ -1742,10 +1843,10 @@ public sealed partial class Importer
                 && S[^m.Signature.Length] is { Op: Opc.LdStr, X: string key } && (m.Signature.Length == 1 || S[^1].Op == Opc.LdStr)
                 && Il2Native.IL.Reach.ResourceStrings.Value(m, key) is string text)
             {
-                var dflt = m.Signature.Length == 2 ? Pop() : null;
+                var dflt = m.Signature.Length == 2 ? Pop() : default;
                 var k = Pop();
-                if (dflt != null && text == key) { DropFolded(k); Push(dflt); return; }
-                if (dflt != null) DropFolded(dflt);
+                if (!dflt.IsNull && text == key) { DropFolded(k); Push(dflt); return; }
+                if (!dflt.IsNull) DropFolded(dflt);
                 DropFolded(k);
                 Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX(text));
                 return;
@@ -1753,7 +1854,7 @@ public sealed partial class Importer
             if (_constrained == null && LowerFormat(m)) return;
             var sig = m.Signature;
             int n = sig.Length + (sig.IsStatic ? 0 : 1);
-            var args = new Node[n];
+            var args = new FNode[n];
             for (int i = n - 1; i >= 0; i--) args[i] = Pop();
             for (int i = 0; i < sig.Length; i++) args[i + (sig.IsStatic ? 0 : 1)] = Coerce(args[i + (sig.IsStatic ? 0 : 1)], sig[i]);
             // (`((ISpanFormattable)value).TryFormat(...)` of a generic T that is a value type: a box made for one call, the
@@ -1765,8 +1866,8 @@ public sealed partial class Importer
                 if (impl != null && impl.OwningType == cbt && !impl.Signature.IsStatic && impl.Signature.Length == sig.Length)
                 {
                     var box = args[0];
-                    int slot = I._body.Vars.Count;
-                    I._body.Vars.Add(new Var { Kind = Kinds.Of(cbt), Type = cbt, InFrame = true });
+                    int slot = I._body.VarCount;
+                    I._body.NewVar(Kinds.Of(cbt), cbt).InFrame = true;
                     var st = Add(Opc.VarSt, VK.Void, StackType.None, null, box.A[0]); st.I = slot;
                     var la = Add(Opc.LocA, VK.Ptr, StackType.ByRef, cbt.MakeByRefType()); la.I = slot;
                     DropFolded(box);
@@ -1853,12 +1954,12 @@ public sealed partial class Importer
             if (t.IsArray)
             {
                 // a multi-dimensional array: its lengths (or lower bounds and lengths) are the constructor's arguments
-                var dims = new Node[sig.Length];
+                var dims = new FNode[sig.Length];
                 for (int i = sig.Length - 1; i >= 0; i--) dims[i] = Coerce(Pop(), sig[i]);
                 Push(Add(Opc.NewObj, VK.Ref, StackType.ObjRef, t, dims).WithX(ctor));
                 return;
             }
-            var args = new Node[sig.Length];
+            var args = new FNode[sig.Length];
             for (int i = sig.Length - 1; i >= 0; i--) args[i] = Coerce(Pop(), sig[i]);
             if (t.IsValueType) { Push(AddOfType(Opc.NewObj, t, args).WithX(ctor)); return; }
             Push(Add(Opc.NewObj, VK.Ref, StackType.ObjRef, t, args).WithX(ctor));
@@ -1868,6 +1969,6 @@ public sealed partial class Importer
 
 static class NodeExt
 {
-    public static Node WithI(this Node n, long i) { n.I = i; return n; }
-    public static Node WithX(this Node n, object? x) { n.X = x; return n; }
+    public static FNode WithI(this FNode n, long i) { n.I = i; return n; }
+    public static FNode WithX(this FNode n, object? x) { n.X = x; return n; }
 }

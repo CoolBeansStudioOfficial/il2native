@@ -206,11 +206,21 @@ public sealed class ControlFlow
     }
 }
 
+/// <summary>The stores (VarSt) and address-takings (LocA) of a body's variables, as resolving a collection reads them (over either form).</summary>
+interface ISlotUses<T>
+{
+    int AddressCount(int variable);
+    IEnumerable<T> StoresOf(int variable);
+}
+
 /// <summary>(Version 8.) Def-use over a method's IR. SSA values are their own definitions (a node's operands are the
 /// values it uses); the uses of each value; and for the IL locals and arguments that are variables (Body.Vars: written
 /// in a protected region, or whose address is taken) their stores (VarSt), loads (VarLd) and address-takings (LocA).</summary>
-public sealed class DefUse
+public sealed class DefUse : ISlotUses<Node>
 {
+    int ISlotUses<Node>.AddressCount(int variable) => AddressesOf(variable).Count;
+    IEnumerable<Node> ISlotUses<Node>.StoresOf(int variable) => StoresOf(variable);
+
     readonly Dictionary<Node, List<Node>> _uses = new();
     readonly Dictionary<long, List<Node>> _stores = new(), _loads = new(), _addresses = new();
     public readonly Body Body;

@@ -34,11 +34,12 @@ public sealed partial class Importer
             }
             if (v < 0) continue;
             bool inFilter = false;
-            for (var r = Innermost(at); r != null; r = r.Parent) if (r.Kind == RegionKind.Filter) { inFilter = true; break; }
+            for (var r = Innermost(at); !r.IsNull; r = r.Parent) if (r.Kind == RegionKind.Filter) { inFilter = true; break; }
             if (!inFilter) continue;
-            if (!_slotOf.TryGetValue(v, out int si)) { _slotOf[v] = si = _body.Vars.Count; _body.Vars.Add(new Var { Kind = Kinds.Of(VarType(v)), Type = VarType(v) }); }
-            if (_body.Vars[si].ArgIndex >= 0) { _body.FiltersOnePass = true; continue; }
-            _body.Vars[si].InFrame = true;
+            int si = SlotOf(v);
+            if (si < 0) si = NewSlot(v, Kinds.Of(VarType(v)), VarType(v));
+            if (_body.Var(si).ArgIndex >= 0) { _body.FiltersOnePass = true; continue; }
+            _body.Var(si).InFrame = true;
         }
     }
 }

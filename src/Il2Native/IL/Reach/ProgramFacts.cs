@@ -80,26 +80,44 @@ public sealed class ProgramFacts : ISccpOracle
     /// reaches the method (the reach phase imports before lowering, in an order of its own).</summary>
     /// <summary>The plugins' hooks (Plugins/Rewrite.cs), applied to every body imported here, before it is summarized;
     /// null without plugins.</summary>
-    public Func<MethodDesc, Body, Body>? Rewrite;
+    public Func<MethodDesc, FBody, FBody>? Rewrite;
 
-    Body Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null)
+    FBody Imported(MethodDesc m, MethodIL il, ImportFacts? facts = null)
     {
         long t0 = PL.Start();
-        var b = Rewrite is { } r ? r(m, Importer.Import(m, il, facts)) : Importer.Import(m, il, facts);
-        // (the plugins' hooks may have changed it: Body.Version, unconditionally, they do not say)
-        if (Rewrite != null) b.Edited();
+        var b = Importer.Import(m, il, facts);
+        try
+        {
+            if (Rewrite is { } r)
+            {
+                b = r(m, b);
+                // (the plugins' hooks may have changed it: Body.Version, unconditionally, they do not say)
+                b.Edited();
+            }
+        }
+        catch { b.Release(); throw; }
         PL.End(PL.T.Il, t0);
         return b;
     }
 
-    /// <summary>The idioms over a body, timed (ME-P).</summary>
-    void Idioms(Body b)
+    /// <summary>The idioms over a body, timed (ME-P); facts null: the fact-free one only (TypeNameIdiom).</summary>
+    void Idioms(FBody b, RoundFacts? facts)
     {
         if (NoIdioms) return;
         long t0 = PL.Start();
-        try { Il2Native.IL.Lower.ConsoleIdiom.Apply(b, Previous); }
+        try { Il2Native.IL.Lower.ConsoleIdiom.Apply(b, facts); }
+        catch { b.Release(); throw; }
         finally { PL.End(PL.T.Idioms, t0); }
         b.Edited();
+    }
+
+    /// <summary>(temporary, stages 3-4) A flat body made here in the Node form its readers take (FlatToNodes), timed apart (ME-R1.2).</summary>
+    static Body ToNodes(FBody b)
+    {
+        long t0 = PL.Start();
+        var body = FlatToNodes.Take(b);
+        PL.End(PL.T.ToNodes, t0);
+        return body;
     }
 
     /// <summary>A method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies): the import with no facts, the plugins' hooks, and the
@@ -107,14 +125,8 @@ public sealed class ProgramFacts : ISccpOracle
     public Body ImportRaw(MethodDesc m, MethodIL il)
     {
         var b = Imported(m, il);
-        if (!NoIdioms)
-        {
-            long t0 = PL.Start();
-            try { Il2Native.IL.Lower.ConsoleIdiom.Apply(b, null); }
-            finally { PL.End(PL.T.Idioms, t0); }
-            b.Edited();
-        }
-        return b;
+        Idioms(b, null);
+        return ToNodes(b);
     }
 
     /// <summary>The specialisation after the freeze (SPEC 2.1; docs/MIDDLE-END-PLAN.md ME-B.2): the constant propagation over the kept
@@ -148,8 +160,8 @@ public sealed class ProgramFacts : ISccpOracle
     {
         using var view = Specialising();
         var b = Imported(m, il, facts is { IsEmpty: false } ? facts : null);
-        Idioms(b);
-        return b;
+        Idioms(b, Previous);
+        return ToNodes(b);
     }
 
     /// <summary>The node-hash seed of a method's specialised body (HashSeq.Seed): the same body on any worker, and a seed apart from
