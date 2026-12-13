@@ -96,6 +96,26 @@ public sealed partial class IlCompiler
         return f;
     }
 
+    /// <summary>The run time lowering calls for a node of universal code, by lowering's own tests: a box or unbox of a universal value
+    /// (FunctionLowering.LowerUniversal: DynLayout.BoxValue, UnboxValue), an operation over a vector of the universal argument (LowerUniversalArray:
+    /// DynTypes.NewUnivArray, UnivElemAddr), and the counts of a universal value a node loads, stores, copies or drops (UniversalCounts:
+    /// DynLayout.RetainAt, ReleaseAt). The scan declares them per node (Dependencies.cs ShapeOf); (type, name) of Il2Native.Runtime.</summary>
+    internal static void UniversalNodeHelpers(Node n, Action<string, string> helper)
+    {
+        if (n.Op == Opc.Box && n.X is TypeDesc bt && Kinds.IsUniversal(bt)) helper("DynLayout", "BoxValue");
+        if (n.Op == Opc.UnboxAny && n.X is TypeDesc ut && Kinds.IsUniversal(ut)) helper("DynLayout", "UnboxValue");
+        if (n.X is TypeDesc et && et == et.Context.UniversalCanonType)
+        {
+            if (n.Op == Opc.NewArr) helper("DynTypes", "NewUnivArray");
+            else if (n.Op is Opc.LdElemA or Opc.LdElem or Opc.StElem) helper("DynTypes", "UnivElemAddr");
+        }
+        if (n.Type is { } vt && Kinds.IsUniversal(vt) || n.X is TypeDesc xt && Kinds.IsUniversal(xt) || n.X is FieldDesc f && Kinds.IsUniversal(f.FieldType))
+        {
+            helper("DynLayout", "RetainAt");
+            helper("DynLayout", "ReleaseAt");
+        }
+    }
+
     /// <summary>Boundary/DynLayout.cs's descriptor words (ORefCount, ORefs).</summary>
     internal const int DescRefCount = 20, DescRefs = 24, DescFRef = 1, DescFHasRefs = 2;
 
@@ -728,8 +748,7 @@ sealed partial class FunctionLowering
                     case Opc.LdFld or Opc.StFld or Opc.LdFldA when n.X is FieldDesc f && !f.IsStatic && !UniversalField(f) && f.Offset.IsIndeterminate:
                         return "a field of a type made over a type argument";
                     // (an object of another class made over the argument whose size is known at run time only, Thrower<KeyValuePair<T,int>>)
-                    case Opc.NewObj when n.X is MethodDesc c && c.OwningType is DefType { IsValueType: false } ct && !IlContext.IsUniversalTemplate(ct)
-                        && ct.InstanceByteCount.IsIndeterminate:
+                    case Opc.NewObj when n.X is MethodDesc c && IlContext.UnmadeUniversalClass(c.OwningType):
                         return "an object of a type made over a type argument";
                     // (a generic virtual method over the argument: its targets' method-level contexts are not made by the dispatch)
                     case Opc.Call when (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc { HasInstantiation: true } gm && IlCompiler.AnyUniversalArgument(gm):

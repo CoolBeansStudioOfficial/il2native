@@ -272,6 +272,9 @@ public sealed partial class IlCompiler
                 // StoreRegionEnter, Threads.cs EmitLinkedStructThreaded, MdArrays.cs, UniversalLowering.cs UnivLinkedFn; the thread entry's
                 // ArenaRetainSlow, ArenaReleaseSlow and RunDeferredDestroys are in the lists above)
                 if (ThreadBuild) foreach (var name in s_storeRegionHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "a store's region");
+                // (a store into a group no other thread can reach links without a lock: LocalGroups.cs StaticLocalContainer, which the solve's
+                // thread escape decides; the scan declares the lock-free family with the groups of a thread build)
+                if (ThreadBuild) foreach (var name in s_localGroupHelpers) Helper(sink, "Il2Native.Runtime", "Rt", name, "a store into a thread's own group");
                 // (dependent handles of a group's keys, Groups.cs RequestGroupRuntime: once a dependent handle's setter is marked, which is
                 // DependentsReached's condition over the marked methods)
                 if (HelperMethod("Il2Native.Runtime", "WeakSlots", "VisitDependents") is { } vd)
@@ -547,6 +550,8 @@ public sealed partial class IlCompiler
                     r.Add((new ConstructedNode(ae), "rt.delegate_null_this"));
                     r.Add((new RuntimeHelperNode(aec), "rt.delegate_null_this"));
                 }
+                // (universal code over descriptors: the run time its node's lowering calls, by lowering's own tests, UniversalNodeHelpers)
+                UniversalNodeHelpers(n, (type, name) => H("Il2Native.Runtime", type, name, "universal code"));
                 switch (n.Op)
                 {
                     case Il2Native.IL.Ir.Opc.LdElem or Il2Native.IL.Ir.Opc.LdElemA or Il2Native.IL.Ir.Opc.StElem:
@@ -876,6 +881,7 @@ public sealed partial class IlCompiler
 
     static readonly string[] s_sharedCodeHelpers = ["DynDict.Fill", "DynDict.Of", "DynTypes.Allocate", "DynTypes.CastFailed", "DynTypes.ClosureContext", "DynTypes.ClosureTarget", "DynTypes.ContextFor", "DynTypes.ContextObject", "DynTypes.ContextOf", "DynTypes.FatPointer", "DynTypes.MakeClosure", "DynTypes.MethodContext", "DynTypes.NewRefArray", "DynTypes.ReleaseThreadBlocks"];
     static readonly string[] s_storeRegionHelpers = ["StoreLockIf", "StoreLockAtIf", "StoreUnlockIf", "RegionExchange"];
+    static readonly string[] s_localGroupHelpers = ["ArenaLinkLocal", "ArenaUnlinkLocal", "ArenaLinkFreshLocal", "ArenaUnlinkFreshLocal"];
     static readonly string[] s_retainSlowHelpers = ["LoadRetainSlow", "RunDeferredDestroys"];
     static readonly string[] s_partListHelpers = ["PartListAttach", "PartListDetachAt", "PartListDetachAll", "PartListDetachItem"];
 

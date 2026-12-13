@@ -253,6 +253,12 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// <summary>The type holds __UniversalCanon anywhere in it (its layout, or a value of it, is known at run time only).</summary>
     public static bool HasUniversal(TypeDesc t) => t.IsCanonicalSubtype(CanonicalFormKind.Universal);
 
+    /// <summary>A class made over a type argument that is not a universal template, whose size is known at run time only
+    /// (Thrower&lt;KeyValuePair&lt;T,int&gt;&gt;): no code makes an object of it. Universal lowering traps a body that would (Lower/UniversalLowering.cs
+    /// UniversalRefusal), and the scan does not count it constructed (Reach/Dataflow/MethodSource.cs): one test for both.</summary>
+    public static bool UnmadeUniversalClass(TypeDesc t) =>
+        t is DefType { IsValueType: false } ct && !IsUniversalTemplate(ct) && ct.InstanceByteCount.IsIndeterminate;
+
     /// <summary>The offset of an instance field in il2native's layout: from the object's address for a class (System.Object
     /// is laid out as the 12-byte header, so a class's fields follow it), from the start of the value for a struct.</summary>
     public static int FieldOffset(FieldDesc f) => f.Offset.AsInt;

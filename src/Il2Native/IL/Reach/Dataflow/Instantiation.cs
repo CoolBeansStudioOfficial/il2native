@@ -197,9 +197,13 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
             case Opc.NewObj:
                 if (n.X is MethodDesc { OwningType: { IsValueType: false } nt })
                 {
+                    // (a class whose size is known at run time only is never made: universal lowering traps the body, IlContext.UnmadeUniversalClass)
+                    if (IlContext.UnmadeUniversalClass(nt)) return;
                     // (IlCompiler.NoteRdOwner: the template is constructed, so the program's own instances are found by the interner)
                     sink.Static(new ConstructedNode(nt), why);
                     sink.Static(Helper(ctx, "DynTypes", "Allocate"), why);
+                    // (an array's constructor: CanonicalArrays.cs MdNew, the shared md constructor, whose header is DynTypes.HeaderId's)
+                    if (nt is ArrayType) sink.Static(Helper(ctx, "DynTypes", "HeaderId"), why);
                 }
                 else ContextNeeds(ctx, rd, sink, why);
                 return;

@@ -243,7 +243,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         foreach (var t in s.Initializes) sink.Static(new InitNode(t), "static use");
         foreach (var f in s.StaticsRead) sink.Static(new InitNode(f.OwningType), "static read");
         foreach (var f in s.StaticsWritten) sink.Static(new InitNode(f.OwningType), "static written");
-        foreach (var t in s.Constructs) sink.Static(new ConstructedNode(t), "new");
+        // (a class whose size is known at run time only is never made: universal lowering traps the body at entry, IlContext.UnmadeUniversalClass)
+        foreach (var t in s.Constructs) if (!Il2Native.IL.Types.IlContext.UnmadeUniversalClass(t)) sink.Static(new ConstructedNode(t), "new");
         foreach (var slot in s.Slots)
             if (ev.SlotUses.Contains(slot))
                 sink.Static(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot), "callvirt");
