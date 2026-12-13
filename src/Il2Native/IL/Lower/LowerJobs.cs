@@ -356,6 +356,7 @@ public sealed partial class IlCompiler
         if (WantsState && ThreadBuild) StateFns();
         // (each job's method's lines read and numbered, in the list's order: a job reads them; an inlined callee's that is no job's is
         // numbered at the join, PositionOf)
+        ReadPdbs();
         foreach (var (m, _) in _jobs) PositionOf(m, 0);
         // (the fat signatures are the scan's: a job reads them, CanonicalSpecs.cs)
         lock (CanonShared.Lock) CanonShared.Frozen = true;

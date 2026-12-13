@@ -38,6 +38,8 @@ public sealed partial class IlCompiler
     MetadataReader? PdbOf(EcmaModule m)
     {
         if (_pdbs.TryGetValue(m, out var r)) return r;
+        // (every module loaded is read before the jobs, ReadPdbs: a job only looks its module up, the table being no concurrent one)
+        if (InJob) throw new InvalidOperationException("the PDB of " + m + ", a module loaded after the lowering jobs began, asked in a job");
         r = null;
         // (the core library's lines are not shown, as .NET shows none for its own)
         if (m != _ctx.SystemModule)
@@ -86,6 +88,13 @@ public sealed partial class IlCompiler
             return false;
         }
         catch (BadImageFormatException) { return false; }
+    }
+
+    /// <summary>The PDB of every module loaded, read before the jobs (PreCreate): a job asks PdbOf of its methods' modules (IsProgramMethod,
+    /// PositionOf), all of them loaded by the scan.</summary>
+    void ReadPdbs()
+    {
+        if (_ctx is Types.IlContext ic) foreach (var mod in ic.Modules.ToList()) PdbOf(mod);
     }
 
     /// <summary>Whether a method's module is the program's own (it has a PDB): its frames are named in the name section

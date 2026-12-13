@@ -816,6 +816,9 @@ public sealed partial class ProgramSolution
         _ = ReflectionSetsFields;
         _ = StoreIdx;
         if (ImmortalRootsOn) _ = ImmortalTypes;
+        // (the proven immortal-instance classes: the plan's count elision (ElideCounts), the protos and the threads' lowering ask them from the
+        // jobs at once, and the getter publishes its set before it fills it (its proof may ask again); made here, serially, read only after)
+        _ = ImmortalInstanceTypes;
         // (the cones' index and the finalizers below each constructed type: whole-program, so here; the per-type answers
         // after them are GetOrAdd memos. The method facts (SolveFacts) stay on first use: they read the intrinsic table,
         // which lowering fills, Signatures.Compute)
@@ -1334,7 +1337,8 @@ public sealed partial class ProgramSolution
         {
             // (an interface, an array, a variant delegate: the types whose base types or interfaces include the owner's definition
             // are the candidates, DispatchIndex; each is asked the cast itself)
-            r = _coneIndex!.Candidates(_allList!, t, 0, _allList!.Count).Where(i => _all![i].CanCastTo(t)).ToArray();
+            // (read only: the index was completed with the list, EnsureIndex; ConeOf is asked from the lowering jobs at once)
+            r = _coneIndex!.CastsAmong(_allList!, t).Where(i => _all![i].CanCastTo(t)).ToArray();
         }
         UniversalConeHook(t, ref r);
         return _cones.GetOrAdd(t, r);
@@ -1379,6 +1383,9 @@ public sealed partial class ProgramSolution
         _byBase = byBase;
         _coneIndex = new Il2Native.IL.Lower.DispatchIndex(_host.DispatchDefs);
         _allList = [.. all];
+        // (every type indexed here, before anything reads it: the cones of the jobs only read the index, DispatchIndex.CastsAmong. It
+        // used to index on the first ask and memo per owner, writes from the jobs to tables no lock guards)
+        _coneIndex.Complete(_allList);
         // (last: the index is complete once _all is set, which is what the check above reads)
         _all = all;
     }

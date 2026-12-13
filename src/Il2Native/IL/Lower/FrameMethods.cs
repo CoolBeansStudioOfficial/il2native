@@ -54,6 +54,9 @@ public sealed partial class IlCompiler
         note = 0;
         // (in a job: a stand-in number, given at the join in the job's order (the caller marks its constant, I32Stand))
         if (hidden && InJob) return StandInt(("throw site", def), () => ThrowSiteNote(m));
+        // (in a job the table is only read: a method not hidden notes 0, a function of the method, not kept, since the jobs run at once
+        // and the table is no concurrent one)
+        if (InJob) return 0;
         if (hidden) { _throwSites.Add(def); note = _throwSites.Count; }
         return _throwSiteNotes[def] = note;
     }

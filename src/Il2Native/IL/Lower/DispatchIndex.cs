@@ -127,6 +127,20 @@ public sealed class DispatchIndex
         return got;
     }
 
+    /// <summary>Every type of the list indexed now: <see cref="CastsAmong"/> then only reads the index (a list that no longer grows, the solve's
+    /// constructed types, asked from the lowering jobs at once).</summary>
+    public void Complete(List<TypeDesc> constructed) => Sync(constructed);
+
+    /// <summary>The positions of the types of a list <see cref="Complete"/> indexed in full that may be cast to the owner, in order: the same
+    /// as <see cref="Candidates"/> over the whole list, made without writing anything (no per-owner memo), so that any number of threads may
+    /// ask at once.</summary>
+    public IEnumerable<int> CastsAmong(List<TypeDesc> constructed, TypeDesc owner)
+    {
+        if (_synced != constructed.Count) throw new InvalidOperationException("dispatch index: CastsAmong over a list not indexed in full (Complete)");
+        foreach (int i in Find(constructed, owner, 0, constructed.Count))
+            if (EverythingCasts(owner) || _defs.CanCast(constructed[i], owner)) yield return i;
+    }
+
     sealed class OwnerList { public readonly List<int> Pos = []; public int Scanned; }
     readonly Dictionary<TypeDesc, OwnerList> _owners = new();
 
