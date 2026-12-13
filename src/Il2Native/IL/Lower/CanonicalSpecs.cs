@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Il2Native.IL.Ir;
@@ -59,87 +60,75 @@ public sealed partial class IlCompiler
             if (_flow != null)
             {
                 bool live = _flow.IsLive(CanonNode);
-                if (live && !s_canonKnown) NoteCanon(0, true);
+                if (live && !CanonKnown) NoteCanon(0, true);
                 return live;
             }
-            if (!s_canonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) { NoteCanon(0, true); return true; }
-            return s_canonKnown;
+            if (!CanonKnown && (Facts.Flow.OpenDefs.Count > 0 || Facts.Flow.OpenUnknownDef || Facts.Flow.OpenMethodDefs.Count > 0 || Facts.Flow.OpenUnknownMethod || MadeArraysWanted())) { NoteCanon(0, true); return true; }
+            return CanonKnown;
         }
     }
 
-    /// <summary>What one compilation learns about shared code while it lowers and keeps across its rounds (each round is a fresh
-    /// IlCompiler): whether the program wants canonical code, the signatures of fat function pointers, the templates whose statics
-    /// shared code reaches, the instances the program has statics of. Any growth while a round lowers makes the round again
-    /// (IlCompiler.Compile compares the counts), so the last round's lowering only reads what was there at its start.
-    /// The sets keep insertion order (the order the ids are given in); adds are serialized. When the dataflow fixed point replaces
-    /// the rounds these become facts declared by Reach/Dataflow/Instantiation.cs.</summary>
+    /// <summary>What one compilation learns about shared code: whether the program wants canonical code, the signatures of fat function
+    /// pointers, the templates whose statics shared code reaches, the instances the program has statics of. A field of the compilation
+    /// (CanonShared), handed to each compiler it makes (CarryOver). The fat signatures are the scan's (Dependencies.cs NoteFatSignatures), frozen
+    /// before the jobs (PreCreate): a job reads them and adds none (one it would add is the scan's gap). The owners are sets the jobs add to
+    /// and only the generated parts read, through Sorted (a set's union does not depend on the order of its adds; its reading is in key
+    /// order, ME-C.1).</summary>
     internal sealed class CanonState
     {
         internal bool Known;
+        /// <summary>Set by PreCreate: the fat signatures are final.</summary>
+        internal bool Frozen;
         internal HashSet<string>? FatSigs;
         internal HashSet<TypeDesc>? RdOwners, StaticOwners;
         internal readonly object Lock = new();
-        /// <summary>A copy, to lower a round again from the state it started with (a wave round whose sets grew is
-        /// lowered again serially; the copies keep insertion order, as nothing is ever removed).</summary>
-        internal CanonState Copy()
-        {
-            lock (Lock)
-                return new CanonState { Known = Known, FatSigs = FatSigs == null ? null : new(FatSigs), RdOwners = RdOwners == null ? null : new(RdOwners), StaticOwners = StaticOwners == null ? null : new(StaticOwners) };
-        }
     }
 
-    /// <summary>The compilation the calling thread lowers for. The compiling thread makes one at the start of Compile (Threads.cs
-    /// resets it through the members below); a thread that lowers for it in parallel enters it first (<see cref="EnterCanonState"/>).</summary>
-    [System.ThreadStatic] static CanonState? t_canon;
-    static CanonState CanonNow => t_canon ??= new CanonState();
+    /// <summary>The compilation's state of shared code (CarryOver hands it on; Threads.cs makes a fresh one at the start of a compilation).</summary>
+    internal CanonState CanonShared = new();
 
-    /// <summary>The calling thread's compilation state, to hand to the threads that lower for the same compilation.</summary>
-    internal static CanonState CurrentCanonState => CanonNow;
-    /// <summary>A thread that lowers for another works for the compilation whose state this is, until the scope ends.</summary>
-    internal static System.IDisposable EnterCanonState(CanonState state) { var old = t_canon; t_canon = state; return new CanonScope(old); }
-    sealed class CanonScope(CanonState? old) : System.IDisposable { public void Dispose() => t_canon = old; }
+    /// <summary>A set of the canonical state's owners in key order (the type's name; the generated parts read them so).</summary>
+    static List<TypeDesc> Sorted(HashSet<TypeDesc>? set) => set == null ? [] : set.OrderBy(t => t.ToString(), StringComparer.Ordinal).ToList();
 
-    // (the names the rest of the compiler uses: Threads.cs resets them at the start of a compilation, IlCompiler.Compile compares
-    // the counts around a round, FunctionLowering adds and reads)
+    // (the names the rest of the compiler uses: FunctionLowering adds and reads)
     /// <summary>The wasm signatures of the static methods whose function pointers shared code makes (fat pointers): only a calli of one of them tests the pointer's tag.</summary>
-    static HashSet<string>? s_fatSigs { get => CanonNow.FatSigs; set { lock (CanonNow.Lock) CanonNow.FatSigs = value; } }
+    HashSet<string>? CanonFatSigs => CanonShared.FatSigs;
     /// <summary>The templates whose statics shared code reaches (their instances made by the program must be found by the interner: constructed, reflectable, in the instance table).</summary>
-    static HashSet<TypeDesc>? s_rdOwners { get => CanonNow.RdOwners; set { lock (CanonNow.Lock) CanonNow.RdOwners = value; } }
-    internal static int RdOwnerCount { get { var c = CanonNow; lock (c.Lock) return (c.RdOwners?.Count ?? 0) + (c.StaticOwners?.Count ?? 0); } }
+    HashSet<TypeDesc>? CanonRdOwners => CanonShared.RdOwners;
     /// <summary>The generic instances the program has statics of (with shared canonical code in the program): the interner must find them, so the program's statics and a made instance's are one.</summary>
-    static HashSet<TypeDesc>? s_staticOwners { get => CanonNow.StaticOwners; set { lock (CanonNow.Lock) CanonNow.StaticOwners = value; } }
+    HashSet<TypeDesc>? CanonStaticOwners => CanonShared.StaticOwners;
     void NoteStaticOwner(TypeDesc owner)
     {
-        if (s_canonKnown && owner is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } && !owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !owner.IsCanonicalSubtype(CanonicalFormKind.Any))
+        if (CanonKnown && owner is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } && !owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !owner.IsCanonicalSubtype(CanonicalFormKind.Any))
             NoteCanon(3, owner);
     }
-    internal static void NoteRdOwner(TypeDesc t) => NoteCanon(2, t);
-    internal static int FatSigCount { get { var c = CanonNow; lock (c.Lock) return c.FatSigs?.Count ?? 0; } }
+    internal void NoteRdOwner(TypeDesc t) => NoteCanon(2, t);
     internal static string SigKey(LowSig t) => string.Join(",", t.Params) + ">" + string.Join(",", t.Results);
-    internal static void NoteFatSig(LowSig t) => NoteCanon(1, SigKey(t));
+    internal void NoteFatSig(LowSig t) => NoteCanon(1, SigKey(t));
     /// <summary>The scan's note of the same fact (Dependencies.cs NoteFatSignatures): a function pointer to m is made fat.</summary>
-    internal static void NoteFatSigOf(MethodDesc m) => NoteFatSig(Sig(m));
-    internal static bool FatSigPossible(LowSig t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
+    internal void NoteFatSigOf(MethodDesc m) => NoteFatSig(Sig(m));
+    internal bool FatSigPossible(LowSig t) { var c = CanonShared; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
 
-    // (each add applied where it is made. Sets: 0 Known (key: true), 1 FatSigs (key: SigKey), 2 RdOwners, 3 StaticOwners (key: the TypeDesc))
-    static void NoteCanon(int set, object key) => ApplyCanonNote(set, key);
-    /// <summary>One add, applied to the calling thread's compilation state (under its lock; the sets keep insertion order).</summary>
-    internal static void ApplyCanonNote(int set, object key)
+    /// <summary>One add (sets: 0 Known (key: true), 1 FatSigs (key: SigKey), 2 RdOwners, 3 StaticOwners (key: the TypeDesc)), under the
+    /// state's lock. A fat signature after the freeze that the scan did not note is the scan's gap (a calli of it would not test the tag).</summary>
+    void NoteCanon(int set, object key)
     {
-        var c = CanonNow;
+        var c = CanonShared;
         lock (c.Lock)
             switch (set)
             {
                 case 0: c.Known = true; break;
-                case 1: (c.FatSigs ??= []).Add((string)key); break;
+                case 1:
+                    if (c.Frozen) { if (c.FatSigs == null || !c.FatSigs.Contains((string)key)) Require(new Il2Native.IL.Reach.Dataflow.KeyNode("fat signature " + key), "fat signature"); break; }
+                    (c.FatSigs ??= []).Add((string)key); break;
                 case 2: (c.RdOwners ??= []).Add((TypeDesc)key); break;
                 case 3: (c.StaticOwners ??= []).Add((TypeDesc)key); break;
                 default: throw new System.ArgumentOutOfRangeException(nameof(set));
             }
     }
 
-    /// <summary>Set once a round finds a program wants canonical code, and for the rounds after it (Compile clears it).</summary>
-    static bool s_canonKnown { get => CanonNow.Known; set => CanonNow.Known = value; }
+    /// <summary>Set once the program is found to want canonical code.</summary>
+    bool CanonKnown => CanonShared.Known;
 
     /// <summary>The templates the program constructs (Repo&lt;__Canon&gt;).</summary>
     IReadOnlyList<TypeDesc> CanonTemplates => _canonTemplateList;
@@ -151,8 +140,7 @@ public sealed partial class IlCompiler
         if (!CanonActive) return false;
         bool any = false;
         // (the templates whose statics shared code reaches, found while an earlier round lowered: constructed, so the program's own instances of them are found by the interner)
-        if (s_rdOwners != null)
-            foreach (var o in s_rdOwners.ToList())
+        foreach (var o in Sorted(CanonRdOwners))
                 if (!_constructed.Contains(o)) { Constructed(o); any = true; }
         for (; _canonScan < _constructedOrder.Count; _canonScan++)
         {
@@ -196,7 +184,7 @@ public sealed partial class IlCompiler
             if (t.GetStaticConstructor() is { } cc && !_functions.ContainsKey(cc)) { FunctionFor(cc); any = true; }
         {
             var defs = _canonTemplateList.Select(c => c.GetTypeDefinition()).ToHashSet();
-            foreach (var t in _constructedOrder.Concat(s_staticOwners ?? []).Distinct().ToList())
+            foreach (var t in _constructedOrder.Concat(Sorted(CanonStaticOwners)).Distinct().ToList())
                 if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false } && !IlContext.IsCanonTemplate(t) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && defs.Contains(t.GetTypeDefinition()))
                 {
                     if (t.GetStaticConstructor() is { } sc && !_functions.ContainsKey(sc)) { FunctionFor(sc); any = true; }
@@ -212,8 +200,7 @@ public sealed partial class IlCompiler
             if (t is MetadataType { HasInstantiation: true, IsGenericDefinition: false, IsValueType: false } mi && !mi.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)
                 && _canonTemplateList.Any(c => c.GetTypeDefinition() == mi.GetTypeDefinition()) && !_reflectable.Contains(t)) { Reflectable(t); any = true; }
         // (the instances the program has statics of, of a definition with a template: found by the interner, as the made instances' statics are the program's)
-        if (s_staticOwners != null)
-            foreach (var o in s_staticOwners.ToList())
+        foreach (var o in Sorted(CanonStaticOwners))
                 if (_canonTemplateList.Any(c => c.GetTypeDefinition() == o.GetTypeDefinition()) && !_reflectable.Contains(o)) { TypeId(o); Reflectable(o); any = true; }
         // (the definitions: each template's, and the generic types its supertypes name)
         for (int i = 0; i < _canonTemplateList.Count || _specQueue.Count > 0;)
@@ -518,7 +505,7 @@ public sealed partial class IlCompiler
         {
             var e = new LowBuilder(_programStatics);
             var defs = CanonTemplates.Select(t => t.GetTypeDefinition()).ToHashSet();
-            foreach (var t in _constructedOrder.Concat(s_staticOwners ?? []).Distinct().ToList())
+            foreach (var t in _constructedOrder.Concat(Sorted(CanonStaticOwners)).Distinct().ToList())
             {
                 if (t is not MetadataType { HasInstantiation: true, IsGenericDefinition: false } || IlContext.IsCanonTemplate(t) || t.IsCanonicalSubtype(CanonicalFormKind.Any) || !defs.Contains(t.GetTypeDefinition())) continue;
                 var dt = (DefType)t;

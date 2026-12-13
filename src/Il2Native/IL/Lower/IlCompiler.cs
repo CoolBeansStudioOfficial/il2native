@@ -674,6 +674,8 @@ public sealed partial class IlCompiler
     /// <summary>A type whose objects the program makes (dispatch and destroy cover these).</summary>
     internal void Constructed(TypeDesc t)
     {
+        // (in a job: made by PreMake from the type's node, LowerJobs.cs; one it did not make is the closed world's error)
+        if (_inJobs) { if (!_constructed.Contains(t)) NoteJobMiss(new Il2Native.IL.Reach.Dataflow.ConstructedNode(t), "constructed"); return; }
         TypeId(t);
         Require(new Il2Native.IL.Reach.Dataflow.ConstructedNode(t), "constructed");
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
@@ -693,7 +695,10 @@ public sealed partial class IlCompiler
     {
         if (_stubs.TryGetValue(slot, out var f)) return f;
         // (an instantiated generic virtual slot is the engine's GvmUseNode, as MethodSource declares it)
-        Require(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new Il2Native.IL.Reach.Dataflow.GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new Il2Native.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
+        Il2Native.IL.Reach.Dataflow.DepNode node = slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new Il2Native.IL.Reach.Dataflow.GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new Il2Native.IL.Reach.Dataflow.SlotUseNode(slot);
+        // (in a job: made by PreMake from the slot's node, LowerJobs.cs)
+        if (_inJobs) return JobMiss(node, "dispatch " + slot, Sig(slot), "dispatch");
+        Require(node, "dispatch");
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
         // override of the method's definition on the receiver's type, instantiated as called: NativeAOT's resolution)
         f = Module.AddFunction("dispatch " + slot, Sig(slot));
@@ -832,6 +837,8 @@ public sealed partial class IlCompiler
     internal LowFunction IsInstFn(TypeDesc t)
     {
         if (_isinst.TryGetValue(t, out var f)) return f;
+        // (in a job: made by PreMake from the type's test node, LowerJobs.cs; a CanonBaseType has no node and is made where asked)
+        if (_inJobs && TypeTestNode(t) is { } tn) return JobMiss(tn, "rt.isinst " + t, new LowSig([VK.I32], [VK.I32]), "type test");
         f = Module.AddFunction("rt.isinst " + t, new LowSig([VK.I32], [VK.I32]));
         _isinst[t] = f;
         NoteTypeTest(t);
@@ -914,6 +921,7 @@ public sealed partial class IlCompiler
             i = _staticBlocks.Count;
             _staticBlockAt[(owner, kind)] = i;
             _staticBlocks.Add((owner, kind != 0, size, align));
+            _staticBlockKeys.Add(owner + "|" + kind);
             NotePreinitBlock(i, owner, kind);
         }
         int idx = i;
@@ -921,6 +929,12 @@ public sealed partial class IlCompiler
     }
 
     int[] _blockOffsets = [];
+    /// <summary>Each static block's key (its owner and kind, its name, or its type's flag): the layout places the blocks in key order, not in
+    /// the order lowering asked for them (ME-C.1; the index a LateAddr holds is only a handle).</summary>
+    readonly List<string> _staticBlockKeys = [];
+
+    /// <summary>The indices of a table's entries in key order (ordinal; ties in index order): the layout's order.</summary>
+    static IEnumerable<int> KeyOrder(IReadOnlyList<string> keys) => Enumerable.Range(0, keys.Count).OrderBy(i => keys[i], StringComparer.Ordinal).ThenBy(i => i);
 
     internal IAddress StaticAddress(FieldDesc f)
     {
@@ -966,6 +980,7 @@ public sealed partial class IlCompiler
         // serial loop's order; f129's parallel mode: rt.ref.locks made by Rt.PlaceLockWord's wave moved the later blocks)
         int i = _staticBlocks.Count;
         _staticBlocks.Add((null!, false, size, align));
+        _staticBlockKeys.Add("named " + name);
         a = new LateAddr(() => _blockOffsets[i]);
         _named[name] = a;
         _namedAt[name] = i;
@@ -977,6 +992,7 @@ public sealed partial class IlCompiler
         if (_initFlags.TryGetValue(t, out var a)) return a;
         int i = _staticBlocks.Count;
         _staticBlocks.Add((t, false, 4, 4));
+        _staticBlockKeys.Add("init " + t);
         a = new LateAddr(() => _blockOffsets[i]);
         _initFlags[t] = a;
         return a;
@@ -1805,7 +1821,8 @@ public sealed partial class IlCompiler
         _literalOffsets = new int[_literalOrder.Count];
         void Align(int a) { while ((dataBase + data.Count) % a != 0) data.Add(0); }
         void I32(int v) => data.AddRange(BitConverter.GetBytes(v));
-        for (int i = 0; i < _literalOrder.Count; i++)
+        // (in key order, the text's: not the order lowering asked for them, ME-C.1)
+        foreach (int i in KeyOrder(_literalOrder))
         {
             Align(8);
             _literalOffsets[i] = dataBase + data.Count;
@@ -1837,7 +1854,7 @@ public sealed partial class IlCompiler
         int at = (_dataEnd + 15) & ~15;
         _staticsBase = at;
         _blockOffsets = new int[_staticBlocks.Count];
-        for (int i = 0; i < _staticBlocks.Count; i++)
+        foreach (int i in KeyOrder(_staticBlockKeys))
         {
             // (a preinitialized type's block is in the data, with its values)
             if (_preBlockBlobs.TryGetValue(i, out var pb)) { _blockOffsets[i] = pb.Offset; continue; }

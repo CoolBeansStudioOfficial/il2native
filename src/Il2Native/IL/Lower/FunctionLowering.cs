@@ -913,7 +913,7 @@ sealed partial class FunctionLowering
                 // (struct arguments: copies of their own, as a call's; the result's buffer; then the function)
                 PushCallArgs(n, n.A.Length - 1);
                 if (sret) Get(n);
-                if (IlCompiler.FatSigPossible(ft))
+                if (C.FatSigPossible(ft))
                 {
                     // (a fat function pointer, the high bit set: the address of {function, instance}: the context is set and the function called)
                     int fv = E.AddLocal(VK.I32), fr = E.AddLocal(VK.I32);
@@ -1826,7 +1826,7 @@ sealed partial class FunctionLowering
             return;
         }
         C.Constructed(t);
-        if (RdTypeOf(n) != null) IlCompiler.NoteRdOwner(t); else if (IlContext.IsCanonTemplate(t) && System.Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1") System.Console.Error.WriteLine("PLAIN newobj of template " + t + " in " + _body.Method + " I=" + n.I);
+        if (RdTypeOf(n) != null) C.NoteRdOwner(t); else if (IlContext.IsCanonTemplate(t) && System.Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1") System.Console.Error.WriteLine("PLAIN newobj of template " + t + " in " + _body.Method + " I=" + n.I);
         if (RdTypeOf(n) == null) C.CctorCheckForCall(E, ctor);
         // (2.3: an object that does not outlive the frame is made in it)
         if (System.Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_CANON") == "1" && IlContext.IsCanonTemplate(t)) System.Console.Error.WriteLine("NEWOBJ " + t + " in " + _body.Method + " frame=" + _frameObj.ContainsKey(n) + " rd=" + (RdTypeOf(n) != null) + " I=" + n.I);

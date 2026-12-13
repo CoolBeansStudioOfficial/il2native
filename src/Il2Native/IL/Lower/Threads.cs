@@ -115,7 +115,7 @@ public sealed partial class IlCompiler
             Ir.Constants.Frames = RefersTo(FrameAskers);
             if (s_traceThreads) Console.Error.WriteLine($"features: generations {Ir.Constants.Generations}, first-chance {Ir.Constants.FirstChance}, frames {Ir.Constants.Frames} from the program's references");
         }
-        if (!_keepGenerations) { s_canonKnown = false; s_fatSigs = null; s_rdOwners = null; s_staticOwners = null; } // (a restart keeps what the compilation found)
+        if (!_keepGenerations) CanonShared = new CanonState(); // (a restart keeps what the compilation found)
         try
         {
             // (a restart can find another feature left out: compiled again with that one on too)
@@ -263,7 +263,7 @@ public sealed partial class IlCompiler
     /// <summary>A compiler for the same program, set up as this one is, to compile it again (the flags it keeps are the statics').</summary>
     IlCompiler NewRestart(bool restarted)
     {
-        var again = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true };
+        var again = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, StateExports = StateExports, _restarted = restarted, _keepGenerations = true, CanonShared = CanonShared };
         // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
         again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
         again.Plugins.AddRange(Plugins);
@@ -364,6 +364,8 @@ public sealed partial class IlCompiler
     readonly Dictionary<FieldDesc, int> _tlsIntrinsicAt = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, bool> _intrinsicStatic = new();   // (read by wave threads too)
     int[]? _tlsOffsets;
+    /// <summary>Each thread-local block's key: laid out in key order (TlsOffsets), not in the order lowering asked (ME-C.1).</summary>
+    readonly List<string> _tlsBlockKeys = [];
 
     bool IsIntrinsicStatic(FieldDesc f)
     {
@@ -392,6 +394,7 @@ public sealed partial class IlCompiler
                 at = _tlsBlocks.Count;
                 _tlsIntrinsicAt[f] = at;
                 _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
+                _tlsBlockKeys.Add("field " + f);
             }
             int j = at;
             e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[j])); e.Op(LOp.I32Add);
@@ -416,6 +419,7 @@ public sealed partial class IlCompiler
             idx = _tlsBlocks.Count;
             _tlsBlockAt[(owner, kind)] = idx;
             _tlsBlocks.Add((owner, size, align));
+            _tlsBlockKeys.Add(owner + "|" + kind);
         }
         return idx;
     }
@@ -436,7 +440,7 @@ public sealed partial class IlCompiler
         if (_tlsOffsets != null) return _tlsOffsets;
         _tlsOffsets = new int[_tlsBlocks.Count];
         int at = 0;
-        for (int i = 0; i < _tlsBlocks.Count; i++)
+        foreach (int i in KeyOrder(_tlsBlockKeys))
         {
             var (_, size, align) = _tlsBlocks[i];
             at = (at + align - 1) / align * align;
@@ -978,7 +982,8 @@ public sealed partial class IlCompiler
         if (_releaseThreadStatics != null)
         {
             var e = new LowBuilder(_releaseThreadStatics);
-            foreach (var f in _tlsFields)
+            // (in key order, not the order lowering met them)
+            foreach (var f in _tlsFields.OrderBy(f => f.ToString(), StringComparer.Ordinal))
             {
                 var k = Kinds.Of(f.FieldType);
                 if (k == VK.Ref)

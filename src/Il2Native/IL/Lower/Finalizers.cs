@@ -121,7 +121,7 @@ public sealed partial class IlCompiler
         var blocks = new List<(Func<LowBuilder, int> cur, int size)>();
         if (ThreadBuild)
         {
-            foreach (var ((owner, kind), i) in _tlsBlockAt.OrderBy(kv => kv.Value))
+            foreach (var ((owner, kind), i) in _tlsBlockAt.OrderBy(kv => _tlsBlockKeys[kv.Value], StringComparer.Ordinal).ThenBy(kv => kv.Value))
             {
                 if (kind is not (2 or 3) || RuntimeOwned(owner) || _tlsBlocks[i].size <= 0) continue;
                 int j = i;
@@ -130,7 +130,7 @@ public sealed partial class IlCompiler
         }
         else
         {
-            foreach (var ((owner, kind), i) in _staticBlockAt.OrderBy(kv => kv.Value))
+            foreach (var ((owner, kind), i) in _staticBlockAt.OrderBy(kv => _staticBlockKeys[kv.Value], StringComparer.Ordinal).ThenBy(kv => kv.Value))
             {
                 if (kind is not (2 or 3) || RuntimeOwned(owner) || _staticBlocks[i].size <= 0) continue;
                 int j = i;

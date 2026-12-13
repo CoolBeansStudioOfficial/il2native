@@ -14,32 +14,42 @@ namespace Il2Native.IL.Lower;
 // be lowered, and an ask for one is the closed world's error (ClosedMiss), listed with the scan's other gaps (ClosedPath.cs).
 //
 // The inventory: what lowering one method (LowerJob: PlanMethod, FunctionLowering.Run and what they call) creates on demand in the
-// compilation's shared state, the key that identifies it, and where it is made now.
+// compilation's shared state, the key that identifies it, and where it is made (ME-C.1 part two). Treatments: 1 made before the jobs from
+// the frozen program (PreCreate, PreMake), read-only in a job, a job's ask for one not made is the closed world's error (ClosedMiss,
+// JobMiss); 2 a reference by key resolved after the jobs (the index the job holds is a handle: the layout or the join orders by key);
+// 3 frozen before the jobs, or an order-independent value. SHARED: still written by a job in the order it asks.
 //
 //   item                                   maker (key)                                   now
 //   ------------------------------------   -------------------------------------------   ---------------------------------------------------
-//   a method's function                    FunctionFor (MethodDesc)                      PRE-CREATED from each live MethodNode (PreCreate)
-//   a variant's function                   VariantFor ((MethodDesc, Variant))            PRE-CREATED: Signatures.VariantsOf of each live
-//                                                                                        method the solve covers (a superset of the asks)
+//   a method's function                    FunctionFor (MethodDesc)                      1: each live MethodNode (PreCreate)
+//   a variant's function                   VariantFor ((MethodDesc, Variant))            1: Signatures.VariantsOf of each covered live method
 //   the methods to lower (_queue)          FunctionFor, VariantFor                       the job list, fixed by PreCreate; no queue
-//   a dispatch stub                        DispatchFor (slot MethodDesc)                 SHARED, made at first ask; the slot's node is
-//                                                                                        SlotUseNode/GvmUseNode (Require checks it)
-//   a guarded call's fallback              GuardFallback (slot + sorted tested types)    SHARED, at first ask; no node (the slot's)
-//   a type id (_typeIds, _types)           TypeId (TypeDesc)                             SHARED, numbered in ask order; ConstructedNode and
-//                                                                                        GeneratedNode(TypeObject, ...) name most
-//   constructed / reflectable / typeof     Constructed, Reflectable, NoteTypeOf (TypeDesc)  SHARED sets in ask order; ConstructedNode (checked),
-//                                                                                        the type-record nodes (unchecked)
-//   rt.isinst / rt.cast / unbox / init     IsInstFn, CastFn, UnboxFn, InitFn (TypeDesc)  SHARED functions at first ask; GenKind.TypeTest names
-//                                                                                        the isinst/cast need
-//   a string literal (_literals)           StringLiteral (string)                        SHARED, laid out in ask order; no node
-//   an ldstr's intern entry (_ilLiterals)  IlLiteral (string)                            SHARED set; no node
-//   a data blob (_blobs, _rva)             DataBlob / field RVA (bytes, FieldDesc)       SHARED list in ask order; no node
-//   a static block, its layout             StaticAddress, NamedStatic, InitFlag          SHARED (_staticBlockAt by (owner, block)); the
-//                                          (TypeDesc owner, block)                       StaticBase nodes of the scan name the owners
-//   a stable static / a thread static      NoteStableStatic, the TLS block (FieldDesc)   SHARED lists in ask order
-//   a box (field plans)                    Boxed (TypeDesc)                              SHARED set; the box nodes of the scan
-//   canonical state: fat signatures, the   NoteFatSig, NoteRdOwner, NoteStaticOwner      SHARED, per thread (CanonState, t_canon); the fat
-//   statics' and rd owners                 (SigKey, TypeDesc)                            signatures are noted from the scan (NoteFatSignatures)
+//   a dispatch stub                        DispatchFor (slot MethodDesc)                 1: the live SlotUseNode/GvmUseNode (PreMake)
+//   a guarded call's fallback              GuardFallback (slot + sorted tested types)    SHARED: no node names the tested set (2 to do)
+//   constructed types (and their ids)      Constructed (TypeDesc)                        1: the live ConstructedNode (PreMake), ids in key order
+//   reflectable types (and their ids)      Reflectable (TypeDesc)                        1: the live type records (PreMake); a job's other asks
+//                                                                                        SHARED (a soft miss today, Soft)
+//   other type ids (_typeIds, _types)      TypeId (TypeDesc)                             SHARED for a type no node names (ask order; the id is a
+//                                                                                        handle the encode maps, _finalIds: 2 to do)
+//   typeof (_typeOfs)                      NoteTypeOf (TypeDesc)                         2: a set; the jobs' adds sorted by key at the join
+//   rt.isinst                              IsInstFn (TypeDesc)                           1: the live GenKind.TypeTest (PreMake); a CanonBaseType's
+//                                                                                        SHARED (it has no node)
+//   rt.cast / unbox / unbox test / init    CastFn, UnboxFn, UnboxTestFn, InitFn           SHARED (their bodies call helpers that may not be live
+//                                                                                        where the test is: made from a rule still to write)
+//   a string literal (_literals)           StringLiteral (string)                        2: laid out in key order (Layout); the insert SHARED
+//   an ldstr's intern entry (_ilLiterals)  IlLiteral (string)                            SHARED set
+//   a data blob (_blobs, _rva)             DataBlob / field RVA (bytes, FieldDesc)       SHARED list in ask order (no key: a (job, sequence) stamp
+//                                                                                        to do)
+//   a static block, init flag, named       StaticAddress, InitFlag, NamedStatic           2: laid out in key order (_staticBlockKeys; Layout, the
+//   block                                  ((owner, kind), type, name)                   preinit blocks, the thread-static release); insert SHARED
+//   a thread-local block, a thread static  TlsBlockFor, EmitStaticAddr (owner, field)    2: laid out in key order (_tlsBlockKeys, TlsOffsets); the
+//                                                                                        fields released in key order; insert SHARED
+//   a stable static                        NoteStableStatic (FieldDesc)                  the job's own function (StableStatics); its InitFlag above
+//   a box (field plans)                    Boxed (TypeDesc)                              SHARED set
+//   canonical state: fat signatures, the   NoteFatSig, NoteRdOwner, NoteStaticOwner      1/3: a field of the compilation (CanonShared, t_canon
+//   statics' and rd owners                 (SigKey, TypeDesc)                            deleted); the fat signatures the scan's, frozen in PreCreate
+//                                                                                        (a new one in a job is a miss); the owners sets read by the
+//                                                                                        generated parts in key order (Sorted)
 //   a canonical struct array               NoteCanonStructArray (ArrayType)              SHARED set
 //   a member token / a blocking wait       NoteToken (object), NoteBlockingWait          SHARED lists
 //   a delegate's method                    DelegateTargetFn (LowFunction -> MethodDesc)  SHARED map; DelegateMethod nodes
@@ -47,27 +57,33 @@ namespace Il2Native.IL.Lower;
 //                                          ((MethodDesc, IL offset), (parent, fn, pos))  ask order
 //   link and exception sites, throw sites  LinkSite, EhSite, the throw-site note         SHARED lists, numbered in ask order
 //   a filter's own function                Module.AddFunction ("filter <start> in <m>")  SHARED module list, at the filter
+//   a trap for a miss                      ClosedMiss, JobMiss                           SHARED module list (a failing compile only)
 //   a table slot                           Module.TableSlot (LowFunction)                SHARED table, in ask order
 //   module globals (canon ctx, eh, tls..)  the getters (one each)                        SHARED, made once at first ask
 //   a preinitialized static constructor    Preinit/Emit.cs (TypeDesc)                    SHARED; the engine decided preinit (RefusedCctors)
 //   the universal arena / rt entries       RequestUniversalArena, RtEntry (TypeDesc)     SHARED
-//   Require / Soft logs (FlowMisses)       Require, ClosedMiss (DepNode)                 SHARED list (the compile's error report)
-//   facts merged (LowerMerge)              Facts.Merge (the method's summary)            SHARED ProgramFacts, in job order (PremergeFlags
-//                                                                                        merges the program-wide flags before any job)
+//   Require / Soft logs (FlowMisses)       Require, ClosedMiss, JobMiss (DepNode)        SHARED list (the compile's error report)
+//   facts merged (LowerMerge)              Facts.Merge (the method's summary)            3: every job's summary merged before the jobs, in list
+//                                                                                        order (LowerJobs); a job only reads ProgramFacts
 //   _why, _whyDispatch, _whyGen            FunctionFor (first asker)                     SHARED, diagnostics only (IL2NATIVE_IL_REACH, IL_WHY)
 //   indirect marks, core calls checked     Facts.MarkIndirect, CoreCalled (MethodDesc)   SHARED sets
-//   the plan's memos (borrows, key ids,    PlanMethod -> the solution (ProgramBorrows,   SHARED in the solution: the plan reads and fills
-//   the set pool, site tokens' store)      SiteTokens, the owners' query flows)          them, so the plan's order is the list's
-//   counters                               PhaseLog.Lowered, the T.Lower* timers         SHARED (Interlocked where the timers are)
+//   the solver's units (_units, _taken)    Solver.Take (MethodDesc)                      SHARED: a job takes its body (and HeldBody, which the
+//                                                                                        inliner's prototypes read, changes with it)
+//   the plan's memos (borrows, key ids,    PlanMethod -> the solution (ProgramBorrows,   SHARED in the solution: the plan reads and fills them.
+//   the set pool, site tokens' store,      SiteTokens, the owners' query flows,          Inline.s_protos is order-dependent in a recursive cycle
+//   the inliner's prototypes)              KeyTable, SetPool, Inline.s_protos)           (the first asked gets none for the other)
+//   the job's context                      _compiling, LoweringPos, _dispatchWhy,        SHARED fields of the compiler: per job before the pool
+//                                          RoundFacts.Current (thread-static)            (RoundFacts.Current set on each worker, as Specialise does)
+//   counters                               PhaseLog.Lowered, the T.Lower* timers         Interlocked
 //   late imports (Solver.Late), NeedLog    CompileMethodCore's import of a method the    DELETED: a method with no specialised body is a
 //                                          scan did not load                             ClosedMiss
 //   the wave logs (SymbolLog), replay      ParallelLowering.cs                           DELETED
 //
-// What the frozen program names is made in PreCreate (functions, variants). Everything marked SHARED is written by the job and read by later
-// jobs and by the generated parts; because of those writes the jobs run one at a time, in list order (LowerJobs). The list is fixed and its
-// order is stable, so the module does not depend on the order lowering asked in, nor on the number of workers (rule 7: the workers gate). Each
-// SHARED item becomes a reference by key that the join resolves (sorted by key), or is made in PreCreate from its node, before the jobs can run
-// on the pool's workers: what is left of ME-C.1 (the plan's text says which).
+// The rows marked SHARED are written by the job and may be read by later jobs; because of them the jobs run one at a time, in list order
+// (LowerJobs), and the module does not depend on the workers (rule 7: the workers gate) only because the list and its order are fixed.
+// What is left of ME-C.1 is each SHARED row turned to 1, 2 or 3 (docs/MIDDLE-END-PLAN.md, ME-C.1 as written, part two); only then do the
+// jobs run on Work.Each. Unreferenced functions (a method inlined at every call, a variant no plan chose, a stub or test no code calls) are
+// not emitted: the back end's live set (Wasm/WasmModule.cs, the functions reached from the exports and the table) drops them.
 public sealed partial class IlCompiler
 {
     /// <summary>The jobs: each method and the function it is lowered into (a method's own function, or a variant's), fixed by PreCreate.</summary>
@@ -96,9 +112,59 @@ public sealed partial class IlCompiler
                 foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
                     if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v))) MakeVariant(m, v);
             }
+        if (_flow != null) PreMake();
+        // (the fat signatures are the scan's: a job reads them, CanonicalSpecs.cs)
+        lock (CanonShared.Lock) CanonShared.Frozen = true;
         _jobsFixed = true;
         PhaseLog.Mark($"r{_round} pre-create");
     }
+
+    /// <summary>What the frozen program's nodes name, made before the jobs in key order (the node's key's name; ties in the fixed point's
+    /// node order), so that a job only looks it up: the constructed types (ConstructedNode) and the reflectable ones (the type records), whose
+    /// type ids are given here in that order; the dispatch stubs of the used slots (SlotUseNode, GvmUseNode); rt.isinst of the tested types
+    /// (GenKind.TypeTest). An ask in a job for one not made here is the closed world's error (JobMiss).</summary>
+    void PreMake()
+    {
+        var constructed = new List<TypeDesc>();
+        var records = new List<TypeDesc>();
+        var tests = new List<TypeDesc>();
+        var slots = new List<MethodDesc>();
+        foreach (var n in _flow!.LiveNodes)
+            switch (n)
+            {
+                case Il2Native.IL.Reach.Dataflow.ConstructedNode { Type: var t }: constructed.Add(t); break;
+                case Il2Native.IL.Reach.Dataflow.GeneratedNode { Kind: Il2Native.IL.Reach.Dataflow.GenKind.ReflectionRecord, Key: TypeDesc t }: records.Add(t); break;
+                case Il2Native.IL.Reach.Dataflow.GeneratedNode { Kind: Il2Native.IL.Reach.Dataflow.GenKind.TypeTest, Key: TypeDesc t }: tests.Add(t); break;
+                case Il2Native.IL.Reach.Dataflow.SlotUseNode { Slot: var s }: slots.Add(s); break;
+                case Il2Native.IL.Reach.Dataflow.GvmUseNode { Slot: var d, Inst: var inst }: slots.Add(_ctx.GetInstantiatedMethod(d, inst)); break;
+            }
+        foreach (var t in ByKey(constructed)) Constructed(t);
+        foreach (var t in ByKey(records)) Reflectable(t);
+        foreach (var t in ByKey(tests)) IsInstFn(t);
+        foreach (var s in ByKey(slots)) DispatchFor(s);
+        static IEnumerable<T> ByKey<T>(List<T> xs) where T : notnull => xs.Select((x, i) => (X: x, I: i, K: x.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).ThenBy(x => x.I).Select(x => x.X);
+    }
+
+    /// <summary>A job's ask for a part the frozen program's nodes name that PreMake did not make (its node is not live): the closed world's
+    /// error, listed with the scan's gaps; answered with a function that traps.</summary>
+    LowFunction JobMiss(Il2Native.IL.Reach.Dataflow.DepNode node, string name, LowSig sig, string what)
+    {
+        NoteJobMiss(node, what);
+        if (_jobMissFns.TryGetValue(node, out var f)) return f;
+        f = _jobMissFns[node] = Module.AddFunction(name + " (closed miss)", sig);
+        new LowBuilder(f).Unreachable();
+        return f;
+    }
+    readonly Dictionary<Il2Native.IL.Reach.Dataflow.DepNode, LowFunction> _jobMissFns = new();
+
+    /// <summary>The miss of a node a job asked for that PreMake did not make, listed once.</summary>
+    void NoteJobMiss(Il2Native.IL.Reach.Dataflow.DepNode node, string what)
+    {
+        if (_flowMissed.Add(node)) FlowMisses.Add((node, _compiling, what + ": not in the frozen live list", true));
+    }
+
+    /// <summary>Set while the jobs run (LowerJobs): what PreMake makes is only looked up; the generated parts after the jobs still make.</summary>
+    bool _inJobs;
 
     /// <summary>An ask for a function the frozen program does not have (no live method, no variant the solve made): the closed world's
     /// error, listed with the scan's other gaps; answered with a function that traps, so that lowering lists every such ask.</summary>
@@ -111,15 +177,31 @@ public sealed partial class IlCompiler
         return f;
     }
 
-    /// <summary>The jobs, in list order. One at a time: the job still writes the compilation's shared tables (the inventory above), whose
+    /// <summary>The jobs, in list order, after their facts are merged. One at a time: a job still writes the SHARED rows of the inventory above, whose
     /// numbering is then the list's order, never the workers'.</summary>
     void LowerJobs()
     {
-        for (int i = 0; i < _jobs.Count; i++)
+        int typeOfs = _typeOfOrder.Count;
+        // (every job's facts (its specialised body's summary) merged before the first job, in list order: a job reads the merged facts
+        // of all, never those of the jobs before it alone. A variant's summary is its entry's (merged again it changes nothing))
+        long tm = PhaseLog.Start();
+        if (_solver != null)
+            foreach (var (m, f) in _jobs)
+                if (!_variantOf.ContainsKey(f) && _solver.Peek(m)?.Summary is { } sum) Facts.Merge(sum);
+        PhaseLog.End(PhaseLog.T.LowerMerge, tm);
+        _inJobs = true;
+        try
         {
-            var (m, f) = _jobs[i];
-            LowerJob(m, f);
+            for (int i = 0; i < _jobs.Count; i++)
+            {
+                var (m, f) = _jobs[i];
+                LowerJob(m, f);
+            }
         }
+        finally { _inJobs = false; }
+        // (the join: the types whose Type object the jobs made, in key order, not the order the jobs asked in (a set's adds; the
+        // activation candidates read the list))
+        _typeOfOrder.Sort(typeOfs, _typeOfOrder.Count - typeOfs, Comparer<TypeDesc>.Create((a, b) => string.CompareOrdinal(a.ToString(), b.ToString())));
         PhaseLog.Mark($"r{_round} lower");
     }
 
@@ -138,7 +220,7 @@ public sealed partial class IlCompiler
     void LowerJobCore(MethodDesc m, LowFunction f)
     {
         _compiling = m;
-        PhaseLog.Lowered++;
+        System.Threading.Interlocked.Increment(ref PhaseLog.Lowered); // (a counter of the progress line: the sum does not depend on order)
         // (Memory/BoxesFromIds.cs: a site that makes an object of a type given as a type object makes the value types the
         // reach constructed for it; lowering's dispatch and destroy cover what it constructs)
         if (_solver != null && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(m)) foreach (var bt in _solver.BoxFromIdTypes) Constructed(bt);
@@ -197,10 +279,7 @@ public sealed partial class IlCompiler
         }
         try
         {
-            // (the facts from the method's constant propagation, merged where its import used to be)
-            long tm = PhaseLog.Start();
-            if (u.Summary != null) Facts.Merge(u.Summary);
-            PhaseLog.End(PhaseLog.T.LowerMerge, tm);
+            // (the facts from the method's constant propagation were merged before the jobs, LowerJobs)
             u.Error?.Throw();
             if (u.Throws != null)
             {

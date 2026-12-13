@@ -208,7 +208,8 @@ public sealed partial class IlCompiler
                     break;
             }
         }
-        foreach (var (index, (res, kind)) in _preBlocks)
+        // (in the blocks' key order, not the order lowering asked for them, ME-C.1)
+        foreach (var (index, (res, kind)) in _preBlocks.OrderBy(kv => _staticBlockKeys[kv.Key], StringComparer.Ordinal).ThenBy(kv => kv.Key))
         {
             var (owner, _, size, align) = _staticBlocks[index];
             var blob = DataBlob(new byte[Math.Max(size, 0)], Math.Max(align, 4));

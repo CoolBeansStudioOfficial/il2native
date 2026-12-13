@@ -111,7 +111,7 @@ sealed partial class FunctionLowering
         if (n.I == 0 || RdTypeOf(n) is not { } owner || f.IsLiteral || f.HasRva || !IlContext.IsCanonTemplate(f.OwningType)) return false;
         C.Constructed(f.OwningType); // (the owner is a template too: its statics and static constructor exist)
         if (f.IsThreadStatic) C.NoteDynThreadStatics();
-        IlCompiler.NoteRdOwner(f.OwningType);
+        C.NoteRdOwner(f.OwningType);
         int tid = RdTid(n, owner);
         bool refBlock = Kinds.Of(f.FieldType) == VK.Ref || Kinds.Of(f.FieldType) == VK.Struct && Kinds.Counted(f.FieldType);
         E.Get(tid); E.I32(f.IsThreadStatic ? (f.HasGCStaticBase ? 3 : 2) : refBlock ? 1 : 0);
@@ -219,7 +219,7 @@ sealed partial class FunctionLowering
                 return true;
             case Opc.LdFtn:
                 // (a function pointer to a static method of a made instance: the fat pointer, which a calli tests: FunctionLowering's CallI)
-                IlCompiler.NoteFatSig(C.FunctionFor((MethodDesc)n.X!).Sig);
+                C.NoteFatSig(C.FunctionFor((MethodDesc)n.X!).Sig);
                 E.I32Fn(C.Module, C.FunctionFor((MethodDesc)n.X!)); PushContextValue(n); E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", "FatPointer")));
                 Set(n);
                 return true;

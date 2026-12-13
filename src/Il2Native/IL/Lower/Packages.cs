@@ -35,6 +35,8 @@ public sealed partial class IlCompiler
         // (what is a function of the types alone: dispatch's owner definitions and the implementations found)
         next._dispatchDefs = _dispatchDefs;
         next._impl = _impl;
+        // (the compilation's state of shared code: one object for every compiler of the compilation, CanonicalSpecs.cs)
+        next.CanonShared = CanonShared;
         foreach (var p in _nativePaths) next.LoadNatives(p);
         next.ExportModules.AddRange(ExportModules);
         next.ProgramModule = ProgramModule;

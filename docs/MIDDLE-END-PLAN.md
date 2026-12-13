@@ -637,6 +637,29 @@ is opened a second time only to be specialised for its own lowering.
   - What may change, for the gates: every live method is lowered (before, only the ones asked for: a method inlined everywhere was no
     function) and every variant the solve makes (before, only the chosen ones); the function order is the stable order; methods first
     asked by `Finish` and the records are lowered before them. **numbers** shows what that costs in size; `bytes-save` after **full**.
+- **As written, part two (code-first, build only; not yet tested).** Rows of the inventory (`Lower/LowerJobs.cs`' head, now with the
+  treatment of each) converted; the jobs still run one at a time, because SHARED rows remain.
+  - Made before the jobs from the frozen program (`PreMake`, in `PreCreate`, key order: the node's key's name, ties in node order): the
+    constructed types (live `ConstructedNode`) and the reflectable ones (live type records), whose type ids are given in that order; the
+    dispatch stubs of the live `SlotUseNode`/`GvmUseNode`; `rt.isinst` of the live `GenKind.TypeTest`. In a job (`_inJobs`) these are
+    looked up only; one not made is `JobMiss` (the closed world's error, a trap in its place). The generated parts after the jobs still make.
+  - The canonical state is a field of the compilation (`CanonShared`, handed on by `CarryOver`; `t_canon`, `EnterCanonState` and the copy
+    deleted). The fat signatures are the scan's (`NoteFatSignatures`), frozen in `PreCreate`: a new one in a job is a miss. The rd and
+    statics owners are sets the jobs add to and the generated parts read in key order (`Sorted`).
+  - Laid out in key order, not ask order (the index a `LateAddr` holds is a handle): string literals (their text), static blocks, init flags
+    and named blocks (`_staticBlockKeys`; also the preinitialized blocks and the thread-static release), thread-local blocks
+    (`_tlsBlockKeys`) and the thread statics' release. The types whose `Type` object the jobs made are sorted by key at the join.
+  - Facts: every job's summary is merged before the first job, in list order (`LowerJobs`); a job reads `ProgramFacts`, never the merge
+    of the jobs before it alone. `PhaseLog.Lowered` is counted with `Interlocked`.
+  - Unreferenced functions: dropped already by the back end's live set (`Wasm/WasmModule.cs`, from the exports and the table through the
+    calls and function references); nothing added.
+  - Left before `Work.Each` (the inventory's SHARED rows): guarded-call fallbacks, type ids no node names, cast/unbox/init functions, the
+    literal, static and thread-local tables' inserts (their order is the key's now, the insert is still a shared write), ldstr intern
+    entries, data blobs (a (job, sequence) stamp), boxes, canonical struct arrays, tokens, waits, delegate methods, positions, scopes,
+    frames, link/exception/throw sites, filter functions, table slots, module globals, preinit, universal arena and rt entries, the miss
+    logs, `_why*`, `MarkIndirect`/`CoreCalled`, the solver's `Take`, the plan's memos (`ProgramBorrows`, `KeyTable`, `SetPool`, `SiteTokens`,
+    `Inline.s_protos`, which is order-dependent in a recursive cycle) and the job's context on the compiler (`_compiling`, `LoweringPos`,
+    `_dispatchWhy`; `RoundFacts.Current` is per thread and must be set on each worker).
 
 **ME-C.2 The low passes and the back end.**
 - First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps
