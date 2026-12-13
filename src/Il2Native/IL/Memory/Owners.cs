@@ -141,6 +141,15 @@ public sealed partial class OwnerFacts
 {
     // (equal wild-key unions as one array: BodyFlow.Summarize)
     internal readonly Dictionary<int[], int[]> Unions = new(new BodyFlow.KeysComparer());
+
+    /// <summary>Equal key lists as one array (Unions). Its value is the list itself, equal by content whichever array is kept, so the
+    /// table changes no answer: outside the jobs shared under its lock (the solve's stage 1 runs on the pool), in a lowering job the
+    /// shared table read and the job's own lists kept in its layer (JobLayer: they may name the job's own keys), with no lock.</summary>
+    internal int[] Union(int[] keys)
+    {
+        if (JobLayer.InJob) return Unions.TryGet(keys, out var mine) ? mine : Unions.Put(keys, keys);
+        lock (Unions) return Unions.TryGetValue(keys, out var same) ? same : Unions[keys] = keys;
+    }
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_DUMP");
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_TRACE") == "1";
     /// <summary>The solve phase solves the facts itself (a dump or a trace was asked for); otherwise the first consumer does.</summary>
@@ -236,7 +245,7 @@ public sealed partial class OwnerFacts
     BodyFlow? HeldFlow(MethodDesc m)
     {
         if (_flows.TryGetValue(m, out var f)) return f;
-        lock (Gate)
+        using (Lock())
         {
             if (_askedFlows.TryGet(m, out f)) return f;
             // (in a job: the held body is the solve's (a job lowers a copy, JobCopy), and the flow the job's own, made from a local part of
@@ -274,7 +283,8 @@ public sealed partial class OwnerFacts
     BodyFlow PlanFlow(PlanContext c)
     {
         bool held = _locals.TryGetValue(c.Method, out var hl) && hl.B == c.Body;
-        if (held && (!_sol.Frozen || hl!.Current)) return QueryFlow(hl!, take: _sol.Frozen);
+        // (the held body's shared query flow: never in a job, which plans a copy of the held body or a body of its own (no lock there))
+        if (held && (!_sol.Frozen || hl!.Current)) { JobLayer.AssertShared("OwnerFacts.QueryFlow"); return QueryFlow(hl!, take: _sol.Frozen); }
         // (a job's copy of the held body (JobCopy) is the held body's for the node-id facts (CallTargetsOf, ExactTypes, AddrParamKeys: a
         // copy keeps the ids); its flow is its own, made from a local part of its own)
         if (!held && hl != null && s_jobCopies.TryGetValue(c.Body, out var of) && of == hl.B) held = true;
@@ -337,10 +347,22 @@ public sealed partial class OwnerFacts
     static readonly ConditionalWeakTable<PlanContext, BodyOwners> s_bodies = new();
 
     /// <summary>After the solve, one lock for everything that makes or asks a body flow (Body, BodyOwners' queries,
-    /// HeldFlow, MayAlias, Conflicts): a flow interns keys and joins sets in the solution's pools, which are not
-    /// thread-safe, so lowering in parallel serializes here (thread rule). The solve itself is
-    /// serial, in the freeze.</summary>
+    /// HeldFlow, MayAlias, Conflicts) outside the lowering jobs: a flow interns keys and joins sets in the solution's pools, which
+    /// are not thread-safe. Taken through Lock, which a job skips (below).</summary>
     internal readonly object Gate = new();
+
+    /// <summary>The Gate, taken outside the lowering jobs (the solve's stage 1 and the freeze stage, where flows share the solution's
+    /// pools and key table). In a job it is not: the job's flows are its own (PlanFlow over its own body, a held body's flow in its own
+    /// layer), its keys and memo entries its own (KeyTable, JobLayer), its sets its worker's (WorkerPools), and what it reads of the
+    /// solve is frozen; so no lock is on the path every method takes (ME-C.1 part six).</summary>
+    internal GateLock Lock() => new(JobLayer.InJob ? null : Gate);
+
+    internal readonly struct GateLock : IDisposable
+    {
+        readonly object? _gate;
+        public GateLock(object? gate) { _gate = gate; if (gate != null) System.Threading.Monitor.Enter(gate); }
+        public void Dispose() { if (_gate != null) System.Threading.Monitor.Exit(_gate); }
+    }
 
     /// <summary>The values of a plan's body, memoized per plan. The body may be the planner's (inlined, canonicalized):
     /// its values are worked out against the solved summaries.</summary>
@@ -351,7 +373,7 @@ public sealed partial class OwnerFacts
         // (the held body's query flow when the body is the held one and still the solve's (asked inside the solve: the groups' owned
         // stores; or a plan of a body no pass changed since, Body.Version); lowering takes the held body and changes it in place (inlined,
         // devirtualized), so a plan of a changed body makes a local part of its own, once per plan; held as before: the same object)
-        lock (Gate) return s_bodies.GetValue(ctx, c => new BodyOwners(this, PlanFlow(c)));
+        using (Lock()) return s_bodies.GetValue(ctx, c => new BodyOwners(this, PlanFlow(c)));
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
@@ -361,17 +383,17 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) return null;
-        lock (Gate) return HeldFlow(m) is { } f && f.Holds(load) ? f.TakeOverwrite(load) : null;
+        using (Lock()) return HeldFlow(m) is { } f && f.Holds(load) ? f.TakeOverwrite(load) : null;
     }
 
     public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(MethodDesc m, Node load)
     {
         EnsureSolved();
         if (_top) return [];
-        lock (Gate) return HeldFlow(m) is { } f && f.Holds(load) ? new List<(Node Call, SlotRef Slot)>(f.CallTakes(load)) : [];
+        using (Lock()) return HeldFlow(m) is { } f && f.Holds(load) ? new List<(Node Call, SlotRef Slot)>(f.CallTakes(load)) : [];
     }
 
-    internal BodyOwners? HeldBody(MethodDesc m) { lock (Gate) return HeldFlow(m) is { } f ? new BodyOwners(this, f) : null; }
+    internal BodyOwners? HeldBody(MethodDesc m) { using (Lock()) return HeldFlow(m) is { } f ? new BodyOwners(this, f) : null; }
 
     // ------------------------------------------------------------------------------------------------ keys
 
@@ -871,7 +893,7 @@ public sealed partial class OwnerFacts
                 Array.Sort(sorted);
                 // (a view of the keys, equal key lists one array: methods past the cap mostly share their Mods, and a list of entries
                 // per method was 0.85 GB live through the self-compile's lowering)
-                lock (Unions) sorted = Unions.TryGetValue(sorted, out var same) ? same : Unions[sorted] = sorted;
+                sorted = Union(sorted);
                 return new BodyFlow.WildWrites(sorted);
             }
         }
@@ -930,7 +952,7 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) return true;
-        lock (Gate) return MayAliasN(Norm(a), a.Steps.Length + (a.Root == PathRoot.Static ? 1 : 0), Norm(b), b.Steps.Length + (b.Root == PathRoot.Static ? 1 : 0), where, out _);
+        using (Lock()) return MayAliasN(Norm(a), a.Steps.Length + (a.Root == PathRoot.Static ? 1 : 0), Norm(b), b.Steps.Length + (b.Root == PathRoot.Static ? 1 : 0), where, out _);
     }
 
     /// <summary>The objects at the first <paramref name="na"/> and <paramref name="nb"/> steps of two normalized paths.</summary>
@@ -989,7 +1011,7 @@ public sealed partial class OwnerFacts
     {
         EnsureSolved();
         if (_top) { why = ConflictReason.Top; return true; }
-        lock (Gate)
+        using (Lock())
         {
             if (write.Wild) { why = ConflictReason.Wild; return true; }
             var c = Norm(write.Container, asContainerOfStatic: write.Container.Root == PathRoot.Static && write.Container.Index == write.Key);
@@ -1020,22 +1042,22 @@ public sealed class BodyOwners
     internal BodyOwners(OwnerFacts? facts, BodyFlow? flow) { _facts = facts; Flow = flow; }
 
     /// <summary>The value's provenance at its definition, Arg atoms symbolic. Top for a value the flow does not track.</summary>
-    public Prov Prov(Node v) { if (Flow == null) return Memory.Prov.Top; lock (_facts!.Gate) return Flow.ProvOf(v); }
-    public AccessPath? Path(Node v) { if (Flow == null) return null; lock (_facts!.Gate) return Flow.PathOf(v); }
+    public Prov Prov(Node v) { if (Flow == null) return Memory.Prov.Top; using (_facts!.Lock()) return Flow.ProvOf(v); }
+    public AccessPath? Path(Node v) { if (Flow == null) return null; using (_facts!.Lock()) return Flow.PathOf(v); }
 
     /// <summary>The value's object is in no heap slot at <paramref name="use"/>: detached at its definition (its Arg
     /// atoms through ParamProv), and no store of it, or of a value it is joined with, may come before the use.</summary>
-    public bool DetachedAt(Node v, Node use) { if (Flow == null || _facts == null) return false; lock (_facts.Gate) return Flow.DetachedAt(v, use); }
+    public bool DetachedAt(Node v, Node use) { if (Flow == null || _facts == null) return false; using (_facts.Lock()) return Flow.DetachedAt(v, use); }
 
     /// <summary>The store that makes <paramref name="load"/> a take, or null: the same slot (same container value, same
     /// index value, or the same static) overwritten after the load in its block with nothing between that may throw, call,
     /// read or write a slot of an aliasing key. The slot's thread sharing is not asked here (R3: the consumer asks).</summary>
-    public Node? TakeOverwrite(Node load) { if (Flow == null) return null; lock (_facts!.Gate) return Flow.TakeOverwrite(load); }
+    public Node? TakeOverwrite(Node load) { if (Flow == null) return null; using (_facts!.Lock()) return Flow.TakeOverwrite(load); }
 
     /// <summary>The calls after <paramref name="load"/> in its block, with nothing between that may throw or touch the slot,
     /// whose callee's Takes (in the call's argument paths) clear the slot the load read (a field or a static slot: an
     /// element's index is no path).</summary>
-    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load) { if (Flow == null) return []; lock (_facts!.Gate) return new List<(Node Call, SlotRef Slot)>(Flow.CallTakes(load)); }
+    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load) { if (Flow == null) return []; using (_facts!.Lock()) return new List<(Node Call, SlotRef Slot)>(Flow.CallTakes(load)); }
 }
 
 public sealed partial class ProgramSolution
@@ -2211,7 +2233,7 @@ internal sealed class BodyFlow
             // (a set of the keys, sorted: a table of bits as long as the largest key id was a fresh 100 KB per summary on the
             // self-compile, most of the ownership solve's time in zeroing pages)
             var keys = WildUnionCore(_writeKeys, _calleeWild);
-            lock (F.Unions) keys = F.Unions.TryGetValue(keys, out var same) ? same : F.Unions[keys] = keys;
+            keys = F.Union(keys);
             mo.Writes = new WildWrites(keys);
             mo.WildKeys = keys;
         }

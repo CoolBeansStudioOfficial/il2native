@@ -581,6 +581,12 @@ is opened a second time only to be specialised for its own lowering.
 ### Phase C: the per-method back half (R3, R4; about 14 s to 2.5 s)
 
 **ME-C.1 One job per method.**
+- **What it became (parts one to six, code-first, not yet tested).** A fixed job list (`PreCreate`: every live method's function and
+  every variant, in a stable order); what the frozen program names made before the jobs (`PreMake`, the prototypes, preinit); each
+  job's writes to the compilation kept as its own output (`Later`, stand-ins) and made at the join, one thread, in list order; a
+  freeze stage between the solve and the jobs (`ProgramSolution.FreezeForJobs`: the owners' solve, the borrows' effects, the keeper
+  analyses, the type sets' and site tokens' frozen reads, the thread escape); a job layer over the solution's lazy memos (a job reads
+  the shared entry, fills its own); the jobs on the pool (`Work.Each`) with per-worker scratch and set pools.
 - With the world closed, the list of methods to lower is the frozen live set, in stable-key order. Each method is
   planned, lowered, run through the per-function low passes and encoded as one job on one worker, with no barrier
   between those steps (Zig's pipeline: analysis feeds code generation jobs, one thread joins the results). Only the
@@ -739,6 +745,33 @@ is opened a second time only to be specialised for its own lowering.
     chosen per thread, or the answers made in the freeze stage for every field and element key; the plain dictionaries over held bodies
     in `SiteTokens`, `CloneTokens`, `TypeSets` (most asked only inside the solve: checked one by one, each then frozen or per job); the
     owners' `Gate` (one lock for every flow); a per-worker `LowBuilder` scratch.
+- **As written, part six (code-first, build only; not yet tested).** The switch: `LowerJobs` runs the jobs on `Work.Each` (fewer than
+  8 on the compile's thread, in list order); `RunJob` sets the job, `LowModule.JobThread`, `RoundFacts.Current` and the job layer on
+  its thread, the set pool is the worker's; the join is unchanged. Mark `lower` is the jobs (timer `LowerJobs`) and the join.
+  - The site tokens' queries: the token state is frozen in the freeze stage (`FreezeReads`, then `FreezeTokReads`) and a query reads it
+    in place on its own thread (`TokRead`: the token mode is per thread, `_tokMode` = the swap's flag or this thread's read; the token
+    store's alias lists, alias ids and cone sets chosen for it), with no swap and no new variable. The answers were not enumerable (a
+    job may ask of any field or element type), so they are not precomputed; each is a function of the frozen state, kept in the
+    existing concurrent memos. `TokSlotHolds`/`CloneSlotHolds` (they make variables) are asked only by the groups' solve and the handoff
+    proof, before the jobs: `TokScope` asserts it is not in a job.
+  - The type sets' read side: `FreezeReads` (written for the old parallel lowering, called by nothing) is called in the freeze stage, so
+    `HoldsSet`/`ElementsHoldExactSet` (and `FieldHolds`, which the escape asks when the tokens are off) read the frozen state and make no
+    variable; in a job with no lock. Their caches (`_coneSets`, `_exact`, `_realOf`, `_aliasById`, the token cones) are in the job's
+    layer; `_allIndex` made at the freeze.
+  - The plain memos over held bodies (`SiteTokens` `_fresh`, `_usersOf`, `_paramNoEscape`; `CloneTokens` `_shapes`, `_paramReadOnly`,
+    `_nodeById`; `TypeSets` `_paramStores`, `_passThrough`): none is on a job's path (the token solve's registration, flow and audit,
+    the leaf tops, the groups' solve); a debug assertion at each write (`JobLayer.AssertShared`).
+  - The owners' `Gate`: taken outside the jobs only (`OwnerFacts.Lock`); `Unions` (equal key lists as one array, equal by content, so
+    no answer depends on which is kept) in the job's layer in a job, under its lock outside. The held body's shared query flow asserts
+    it is not made in a job.
+  - Frozen or concurrent: the thread escape (made in the freeze stage now; its embedded structs and literal tokens made in `Freeze`;
+    the class and empty-array caches concurrent memos of pure functions), the handoff proof (frozen), the group facts (frozen, two
+    concurrent memos), the keeper analyses (frozen; their lock stays, for address-returning methods only).
+  - The held body copy stays: a job may still read another method's held body (the escape's empty-array statics, a held body's flow
+    and the keepers' lend on a miss of the frozen entries). The freeze stage stays serial: the per-method effects intern keys in the
+    shared key table (`DeclaredEffects`, ids in ask order) and sets in the shared pool, so on the pool their ids would depend on timing.
+  - Per-worker scratch: `Work.PerWorker` (keyed by `WorkerIndex`); the builder's block sets and work list (`Finish`, `Prune`) use it.
+    The lowering's own work lists are still per function.
 
 **ME-C.2 The low passes and the back end.**
 - First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps

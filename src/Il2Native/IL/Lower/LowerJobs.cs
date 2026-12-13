@@ -19,7 +19,7 @@ namespace Il2Native.IL.Lower;
 // (ClosedMiss, JobMiss); 2 the job's output (LowJob, below): in a job the write is Later (the same call made at the join, in the job's
 // order, with the context it was asked in) and what the job holds of it is a stand-in (Stand, StandFn, StandAddr: one per key in a job;
 // StandInt: a number), replaced in the job's code at the join (Relocate: a node's symbol, position, scope, type id, table slot or marked
-// constant); 3 frozen before the jobs, or an order-independent value. SHARED: still written by a job in the order it asks (not converted).
+// constant); 3 frozen before the jobs, or an order-independent value. No row is SHARED (written by a job in its order of asks) any more.
 //
 //   item                                   maker (key)                                   now
 //   ------------------------------------   -------------------------------------------   ---------------------------------------------------
@@ -106,9 +106,11 @@ namespace Il2Native.IL.Lower;
 //   the set pool                           ProgramSolution.Pool                          3: one per worker while the jobs run (WorkerPools); sets are
 //                                                                                        equal by content
 //   the plan's memos in the solution      PlanMethod -> the solution (part five, below)   3 or the job's own: frozen in the freeze stage, or filled in
-//                                                                                        the job's layer (JobLayer); SHARED rows listed below
+//                                                                                        the job's layer (JobLayer); each row below
 //   the held bodies                        Solver's units (HeldBody, BodyOf)             3: a job lowers a copy (OwnerFacts.JobCopy); the held body
-//                                                                                        stays as the solve saw it for every other job's reads
+//                                                                                        stays as the solve saw it for every other job's reads (the
+//                                                                                        escape's empty-array statics and a held body's flow on a
+//                                                                                        miss of the frozen entries, the keepers' lend on a miss)
 //   counters                               PhaseLog.Lowered, the T.Lower* timers,        3: Interlocked, or under a lock (FunctionLowering.Plan's
 //                                          Inline's, GuardedDevirt's                     stats): sums
 //   late imports, the wave logs, replay    Solver.Late, NeedLog, ParallelLowering.cs     DELETED
@@ -148,23 +150,42 @@ namespace Il2Native.IL.Lower;
 //   OutKeeps, ReloadPath)                                                                               method-id order: their recursion cut)
 //   type sets' alias cache (_aliasCache)   key pair       types, reinterpretations           all        the job's layer; the reinterpretations
 //                                                                                                       and FrameKey/LocalKey frozen
-//   SHARED (not yet converted; why the jobs still run one at a time):
-//   the site tokens' queries (TokFieldHolds, field, type,  the token solve, through TokScope  all        TokScope swaps the solution's type-set
-//   TokElementsHold(Exact), TokSlotHolds,  token           (SwapStore)                                  store for every thread: ThreadEscape's
-//   CloneSlotHolds)                                                                                     MayShareField/Elements ask them in a job
-//   the lazy memos over held bodies        method,        held bodies (unchanged now)        other      plain dictionaries filled on first ask
-//   (SiteTokens _fresh/_usersOf/           (method, k)                                                  (writes, and busy sets that cut a
-//   _paramNoEscape, CloneTokens _shapes/                                                                recursion in the order of asks); most
-//   _paramReadOnly, TypeSets _paramStores/                                                              are asked only inside the solve
-//   _passThrough, the cone and exact sets)
-//   the owners' Gate                       -              BodyFlow (Unions, pools)           all        one lock for every flow made or asked
-//   Groups', Handoff's, ThreadEscape's     various        frozen by ProgramSolution.Freeze   all        concurrent or frozen (the old parallel
-//   caches                                                (ThreadEscape.Freeze)                         lowering's); not re-checked one by one
+//   site tokens' queries (TokFieldHolds,   field, type    the token solve's state            all        concurrent memo of a frozen value: the
+//   TokElementsHold(Exact))                                (frozen: FreezeTokReads)                     token state frozen in the freeze stage
+//                                                                                                       (FreezeReads), read in place on the
+//                                                                                                       asking thread (TokRead: the mode per
+//                                                                                                       thread, no swap of the store); its
+//                                                                                                       lazy caches in the job's layer
+//   TokSlotHolds, CloneSlotHolds           token, key     the token state (makes variables)  solve      not on a job's path (the groups' solve,
+//                                                                                                       the handoff proof); TokScope asserts it
+//   type sets' frozen reads (HoldsSet,     key            the frozen state (FreezeReads)     all        concurrent memo of a frozen value; in a
+//   ElementsHoldExactSet; FieldHolds ...)                                                               job no lock, its caches (cones, exact,
+//                                                                                                       Real, alias ids) in the job's layer
+//   SiteTokens _fresh/_usersOf/            method,        held bodies                        solve      not on a job's path (the token solve's
+//   _paramNoEscape, CloneTokens _shapes/   (method, k)                                                  registration, flow and audit): a debug
+//   _paramReadOnly/_nodeById, TypeSets                                                                  assertion at the write (AssertShared)
+//   _paramStores/_passThrough
+//   the owners' Gate, Unions               -              -                                  all        a job takes no Gate (OwnerFacts.Lock: its
+//                                                                                                       flows, keys, entries and sets its own);
+//                                                                                                       Unions (equal key lists, a value equal
+//                                                                                                       by content) in the job's layer
+//   ThreadEscape: closures, classes,       -              frozen in ThreadEscape.Freeze      all        frozen (the embedded structs and literal
+//   worker statics, monitor-local tokens                  (made in the freeze stage)                    tokens made there too); the class and
+//   (_fieldClass, _elemClass, empty-array                                                               empty-array caches concurrent memos of
+//   statics)                                                                                            pure functions of frozen facts; the
+//                                                                                                       tests' notes Later
+//   Handoff's index and proof              -              frozen (Handoff.Freeze)            all        frozen (OpAt, ClearIdOf read only)
+//   the group facts (GroupFactsAdapter)    -              the groups' solve                  all        frozen; _addr, _arrays concurrent memos
+//                                                                                                       of pure functions; made in PreCreate
+//   the keeper analyses' lock              method         frozen (Plan.FreezeForJobs)        other      frozen; the lock (address-returning
+//                                                                                                       methods only) reads the entry
 //
-// The jobs run first (RunJob: the job's thread marked, LowModule.JobThread for the module's debug check), then the join (Join, one thread,
-// the jobs in list order). Because SHARED memos remain on the job's path (above) the jobs still run one at a time in list order (LowerJobs),
-// so the module does not depend on the workers; once none remains the loop is Work.Each (the join is already apart). A debug build asserts that
-// the module (AddFunction, TableSlot, InlineScope) and the converted tables are not written in a job (AssertNotInJob). Unreferenced
+// The jobs run on the pool (LowerJobs: Work.Each; fewer than SerialJobs on the compile's thread, in list order), each with its context
+// set on its thread (RunJob: t_job, LowModule.JobThread, RoundFacts.Current, the job layer; the set pool is the worker's by its index),
+// then the join (Join, one thread, the jobs in list order), so the module does not depend on the workers or on when a job ran. A worker's
+// scratch is reused from job to job (Work.PerWorker: the builder's block sets and work list). A debug build asserts that
+// the module (AddFunction, TableSlot, InlineScope) and the converted tables are not written in a job (AssertNotInJob), nor the shared
+// memos of the solution (JobLayer.AssertShared). Unreferenced
 // functions (a method inlined at every call, a variant no plan chose, a stub or test no code calls) are not emitted: the back end's live
 // set (Wasm/WasmModule.cs) drops them.
 /// <summary>One job's context and output (ME-C.1 part three): what lowering one method asks of the compilation's shared state is
@@ -406,8 +427,8 @@ public sealed partial class IlCompiler
         return f;
     }
 
-    /// <summary>The jobs, in list order, after their facts are merged and the inliner's prototypes made. One at a time: a job's plan still
-    /// reaches memos of the solution that are not frozen or per job (the SHARED rows of the memo table above).</summary>
+    /// <summary>The jobs, after their facts are merged and the inliner's prototypes made: on the pool, each reading only what is frozen,
+    /// its own output and layer and its worker's scratch (the memo table above); then the join, one thread, in list order.</summary>
     void LowerJobs()
     {
         int typeOfs = _typeOfOrder.Count;
@@ -427,14 +448,12 @@ public sealed partial class IlCompiler
         try
         {
             var view = Il2Native.IL.Reach.RoundFacts.Current;
-            for (int i = 0; i < jobs.Length; i++)
-            {
-                // (the final view is the thread's: set on the worker for the job, as Specialise does)
-                var had = Il2Native.IL.Reach.RoundFacts.Current;
-                Il2Native.IL.Reach.RoundFacts.Current = view;
-                try { RunJob(jobs[i]); }
-                finally { Il2Native.IL.Reach.RoundFacts.Current = had; }
-            }
+            long tw = PhaseLog.Start();
+            // (on the pool: a job reads only what is frozen, its own output and layer, and its worker's scratch and set pool, so the
+            // order the jobs run in changes nothing the join reads. A short list on this thread, in list order (rule 7 holds either way))
+            if (jobs.Length < SerialJobs) for (int i = 0; i < jobs.Length; i++) RunJob(jobs[i], view);
+            else Il2Native.IL.Ir.Work.Each(jobs.Length, i => RunJob(jobs[i], view), per: 2);
+            PhaseLog.End(PhaseLog.T.LowerJobs, tw);
             Solution?.Jobs(false);
             // (the join: one thread, the jobs in list order, each job's writes in the order it asked)
             long tj = PhaseLog.Start();
@@ -454,14 +473,26 @@ public sealed partial class IlCompiler
     /// <summary>One job: a method's specialised body (or a variant's own import), guarded devirtualization and if-conversion, its plan
     /// (the high inliner reads its callees' specialised bodies), then lowering into its function. Outside a job no method is being
     /// compiled (what is reached then is reached by the generated code: ProgramFacts.MarkIndirect).</summary>
-    void RunJob(LowJob j)
+    void RunJob(LowJob j, Il2Native.IL.Reach.Dataflow.IFactView? view)
     {
         long t0 = PhaseLog.Start();
+        // (the job's context on its thread: the job (t_job, the module's debug check), the final view (RoundFacts.Current is per thread, as
+        // Specialise sets it), the job layer; the worker's set pool is chosen by its index, ProgramSolution.Pool)
+        var had = Il2Native.IL.Reach.RoundFacts.Current;
+        Il2Native.IL.Reach.RoundFacts.Current = view;
         t_job = j; Il2Native.IL.Ir.LowModule.JobThread = true;
         Il2Native.IL.Memory.JobLayer.Enter(); // (the solution's memos: read shared, filled in the job's own layer)
         try { LowerJobCore(j.M, j.F); }
-        finally { Il2Native.IL.Memory.JobLayer.Exit(); j.Compiling = null; t_job = null; Il2Native.IL.Ir.LowModule.JobThread = false; PhaseLog.End(PhaseLog.T.LowerMethod, t0); }
+        finally
+        {
+            Il2Native.IL.Memory.JobLayer.Exit(); j.Compiling = null; t_job = null; Il2Native.IL.Ir.LowModule.JobThread = false;
+            Il2Native.IL.Reach.RoundFacts.Current = had;
+            PhaseLog.End(PhaseLog.T.LowerMethod, t0);
+        }
     }
+
+    /// <summary>Below this many jobs they run on the compile's thread, in list order: posting them costs more than they take.</summary>
+    const int SerialJobs = 8;
 
     /// <summary>A job's writes made, in the order it asked, each in the context it was asked in (the method, the line, the dispatch); then
     /// its code patched: each stand-in object replaced by its real one, each stand-in number by its real number, each table slot given.</summary>

@@ -33,8 +33,18 @@ public sealed partial class ProgramSolution
     static int s_capReported;
     static readonly int s_tokCap = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_SITE_TOKEN_CAP"), out int tc) ? tc : 1024;
 
-    /// <summary>The token solve is running, or a query is reading its sets (the ordinary state is swapped out).</summary>
-    bool _tokMode;
+    /// <summary>The token solve is running, or a query is reading its sets: the ordinary state swapped out (_tokModeOn, one thread
+    /// outside the jobs), or this thread reading the frozen token store with nothing swapped (TokRead, ME-C.1 part six).</summary>
+    bool _tokMode { get => _tokModeOn || TokReading; set => _tokModeOn = value; }
+    bool _tokModeOn;
+    /// <summary>The thread reading the token store in place (TokRead) and how many do: a query of one thread does not change what
+    /// another thread's ordinary queries read.</summary>
+    [ThreadStatic] static ProgramSolution? t_tokReader;
+    int _tokReaders;
+    bool TokReading => System.Threading.Volatile.Read(ref _tokReaders) != 0 && ReferenceEquals(t_tokReader, this);
+    /// <summary>The token solve's state, frozen in the freeze stage (FreezeTokReads): from then on a token query reads it in place on
+    /// its own thread (TokRead), never swapping the solution's store.</summary>
+    State? _tokFrozen;
     /// <summary>The site tokens were solved for this round's program.</summary>
     internal static readonly bool SiteGroupsRequested = Environment.GetEnvironmentVariable("IL2NATIVE_SITE_GROUPS") == "1";
     internal bool SiteTokensSolved { get; private set; }
@@ -74,10 +84,42 @@ public sealed partial class ProgramSolution
     readonly struct TokScope : IDisposable
     {
         readonly ProgramSolution _s;
-        // (the swap changes what every thread reads: in a lowering wave the method is lowered serially instead, t644)
-        public TokScope(ProgramSolution s) { _s = s; s.SwapStore(s._tokStore!); s._tokMode = true; }
+        // (the swap changes what every thread reads: never in a lowering job, where the token store is read in place, TokRead)
+        public TokScope(ProgramSolution s) { JobLayer.AssertShared("TokScope"); _s = s; s.SwapStore(s._tokStore!); s._tokMode = true; }
         public void Dispose() { _s._tokMode = false; _s.SwapStore(_s._tokStore!); }
     }
+
+    /// <summary>The freeze stage (FreezeForJobs): the token solve's alias lists brought up to date (as FreezeReads does the ordinary
+    /// ones) and its state frozen. From then on the token queries read it in place (TokRead), with no swap and no new variable, so a
+    /// query's answer is a function of the frozen state alone, whatever thread asks and whatever was asked before.</summary>
+    void FreezeTokReads()
+    {
+        _tokFrozen = null;
+        if (!SiteTokensSolved || _tokStore?.Ts is not { } st) return;
+        using (new TokScope(this))
+        {
+            foreach (int id in _aliasesOf.Keys.ToArray()) AliasesOf(st, id);
+            foreach (int id in _aliasesOfWrite.Keys.ToArray()) ReadersOfWrite(st, id);
+        }
+        _tokFrozen = st;
+    }
+
+    /// <summary>A token query: on the frozen token state read in place on this thread (the token store's alias lists and caches, the
+    /// mode on this thread only); before the freeze, under the swap (the solve and its audit, one thread).</summary>
+    T TokRead<T>(Func<State, T> frozen, Func<T> swapped)
+    {
+        if (_tokFrozen is not { } st) { using var _ = new TokScope(this); return swapped(); }
+        var was = t_tokReader;
+        t_tokReader = this;
+        System.Threading.Interlocked.Increment(ref _tokReaders);
+        try { return frozen(st); }
+        finally { System.Threading.Interlocked.Decrement(ref _tokReaders); t_tokReader = was; }
+    }
+
+    /// <summary>The store's caches a token read on this thread uses in place of the ordinary ones (TokReading).</summary>
+    Dictionary<int, AliasList> AliasesOfNow => TokReading ? _tokStore!.AliasesOf : _aliasesOf;
+    Dictionary<long, bool> AliasByIdNow => TokReading ? _tokStore!.AliasById : _aliasById;
+    Dictionary<TypeDesc, IdSet?> ConeSetsNow => TokReading ? _tokStore!.ConeSets : _coneSets;
 
     /// <summary>The type an id of a set stands for: a constructed type's index, or a site token's (its allocation's type).</summary>
     TypeDesc TypeOfId(int i) => i < _all!.Length ? _all[i] : _all[_tokType[i - _tokN]];
@@ -87,11 +129,11 @@ public sealed partial class ProgramSolution
     {
         var cone = ConeOf(t);
         if (!_tokMode || _tokByType == null) return cone;
-        if (_tokCones.TryGetValue(t, out var known)) return known;
+        if (_tokCones.TryGet(t, out var known)) return known;
         var all = new List<int>(cone);
         foreach (int i in cone) if (_tokByType[i] is { } l) all.AddRange(l);
         all.Sort();
-        return _tokCones[t] = [.. all];
+        return _tokCones.Put(t, [.. all]); // (a function of the frozen tokens: in a job its own entry, JobLayer)
     }
 
     /// <summary>The ids an unknown set of a static type stands for: its cone, less the tokens of the clones that are on (no unknown
@@ -193,6 +235,7 @@ public sealed partial class ProgramSolution
     Dictionary<Node, List<Node>> UsersOf(MethodDesc m, Body body)
     {
         if (_usersOf.TryGetValue(m, out var u)) return u;
+        JobLayer.AssertShared("SiteTokens.UsersOf"); // (asked only by the token solve's registration and its clones: never in a job)
         u = new Dictionary<Node, List<Node>>();
         foreach (var b in body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
@@ -241,6 +284,7 @@ public sealed partial class ProgramSolution
     bool ParamNoEscape(MethodDesc c, int k, int depth)
     {
         if (_paramNoEscape.TryGetValue((c, k), out bool r)) return r;
+        JobLayer.AssertShared("SiteTokens.ParamNoEscape"); // (the busy set cuts a recursion in ask order: the token solve's only)
         r = false;
         if (Covers(c) && HeldBody(c) is { } body && _freshBusy.Add(c))
         {
@@ -263,6 +307,7 @@ public sealed partial class ProgramSolution
     FreshRet? FreshInfo(MethodDesc m)
     {
         if (_fresh.TryGetValue(m, out var known)) return known;
+        JobLayer.AssertShared("SiteTokens.FreshInfo"); // (the token solve's registration and flow only: never in a job)
         if (!Covers(m) || HeldBody(m) is not { } body || !_freshBusy.Add(m)) return null;
         FreshRet? res = null;
         try
@@ -312,6 +357,7 @@ public sealed partial class ProgramSolution
     internal void SolveSiteTokens(IReadOnlyCollection<MethodDesc> externalRoots)
     {
         SiteTokensSolved = false;
+        _tokFrozen = null; // (a new solve: frozen again in this round's freeze stage)
         _tokFieldMemo.Clear(); _tokElemExactMemo.Clear(); _tokElemMemo.Clear();
         if (!Threaded && !SiteGroupsRequested || !TypeSetsSolved) return;
         var clock = Stopwatch.StartNew();
@@ -387,11 +433,11 @@ public sealed partial class ProgramSolution
     {
         if (_tokByType == null) return [];
         var cone = ConeOf(t);
-        if (_tokTopCones.TryGetValue(t, out var known)) return known;
+        if (_tokTopCones.TryGet(t, out var known)) return known;
         var all = new List<int>(cone);
         foreach (int i in cone) if (_tokByType[i] is { } l) foreach (int x in l) if (!_tracked.Contains(x)) all.Add(x);
         all.Sort();
-        return _tokTopCones[t] = [.. all];
+        return _tokTopCones.Put(t, [.. all]);
     }
 
     /// <summary>The ids of one constructed type: its own and its sites'.</summary>
@@ -422,8 +468,7 @@ public sealed partial class ProgramSolution
     {
         if (!SiteTokensSolved) return null;
         if (_tokFieldMemo.TryGetValue(f, out var known)) return known;
-        using var _ = new TokScope(this);
-        return _tokFieldMemo[f] = HoldsSet(FKey(f));
+        return _tokFieldMemo[f] = TokRead(st => FrozenHolds(st, FKey(f)), () => HoldsSet(FKey(f)));
     }
 
     /// <summary>What the elements of arrays of this element type hold (the exact arrays' own key and the wider views of it).</summary>
@@ -431,8 +476,7 @@ public sealed partial class ProgramSolution
     {
         if (!SiteTokensSolved) return null;
         if (_tokElemExactMemo.TryGetValue(e, out var known)) return known;
-        using var _ = new TokScope(this);
-        return _tokElemExactMemo[e] = ElementsHoldExactSet(e);
+        return _tokElemExactMemo[e] = TokRead(st => e.IsValueType || e.IsPointer || e.IsByRef ? FrozenHolds(st, MemKey.Elem(e)) : FrozenExactElements(st, e), () => ElementsHoldExactSet(e));
     }
 
     /// <summary>What the elements of any array of this element type may hold (every view of the key).</summary>
@@ -440,11 +484,12 @@ public sealed partial class ProgramSolution
     {
         if (!SiteTokensSolved) return null;
         if (_tokElemMemo.TryGetValue(e, out var known)) return known;
-        using var _ = new TokScope(this);
-        return _tokElemMemo[e] = HoldsSet(MemKey.Elem(e));
+        return _tokElemMemo[e] = TokRead(st => FrozenHolds(st, MemKey.Elem(e)), () => HoldsSet(MemKey.Elem(e)));
     }
 
-    // (the answers above once the token solve is done: asked in lowering, where a token scope is serial-only; cleared by SolveSiteTokens)
+    // (the answers above once the token solve is done: asked in lowering's jobs, on any thread. After the freeze each is a function of
+    // the frozen token state alone (TokRead), so the concurrent memo holds the same value whichever job asked first; cleared by
+    // SolveSiteTokens)
     readonly System.Collections.Concurrent.ConcurrentDictionary<FieldDesc, IdSet?> _tokFieldMemo = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, IdSet?> _tokElemExactMemo = new(), _tokElemMemo = new();
 

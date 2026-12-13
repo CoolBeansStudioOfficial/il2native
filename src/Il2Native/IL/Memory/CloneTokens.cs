@@ -193,6 +193,7 @@ public sealed partial class ProgramSolution
     {
         if (!_nodeById.TryGetValue(b, out var d))
         {
+            JobLayer.AssertShared("CloneTokens.NodeById"); // (the clones' registration and audit, in the solve: never in a job)
             _nodeById[b] = d = new Dictionary<int, Node>();
             foreach (var bl in b.Blocks) { foreach (var n in bl.Phis) d[n.Id] = n; foreach (var n in bl.Code) d[n.Id] = n; }
         }
@@ -294,6 +295,7 @@ public sealed partial class ProgramSolution
     bool ParamReadOnly(MethodDesc c, int k, int depth)
     {
         if (_paramReadOnly.TryGetValue((c, k), out bool r)) return r;
+        JobLayer.AssertShared("CloneTokens.ParamReadOnly"); // (the clones' shapes, in the token solve: never in a job)
         r = false;
         if (depth > 0 && Covers(c) && HeldBody(c) is { } body && _freshBusy.Add(c))
         {
@@ -377,6 +379,7 @@ public sealed partial class ProgramSolution
     Shape? ShapeOf(MethodDesc f, int depth)
     {
         if (_shapes.TryGetValue(f, out var known)) return known;
+        JobLayer.AssertShared("CloneTokens.ShapeOf"); // (the busy set cuts a recursion in ask order: the token solve's only)
         if (depth > ShapeDepth || FreshInfo(f) is not { } fi || HeldBody(f) is not { } body || !_shapeBusy.Add(f)) return null;
         Shape? sh = new Shape();
         try

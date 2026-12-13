@@ -32,6 +32,21 @@ public static class Work
     /// <summary>The size of the pool: per-worker scratch tables are this long.</summary>
     public static int PoolSize => Pool.Instance.Size;
 
+    /// <summary>Scratch of one kind per pool worker, cleared and reused by the next item the worker takes (rustc's per-worker arenas,
+    /// Cranelift's reused context): keyed by <see cref="WorkerIndex"/>, so no two threads share one. Off the pool a fresh one each time.
+    /// The user clears it before use and lets go of what it holds after (a work list, a set of blocks).</summary>
+    public sealed class PerWorker<T>(Func<T> make) where T : class
+    {
+        T?[]? _byWorker;
+        public T Get()
+        {
+            int i = WorkerIndex;
+            if (i < 0) return make();
+            var w = Volatile.Read(ref _byWorker) ?? Interlocked.CompareExchange(ref _byWorker, new T?[PoolSize], null) ?? _byWorker!;
+            return w[i] ??= make();
+        }
+    }
+
     sealed class Job(Action<int> item, int count, int limit)
     {
         public readonly Action<int> Item = item;

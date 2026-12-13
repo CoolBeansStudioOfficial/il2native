@@ -928,6 +928,9 @@ public sealed class ThreadEscape : IThreadFacts
             }
         _handoff?.Freeze();
         MonitorLocalTokens();
+        // (the lazy sets a job's query reads, made here: KeyMayBeShared's embedded structs, the literal tokens)
+        EmbeddedShared();
+        ImmortalToken(-1);
     }
 
     /// <summary>For the tests: the class of the program's class by its tokens (the join over its site tokens; Local when it has none

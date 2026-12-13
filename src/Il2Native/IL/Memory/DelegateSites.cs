@@ -76,10 +76,10 @@ public sealed partial class ProgramSolution
     IdSet Real(IdSet s)
     {
         if (!HasPseudo(s)) return s;
-        if (_realOf.TryGetValue(s, out var r)) return r;
+        if (_realOf.TryGet(s, out var r)) return r;
         var ids = new List<int>(s.Count);
         foreach (int i in s.Items) ids.Add(PseudoD(i));
-        return _realOf[s] = Pool.Of(ids);
+        return _realOf.Put(s, Pool.Of(ids)); // (a function of the set: in a job its own entry, JobLayer)
     }
 
     IdSet? Real(IdSet? s) => s is { } x ? Real(x) : null;

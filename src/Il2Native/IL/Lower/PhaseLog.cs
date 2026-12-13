@@ -95,7 +95,7 @@ public static class PhaseLog
     public enum T
     {
         Il, Idioms, Sccp, Summary, ImportCache, ExecCalls, Facets, EngineMethod, EngineOther, EngineRegister, EngineReplay, EngineRun,
-        LowerMethod, LowerMerge, LowerShape, LowerPlan, LowerCode, LowerJoin, Count
+        LowerMethod, LowerMerge, LowerShape, LowerPlan, LowerCode, LowerJobs, LowerJoin, Count
     }
     static readonly long[] s_ticks = new long[(int)T.Count], s_counts = new long[(int)T.Count], s_ticksLast = new long[(int)T.Count], s_countsLast = new long[(int)T.Count];
 

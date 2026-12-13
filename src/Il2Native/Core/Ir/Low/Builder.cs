@@ -649,11 +649,16 @@ public sealed class LowBuilder
         if (_frames.Count != 1) throw new InvalidOperationException($"{Fn.Name}: {_frames.Count - 1} constructs left open");
         if (!Top.Dead) Return();
         else if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
-        // (a branch to a graph label that was never placed: the body would branch nowhere)
-        var placed = new HashSet<Block>(Body.Blocks);
-        foreach (var blk in Body.Blocks)
-            foreach (var t in blk.Succs)
-                if (!placed.Contains(t)) throw new InvalidOperationException($"{Fn.Name}: a branch to a label never placed");
+        // (a branch to a graph label that was never placed: the body would branch nowhere. The set is the worker's, reused)
+        var placed = s_placed.Get();
+        try
+        {
+            placed.UnionWith(Body.Blocks);
+            foreach (var blk in Body.Blocks)
+                foreach (var t in blk.Succs)
+                    if (!placed.Contains(t)) throw new InvalidOperationException($"{Fn.Name}: a branch to a label never placed");
+        }
+        finally { placed.Clear(); }
         _finished = true;
         Fn.Builder = null;
         Prune(Body);
@@ -662,8 +667,18 @@ public sealed class LowBuilder
     /// <summary>The blocks no path from the entry reaches (exceptions included) taken out, with their edges.</summary>
     public static void Prune(Body body)
     {
-        var live = new HashSet<Block>();
-        var work = new Stack<Block>();
+        // (the live set and the work list are the worker's, reused from one function to the next: Work.PerWorker)
+        var live = s_live.Get();
+        try { Prune(body, live, s_work.Get()); }
+        finally { live.Clear(); }
+    }
+
+    static readonly Work.PerWorker<HashSet<Block>> s_placed = new(() => new HashSet<Block>()), s_live = new(() => new HashSet<Block>());
+    static readonly Work.PerWorker<Stack<Block>> s_work = new(() => new Stack<Block>());
+
+    static void Prune(Body body, HashSet<Block> live, Stack<Block> work)
+    {
+        work.Clear();
         live.Add(body.Blocks[0]); work.Push(body.Blocks[0]);
         while (work.Count > 0)
         {

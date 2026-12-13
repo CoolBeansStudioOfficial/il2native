@@ -75,6 +75,11 @@ public sealed partial class ProgramSolution
         OwnerFacts.Of(this).FreezeForJobs();
         // (the type sets' fixed keys: interned here, not by the first job that asks)
         if (TypeSetsSolved) { _ = FrameKey; _ = LocalKey; FreezeAliasForJobs(); }
+        // (the type sets' read side and the site tokens' state frozen: what a key holds is then a function of the frozen state, read in
+        // place by any job (a token query no longer swaps the solution's store, SiteTokens.cs TokRead))
+        FreezeReads();
+        // (the thread escape made and frozen here, not on a job's first ask (its constructor reads every held body))
+        if (Threaded) _ = ThreadEscape;
         ProgramBorrows.Of(this).Freeze();
         Plan.FreezeForJobs(this);
         Il2Native.IL.Lower.PhaseLog.Mark("Solve: plan facts");

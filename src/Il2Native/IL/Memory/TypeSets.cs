@@ -486,11 +486,12 @@ public sealed partial class ProgramSolution
         return init;
     }
 
-    // ---- the frozen read view (a request of the parallel lowering). After FreezeReads, the reads of
+    // ---- the frozen read view (the lowering jobs': FreezeReads in the freeze stage, ProgramSolution.FreezeForJobs). After FreezeReads, the reads of
     // what a key holds (HoldsSet, ElementsHoldExactSet, and FieldHolds, ElementsHold, ElementsHoldExact, Holds through them) make no
     // variable, no alias list and no slot-like key: an existing variable is looked up, a key that is none gets InitOf, and the slot-like
-    // keys that may alias it are those of the frozen state. Each answer is memoised per key; the first computation of a key is under a
-    // lock (it reaches the cones' and the casts' lazy caches), every later read is lock-free. A new solve (a new State) ends the freeze.
+    // keys that may alias it are those of the frozen state. Each answer is memoised per key; outside the jobs the first computation of a
+    // key is under a lock, in a job it is not (the lazy caches it reaches are filled in the job's own layer, JobLayer); every later read
+    // is lock-free. A new solve (a new State) ends the freeze.
     State? _frozenState;
     readonly object _frozenLock = new();
     readonly System.Collections.Concurrent.ConcurrentDictionary<MemKey, IdSet?> _frozenHolds = new(), _frozenExact = new();
@@ -506,7 +507,10 @@ public sealed partial class ProgramSolution
         _anyUnsafeAs ??= Methods.Items.Any(m => Summary(m) is { } su && su.Aliased.Count > 0);
         if (_anyUnsafeAs == true) Reinterpretations();
         _frozenHolds.Clear(); _frozenExact.Clear();
+        _allIndex ??= BuildAllIndex(); // (Exact's index: made here, not by the first job that asks)
         _frozenState = st;
+        // (the site tokens' state too: a token query then reads it in place on its own thread, SiteTokens.cs TokRead)
+        FreezeTokReads();
     }
 
     /// <summary>The number of the type-set solve's variables now (a check that a read made none).</summary>
@@ -518,6 +522,9 @@ public sealed partial class ProgramSolution
     IdSet? FrozenRead(System.Collections.Concurrent.ConcurrentDictionary<MemKey, IdSet?> memo, MemKey k, Func<IdSet?> compute)
     {
         if (memo.TryGetValue(k, out var r)) return r;
+        // (in a lowering job the computation writes only the job's own layer (JobLayer): no lock, and an answer two jobs make at once is
+        // the same set, a function of the frozen state)
+        if (JobLayer.InJob) return memo.GetOrAdd(k, compute());
         lock (_frozenLock)
         {
             if (memo.TryGetValue(k, out r)) return r;
@@ -530,7 +537,7 @@ public sealed partial class ProgramSolution
     /// <summary>The slot-like keys of the frozen state that may alias key k (its variable id, or -1 when it is none), other than itself.</summary>
     IEnumerable<int> FrozenAliases(State st, int id, MemKey k)
     {
-        if (id >= 0 && _aliasesOf.TryGetValue(id, out var al) && al.Seen == st.SlotLike.Count) return al.Ids;
+        if (id >= 0 && AliasesOfNow.TryGetValue(id, out var al) && al.Seen == st.SlotLike.Count) return al.Ids;
         var l = new List<int>();
         foreach (int sk in st.SlotLike)
         {
@@ -852,8 +859,10 @@ public sealed partial class ProgramSolution
         // every element write, an over-approximation of reads)
         if (r.Kind == KeyKind.Elem && w.Kind == KeyKind.Slot && !st.Escaped.Contains(rid)) return false;
         long k = (long)rid << 32 | (uint)wid;
-        if (_aliasById.TryGetValue(k, out var known)) return known;
-        return _aliasById[k] = KeysMayAlias(r, w);
+        // (a function of the two keys: in a job the job's own entry; a token read on this thread, the token store's, AliasByIdNow)
+        var byId = AliasByIdNow;
+        if (byId.TryGet(k, out var known)) return known;
+        return byId.Put(k, KeysMayAlias(r, w));
     }
 
     readonly Dictionary<IdSet, TypeDesc[]?> _elemsOfSet = new();
@@ -991,11 +1000,11 @@ public sealed partial class ProgramSolution
     {
         if (t == null || t.IsObject || t.IsPointer || t.IsByRef || t.IsGenericParameter) return null;
         if (t.IsValueType) t = t.IsNullable ? t.Instantiation[0] : t;
-        if (_coneSets.TryGetValue(t, out var r)) return r;
+        var coneSets = ConeSetsNow;
+        if (coneSets.TryGet(t, out var r)) return r;
         var cone = t.IsValueType ? (Exact(t) is { } e ? e.Items.ToArray() : []) : UnknownConeIds(t);
         r = cone.Length > (_tokMode ? s_tokCap : s_cap) ? null : Pool.Of(cone);
-        _coneSets[t] = r;
-        return r;
+        return coneSets.Put(t, r); // (a function of the type and the mode: in a job its own entry, JobLayer)
     }
 
     Dictionary<TypeDesc, int>? _allIndex;
@@ -1009,8 +1018,8 @@ public sealed partial class ProgramSolution
         if (Kinds.IsUniversal(t)) return null;
         if (t.IsNullable) t = t.Instantiation[0];
         if (_allIndex == null) { _allIndex = new(); for (int i = 0; i < _all!.Length; i++) _allIndex[_all[i]] = i; }
-        if (_exact.TryGetValue(t, out var known)) return known;
-        return _exact[t] = _allIndex.TryGetValue(t, out int x) ? Pool.Of(x) : null;
+        if (_exact.TryGet(t, out var known)) return known;
+        return _exact.Put(t, _allIndex.TryGetValue(t, out int x) ? Pool.Of(x) : null);
     }
 
     /// <summary>A field's or a static's key for the type sets: the field as instantiated (List&lt;int&gt;._items apart
@@ -1045,6 +1054,7 @@ public sealed partial class ProgramSolution
     (FieldDesc F, int P)[] ParamStores(MethodDesc m)
     {
         if (_paramStores.TryGetValue(m, out var r)) return r;
+        JobLayer.AssertShared("TypeSets.ParamStores"); // (the solve's and the groups' solve's: never in a job)
         var l = new List<(FieldDesc, int)>();
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType && Covers(m) && HeldBody(m) is { } body)
             foreach (var b in body.Blocks)
@@ -1777,6 +1787,7 @@ public sealed partial class ProgramSolution
     {
         if (CloneSlotHolds(tok, k, out set)) return true;
         if (s_siteHeap <= 0 || !SiteTokensSolved || !SiteKeyWorthy(k)) return false;
+        // (asked by the groups' solve and the handoff proof (ThreadEscape.Freeze), before the jobs: it makes variables in the token state)
         using var _ = new TokScope(this);
         if (_ts is not { } st || tok < _tokN || !SitePrecise(Pool.Of(tok))) return false;
         int uid = VarId(st, new Var(VarKind.Key, null, 0, k));
@@ -1841,6 +1852,7 @@ public sealed partial class ProgramSolution
     int[]? PassThrough(MethodDesc m)
     {
         if (_passThrough.TryGetValue(m, out var r)) return r;
+        JobLayer.AssertShared("TypeSets.PassThrough"); // (the solve's flow, the leaf tops and the clones': never in a job)
         r = null;
         if (Covers(m) && HeldBody(m) is { } body)
         {
