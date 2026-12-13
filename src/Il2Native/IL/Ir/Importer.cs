@@ -120,7 +120,13 @@ public sealed partial class Importer
     /// way, static calls with a known value. Null: none.</summary>
     readonly ImportFacts? _facts;
 
-    public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null) => new Importer(method, il, facts).Run();
+    public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null)
+    {
+        // (ME-D.1: the start-up trace's last mark, the first body read from IL, once per process)
+        if (s_imported == 0 && System.Threading.Interlocked.Exchange(ref s_imported, 1) == 0) Il2Native.IL.Lower.PhaseLog.Startup("first import");
+        return new Importer(method, il, facts).Run();
+    }
+    static int s_imported;
 
     Importer(MethodDesc method, MethodIL il, ImportFacts? facts)
     {

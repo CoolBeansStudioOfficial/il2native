@@ -61,6 +61,7 @@ public static class Il2NativeCompiler
 {
     public static CompileResult Compile(CompileOptions o)
     {
+        PhaseLog.Startup("compile");
         var mainPath = Path.GetFullPath(o.MainAssembly);
         if (!File.Exists(Path.Combine(o.Framework, "System.Private.CoreLib.dll")))
             return Failed("IL2N0003", $"no framework directory with System.Private.CoreLib.dll: {o.Framework}");

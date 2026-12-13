@@ -159,7 +159,8 @@ public sealed partial class IlCompiler : IDataflowHost
     internal string DataflowImportConfig()
     {
         var paths = new List<string>(Plugins.Count);
-        foreach (var p in Plugins) paths.Add(p.GetType().Assembly.Location);
+        // (a plugin's file: there is none in the compiler compiled ahead of time, which loads no plugin, ME-D.1)
+        if (Il2Native.IL.Plugins.PluginLoader.IsSupported) foreach (var p in Plugins) paths.Add(p.GetType().Assembly.Location);
         return MethodSource.ImportConfig(ThreadBuild, Checked, paths);
     }
 }

@@ -49,6 +49,20 @@ public static class PhaseLog
         }, null, 250, 250);
     }
 
+    /// <summary>A start-up mark (ME-D.1, R5: start to first import in 50 ms): "start &lt;what&gt;" with the milliseconds since the
+    /// process started (Windows' creation time of the process, as Process.StartTime gives it, compiled ahead of time too)
+    /// and on the phase clock. The command line marks its first line ("main"), the library its Compile ("compile") and the
+    /// importer its first body ("first import"). A no-op unless IL2NATIVE_IL_PHASES is set. (The line is no "phase" line:
+    /// the speed gate does not count it in any stage.)</summary>
+    public static void Startup(string what)
+    {
+        if (s_level == 0) return;
+        double since;
+        try { using var p = Process.GetCurrentProcess(); since = (DateTime.Now - p.StartTime).TotalMilliseconds; }
+        catch (Exception e) when (e is PlatformNotSupportedException or InvalidOperationException or System.ComponentModel.Win32Exception) { since = -1; }
+        Console.Error.WriteLine($"start {what,-26} {since,7:F0} ms since the process started  at {s_clock.ElapsedMilliseconds / 1000.0,7:F3} s on the phase clock");
+    }
+
     /// <summary>The end of a phase (a no-op unless IL2NATIVE_IL_PHASES is set).</summary>
     public static void Mark(string phase)
     {

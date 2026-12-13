@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 
 namespace Il2Native.IL.Ir;
@@ -104,7 +105,9 @@ public static class BodyCopy
     /// <summary>The IR's classes have the fields this copy names (with the hash and, for Body, the id counter).</summary>
     static void Check()
     {
-        static int Count(Type t) => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length;
+        // (ME-D.1: annotated, so the compiler compiled ahead of time keeps the metadata of every field of the classes counted; without it
+        // NativeAOT keeps none for reflection, and the counts are wrong)
+        static int Count([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type t) => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length;
         // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 10 + the id counter)
         if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 11)
             throw new InvalidOperationException($"BodyCopy: the IR's fields changed (Node {Count(typeof(Node))}, Block {Count(typeof(Block))}, Region {Count(typeof(Region))}, Var {Count(typeof(Var))}, Body {Count(typeof(Body))}): copy the new ones");

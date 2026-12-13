@@ -23,6 +23,8 @@ NativeAOT's compiler plus its linker (`ilc.exe` over the published response file
 | `f449` | 1.42 s | 0.15 s | 1.57 s | 50 s | 32 |
 
 Measured 2026-12-12 on the homelab by `tools/nativeaot-time.ps1` (best of three ilc runs) and the **speed** gate.
+From ME-D.1 on, "ours" in the goal's comparison comes from `tools/goal-time.ps1` (`node tools/middle-gate.mjs goal`): the
+command line compiled ahead of time, alone, from the program's IL (its C# compiled to IL before the timed runs), cache off.
 
 **The real project: Roslyn** (the owner, 2026-12-12). It is the proof that IL2Native works on a real program and
 makes it better with no change to its source, so the goal holds for it too:
@@ -115,7 +117,7 @@ What the measurement changed:
   of 5.2 s. Sharing constants alone is 7 s of CPU.
 - **The JIT is 6 s on `f449`, 1.5 of `f10`'s 2.6 s.** The compiler's own start is 0.08 s.
 - **Every number of "ours" in section 0 includes about 0.75 s of the tests' host compiling the test's C# source**,
-  which NativeAOT's number does not. The **goal** gate must time the compiler alone (ME-D.1).
+  which NativeAOT's number does not. The **goal** gate must time the compiler alone (ME-D.1): `tools/goal-time.ps1`.
 - Per method, done once and without the collector: scan 0.5 ms, solve 0.16, plan and lowering 0.33, low passes
   1.06, back end 0.39: about 2.4 ms. The budget is 1 ms, on every core.
 
@@ -724,6 +726,21 @@ is opened a second time only to be specialised for its own lowering.
 it), server collector, with what breaks under it fixed (reflection in the compiler's own code, the type system's
 lazy loading). Start to first import in 50 ms, measured by a phase mark at the start of `Compile`. This task does
 not depend on phases A to C and is done as soon as ME-P is: it also shortens every gate run.
+
+As written (2026-12-12; published, not run: no gate, no compile with it yet):
+- `dotnet publish src/Il2Native.Cli -c Release -r win-x64 -p:Aot=true -o artifacts/il2native-aot`: NativeAOT, speed
+  preference, invariant globalization, server and concurrent collector and the 8 GiB heap limit built in (the speed
+  gate's `DOTNET_TieredPGO=0` has no meaning without a JIT). 0 trim and AOT warnings (8 before: plugin loading, two
+  `StackFrame.GetMethod` reports, a plugin's `Assembly.Location`). 20.8 MB on the homelab, ilc 12.3 s.
+- Plugins (SPEC 12.1) are .NET libraries loaded at run time, which NativeAOT cannot do. The published compiler refuses
+  `--plugin` with an error (feature switch `Il2Native.Plugins.IsSupported`, false there; the loading is trimmed away);
+  the compiler on .NET (the default build, the package's) keeps them. **Owner's decision**: whether that split stays.
+- The command line runs the compile on a 256 MB-stack thread, as the workers.
+- Start-up marks under `IL2NATIVE_IL_PHASES`: `start main`, `start compile`, `start first import`, each with the
+  milliseconds since the process started.
+- `tools/goal-time.ps1` and `node tools/middle-gate.mjs goal`: the goal's numbers.
+- Left: the goal gate's first run; the **full** and **bytes** gates with the published compiler (the module must be
+  the same bytes as the JIT build's).
 
 **ME-D.2 Reuse between builds.** Outside the goal (the goal is cache off); kept because it is what a user's second
 build costs. The cache (`IL/Cache`: a method's import and its lowered body) is re-keyed for the

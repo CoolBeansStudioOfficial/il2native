@@ -6,6 +6,7 @@
 //   node tools/middle-gate.mjs bytes-save [--part i/n]              the quick set's modules into tests/out/middle/bytes/
 //   node tools/middle-gate.mjs bytes      [--part i/n]              the quick set again into tests/out/middle/bytes-now/, cmp'd with bytes/
 //   node tools/middle-gate.mjs workers    [--runs N]                the quick set with 1 worker and with all cores, N runs each: identical bytes
+//   node tools/middle-gate.mjs goal       [--part p,...] [--runs N] the compiler compiled ahead of time against NativeAOT (tools/goal-time.ps1)
 //
 // Parts (default: all of them; each part is one run of one existing tool, so a long one can be split over calls):
 //   rc            tools/rc-share.mjs --kernels bench,frames --json: the executed and avoidable removal shares, per kernel
@@ -432,5 +433,18 @@ if (cmd === 'speed' || cmd === 'speed-save') {
   process.exit(bad ? 1 : 0);
 }
 
-console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed | workers [--runs N] | speed-save|speed [--part hello,f10,f179,bench,f449] [--runs N]');
+// ---- goal (docs/MIDDLE-END-PLAN.md section 0, ME-D.1): the command line compiled ahead of time, alone, beside NativeAOT's ilc plus
+// link (tools/goal-time.ps1, which compiles each program's C# to IL first, outside the timed runs). Passes when every program is at
+// or under NativeAOT's time. Needs artifacts/il2native-aot (dotnet publish src/Il2Native.Cli -c Release -r win-x64 -p:Aot=true -o
+// artifacts/il2native-aot) and tests/out/middle/nativeaot.json (tools/nativeaot-time.ps1).
+if (cmd === 'goal') {
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'tools', 'goal-time.ps1'), '-Runs', String(+opt('--runs', 3))];
+  const only = opt('--part', null);
+  if (only) args.push('-Programs', only);
+  if (argv.includes('--phases')) args.push('-Phases');
+  const r = spawnSync('powershell', args, { stdio: 'inherit', env: process.env });
+  process.exit(r.status ?? 1);
+}
+
+console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed | workers [--runs N] | speed-save|speed [--part hello,f10,f179,bench,f449] [--runs N] | goal [--part hello,f179,bench,f449] [--runs N] [--phases]');
 process.exit(2);

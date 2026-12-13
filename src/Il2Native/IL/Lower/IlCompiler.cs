@@ -664,12 +664,23 @@ public sealed partial class IlCompiler
         var names = new List<string>();
         foreach (var fr in new System.Diagnostics.StackTrace(2, false).GetFrames())
         {
-            var mb = fr.GetMethod();
-            if (mb == null || mb.Name is "FunctionFor" or "VariantFor" or "StringLiteral" or "DataBlob") continue;
-            names.Add(mb.DeclaringType?.Name + "." + mb.Name);
+            if (FrameMethod(fr) is not { } mb || mb.Name is "FunctionFor" or "VariantFor" or "StringLiteral" or "DataBlob") continue;
+            names.Add(mb.Type + "." + mb.Name);
             if (names.Count == 4) break;
         }
         return "gen " + string.Join(" < ", names);
+    }
+
+    /// <summary>A stack frame's method as its type's simple name (Type.Name's) and its own, or null: read from the frame's diagnostic
+    /// data, which the compiler compiled ahead of time keeps for its stack traces (StackFrame.GetMethod needs reflection data it
+    /// does not keep, ME-D.1).</summary>
+    internal static (string Type, string Name)? FrameMethod(System.Diagnostics.StackFrame fr)
+    {
+        if (System.Diagnostics.DiagnosticMethodInfo.Create(fr) is not { } m) return null;
+        string t = m.DeclaringTypeName ?? "";
+        int end = t.IndexOf('[');
+        if (end >= 0) t = t[..end];
+        return (t[(Math.Max(t.LastIndexOf('.'), t.LastIndexOf('+')) + 1)..], m.Name);
     }
 
     /// <summary>For an error's message: the chain of methods whose code first reached this one.</summary>

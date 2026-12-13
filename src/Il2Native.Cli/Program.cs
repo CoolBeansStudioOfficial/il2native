@@ -36,87 +36,104 @@
 //                          semicolon-separated list, says the same)
 using System.Diagnostics;
 
+// (ME-D.1: the start-up trace's first mark, under IL2NATIVE_IL_PHASES)
+Il2Native.IL.Lower.PhaseLog.Startup("main");
 // (a crash, a stack overflow included, ends the process without Windows' error dialogs on the desk)
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 
-string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2NATIVE_FRAMEWORK"), configuration = "Release";
-bool isChecked = false, noBuild = false, stateExports = false;
-string? sourceMapUrl = null, webBinding = "js";
-int maxPages = 0;
-var properties = new List<string>();
-var extra = new List<string>();
-var plugins = new List<string>();
-var keepMetadata = new List<string>();
-for (int i = 0; i < args.Length; i++)
+// (the compile runs on a thread with a 256 MB stack, as the compile's own workers do (Core/Ir/Low/Work.cs): its recursion over a deep
+// body or type graph does not depend on the process's main stack, 1 MB on Windows, nor on how the command line was built; the
+// self-hosted build for WebAssembly, tools/selfhost-naot, has one thread and runs it there)
+if (OperatingSystem.IsBrowser() || OperatingSystem.IsWasi()) return Run(args);
+int status = 0;
+var compile = new Thread(() => status = Run(args), 256 << 20) { Name = "il2native main" };
+compile.Start();
+compile.Join();
+return status;
+
+static int Run(string[] args)
 {
-    switch (args[i])
+    string? input = null, output = null, framework = Environment.GetEnvironmentVariable("IL2NATIVE_FRAMEWORK"), configuration = "Release";
+    bool isChecked = false, noBuild = false, stateExports = false;
+    string? sourceMapUrl = null, webBinding = "js";
+    int maxPages = 0;
+    var properties = new List<string>();
+    var extra = new List<string>();
+    var plugins = new List<string>();
+    var keepMetadata = new List<string>();
+    for (int i = 0; i < args.Length; i++)
     {
-        case "-o": output = args[++i]; break;
-        case "--checked": isChecked = true; break;
-        case "--max-pages": maxPages = int.Parse(args[++i]); break;
-        // (collection stress: GC.CollectionCount counts each allocation as a collection, a counter and no collector: Rt.GcStress)
-        case "--gc-stress": Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1"); break;
-        // (SPEC 8: read where each rule is made, Constants.Switch("NoDeterminism"), and a key of the compiler's cache as every switch is)
-        case "--no-determinism": Environment.SetEnvironmentVariable("IL2NATIVE_NO_DETERMINISM", "1"); break;
-        case "--no-threads": Il2Native.IL.Lower.IlCompiler.NoThreads = true; break;
-        case "--framework": framework = args[++i]; break;
-        case "--plugin": plugins.Add(args[++i]); break;   // (SPEC 12.1: a .NET library, loaded in-process)
-        case "--state-exports": stateExports = true; break;   // (SPEC 12.2)
-        case "-c": configuration = args[++i]; break;
-        case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
-        case "--no-build": noBuild = true; break;
-        case "--keep-metadata": keepMetadata.Add(args[++i]); break;
-        case "--source-map-url": sourceMapUrl = args[++i]; break;
-        case "--web-binding": webBinding = args[++i]; break;
-        case "": break;   // (an empty word: the suite's {checked} in the shipped build)
-        default:
-            if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
-            if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2native: unknown option {args[i]}"); return 2; }
-            input = args[i];
-            break;
+        switch (args[i])
+        {
+            case "-o": output = args[++i]; break;
+            case "--checked": isChecked = true; break;
+            case "--max-pages": maxPages = int.Parse(args[++i]); break;
+            // (collection stress: GC.CollectionCount counts each allocation as a collection, a counter and no collector: Rt.GcStress)
+            case "--gc-stress": Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1"); break;
+            // (SPEC 8: read where each rule is made, Constants.Switch("NoDeterminism"), and a key of the compiler's cache as every switch is)
+            case "--no-determinism": Environment.SetEnvironmentVariable("IL2NATIVE_NO_DETERMINISM", "1"); break;
+            case "--no-threads": Il2Native.IL.Lower.IlCompiler.NoThreads = true; break;
+            case "--framework": framework = args[++i]; break;
+            case "--plugin":   // (SPEC 12.1: a .NET library, loaded in-process; not by the command line compiled ahead of time, ME-D.1)
+                if (!Il2Native.IL.Plugins.PluginLoader.IsSupported) { Console.Error.WriteLine($"il2native: error: --plugin {args[i + 1 < args.Length ? i + 1 : i]}: this il2native is compiled ahead of time and loads no .NET library at run time; a plugin needs the il2native that runs on .NET"); return 2; }
+                plugins.Add(args[++i]); break;
+            case "--state-exports": stateExports = true; break;   // (SPEC 12.2)
+            case "-c": configuration = args[++i]; break;
+            case "-r": extra.Add(Path.GetFullPath(args[++i])); break;
+            case "--no-build": noBuild = true; break;
+            case "--keep-metadata": keepMetadata.Add(args[++i]); break;
+            case "--source-map-url": sourceMapUrl = args[++i]; break;
+            case "--web-binding": webBinding = args[++i]; break;
+            case "": break;   // (an empty word: the suite's {checked} in the shipped build)
+            default:
+                if (args[i].StartsWith("-p:") || args[i].StartsWith("/p:")) { properties.Add(args[i][3..]); break; }
+                if (args[i].StartsWith('-')) { Console.Error.WriteLine($"il2native: unknown option {args[i]}"); return 2; }
+                input = args[i];
+                break;
+        }
     }
-}
-if (input == null || output == null)
-{
-    Console.Error.WriteLine("usage: il2native <project | main assembly> -o <module.wasm> [--checked] [--no-determinism] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--web-binding js] [--source-map-url <url>]");
-    return 2;
-}
-framework ??= FindFramework();
-if (framework == null || !File.Exists(Path.Combine(framework, "System.Private.CoreLib.dll")))
-{
-    Console.Error.WriteLine($"il2native: no framework directory with System.Private.CoreLib.dll ({framework ?? "none found"}); give --framework or IL2NATIVE_FRAMEWORK");
-    return 2;
-}
-try
-{
-    var assembly = ProjectBuild.MainAssembly(input, configuration!, properties, noBuild);
-    if (assembly == null) return 1;
-    // (the project's Il2NativeKeepMetadata, and --keep-metadata)
-    keepMetadata.AddRange(ProjectBuild.KeepMetadata(input, configuration!, properties));
-    var result = Il2Native.IL.Il2NativeCompiler.Compile(new Il2Native.IL.CompileOptions
+    if (input == null || output == null)
     {
-        MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
-        StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl, WebBinding = webBinding!,
-    });
-    foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
-    if (!result.Success) return 1;
-    var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;
-    Directory.CreateDirectory(outDir);
-    File.WriteAllBytes(output, result.Module);
-    if (result.SourceMap != null) File.WriteAllText(output + ".map", result.SourceMap, new System.Text.UTF8Encoding(false));
-    foreach (var f in result.Files)
-    {
-        var to = Path.Combine(outDir, Path.GetFileName(f));
-        if (!string.Equals(Path.GetFullPath(f), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
+        Console.Error.WriteLine("usage: il2native <project | main assembly> -o <module.wasm> [--checked] [--no-determinism] [--max-pages N] [--framework <dir>] [-c <configuration>] [-p:<name>=<value>] [-r <assembly>] [--no-build] [--plugin <library.dll>]... [--state-exports] [--keep-metadata <name>] [--web-binding js] [--source-map-url <url>]");
+        return 2;
     }
-    foreach (var (name, content) in result.GeneratedFiles) File.WriteAllBytes(Path.Combine(outDir, name), content);
-    return 0;
-}
-catch (Exception e)
-{
-    Console.Error.WriteLine("il2native: error: " + e.Message);
-    if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_STACK") == "1") Console.Error.WriteLine(e);
-    return 1;
+    framework ??= FindFramework();
+    if (framework == null || !File.Exists(Path.Combine(framework, "System.Private.CoreLib.dll")))
+    {
+        Console.Error.WriteLine($"il2native: no framework directory with System.Private.CoreLib.dll ({framework ?? "none found"}); give --framework or IL2NATIVE_FRAMEWORK");
+        return 2;
+    }
+    try
+    {
+        var assembly = ProjectBuild.MainAssembly(input, configuration!, properties, noBuild);
+        if (assembly == null) return 1;
+        // (the project's Il2NativeKeepMetadata, and --keep-metadata)
+        keepMetadata.AddRange(ProjectBuild.KeepMetadata(input, configuration!, properties));
+        var result = Il2Native.IL.Il2NativeCompiler.Compile(new Il2Native.IL.CompileOptions
+        {
+            MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
+            StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl, WebBinding = webBinding!,
+        });
+        foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
+        if (!result.Success) return 1;
+        var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;
+        Directory.CreateDirectory(outDir);
+        File.WriteAllBytes(output, result.Module);
+        if (result.SourceMap != null) File.WriteAllText(output + ".map", result.SourceMap, new System.Text.UTF8Encoding(false));
+        foreach (var f in result.Files)
+        {
+            var to = Path.Combine(outDir, Path.GetFileName(f));
+            if (!string.Equals(Path.GetFullPath(f), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
+        }
+        foreach (var (name, content) in result.GeneratedFiles) File.WriteAllBytes(Path.Combine(outDir, name), content);
+        return 0;
+    }
+    catch (Exception e)
+    {
+        Console.Error.WriteLine("il2native: error: " + e.Message);
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_STACK") == "1") Console.Error.WriteLine(e);
+        return 1;
+    }
 }
 
 static string? FindFramework()

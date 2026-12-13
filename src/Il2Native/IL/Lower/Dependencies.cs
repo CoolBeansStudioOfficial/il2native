@@ -183,9 +183,8 @@ public sealed partial class IlCompiler
         var names = new List<string>();
         foreach (var fr in new StackTrace(2, false).GetFrames())
         {
-            var mb = fr.GetMethod();
-            if (mb == null || mb.Name is "FunctionFor" or "VariantFor" or "Constructed" or "DispatchFor" or "Require" or "CoreMethod" or "TryCoreMethod") continue;
-            names.Add(mb.DeclaringType?.Name + "." + mb.Name);
+            if (FrameMethod(fr) is not { } mb || mb.Name is "FunctionFor" or "VariantFor" or "Constructed" or "DispatchFor" or "Require" or "CoreMethod" or "TryCoreMethod") continue;
+            names.Add(mb.Type + "." + mb.Name);
             if (names.Count == 3) break;
         }
         return "(gen " + string.Join(" < ", names) + ")";
