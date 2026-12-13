@@ -33,6 +33,8 @@ public sealed partial class IlCompiler : IReachHost
 
     KeptBody? Il2Native.IL.Reach.Dataflow.IDataflowHost.Kept(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport);
     Body? IReachHost.RawBody(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport).Raw;
+    /// <summary>The kept raw body in the flat form (the constant propagation's, PureCalls), or null.</summary>
+    FBody? RawFlat(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport).Flat;
 
     /// <summary>A method's raw import (ProgramFacts.ImportRaw: no fact read), with its IL or why there is none; a failure is kept for
     /// lowering to rethrow where the method is lowered. Made once per method (KeptBodies).</summary>
@@ -64,15 +66,16 @@ public sealed partial class IlCompiler : IReachHost
         if (Facts.Substitutions.Method(m) is not null) { k.Substituted = true; return k; }
         // (the node hashes from the method's own seed: the body is the same whichever thread makes it first, HashSeq.Seed)
         int seq = Il2Native.IL.Ir.HashSeq.Seed(m.GetHashCode());
-        try { k.Raw = Facts.ImportRaw(m, k.Il); }
+        // (the flat body the specialisation solves, and (temporary, stages 3-4) its Node form for the scan, the solve and the plans)
+        try { k.Flat = Facts.ImportRaw(m, k.Il); k.Raw = Il2Native.IL.Reach.ProgramFacts.RawNodes(k.Flat); }
         catch (System.Exception e) when (k.Throws == null && ThrowingBodies.Applies(e))
         {
             // (IL .NET refuses: the body that throws what .NET throws, ThrowingBodies.cs)
-            k.Il = ThrowingBodies.Body(m, e); k.Throws = e.Message;
-            try { k.Raw = Facts.ImportRaw(m, k.Il); }
-            catch (System.Exception e2) { k.Error = ExceptionDispatchInfo.Capture(e2); }
+            k.Il = ThrowingBodies.Body(m, e); k.Throws = e.Message; k.Flat = null;
+            try { k.Flat = Facts.ImportRaw(m, k.Il); k.Raw = Il2Native.IL.Reach.ProgramFacts.RawNodes(k.Flat); }
+            catch (System.Exception e2) { k.Error = ExceptionDispatchInfo.Capture(e2); k.Flat = null; }
         }
-        catch (System.Exception e) { k.Error = ExceptionDispatchInfo.Capture(e); }
+        catch (System.Exception e) { k.Error = ExceptionDispatchInfo.Capture(e); k.Flat = null; }
         finally { Il2Native.IL.Ir.HashSeq.Restore(seq); }
         return k;
     }
@@ -84,7 +87,7 @@ public sealed partial class IlCompiler : IReachHost
     {
         var k = Kept.Get(m, RawImport);
         var u = new ImportedMethod(m) { Il = k.Il, Throws = k.Throws, Error = k.Error, ErrorBeforeImport = k.ErrorBeforeImport, Substituted = k.Substituted, Specialiser = Facts };
-        if (k.Raw is not { } raw || k.Il is not { } il) return u;
+        if (k.Flat is not { } raw || k.Il is not { } il) return u;
         Kept.CountSpecialised();
         // (the specialised body's node hashes from the method's own seed: the same body on any worker, HashSeq.Seed; a different seed from
         // the raw body's, whose nodes it shares no set with)

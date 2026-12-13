@@ -48,7 +48,7 @@ static class ImporterChecks
         Body Import(string name)
         {
             var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);
-            return Importer.ImportNodes(md, EcmaMethodIL.Create(md));
+            return FlatToNodes.Take(Importer.Import(md, EcmaMethodIL.Create(md)));
         }
         IEnumerable<Node> All(Body b) => b.Blocks.SelectMany(x => x.Phis.Concat(x.Code));
 
@@ -118,7 +118,7 @@ static class ImporterChecks
         {
             var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var body = Importer.ImportNodes(md, EcmaMethodIL.Create(md));
+            var body = FlatToNodes.Take(Importer.Import(md, EcmaMethodIL.Create(md)));
             IfConversion.Run(body);
             sw.Stop();
             int selects = 0;

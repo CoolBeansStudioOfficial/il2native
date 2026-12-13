@@ -121,7 +121,7 @@ public sealed partial class IlCompiler
         if (Il2Native.IL.Ir.Constants.Switch("NoDeterminism") != 1) Module.Canon = d => d ? Rt.CanonStoreF64 : Rt.CanonStoreF32;
         Facts.Resolve = Implementation;
         // (the pure calls' evaluation reads a callee's kept raw body: never imported again, ME-B.1)
-        Facts.Pure.RawBodies = m => ((Il2Native.IL.Memory.IReachHost)this).RawBody(m);
+        Facts.Pure.RawBodies = RawFlat;
         // (the manager is the compilation's, not the round's: the facts it answers go into RoundFacts, which outlive the round)
         if (!PreinitOff) { var pm = PreMgr; Facts.PreinitStatic = pm.StaticValue; }
         Facts.Native = NativeMethod;

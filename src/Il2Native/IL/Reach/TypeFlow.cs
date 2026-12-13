@@ -41,8 +41,9 @@ public sealed class FlowExpr
     public readonly List<FlowMake> Makes = [];
     /// <summary>Type.GetInterface(name) and an element of GetInterfaces() of these (ILLink: the interfaces of the types the receiver can be).</summary>
     public readonly List<(FlowExpr Receiver, string? Name)> Interfaces = [];
-    /// <summary>Objects of a call's argument (TypeDescriptor.GetProperties(object)): the types the type sets say the argument has at that call, else its static type's cone.</summary>
-    public readonly List<(MethodDesc Caller, Node Node)> ObjectRefs = [];
+    /// <summary>Objects of a call's argument (TypeDescriptor.GetProperties(object)): the types the type sets say the argument has at that call
+    /// (by the argument's node id in the caller, ProgramSolution.ExactTypesById), else its static type's (Type) cone.</summary>
+    public readonly List<(MethodDesc Caller, int Node, TypeDesc? Type)> ObjectRefs = [];
     public bool Unknown;
     public static readonly FlowExpr UnknownExpr = new() { Unknown = true };
     public void Add(FlowExpr o)
@@ -98,16 +99,20 @@ public sealed class FlowFacts
     public override string ToString() => $"flow facts: {Edges.Count} edges, {Sinks.Count} sinks, {Makes.Count} makes";
 }
 
-/// <summary>The local part of the type flow: from one method's SSA body, the Type values its reflection calls ask of
-/// and the places Type values go.</summary>
+/// <summary>The local part of the type flow: from one method's SSA body (the flat body its constant propagation solved), the Type values
+/// its reflection calls ask of and the places Type values go. What it keeps per node is in arrays by node index.</summary>
 sealed class FlowBuilder
 {
-    readonly Body _body;
+    readonly FBody _body;
     readonly Sccp _s;
     readonly MethodDesc _m;
-    readonly Dictionary<Node, FlowExpr> _memo = new();
-    readonly HashSet<Node> _active = [];
-    Dictionary<long, List<Node>>? _varStores;
+    readonly FIndex _ix;
+    // (by node index, made at the first node evaluated: most bodies have no reflection call and evaluate none)
+    FlowExpr?[]? _memo;
+    bool[]? _active;
+    int _activeCount;
+    /// <summary>The values each variable's stores store, by slot (an empty array: none; null: not read yet).</summary>
+    FNode[]?[]? _stored;
     public readonly FlowFacts Facts = new();
     public readonly List<TypeDesc> NamedTypes = [];
 
@@ -185,7 +190,10 @@ sealed class FlowBuilder
             : (t.GetNamespace().Length > 0 ? t.GetNamespace() + "." : "") + t.GetName();
     }
 
-    public FlowBuilder(Body body, Sccp s) { _body = body; _s = s; _m = body.Method; _engine = RoundFacts.Current != null; }
+    public FlowBuilder(Sccp s)
+    {
+        _s = s; _body = s.Body; _m = _body.Method; _ix = _body.Index; _engine = RoundFacts.Current != null;
+    }
 
     /// <summary>Inside the dataflow engine: an argument still Top has no contribution yet, so a reflection call
     /// whose name or binding flags is Top asks for nothing yet (the optimistic end), rather than for any name; it is made again when the
@@ -198,32 +206,37 @@ sealed class FlowBuilder
 
     public static bool IsTypeObject(TypeDesc t) => IsTypeType(t);
 
-    Dictionary<long, List<Node>> VarStores()
+    /// <summary>The values a variable's stores store (each VarSt's operand, in the body's order), or null when none does.</summary>
+    FNode[]? Stored(long slot)
     {
-        if (_varStores != null) return _varStores;
-        _varStores = new();
-        foreach (var b in _body.Blocks)
-            foreach (var n in b.Code)
-                if (n.Op == Opc.VarSt && n.A.Length > 0)
-                {
-                    if (!_varStores.TryGetValue(n.I, out var l)) _varStores[n.I] = l = [];
-                    l.Add(n.A[0]);
-                }
-        return _varStores;
+        if ((ulong)slot >= (ulong)_body.VarCount) return null;
+        _stored ??= new FNode[]?[_body.VarCount];
+        if (_stored[slot] is not { } r)
+        {
+            var sts = _ix.Stores(slot);
+            var l = new List<FNode>(sts.Length);
+            foreach (int st in sts) { var sn = _body.Node(st); if (sn.ArgCount > 0) l.Add(sn.Arg(0)); }
+            _stored[slot] = r = l.ToArray();
+        }
+        return r.Length > 0 ? r : null;
     }
 
     /// <summary>The Type values of a node.</summary>
-    public FlowExpr Eval(Node n)
+    public FlowExpr Eval(FNode n)
     {
-        if (_memo.TryGetValue(n, out var r)) return r;
-        if (!_active.Add(n)) return new FlowExpr();   // (a loop: what it adds the rest of the union has)
+        int ix = n.Ix;
+        var memo = _memo ??= new FlowExpr?[_body.NodeCount];
+        _active ??= new bool[_body.NodeCount];
+        if (memo[ix] is { } r) return r;
+        if (_active[ix]) return new FlowExpr();   // (a loop: what it adds the rest of the union has)
+        _active[ix] = true; _activeCount++;
         // (a chain deeper than any real one is not followed: no deep recursion in the compiler)
-        r = _active.Count > 200 ? FlowExpr.UnknownExpr : EvalCore(n);
-        _active.Remove(n);
-        return _memo[n] = r;
+        r = _activeCount > 200 ? FlowExpr.UnknownExpr : EvalCore(n);
+        _active[ix] = false; _activeCount--;
+        return memo[ix] = r;
     }
 
-    FlowExpr EvalCore(Node n)
+    FlowExpr EvalCore(FNode n)
     {
         var v = _s.ValueOf(n);
         if (v.Obj is TypeDesc known && v.State == Val.S.NonNull) return Named(known);
@@ -233,19 +246,19 @@ sealed class FlowBuilder
             case Opc.LdNull: return new FlowExpr();
             case Opc.Const: return new FlowExpr();
             // (an element of Type.GetInterfaces(): one of the interfaces of the types the receiver can be)
-            case Opc.LdElem when n.A.Length > 0 && n.A[0].Op == Opc.Call && n.A[0].X is MethodDesc gi && gi.GetName() == "GetInterfaces" && !gi.Signature.IsStatic && IsTypeType(gi.OwningType) && n.A[0].A.Length == 1:
+            case Opc.LdElem when n.ArgCount > 0 && n.Arg(0).Op == Opc.Call && n.Arg(0).X is MethodDesc gi && gi.GetName() == "GetInterfaces" && !gi.Signature.IsStatic && IsTypeType(gi.OwningType) && n.Arg(0).ArgCount == 1:
             {
                 var ie = new FlowExpr();
-                ie.Interfaces.Add((Eval(n.A[0].A[0]), null));
+                ie.Interfaces.Add((Eval(n.Arg(0).Arg(0)), null));
                 return ie;
             }
             case Opc.Arg: { var e = new FlowExpr(); e.Locs.Add(new FlowLoc(_m, (int)n.I)); return e; }
             case Opc.Phi: { var e = new FlowExpr(); foreach (var a in n.A) e.Add(Eval(a)); return e; }
-            case Opc.CastClass: case Opc.IsInst: return n.A.Length > 0 ? Eval(n.A[0]) : FlowExpr.UnknownExpr;
+            case Opc.CastClass: case Opc.IsInst: return n.ArgCount > 0 ? Eval(n.Arg(0)) : FlowExpr.UnknownExpr;
             case Opc.VarLd:
             {
                 var e = new FlowExpr();
-                if (!VarStores().TryGetValue(n.I, out var stores)) return FlowExpr.UnknownExpr;
+                if (Stored(n.I) is not { } stores) return FlowExpr.UnknownExpr;
                 foreach (var st in stores) e.Add(Eval(st));
                 return e;
             }
@@ -266,16 +279,17 @@ sealed class FlowBuilder
         return e;
     }
 
-    FlowExpr EvalCall(Node n, MethodDesc c)
+    FlowExpr EvalCall(FNode n, MethodDesc c)
     {
+        int na = n.ArgCount;
         string name = c.GetName();
         var owner = c.OwningType as MetadataType;
         string ons = owner?.GetNamespace() ?? "", on = owner?.GetName() ?? "";
-        if (name == "GetType" && c.Signature.Length == 0 && !c.Signature.IsStatic && ons == "System" && on == "Object" && n.A.Length == 1)
+        if (name == "GetType" && c.Signature.Length == 0 && !c.Signature.IsStatic && ons == "System" && on == "Object" && na == 1)
         {
             var e = new FlowExpr();
-            var rv = _s.ValueOf(n.A[0]);
-            var st = rv.Type ?? n.A[0].Type;
+            var rv = _s.ValueOf(n.Arg(0));
+            var st = rv.Type ?? n.Arg(0).Type;
             if (rv.Type != null && rv.State is Val.S.NonNull or Val.S.Typed && rv.Obj == null && !rv.Type.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) e.Types.Add(rv.Type);
             // (an object of static type object can be of any type: not followed, rather than every type the program constructs)
             else if (st == null || st.IsObject || st.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) e.Unknown = true;
@@ -283,35 +297,35 @@ sealed class FlowBuilder
             return e;
         }
         // (GetTypeInfo, AsType, UnderlyingSystemType: the same Type object)
-        if (c.Signature.Length == 0 && !c.Signature.IsStatic && n.A.Length == 1 && name is "AsType" or "get_UnderlyingSystemType" && IsTypeType(owner))
-            return Eval(n.A[0]);
-        if (name == "GetTypeInfo" && c.Signature.IsStatic && c.Signature.Length == 1 && n.A.Length == 1 && (on is "IntrospectionExtensions" or "RuntimeReflectionExtensions"))
-            return Eval(n.A[0]);
+        if (c.Signature.Length == 0 && !c.Signature.IsStatic && na == 1 && name is "AsType" or "get_UnderlyingSystemType" && IsTypeType(owner))
+            return Eval(n.Arg(0));
+        if (name == "GetTypeInfo" && c.Signature.IsStatic && c.Signature.Length == 1 && na == 1 && (on is "IntrospectionExtensions" or "RuntimeReflectionExtensions"))
+            return Eval(n.Arg(0));
         // (Type.GetType("Ns.Name"), a name the code gives: the type of that name in the program's assemblies and the framework)
-        if (IsGetTypeByName(c) && n.A.Length >= 1 && StringArg(n, 0) is { } tn)
+        if (IsGetTypeByName(c) && na >= 1 && StringArg(n, 0) is { } tn)
         {
             // (Type.GetType(name, throwOnError, ignoreCase): a case-insensitive match unless ignoreCase is the constant false)
-            bool ignoreCase = c.Signature.Length >= 3 && c.Signature[2].IsWellKnownType(WellKnownType.Boolean) && n.A.Length >= 3
+            bool ignoreCase = c.Signature.Length >= 3 && c.Signature[2].IsWellKnownType(WellKnownType.Boolean) && na >= 3
                 && !(_s.Operand(n, 2) is { IsConst: true, V: 0 });
             if (FindType(c.Context, tn, ignoreCase) is { } found) { NamedTypes.Add(found); return Named(found); }
             return new FlowExpr();   // (no such type: null)
         }
-        if (name == "GetInterface" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length >= 2 && c.Signature.Length >= 1 && c.Signature[0].IsString)
+        if (name == "GetInterface" && !c.Signature.IsStatic && IsTypeType(owner) && na >= 2 && c.Signature.Length >= 1 && c.Signature[0].IsString)
         {
             var ie = new FlowExpr();
-            ie.Interfaces.Add((Eval(n.A[0]), StringArg(n, 1)));
+            ie.Interfaces.Add((Eval(n.Arg(0)), StringArg(n, 1)));
             return ie;
         }
-        if (name == "MakeGenericType" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length == 2)
+        if (name == "MakeGenericType" && !c.Signature.IsStatic && IsTypeType(owner) && na == 2)
         {
             var me = new FlowExpr();
             me.Makes.Add(MakeOf(n, c));
             return me;
         }
-        if (name == "get_BaseType" && !c.Signature.IsStatic && IsTypeType(owner) && n.A.Length == 1)
+        if (name == "get_BaseType" && !c.Signature.IsStatic && IsTypeType(owner) && na == 1)
         {
             var be = new FlowExpr();
-            be.BaseOf.Add(Eval(n.A[0]));
+            be.BaseOf.Add(Eval(n.Arg(0)));
             return be;
         }
         if (IsTypeType(c.Signature.ReturnType) && (CallKind)n.Sub == CallKind.Direct && !ProgramFacts.Opaque(c))
@@ -323,22 +337,23 @@ sealed class FlowBuilder
         return FlowExpr.UnknownExpr;
     }
 
-    readonly Dictionary<Node, FlowMake> _makes = new();
+    FlowMake?[]? _makes;
 
     /// <summary>A MakeGenericType call that is an argument where no Type flow is asked for (Activator.CreateInstance(Type), served by the
     /// activation switch; an object parameter): made whether or not its result is looked at, as at the top of a block.</summary>
-    void NestedMake(Node a)
+    void NestedMake(FNode a)
     {
-        while (a.Op is Opc.CastClass or Opc.IsInst && a.A.Length > 0) a = a.A[0];
-        if (a.Op == Opc.Call && a.X is MethodDesc mc && mc.GetName() == "MakeGenericType" && !mc.Signature.IsStatic && a.A.Length == 2 && IsTypeType(mc.OwningType)) MakeOf(a, mc);
+        while (a.Op is Opc.CastClass or Opc.IsInst && a.ArgCount > 0) a = a.Arg(0);
+        if (a.Op == Opc.Call && a.X is MethodDesc mc && mc.GetName() == "MakeGenericType" && !mc.Signature.IsStatic && a.ArgCount == 2 && IsTypeType(mc.OwningType)) MakeOf(a, mc);
     }
 
     /// <summary>The MakeGenericType call of a node (one object for the call, whoever asks).</summary>
-    FlowMake MakeOf(Node n, MethodDesc c)
+    FlowMake MakeOf(FNode n, MethodDesc c)
     {
-        if (!_makes.TryGetValue(n, out var mk))
+        _makes ??= new FlowMake?[_body.NodeCount];
+        if (_makes[n.Ix] is not { } mk)
         {
-            _makes[n] = mk = new FlowMake(Eval(n.A[0]), null, ArrayElems(n.A[1]), Site(n, c), Lib);
+            _makes[n.Ix] = mk = new FlowMake(Eval(n.Arg(0)), null, ArrayElems(n.Arg(1)), Site(n, c), Lib);
             Facts.Makes.Add(mk);
         }
         return mk;
@@ -347,64 +362,72 @@ sealed class FlowBuilder
     /// <summary>The elements of an array made in place (new Type[n] and its stores of constant indexes): a flow each; null when it is made
     /// otherwise (a parameter, a field, Type.EmptyTypes) or an element is not stored here.</summary>
     /// <summary>The node a local read stands for when the local is stored once.</summary>
-    Node Origin(Node n)
+    FNode Origin(FNode n)
     {
-        for (int i = 0; i < 8 && n.Op == Opc.VarLd && VarStores().TryGetValue(n.I, out var st) && st.Count == 1; i++) n = st[0];
+        for (int i = 0; i < 8 && n.Op == Opc.VarLd && Stored(n.I) is { Length: 1 } st; i++) n = st[0];
         return n;
     }
 
-    FlowExpr[]? ArrayElems(Node arr)
+    FlowExpr[]? ArrayElems(FNode arr)
     {
         if (arr.Op == Opc.LdNull) return [];
-        if (arr.Op == Opc.VarLd && VarStores().TryGetValue(arr.I, out var vst) && vst.Count == 1) return ArrayElems(vst[0]);
-        if (arr.Op != Opc.NewArr || arr.A.Length != 1 || arr.A[0].Op != Opc.Const || arr.A[0].I is < 0 or > 16) return null;
-        var r = new FlowExpr?[(int)arr.A[0].I];
+        if (arr.Op == Opc.VarLd && Stored(arr.I) is { Length: 1 } vst) return ArrayElems(vst[0]);
+        if (arr.Op != Opc.NewArr || arr.ArgCount != 1 || arr.Arg(0).Op != Opc.Const || arr.Arg(0).I is < 0 or > 16) return null;
+        var r = new FlowExpr?[(int)arr.Arg(0).I];
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.StElem && n.A.Length == 3 && Origin(n.A[0]) == arr)
+                if (n.Op == Opc.StElem && n.ArgCount == 3 && Origin(n.Arg(0)) == arr)
                 {
-                    if (n.A[1].Op != Opc.Const || n.A[1].I < 0 || n.A[1].I >= r.Length) return null;
-                    var e = Eval(n.A[2]);
-                    var cur = r[(int)n.A[1].I];
-                    if (cur == null) r[(int)n.A[1].I] = e; else cur.Add(e);
+                    var at = n.Arg(1);
+                    if (at.Op != Opc.Const || at.I < 0 || at.I >= r.Length) return null;
+                    var e = Eval(n.Arg(2));
+                    var cur = r[(int)at.I];
+                    if (cur == null) r[(int)at.I] = e; else cur.Add(e);
                 }
         if (r.Any(x => x == null)) return null;
         return r!;
     }
 
-    readonly Dictionary<Node, MethodExpr> _mmemo = new();
-    readonly HashSet<Node> _mactive = [];
+    MethodExpr?[]? _mmemo;
+    bool[]? _mactive;
+    int _mactiveCount;
 
     /// <summary>The MethodInfo values of a node: those Type.GetMethod(name, flags) gives, through locals, phis and casts.</summary>
-    MethodExpr EvalMethod(Node n)
+    MethodExpr EvalMethod(FNode n)
     {
-        if (_mmemo.TryGetValue(n, out var r)) return r;
-        if (!_mactive.Add(n) || _mactive.Count > 100) return new MethodExpr();
+        int ix = n.Ix;
+        var mmemo = _mmemo ??= new MethodExpr?[_body.NodeCount];
+        _mactive ??= new bool[_body.NodeCount];
+        if (mmemo[ix] is { } r) return r;
+        // (a node met again on its own chain, or a chain past 100: nothing; the node stays marked, as it did)
+        if (_mactive[ix]) return new MethodExpr();
+        _mactive[ix] = true;
+        if (++_mactiveCount > 100) return new MethodExpr();
         r = EvalMethodCore(n);
-        _mactive.Remove(n);
-        return _mmemo[n] = r;
+        _mactive[ix] = false; _mactiveCount--;
+        return mmemo[ix] = r;
     }
 
     static MethodExpr UnknownMethod() => new() { Unknown = true };
 
-    MethodExpr EvalMethodCore(Node n)
+    MethodExpr EvalMethodCore(FNode n)
     {
         switch (n.Op)
         {
             case Opc.LdNull: return new MethodExpr();
             case Opc.Phi: { var e = new MethodExpr(); foreach (var a in n.A) Merge(e, EvalMethod(a)); return e; }
-            case Opc.CastClass: case Opc.IsInst: return n.A.Length > 0 ? EvalMethod(n.A[0]) : UnknownMethod();
+            case Opc.CastClass: case Opc.IsInst: return n.ArgCount > 0 ? EvalMethod(n.Arg(0)) : UnknownMethod();
             case Opc.VarLd:
             {
                 var e = new MethodExpr();
-                if (!VarStores().TryGetValue(n.I, out var stores)) return UnknownMethod();
+                if (Stored(n.I) is not { } stores) return UnknownMethod();
                 foreach (var st in stores) Merge(e, EvalMethod(st));
                 return e;
             }
-            case Opc.Call when n.X is MethodDesc c && c.GetName() == "GetMethod" && !c.Signature.IsStatic && IsTypeType(c.OwningType) && c.Signature.Length > 0 && c.Signature[0].IsString && n.A.Length >= 2:
+            case Opc.Call when n.X is MethodDesc c && c.GetName() == "GetMethod" && !c.Signature.IsStatic && IsTypeType(c.OwningType) && c.Signature.Length > 0 && c.Signature[0].IsString && n.ArgCount >= 2:
             {
                 var e = new MethodExpr();
-                e.Sources.Add((Eval(n.A[0]), StringArg(n, 1), ScopeOfCall(n, c, 1, DefaultScope)));
+                e.Sources.Add((Eval(n.Arg(0)), StringArg(n, 1), ScopeOfCall(n, c, 1, DefaultScope)));
                 return e;
             }
         }
@@ -440,10 +463,10 @@ sealed class FlowBuilder
                         Args(n, ctor, 1);
                         break;
                     case Opc.StFld or Opc.StSFld when n.X is FieldDesc sf && IsTypeType(sf.FieldType):
-                        Facts.Edges.Add((new FlowLoc(sf, -2), Eval(n.A[^1]), _m));
+                        Facts.Edges.Add((new FlowLoc(sf, -2), Eval(n.Arg(n.ArgCount - 1)), _m));
                         break;
-                    case Opc.Ret when n.A.Length > 0 && IsTypeType(_m.Signature.ReturnType):
-                        Facts.Edges.Add((new FlowLoc(_m, -1), Eval(n.A[0]), _m));
+                    case Opc.Ret when n.ArgCount > 0 && IsTypeType(_m.Signature.ReturnType):
+                        Facts.Edges.Add((new FlowLoc(_m, -1), Eval(n.Arg(0)), _m));
                         break;
                 }
             }
@@ -453,18 +476,18 @@ sealed class FlowBuilder
 
     /// <summary>The Type values passed to a callee's parameters: edges to its parameter places (an argument for a Type
     /// parameter; for an object parameter only a Type the code names or makes with GetType).</summary>
-    void Args(Node n, MethodDesc c, int first)
+    void Args(FNode n, MethodDesc c, int first)
     {
         var sig = c.Signature;
-        for (int j = 0; j < sig.Length && j < n.A.Length; j++)
+        for (int j = 0, na = n.ArgCount; j < sig.Length && j < na; j++)
         {
             var pt = sig[j];
             int raw = j + first;
-            if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, raw), Eval(n.A[j]), _m));
+            if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, raw), Eval(n.Arg(j)), _m));
         }
     }
 
-    void CallFacts(Node n, MethodDesc c)
+    void CallFacts(FNode n, MethodDesc c)
     {
         int sinks = Facts.Sinks.Count;
         _topArg = false;
@@ -474,19 +497,20 @@ sealed class FlowBuilder
         _topArg = false;
     }
 
-    void CallFactsCore(Node n, MethodDesc c)
+    void CallFactsCore(FNode n, MethodDesc c)
     {
         var sig = c.Signature;
+        int na = n.ArgCount;
         int off = sig.IsStatic ? 0 : 1;
         // (every Type argument goes to its parameter, a Type receiver to the callee's `this`)
         // (Activator.CreateInstance(Type) and (Type, bool) are served by the activation switch, not by records)
         bool activation = c.Signature.IsStatic && c.OwningType is MetadataType { Name: var _ } ao && ao.GetName() == "Activator" && ao.GetNamespace() == "System" && c.GetName() == "CreateInstance"
             && sig.Length >= 1 && IsTypeType(sig[0]) && (sig.Length == 1 || sig.Length == 2 && sig[1].IsWellKnownType(WellKnownType.Boolean));
         int skipEdge = Narrowed(n, c);
-        for (int j = 0; j < sig.Length && j + off < n.A.Length; j++)
+        for (int j = 0; j < sig.Length && j + off < na; j++)
         {
             var pt = sig[j];
-            var a = n.A[j + off];
+            var a = n.Arg(j + off);
             if (activation || j + off == skipEdge) { NestedMake(a); continue; }
             if (IsTypeType(pt)) Facts.Edges.Add((new FlowLoc(c, j + off), Eval(a), _m));
             else if (pt.IsObject && (a.Op == Opc.TypeOf || a.Op == Opc.Call && a.X is MethodDesc gm && gm.GetName() == "GetType" && !gm.Signature.IsStatic))
@@ -497,50 +521,51 @@ sealed class FlowBuilder
             else NestedMake(a);
         }
         // (Type.MakeGenericType: made whether or not its result is looked at)
-        if (c.GetName() == "MakeGenericType" && !sig.IsStatic && n.A.Length == 2 && IsTypeType(c.OwningType)) MakeOf(n, c);
+        if (c.GetName() == "MakeGenericType" && !sig.IsStatic && na == 2 && IsTypeType(c.OwningType)) MakeOf(n, c);
         // (MethodInfo.MakeGenericMethod: the instantiations of the method it is called on that the arguments name)
-        if (c.GetName() == "MakeGenericMethod" && !sig.IsStatic && n.A.Length == 2 && c.OwningType is MetadataType { Name: var _ } mo && mo.GetNamespace() == "System.Reflection" && mo.GetName() is "MethodInfo" or "RuntimeMethodInfo")
-            Facts.Makes.Add(new FlowMake(null, EvalMethod(n.A[0]), ArrayElems(n.A[1]), Site(n, c), Lib));
+        if (c.GetName() == "MakeGenericMethod" && !sig.IsStatic && na == 2 && c.OwningType is MetadataType { Name: var _ } mo && mo.GetNamespace() == "System.Reflection" && mo.GetName() is "MethodInfo" or "RuntimeMethodInfo")
+            Facts.Makes.Add(new FlowMake(null, EvalMethod(n.Arg(0)), ArrayElems(n.Arg(1)), Site(n, c), Lib));
         TypeDescriptorQuery(n, c);
         // (a reflection call of a known shape is a sink; the receiver of another call on a Type goes to the callee's own annotation)
-        if (!Sink(n, c) && !sig.IsStatic && n.A.Length > 0 && IsTypeType(c.OwningType)) Facts.Edges.Add((new FlowLoc(c, 0), Eval(n.A[0]), _m));
+        if (!Sink(n, c) && !sig.IsStatic && na > 0 && IsTypeType(c.OwningType)) Facts.Edges.Add((new FlowLoc(c, 0), Eval(n.Arg(0)), _m));
     }
 
     /// <summary>The calls ILLink follows more narrowly than the annotation of their Type parameter says (HandleCallAction: Activator.CreateInstance with
     /// arguments, Expression.New, Field, Property, Call): their own sinks, with the names, binding flags and parameter counts they give. Returns the
     /// index of the argument whose annotation edge is then not needed (-1: none).</summary>
-    int Narrowed(Node n, MethodDesc c)
+    int Narrowed(FNode n, MethodDesc c)
     {
+        int na = n.ArgCount;
         if (c.OwningType is not MetadataType o || !c.Signature.IsStatic) return -1;
         string ons = o.GetNamespace(), on = o.GetName(), name = c.GetName();
         var sig = c.Signature;
-        if (ons == "System" && on == "Activator" && name == "CreateInstance" && sig.Length >= 2 && IsTypeType(sig[0]) && n.A.Length == sig.Length && !(sig.Length == 2 && sig[1].IsWellKnownType(WellKnownType.Boolean)))
+        if (ons == "System" && on == "Activator" && name == "CreateInstance" && sig.Length >= 2 && IsTypeType(sig[0]) && na == sig.Length && !(sig.Length == 2 && sig[1].IsWellKnownType(WellKnownType.Boolean)))
         {
             // (CreateInstance(Type, params object[]), (Type, object[], object[]), (Type, BindingFlags, Binder, object[], CultureInfo[, object[]]))
             int argsAt = sig.Length <= 3 ? 1 : 3;
             if (!sig[argsAt].IsSzArray) return -1;
             int scope = sig.Length > 3 ? (sig[1] is MetadataType { Name: var _ } bt && bt.GetName() == "BindingFlags" && ConstArg(n, 1) is { } bf ? Instance | ScopeOf(bf) : Instance | Public | NonPublic) : Instance | Public;
-            var elems = ArrayElems(n.A[argsAt]);
-            Facts.Sinks.Add(new FlowSink(QKind.Ctor, null, scope, Eval(n.A[0]), Site(n, c), Lib, elems?.Length ?? -1));
+            var elems = ArrayElems(n.Arg(argsAt));
+            Facts.Sinks.Add(new FlowSink(QKind.Ctor, null, scope, Eval(n.Arg(0)), Site(n, c), Lib, elems?.Length ?? -1));
             return 0;
         }
         if (ons == "System.Linq.Expressions" && on == "Expression")
         {
-            if (name == "New" && sig.Length >= 1 && IsTypeType(sig[0]) && n.A.Length == sig.Length)
-                Facts.Sinks.Add(new FlowSink(QKind.Ctor, null, Instance | Public | NonPublic, Eval(n.A[0]), Site(n, c), Lib));
-            else if (name is "Field" or "Property" && sig.Length == 3 && IsTypeType(sig[1]) && sig[2].IsString && n.A.Length == 3 && StringArg(n, 2) is { } member)
+            if (name == "New" && sig.Length >= 1 && IsTypeType(sig[0]) && na == sig.Length)
+                Facts.Sinks.Add(new FlowSink(QKind.Ctor, null, Instance | Public | NonPublic, Eval(n.Arg(0)), Site(n, c), Lib));
+            else if (name is "Field" or "Property" && sig.Length == 3 && IsTypeType(sig[1]) && sig[2].IsString && na == 3 && StringArg(n, 2) is { } member)
             {
-                int scope = n.A[0].Op == Opc.LdNull ? Static | Public | NonPublic : Instance | Static | Public | NonPublic;
-                Facts.Sinks.Add(new FlowSink(name == "Field" ? QKind.Field : QKind.Property, member, scope, Eval(n.A[1]), Site(n, c), Lib));
+                int scope = n.Arg(0).Op == Opc.LdNull ? Static | Public | NonPublic : Instance | Static | Public | NonPublic;
+                Facts.Sinks.Add(new FlowSink(name == "Field" ? QKind.Field : QKind.Property, member, scope, Eval(n.Arg(1)), Site(n, c), Lib));
                 return 1;
             }
-            else if (name == "Call" && sig.Length == 4 && IsTypeType(sig[0]) && sig[1].IsString && n.A.Length == 4 && StringArg(n, 1) is { } method)
+            else if (name == "Call" && sig.Length == 4 && IsTypeType(sig[0]) && sig[1].IsString && na == 4 && StringArg(n, 1) is { } method)
             {
                 const int scope = Static | Public | NonPublic;
-                var recv = Eval(n.A[0]);
+                var recv = Eval(n.Arg(0));
                 Facts.Sinks.Add(new FlowSink(QKind.Method, method, scope, recv, Site(n, c), Lib));
                 // (with type arguments, the generic method over them, as MakeGenericMethod)
-                var targs = ArrayElems(n.A[2]);
+                var targs = ArrayElems(n.Arg(2));
                 if (targs == null || targs.Length > 0)
                 {
                     var me = new MethodExpr();
@@ -556,16 +581,16 @@ sealed class FlowBuilder
     static int ScopeOf(long bf) => (int)(bf & (IgnoreCase | Instance | Static | Public | NonPublic));
 
     /// <summary>An argument's integer constant (a BindingFlags), when the propagation has one.</summary>
-    long? ConstArg(Node n, int i)
+    long? ConstArg(FNode n, int i)
     {
         var v = _s.Operand(n, i);
         if (_engine && v.State == Val.S.Top) _topArg = true;
         return v.IsConst ? v.V : null;
     }
 
-    string? StringArg(Node n, int i)
+    string? StringArg(FNode n, int i)
     {
-        var a = n.A[i];
+        var a = n.Arg(i);
         if (a.Op == Opc.LdStr && a.X is string s) return s;
         var v = _s.Operand(n, i);
         if (_engine && v.State == Val.S.Top) _topArg = true;
@@ -574,25 +599,25 @@ sealed class FlowBuilder
 
     /// <summary>The names a string argument can be when it is not one constant: each constant a phi or a local's stores bring (ILLink's
     /// dataflow over string values: GetMethod(b ? "A" : "B") asks for A and B); null when one of them is not a constant.</summary>
-    List<string>? StringArgs(Node n, int i)
+    List<string>? StringArgs(FNode n, int i)
     {
         var names = new List<string>();
-        var seen = new HashSet<Node>();
-        bool Walk(Node x)
+        var seen = new HashSet<int>();
+        bool Walk(FNode x)
         {
-            if (!seen.Add(x) || seen.Count > 32) return seen.Count <= 32;
+            if (!seen.Add(x.Ix) || seen.Count > 32) return seen.Count <= 32;
             if (x.Op == Opc.LdStr && x.X is string s) { if (!names.Contains(s)) names.Add(s); return true; }
             if (_s.ValueOf(x) is { Obj: string vs } && x.Op != Opc.Phi) { if (!names.Contains(vs)) names.Add(vs); return true; }
             if (x.Op == Opc.Phi) { foreach (var a in x.A) if (!Walk(a)) return false; return true; }
-            if (x.Op == Opc.VarLd && VarStores().TryGetValue(x.I, out var st)) { foreach (var a in st) if (!Walk(a)) return false; return true; }
+            if (x.Op == Opc.VarLd && Stored(x.I) is { } st) { foreach (var a in st) if (!Walk(a)) return false; return true; }
             return false;
         }
-        return Walk(n.A[i]) && names.Count is > 1 and <= 8 ? names : null;
+        return Walk(n.Arg(i)) && names.Count is > 1 and <= 8 ? names : null;
     }
 
     /// <summary>The binding scope of a call's BindingFlags argument; the default when it has none; -1 when it is not a
     /// constant (any scope).</summary>
-    int ScopeOfCall(Node n, MethodDesc c, int off, int dflt)
+    int ScopeOfCall(FNode n, MethodDesc c, int off, int dflt)
     {
         var sig = c.Signature;
         for (int j = 0; j < sig.Length; j++)
@@ -626,31 +651,32 @@ sealed class FlowBuilder
     };
 
     bool Lib => _m.OwningType is MetadataType lm && lm.Module == lm.Context.SystemModule;
-    string Site(Node n, MethodDesc c) => $"{_m} calls {c.OwningType}.{c.GetName()}";
+    string Site(FNode n, MethodDesc c) => $"{_m} calls {c.OwningType}.{c.GetName()}";
 
     /// <summary>TypeDescriptor.GetProperties / GetEvents / GetDefaultProperty / GetDefaultEvent of a component or a Type: reflection over the public properties
     /// or events of what the argument is (the component's types from the type sets at the call, or its static type's cone; a Type's from its flow).</summary>
-    void TypeDescriptorQuery(Node n, MethodDesc c)
+    void TypeDescriptorQuery(FNode n, MethodDesc c)
     {
-        if (!c.Signature.IsStatic || c.OwningType is not MetadataType { } o || o.GetName() != "TypeDescriptor" || o.GetNamespace() != "System.ComponentModel" || n.A.Length == 0) return;
+        if (!c.Signature.IsStatic || c.OwningType is not MetadataType { } o || o.GetName() != "TypeDescriptor" || o.GetNamespace() != "System.ComponentModel" || n.ArgCount == 0) return;
         var kind = c.GetName() switch { "GetProperties" or "GetDefaultProperty" => QKind.Property, "GetEvents" or "GetDefaultEvent" => QKind.Event, _ => (QKind?)null };
         if (kind is not { } k) return;
         var first = c.Signature[0];
         FlowExpr recv;
-        if (IsTypeType(first)) recv = Eval(n.A[0]);
-        else if (first.IsObject) { recv = new FlowExpr(); recv.ObjectRefs.Add((_m, n.A[0])); }
+        if (IsTypeType(first)) recv = Eval(n.Arg(0));
+        else if (first.IsObject) { recv = new FlowExpr(); var a0 = n.Arg(0); recv.ObjectRefs.Add((_m, a0.Id, a0.Type)); }
         else return;
         Facts.Sinks.Add(new FlowSink(k, null, Instance | Static | Public, recv, Site(n, c), Lib));
     }
 
-    bool Sink(Node n, MethodDesc c)
+    bool Sink(FNode n, MethodDesc c)
     {
+        int na = n.ArgCount;
         if (c.OwningType is not MetadataType owner) return false;
         string ons = owner.GetNamespace(), on = owner.GetName(), name = c.GetName();
         int off = c.Signature.IsStatic ? 0 : 1;
-        if (ons == "System" && on == "Type" && !c.Signature.IsStatic && s_typeQueries.TryGetValue(name, out var q) && n.A.Length > 0)
+        if (ons == "System" && on == "Type" && !c.Signature.IsStatic && s_typeQueries.TryGetValue(name, out var q) && na > 0)
         {
-            string? nm = q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && n.A.Length > 1 ? StringArg(n, 1) : null;
+            string? nm = q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && na > 1 ? StringArg(n, 1) : null;
             if (nm != null && q.Kind == QKind.Member && nm.Contains('*')) nm = null;
             int dflt = q.Kind == QKind.Ctor ? Instance | Public : q.Kind == QKind.Nested ? Public : DefaultScope;
             int scope = name == "InvokeMember" ? ScopeOf(ConstArg(n, 2) ?? (Instance | Static | Public | NonPublic)) : ScopeOfCall(n, c, off, dflt);
@@ -659,44 +685,44 @@ sealed class FlowBuilder
             int arity = -1;
             if (q.Kind == QKind.Ctor && name == "GetConstructor")
                 for (int i = 0; i < c.Signature.Length; i++)
-                    if (c.Signature[i] is ArrayType { IsSzArray: true } pat && IsTypeType(pat.ElementType) && n.A.Length > i + off)
+                    if (c.Signature[i] is ArrayType { IsSzArray: true } pat && IsTypeType(pat.ElementType) && na > i + off)
                     {
-                        var arr = Origin(n.A[i + off]);
-                        arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.A[i + off])?.Length ?? -1;
+                        var arr = Origin(n.Arg(i + off));
+                        arity = arr.Op == Opc.LdSFld && arr.X is FieldDesc ef && ef.GetName() == "EmptyTypes" && ef.OwningType is MetadataType { } eo && eo.GetNamespace() == "System" && eo.GetName() == "Type" ? 0 : ArrayElems(n.Arg(i + off))?.Length ?? -1;
                         break;
                     }
             // (a name chosen between constants: a query for each)
-            if (nm == null && q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && n.A.Length > 1 && q.Kind != QKind.Member && StringArgs(n, 1) is { } names)
+            if (nm == null && q.Named && c.Signature.Length > 0 && c.Signature[0] is { IsString: true } && na > 1 && q.Kind != QKind.Member && StringArgs(n, 1) is { } names)
             {
-                var recv = Eval(n.A[0]);
+                var recv = Eval(n.Arg(0));
                 foreach (var each in names) Facts.Sinks.Add(new FlowSink(q.Kind, each, scope, recv, Site(n, c), Lib, arity));
                 return true;
             }
-            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.A[0]), Site(n, c), Lib, arity, q.Named ? null : _m));
+            Facts.Sinks.Add(new FlowSink(q.Kind, nm, scope, Eval(n.Arg(0)), Site(n, c), Lib, arity, q.Named ? null : _m));
             return true;
         }
         // Enum.GetValues(Type) makes an array of the enum type (ILLink's Enum_GetValues: the array type of each enum the Type can be)
-        if (ons == "System" && on == "Enum" && name == "GetValues" && c.Signature.IsStatic && c.Signature.Length == 1 && IsTypeType(c.Signature[0]) && n.A.Length == 1)
+        if (ons == "System" && on == "Enum" && name == "GetValues" && c.Signature.IsStatic && c.Signature.Length == 1 && IsTypeType(c.Signature[0]) && na == 1)
         {
-            Facts.Sinks.Add(new FlowSink(QKind.Array, null, 0, Eval(n.A[0]), Site(n, c), Lib));
+            Facts.Sinks.Add(new FlowSink(QKind.Array, null, 0, Eval(n.Arg(0)), Site(n, c), Lib));
             return true;
         }
         // (Type.GetEnumValues makes the same array, of the enum type it is called on)
-        if (ons == "System" && on == "Type" && name == "GetEnumValues" && !c.Signature.IsStatic && c.Signature.Length == 0 && n.A.Length == 1)
+        if (ons == "System" && on == "Type" && name == "GetEnumValues" && !c.Signature.IsStatic && c.Signature.Length == 0 && na == 1)
         {
-            Facts.Sinks.Add(new FlowSink(QKind.Array, null, 0, Eval(n.A[0]), Site(n, c), Lib));
+            Facts.Sinks.Add(new FlowSink(QKind.Array, null, 0, Eval(n.Arg(0)), Site(n, c), Lib));
             return true;
         }
-        if (ons == "System.Reflection" && on == "TypeInfo" && s_infoQueries.TryGetValue(name, out var iq) && n.A.Length > 0)
+        if (ons == "System.Reflection" && on == "TypeInfo" && s_infoQueries.TryGetValue(name, out var iq) && na > 0)
         {
-            string? nm = iq.Named && n.A.Length > 1 ? StringArg(n, 1) : null;
-            Facts.Sinks.Add(new FlowSink(iq.Kind, nm, iq.Kind == QKind.Ctor ? Instance | Static | Public | NonPublic : Instance | Static | Public | NonPublic, Eval(n.A[0]), Site(n, c), Lib));
+            string? nm = iq.Named && na > 1 ? StringArg(n, 1) : null;
+            Facts.Sinks.Add(new FlowSink(iq.Kind, nm, iq.Kind == QKind.Ctor ? Instance | Static | Public | NonPublic : Instance | Static | Public | NonPublic, Eval(n.Arg(0)), Site(n, c), Lib));
             return true;
         }
-        if (ons == "System.Reflection" && on == "RuntimeReflectionExtensions" && s_infoQueries.TryGetValue(name, out var rq) && n.A.Length > 0)
+        if (ons == "System.Reflection" && on == "RuntimeReflectionExtensions" && s_infoQueries.TryGetValue(name, out var rq) && na > 0)
         {
-            string? nm = rq.Named && n.A.Length > 1 ? StringArg(n, 1) : null;
-            Facts.Sinks.Add(new FlowSink(rq.Kind, nm, Instance | Static | Public, Eval(n.A[0]), Site(n, c), Lib));
+            string? nm = rq.Named && na > 1 ? StringArg(n, 1) : null;
+            Facts.Sinks.Add(new FlowSink(rq.Kind, nm, Instance | Static | Public, Eval(n.Arg(0)), Site(n, c), Lib));
             return true;
         }
         return false;
@@ -726,8 +752,8 @@ public sealed class FlowSolver
     public readonly HashSet<MethodDesc> OpenMethodDefs = [];
     /// <summary>The type system's: a generic definition over arguments (null when it is not valid); the generic method definitions a
     /// type has (by name and scope); a generic method definition over arguments.</summary>
-    /// <summary>The exact types a value has in a method's body (the type sets), or null when not known.</summary>
-    public Func<MethodDesc, Node, IEnumerable<TypeDesc>?> ExactTypes = (_, _) => null;
+    /// <summary>The exact types a value has in a method's body, by its node id (the type sets: ProgramSolution.ExactTypesById), or null when not known.</summary>
+    public Func<MethodDesc, int, IEnumerable<TypeDesc>?> ExactTypes = (_, _) => null;
     /// <summary>The type sets were solved for this round: before that an object's types are not known, and are left to the round that has them.</summary>
     public Func<bool> TypeSetsReady = () => false;
     public Func<TypeDesc, TypeDesc[], TypeDesc?> MakeType = (_, _) => null;
@@ -839,10 +865,10 @@ public sealed class FlowSolver
         foreach (var t in src.Types) ch |= d.Types.Add(t);
         foreach (var t in src.Instances) ch |= d.Instances.Add(t);
         if (TypeSetsReady())
-        foreach (var (caller, node) in src.ObjectRefs)
+        foreach (var (caller, node, type) in src.ObjectRefs)
         {
-            if (ExactTypes(caller, node) is { } exact) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node.Id}: {string.Join(',', exact.Take(12))}"); foreach (var t in exact) ch |= d.Types.Add(t); }
-            else if (node.Type is { } st) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node.Id}: static {st}"); foreach (var t in derived(st)) ch |= d.Fallback.Add(t); }
+            if (ExactTypes(caller, node) is { } exact) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node}: {string.Join(',', exact.Take(12))}"); foreach (var t in exact) ch |= d.Types.Add(t); }
+            else if (type is { } st) { if (s_trace) Console.Error.WriteLine($"typedescriptor: {caller} arg {node}: static {st}"); foreach (var t in derived(st)) ch |= d.Fallback.Add(t); }
             else if (!d.Unknown) { d.Unknown = true; ch = true; }
         }
         if (src.Unknown && !d.Unknown) { d.Unknown = true; ch = true; }

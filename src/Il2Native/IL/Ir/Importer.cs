@@ -136,10 +136,6 @@ public sealed partial class Importer
     }
     static int s_imported;
 
-    /// <summary>(temporary, stages 3-4) The import in the Node form: the flat body converted at once (FlatToNodes), the thread's hash
-    /// sequence advanced as the Node import advanced it, the flat body released.</summary>
-    public static Body ImportNodes(MethodDesc method, MethodIL il, ImportFacts? facts = null) => FlatToNodes.Take(Import(method, il, facts));
-
     Importer(MethodDesc method, MethodIL il, ImportFacts? facts)
     {
         _method = method; _il = il; _code = il.GetILBytes(); _ctx = method.Context; _facts = facts;

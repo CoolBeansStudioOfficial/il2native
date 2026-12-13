@@ -186,22 +186,12 @@ public sealed class MethodSummary
     /// <summary>The body calls through a function pointer (calli).</summary>
     public bool CallsIndirect;
 
-    /// <summary>Builds the summary of a method. <paramref name="first"/> and <paramref name="sccp"/> are the first
-    /// import and its constant propagation (null when it is off: no constant facts); <paramref name="body"/> is the
-    /// body lowering lowers.</summary>
-    public static MethodSummary Build(MethodDesc m, Body? first, Sccp? sccp, Body body, IReachHost host)
-    {
-        var s = FromConstants(m, first, sccp);
-        s.AddEdges(body, host);
-        return s;
-    }
-
-    /// <summary>The first part alone (the import after it may still fail: what the constant propagation saw is
-    /// recorded all the same, as before the phase split).</summary>
-    public static MethodSummary FromConstants(MethodDesc m, Body? first, Sccp? sccp)
+    /// <summary>The first part alone, from the constant propagation of the raw body (Sccp.Body; null: no constant facts). The import
+    /// after it may still fail: what the constant propagation saw is recorded all the same, as before the phase split.</summary>
+    public static MethodSummary FromConstants(MethodDesc m, Sccp? sccp)
     {
         var s = new MethodSummary(m);
-        if (first != null && sccp != null) s.ConstantFacts(first, sccp);
+        if (sccp != null) s.ConstantFacts(sccp);
         return s;
     }
 
@@ -223,7 +213,7 @@ public sealed class MethodSummary
     /// ...): the Type object it asks of (its first argument, or the receiver) and the attribute type it asks for (a
     /// Type argument or a generic argument). Where either is not a Type object the code names, that side is unknown
     /// (any type, any attribute type).</summary>
-    void NoteAttributeQuery(MethodDesc qm, Node n, MethodDesc caller)
+    void NoteAttributeQuery(MethodDesc qm, FNode n, MethodDesc caller)
     {
         if (!s_attributeQueries.Contains(qm.GetName()) || qm.OwningType is not MetadataType ot || ot.GetNamespace() is not ("System" or "System.Reflection")) return;
         // (a query inside the core library is one of the reflection implementation's own forwarders, which pass on
@@ -231,7 +221,8 @@ public sealed class MethodSummary
         // core library's own constant queries would make arrays of attribute types every program then carries, about
         // 8 KB on hello world. A core-library query the program reaches with a constant type is therefore not covered.)
         if (caller.OwningType is MetadataType cm && cm.Module == cm.Context.SystemModule) return;
-        if (n.A.Length == 0 || n.A[0].Op != Opc.TypeOf || n.A[0].I != 0 || n.A[0].X is not TypeDesc target) AttributeQueryUnknownTarget = true;
+        int na = n.ArgCount;
+        if (na == 0 || n.Arg(0).Op != Opc.TypeOf || n.Arg(0).I != 0 || n.Arg(0).X is not TypeDesc target) AttributeQueryUnknownTarget = true;
         else AttributeQueryTargets.Add(target);
         TypeDesc? asked = null;
         if (qm.HasInstantiation) asked = qm.Instantiation.Length > 0 ? qm.Instantiation[0] : null;
@@ -239,7 +230,7 @@ public sealed class MethodSummary
         {
             int offset = qm.Signature.IsStatic ? 0 : 1;
             for (int j = 0; j < qm.Signature.Length && asked == null; j++)
-                if (qm.Signature[j] is MetadataType pt && pt.GetName() is "Type" && pt.GetNamespace() == "System") asked = n.A.Length > j + offset && n.A[j + offset].Op == Opc.TypeOf && n.A[j + offset].I == 0 && n.A[j + offset].X is TypeDesc tt ? tt : null;
+                if (qm.Signature[j] is MetadataType pt && pt.GetName() is "Type" && pt.GetNamespace() == "System") asked = na > j + offset && n.Arg(j + offset).Op == Opc.TypeOf && n.Arg(j + offset).I == 0 && n.Arg(j + offset).X is TypeDesc tt ? tt : null;
         }
         if (asked == null || asked.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || asked is MetadataType ab && ab.GetName() is "Attribute" && ab.GetNamespace() == "System")
             AttributeQueryUnknownType = true;
@@ -249,7 +240,7 @@ public sealed class MethodSummary
     /// <summary>A marshalling call (Marshal.SizeOf, OffsetOf, StructureToPtr, PtrToStructure, DestroyStructure) made by code
     /// outside the core library: the type it marshals, from its generic argument or a typeof argument. Otherwise (an
     /// object's type, not named) the type is unknown: any candidate type then gets a record.</summary>
-    void NoteMarshalQuery(MethodDesc qm, Node n, MethodDesc caller)
+    void NoteMarshalQuery(MethodDesc qm, FNode n, MethodDesc caller)
     {
         if (qm.OwningType is not MetadataType ot || ot.GetNamespace() != "System.Runtime.InteropServices" || ot.GetName() != "Marshal") return;
         if (qm.GetName() is not ("SizeOf" or "OffsetOf" or "StructureToPtr" or "PtrToStructure" or "DestroyStructure")) return;
@@ -261,7 +252,7 @@ public sealed class MethodSummary
             int offset = qm.Signature.IsStatic ? 0 : 1;
             for (int j = 0; j < qm.Signature.Length && target == null; j++)
                 if (qm.Signature[j] is MetadataType pt && pt.GetName() is "Type" && pt.GetNamespace() == "System")
-                    target = n.A.Length > j + offset && n.A[j + offset].Op == Opc.TypeOf && n.A[j + offset].X is TypeDesc tt ? tt : null;
+                    target = n.ArgCount > j + offset && n.Arg(j + offset).Op == Opc.TypeOf && n.Arg(j + offset).X is TypeDesc tt ? tt : null;
         }
         // (a generic method over a class is shared: its argument is the canonical form, which names no one type)
         if (target == null || target.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || target.IsCanonicalSubtype(CanonicalFormKind.Any)) MarshalUnknown = true;
@@ -269,25 +260,35 @@ public sealed class MethodSummary
     }
 
     /// <summary>Array.CreateInstance(Type, ...) and Type.MakeArrayType of a Type that is not a typeof here: the element type is any.</summary>
-    void NoteArrayQuery(MethodDesc m, Node n)
+    void NoteArrayQuery(MethodDesc m, FNode n)
     {
-        if (m.GetName() is not ("CreateInstance" or "MakeArrayType") || n.A.Length == 0 || n.A[0].Op == Opc.TypeOf) return;
+        if (m.GetName() is not ("CreateInstance" or "MakeArrayType") || n.ArgCount == 0 || n.Arg(0).Op == Opc.TypeOf) return;
         if (m.OwningType is not MetadataType { Name: var _ } mt || mt.GetNamespace() != "System") return;
         if (mt.GetName() == "Array" && m.GetName() == "CreateInstance" && m.Signature.Length > 0 && m.Signature[0] is MetadataType pt0 && pt0.GetName() == "Type"
             || mt.GetName() is "Type" or "RuntimeType" && m.GetName() == "MakeArrayType") ArrayElementUnknown = true;
     }
 
-    void NoteEmitType(MethodDesc m, Node n)
+    void NoteEmitType(MethodDesc m, FNode n)
     {
         if (m.OwningType is not MetadataType { Name: var _ } mt || mt.GetName() != "ILGenerator" || mt.GetNamespace() != "System.Reflection.Emit") return;
         foreach (var a in n.A)
             if (a.Op == Opc.TypeOf && a.X is TypeDesc tt && !tt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) EmitTypes.Add(tt);
     }
 
-    void ConstantFacts(Body body, Sccp s)
+    /// <summary>The operands' values where a call or a constructor runs (Sccp.Operand), with <paramref name="skip"/> NonNull slots first.</summary>
+    static Val[] Operands(Sccp s, FNode n, int skip)
     {
+        var a = new Val[n.ArgCount + skip];
+        for (int i = 0; i < skip; i++) a[i] = Val.NonNull;
+        for (int i = skip; i < a.Length; i++) a[i] = s.Operand(n, i - skip);
+        return a;
+    }
+
+    void ConstantFacts(Sccp s)
+    {
+        var body = s.Body;
         var ret = Val.Top;
-        var derefCache = new Dictionary<Node, HashSet<Block>>();
+        NonNullReturns.Cache? derefCache = null;
         foreach (var b in s.ExecutableBlocks)
             foreach (var n in b.Code)
             {
@@ -300,11 +301,11 @@ public sealed class MethodSummary
                     case Opc.LdFldA when n.X is FieldDesc af:
                         FieldStores.Add((af, Val.Bottom, true));
                         break;
-                    case Opc.Ret when n.A.Length > 0:
+                    case Opc.Ret when n.ArgCount > 0:
                     {
                         // (a parameter dereferenced on every path to this return is not null here: Reach/NonNullReturns.cs)
                         var rv = s.Operand(n, 0);
-                        if (rv.State == Val.S.Bottom && NonNullReturns.Returns(body, n, derefCache)) rv = Val.NonNull;
+                        if (rv.State == Val.S.Bottom && NonNullReturns.Returns(body, n, ref derefCache)) rv = Val.NonNull;
                         ret = Val.Meet(ret, rv);
                     }
                         break;
@@ -317,16 +318,16 @@ public sealed class MethodSummary
                     case Opc.LdFtn: case Opc.LdVirtFtn:
                         if (n.X is MethodDesc fm) FunctionPointers.Add(fm);
                         break;
-                    case Opc.Call when n.X is MethodDesc am && am.GetName() is "CreateInstance" or "MakeArrayType" && n.A.Length > 0 && n.A[0].Op == Opc.TypeOf && n.A[0].X is TypeDesc et
+                    case Opc.Call when n.X is MethodDesc am && am.GetName() is "CreateInstance" or "MakeArrayType" && n.ArgCount > 0 && n.Arg(0).Op == Opc.TypeOf && n.Arg(0).X is TypeDesc et
                         && am.OwningType is MetadataType { Name: var _ } amt && amt.GetNamespace() == "System" && amt.GetName() is "Array" or "Type" or "RuntimeType" or "Activator":
                         // (an array made at run time of a type the code names: Array.CreateInstance(typeof(X), n), typeof(X).MakeArrayType())
                         ArrayElementTypes.Add(et);
-                        if ((CallKind)n.Sub == CallKind.Direct) { Direct.Add(am); ArgMeets.Add((am, n.A.Select((_, i) => s.Operand(n, i)).ToArray())); }
+                        if ((CallKind)n.Sub == CallKind.Direct) { Direct.Add(am); ArgMeets.Add((am, Operands(s, n, 0))); }
                         break;
                     case Opc.Call when (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc cm:
                         // (a removed call is never reached, but its arguments only weaken the meet)
                         Direct.Add(cm);
-                        ArgMeets.Add((cm, n.A.Select((_, i) => s.Operand(n, i)).ToArray()));
+                        ArgMeets.Add((cm, Operands(s, n, 0)));
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe")
                             for (int k = 0; k < cm.Instantiation.Length; k++) Aliased.Add(cm.Instantiation[k]);
                         // (GetArrayDataReference's view is of an array's elements, which keep the castability test)
@@ -335,7 +336,7 @@ public sealed class MethodSummary
                         {
                             var nm = cm.GetName();
                             // (a local's address viewed as another type: writes through it reach the local, no field or element)
-                            if (nm == "As" && cm.Instantiation.Length == 2) { if (n.A.Length == 0 || n.A[0].Op != Opc.LocA) RefViews.Add(cm.Instantiation[1]); }
+                            if (nm == "As" && cm.Instantiation.Length == 2) { if (n.ArgCount == 0 || n.Arg(0).Op != Opc.LocA) RefViews.Add(cm.Instantiation[1]); }
                             // (As<T>(object) is taken to view a T, or a mirror of another object's layout of value fields
                             // only, as RawData and RawArrayData are: so its fields' addresses are of their declared types)
                             else if (nm is "AsRef" && cm.Signature.Length == 1 && cm.Signature[0].IsPointer || nm is "Read" or "ReadUnaligned" or "Write" or "WriteUnaligned" or "Copy" or "AddByteOffset" or "SubtractByteOffset")
@@ -343,19 +344,19 @@ public sealed class MethodSummary
                         }
                         if (cm.HasInstantiation && cm.GetName() == "As" && cm.OwningType is MetadataType { Name: var _ } ut2 && ut2.GetName() == "Unsafe")
                         {
-                            var from = n.A.Length > 0 ? n.A[0].Type : null; if (from is ByRefType fb) from = fb.ParameterType;
+                            var from = n.ArgCount > 0 ? n.Arg(0).Type : null; if (from is ByRefType fb) from = fb.ParameterType;
                             var to = cm.Instantiation[^1];
                             AliasedPairs.Add((cm.Instantiation.Length == 2 ? cm.Instantiation[0] : from ?? to, to));
                         }
                         break;
                     case Opc.NewObj when n.X is MethodDesc ctor:
                         Direct.Add(ctor);
-                        ArgMeets.Add((ctor, [Val.NonNull, .. n.A.Select((_, i) => s.Operand(n, i))]));
+                        ArgMeets.Add((ctor, Operands(s, n, 1)));
                         break;
                 }
             }
         if (!body.Method.Signature.ReturnType.IsVoid && !ProgramFacts.Opaque(body.Method)) Return = ret;
-        if (!ProgramFacts.Opaque(body.Method) && new Il2Native.IL.Reach.FlowBuilder(body, s).Build() is { Any: true } flow) Flow = flow;
+        if (!ProgramFacts.Opaque(body.Method) && new Il2Native.IL.Reach.FlowBuilder(s).Build() is { Any: true } flow) Flow = flow;
     }
 
     /// <summary>What a reach edge of one node is (ReachOf): the summary's lists it goes to (ApplyReach).</summary>

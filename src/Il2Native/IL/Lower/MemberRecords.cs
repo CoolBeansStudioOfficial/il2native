@@ -137,7 +137,7 @@ public sealed partial class IlCompiler
     List<MemberQuery> ResolveMemberQueries()
     {
         WireFlow(Facts.Flow);
-        Facts.Flow.ExactTypes = (m, n) => Solution?.ExactTypes(m, n);
+        Facts.Flow.ExactTypes = (m, id) => Solution?.ExactTypesById(m, id);
         Facts.Flow.TypeSetsReady = () => Solution?.TypeSetsSolved == true;
         var qs = Facts.Flow.Resolve(m => Facts.IsIndirect(m), FlowSolver.Annotation, Derived, w => { if (_flowWarned.Add(w)) Warn(DiagnosticIds.ReflectionUnfollowed, "reflection: " + w); });
         // (a generic parameter annotated for reflection: what it is instantiated with keeps what it says)

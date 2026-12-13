@@ -23,7 +23,7 @@ public sealed class PureCalls
     const int MaxDepth = 8, MaxIL = 512;
     readonly Substitutions _subs;
     // (shared by the threads that import at once: an answer or a body is the same whoever makes it first)
-    System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, Body?> _bodies = new();
+    System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, FBody?> _bodies = new();
     System.Collections.Concurrent.ConcurrentDictionary<(MethodDesc, ArgsKey), (bool, Val)> _memo = new();
     internal int MemoCount => _memo.Count;
     internal int BodyCount => _bodies.Count;
@@ -48,16 +48,16 @@ public sealed class PureCalls
     /// (IlCompiler.cs's intrinsic cases: the type argument's IsNullable, IsEnum, and CanCastTo of the named generic
     /// definition over it), or null when it is not one of them or lowering would not get a value (no literal, no such
     /// definition).</summary>
-    public static long? GenericsTest(MethodDesc m, Node call)
+    public static long? GenericsTest(MethodDesc m, FNode call)
     {
         if (!m.HasInstantiation || m.OwningType is not MetadataType g || g.GetName() != "Generics" || g.GetNamespace() != "Il2Native.Runtime") return null;
         var t = m.Instantiation[0];
         if (t.IsCanonicalSubtype(CanonicalFormKind.Universal)) return null; // (T is known at run time only; lowering asks its descriptor)
         switch (m.GetName())
         {
-            case "IsNullable" when call.A.Length == 0: return t.IsNullable ? 1 : 0;
-            case "IsEnum" when call.A.Length == 0: return t.IsEnum ? 1 : 0;
-            case "Implements" when call.A.Length == 1 && call.A[0].Op == Opc.LdStr && call.A[0].X is string name && name.LastIndexOf('.') is > 0 and var dot:
+            case "IsNullable" when call.ArgCount == 0: return t.IsNullable ? 1 : 0;
+            case "IsEnum" when call.ArgCount == 0: return t.IsEnum ? 1 : 0;
+            case "Implements" when call.ArgCount == 1 && call.Arg(0).Op == Opc.LdStr && call.Arg(0).X is string name && name.LastIndexOf('.') is > 0 and var dot:
                 if (m.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(name[..dot]), System.Text.Encoding.UTF8.GetBytes(name[(dot + 1)..]), throwIfNotFound: false) is not MetadataType gi) return null;
                 try { return t.CanCastTo(gi.MakeInstantiatedType(t)) ? 1 : 0; } catch (Exception) { return null; }
         }
@@ -151,10 +151,11 @@ public sealed class PureCalls
         public override int GetHashCode() => _hash;
     }
 
-    /// <summary>The compile's kept raw bodies (Lower/Phases.cs IReachHost.RawBody), read only; null outside a compiler: the IL imported here.</summary>
-    public Func<MethodDesc, Body?>? RawBodies;
+    /// <summary>The compile's kept raw bodies, flat and frozen (Lower/Phases.cs KeptBody.Flat), read only; null outside a compiler: the IL
+    /// imported here (frozen and kept).</summary>
+    public Func<MethodDesc, FBody?>? RawBodies;
 
-    Body? BodyOf(MethodDesc m)
+    FBody? BodyOf(MethodDesc m)
     {
         if (_bodies.TryGetValue(m, out var b)) return b;
         b = null;
@@ -166,7 +167,7 @@ public sealed class PureCalls
             if (il != null && il.GetILBytes().Length <= MaxIL && il.GetExceptionRegions().Length == 0)
             {
                 if (m != em) il = new InstantiatedMethodIL(m, il);
-                try { b = RawBodies != null ? RawBodies(m) : Importer.ImportNodes(m, il); }
+                try { b = RawBodies != null ? RawBodies(m) : Imported(m, il); }
                 catch (Exception e) when (e is NotSupportedException or InvalidProgramException or TypeSystemException) { b = null; }
             }
         }
@@ -174,12 +175,22 @@ public sealed class PureCalls
         return b;
     }
 
+    /// <summary>The import kept here (no compiler's kept bodies): frozen, the thread's hash sequence advanced as its Node form would
+    /// have advanced it (FlatToNodes.Skip), so the Node bodies made after it hash as before.</summary>
+    static FBody Imported(MethodDesc m, MethodIL il)
+    {
+        var f = Importer.Import(m, il);
+        FlatToNodes.Skip(f);
+        f.Freeze();
+        return f;
+    }
+
     (bool, Val) Run(MethodDesc m, Val[] args)
     {
         if (m.Signature.IsStatic && m.OwningType is MetadataType { HasStaticConstructor: true, IsBeforeFieldInit: false }) return (false, Val.Bottom);
         if (_subs.Method(m) is { } stub) return (true, stub.HasValue ? Val.Of(stub.Value) : Val.Bottom);
         var body = BodyOf(m);
-        if (body == null || body.Regions.Count != 1 || body.Vars.Count != 0 || body.UsesLocAlloc) return (false, Val.Bottom);
+        if (body == null || body.Regions.Count != 1 || body.VarCount != 0 || body.UsesLocAlloc) return (false, Val.Bottom);
         // (a node no constants make allowed, in a block that runs whatever the arguments: the answer below is "not pure" for
         // every call, so the propagation (and the evaluations of the calls it meets) is not run)
         if (_entryForbidden.GetOrAdd(body, EntryForbidden)) return (false, Val.Bottom);
@@ -190,7 +201,7 @@ public sealed class PureCalls
             foreach (var n in b.Code)
             {
                 if (!Allowed(n, s)) return (false, Val.Bottom);
-                if (n.Op == Opc.Ret) { anyRet = true; if (n.A.Length > 0) ret = Val.Meet(ret, s.Operand(n, 0)); }
+                if (n.Op == Opc.Ret) { anyRet = true; if (n.ArgCount > 0) ret = Val.Meet(ret, s.Operand(n, 0)); }
             }
         if (!anyRet || HasCycle(body, s)) return (false, Val.Bottom);
         if (m.Signature.ReturnType.IsVoid) return (true, Val.Bottom);
@@ -209,36 +220,37 @@ public sealed class PureCalls
         if (m.Signature.IsStatic && m.OwningType is MetadataType { HasStaticConstructor: true, IsBeforeFieldInit: false }) return true;
         if (_subs.Method(m) is not null) return false;
         var body = BodyOf(m);
-        if (body == null || body.Regions.Count != 1 || body.Vars.Count != 0 || body.UsesLocAlloc) return true;
+        if (body == null || body.Regions.Count != 1 || body.VarCount != 0 || body.UsesLocAlloc) return true;
         return _entryForbidden.GetOrAdd(body, EntryForbidden);
     }
 
-    readonly System.Collections.Concurrent.ConcurrentDictionary<Body, bool> _entryForbidden = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<FBody, bool> _entryForbidden = new();
 
     /// <summary>Whether the blocks that always run (the entry, and on from it while a block's only way on is unconditional) hold
     /// a node Allowed refuses under any constants.</summary>
-    static bool EntryForbidden(Body body)
+    static bool EntryForbidden(FBody body)
     {
-        var seen = new HashSet<Block>();
-        for (Block? b = body.Blocks[0]; b != null && seen.Add(b);)
+        var seen = new bool[body.BlockCount];
+        for (var b = body.Blocks[0]; !b.IsNull && !seen[b.Ix];)
         {
+            seen[b.Ix] = true;
             foreach (var n in b.Code) if (NeverAllowed(n)) return true;
-            Block? next = null;
-            if (b.Succs.Count == 1 && (b.Term == null || b.Term.Op == Opc.Br)) next = b.Succs[0];
+            FBlock next = default;
+            if (b.Succs.Count == 1 && (b.Term.IsNull || b.Term.Op == Opc.Br)) next = b.Succs[0];
             b = next;
         }
         return false;
     }
 
     /// <summary>A node Allowed refuses whatever the constants are.</summary>
-    static bool NeverAllowed(Node n) => n.Op switch
+    static bool NeverAllowed(FNode n) => n.Op switch
     {
         Opc.Arg or Opc.Const or Opc.LdNull or Opc.Cmp or Opc.Un or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Ret or Opc.Bin or Opc.Call => false,
-        Opc.Conv => n.A[0].Kind is not (VK.I32 or VK.I64 or VK.Ptr),
+        Opc.Conv => n.Arg(0).Kind is not (VK.I32 or VK.I64 or VK.Ptr),
         _ => true,
     };
 
-    static bool Allowed(Node n, Sccp s)
+    static bool Allowed(FNode n, Sccp s)
     {
         switch (n.Op)
         {
@@ -248,7 +260,7 @@ public sealed class PureCalls
             case Opc.Bin:
                 return !n.Ovf && (BinOp)n.Sub is not (BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn) || s.ValueOf(n).IsConst;
             case Opc.Conv:
-                return n.A[0].Kind is VK.I32 or VK.I64 or VK.Ptr && (!n.Ovf || s.ValueOf(n).IsConst);
+                return n.Arg(0).Kind is VK.I32 or VK.I64 or VK.Ptr && (!n.Ovf || s.ValueOf(n).IsConst);
             case Opc.Call:
                 return s.IsRemovable(n);
             default:
@@ -256,19 +268,20 @@ public sealed class PureCalls
         }
     }
 
-    static bool HasCycle(Body body, Sccp s)
+    static bool HasCycle(FBody body, Sccp s)
     {
-        var state = new Dictionary<Block, int>();
-        bool Dfs(Block b)
+        // (0: not seen, 1: on the path, 2: done)
+        var state = new byte[body.BlockCount];
+        bool Dfs(FBlock b)
         {
-            state[b] = 1;
+            state[b.Ix] = 1;
             foreach (var x in b.Succs)
             {
                 if (!s.Executable(x)) continue;
-                if (state.TryGetValue(x, out int st)) { if (st == 1) return true; continue; }
+                if (state[x.Ix] != 0) { if (state[x.Ix] == 1) return true; continue; }
                 if (Dfs(x)) return true;
             }
-            state[b] = 2;
+            state[b.Ix] = 2;
             return false;
         }
         return Dfs(body.Blocks[0]);
@@ -277,15 +290,15 @@ public sealed class PureCalls
     /// <summary>The callee's arguments bound to the call's constants.</summary>
     sealed class Bound(PureCalls p, Val[] args) : ISccpOracle
     {
-        public Val Arg(Body body, int index) => index < args.Length ? args[index] : Val.Bottom;
-        public Val StaticField(Node load) => Val.Bottom;
-        public Val InstanceField(Node load) => Val.Bottom;
-        public Val Call(Node call, Val[] a, out bool removable) => p.CallValue(call, a, out removable);
+        public Val Arg(MethodDesc method, int index) => index < args.Length ? args[index] : Val.Bottom;
+        public Val StaticField(FNode load) => Val.Bottom;
+        public Val InstanceField(FNode load) => Val.Bottom;
+        public Val Call(FNode call, Val[] a, out bool removable) => p.CallValue(call, a, out removable);
     }
 
     /// <summary>A call's value for the constant propagation: a substituted method's constant (the call stays: it may
     /// throw for a null receiver), or a pure static call's under constant arguments (the call goes).</summary>
-    public Val CallValue(Node call, Val[] args, out bool removable)
+    public Val CallValue(FNode call, Val[] args, out bool removable)
     {
         removable = false;
         if (call.X is not MethodDesc m || (CallKind)call.Sub != CallKind.Direct) return Val.Bottom;
@@ -298,7 +311,8 @@ public sealed class PureCalls
             // (a call that takes a reference keeps its object alive until it is made: GC.KeepAlive's empty body is a
             // use, and with counting the end of a lifetime is observable through finalizers and weak references. Such
             // a call stays; only its value is known)
-            bool keepsAlive = call.A.Any(a => Kinds.Counted(a.Type ?? m.Context.GetWellKnownType(WellKnownType.Object)) && a.Kind is VK.Ref or VK.Struct && a.Op is not (Opc.LdStr or Opc.LdNull));
+            bool keepsAlive = false;
+            foreach (var a in call.A) if (Kinds.Counted(a.Type ?? m.Context.GetWellKnownType(WellKnownType.Object)) && a.Kind is VK.Ref or VK.Struct && a.Op is not (Opc.LdStr or Opc.LdNull)) { keepsAlive = true; break; }
             if (pure) { removable = !keepsAlive; return keepsAlive && v.State == Val.S.Bottom ? Val.Bottom : v; }
         }
         else if (!m.IsAbstract && !AlwaysImpure(m))

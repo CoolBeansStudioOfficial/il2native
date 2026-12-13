@@ -102,7 +102,10 @@ public sealed class Node : IIrNode<Node>
     readonly int _hash;
     public Node() { _hash = HashSeq.Next(); }
     /// <summary>(temporary, stages 3-4: FlatToNodes) a node with the hash its flat row's birth gives.</summary>
-    internal Node(int hash) { _hash = hash; }
+    internal Node(int hash, int fx) { _hash = hash; Fx = fx; }
+    /// <summary>(temporary, stages 3-4) the row this node was made from by FlatToNodes (-1: none): the scan reads the constant
+    /// propagation of the flat body (Reach/Sccp.cs) through it for the Node form it walks.</summary>
+    public readonly int Fx = -1;
     public override int GetHashCode() => _hash;
     public Opc Op;
     public VK Kind;
@@ -192,7 +195,9 @@ public sealed class Block
     readonly int _hash;
     public Block() { _hash = HashSeq.Next(); }
     /// <summary>(temporary, stages 3-4: FlatToNodes) a block with the hash its flat row's birth gives.</summary>
-    internal Block(int hash) { _hash = hash; }
+    internal Block(int hash, int fx) { _hash = hash; Fx = fx; }
+    /// <summary>(temporary, stages 3-4) the row this block was made from by FlatToNodes (-1: none); see Node.Fx.</summary>
+    public readonly int Fx = -1;
     public override int GetHashCode() => _hash;
     public int Id;
     public int ILStart;

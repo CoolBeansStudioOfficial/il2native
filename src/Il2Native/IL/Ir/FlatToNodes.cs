@@ -7,7 +7,8 @@ namespace Il2Native.IL.Ir;
 /// scan and the specialisation read, and the Node form the solve (IL/Memory) and lowering (IL/Lower) still read. It makes the Node
 /// body the Node import made: the same blocks in the same order with the same ids, the same phis, code and edges in the same order,
 /// regions, variables and arguments, and each node and block the hash the Node import's HashSeq gave it (its birth in the flat body
-/// counted from the body's HashBase), so what downstream keys by them iterates as before.</summary>
+/// counted from the body's HashBase), so what downstream keys by them iterates as before. Each node and block also keeps its row's
+/// index (Node.Fx, Block.Fx): the scan reads the flat body's constant propagation through it.</summary>
 public static class FlatToNodes
 {
     /// <summary>The Node form of a flat body made by this thread's import (the hash sequence advanced past it), the flat body released.</summary>
@@ -16,6 +17,10 @@ public static class FlatToNodes
         try { return ToBody(f, advance: true); }
         finally { f.Release(); }
     }
+
+    /// <summary>A flat body made by this thread's import whose Node form is never made: the thread's hash sequence advanced as making it
+    /// would have advanced it, so the Node bodies made after it on the thread hash as they did.</summary>
+    public static void Skip(FBody f) => HashSeq.Restore(f.HashBase + f.Births);
 
     /// <summary>The Node form of a flat body. <paramref name="advance"/>: the thread's hash sequence is left where the Node import would
     /// have left it (the import's own thread, in its seeded window).</summary>
@@ -36,7 +41,7 @@ public static class FlatToNodes
         {
             if (blocks[b.Ix] is { } x) return x;
             madeBlocks.Add(b.Ix);
-            x = blocks[b.Ix] = new Block(HashSeq.At(hb + b.Birth + 1)) { Id = b.Id, ILStart = b.ILStart, NoBranchFact = b.NoBranchFact };
+            x = blocks[b.Ix] = new Block(HashSeq.At(hb + b.Birth + 1), b.Ix) { Id = b.Id, ILStart = b.ILStart, NoBranchFact = b.NoBranchFact };
             return x;
         }
         Region? RegionOf(FRegion r) => r.IsNull ? null : regions[r.Ix] ??= new Region { Kind = r.Kind, Start = r.Start, End = r.End, CatchType = r.CatchType };
@@ -48,7 +53,7 @@ public static class FlatToNodes
             if (n.IsNull) return null;
             if (nodes[n.Ix] is { } x) return x;
             made.Add(n.Ix);
-            return nodes[n.Ix] = new Node(HashSeq.At(hb + n.Birth + 1))
+            return nodes[n.Ix] = new Node(HashSeq.At(hb + n.Birth + 1), n.Ix)
             {
                 Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Small = n.Small,
                 Ovf = n.Ovf, Unsigned = n.Unsigned, Volatile = n.Volatile, NonNullThis = n.NonNullThis, Id = n.Id, ILOffset = n.ILOffset, Inl = n.Inl,

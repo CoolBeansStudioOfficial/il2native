@@ -29,7 +29,10 @@ public sealed class KeptBody
 {
     public readonly MethodDesc Method;
     public MethodIL? Il;
-    /// <summary>The import with no facts (ProgramFacts.ImportRaw); null: no IL, a substitution, or the import failed (Error).</summary>
+    /// <summary>The import with no facts (ProgramFacts.ImportRaw), flat and frozen: what the constant propagation solves (the engine's
+    /// evaluations, the specialisation, PureCalls); null: no IL, a substitution, or the import failed (Error).</summary>
+    public FBody? Flat;
+    /// <summary>(temporary, stages 3-4: FlatToNodes) the same body in the Node form, which the scan, the solve and the plans walk.</summary>
     public Body? Raw;
     /// <summary>The method's IL is what .NET refuses (this reason): Il is the body that throws it (Lower/ThrowingBodies.cs).</summary>
     public string? Throws;
@@ -41,9 +44,9 @@ public sealed class KeptBody
     /// <summary>The skeleton of the raw body (made by the first evaluation that asks; thread-safe: one is kept).</summary>
     public Skeleton? SkeletonOf(IReachHost host)
     {
-        if (Raw == null) return null;
+        if (Raw == null || Flat == null) return null;
         if (Volatile.Read(ref _skeleton) is { } s) return s;
-        var made = new Skeleton(Raw, host);
+        var made = new Skeleton(Raw, Flat, host);
         return Interlocked.CompareExchange(ref _skeleton, made, null) ?? made;
     }
 }
@@ -69,14 +72,16 @@ public sealed class KeptBodies
 public sealed class Skeleton
 {
     public readonly Body Raw;
+    /// <summary>The raw body the Node form was made from (Node.Fx and Block.Fx index it): the constant propagation's.</summary>
+    public readonly FBody Flat;
     internal readonly MethodSummary.ReachItem[] Items;
     internal readonly MethodSummary Full;
     /// <summary>The facets' own per-node lists of the body (ShapeFacet's), made once by the facet that keeps them here.</summary>
     internal object? Shape;
 
-    public Skeleton(Body raw, IReachHost host)
+    public Skeleton(Body raw, FBody flat, IReachHost host)
     {
-        Raw = raw;
+        Raw = raw; Flat = flat;
         var items = new List<MethodSummary.ReachItem>();
         foreach (var b in raw.Blocks)
             foreach (var n in b.Code) MethodSummary.ReachOf(b, n, raw.Method, host, items);
@@ -131,14 +136,14 @@ public sealed class Evaluation
     {
         var raw = sk.Raw;
         long ts = PL.Start();
-        var sccp = Sccp.Solve(raw, pf);
+        var sccp = Sccp.Solve(sk.Flat, pf);
         PL.End(PL.T.Sccp, ts);
         long tu = PL.Start();
-        var s = MethodSummary.FromConstants(m, raw, sccp);
-        var f = Sccp.Facts(raw, sccp);
+        var s = MethodSummary.FromConstants(m, sccp);
+        var f = Sccp.Facts(sccp);
         var ev = new Evaluation(m, sk, sccp, f, s);
         bool all = true;
-        foreach (var b in raw.Blocks) if (!sccp.Executable(b)) { all = false; break; }
+        foreach (var b in sk.Flat.Blocks) if (!sccp.Executable(b)) { all = false; break; }
         ev.AllExecutable = all;
         // ---- pass 1: each call's rule, and the meets, the sites and the slot uses (needed whether or not the lists are shared)
         Dictionary<Node, (Rule Rule, object? X)>? rules = null;

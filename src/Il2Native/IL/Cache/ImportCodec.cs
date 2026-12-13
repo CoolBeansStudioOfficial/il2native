@@ -509,7 +509,7 @@ internal sealed class ImportCodec
             w.Count(e.Makes.Count); foreach (var m in e.Makes) Make(ref w, m);
             w.Count(e.Interfaces.Count); foreach (var (recv, name) in e.Interfaces) { Expr(ref w, recv); w.String(name); }
             w.Count(e.ObjectRefs.Count);
-            foreach (var (caller, node) in e.ObjectRefs) { c.M(ref w, caller); w.S32(node.Id); c.TN(ref w, node.Type); }
+            foreach (var (caller, node, type) in e.ObjectRefs) { c.M(ref w, caller); w.S32(node); c.TN(ref w, type); }
             w.Bool(e.Unknown);
         }
 
@@ -543,7 +543,6 @@ internal sealed class ImportCodec
     sealed class FlowReader(ImportCodec c)
     {
         readonly List<object> _objs = [];
-        readonly Dictionary<int, Node> _nodes = new();
 
         public FlowFacts Facts(ref CacheReader r)
         {
@@ -587,20 +586,9 @@ internal sealed class ImportCodec
             for (int i = 0, n = r.Count(1); i < n; i++) e.BaseOf.Add(Expr(ref r));
             for (int i = 0, n = r.Count(1); i < n; i++) e.Makes.Add(Make(ref r));
             for (int i = 0, n = r.Count(2); i < n; i++) { var recv = Expr(ref r); e.Interfaces.Add((recv, r.String())); }
-            for (int i = 0, n = r.Count(3); i < n; i++) { var caller = c._s.ReadMethod(ref r); int id = r.S32(); e.ObjectRefs.Add((caller, NodeOf(id, c._s.ReadNullableType(ref r)))); }
+            for (int i = 0, n = r.Count(3); i < n; i++) { var caller = c._s.ReadMethod(ref r); int id = r.S32(); e.ObjectRefs.Add((caller, id, c._s.ReadNullableType(ref r))); }
             e.Unknown = r.Bool();
             return e;
-        }
-
-        /// <summary>A node of the import's body as the type flow names it: only its id and its type are read after the import
-        /// (TypeFlow's ObjectRefs, ProgramSolution.ExactTypes by id). Made without its constructor: a node's constructor takes
-        /// a number of the hash sequence (HashSeq), and a cached import must not move the numbers of the nodes made after it.</summary>
-        Node NodeOf(int id, TypeDesc? type)
-        {
-            if (_nodes.TryGetValue(id, out var n) && n.Type == type) return n;
-            n = (Node)RuntimeHelpers.GetUninitializedObject(typeof(Node));
-            n.Id = id; n.Type = type; n.A = [];
-            return _nodes[id] = n;
         }
 
         MethodExpr? Method(ref CacheReader r)

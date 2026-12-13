@@ -1,6 +1,4 @@
 #nullable enable
-using System;
-using System.Collections.Generic;
 using Il2Native.IL.Ir;
 
 namespace Il2Native.IL.Reach;
@@ -12,17 +10,26 @@ namespace Il2Native.IL.Reach;
 /// exception may leave the protected code before any of its dereferences).</summary>
 public static class NonNullReturns
 {
-    /// <summary>The return's value, or null when it is not a parameter dereferenced on every path to it.</summary>
-    public static bool Returns(Body body, Node ret, Dictionary<Node, HashSet<Block>> cache)
+    /// <summary>The blocks each parameter is dereferenced before, by the parameter's node index (made at its first return).</summary>
+    public sealed class Cache
     {
-        if (ret.A.Length == 0) return false;
-        var v = ret.A[0];
-        while (v.Op == Opc.CastClass && v.A.Length > 0) v = v.A[0];
+        internal readonly bool[]?[] Before;
+        internal Cache(int nodes) { Before = new bool[]?[nodes]; }
+    }
+
+    /// <summary>The return's value is a parameter dereferenced on every path to it.</summary>
+    public static bool Returns(FBody body, FNode ret, ref Cache? cache)
+    {
+        if (ret.ArgCount == 0) return false;
+        var v = ret.Arg(0);
+        while (v.Op == Opc.CastClass && v.ArgCount > 0) v = v.Arg(0);
         if (v.Op != Opc.Arg || v.Kind != VK.Ref) return false;
-        if (!cache.TryGetValue(v, out var before)) cache[v] = before = BlocksDereferencing(body, v);
+        cache ??= new Cache(body.NodeCount);
+        var before = cache.Before[v.Ix] ??= BlocksDereferencing(body, v);
         // (the return's block: dereferenced before it begins, or by an operation of the block ahead of the return)
-        if (before.Contains(ret.Block)) return true;
-        foreach (var n in ret.Block.Code)
+        var rb = ret.Block;
+        if (before[rb.Ix]) return true;
+        foreach (var n in rb.Code)
         {
             if (n == ret) break;
             if (Derefs(n, v)) return true;
@@ -31,9 +38,9 @@ public static class NonNullReturns
     }
 
     /// <summary>An operation that throws when the reference is null.</summary>
-    static bool Derefs(Node n, Node v)
+    static bool Derefs(FNode n, FNode v)
     {
-        if (n.A.Length == 0 || n.A[0] != v) return false;
+        if (n.ArgCount == 0 || n.Arg(0) != v) return false;
         switch (n.Op)
         {
             case Opc.LdFld: case Opc.StFld: case Opc.LdFldA: case Opc.LdLen: case Opc.LdElem: case Opc.StElem: case Opc.LdElemA:
@@ -44,27 +51,28 @@ public static class NonNullReturns
         }
     }
 
-    /// <summary>The blocks every path to which, from the entry, passes an operation that dereferences the parameter.</summary>
-    static HashSet<Block> BlocksDereferencing(Body body, Node arg)
+    /// <summary>The blocks every path to which, from the entry, passes an operation that dereferences the parameter, by block index.</summary>
+    static bool[] BlocksDereferencing(FBody body, FNode arg)
     {
         var blocks = body.Blocks;
-        var gen = new HashSet<Block>();
-        foreach (var b in blocks) foreach (var n in b.Code) if (Derefs(n, arg)) { gen.Add(b); break; }
+        int nb = body.BlockCount;
+        var gen = new bool[nb];
+        foreach (var b in blocks) foreach (var n in b.Code) if (Derefs(n, arg)) { gen[b.Ix] = true; break; }
         // (the start of a block: all paths dereferenced; the entry and every handler's start: none known)
         var entry = blocks[0];
-        var inSet = new HashSet<Block>();
-        foreach (var b in blocks) if (b != entry && b.Preds.Count > 0 && b.Region.Kind is RegionKind.Root or RegionKind.Try) inSet.Add(b);
+        var inSet = new bool[nb];
+        foreach (var b in blocks) if (b != entry && b.Preds.Count > 0 && b.Region.Kind is RegionKind.Root or RegionKind.Try) inSet[b.Ix] = true;
         bool changed = true;
         while (changed)
         {
             changed = false;
             foreach (var b in blocks)
             {
-                if (!inSet.Contains(b)) continue;
+                if (!inSet[b.Ix]) continue;
                 bool all = true;
-                foreach (var p in b.Preds)
-                    if (!(inSet.Contains(p) || gen.Contains(p))) { all = false; break; }
-                if (!all) { inSet.Remove(b); changed = true; }
+                foreach (int p in b.Preds.Ixs)
+                    if (!(inSet[p] || gen[p])) { all = false; break; }
+                if (!all) { inSet[b.Ix] = false; changed = true; }
             }
         }
         return inSet;

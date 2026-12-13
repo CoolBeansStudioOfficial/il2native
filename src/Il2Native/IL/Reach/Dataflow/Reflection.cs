@@ -208,8 +208,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         v.Types.UnionWith(e.Types);
         foreach (var st in e.Instances) foreach (var t in Derived(st, f)) v.Types.Add(t);
         // (an object argument's types: its static type's cone, as the rounds' fallback before the type sets)
-        foreach (var (_, node) in e.ObjectRefs)
-            if (node.Type is { } st) foreach (var t in Derived(st, f)) v.Types.Add(t);
+        foreach (var (_, _, type) in e.ObjectRefs)
+            if (type is { } st) foreach (var t in Derived(st, f)) v.Types.Add(t);
             else v.Unknown = true;
         foreach (var l in e.Locs)
             foreach (var x in f.Set(new Cell('y', l)))

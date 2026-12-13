@@ -51,11 +51,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>The exact types a value of a method's body can have (constructed types, in stable order), or null when
     /// not known (Top, or the sets were not solved): then the value's static type's cone is all one can say.</summary>
-    public IEnumerable<TypeDesc>? ExactTypes(MethodDesc m, Node n)
-    {
-        if (!TypeSetsSolved || !_methodTypes.TryGetValue(m, out var mt) || n.Id >= mt.Dense.Length || mt.Dense[n.Id] == 0 || mt.Types[mt.Dense[n.Id] - 1] is not { } set) return null;
-        return set.Items.ToArray().Select(i => _all![i]);
-    }
+    public IEnumerable<TypeDesc>? ExactTypes(MethodDesc m, Node n) => ExactTypesById(m, n.Id);
 
     /// <summary>The types a memory key holds (a field, a static, an array's elements, a Slot: what a reference the solve
     /// cannot place reads), or null when not known (or not solved); empty when nothing is stored there.</summary>

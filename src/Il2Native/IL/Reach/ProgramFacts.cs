@@ -111,7 +111,8 @@ public sealed class ProgramFacts : ISccpOracle
         b.Edited();
     }
 
-    /// <summary>(temporary, stages 3-4) A flat body made here in the Node form its readers take (FlatToNodes), timed apart (ME-R1.2).</summary>
+    /// <summary>(temporary, stages 3-4) A flat body made here in the Node form its readers take (FlatToNodes), timed apart (ME-R1.2): the
+    /// specialised body for the memory part of its summary and lowering (the flat body released).</summary>
     static Body ToNodes(FBody b)
     {
         long t0 = PL.Start();
@@ -120,13 +121,24 @@ public sealed class ProgramFacts : ISccpOracle
         return body;
     }
 
+    /// <summary>(temporary, stages 3-4) A kept raw body's Node form, for the scan, the solve and the plans (Lower/Phases.cs RawImport), timed
+    /// as ToNodes; made on the import's own thread right after it (the hash sequence advanced past it); the flat body stays.</summary>
+    public static Body RawNodes(FBody raw)
+    {
+        long t0 = PL.Start();
+        var body = FlatToNodes.ToBody(raw, advance: true);
+        PL.End(PL.T.ToNodes, t0);
+        return body;
+    }
+
     /// <summary>A method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies): the import with no facts, the plugins' hooks, and the
-    /// idioms that read no fact (TypeNameIdiom). It reads no fact, so it is made once per compile; nothing writes it after.</summary>
-    public Body ImportRaw(MethodDesc m, MethodIL il)
+    /// idioms that read no fact (TypeNameIdiom), frozen. It reads no fact, so it is made once per compile; nothing writes it after.</summary>
+    public FBody ImportRaw(MethodDesc m, MethodIL il)
     {
         var b = Imported(m, il);
         Idioms(b, null);
-        return ToNodes(b);
+        b.Freeze();
+        return b;
     }
 
     /// <summary>The specialisation after the freeze (SPEC 2.1; docs/MIDDLE-END-PLAN.md ME-B.2): the constant propagation over the kept
@@ -134,7 +146,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// the one import directed by them, with the idioms: the body lowering lowers. Its summary: the propagation's constant facts of the
     /// raw body and the reach edges and memory facts of the specialised one (as the first and the final import gave them before). A pure
     /// function of the method and the final facts: the solver's load makes them on all cores.</summary>
-    public Body Specialise(MethodDesc m, MethodIL il, Body raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts)
+    public Body Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts)
     {
         using var view = Specialising();
         Sccp s;
@@ -142,8 +154,8 @@ public sealed class ProgramFacts : ISccpOracle
         try { s = Sccp.Solve(raw, this); }
         finally { PL.End(PL.T.Sccp, ts); }
         long tu = PL.Start();
-        summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, raw, s);
-        facts = Sccp.Facts(raw, s);
+        summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, s);
+        facts = Sccp.Facts(s);
         PL.End(PL.T.Summary, tu);
         var final = Directed(m, il, facts);
         tu = PL.Start();
@@ -266,7 +278,7 @@ public sealed class ProgramFacts : ISccpOracle
     public bool IsIndirect(MethodDesc m) { lock (_indirect) return _indirect.Contains(m); }
     readonly Dictionary<FieldDesc, Val> _fields = new();
 
-    public Val InstanceField(Node load) => Previous != null && load.X is FieldDesc f ? Previous.Field(f) : Val.Bottom;
+    public Val InstanceField(FNode load) => Previous != null && load.X is FieldDesc f ? Previous.Field(f) : Val.Bottom;
 
     /// <summary>A method whose IL is not what runs: an intrinsic (il2native's or upstream's), an import, a P/Invoke or an
     /// internal call. Its IL says nothing about its value.</summary>
@@ -284,7 +296,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// are not reached through it (an exception's default message, GetType().ToString(), no longer compiles every type's
     /// ToString). Only in the engine and lowering's final view (RoundFacts.Current), whose import facts both read it.
     /// Not a generic virtual method, a value type's, an abstract one, nor anything shared or open.</summary>
-    public MethodDesc? Devirtualize(Node call, Val[] args)
+    public MethodDesc? Devirtualize(FNode call, Val[] args)
     {
         if (RoundFacts.Current == null || (CallKind)call.Sub == CallKind.Direct || call.X is not MethodDesc m || args.Length == 0
             || m.Signature.IsStatic || m.HasInstantiation || Resolve == null) return null;
@@ -365,9 +377,9 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>This round's facts, for the next.</summary>
     readonly HashSet<TypeDesc> _aliased = [];
 
-    public Val Arg(Body body, int index) => Previous?.Arg(body.Method, index) ?? Val.Bottom;
+    public Val Arg(MethodDesc method, int index) => Previous?.Arg(method, index) ?? Val.Bottom;
 
-    public Val Call(Node call, Val[] args, out bool removable)
+    public Val Call(FNode call, Val[] args, out bool removable)
     {
         // (the idioms' fact-guarded rules as leaf rules (ConsoleIdiom.SiteRule): a call the specialised import gives a helper is the helper's
         // call, and Il2NativeConsole.PlainUtf8() is the constant true, so the branches it decides fold in this solve, as they did when the
@@ -538,7 +550,7 @@ public sealed class ProgramFacts : ISccpOracle
         _fields[f] = nv;
     }
 
-    public Val StaticField(Node load)
+    public Val StaticField(FNode load)
     {
         if (load.X is not FieldDesc f) return Val.Bottom;
         if (Substitutions.Field(f) is long v) return Val.Of(v);

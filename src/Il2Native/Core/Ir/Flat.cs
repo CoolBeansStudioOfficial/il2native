@@ -344,7 +344,7 @@ public sealed class FBody
     // ---- analyses, cached against the versions
 
     sealed class Cached(long key, object value) { public readonly long Key = key; public readonly object Value = value; }
-    Cached? _uses, _dom;
+    Cached? _uses, _dom, _index;
 
     long Key => ((long)_shape << 32) | (uint)_value;
 
@@ -362,6 +362,89 @@ public sealed class FBody
 
     /// <summary>Reverse post order along the successors from the first block, and the immediate dominators (Cooper, Harvey, Kennedy).</summary>
     public FDominators Dominators => Get(ref _dom, (long)_shape << 32, static b => new FDominators(b));
+
+    /// <summary>Each node's block, each predecessor slot's place, each variable's loads and stores, the regions' entries and each try
+    /// entry's handler entries (<see cref="FIndex"/>).</summary>
+    public FIndex Index => Get(ref _index, Key, static b => new FIndex(b));
+}
+
+/// <summary>What a body's lists give by index, made once per version (a frozen body's once, for every solve of it on every core):
+/// <list type="bullet">
+/// <item>each node's block: the block whose phis or code hold it (the last in the body's block order; -1: none);</item>
+/// <item>a place for each predecessor slot of every block (<see cref="PredBase"/>: a block's first, its slots after it);</item>
+/// <item>each variable's loads (VarLd) and stores (VarSt), by slot, in Nodes' order;</item>
+/// <item>the entries of the regions of the body's list, and the entries of each try's handlers and filters, by the try's entry
+/// (in the region list's order).</item>
+/// </list></summary>
+public sealed class FIndex
+{
+    /// <summary>The block that holds each node, by node index (-1: in no block of the body's list).</summary>
+    public readonly int[] BlockOf;
+    /// <summary>Each block's first predecessor slot, by block index (its slots are the next Preds.Count); <see cref="PredSlots"/> in all.</summary>
+    public readonly int[] PredBase;
+    public readonly int PredSlots;
+    /// <summary>The entry of a region of the body's list, by block index.</summary>
+    public readonly bool[] RegionEntry;
+    readonly int[] _ldStart, _ld, _stStart, _st, _hStart, _h;
+
+    internal FIndex(FBody b)
+    {
+        int nn = b.NodeCount, nb = b.BlockCount, nv = b.VarCount;
+        BlockOf = new int[nn];
+        Array.Fill(BlockOf, -1);
+        _ldStart = new int[nv + 1]; _stStart = new int[nv + 1];
+        foreach (var bk in b.Blocks)
+        {
+            foreach (int x in bk.Phis.Ixs) { BlockOf[x] = bk.Ix; Count(b, x); }
+            foreach (int x in bk.Code.Ixs) { BlockOf[x] = bk.Ix; Count(b, x); }
+        }
+        for (int i = 0; i < nv; i++) { _ldStart[i + 1] += _ldStart[i]; _stStart[i + 1] += _stStart[i]; }
+        _ld = new int[_ldStart[nv]]; _st = new int[_stStart[nv]];
+        var lf = (int[])_ldStart.Clone(); var sf = (int[])_stStart.Clone();
+        foreach (var bk in b.Blocks)
+        {
+            foreach (int x in bk.Phis.Ixs) Fill(b, x, lf, sf);
+            foreach (int x in bk.Code.Ixs) Fill(b, x, lf, sf);
+        }
+        PredBase = new int[nb];
+        int slots = 0;
+        for (int i = 0; i < nb; i++) { PredBase[i] = slots; slots += b.Block(i).Preds.Count; }
+        PredSlots = slots;
+        RegionEntry = new bool[nb];
+        _hStart = new int[nb + 1];
+        foreach (var r in b.Regions)
+        {
+            if (!r.Entry.IsNull) RegionEntry[r.Entry.Ix] = true;
+            if (IsHandlerOf(r) is int t) _hStart[t + 1]++;
+        }
+        for (int i = 0; i < nb; i++) _hStart[i + 1] += _hStart[i];
+        _h = new int[_hStart[nb]];
+        var hf = (int[])_hStart.Clone();
+        foreach (var r in b.Regions) if (IsHandlerOf(r) is int t) _h[hf[t]++] = r.Entry.Ix;
+
+        void Count(FBody body, int x)
+        {
+            ref var row = ref body.N(x);
+            if (row.Op == Opc.VarLd && (ulong)row.I < (ulong)nv) _ldStart[row.I + 1]++;
+            else if (row.Op == Opc.VarSt && (ulong)row.I < (ulong)nv) _stStart[row.I + 1]++;
+        }
+        void Fill(FBody body, int x, int[] lf, int[] sf)
+        {
+            ref var row = ref body.N(x);
+            if (row.Op == Opc.VarLd && (ulong)row.I < (ulong)nv) _ld[lf[row.I]++] = x;
+            else if (row.Op == Opc.VarSt && (ulong)row.I < (ulong)nv) _st[sf[row.I]++] = x;
+        }
+    }
+
+    /// <summary>A handler's or a filter's try entry (the block its own entry is run with), or null.</summary>
+    static int? IsHandlerOf(FRegion r) => (r.IsHandler || r.Kind == RegionKind.Filter) && !r.Try.IsNull && !r.Try.Entry.IsNull && !r.Entry.IsNull ? r.Try.Entry.Ix : null;
+
+    /// <summary>A variable's loads, node indices in Nodes' order (none for a slot out of the body's variables).</summary>
+    public ReadOnlySpan<int> Loads(long slot) => (ulong)slot < (ulong)(_ldStart.Length - 1) ? _ld.AsSpan(_ldStart[slot], _ldStart[slot + 1] - _ldStart[slot]) : default;
+    /// <summary>A variable's stores, node indices in Nodes' order.</summary>
+    public ReadOnlySpan<int> Stores(long slot) => (ulong)slot < (ulong)(_stStart.Length - 1) ? _st.AsSpan(_stStart[slot], _stStart[slot + 1] - _stStart[slot]) : default;
+    /// <summary>The entries of the handlers and filters of the try whose entry is this block.</summary>
+    public ReadOnlySpan<int> HandlersOf(int block) => _h.AsSpan(_hStart[block], _hStart[block + 1] - _hStart[block]);
 }
 
 /// <summary>A node of a flat body: the body and the index; the fields read and written in the body's row.</summary>

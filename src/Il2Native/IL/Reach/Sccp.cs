@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Il2Native.IL.Ir;
 using Internal.TypeSystem;
 
@@ -79,10 +78,10 @@ public readonly struct Val : IEquatable<Val>
 /// altogether), a static field's (an unwritten one, a substituted one).</summary>
 public interface ISccpOracle
 {
-    Val Arg(Body body, int index);
-    Val Call(Node call, Val[] args, out bool removable);
-    Val StaticField(Node load);
-    Val InstanceField(Node load);
+    Val Arg(MethodDesc method, int index);
+    Val Call(FNode call, Val[] args, out bool removable);
+    Val StaticField(FNode load);
+    Val InstanceField(FNode load);
 }
 
 /// <summary>Sparse conditional constant propagation (Wegman and Zadeck) over one method's SSA IR: the blocks that can
@@ -90,66 +89,77 @@ public interface ISccpOracle
 /// width with the CLR's rules (wrapping, and nothing folded that would throw: a division by zero, an overflow-checked
 /// operation out of range); references are null, known non-null, or unknown. Floating-point values are not folded.
 /// The result is the facts for a second import (ImportFacts): each conditional branch and switch that goes one way,
-/// and each static call that is pure under its constant arguments.</summary>
+/// and each static call that is pure under its constant arguments.
+/// Over the flat body (Ir/Flat.cs): its state is arrays, a value per node index, a flag per block and per predecessor slot (an
+/// edge that ran); what the body's lists give (each node's block, each variable's loads and stores, the handlers' entries) is the
+/// body's FIndex and its users FUses, made once for a frozen body whatever number of solves read it.</summary>
 public sealed class Sccp
 {
-    readonly Body _body;
+    readonly FBody _body;
     readonly ISccpOracle _oracle;
-    readonly Dictionary<Node, Val> _val;
-    readonly Dictionary<Node, List<Node>> _uses;
-    readonly HashSet<Block> _exec = [];
-    readonly HashSet<(Block, Block)> _edges = [];
-    readonly Queue<(Block?, Block)> _cfg = new();
-    readonly Queue<Node> _ssa = new();
-    readonly Dictionary<Block, List<Block>> _handlersOf = new();
-    readonly HashSet<Node> _removable = [];
-    readonly Dictionary<Node, Block> _blockOf;
-    readonly Dictionary<Node, int> _widened = new();
-    /// <summary>Each variable's loads (VarLd), and the stores that can run (VarSt), by slot: a load's value is every
-    /// store's met, with the zero a local starts with (flow-insensitive: an exception may leave a protected region
-    /// between any two instructions, so any store may be the one a load sees). A variable whose address is taken (in
-    /// the frame) or a struct argument's storage: anything.</summary>
-    readonly Dictionary<int, List<Node>> _varLoads = new();
-    readonly Dictionary<int, List<Node>> _varStores = new();
+    readonly FIndex _ix;
+    readonly FUses _uses;
+    readonly Val[] _val;
+    /// <summary>A node has a value (a value that is Top counts: it was set).</summary>
+    readonly bool[] _has;
+    readonly bool[] _exec;
+    /// <summary>The edges that ran, by predecessor slot (FIndex.PredBase): every slot of the same predecessor at once.</summary>
+    readonly bool[] _edge;
+    /// <summary>An edge whose source is not among its target's predecessors (none in a well-formed body), as (from, to).</summary>
+    HashSet<(int, int)>? _strayEdges;
+    readonly bool[] _removable;
+    byte[]? _widened;
+    readonly Queue<(int From, int To)> _cfg = new();
+    readonly Queue<int> _ssa = new();
     readonly bool _noVarValues = Val.NoRanges;
 
-    Sccp(Body body, ISccpOracle oracle)
+    Sccp(FBody body, ISccpOracle oracle)
     {
         _body = body; _oracle = oracle;
-        // (sized for the body's nodes at once: growing them was a tenth of the pure calls' evaluations)
-        int n = 0;
-        foreach (var b in body.Blocks) n += b.Phis.Count + b.Code.Count;
-        _val = new(n); _uses = new(n); _blockOf = new(n);
+        _ix = body.Index; _uses = body.Uses;
+        int n = body.NodeCount;
+        _val = new Val[n]; _has = new bool[n]; _removable = new bool[n];
+        _exec = new bool[body.BlockCount];
+        _edge = new bool[_ix.PredSlots];
     }
 
-    public static Sccp Solve(Body body, ISccpOracle oracle)
+    public static Sccp Solve(FBody body, ISccpOracle oracle)
     {
         var s = new Sccp(body, oracle);
         s.Run();
         return s;
     }
 
-    public Val ValueOf(Node n) => _val.GetValueOrDefault(n, Val.Top);
+    public FBody Body => _body;
+
+    // (a Val's default is Top)
+    public Val ValueOf(FNode n) => n.IsNull ? Val.Top : _val[n.Ix];
 
     /// <summary>The value of n's operand i where n uses it: its value narrowed by the branches that lead to n's block
     /// (Refined), or, for a phi, to the edge the operand comes in on.</summary>
-    public Val Operand(Node n, int i)
+    public Val Operand(FNode n, int i)
     {
-        var x = n.A[i];
+        var x = n.Arg(i);
         var v = ValueOf(x);
-        if (_noRefine || x == null || !_blockOf.TryGetValue(n, out var b)) return v;
-        if (n.Op == Opc.Phi) return i < b.Preds.Count ? Refined(x, v, b.Preds[i], b) : v;
-        return b.Preds.Count == 1 ? Refined(x, v, b.Preds[0], b) : v;
+        int b;
+        if (_noRefine || x.IsNull || (b = _ix.BlockOf[n.Ix]) < 0) return v;
+        var preds = _body.Block(b).Preds;
+        if (n.Op == Opc.Phi) return i < preds.Count ? Refined(x, v, preds[i].Ix, b) : v;
+        return preds.Count == 1 ? Refined(x, v, preds[0].Ix, b) : v;
     }
 
+    // ---- (temporary, stages 3-4) the scan's reads through the Node form FlatToNodes made of this body (Node.Fx, Block.Fx)
+    public bool Executable(Block b) => _exec[Fx(b.Fx)];
+    public Val Operand(Node n, int i) => Operand(_body.Node(Fx(n.Fx)), i);
+    static int Fx(int fx) => fx >= 0 ? fx : throw new InvalidOperationException("a Node not made from the solved flat body");
+
     readonly bool _noRefine = Val.NoRanges;
-    HashSet<Block>? _regionEntries;
 
     /// <summary>Branch refinement (the π-nodes of e-SSA, without renaming): an integer x reaching a block through the
     /// edge from..to, and through each single-predecessor edge above it, is narrowed by every conditional branch on
     /// those edges that compares x with a constant (`if (n &lt;= 0) return 0; ... return n`: n is 1 or more after it).
     /// A handler's entry, whose predecessors are not its only way in, stops the walk.</summary>
-    Val Refined(Node x, Val v, Block from, Block to)
+    Val Refined(FNode x, Val v, int from, int to)
     {
         if (x.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return v;
         bool w32 = Is32(x.Kind);
@@ -158,31 +168,36 @@ public sealed class Sccp
         else if (v.State == Val.S.Bottom) { lo = w32 ? int.MinValue : long.MinValue; hi = w32 ? int.MaxValue : long.MaxValue; }
         else return v;
         long olo = lo, ohi = hi;
-        if (_regionEntries == null) { _regionEntries = []; foreach (var r in _body.Regions) if (r.Entry != null) _regionEntries.Add(r.Entry); }
+        var entries = _ix.RegionEntry;
         for (int step = 0; step < 32; step++)
         {
-            if (_regionEntries.Contains(to)) break;
-            Constrain(x, from, to, w32, ref lo, ref hi);
-            if (from.Preds.Count != 1 || _regionEntries.Contains(from)) break;
+            if (entries[to]) break;
+            Constrain(x, _body.Block(from), _body.Block(to), w32, ref lo, ref hi);
+            var fp = _body.Block(from).Preds;
+            if (fp.Count != 1 || entries[from]) break;
             to = from;
-            from = from.Preds[0];
+            from = fp[0].Ix;
         }
         if (lo > hi) return v; // (an edge no value takes: left to the edges' own executability)
         if (lo == olo && hi == ohi) return v;
         return Val.Between(lo, hi);
     }
 
-    void Constrain(Node x, Block from, Block to, bool w32, ref long lo, ref long hi)
+    static void Constrain(FNode x, FBlock from, FBlock to, bool w32, ref long lo, ref long hi)
     {
-        if (from.Term is not { Op: Opc.BrIf } t || from.Succs.Count != 2 || from.Succs[0] == from.Succs[1]) return;
-        if (t.A[0] is not { Op: Opc.Cmp } c || c.A.Length != 2) return;
-        bool taken = from.Succs[0] == to;
+        var t = from.Term;
+        var succs = from.Succs;
+        if (t.IsNull || t.Op != Opc.BrIf || succs.Count != 2 || succs[0] == succs[1]) return;
+        var c = t.Arg(0);
+        if (c.IsNull || c.Op != Opc.Cmp || c.ArgCount != 2) return;
+        bool taken = succs[0] == to;
         var op = (CmpOp)c.Sub;
+        var c0 = c.Arg(0); var c1 = c.Arg(1);
         long k;
-        if (c.A[0] == x && c.A[1] is { Op: Opc.Const } k1) k = c.A[1].I;
-        else if (c.A[1] == x && c.A[0] is { Op: Opc.Const })
+        if (c0 == x && !c1.IsNull && c1.Op == Opc.Const) k = c1.I;
+        else if (c1 == x && !c0.IsNull && c0.Op == Opc.Const)
         {
-            k = c.A[0].I;
+            k = c0.I;
             op = op switch
             {
                 CmpOp.Lt => CmpOp.Gt, CmpOp.Gt => CmpOp.Lt, CmpOp.Le => CmpOp.Ge, CmpOp.Ge => CmpOp.Le,
@@ -190,7 +205,7 @@ public sealed class Sccp
             };
         }
         else return;
-        if (Is32(c.A[0].Kind) != Is32(c.A[1].Kind)) return;
+        if (Is32(c0.Kind) != Is32(c1.Kind)) return;
         if (w32) k = (int)k;
         long min = w32 ? int.MinValue : long.MinValue, max = w32 ? int.MaxValue : long.MaxValue;
         // (the constraint the edge gives, as a range; none when it says nothing a range can hold)
@@ -216,36 +231,49 @@ public sealed class Sccp
         lo = Math.Max(lo, cl);
         hi = Math.Min(hi, ch);
     }
-    public bool Executable(Block b) => _exec.Contains(b);
-    public bool IsRemovable(Node call) => _removable.Contains(call);
-    public IEnumerable<Block> ExecutableBlocks => _body.Blocks.Where(_exec.Contains);
+    public bool Executable(FBlock b) => _exec[b.Ix];
+    public bool IsRemovable(FNode call) => _removable[call.Ix];
+
+    /// <summary>The blocks of the body's list that can run, in its order.</summary>
+    public IEnumerable<FBlock> ExecutableBlocks
+    {
+        get
+        {
+            var blocks = _body.Blocks;
+            for (int i = 0; i < blocks.Count; i++) { var b = blocks[i]; if (_exec[b.Ix]) yield return b; }
+        }
+    }
 
     /// <summary>The facts for the second import, or null when nothing was decided.</summary>
-    public static ImportFacts? Facts(Body body, Sccp s)
+    public static ImportFacts? Facts(Sccp s)
     {
+        var body = s._body;
         var f = new ImportFacts();
         bool engine = RoundFacts.Current != null;
         bool sites = RoundFacts.Current != null;
         foreach (var b in body.Blocks)
         {
-            if (!s._exec.Contains(b) || b.ILStart < 0 || b.Term is not { } t) continue;
-            if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && s.Taken(b) is int i && b.Succs.Distinct().Count() > 1) f.BranchTo[b.ILStart] = b.Succs[i].ILStart;
+            if (!s._exec[b.Ix] || b.ILStart < 0) continue;
+            var t = b.Term;
+            if (t.IsNull) continue;
+            if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && s.Taken(b) is int i && TwoWays(b.Succs)) f.BranchTo[b.ILStart] = b.Succs[i].ILStart;
             // (the engine: a branch whose condition is Top runs neither way yet, ImportFacts.NoWay)
-            else if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && RoundFacts.Current != null && s.ValueOf(t.A[0]).State == Val.S.Top) f.BranchTo[b.ILStart] = ImportFacts.NoWay;
+            else if (t.Op is Opc.BrIf or Opc.Switch && !b.NoBranchFact && RoundFacts.Current != null && s.ValueOf(t.Arg(0)).State == Val.S.Top) f.BranchTo[b.ILStart] = ImportFacts.NoWay;
             foreach (var n in b.Code)
             {
+                int na = n.ArgCount;
                 // (the engine: a dispatch's arguments, passed on to the slot's implementations; Dataflow/TypeSets.cs. Recorded
                 // whatever else the call is: a virtual call may also give a known object below, a Type's FullName)
                 if (sites && n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.X is MethodDesc slot)
                 {
-                    var a = new Val[n.A.Length];
+                    var a = new Val[na];
                     for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
                     f.Sites.Add((slot, a));
                 }
                 // (a virtual call on a receiver of one exact class: a direct call of its implementation, ProgramFacts.Devirtualize)
-                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.ILOffset >= 0 && s._oracle is ProgramFacts dpf && n.A.Length > 0)
+                if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && n.ILOffset >= 0 && s._oracle is ProgramFacts dpf && na > 0)
                 {
-                    var a = new Val[n.A.Length];
+                    var a = new Val[na];
                     for (int k = 0; k < a.Length; k++) a[k] = s.Operand(n, k);
                     if (dpf.Devirtualize(n, a) is { } dv) f.Devirt[n.ILOffset] = dv;
                 }
@@ -261,21 +289,21 @@ public sealed class Sccp
                     if (Trace) Console.Error.WriteLine($"values: cast kept in {body.Method} at IL_{n.ILOffset:x4}: {s.Operand(n, 0)} to {kt}");
                 }
                 // (the engine: the value behind the receiver of a primitive's method; ReceiverValue)
-                else if (sites && n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc pm && IsPrimitiveMethod(pm) && n.A.Length > 0)
-                    f.Receivers.Add((pm, s.Pointee(n.A[0])));
-                else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
+                else if (sites && n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.X is MethodDesc pm && IsPrimitiveMethod(pm) && na > 0)
+                    f.Receivers.Add((pm, s.Pointee(n.Arg(0))));
+                else if (n.Op == Opc.Call && s._removable[n.Ix] && n.ILOffset >= 0 && (n.Kind == VK.Void || s.ValueOf(n).IsConst && n.Kind is VK.I32 or VK.I64))
                     f.Calls[n.ILOffset] = (n.Kind, s.ValueOf(n).V);
                 // (a call whose value is a known object: the Type object of a type, a string)
-                else if (n.Op == Opc.Call && s._removable.Contains(n) && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
+                else if (n.Op == Opc.Call && s._removable[n.Ix] && n.ILOffset >= 0 && n.Kind == VK.Ref && s.ValueOf(n).Obj is { } obj)
                     f.Objects[n.ILOffset] = obj;
                 // (a format call's arguments of an exact type, for the format lowering's typed holes)
-                else if (n.Op == Opc.Call && n.ILOffset >= 0 && n.X is MethodDesc fm && Importer.IsFormatCall(fm) && n.A.Length == fm.Signature.Length)
+                else if (n.Op == Opc.Call && n.ILOffset >= 0 && n.X is MethodDesc fm && Importer.IsFormatCall(fm) && na == fm.Signature.Length)
                 {
-                    var vals = new Val[n.A.Length - 1];
+                    var vals = new Val[na - 1];
                     bool any = false;
                     // (in the engine also a value that is Top (no contribution yet) or null: the format lowering takes it as a null
                     // hole, so it only gains code as the value descends)
-                    for (int k = 1; k < n.A.Length; k++)
+                    for (int k = 1; k < na; k++)
                     {
                         vals[k - 1] = s.Operand(n, k);
                         any |= vals[k - 1].Type != null || (RoundFacts.Current != null && (vals[k - 1].State == Val.S.Top || vals[k - 1].Equals(Val.Null)));
@@ -285,6 +313,14 @@ public sealed class Sccp
             }
         }
         return f.IsEmpty && f.Sites.Count == 0 && f.Receivers.Count == 0 ? null : f;
+    }
+
+    /// <summary>The successors are not all one block.</summary>
+    static bool TwoWays(FList<FBlock> succs)
+    {
+        var ixs = succs.Ixs;
+        for (int i = 1; i < ixs.Length; i++) if (ixs[i] != ixs[0]) return true;
+        return false;
     }
 
     /// <summary>IL2NATIVE_VALUES_TRACE=1: what the engine's facts prove (casts, dispatch arguments), on stderr.</summary>
@@ -312,34 +348,38 @@ public sealed class Sccp
     internal static bool IsPrimitiveMethod(MethodDesc m) => !m.Signature.IsStatic && m.OwningType is MetadataType { IsPrimitive: true, IsEnum: false } o
         && o.HasCustomAttribute("System.Runtime.CompilerServices", "IsReadOnlyAttribute");
 
+    static bool IsThis(FNode a) => !a.IsNull && a.Op == Opc.Arg && a.I == 0;
+
     /// <summary>The engine reads ('a', m, -1) for a load of a primitive's value field through this (null: not that load).</summary>
-    Val? ReceiverField(Node n)
+    Val? ReceiverField(FNode n)
     {
-        if (RoundFacts.Current == null || !Dataflow.DispatchFacts.Wired || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
+        if (RoundFacts.Current == null || !Dataflow.DispatchFacts.Wired || _oracle is not ProgramFacts || n.ArgCount == 0 || !IsThis(n.Arg(0))) return null;
         var m = _body.Method;
         if (!IsPrimitiveMethod(m)) return null;
         // (ldarg.0; ldfld m_value, or ldarg.0; ldind of the primitive itself)
         if (n.Op == Opc.LdFld ? n.X is not FieldDesc { IsStatic: false } f || f.OwningType != m.OwningType : n.Type != m.OwningType) return null;
-        var v = _oracle.Arg(_body, -1);
+        var v = _oracle.Arg(m, -1);
         if (Trace) Console.Error.WriteLine($"values: {m} reads its receiver: {v}");
         return v;
     }
 
     /// <summary>The value at an address passed as a primitive method's receiver: a variable whose address goes only to such
     /// calls (so nothing writes it but its stores), or this method's own receiver passed on; Bottom otherwise.</summary>
-    Val Pointee(Node addr)
+    Val Pointee(FNode addr)
     {
-        if (addr is { Op: Opc.Arg, I: 0 } && IsPrimitiveMethod(_body.Method)) return _oracle.Arg(_body, -1);
-        if (addr.Op != Opc.LocA || addr.I < 0 || addr.I >= _body.Vars.Count) return Val.Bottom;
+        if (IsThis(addr) && IsPrimitiveMethod(_body.Method)) return _oracle.Arg(_body.Method, -1);
+        if (addr.Op != Opc.LocA || addr.I < 0 || addr.I >= _body.VarCount) return Val.Bottom;
         int slot = (int)addr.I;
-        var v = _body.Vars[slot];
+        var v = _body.Var(slot);
         if (!AddressOnlyToPrimitives(slot)) return Val.Bottom;
         // (an argument's own storage starts as the argument; a local as zero; then every store that can run)
         // (the copy of an address-taken argument into its frame slot, Importer, is such a first store)
-        var val = v.ArgIndex >= 0 ? _oracle.Arg(_body, v.ArgIndex) : StoredFirst(slot, Opc.LocA) ? Val.Top : Val.Of(0);
-        if (_varStores.TryGetValue(slot, out var sts))
-            foreach (var st in sts)
-                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) val = Val.Meet(val, Operand(st, 0));
+        var val = v.ArgIndex >= 0 ? _oracle.Arg(_body.Method, v.ArgIndex) : StoredFirst(slot, Opc.LocA) ? Val.Top : Val.Of(0);
+        foreach (int st in _ix.Stores(slot))
+        {
+            var sn = _body.Node(st);
+            if (_exec[_ix.BlockOf[st]] && sn.ArgCount > 0) val = Val.Meet(val, Operand(sn, 0));
+        }
         return val;
     }
 
@@ -347,7 +387,7 @@ public sealed class Sccp
     /// write through it), so that nothing writes the variable but its own stores.</summary>
     bool AddressOnlyToPrimitives(int slot)
     {
-        if (_body.Vars[slot].Kind is not (VK.I32 or VK.I64)) return false;
+        if (_body.Var(slot).Kind is not (VK.I32 or VK.I64)) return false;
         foreach (var b in _body.Blocks)
         {
             foreach (var x in b.Phis) if (!AddressToPrimitive(x, slot)) return false;
@@ -357,13 +397,14 @@ public sealed class Sccp
     }
 
     /// <summary>AddressOnlyToPrimitives for one node: not the variable's address, or one each use takes only as a primitive's receiver.</summary>
-    bool AddressToPrimitive(Node x, int slot)
+    bool AddressToPrimitive(FNode x, int slot)
     {
-        if (x.Op != Opc.LocA || x.I != slot || !_uses.TryGetValue(x, out var us)) return true;
-        foreach (var u in us)
+        if (x.Op != Opc.LocA || x.I != slot) return true;
+        foreach (int ui in _uses.Of(x))
         {
-            if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.A[0] == x)) return false;
-            for (int i = 1; i < u.A.Length; i++) if (u.A[i] == x) return false;
+            var u = _body.Node(ui);
+            if (!(u.Op == Opc.Call && (CallKind)u.Sub == CallKind.Direct && u.X is MethodDesc um && IsPrimitiveMethod(um) && u.Arg(0) == x)) return false;
+            for (int i = 1, c = u.ArgCount; i < c; i++) if (u.Arg(i) == x) return false;
         }
         return true;
     }
@@ -373,11 +414,13 @@ public sealed class Sccp
     /// their zero start, so the default build is unchanged.)</summary>
     bool StoredFirst(int slot, Opc use)
     {
-        if (_body.Blocks.Count == 0) return false;
+        var blocks = _body.Blocks;
+        if (blocks.Count == 0) return false;
         // (the entry's straight line: each block the only successor of the one before, and that one its only predecessor)
-        var b = _body.Blocks[0];
-        for (var seen = new HashSet<Block>(); seen.Add(b); b = b.Succs[0])
+        var seen = new bool[_body.BlockCount];
+        for (var b = blocks[0]; !seen[b.Ix]; b = b.Succs[0])
         {
+            seen[b.Ix] = true;
             if (b.Phis.Count > 0) return false;
             foreach (var x in b.Code)
             {
@@ -391,89 +434,87 @@ public sealed class Sccp
 
     void Run()
     {
-        foreach (var b in _body.Blocks)
-        {
-            foreach (var n in b.Phis.Concat(b.Code))
-            {
-                if (n.Op == Opc.VarLd) { if (!_varLoads.TryGetValue((int)n.I, out var vl)) _varLoads[(int)n.I] = vl = []; vl.Add(n); }
-                if (n.Op == Opc.VarSt) { if (!_varStores.TryGetValue((int)n.I, out var vs)) _varStores[(int)n.I] = vs = []; vs.Add(n); }
-                _blockOf[n] = b;
-                foreach (var a in n.A) if (a != null) { if (!_uses.TryGetValue(a, out var l)) _uses[a] = l = []; l.Add(n); }
-            }
-        }
-        foreach (var r in _body.Regions)
-        {
-            if (!(r.IsHandler || r.Kind == RegionKind.Filter) || r.Try == null) continue;
-            if (!_handlersOf.TryGetValue(r.Try.Entry, out var l)) _handlersOf[r.Try.Entry] = l = [];
-            l.Add(r.Entry);
-        }
-        var entry = _body.Blocks[0];
-        _cfg.Enqueue((null, entry));
+        _cfg.Enqueue((-1, _body.Blocks[0].Ix));
         while (_cfg.Count > 0 || _ssa.Count > 0)
         {
             while (_cfg.Count > 0)
             {
                 var (from, to) = _cfg.Dequeue();
-                if (from != null && !_edges.Add((from, to))) continue;
-                if (_exec.Add(to))
+                if (from >= 0 && !AddEdge(from, to)) continue;
+                var tb = _body.Block(to);
+                if (!_exec[to])
                 {
-                    foreach (var n in to.Phis) Visit(n);
-                    foreach (var n in to.Code) Visit(n);
-                    if (to.Term == null) foreach (var s in to.Succs) _cfg.Enqueue((to, s));
-                    if (_handlersOf.TryGetValue(to, out var hs)) foreach (var h in hs) _cfg.Enqueue((null, h));
+                    _exec[to] = true;
+                    foreach (var n in tb.Phis) Visit(n);
+                    foreach (var n in tb.Code) Visit(n);
+                    if (tb.Term.IsNull) foreach (int s in tb.Succs.Ixs) _cfg.Enqueue((to, s));
+                    foreach (int h in _ix.HandlersOf(to)) _cfg.Enqueue((-1, h));
                 }
-                else foreach (var n in to.Phis) Visit(n);
+                else foreach (var n in tb.Phis) Visit(n);
             }
             while (_ssa.Count > 0)
             {
-                var n = _ssa.Dequeue();
-                if (_exec.Contains(_blockOf[n])) Visit(n);
+                int n = _ssa.Dequeue();
+                if (_exec[_ix.BlockOf[n]]) Visit(_body.Node(n));
             }
         }
     }
 
-    void Visit(Node n)
+    /// <summary>The edge from..to ran: false when it had already.</summary>
+    bool AddEdge(int from, int to)
+    {
+        var preds = _body.Block(to).Preds.Ixs;
+        int at = preds.IndexOf(from);
+        if (at < 0) return (_strayEdges ??= []).Add((from, to));
+        int pb = _ix.PredBase[to];
+        if (_edge[pb + at]) return false;
+        for (int j = at; j < preds.Length; j++) if (preds[j] == from) _edge[pb + j] = true;
+        return true;
+    }
+
+    void Visit(FNode n)
     {
         if (n.IsTerminator) { Branch(n); return; }
         // (a store that can run: the variable's loads again)
-        if (n.Op == Opc.VarSt) { if (_varLoads.TryGetValue((int)n.I, out var lds)) foreach (var l in lds) _ssa.Enqueue(l); return; }
+        if (n.Op == Opc.VarSt) { foreach (int l in _ix.Loads(n.I)) _ssa.Enqueue(l); return; }
         if (!n.HasValue && n.Op != Opc.Call) return;
         var v = Eval(n);
-        var old = ValueOf(n);
+        int ix = n.Ix;
+        var old = _val[ix];
         // (monotone: a value only goes down)
         v = Val.Meet(old, v);
-        if (v.Equals(old) && _val.ContainsKey(n)) return;
+        if (v.Equals(old) && _has[ix]) return;
         // (a range that keeps widening, a loop's counter: anything, after a few steps, so the solve ends)
-        if (v.State == Val.S.Range && old.State is Val.S.Range or Val.S.Const && (_widened[n] = _widened.GetValueOrDefault(n) + 1) > 3) v = Val.Bottom;
-        _val[n] = v;
-        if (_uses.TryGetValue(n, out var us)) foreach (var u in us) _ssa.Enqueue(u);
+        if (v.State == Val.S.Range && old.State is Val.S.Range or Val.S.Const && ++(_widened ??= new byte[_val.Length])[ix] > 3) v = Val.Bottom;
+        _val[ix] = v; _has[ix] = true;
+        foreach (int u in _uses.Of(n)) _ssa.Enqueue(u);
     }
 
-    int? Taken(Block b)
+    int? Taken(FBlock b)
     {
-        var t = b.Term!;
-        var c = ValueOf(t.A[0]);
+        var t = b.Term;
+        var c = ValueOf(t.Arg(0));
         if (!c.IsConst) return null;
         if (t.Op == Opc.BrIf) return c.V != 0 ? 0 : 1;
         int cases = b.Succs.Count - 1;
         return (ulong)(uint)c.V < (ulong)cases ? (int)(uint)c.V : cases;
     }
 
-    void Branch(Node t)
+    void Branch(FNode t)
     {
-        var b = _blockOf[t];
+        int bi = _ix.BlockOf[t.Ix];
+        var b = _body.Block(bi);
         if (t.Op is Opc.BrIf or Opc.Switch)
         {
-            var c = ValueOf(t.A[0]);
+            var c = ValueOf(t.Arg(0));
             if (c.State == Val.S.Top) return;
-            if (Taken(b) is int i) { _cfg.Enqueue((b, b.Succs[i])); return; }
+            if (Taken(b) is int i) { _cfg.Enqueue((bi, b.Succs[i].Ix)); return; }
         }
-        foreach (var s in b.Succs) _cfg.Enqueue((b, s));
+        foreach (int s in b.Succs.Ixs) _cfg.Enqueue((bi, s));
     }
 
-    Val Eval(Node n)
+    Val Eval(FNode n)
     {
-        Val A(int i) => Operand(n, i);
         switch (n.Op)
         {
             case Opc.Const: return n.Kind is VK.I32 or VK.Ptr ? Val.Of((int)n.I) : n.Kind == VK.I64 ? Val.Of(n.I) : Val.Bottom;
@@ -487,32 +528,33 @@ public sealed class Sccp
             case Opc.LdStr when n.X is string lit: return Val.Object(lit, n.Type);
             case Opc.LdStr: case Opc.NewArr: return n.Type is { } st ? Val.Exact(st) : Val.NonNull;
             case Opc.NewObj: return n.Kind == VK.Ref ? (n.Type is { } nt ? Val.Exact(nt) : Val.NonNull) : Val.Bottom;
-            case Opc.Arg: return _oracle.Arg(_body, (int)n.I);
+            case Opc.Arg: return _oracle.Arg(_body.Method, (int)n.I);
             case Opc.Phi:
             {
-                var b = _blockOf[n];
+                int bi = _ix.BlockOf[n.Ix];
+                int np = _body.Block(bi).Preds.Count, pb = _ix.PredBase[bi];
                 var v = Val.Top;
-                for (int i = 0; i < n.A.Length; i++)
-                    if (n.A[i] != null && i < b.Preds.Count && _edges.Contains((b.Preds[i], b)))
+                for (int i = 0, c = n.ArgCount; i < c; i++)
+                    if (!n.Arg(i).IsNull && i < np && _edge[pb + i])
                     {
                         v = Val.Meet(v, Operand(n, i));
                     }
                 return v;
             }
-            case Opc.Bin: return Bin(n, A(0), A(1));
+            case Opc.Bin: return Bin(n, Operand(n, 0), Operand(n, 1));
             case Opc.Un:
             {
-                var a = A(0);
+                var a = Operand(n, 0);
                 if (a.State == Val.S.Top) return Val.Top;
                 if (!a.IsConst || n.Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
                 long r = (UnOp)n.Sub == UnOp.Neg ? unchecked(-a.V) : ~a.V;
                 return Val.Of(Narrow(r, n.Kind));
             }
-            case Opc.Cmp: return Cmp(n, A(0), A(1));
-            case Opc.Conv: return Conv(n, A(0));
+            case Opc.Cmp: return Cmp(n, Operand(n, 0), Operand(n, 1));
+            case Opc.Conv: return Conv(n, Operand(n, 0));
             case Opc.IsInst: case Opc.CastClass:
             {
-                var a = A(0);
+                var a = Operand(n, 0);
                 if (a.State == Val.S.Top) return Val.Top;
                 if (a.Equals(Val.Null)) return Val.Null;
                 // (an object of a known exact type: the test is decided; a failed cast throws, so its value is not known)
@@ -528,11 +570,11 @@ public sealed class Sccp
             case Opc.LdInd: return ReceiverField(n) ?? Val.Bottom;
             case Opc.Call:
             {
-                var args = new Val[n.A.Length];
-                for (int i = 0; i < args.Length; i++) { args[i] = A(i); if (args[i].State == Val.S.Top) return Val.Top; }
-                if (TypeEquality(n, args) is { } eq) { _removable.Add(n); return eq; }
+                var args = new Val[n.ArgCount];
+                for (int i = 0; i < args.Length; i++) { args[i] = Operand(n, i); if (args[i].State == Val.S.Top) return Val.Top; }
+                if (TypeEquality(n, args) is { } eq) { _removable[n.Ix] = true; return eq; }
                 var v = _oracle.Call(n, args, out bool removable);
-                if (removable) _removable.Add(n); else _removable.Remove(n);
+                _removable[n.Ix] = removable;
                 return v;
             }
             default: return Val.Bottom;
@@ -543,7 +585,7 @@ public sealed class Sccp
     /// variables: CultureInfo.GetFormat(typeof(NumberFormatInfo)) never reaches its DateTimeFormat): a constant, as the importer
     /// folds two typeof operands next to the call. Each exact type has one type object, so the same type is the same object
     /// and two types are two objects. Null: not such a call.</summary>
-    static Val? TypeEquality(Node n, Val[] args)
+    static Val? TypeEquality(FNode n, Val[] args)
     {
         if (args.Length != 2 || n.X is not MethodDesc m || m.GetName() is not ("op_Equality" or "op_Inequality")
             || m.OwningType is not Internal.TypeSystem.MetadataType mt || mt.GetName() != "Type" || mt.GetNamespace() != "System") return null;
@@ -555,18 +597,26 @@ public sealed class Sccp
 
     Val VarValue(int slot)
     {
-        if (_noVarValues || slot < 0 || slot >= _body.Vars.Count) return Val.Bottom;
-        var var = _body.Vars[slot];
+        if (_noVarValues || slot < 0 || slot >= _body.VarCount) return Val.Bottom;
+        var var = _body.Var(slot);
         if (var.ArgIndex >= 0 || var.Kind is not (VK.I32 or VK.I64 or VK.Ptr or VK.Ref)) return Val.Bottom;
         // (a variable in the frame: its address taken. The engine follows one whose address only primitives' methods read)
         if (var.InFrame && !(RoundFacts.Current != null && AddressOnlyToPrimitives(slot))) return Val.Bottom;
         // (an argument's variable is written with the argument at the entry, before any load: it has no zero to start
         // with; a local starts as zero)
-        bool isArg = _varStores.TryGetValue(slot, out var first) && first.Any(st => st.A.Length > 0 && st.A[0].Op == Opc.Arg && _blockOf[st] == _body.Blocks[0]);
+        bool isArg = false;
+        int entry = _body.Blocks[0].Ix;
+        foreach (int st in _ix.Stores(slot))
+        {
+            var sn = _body.Node(st);
+            if (sn.ArgCount > 0 && sn.Arg(0).Op == Opc.Arg && _ix.BlockOf[st] == entry) { isArg = true; break; }
+        }
         var v = isArg || RoundFacts.Current != null && StoredFirst(slot, Opc.VarLd) ? Val.Top : var.Kind == VK.Ref ? Val.Null : Val.Of(0);
-        if (_varStores.TryGetValue(slot, out var sts))
-            foreach (var st in sts)
-                if (_exec.Contains(_blockOf[st]) && st.A.Length > 0) v = Val.Meet(v, Operand(st, 0));
+        foreach (int st in _ix.Stores(slot))
+        {
+            var sn = _body.Node(st);
+            if (_exec[_ix.BlockOf[st]] && sn.ArgCount > 0) v = Val.Meet(v, Operand(sn, 0));
+        }
         return v;
     }
 
@@ -576,7 +626,7 @@ public sealed class Sccp
     /// <summary>The operation's absorbing element as one operand gives the result whatever the other one is: x and 0 is 0, x
     /// or all ones is all ones, x times 0 is 0 (not the checked form). Roslyn compiles `Switch() &amp;&amp; local` with a
     /// compile-time switch to a bitwise and. Null: no such operand.</summary>
-    static Val? Absorbed(Node n, Val a, Val b)
+    static Val? Absorbed(FNode n, Val a, Val b)
     {
         if (n.Kind is not (VK.I32 or VK.I64 or VK.Ptr) || n.Ovf) return null;
         bool w32 = Is32(n.Kind);
@@ -590,7 +640,7 @@ public sealed class Sccp
         }
     }
 
-    static Val Bin(Node n, Val a, Val b)
+    static Val Bin(FNode n, Val a, Val b)
     {
         if (a.State == Val.S.Top || b.State == Val.S.Top) return Val.Top;
         if (!(a.IsConst && b.IsConst) && Absorbed(n, a, b) is { } absorbed) return absorbed;
@@ -644,7 +694,7 @@ public sealed class Sccp
 
     /// <summary>A binary operation of two integer ranges: add and sub when no value of the ranges can wrap (nor, for
     /// the checked forms, throw), and and with a non-negative constant; anything else is not known.</summary>
-    static Val BinRange(Node n, long al, long ah, long bl, long bh)
+    static Val BinRange(FNode n, long al, long ah, long bl, long bh)
     {
         bool w32 = Is32(n.Kind);
         Int128 min = w32 ? int.MinValue : long.MinValue, max = w32 ? int.MaxValue : long.MaxValue;
@@ -695,12 +745,13 @@ public sealed class Sccp
         return r is bool v ? Val.Of(v ? 1 : 0) : Val.Bottom;
     }
 
-    static Val Cmp(Node n, Val a, Val b)
+    static Val Cmp(FNode n, Val a, Val b)
     {
         if (a.State == Val.S.Top || b.State == Val.S.Top) return Val.Top;
         var op = (CmpOp)n.Sub;
-        var k = n.A[0].Kind;
-        if (k == VK.Ref || n.A[1].Kind == VK.Ref)
+        var k = n.Arg(0).Kind;
+        var k1 = n.Arg(1).Kind;
+        if (k == VK.Ref || k1 == VK.Ref)
         {
             // references: null against null or against one known not null
             bool aNull = a.Equals(Val.Null), bNull = b.Equals(Val.Null);
@@ -715,11 +766,11 @@ public sealed class Sccp
                 _ => Val.Bottom,
             };
         }
-        if (k is not (VK.I32 or VK.I64 or VK.Ptr) || n.A[1].Kind is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
-        if (!(a.IsConst && b.IsConst) && Is32(k) == Is32(n.A[1].Kind) && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
+        if (k is not (VK.I32 or VK.I64 or VK.Ptr) || k1 is not (VK.I32 or VK.I64 or VK.Ptr)) return Val.Bottom;
+        if (!(a.IsConst && b.IsConst) && Is32(k) == Is32(k1) && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
             return CmpRange(op, al, ah, bl, bh);
         if (!a.IsConst || !b.IsConst) return Val.Bottom;
-        bool w32 = Is32(k) && Is32(n.A[1].Kind);
+        bool w32 = Is32(k) && Is32(k1);
         long x = a.V, y = b.V;
         ulong ux = w32 ? (uint)x : (ulong)x, uy = w32 ? (uint)y : (ulong)y;
         bool r = op switch
@@ -732,10 +783,10 @@ public sealed class Sccp
         return Val.Of(r ? 1 : 0);
     }
 
-    static Val Conv(Node n, Val a)
+    static Val Conv(FNode n, Val a)
     {
         if (a.State == Val.S.Top) return Val.Top;
-        var from = n.A[0].Kind;
+        var from = n.Arg(0).Kind;
         var to = (VK)n.Sub;
         if (a.State == Val.S.Range && from is VK.I32 or VK.I64 or VK.Ptr && to is VK.I32 or VK.I64 or VK.Ptr && !n.Ovf)
         {
