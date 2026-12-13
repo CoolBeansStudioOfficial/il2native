@@ -1656,8 +1656,16 @@ public static class Plan
                 if (settle[i] == i) continue;
                 // (the node's own value, unused, goes at once; its operands' wait)
                 var n = code[i];
-                (waiting[settle[i]] ??= []).AddRange(afters[i].Where(r => r.A[0] != n));
-                afters[i] = afters[i].Where(r => r.A[0] == n).ToList();
+                // (split in place, each part in its order: the pooled lists, no query and no new list per node)
+                var ai = afters[i];
+                var wl = waiting[settle[i]] ??= sc.NewList();
+                int keep = 0;
+                for (int x = 0; x < ai.Count; x++)
+                {
+                    var r = ai[x];
+                    if (r.A[0] != n) wl.Add(r); else ai[keep++] = r;
+                }
+                ai.RemoveRange(keep, ai.Count - keep);
             }
             var inOrder = sc.InOrder;
             for (int i = 0; i < code.Count; i++)
