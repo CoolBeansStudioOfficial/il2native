@@ -97,11 +97,14 @@ internal sealed class WasmModule
 
     void Validate(string when)
     {
+        // (each function alone, on every core; the problems in the functions' order)
+        var found = new string?[Functions.Count];
+        Il2Native.IL.Ir.Work.Each(found.Length, k => { var g = Functions[k]; if (!g.IsImport && g.ForwardTo == null) found[k] = Validator.Check(g, Globals); });
         int n = 0;
-        foreach (var f in Functions)
+        for (int k = 0; k < found.Length; k++)
         {
-            if (f.IsImport || f.ForwardTo != null) continue;
-            if (Validator.Check(f, Globals) is { } problem && n++ < 60)
+            var f = Functions[k];
+            if (found[k] is { } problem && n++ < 60)
             {
                 ValidationProblems.Add($"invalid code ({when}): {problem}");
                 // (IL2NATIVE_DUMP_INVALID=name: the body of such a function, to see what was made)

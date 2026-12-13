@@ -50,9 +50,16 @@ public static class LowVerifier
             if (r.Kind == RegionKind.Try && r.Handlers.Count == 0) Fail($"try {r} has no handler");
             if (r.Kind != RegionKind.Root && !inBody.Contains(r.Entry)) Fail($"region {r}'s entry is not a block of the body");
         }
+        // (the blocks in their region's list: each region's list read once, where a search of it per block was quadratic in
+        // a large function's root region)
+        var inRegion = new HashSet<Block>();
+        var regionsRead = new HashSet<Region>();
+        foreach (var b in body.Blocks)
+            if (regionsRead.Add(b.Region))
+                foreach (var x in b.Region.Blocks) if (x.Region == b.Region) inRegion.Add(x);
         foreach (var b in body.Blocks)
         {
-            if (!b.Region.Blocks.Contains(b)) Fail($"{b} is not in its region's blocks");
+            if (!inRegion.Contains(b)) Fail($"{b} is not in its region's blocks");
             foreach (var p in b.Phis) { nodes.Add(p); if (p.Block != b) Fail("a phi whose block is another", p); }
             foreach (var n in b.Code) { nodes.Add(n); if (n.Block != b) Fail("a node whose block is another", n); }
         }

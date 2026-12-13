@@ -325,3 +325,7 @@ Reaching 1.57 s would take all of the following together:
 - groups and late generation parallel, or computed incrementally per method.
 
 That is a re-architecture of the middle end and back end, not a sequence of optimisations. A realistic target for the plan above is **8 s at step 9** and **under 7 s with shared generics**. The largest single fix for f501 is step 1 (late generation, about 6-7 s of its 59 s).
+
+**After steps 1, 2, 3 and 6 (ME-S.5; AOT CLI, phases on, median of 3; modules byte-identical):** f449 17.97 → 15.88 s,
+f179 1.54 → 1.41 s, f501 49.7 → 39.0 s. Step 1 gave most of it (late generation), step 3 the low passes' share; steps 2
+and 6 cut contention and CPU but not wall. Steps 4, 5 and 7-10 were dropped for the re-architecture.
