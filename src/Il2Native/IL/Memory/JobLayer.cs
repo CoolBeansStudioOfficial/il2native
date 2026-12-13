@@ -82,6 +82,8 @@ public sealed partial class ProgramSolution
         if (Threaded) _ = ThreadEscape;
         ProgramBorrows.Of(this).Freeze();
         Plan.FreezeForJobs(this);
+        // (the constructors' effects on their objects (InitStores, FrameObjects): read by the jobs, no lock)
+        InitStores.FreezeForJobs(this);
         Il2Native.IL.Lower.PhaseLog.Mark("Solve: plan facts");
     }
 

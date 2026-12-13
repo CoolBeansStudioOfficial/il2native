@@ -39,17 +39,51 @@ public static class InitStores
     /// write on it, with those of the constructors it hands over to.</summary>
     sealed record CtorEffect(bool Keeps, HashSet<FieldDesc> Writes);
 
+    /// <summary>The constructors' effects and entry states. The solution's own memo is filled on first use until the freeze
+    /// stage (FreezeForJobs) completes it over every class constructor of the solution and freezes it; from then on it is only
+    /// read (by any thread, no lock), and what a caller asks beyond it goes into a memo of the caller's own over it (Asking).
+    /// An answer does not depend on the order of the asks: a constructor met again while it is being decided (a ring) is
+    /// unknown, and unknown makes every constructor that depends on it unknown, whichever of them was asked first.</summary>
     sealed class Memo
     {
         public readonly Dictionary<MethodDesc, CtorEffect?> Effects = new();
         /// <summary>Fields a constructor's object may have written at its entry (null: any).</summary>
         public readonly Dictionary<MethodDesc, HashSet<FieldDesc>?> Before = new();
         public Dictionary<MethodDesc, List<MethodDesc>>? CtorCallers;
+        /// <summary>The frozen memo this one adds to (null: this is the solution's own).</summary>
+        public Memo? Shared;
+        public bool Frozen;
+
+        public bool TryEffect(MethodDesc c, out CtorEffect? r) => Shared != null && Shared.Effects.TryGetValue(c, out r) || Effects.TryGetValue(c, out r);
+        public bool TryBefore(MethodDesc c, out HashSet<FieldDesc>? r) => Shared != null && Shared.Before.TryGetValue(c, out r) || Before.TryGetValue(c, out r);
     }
 
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ProgramSolution, Memo> s_memo = new();
 
-    static Memo MemoOf(ProgramSolution sol) { lock (s_memo) return s_memo.GetValue(sol, _ => new Memo()); }
+    static Memo MemoOf(ProgramSolution sol)
+    {
+        if (s_memo.TryGetValue(sol, out var m)) return m;
+        lock (s_memo) return s_memo.GetValue(sol, _ => new Memo());
+    }
+
+    /// <summary>A memo to ask through, and whether it must be locked: the solution's own until it is frozen, then one of the
+    /// caller's own over it.</summary>
+    static Memo Asking(ProgramSolution sol) { var m = MemoOf(sol); return m.Frozen ? new Memo { Shared = m, CtorCallers = m.CtorCallers } : m; }
+
+    /// <summary>The freeze stage (ProgramSolution.FreezeForJobs): every class constructor's effect and entry state decided
+    /// now, in the solution's method order, so that a lowering job only reads them.</summary>
+    internal static void FreezeForJobs(ProgramSolution sol)
+    {
+        var memo = MemoOf(sol);
+        lock (memo)
+        {
+            if (memo.Frozen) return;
+            foreach (var m in sol.Methods.Items)
+                if (IsClassCtor(m)) { Effect(sol, m, memo); Before(sol, m, memo); }
+            CtorCallersOf(sol, memo);
+            memo.Frozen = true;
+        }
+    }
 
     static FieldDesc Key(FieldDesc f) => f.GetTypicalFieldDefinition();
 
@@ -61,9 +95,10 @@ public static class InitStores
     {
         var r = new HashSet<Node>();
         var body = ctx.Body;
-        var memo = MemoOf(ctx.Solution);
-        lock (memo) Analyze(ctx, body, memo, r);
-        Found += r.Count;
+        var memo = Asking(ctx.Solution);
+        if (memo.Shared != null) Analyze(ctx, body, memo, r);
+        else lock (memo) Analyze(ctx, body, memo, r);
+        System.Threading.Interlocked.Add(ref Found, r.Count);
         return r;
     }
 
@@ -86,7 +121,7 @@ public static class InitStores
         stored.RemoveWhere(n => n.Op == Opc.Arg);
         if (self == null && stored.Count == 0) return;
         // (compile time: the states are per block and per object; a body past the budget keeps its stores Plain)
-        if ((long)body.Blocks.Count * (stored.Count + (self != null ? 1 : 0)) > Budget) { Skipped++; return; }
+        if ((long)body.Blocks.Count * (stored.Count + (self != null ? 1 : 0)) > Budget) { System.Threading.Interlocked.Increment(ref Skipped); return; }
 
         var ends = Ownership.FinallyEnds(body);
         var succs = new Dictionary<Block, List<Block>>();
@@ -131,7 +166,7 @@ public static class InitStores
         {
             changed = false;
             // (a fixed point that needs more passes than this is not waited for: the stores stay Plain)
-            if (++passes > MaxPasses) { Skipped++; if (s_trace) Console.Error.WriteLine($"init stores: {body.Method}: {body.Blocks.Count} blocks, no fixed point in {MaxPasses} passes"); return; }
+            if (++passes > MaxPasses) { System.Threading.Interlocked.Increment(ref Skipped); if (s_trace) Console.Error.WriteLine($"init stores: {body.Method}: {body.Blocks.Count} blocks, no fixed point in {MaxPasses} passes"); return; }
             foreach (var b in order)
             {
                 var st = In(b, entry, preds[b], outs, self, selfBefore);
@@ -219,7 +254,8 @@ public static class InitStores
     public static bool KeepsThis(ProgramSolution sol, MethodDesc ctor)
     {
         if (!IsClassCtor(ctor)) return false;
-        var memo = MemoOf(sol);
+        var memo = Asking(sol);
+        if (memo.Shared != null) return Effect(sol, ctor, memo) is { Keeps: true };
         lock (memo) return Effect(sol, ctor, memo) is { Keeps: true };
     }
 
@@ -228,8 +264,11 @@ public static class InitStores
     public static bool MakesEmpty(ProgramSolution sol, MethodDesc ctor)
     {
         if (!IsClassCtor(ctor)) return false;
-        var memo = MemoOf(sol);
-        lock (memo) return Effect(sol, ctor, memo) is { Keeps: true } e && e.Writes.All(f => !MayCount(f.FieldType));
+        var memo = Asking(sol);
+        CtorEffect? e;
+        if (memo.Shared != null) e = Effect(sol, ctor, memo);
+        else lock (memo) e = Effect(sol, ctor, memo);
+        return e is { Keeps: true } && e.Writes.All(f => !MayCount(f.FieldType));
         // (the writes are typical definitions: a field of a generic parameter's type may be counted)
         static bool MayCount(TypeDesc t) => t.ContainsSignatureVariables(true) || Kinds.Counted(t);
     }
@@ -237,7 +276,7 @@ public static class InitStores
     /// <summary>What a class's constructor does to <c>this</c> (null: unknown, it may let it out or write anything).</summary>
     static CtorEffect? Effect(ProgramSolution sol, MethodDesc c, Memo memo)
     {
-        if (memo.Effects.TryGetValue(c, out var r)) return r;
+        if (memo.TryEffect(c, out var r)) return r;
         memo.Effects[c] = null; // (while deciding: a ring of constructors handing over runs forever)
         r = Compute(sol, c, memo);
         memo.Effects[c] = r;
@@ -284,14 +323,14 @@ public static class InitStores
     /// point up the chain. Null (any) when some constructor calls it on an object other than its own.</summary>
     static HashSet<FieldDesc>? Before(ProgramSolution sol, MethodDesc c, Memo memo)
     {
-        if (memo.Before.TryGetValue(c, out var r)) return r;
+        if (memo.TryBefore(c, out var r)) return r;
         memo.Before[c] = null;
         r = ComputeBefore(sol, c, memo);
         memo.Before[c] = r;
         return r;
     }
 
-    static HashSet<FieldDesc>? ComputeBefore(ProgramSolution sol, MethodDesc c, Memo memo)
+    static Dictionary<MethodDesc, List<MethodDesc>> CtorCallersOf(ProgramSolution sol, Memo memo)
     {
         if (memo.CtorCallers == null)
         {
@@ -307,8 +346,13 @@ public static class InitStores
                     }
             }
         }
+        return memo.CtorCallers;
+    }
+
+    static HashSet<FieldDesc>? ComputeBefore(ProgramSolution sol, MethodDesc c, Memo memo)
+    {
         var r = new HashSet<FieldDesc>();
-        foreach (var m in memo.CtorCallers.GetValueOrDefault(c) ?? [])
+        foreach (var m in CtorCallersOf(sol, memo).GetValueOrDefault(c) ?? [])
         {
             // (a constructor that makes another object of the type with newobj is no caller on this object)
             if (sol.BodyOf(m) is not { } body) return null;
