@@ -1,13 +1,48 @@
 #nullable enable
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Opt;
 
 namespace Il2Native.IL.Lower;
 
 /// <summary>The middle end's passes over the whole program in the IR's low stage, before the back end gets it (SPEC 2:
-/// every target-independent optimization is the middle end's).</summary>
+/// every target-independent optimization is the middle end's).
+///
+/// Each step, by what it reads (docs/MIDDLE-END-PLAN.md, ME-C.2). Per function: reads its own body and frozen module state
+/// only; consecutive ones are one trip through the pool (Group). Summaries: a fact per function (may throw, never returns,
+/// called from loops, writes through its first parameter) made per body in parallel, propagated over the call graph, then
+/// applied per body in parallel. Callee bodies: reads callees' bodies as this step leaves them; run by call-graph levels,
+/// callees first (Graph.Levels). Whole module: a key per body in parallel, a serial part that only groups in list order.
+///
+/// | Step                                            | Kind              | How it runs                                             |
+/// |-------------------------------------------------|-------------------|---------------------------------------------------------|
+/// | dead functions (LowModule.MarkDead)             | whole module      | references per body in parallel; the mark serial, linear |
+/// | simplify, empty cleanups                        | per function      | one group                                               |
+/// | resolve forwards, pure forwarders               | whole module      | serial, linear (no key)                                 |
+/// | merge identical bodies (twice)                  | whole module      | keys in parallel (each body once per call), grouping serial |
+/// | may throw, call counts (Graph.Scans)            | summary           | scans per body, kept until the body changes; propagation serial |
+/// | inline, inline again (tiny, fast paths, folds)  | callee bodies     | decisions in parallel on the round's start; rewrite by levels |
+/// | leaf releases                                   | callee bodies     | serial (its memo reads destroy functions' bodies)       |
+/// | count fast paths                                | summary           | called from loops, then the rewrite per body in parallel |
+/// | share constants (twice)                         | whole module      | key per body once a run, refinement serial over hashes, slots serial, rewrite parallel |
+/// | frame slots (twice)                             | callee bodies     | by levels; the folds of the promoted per body in parallel |
+/// | count pairs                                     | per function      | one group                                               |
+/// | fresh                                           | summary           | local facts in parallel, fixpoint serial, rewrite parallel |
+/// | loop loads, static loads, count pairs again     | per function      | one group                                               |
+/// | const branches, init and null checks, small blocks, init and null checks again | per function | one group           |
+/// | null checks' expansion                          | summary           | called from loops, then per body in parallel            |
+/// | float stores                                    | per function      | the canonical helpers made first, serial; per body in parallel |
+/// | same base loads                                 | per function      | one group                                               |
+/// | no return                                       | summary           | rounds: cuts per body in parallel over the frozen set, the set grown serially |
+/// | count constants, if convert                     | per function      | one group                                               |
+/// | back end: verify                                | per function      | parallel (dead functions not)                           |
+/// | back end: translate                             | per function      | parallel; a dead function is a trap, not translated     |
+/// | back end: peephole; locals; cold exits; final tidy and locals final | per function | parallel, one trip each (a may-throw summary between) |
+/// | back end: frames, memory size, live, indices, types | whole module  | serial, linear                                          |
+/// | back end: code section                          | per function      | bodies encoded in parallel, each into its own buffer, written in index order |
+/// | back end: debug sections                        | whole module      | serial                                                  |
+/// </summary>
 static class LowPasses
 {
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
@@ -28,22 +63,28 @@ static class LowPasses
                         Console.Error.WriteLine($"==== after {what}: {f.Name}\n{LowText.Print(f)}");
             if (s_times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms)"); cpu = now; clock.Restart(); }
         }
+        // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
+        Graph.TouchAll(m);
+        int dead = m.MarkDead();
+        var live = Live(m);
+        Step($"dead functions ({dead})");
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test
         // ending its entry block, are then where they look)
-        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => Graph.Simplify(f.Body!));
         // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
         // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.)
-        { var withRegions = new System.Collections.Generic.List<LowFunction>(); foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && f.Body.Regions.Count > 1) withRegions.Add(f); Each(withRegions, f => CountPairs.EmptyCleanups(f.Body!)); }
+        Group(live, f => { Graph.Simplify(f.Body!); if (f.Body!.Regions.Count > 1) CountPairs.EmptyCleanups(f.Body!); });
+        Graph.TouchAll(m);
         Forwards.ResolveForwards(m);
         Forwards.ForwardPureForwarders(m);
         // (identical bodies first: a merged function's call sites count as its callers)
         Forwards.MergeIdenticalBodies(m);
         Forwards.ResolveForwards(m);
+        live = Live(m);
         Step("forwarders, merge");
-        Inliner.Run(m, Graph.MayThrow(m));
+        Graph.Touch(Inliner.Run(m, Graph.MayThrow(m)));
         Step("inline");
         // (the releases that name their object's class: the count's test and the class's destruction, LeafReleases.cs)
-        LeafReleases.Run(m);
+        Graph.Touch(LeafReleases.Run(m));
         Step("leaf releases");
         // Once more: a getter is a load and a return once its variable traffic is gone (the later rounds measure it so),
         // and small enough to inline only then; a function into which code went the first time may now call one small enough. Twice more: what
@@ -52,19 +93,25 @@ static class LowPasses
         // returns the same constant), and a branch on it then folds (ConstLocals); the helper may throw no more.
         var mayThrow = Graph.MayThrow(m);
         var again = Inliner.Run(m, mayThrow, tiny: true, fastPaths: true);
+        Graph.Touch(again);
         for (int round = 0, n = again.Count; round < 2 && n > 0; round++)
         {
+            // (each body alone, on every core; the set of what changed is not ordered, and each body's fold is its own)
+            var list = new List<LowFunction>(again.Count);
+            foreach (var f in again) if (f.Body != null) list.Add(f);
+            var did = new bool[list.Count];
+            Work.Each(list.Count, i => { var b = list[i].Body!; if (Graph.ConstLocals(b)) { Graph.FoldConstBranches(b); Inliner.Tidy(b); did[i] = true; } });
             bool folded = false;
-            foreach (var f in again)
-                if (f.Body != null && Graph.ConstLocals(f.Body)) { Graph.FoldConstBranches(f.Body); Inliner.Tidy(f.Body); folded = true; }
+            for (int i = 0; i < list.Count; i++) if (did[i]) { Graph.Touch(list[i]); folded = true; }
             if (folded) mayThrow = Graph.MayThrow(m);
             var more = Inliner.Run(m, mayThrow, tiny: true);
+            Graph.Touch(more);
             n = more.Count;
             again.UnionWith(more);
         }
         Step("inline again");
         // (the counts' common case written out in loops: RcFastPaths.cs)
-        if (m.CountFastPaths) RcFastPaths.Run(m, m.UsesThreads);
+        if (m.CountFastPaths) Graph.Touch(RcFastPaths.Run(m, m.UsesThreads));
         Step("count fast paths");
         Forwards.MergeIdenticalBodies(m);
         Forwards.ResolveForwards(m);
@@ -77,100 +124,97 @@ static class LowPasses
         int lent = ShareConstants.Run(m, Graph.MayThrow(m), true);
         if (ShareConstants.StatsOn) Console.Error.WriteLine($"share: {shared} functions now call a shared body, then {lent} lend");
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
+        live = Live(m);
         Step("share constants");
-        MemoryAndLoops(m, Step);
+        live = MemoryAndLoops(m, live, Step);
         // (the branches on what the passes above made constants: Rt.SingleThreaded, a size once T is known, a field
         // promoted to a variable; the code only the other side ran goes before the checks look at what is left)
-        Each(m, f => ConstBranches.Run(f.Body!));
-        Step("const branches");
-        Checks(m, Step);
+        Checks(m, live, Step);
     }
 
     /// <summary>The checks the code has already made, taken out (in the order the back end ran them on its instructions
     /// before they moved here): a type's initialization and a null check that follow another on every path, then once
     /// more on the final bodies, the null checks left written out where they run often, and a load repeated across
     /// stores to other bytes.</summary>
-    static void Checks(LowModule m, Action<string> step)
+    static void Checks(LowModule m, List<LowFunction> live, Action<string> step)
     {
-        Each(m, f => InitChecks.Run(f));
-        Each(m, f => NullChecks.Run(f));
-        step("init checks, null checks");
-        // (the checks of a type's initialization that the passes since brought next to each other)
-        Each(m, f => InitChecks.Run(f));
-        step("init checks again");
-        // the copies and fills of constant size that are left become loads and stores
-        Each(m, f => SmallBlocks.Run(f.Body!));
-        step("small blocks");
-        Each(m, f => NullChecks.Run(f));
+        // (the checks of a type's initialization that the passes since brought next to each other: the second round; the
+        // copies and fills of constant size that are left become loads and stores)
+        Group(live, f =>
+        {
+            ConstBranches.Run(f.Body!);
+            InitChecks.Run(f);
+            NullChecks.Run(f);
+            InitChecks.Run(f);
+            SmallBlocks.Run(f.Body!);
+            NullChecks.Run(f);
+        });
+        Graph.TouchAll(m);
+        step("const branches, init checks, null checks, init checks again, small blocks, null checks again");
         // the checks left, written out where they run often
         NullChecks.ExpandAll(m);
-        step("null checks again");
+        step("null checks expanded");
         // the stores of floats .NET's NaN (SPEC 8), then a load repeated across stores to other bytes of the same object
         // (after the NaN tests are in: the float a store stored is what a load there reads back)
         FloatStores.Run(m);
         step("float stores");
-        Each(m, f => SameBaseLoads.Run(f, floats: true));
+        Group(live, f => SameBaseLoads.Run(f, floats: true));
+        Graph.TouchAll(m);
         step("same base loads");
         // the calls that never come back end their blocks (on the final bodies: what inlining and the checks left)
         NoReturn.Run(m);
         step("no return");
-        // the counts of immortal objects and of null, and the constants the passes since made, computed
-        Each(m, f => CountConstants.Run(f.Body!));
-        step("count constants");
-        // a conditional step without a branch
-        Each(m, f => IfConvert.Run(f.Body!));
-        step("if convert");
+        // the counts of immortal objects and of null, and the constants the passes since made, computed; a conditional
+        // step without a branch
+        Group(live, f => { CountConstants.Run(f.Body!); IfConvert.Run(f.Body!); });
+        step("count constants, if convert");
     }
 
-    /// <summary>A pass that reads and changes one body only (its nodes, blocks and ids; of other functions only their names
-    /// and signatures), on every body, on every core: LLVM's codegen runs its function passes so. The bodies are
-    /// independent, so the module is the same.</summary>
-    static void Each(LowModule m, Action<LowFunction> pass) => Each(Bodies(m).ToList(), pass);
-
-    static void Each(System.Collections.Generic.List<LowFunction> fs, Action<LowFunction> pass)
+    /// <summary>Passes that each read and change one body only (its nodes, blocks and ids; of other functions only their
+    /// names and signatures), run one after the other on each body: one trip through the pool for the group, not one per
+    /// pass (LLVM's codegen runs its function passes so). The bodies are independent, so the module is the same.</summary>
+    static void Group(List<LowFunction> fs, Action<LowFunction> passes)
     {
-        if (fs.Count < 64) { foreach (var f in fs) pass(f); return; }
-        Work.Each(fs.Count, i => pass(fs[i]));
+        if (fs.Count < 64) { foreach (var f in fs) passes(f); return; }
+        Work.Each(fs.Count, i => passes(fs[i]), 4);
     }
 
-    static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)
+    /// <summary>The functions the optimising passes run on: a body of their own, not forwarded, not dead. One list, made
+    /// again only after a step that forwards, adds or takes bodies.</summary>
+    static List<LowFunction> Live(LowModule m)
     {
-        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && !f.IsImport) yield return f;
+        var l = new List<LowFunction>(m.Functions.Count);
+        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && !f.IsImport && !f.Dead) l.Add(f);
+        return l;
     }
 
     /// <summary>The passes over memory and loops, on the bodies the interprocedural passes left (in the order the back end
     /// ran them on its instructions before they moved here): the frames' slots in variables, then once more (what went
     /// into a function in the first round may now go into its callers, and their struct values stay in variables in turn).</summary>
-    static void MemoryAndLoops(LowModule m, Action<string> step)
+    static List<LowFunction> MemoryAndLoops(LowModule m, List<LowFunction> live, Action<string> step)
     {
-        var promoted = FrameSlots.Run(m, Graph.MayThrow(m));
+        var promoted = new List<LowFunction>(FrameSlots.Run(m, Graph.MayThrow(m)));
+        Graph.Touch(promoted);
         // (the constants a struct's fields hold once they are variables: the compares on them fold)
-        foreach (var f in promoted)
-            if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); }
+        Group(promoted, f => { if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); } });
         step("frame slots");
         // (the count pairs that cancel, the releases of variables still zero, the cleanup left with nothing to do: once the
-        // frames are gone, a handler that only put the stack pointer back may be such)
-        CountPairsAll(m);
+        // frames are gone, a handler that only put the stack pointer back may be such; each body alone: of the other
+        // functions it reads only the names)
+        bool threads = m.UsesThreads;
+        Group(live, f => CountPairs.Run(f, threads));
+        Graph.TouchAll(m);
         step("count pairs");
-        Fresh.Run(m);
+        Graph.Touch(Fresh.Run(m));
         step("fresh");
-        FrameSlots.Run(m, Graph.MayThrow(m));
+        Graph.Touch(FrameSlots.Run(m, Graph.MayThrow(m)));
         step("frame slots again");
         // the loads a loop repeats (on the final bodies: the structs are in variables, the small helpers inlined), then a
-        // static's reference read once before a loop that nothing in it can store to
-        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => LoopLoads.Run(f));
-        step("loop loads");
-        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => StaticLoads.Run(f));
-        step("static loads");
-        CountPairsAll(m);
-        step("count pairs again");
-    }
-
-    static void CountPairsAll(LowModule m)
-    {
-        // (each body alone: of the other functions it reads only the names)
-        bool threads = m.UsesThreads;
-        Each(m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList(), f => CountPairs.Run(f, threads));
+        // static's reference read once before a loop that nothing in it can store to, then the count pairs once more
+        Group(live, f => { LoopLoads.Run(f); StaticLoads.Run(f); CountPairs.Run(f, threads); });
+        Graph.TouchAll(m);
+        step("loop loads, static loads, count pairs again");
+        return live;
     }
 
     static void Verify(LowModule m, string when)

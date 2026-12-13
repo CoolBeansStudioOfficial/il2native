@@ -102,6 +102,12 @@ public sealed class LowFunction
     public int Index = -1;
     /// <summary>The builder of the body while it is open (LowBuilder.Finish closes it).</summary>
     public LowBuilder? Builder;
+    /// <summary>The low passes' scan of the body (Graph.Scan: whether it throws, whom it calls), for the body it was made of;
+    /// a pass that changes the body in place lets it go (Graph.Touch). Read again only when it is gone or the body is another.</summary>
+    public LowCallScan? CallScan;
+    /// <summary>No root reaches the function at the low passes' start (LowModule.MarkDead, the back end's rule for which functions
+    /// are live): the optimising passes leave it as lowering made it; the back end drops it unless a pass called it since.</summary>
+    public bool Dead;
     /// <summary>The body taken away (a new one is built in its place).</summary>
     public void ResetBody() { Body = null; Builder = null; }
     /// <summary>The body given to another function of the same signature (this one gets a new body).</summary>
@@ -115,6 +121,15 @@ public sealed class LowFunction
     }
     public LowFunction(string name, LowSig sig) { Name = name; Sig = sig; }
     public override string ToString() => Name;
+}
+
+/// <summary>What one body holds for the whole-module facts (Graph.Scan): whether it throws itself (a throw, a rethrow, an
+/// indirect call; an import), and the functions it calls directly, in the body's order. Made for one body (Body).</summary>
+public sealed class LowCallScan(Body? body, bool throws, LowFunction[] calls)
+{
+    public readonly Body? Body = body;
+    public readonly bool Throws = throws;
+    public readonly LowFunction[] Calls = calls;
 }
 
 /// <summary>A global variable of the low stage (the stack pointer, a flag, a thread's slot).</summary>
@@ -200,12 +215,106 @@ public sealed class LowModule
     public int InlineScope(int parent, LowFunction fn, int pos)
     {
         var hk = (fn.FrameName ?? fn.Name, fn.ProgramCode);
-        if (_inlineScopeIds.TryGetValue((parent, hk, pos), out int id)) return id;
+        if (parent >= 0 && _inlineScopeIds.TryGetValue((parent, hk, pos), out int id)) return id;
+        // (a function's pass on the pool: a scope of its own, negative, numbered at the join in list order: ResolveScopes)
+        if (t_scopes is { } log)
+        {
+            if (log.Ids.TryGetValue((parent, hk, pos), out id)) return id;
+            log.Made.Add((parent, fn, pos));
+            return log.Ids[(parent, hk, pos)] = -log.Made.Count;
+        }
         AssertNotInJob("inline scope");
         if (!_scopeHolders.TryGetValue(hk, out var holder))
             _scopeHolders[hk] = holder = new LowFunction("inline frame " + hk.Item1, new LowSig([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
         InlineScopes.Add((parent, holder, pos));
         return _inlineScopeIds[(parent, hk, pos)] = InlineScopes.Count - 1;
+    }
+
+    /// <summary>The functions no root reaches, marked Dead (the back end's rule, WasmModule.Encode: roots are the exported
+    /// functions and the table's roots; a live function's calls and function constants, and a forwarder's target, are live).
+    /// Read right after lowering's join, before the passes: a dead function is not optimised; and again before the back end
+    /// translates (a function a pass called since is live). Returns how many are dead.</summary>
+    public int MarkDead()
+    {
+        var fns = Functions;
+        var refs = new List<LowFunction>?[fns.Count];
+        Work.Each(fns.Count, i =>
+        {
+            if (fns[i].Body is not { } body) return;
+            List<LowFunction>? l = null;
+            foreach (var b in body.Blocks)
+            {
+                foreach (var n in b.Phis) if (n.X is LowFunction g) (l ??= []).Add(g);
+                foreach (var n in b.Code) if (n.X is LowFunction g) (l ??= []).Add(g);
+            }
+            refs[i] = l;
+        });
+        var index = new Dictionary<LowFunction, int>(fns.Count);
+        for (int i = 0; i < fns.Count; i++) index[fns[i]] = i;
+        var live = new bool[fns.Count];
+        var work = new Stack<int>();
+        void Reach(LowFunction g) { if (index.TryGetValue(g, out int k) && !live[k]) { live[k] = true; work.Push(k); } }
+        // (the functions the module's own facts name are roots too, and the runtime's and the destructions, which a pass may
+        // call later by name or by a type's id (LeafReleases, RcFastPaths, NullChecks.ExpandAll, Fresh): one called then is
+        // optimised as before)
+        for (int i = 0; i < fns.Count; i++)
+            if (fns[i].Exports.Count > 0 || fns[i].TableRoot || RuntimeRoot(fns[i].Name)) Reach(fns[i]);
+        foreach (var g in new[] { ReleaseFn, FreeFn, FreeFixedFn }) if (g != null) Reach(g);
+        while (work.Count > 0)
+        {
+            int i = work.Pop();
+            if (fns[i].ForwardTo is { } to) Reach(to);
+            if (refs[i] is { } l) foreach (var g in l) Reach(g);
+        }
+        int dead = 0;
+        for (int i = 0; i < fns.Count; i++) { fns[i].Dead = !live[i] && !fns[i].IsImport; if (fns[i].Dead) dead++; }
+        return dead;
+    }
+
+    static bool RuntimeRoot(string name)
+    {
+        int at = name.Length > 0 && name[0] == '[' ? name.IndexOf(']') + 1 : 0;
+        return string.CompareOrdinal(name, at, "Il2Native.Runtime.", 0, 18) == 0 || name.StartsWith("rt.", StringComparison.Ordinal)
+            || name.StartsWith("destroy ", StringComparison.Ordinal) || name.StartsWith("count ", StringComparison.Ordinal);
+    }
+
+    /// <summary>The inline scopes one function's pass made on a worker (the module's table is not written there): local ids -1,
+    /// -2, ... in the order asked; a parent below 0 is one of them.</summary>
+    public sealed class ScopeLog
+    {
+        internal readonly List<(int parent, LowFunction fn, int pos)> Made = [];
+        internal readonly Dictionary<(int, object, int), int> Ids = [];
+        public bool Any => Made.Count > 0;
+    }
+    [ThreadStatic] static ScopeLog? t_scopes;
+
+    /// <summary>Runs <paramref name="pass"/> with this thread's new inline scopes kept apart; returns them (null: none).</summary>
+    public static ScopeLog? WithLocalScopes(Action pass)
+    {
+        var log = new ScopeLog();
+        var outer = t_scopes;
+        t_scopes = log;
+        try { pass(); }
+        finally { t_scopes = outer; }
+        return log.Any ? log : null;
+    }
+
+    /// <summary>A function's local scopes made the module's (one thread, the functions in list order, so the numbers do not
+    /// depend on which worker ran first), and its nodes renumbered.</summary>
+    public void ResolveScopes(Body body, ScopeLog log)
+    {
+        var map = new int[log.Made.Count];
+        for (int i = 0; i < map.Length; i++)
+        {
+            var (parent, fn, pos) = log.Made[i];
+            map[i] = InlineScope(parent < 0 ? map[-parent - 1] : parent, fn, pos);
+        }
+        foreach (var b in body.Blocks)
+        {
+            foreach (var n in b.Phis) if (n.Scope < 0) n.Scope = map[-n.Scope - 1];
+            foreach (var n in b.Code) if (n.Scope < 0) n.Scope = map[-n.Scope - 1];
+        }
+        foreach (var a in body.Args) if (a.Scope < 0) a.Scope = map[-a.Scope - 1];
     }
 
     /// <summary>The module's number for each internal type id.</summary>

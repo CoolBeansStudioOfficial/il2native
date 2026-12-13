@@ -49,12 +49,28 @@ public static class FrameSlots
     {
         var changed = new HashSet<LowFunction>();
         if (m.StackPointer == null) return changed;
-        foreach (var f in m.Functions)
+        // (a function inlines callees given its frame's address, and what they call in turn, as this pass leaves them: by
+        // levels of the call graph, callees first, each level on every core (Inliner.ByLevels); a recursion's functions
+        // one after the other in list order)
+        var fns = Graph.Scans(m);
+        var fs = new List<LowFunction>(fns.Count);
+        foreach (var f in fns) if (!(f.Body == null || f.ForwardTo != null || f.IsImport || f.Dead)) fs.Add(f);
+        var at = new Dictionary<LowFunction, int>(fs.Count);
+        for (int i = 0; i < fs.Count; i++) at[fs[i]] = i;
+        var deps = new List<int>[fs.Count];
+        for (int i = 0; i < fs.Count; i++)
         {
-            if (f.Body == null || f.ForwardTo != null || f.IsImport) continue;
-            try { if (Promote(m, f, mayThrow)) changed.Add(f); }
-            catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"frame slots of {f.Name}: {e.Message}", e); }
+            var l = new List<int>();
+            foreach (var g in fs[i].CallScan!.Calls) if (at.TryGetValue(g, out int k) && !l.Contains(k)) l.Add(k);
+            deps[i] = l;
         }
+        var did = Inliner.ByLevels(m, fs.Count, i => fs[i], Graph.Levels(fs.Count, i => deps[i]), i =>
+        {
+            var f = fs[i];
+            try { return Promote(m, f, mayThrow); }
+            catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"frame slots of {f.Name}: {e.Message}", e); }
+        });
+        for (int i = 0; i < fs.Count; i++) if (did[i]) changed.Add(fs[i]);
         return changed;
     }
 
@@ -64,6 +80,7 @@ public static class FrameSlots
     {
         if (f.NoFramePromotion || f.FrameSlots == null || f.FrameSlots.Count == 0 || m.StackPointer == null) return false;
         var body = f.Body!;
+        Inliner.HandlerUses.Clear();
         bool any = false;
         for (int round = 0; round < 4; round++)
         {

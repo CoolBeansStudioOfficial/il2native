@@ -39,10 +39,15 @@ public static class WasmBackEnd
         var cpu = times ? Environment.CpuUsage.TotalTime : default;
         void Step(string what) { if (times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  back end: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms)"); cpu = now; clock.Restart(); } }
         bool validate = o.ValidateAlways || m.ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
+        // (the functions the low passes left unoptimised as dead (LowModule.MarkDead), marked again on the final bodies: one a
+        // pass called since is live and translated; the others are not translated, and the encoder drops them as before)
+        bool anyDead = false;
+        foreach (var f in m.Functions) if (f.Dead) { anyDead = true; break; }
+        if (anyDead) m.MarkDead();
         if (validate)
         {
             var found = new string?[m.Functions.Count];
-            Work.Each(found.Length, i => { var f = m.Functions[i]; if (!f.IsImport && f.Body != null) found[i] = LowVerifier.Check(f, m); });
+            Work.Each(found.Length, i => { var f = m.Functions[i]; if (!f.IsImport && !f.Dead && f.Body != null) found[i] = LowVerifier.Check(f, m); });
             int n = 0;
             foreach (var problem in found) if (problem != null && n++ < 60) output.ValidationProblems.Add("invalid low code (back end): " + problem);
             if (output.ValidationProblems.Count > 0) return output;
@@ -192,7 +197,8 @@ internal sealed class LowTranslation
             var f = m.Functions[i];
             if (f.IsImport) return;
             var wf = t.Fn(f);
-            if (f.Body != null) LowStructure.Translate(t, f, wf);
+            if (f.Dead) wf.Body.Add(new Instr { Op = Op.Unreachable, Pos = -1 });
+            else if (f.Body != null) LowStructure.Translate(t, f, wf);
             else if (f.ForwardTo != null) Forwarder(wf, t.Fn(f.ForwardTo));
             else wf.Body.Add(new Instr { Op = Op.Unreachable, Pos = -1 });
         }, 1 << 30);

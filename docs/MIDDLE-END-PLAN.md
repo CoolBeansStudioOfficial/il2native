@@ -801,6 +801,39 @@ is opened a second time only to be specialised for its own lowering.
   `f449`, so each such pass is linear in the module and its serial part only merges. A pass that cannot meet that
   (the inliner's rounds, frame slots reading callees' bodies) is redesigned to run per function on frozen callee
   summaries, or removed with the **numbers** gate showing what it was worth.
+- **As written (code-first, build only; not yet tested).** The classification of every step is the table at the head of
+  `IL/Lower/LowPasses.cs`.
+  - Dead functions: `LowModule.MarkDead` right after the join (the back end's rule: exports and table roots, through calls,
+    function constants and forwarders; the runtime's functions and the destructions are roots too, as a pass may call them
+    later). A dead function is skipped by every optimising pass (float stores still run on it: SPEC 8); the back end marks
+    again on the final bodies and translates a still-dead function as a trap (its encoder dropped it already). Dead
+    functions no longer count as callers (inlining's one-caller rule, sharing's `Pays`) nor merge targets.
+  - Per-function steps run in groups, one trip through the pool each (`Group`): simplify and empty cleanups; count pairs;
+    loop loads, static loads and count pairs again; const branches, init and null checks, small blocks, init and null
+    checks again; same base loads; count constants and if convert. The live list is one list, made again only after a step
+    that forwards or adds bodies.
+  - Summaries: `Graph.Scans` keeps each body's scan (throws itself, whom it calls) on the function (`LowFunction.CallScan`),
+    made again only for a body changed since (`Graph.Touch` by the steps that report what they changed; `TouchAll` after the
+    groups); `MayThrow` and `CallCounts` propagate from the scans. `Fresh`: each body's local fact once, in parallel; the
+    fixpoint reads no body (same iteration as before). `NoReturn`: rounds over a frozen set, cuts per body in parallel, the
+    next round only the callers of what was found. Count fast paths: the rewrite per body in parallel.
+  - Whole module: merge identical bodies keeps one symbol table and each body's hash over its rounds (made again only for
+    the bodies a round's forwarding changed). Share constants walks each body once per run (its key with the callees'
+    groups left out, and the callees in order); a refinement round's hash adds the callees' groups to it, reading no body;
+    the call rewrite is per body in parallel. The slots' fixpoint and the shared bodies stay serial.
+  - The inliner's rounds and frame slots: decisions in parallel on the round's start; the rewrite by levels of the call graph's
+    components, callees first (`Graph.Levels`, `Inliner.ByLevels`): a level's functions on every core, a recursion's
+    functions one after the other in list order after them. Inline scopes made on a worker are the function's own (negative)
+    and made the module's after the level, in list order (`LowModule.WithLocalScopes`, `ResolveScopes`).
+  - Back end: final tidy and locals final one trip; the code section's bodies encoded on every core into their own buffers,
+    written in index order.
+  - Still serial: leaf releases (its memo reads destruction bodies other functions change), share constants' slots and
+    shared bodies, the forwarders, the merges' grouping, the back end's frames, memory size, live set, indices, types and
+    debug sections. Not done: per-worker scratch inside the passes (work lists, dominators shared by the verifier), a key
+    cached across the two merges and the two sharing runs (it needs a body version every pass keeps).
+  - May change the module (for **numbers** and `bytes-save`): an inlined or promoted callee is always the copy as its round
+    leaves it (before, only when it came earlier in the list); `NoReturn`'s cuts as one set per round; the inline scopes'
+    numbers; dead functions not optimised and not counted.
 
 ### Phase D: the compiler itself (R5; about 2.5 s to 1.5 s, `hello` 1.4 s to 0.5 s)
 

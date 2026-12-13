@@ -14,20 +14,28 @@ namespace Il2Native.IL.Opt;
 public static class Forwards
 {
     /// <summary>Every call of a forwarder names the function at the end of its chain of forwarders.</summary>
-    public static void ResolveForwards(LowModule m)
+    public static void ResolveForwards(LowModule m) => ResolveForwards(m, null);
+
+    /// <summary>As above; the functions whose bodies changed go into <paramref name="changed"/> (their scans let go, Graph.Touch).</summary>
+    static void ResolveForwards(LowModule m, List<LowFunction>? changed)
     {
-        foreach (var f in m.Functions) if (f.Body != null) ResolveForwards(f.Body);
+        foreach (var f in m.Functions)
+            if (f.Body != null && ResolveForwards(f.Body)) { Graph.Touch(f); changed?.Add(f); }
     }
 
-    public static void ResolveForwards(Body body)
+    /// <summary>Returns whether a call changed.</summary>
+    public static bool ResolveForwards(Body body)
     {
+        bool any = false;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
                 if (n.Op == Opc.Call && n.X is LowFunction { ForwardTo: not null } g)
                 {
                     for (int guard = 0; g.ForwardTo != null && guard < 64; guard++) g = g.ForwardTo;
                     n.X = g;
+                    any = true;
                 }
+        return any;
     }
 
     static void Forward(LowFunction f, LowFunction to)
@@ -44,7 +52,7 @@ public static class Forwards
         int n = 0;
         foreach (var f in m.Functions)
         {
-            if (f.IsImport || f.Body == null || f.ForwardTo != null || f.FrameName != null || f.Exports.Count > 0 || f.InTable || f.TableRoot) continue;
+            if (f.IsImport || f.Body == null || f.ForwardTo != null || f.Dead || f.FrameName != null || f.Exports.Count > 0 || f.InTable || f.TableRoot) continue;
             if (PureForwardTarget(f) is { } g) { Forward(f, g); n++; }
         }
         return n;
@@ -105,24 +113,35 @@ public static class Forwards
     public static int MergeIdenticalBodies(LowModule m)
     {
         int total = 0;
+        // (one table of symbols for every round, so that a key made in an earlier round is the key of an unchanged body; a
+        // body's hash made once, then again only when a round's forwarding changed its calls or its frame flag changed:
+        // a merge forwards a function and names no callee differently but through the calls it resolves)
+        var symbols = new BodyKey.Symbols();
+        var hashOf = new Dictionary<LowFunction, ((ulong, ulong) h, bool framed)>();
         for (int round = 0; round < 4; round++)
         {
             var may = Graph.MayThrow(m);
-            var symbols = new BodyKey.Symbols();
             var seen = new Dictionary<(ulong, ulong), List<(LowFunction fn, List<long>? key)>>();
             int merged = 0;
-            // (the keys' hashes first, on every core: a merge in this round forwards a function, and names no callee
-            // differently (a callee is named by its creation order), so no later key changes)
-            var cands = m.Functions.Where(f => !(f.IsImport || f.Body == null || f.ForwardTo != null || f.Exports.Count > 0 || f.InTable)).ToList();
+            var cands = new List<LowFunction>(m.Functions.Count);
+            foreach (var f in m.Functions) if (!(f.IsImport || f.Body == null || f.ForwardTo != null || f.Dead || f.Exports.Count > 0 || f.InTable)) cands.Add(f);
+            var framed = new bool[cands.Count];
             var hashes = new (ulong, ulong)[cands.Count];
-            BodyKey.Each(cands.Count, i => hashes[i] = BodyKey.Hash(cands[i], cands[i].FrameName != null && may.Contains(cands[i]), symbols));
+            var todo = new List<int>();
+            for (int i = 0; i < cands.Count; i++)
+            {
+                framed[i] = cands[i].FrameName != null && may.Contains(cands[i]);
+                if (hashOf.TryGetValue(cands[i], out var c) && c.framed == framed[i]) hashes[i] = c.h; else todo.Add(i);
+            }
+            // (the keys' hashes on every core)
+            BodyKey.Each(todo.Count, k => { int i = todo[k]; hashes[i] = BodyKey.Hash(cands[i], framed[i], symbols); });
+            foreach (int i in todo) hashOf[cands[i]] = (hashes[i], framed[i]);
             for (int fi = 0; fi < cands.Count; fi++)
             {
                 var f = cands[fi];
-                bool framed = f.FrameName != null && may.Contains(f);
                 var h = hashes[fi];
                 if (!seen.TryGetValue(h, out var bucket)) { seen[h] = [(f, null)]; continue; }
-                var key = BodyKey.Stream(f, framed, symbols);
+                var key = BodyKey.Stream(f, framed[fi], symbols);
                 LowFunction? other = null;
                 for (int i = 0; i < bucket.Count; i++)
                 {
@@ -135,7 +154,9 @@ public static class Forwards
             }
             total += merged;
             if (merged == 0) break;
-            ResolveForwards(m);
+            var changed = new List<LowFunction>();
+            ResolveForwards(m, changed);
+            foreach (var f in changed) hashOf.Remove(f);
         }
         return total;
     }

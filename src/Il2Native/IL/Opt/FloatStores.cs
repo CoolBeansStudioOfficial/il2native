@@ -20,11 +20,47 @@ public static class FloatStores
     public static void Run(LowModule m)
     {
         if (m.Canon is not { } canon) return;
-        foreach (var f in m.Functions.ToArray())
-        {
-            if (f.IsImport || f.ForwardTo != null || f.Body == null || f.Name.StartsWith("rt.canon_", StringComparison.Ordinal)) continue;
-            Run(f.Body, d => { var g = canon(d); g.Builder?.Finish(); return g; });
-        }
+        // (every body, dead ones too: it is the program's meaning. Which helpers the bodies call is read first, on every core;
+        // the helpers are made in the order the bodies in list order first ask for them, as a loop would; then each body is
+        // rewritten alone, on every core, naming them)
+        var fns = new List<LowFunction>(m.Functions.Count);
+        foreach (var f in m.Functions)
+            if (!(f.IsImport || f.ForwardTo != null || f.Body == null || f.Name.StartsWith("rt.canon_", StringComparison.Ordinal))) fns.Add(f);
+        var needs = new int[fns.Count];
+        BodyKey.Each(fns.Count, i => needs[i] = Needs(fns[i].Body!));
+        LowFunction? c64 = null, c32 = null;
+        foreach (int n in needs)
+            for (int k = 0; k < 2 && n != 0; k++)
+            {
+                // (the first of a body's stores asks first: its kind is in the low bits' order of first ask)
+                int d = k == 0 ? n & 3 : n >> 2 & 3;
+                if (d == 1 && c64 == null) { c64 = canon(true); c64.Builder?.Finish(); }
+                if (d == 2 && c32 == null) { c32 = canon(false); c32.Builder?.Finish(); }
+            }
+        BodyKey.Each(fns.Count, i => { if (needs[i] != 0) Run(fns[i].Body!, d => (d ? c64 : c32)!); });
+    }
+
+    /// <summary>The helpers a body's stores outside loops call, in the order it first asks for them: the low two bits the
+    /// first (1: the double's, 2: the float's), the next two the second; 0 none. A body with a store in a loop only is 3 in
+    /// the low bits (rewritten, no helper).</summary>
+    static int Needs(Body body)
+    {
+        HashSet<Block>? inLoop = null;
+        int first = 0, second = 0;
+        bool any = false;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+            {
+                if (n.Op != Opc.Lo || n.L is not (LOp.F64Store or LOp.F32Store)) continue;
+                var v = n.A[1];
+                if (v.Op == Opc.Const || v is { Op: Opc.Lo, L: LOp.F64Load or LOp.F32Load }) continue;
+                any = true;
+                inLoop ??= Graph.LoopBlocks(body);
+                if (inLoop.Contains(b)) continue;
+                int d = n.L == LOp.F64Store ? 1 : 2;
+                if (first == 0) first = d; else if (second == 0 && d != first) second = d;
+            }
+        return first != 0 ? first | second << 2 : any ? 3 : 0;
     }
 
     static readonly double s_nan64 = BitConverter.Int64BitsToDouble(unchecked((long)0xFFF8000000000000UL));

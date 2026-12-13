@@ -64,18 +64,36 @@ public static class ShareConstants
     {
         // (a stub an earlier run made is no candidate: its calls went to the shared body, and a group of stubs would only
         // be stubs of stubs)
-        var live = m.Functions.Where(f => f.Body != null && f.ForwardTo == null && !f.IsImport && !IsStub(f)).ToList();
-        var cls = new Dictionary<LowFunction, int>();
+        var live = new List<LowFunction>(m.Functions.Count);
+        foreach (var f in m.Functions) if (f.Body != null && f.ForwardTo == null && !f.IsImport && !f.Dead && !IsStub(f)) live.Add(f);
+        var cls = new Dictionary<LowFunction, int>(live.Count);
         foreach (var f in live) cls[f] = 0;
+        // (each body walked once, on every core: the hash of its key with every call of a member written as the mark alone,
+        // and the members it calls in the key's order; a round's hash is that hash with the callees' groups added, so the
+        // rounds read no body. Equal keys give equal hashes, as before; the members of a group are compared key by key below)
+        var fixedHash = new (ulong, ulong)[live.Count];
+        var callees = new LowFunction[live.Count][];
+        var zero = cls;
+        BodyKey.Each(live.Count, i =>
+        {
+            List<LowFunction>? cs = null;
+            fixedHash[i] = Hash(live[i], zero, mayThrow, m.PosShown, lend, symbols, g => (cs ??= []).Add(g));
+            callees[i] = cs == null ? [] : [.. cs];
+        });
         int count = 1;
         for (int round = 0; round < 12; round++)
         {
-            var keys = new Dictionary<(ulong, ulong), int>();
-            var next = new Dictionary<LowFunction, int>();
+            var keys = new Dictionary<(ulong, ulong), int>(live.Count);
+            var next = new Dictionary<LowFunction, int>(live.Count);
             // (the hashes on every core, then numbered in order: lld's ICF rounds)
             var hashes = new (ulong, ulong)[live.Count];
             var prev = cls;
-            BodyKey.Each(live.Count, i => hashes[i] = Hash(live[i], prev, mayThrow, m.PosShown, lend, symbols));
+            BodyKey.Each(live.Count, i =>
+            {
+                var (a, b) = fixedHash[i];
+                foreach (var g in callees[i]) Mix(ref a, ref b, prev[g]);
+                hashes[i] = (a, b);
+            });
             for (int i = 0; i < live.Count; i++)
             {
                 var f = live[i];
@@ -109,15 +127,17 @@ public static class ShareConstants
     static bool IsStub(LowFunction f) => f.Body!.Blocks.Count == 1 && f.Body.Blocks[0].Code is var code && code.Count >= 2
         && code[^2] is { Op: Opc.Call, X: LowFunction { Name: var n } } && n.StartsWith("shared ", StringComparison.Ordinal) && code.Take(code.Count - 2).All(x => x.Op == Opc.Const);
 
-    static (ulong, ulong) Hash(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols)
+    static (ulong, ulong) Hash(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, Action<LowFunction>? callee = null)
     {
         ulong a = 14695981039346656037UL, b = 0x9E3779B97F4A7C15UL;
-        Key(f, cls, mayThrow, posShown, lend, symbols, v =>
-        {
-            a = (a ^ (ulong)v) * 1099511628211UL;
-            b = (b + (ulong)v) * 0xC2B2AE3D27D4EB4FUL; b ^= b >> 29;
-        });
+        Key(f, cls, mayThrow, posShown, lend, symbols, v => Mix(ref a, ref b, v), callee);
         return (a, b);
+    }
+
+    static void Mix(ref ulong a, ref ulong b, long v)
+    {
+        a = (a ^ (ulong)v) * 1099511628211UL;
+        b = (b + (ulong)v) * 0xC2B2AE3D27D4EB4FUL; b ^= b >> 29;
     }
 
     static List<long> Stream(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols)
@@ -133,7 +153,8 @@ public static class ShareConstants
     /// another function of the same signature at a place (through the table, the callee's index a hidden parameter), and
     /// may read at offsets that differ (a thread static's place in the thread's block: the offset a hidden parameter
     /// added to the address).</summary>
-    static void Key(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, Action<long> o)
+    /// <summary>(callee: each call of a member writes its mark only and hands the member to callee, in the key's order.)</summary>
+    static void Key(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, Action<long> o, Action<LowFunction>? callee = null)
     {
         var body = f.Body!;
         o(-1); foreach (var p in f.Sig.Params) o((long)p);
@@ -185,7 +206,7 @@ public static class ShareConstants
                     o(-15); foreach (var p in g.Sig.Params) o((long)p); o(-16); foreach (var r in g.Sig.Results) o((long)r);
                     break;
                 case LowFunction g when n.Op == Opc.Call:
-                    if (cls.TryGetValue(g, out int c)) { o(-17); o(c); } else { o(-18); o(symbols.Of(g)); }
+                    if (cls.TryGetValue(g, out int c)) { o(-17); if (callee != null) callee(g); else o(c); } else { o(-18); o(symbols.Of(g)); }
                     break;
                 default: o(symbols.Of(n.X)); break;
             }
@@ -294,17 +315,26 @@ public static class ShareConstants
         // every other direct call of a member: its values and the shared body
         var stubsOf = new HashSet<LowFunction>(all.Where(p => !p.Dead).SelectMany(p => p.Members));
         var sharedNow = new HashSet<LowFunction>(all.Where(p => !p.Dead).Select(p => p.Shared!));
+        // (each body alone, on every core: it reads the plans, settled above, and changes only itself)
+        var callers = new List<LowFunction>(m.Functions.Count);
         foreach (var f in m.Functions)
+            if (f.Body != null && f.ForwardTo == null && !f.Dead && !stubsOf.Contains(f) && !sharedNow.Contains(f)) callers.Add(f);
+        var rewrote = new bool[callers.Count];
+        BodyKey.Each(callers.Count, k =>
         {
-            if (f.Body == null || f.ForwardTo != null || stubsOf.Contains(f) || sharedNow.Contains(f)) continue;
-            foreach (var b in f.Body.Blocks)
+            var f = callers[k];
+            foreach (var b in f.Body!.Blocks)
                 for (int i = 0; i < b.Code.Count; i++)
                 {
                     var n = b.Code[i];
                     if (n.Op == Opc.Call && n.X is LowFunction g && plans.TryGetValue(g, out var pl) && !pl.Dead && !pl.Lend)
+                    {
                         i += CallShared(f.Body, n, pl, pl.Columns.Select(col => col[pl.Index[g]]).ToList());
+                        rewrote[k] = true;
+                    }
                 }
-        }
+        });
+        for (int k = 0; k < callers.Count; k++) if (rewrote[k]) Graph.Touch(callers[k]);
         // the members: stubs that pass their own values (their identity stays, for the table and the exports), no frame
         int stubs = 0;
         foreach (var pl in all)

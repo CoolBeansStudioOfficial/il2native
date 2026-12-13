@@ -19,20 +19,57 @@ public static class NoReturn
 {
     public static void Run(LowModule m)
     {
+        // (rounds over a set frozen for the round: each body cut by the calls of the functions found so far and looked at for
+        // a return, alone, on every core; the new ones joined in list order; the next round only their callers, which are
+        // the bodies a larger set can change. So the result does not depend on the order the bodies are looked at.)
+        var fns = Graph.Scans(m);
+        var index = new Dictionary<LowFunction, int>(fns.Count);
+        for (int i = 0; i < fns.Count; i++) index[fns[i]] = i;
+        bool Open(LowFunction f) => !f.IsImport && f.ForwardTo == null && f.Body != null && !f.Dead;
+        // (each function's callers, from the scans: a superset once cuts took calls out)
+        var callers = new List<int>?[fns.Count];
+        for (int i = 0; i < fns.Count; i++)
+            if (Open(fns[i]))
+                foreach (var g in fns[i].CallScan!.Calls)
+                    if (index.TryGetValue(g, out int k) && (callers[k] ??= []) is var l && (l.Count == 0 || l[^1] != i)) l.Add(i);
         var never = new HashSet<LowFunction>();
-        for (bool changed = true; changed;)
+        var work = new List<int>();
+        for (int i = 0; i < fns.Count; i++) if (Open(fns[i])) work.Add(i);
+        var touched = new bool[fns.Count];
+        while (work.Count > 0)
         {
-            changed = false;
-            foreach (var f in m.Functions)
+            var none = new bool[work.Count];
+            var cut = new bool[work.Count];
+            var round = work;
+            BodyKey.Each(round.Count, k =>
             {
-                if (f.IsImport || f.ForwardTo != null || f.Body == null || never.Contains(f)) continue;
-                if (never.Count > 0 && Cut(f.Body, never)) LowBuilder.Prune(f.Body);
-                if (!Returns(f.Body)) { never.Add(f); changed = true; }
+                var body = fns[round[k]].Body!;
+                if (never.Count > 0 && Cut(body, never)) { LowBuilder.Prune(body); cut[k] = true; }
+                none[k] = !Returns(body);
+            });
+            var found = new List<int>();
+            for (int k = 0; k < round.Count; k++)
+            {
+                if (cut[k]) touched[round[k]] = true;
+                if (none[k] && never.Add(fns[round[k]])) found.Add(round[k]);
             }
+            var next = new SortedSet<int>();
+            foreach (int g in found)
+                if (callers[g] is { } cs) foreach (int c in cs) if (!never.Contains(fns[c])) next.Add(c);
+            work = [.. next];
         }
         // (the functions found last: their callers that were looked at before them)
-        foreach (var f in m.Functions)
-            if (!f.IsImport && f.ForwardTo == null && f.Body != null && Cut(f.Body, never)) { LowBuilder.Prune(f.Body); Graph.Simplify(f.Body); }
+        var last = new SortedSet<int>();
+        foreach (var g in never) if (callers[index[g]] is { } cs) foreach (int c in cs) last.Add(c);
+        var final = new List<int>(last);
+        var did = new bool[final.Count];
+        BodyKey.Each(final.Count, k =>
+        {
+            var body = fns[final[k]].Body!;
+            if (Cut(body, never)) { LowBuilder.Prune(body); Graph.Simplify(body); did[k] = true; }
+        });
+        for (int k = 0; k < final.Count; k++) if (did[k]) touched[final[k]] = true;
+        for (int i = 0; i < fns.Count; i++) if (touched[i]) Graph.Touch(fns[i]);
     }
 
     static bool Returns(Body body)

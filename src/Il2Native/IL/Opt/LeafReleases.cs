@@ -45,7 +45,7 @@ public static class LeafReleases
         var st = new State { M = m };
         foreach (var f in m.Functions.ToList())
         {
-            if (f.Body == null || f.ForwardTo != null) continue;
+            if (f.Body == null || f.ForwardTo != null || f.Dead) continue;
             List<Node>? sites = null;
             foreach (var b in f.Body.Blocks)
                 foreach (var n in b.Code)

@@ -62,40 +62,54 @@ public static class RcFastPaths
         return found;
     }
 
-    public static void Run(LowModule m, bool threads)
+    /// <summary>Returns the functions it changed.</summary>
+    public static HashSet<LowFunction> Run(LowModule m, bool threads)
     {
-        if (s_off || threads && s_noPlain) return;
+        var changed = new HashSet<LowFunction>();
+        if (s_off || threads && s_noPlain) return changed;
         // (with threads, the counts of objects no other thread can reach, rt.retain_plain and rt.release_plain: the same
         // plain word as rt.retain's and rt.release's without threads, and the same answer for each count it handles here;
         // the shared counts, atomic, stay calls)
         var retain = m.Functions.FirstOrDefault(f => f.Name == (threads ? "rt.retain_plain" : "rt.retain") && f.Body != null);
         var release = m.Functions.FirstOrDefault(f => f.Name == (threads ? "rt.release_plain" : "rt.release") && f.Body != null);
-        if (retain == null || release == null) return;
+        if (retain == null || release == null) return changed;
         // (what rt.release calls for the last reference, when it is that shape: its count word set to 0, then this)
         LowFunction? destroy = s_loopsOnly ? threads ? DestroyOfPlain(release) : DestroyOf(release) : null;
         var hot = s_loopsOnly ? null : Inliner.CalledFromLoops(m, s_depth);
+        // (the summary above is the module's; each body is then rewritten alone, on every core: it reads of the others only
+        // retain's and release's identity and the destruction found above)
+        var fns = new List<LowFunction>();
         foreach (var f in m.Functions)
         {
-            if (f.Body == null || f.ForwardTo != null || f == retain || f == release) continue;
+            if (f.Body == null || f.ForwardTo != null || f.Dead || f == retain || f == release) continue;
             if (!s_loopsOnly && (!hot!.Contains(f) || Inliner.Size(f.Body) > s_maxBody || f.Name.StartsWith("rt.", StringComparison.Ordinal) || Inliner.RuntimeNamed(f.Name, "Il2Native.Runtime.")
                 || !s_destroys && f.Name.StartsWith("destroy ", StringComparison.Ordinal))) continue;
+            fns.Add(f);
+        }
+        var did = new bool[fns.Count];
+        BodyKey.Each(fns.Count, i =>
+        {
+            var f = fns[i];
             List<Node>? sites = null;
-            foreach (var b in f.Body.Blocks)
+            foreach (var b in f.Body!.Blocks)
                 foreach (var n in b.Code)
                     if (n.Op == Opc.Call && (n.X == retain || n.X == release)) (sites ??= []).Add(n);
-            if (sites == null) continue;
+            if (sites == null) return;
             if (s_loopsOnly)
             {
                 var loops = Graph.LoopBlocks(f.Body);
                 sites.RemoveAll(n => !loops.Contains(n.Block));
-                if (sites.Count == 0) continue;
+                if (sites.Count == 0) return;
             }
             var repl = new Dictionary<Node, Node>();
             foreach (var n in sites) Expand(f.Body, n, n.X == retain, destroy, threads, repl);
             Graph.ReplaceUses(f.Body, repl);
-            if (s_debug) Console.Error.WriteLine($"rc fast {sites.Count} {f.Name}");
             Graph.Simplify(f.Body);
-        }
+            did[i] = true;
+        });
+        for (int i = 0; i < fns.Count; i++)
+            if (did[i]) { changed.Add(fns[i]); if (s_debug) Console.Error.WriteLine($"rc fast {fns[i].Name}"); }
+        return changed;
     }
 
     /// <summary>One count written out: the object p, when it is one and its count is above the fast path's bound, the

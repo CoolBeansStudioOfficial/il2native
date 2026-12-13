@@ -552,33 +552,21 @@ public static class Graph
     /// host may throw), or call one that can (a forwarder: its target).</summary>
     public static HashSet<LowFunction> MayThrow(LowModule m)
     {
+        // (the bodies' own facts kept on the functions (Scan), read again only for the bodies changed since (Touch); the
+        // propagation over the callers, linear, each time: a fact may also go away when a body changes)
+        var fns = Scans(m);
         var may = new HashSet<LowFunction>();
-        var callers = new Dictionary<LowFunction, List<LowFunction>>();
+        var callers = new Dictionary<LowFunction, List<LowFunction>>(fns.Count);
         var work = new Stack<LowFunction>();
         void Edge(LowFunction callee, LowFunction caller) { if (!callers.TryGetValue(callee, out var l)) callers[callee] = l = []; l.Add(caller); }
-        // (each body read on its own, on every core: whether it throws itself and whom it calls, in its order; the edges are
-        // then added in the functions' order, as one loop over the bodies would)
-        var fns = m.Functions;
-        var throws = new bool[fns.Count];
-        var calls = new List<LowFunction>?[fns.Count];
-        BodyKey.Each(fns.Count, i =>
-        {
-            var f = fns[i];
-            bool t = f.IsImport;
-            List<LowFunction>? cs = null;
-            if (f.Body != null)
-                foreach (var b in f.Body.Blocks)
-                    foreach (var n in b.Code)
-                        if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) t = true;
-                        else if (n.Op == Opc.Call && n.X is LowFunction g) (cs ??= []).Add(g);
-            throws[i] = t; calls[i] = cs;
-        });
         for (int i = 0; i < fns.Count; i++)
         {
             var f = fns[i];
-            if (calls[i] is { } cs) foreach (var g in cs) Edge(g, f);
+            if (f.Dead) continue;
+            var s = f.CallScan!;
+            foreach (var g in s.Calls) Edge(g, f);
             if (f.ForwardTo != null) Edge(f.ForwardTo, f);
-            if (throws[i] && may.Add(f)) work.Push(f);
+            if (s.Throws && may.Add(f)) work.Push(f);
         }
         while (work.Count > 0)
             if (callers.TryGetValue(work.Pop(), out var cs))
@@ -589,13 +577,110 @@ public static class Graph
     /// <summary>How many calls name each function.</summary>
     public static Dictionary<LowFunction, int> CallCounts(LowModule m)
     {
-        var calls = new Dictionary<LowFunction, int>();
-        foreach (var f in m.Functions)
-            if (f.Body != null)
-                foreach (var b in f.Body.Blocks)
-                    foreach (var n in b.Code)
-                        if (n.Op == Opc.Call && n.X is LowFunction g) calls[g] = calls.GetValueOrDefault(g) + 1;
+        var fns = Scans(m);
+        var calls = new Dictionary<LowFunction, int>(fns.Count);
+        foreach (var f in fns)
+            if (!f.Dead)
+                foreach (var g in f.CallScan!.Calls) calls[g] = calls.GetValueOrDefault(g) + 1;
         return calls;
+    }
+
+    static readonly LowFunction[] s_noCalls = [];
+
+    /// <summary>The module's functions, each but the dead with its scan (LowFunction.CallScan) made for its body as it is now: the ones
+    /// missing or made of another body read on every core, each body on its own.</summary>
+    public static List<LowFunction> Scans(LowModule m)
+    {
+        var fns = m.Functions;
+        List<int>? stale = null;
+        for (int i = 0; i < fns.Count; i++)
+            if (!fns[i].Dead && (fns[i].CallScan is not { } s || s.Body != fns[i].Body)) (stale ??= []).Add(i);
+        if (stale != null) BodyKey.Each(stale.Count, k => { var f = fns[stale[k]]; f.CallScan = Scan(f); });
+        return fns;
+    }
+
+    /// <summary>One body's scan: whether it throws itself and whom it calls, in its order.</summary>
+    public static LowCallScan Scan(LowFunction f)
+    {
+        bool t = f.IsImport;
+        if (f.Body == null) return new LowCallScan(null, t, s_noCalls);
+        int count = 0;
+        foreach (var b in f.Body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) t = true;
+                else if (n.Op == Opc.Call && n.X is LowFunction) count++;
+        if (count == 0) return new LowCallScan(f.Body, t, s_noCalls);
+        var calls = new LowFunction[count];
+        int k = 0;
+        foreach (var b in f.Body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.Call && n.X is LowFunction g) calls[k++] = g;
+        return new LowCallScan(f.Body, t, calls);
+    }
+
+    /// <summary>A body changed in place: its scan is made again when next asked.</summary>
+    public static void Touch(LowFunction f) => f.CallScan = null;
+    public static void Touch(IEnumerable<LowFunction> fs) { foreach (var f in fs) f.CallScan = null; }
+    public static void TouchAll(LowModule m) { foreach (var f in m.Functions) f.CallScan = null; }
+
+    /// <summary>A schedule for a pass that reads its callees' bodies as the pass leaves them (the inliner's rounds, the frames'
+    /// promotion): the functions by levels of the call graph's components, callees first. Every function of a level has every
+    /// callee it depends on in an earlier level, so the level's functions run on every core and none reads a body being
+    /// changed; a component of several functions (a recursion) is one unit, its functions in list order on one thread.
+    /// Levels and units are in list order, so the schedule does not depend on the workers. deps(i): the indices i depends on.</summary>
+    public static List<List<int[]>> Levels(int count, Func<int, IEnumerable<int>> deps)
+    {
+        // (Tarjan's components, iteratively: the call graph is deep; a component is found after every component it reaches)
+        var index = new int[count]; var low = new int[count]; var comp = new int[count];
+        Array.Fill(index, -1);
+        var stack = new Stack<int>(); var onStack = new bool[count];
+        var comps = new List<List<int>>();
+        int next = 0;
+        var frames = new Stack<(int v, IEnumerator<int> e)>();
+        for (int r = 0; r < count; r++)
+        {
+            if (index[r] >= 0) continue;
+            index[r] = low[r] = next++; stack.Push(r); onStack[r] = true;
+            frames.Push((r, deps(r).GetEnumerator()));
+            while (frames.Count > 0)
+            {
+                var (v, e) = frames.Peek();
+                if (e.MoveNext())
+                {
+                    int w = e.Current;
+                    if (w == v) continue;
+                    if (index[w] < 0) { index[w] = low[w] = next++; stack.Push(w); onStack[w] = true; frames.Push((w, deps(w).GetEnumerator())); }
+                    else if (onStack[w]) low[v] = Math.Min(low[v], index[w]);
+                    continue;
+                }
+                frames.Pop();
+                if (frames.Count > 0) { int u = frames.Peek().v; low[u] = Math.Min(low[u], low[v]); }
+                if (low[v] != index[v]) continue;
+                var c = new List<int>();
+                int x;
+                do { x = stack.Pop(); onStack[x] = false; comp[x] = comps.Count; c.Add(x); } while (x != v);
+                comps.Add(c);
+            }
+        }
+        // (a component's level: one above the highest of the components it depends on; components come out callees first)
+        var level = new int[comps.Count];
+        int top = 0;
+        for (int c = 0; c < comps.Count; c++)
+        {
+            int l = 0;
+            foreach (int v in comps[c])
+                foreach (int w in deps(v))
+                    if (comp[w] != c) l = Math.Max(l, level[comp[w]] + 1);
+            level[c] = l; top = Math.Max(top, l);
+        }
+        var levels = new List<List<int[]>>(top + 1);
+        for (int l = 0; l <= top; l++) levels.Add([]);
+        // (units in list order of their first function, a unit's functions in list order)
+        var units = new int[comps.Count][];
+        for (int c = 0; c < comps.Count; c++) { var u = comps[c].ToArray(); Array.Sort(u); units[c] = u; }
+        var byFirst = Enumerable.Range(0, comps.Count).OrderBy(c => units[c][0]).ToArray();
+        foreach (int c in byFirst) levels[level[c]].Add(units[c]);
+        return levels;
     }
 
     /// <summary>The blocks inside a loop (a natural loop's).</summary>
@@ -606,7 +691,7 @@ public static class Graph
         var r = new List<LowFunction>?[fns.Count];
         BodyKey.Each(fns.Count, i =>
         {
-            if (fns[i].Body is not { } body) return;
+            if (fns[i].Body is not { } body || fns[i].Dead) return;
             HashSet<Block>? loops = null;
             List<LowFunction>? l = null;
             foreach (var b in body.Blocks)

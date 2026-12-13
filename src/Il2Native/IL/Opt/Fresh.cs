@@ -24,8 +24,11 @@ public static class Fresh
         if (alloc == null) return changed;
         // summaries to a fixpoint (optimistic: start from nothing written, grow; null: may write anything)
         var writes = new Dictionary<LowFunction, HashSet<int>?>();
-        var defined = m.Functions.Where(f => f.Body != null && f.ForwardTo == null && f.Sig.Params.Length > 0 && f.Sig.Params[0] == VK.I32).ToList();
+        var defined = m.Functions.Where(f => f.Body != null && f.ForwardTo == null && !f.Dead && f.Sig.Params.Length > 0 && f.Sig.Params[0] == VK.I32).ToList();
         foreach (var f in defined) writes[f] = [];
+        // (what each body says by itself, read once on every core: the fixpoint below reads no body)
+        var locals = new Local[defined.Count];
+        BodyKey.Each(defined.Count, i => locals[i] = LocalOf(defined[i].Body!));
         HashSet<int>? WritesOf(LowFunction g)
         {
             while (g.ForwardTo != null) g = g.ForwardTo;
@@ -35,18 +38,19 @@ public static class Fresh
         for (int iter = 0; grew && iter < 20; iter++)
         {
             grew = false;
-            foreach (var f in defined)
+            for (int i = 0; i < defined.Count; i++)
             {
+                var f = defined[i];
                 var cur = writes[f];
                 if (cur == null) continue;
-                var w = Summary(f.Body!, WritesOf);
+                var w = Summary(locals[i], WritesOf);
                 if (w == null) { writes[f] = null; grew = true; }
                 else if (!w.IsSubsetOf(cur)) { cur.UnionWith(w); grew = true; }
             }
         }
         if (grew) return changed; // (no fixpoint: leave everything as it is)
         // (the summaries are final: each body is rewritten from them alone, on every core)
-        var bodies = m.Functions.Where(f => f.Body != null && f.ForwardTo == null).ToList();
+        var bodies = m.Functions.Where(f => f.Body != null && f.ForwardTo == null && !f.Dead).ToList();
         var did = new bool[bodies.Count];
         BodyKey.Each(bodies.Count, i => did[i] = Rewrite(bodies[i].Body!, alloc, WritesOf));
         for (int i = 0; i < bodies.Count; i++) if (did[i]) changed.Add(bodies[i]);
@@ -57,15 +61,35 @@ public static class Fresh
     static bool IsNonNull(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
     static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal));
 
-    /// <summary>The field offsets the body can store through its first parameter; null when it can do anything with it.</summary>
-    static HashSet<int>? Summary(Body body, Func<LowFunction, HashSet<int>?> writesOf)
+    /// <summary>What a body says by itself of its first parameter: the field offsets it stores through it, the functions it
+    /// passes it to first (whose writes it adds), the functions a null check's value of it goes to first (which must have a
+    /// summary), or that it can do anything with it (Bail).</summary>
+    sealed class Local
     {
-        var w = new HashSet<int>();
+        public bool Bail;
+        public readonly HashSet<int> W = [];
+        public readonly List<LowFunction> Calls = [], Checked = [];
+    }
+
+    /// <summary>The field offsets the body can store through its first parameter; null when it can do anything with it.</summary>
+    static HashSet<int>? Summary(Local l, Func<LowFunction, HashSet<int>?> writesOf)
+    {
+        if (l.Bail) return null;
+        foreach (var g in l.Calls) if (writesOf(g) == null) return null;
+        foreach (var g in l.Checked) if (writesOf(g) == null) return null;
+        var w = new HashSet<int>(l.W);
+        foreach (var g in l.Calls) w.UnionWith(writesOf(g)!);
+        return w;
+    }
+
+    static Local LocalOf(Body body)
+    {
+        var l = new Local();
         // the first parameter's values: its argument, the reads of its variable (stored only from the argument), what
         // the null check hands on
         var p = new HashSet<Node> { body.Args[0] };
         foreach (var n in body.Nodes())
-            if (n.Op == Opc.VarSt && n.I == 0 && n.A[0] != body.Args[0]) return null;
+            if (n.Op == Opc.VarSt && n.I == 0 && n.A[0] != body.Args[0]) { l.Bail = true; return l; }
         foreach (var n in body.Nodes()) if (n.Op == Opc.VarLd && n.I == 0) p.Add(n);
         foreach (var b in body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
@@ -74,19 +98,23 @@ public static class Fresh
                     if (!p.Contains(n.A[i])) continue;
                     if (n.Op == Opc.VarSt && n.I == 0) continue;
                     if (n.Op == Opc.Lo && LOps.IsLoad(n.L) && i == 0) continue;
-                    if (n.Op == Opc.Lo && LOps.IsStore(n.L) && i == 0) { for (int k = 0; k < Width(n.L); k++) w.Add((int)n.I + k); continue; }
+                    if (n.Op == Opc.Lo && LOps.IsStore(n.L) && i == 0) { for (int k = 0; k < Width(n.L); k++) l.W.Add((int)n.I + k); continue; }
                     if (n is { Op: Opc.Lo, L: LOp.I32Eqz }) continue;
                     if (IsNonNull(n)) { p.Add(n); continue; }
-                    if (n.Op == Opc.Call && n.X is LowFunction g && i == 0 && writesOf(g) is { } gw) { w.UnionWith(gw); continue; }
-                    return null;
+                    if (n.Op == Opc.Call && n.X is LowFunction g && i == 0) { l.Calls.Add(g); continue; }
+                    l.Bail = true; return l;
                 }
         // (a check's value found after its uses were looked at: they are looked at again)
         foreach (var b in body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
                 for (int i = 0; i < n.A.Length; i++)
-                    if (p.Contains(n.A[i]) && IsNonNull(n.A[i]) && !(n.Op == Opc.Lo && (LOps.IsLoad(n.L) || LOps.IsStore(n.L)) && i == 0 || IsNonNull(n) || n.Op == Opc.Call && i == 0 && n.X is LowFunction g2 && writesOf(g2) != null || n is { Op: Opc.Lo, L: LOp.I32Eqz }))
-                        return null;
-        return w;
+                {
+                    if (!(p.Contains(n.A[i]) && IsNonNull(n.A[i]))) continue;
+                    if (n.Op == Opc.Lo && (LOps.IsLoad(n.L) || LOps.IsStore(n.L)) && i == 0 || IsNonNull(n) || n is { Op: Opc.Lo, L: LOp.I32Eqz }) continue;
+                    if (n.Op == Opc.Call && i == 0 && n.X is LowFunction g2) { l.Checked.Add(g2); continue; }
+                    l.Bail = true; return l;
+                }
+        return l;
     }
 
     static bool Rewrite(Body body, LowFunction alloc, Func<LowFunction, HashSet<int>?> writesOf)

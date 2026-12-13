@@ -270,11 +270,10 @@ internal sealed class WasmModule
             if (validate) Validate("after optimization");
         }
 
-        if (optimize) EachFunction(f => { if (f.ForwardTo == null) Peephole.FinalTidy(f); });
-        Step("final tidy");
-        // (locals that are never live at once share one: Locals.Coalesce)
-        if (optimize) EachFunction(f => { if (f.ForwardTo == null) Locals.Final(f); });
-        Step("locals final");
+        // (the last tidy, then the locals that are never live at once share one, Locals.Coalesce: each function's own, so
+        // one trip through the pool for both)
+        if (optimize) EachFunction(f => { if (f.ForwardTo == null) { Peephole.FinalTidy(f); Locals.Final(f); } });
+        Step("final tidy, locals final");
         // (a frame is taken, checked against the stack's end and cleared by one function: Frames.cs)
         if (StackPointer != null && StackLo != null) Frames.Run(this, StackPointer, StackLo);
         Step("frames");
@@ -421,8 +420,15 @@ internal sealed class WasmModule
             var watched = StoreWatch.Words(defined, ins => ins.Ref is IAddress a ? a.Address + (int)ins.Imm : (int)ins.Imm);
             foreach (var f in defined) StoreWatch.Instrument(f, watched);
         }
-        foreach (var f in defined)
+        // (each body encoded alone, on every core, into its own buffer: the indices and types are given above; the buffers
+        // are then written in index order, with each body's lines and inlined calls moved to its place)
+        int TypeIndex(FuncType t) => typeIdx.TryGetValue(t, out var i) ? i : throw new InvalidOperationException("internal: type not in the type section");
+        var encoded = new byte[defined.Count][];
+        var encLines = new List<(int off, int pos)>[defined.Count];
+        var encInlines = new List<(int off, int scope)>?[defined.Count];
+        Il2Native.IL.Ir.Work.Each(defined.Count, k =>
         {
+            var f = defined[k];
             var body = new Writer();
             var runs = new List<(int n, ValType t)>();
             foreach (var l in f.Locals)
@@ -431,22 +437,29 @@ internal sealed class WasmModule
             var bodyLines = new List<(int off, int pos)>();
             List<(int off, int scope)>? bodyInlines = null;
             int lastPos = -1;
-            if (lineOpen) { bodyLines.Add((0, -1)); lineOpen = false; }
             foreach (var ins in f.Body)
             {
-                if (ins.Pos >= 0 && ins.Pos != lastPos) { bodyLines.Add((body.Length, ins.Pos)); lastPos = ins.Pos; lineOpen = true; }
+                if (ins.Pos >= 0 && ins.Pos != lastPos) { bodyLines.Add((body.Length, ins.Pos)); lastPos = ins.Pos; }
                 if (ins.Inl != 0 && ins.Op is Op.Call or Op.CallIndirect or Op.Throw or Op.ThrowRef) (bodyInlines ??= []).Add((body.Length, ins.Inl));
-                try { EncodeInstr(body, ins, TypeOf); } catch (Exception ex) when (ex.Message.StartsWith("internal: type")) { throw new Exception(ex.Message + " (in " + f.Name + WhyLive(f) + ")"); }
+                try { EncodeInstr(body, ins, TypeIndex); } catch (Exception ex) when (ex.Message.StartsWith("internal: type")) { throw new Exception(ex.Message + " (in " + f.Name + WhyLive(f) + ")"); }
             }
             body.Byte(0x0B);
-            if (s_sizes != null) s_sizes.Add((body.Length, f.FrameName ?? f.Name));
-            s_sizesFile?.Add($"{body.Length}\t{f.Name}");
-            if (s_dump != null && (f.FrameName ?? f.Name).Contains(s_dump)) { Console.Error.WriteLine($"== {f.FrameName ?? f.Name} [{f.Name}] ({body.Length} bytes)"); foreach (var ins in f.Body) Console.Error.WriteLine("  " + ins); }
-            code.U32(body.Length);
+            encoded[k] = body.ToArray(); encLines[k] = bodyLines; encInlines[k] = bodyInlines;
+        });
+        for (int k = 0; k < defined.Count; k++)
+        {
+            var f = defined[k];
+            var bytes = encoded[k];
+            if (s_sizes != null) s_sizes.Add((bytes.Length, f.FrameName ?? f.Name));
+            s_sizesFile?.Add($"{bytes.Length}	{f.Name}");
+            if (s_dump != null && (f.FrameName ?? f.Name).Contains(s_dump)) { Console.Error.WriteLine($"== {f.FrameName ?? f.Name} [{f.Name}] ({bytes.Length} bytes)"); foreach (var ins in f.Body) Console.Error.WriteLine("  " + ins); }
+            code.U32(bytes.Length);
             int start = code.Length;
-            foreach (var (off, pos) in bodyLines) relLines.Add(new LineEntry(start + off, pos));
-            if (bodyInlines != null) foreach (var (off, scope) in bodyInlines) relInlines.Add((start + off, scope));
-            code.Bytes(body.ToArray());
+            if (lineOpen) { relLines.Add(new LineEntry(start, -1)); lineOpen = false; }
+            foreach (var (off, pos) in encLines[k]) { relLines.Add(new LineEntry(start + off, pos)); lineOpen = true; }
+            if (encInlines[k] is { } bodyInlines) foreach (var (off, scope) in bodyInlines) relInlines.Add((start + off, scope));
+            code.Bytes(bytes);
+            encoded[k] = null!;
         }
         if (s_sizesFile != null) { System.IO.File.WriteAllLines(Environment.GetEnvironmentVariable("IL2NATIVE_SIZES_FILE")!, s_sizesFile.Select(EscapeLoneSurrogates), new System.Text.UTF8Encoding(false)); s_sizesFile.Clear(); }
         if (s_sizes != null)

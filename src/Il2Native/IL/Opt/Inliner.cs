@@ -159,7 +159,6 @@ public static class Inliner
     public static HashSet<LowFunction> Run(LowModule m, HashSet<LowFunction> mayThrow, bool tiny = false, bool fastPaths = false)
     {
         var changed = new HashSet<LowFunction>();
-        s_handlerUses.Clear();
         var callers = Graph.CallCounts(m);
         // (a generic family's members are counted alike, by the most called of them: the rules that look at the
         // number of callers then decide the same for each)
@@ -169,6 +168,19 @@ public static class Inliner
             foreach (var (g, c) in callers) if (g.Family != null) famMax[g.Family] = Math.Max(famMax.GetValueOrDefault(g.Family), c);
             foreach (var g in m.Functions) if (g.Family != null && famMax.TryGetValue(g.Family, out var mc)) callers[g] = mc;
         }
+        // (each callee decided alone, on every core, from the bodies as the round starts: nothing is rewritten before every
+        // decision is made, so no decision depends on the order)
+        var fns = m.Functions;
+        var dec = new int[fns.Count];
+        var fps = new FastPath?[fns.Count];
+        var notes = s_inlineDebug ? new string?[fns.Count] : null;
+        BodyKey.Each(fns.Count, i =>
+        {
+            var g = fns[i];
+            int d = Decide(g, mayThrow, callers, tiny, notes, i);
+            dec[i] = d;
+            if (d == 0 && !g.Dead && tiny && fastPaths && s_fastPath > 0 && callers.GetValueOrDefault(g) >= s_fastPathCallers) fps[i] = FastPathIf(g);
+        });
         var candidates = new HashSet<LowFunction>();
         // (in a loop the call is paid for every time round: a larger body goes in there, and only there)
         var inLoops = new HashSet<LowFunction>();
@@ -176,92 +188,61 @@ public static class Inliner
         // rule for them. The others never were on the stack at a throw, or are marked AggressiveInlining, whose frames
         // .NET leaves out too)
         var framed = new HashSet<LowFunction>();
-        foreach (var g in m.Functions)
-        {
-            if (g.IsImport || g.ForwardTo != null || g.Body == null) continue;
-            // (the null check stays a call here: the back end's NullChecks takes out the ones a dominating check makes
-            // needless and writes out in place those left in code that runs often; inlined here first, it would find none)
-            if (g.Name == "rt.nonnull") continue;
-            // (the free of a known size written where an object dies: at each of its calls, which are only those)
-            if (tiny && RuntimeNamed(g.Name, "Il2Native.Runtime.Rt.FreeFixed(") && InlinableHinted(g)) { candidates.Add(g); continue; }
-            // (a function that does nothing, a lock's in a program without threads: its calls go)
-            if (Empty(g) && g.Exports.Count == 0) { candidates.Add(g); continue; }
-            if (mayThrow.Contains(g) || !Inlinable(g, mayThrow))
-            {
-                // (marked AggressiveInlining: in although it can throw, when it is small; larger in a loop)
-                if (g.InlineHint && InlinableHinted(g))
-                {
-                    int hc = Copy(g);
-                    if (hc <= HintedBody) { candidates.Add(g); continue; }
-                    if (hc <= 2 * s_loopBody) { inLoops.Add(g); continue; }
-                }
-                if (tiny || s_throwBody <= 0 || g.NoInline || !InlinableThrowing(g)) continue;
-                int tc = Copy(g);
-                bool one = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable && !g.TableRoot;
-                if (tc <= s_throwBody || one && Size(g.Body) <= s_throwSingle) { candidates.Add(g); framed.Add(g); }
-                else if (tc <= s_throwLoop) { inLoops.Add(g); framed.Add(g); }
-                continue;
-            }
-            int n = Size(g.Body);
-            bool single = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable;
-            // at many sites only when the copy is about as small as the call (parameter moves, local resets)
-            int copy = Copy(g);
-            // (a function that calls others, inlined into its one caller up to a smaller size: measured on the module)
-            bool leaf = Leaf(g.Body);
-            if (tiny)
-            {
-                int locals = Locals(g.Body);
-                // (the size once the variable traffic is out, as the back end's locals pass made it before this round ran
-                // there: a getter is a load and a return, Hash.Combine a few operations)
-                if (n <= 64) { var cb = Cleaned(g); n = Size(cb); locals = Locals(cb); copy = n + g.Sig.Params.Length + 2 * locals + 2; }
-                if (leaf && n <= 4 && locals == 0 && g.Sig.Params.Length <= 2) candidates.Add(g);
-                // (a leaf the first round found too large for the variable traffic it had then: Hash.Combine)
-                else if (leaf && copy <= s_tinyBody && ProgramCode(g)) { candidates.Add(g); if (s_inlineDebug) Console.Error.WriteLine($"tiny inline {copy} {callers.GetValueOrDefault(g)} {g.Name}"); }
-                // (marked AggressiveInlining, and small now that what it called went into it)
-                else if (g.InlineHint && copy <= HintedBody) candidates.Add(g);
-                else if (leaf && copy <= s_loopBody && StraightLine(g.Body)) inLoops.Add(g);
-                continue;
-            }
-            if (copy <= SmallBody || single && n <= (leaf ? SingleCallerBody : SingleCallerCalling)) candidates.Add(g);
-            // (marked AggressiveInlining: as for one that can throw, above)
-            else if (g.InlineHint && copy <= HintedBody) candidates.Add(g);
-            else if (g.InlineHint && copy <= 2 * s_loopBody) inLoops.Add(g);
-            else if (leaf && copy <= s_loopBody && StraightLine(g.Body)) inLoops.Add(g);
-        }
         // (the second round: a function whose result is ready without a call most of the time, a getter that makes its
         // value once, `_x ?? Make()`: that test goes in, and the call stays for the other case; where it is called from
         // more than a couple of places: a getter used once or twice, at a start, is left a call)
         var fast = new Dictionary<LowFunction, FastPath>();
-        if (tiny && fastPaths && s_fastPath > 0)
-            foreach (var g in m.Functions)
-                if (!candidates.Contains(g) && !inLoops.Contains(g) && callers.GetValueOrDefault(g) >= s_fastPathCallers && FastPathIf(g) is { } fp)
-                {
-                    fast[g] = fp;
-                    if (s_inlineDebug) Console.Error.WriteLine($"fast path {g.Name}");
-                }
-        if (candidates.Count == 0 && inLoops.Count == 0 && fast.Count == 0) return changed;
-        foreach (var f in m.Functions)
+        for (int i = 0; i < fns.Count; i++)
         {
-            if (f.IsImport || f.Body == null || f.ForwardTo != null) continue;
-            var body = f.Body;
-            List<Node>? sites = null;
-            bool anyLoop = false;
-            foreach (var b in body.Blocks)
+            if (notes?[i] is { } note) Console.Error.WriteLine(note);
+            if ((dec[i] & 1) != 0) candidates.Add(fns[i]);
+            if ((dec[i] & 2) != 0) inLoops.Add(fns[i]);
+            if ((dec[i] & 4) != 0) framed.Add(fns[i]);
+            if (fps[i] is { } fp) { fast[fns[i]] = fp; if (s_inlineDebug) Console.Error.WriteLine($"fast path {fns[i].Name}"); }
+        }
+        if (candidates.Count == 0 && inLoops.Count == 0 && fast.Count == 0) return changed;
+        // the call sites of each caller, on every core (a body's own: what is inlined into it changes only it)
+        var fs = new List<LowFunction>(fns.Count);
+        foreach (var f in fns) if (!(f.IsImport || f.Body == null || f.ForwardTo != null || f.Dead)) fs.Add(f);
+        var sites = new List<Node>?[fs.Count];
+        BodyKey.Each(fs.Count, i =>
+        {
+            var f = fs[i];
+            List<Node>? l = null;
+            foreach (var b in f.Body!.Blocks)
                 foreach (var x in b.Code)
-                    if (x.Op == Opc.Call && x.X is LowFunction g && g != f && (candidates.Contains(g) || inLoops.Contains(g) || fast.ContainsKey(g)))
-                    {
-                        (sites ??= []).Add(x);
-                        anyLoop |= !candidates.Contains(g) && inLoops.Contains(g);
-                    }
-            if (sites == null) continue;
+                    if (x.Op == Opc.Call && x.X is LowFunction g && g != f && (candidates.Contains(g) || inLoops.Contains(g) || fast.ContainsKey(g))) (l ??= []).Add(x);
+            sites[i] = l;
+        });
+        var jobs = new List<int>();
+        for (int i = 0; i < fs.Count; i++) if (sites[i] != null) jobs.Add(i);
+        // (a copy is of the callee as this round leaves it: a caller is rewritten after every callee it inlines that is
+        // rewritten too, by levels of the call graph, callees first; Graph.Levels)
+        var job = new Dictionary<LowFunction, int>(jobs.Count);
+        for (int k = 0; k < jobs.Count; k++) job[fs[jobs[k]]] = k;
+        var deps = new List<int>[jobs.Count];
+        for (int k = 0; k < jobs.Count; k++)
+        {
+            var l = new List<int>();
+            foreach (var x in sites[jobs[k]]!) if (job.TryGetValue((LowFunction)x.X!, out int c) && !l.Contains(c)) l.Add(c);
+            deps[k] = l;
+        }
+        var did = ByLevels(m, jobs.Count, i => fs[jobs[i]], Graph.Levels(jobs.Count, k => deps[k]), k =>
+        {
+            var f = fs[jobs[k]];
+            var body = f.Body!;
+            var calls = sites[jobs[k]]!;
+            HandlerUses.Clear();
+            bool anyLoop = false;
+            foreach (var x in calls) anyLoop |= !candidates.Contains((LowFunction)x.X!) && inLoops.Contains((LowFunction)x.X!);
             // (which sites are in a loop, before the first copy splits their blocks)
             var loopBlocks = anyLoop ? Graph.LoopBlocks(body) : null;
-            var inLoop = loopBlocks == null ? null : sites.Where(x => loopBlocks.Contains(x.Block)).ToHashSet();
+            var inLoop = loopBlocks == null ? null : calls.Where(x => loopBlocks.Contains(x.Block)).ToHashSet();
             // (each call's uses take its value at the end, in one pass: a call's operand may be an earlier call, copied
             // as it is into later copies)
             var repl = new Dictionary<Node, Node>();
             bool any = false;
-            foreach (var x in sites)
+            foreach (var x in calls)
             {
                 var g = (LowFunction)x.X!;
                 if (candidates.Contains(g) || inLoops.Contains(g) && inLoop!.Contains(x))
@@ -270,13 +251,93 @@ public static class Inliner
                 }
                 else if (fast.TryGetValue(g, out var fp) && ExpandFastPath(f, x, g, fp, repl)) any = true;
             }
-            s_handlerUses.Remove(body);
-            if (!any) continue;
+            HandlerUses.Clear();
+            if (!any) return false;
             Graph.ReplaceUses(body, repl);
             Tidy(body);
-            changed.Add(f);
-        }
+            return true;
+        });
+        for (int k = 0; k < jobs.Count; k++) if (did[k]) changed.Add(fs[jobs[k]]);
         return changed;
+    }
+
+    /// <summary>One callee's decision for the round (Run): 1 inlined at every call site, 2 in loops only, 4 too: its frame is
+    /// shown where it goes; 0 none. Reads the callee's body and the round's frozen facts only.</summary>
+    static int Decide(LowFunction g, HashSet<LowFunction> mayThrow, Dictionary<LowFunction, int> callers, bool tiny, string?[]? notes, int at)
+    {
+        if (g.IsImport || g.ForwardTo != null || g.Body == null || g.Dead) return 0;
+        // (the null check stays a call here: the back end's NullChecks takes out the ones a dominating check makes
+        // needless and writes out in place those left in code that runs often; inlined here first, it would find none)
+        if (g.Name == "rt.nonnull") return 0;
+        // (the free of a known size written where an object dies: at each of its calls, which are only those)
+        if (tiny && RuntimeNamed(g.Name, "Il2Native.Runtime.Rt.FreeFixed(") && InlinableHinted(g)) return 1;
+        // (a function that does nothing, a lock's in a program without threads: its calls go)
+        if (Empty(g) && g.Exports.Count == 0) return 1;
+        if (mayThrow.Contains(g) || !Inlinable(g, mayThrow))
+        {
+            // (marked AggressiveInlining: in although it can throw, when it is small; larger in a loop)
+            if (g.InlineHint && InlinableHinted(g))
+            {
+                int hc = Copy(g);
+                if (hc <= HintedBody) return 1;
+                if (hc <= 2 * s_loopBody) return 2;
+            }
+            if (tiny || s_throwBody <= 0 || g.NoInline || !InlinableThrowing(g)) return 0;
+            int tc = Copy(g);
+            bool one = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable && !g.TableRoot;
+            if (tc <= s_throwBody || one && Size(g.Body) <= s_throwSingle) return 1 | 4;
+            if (tc <= s_throwLoop) return 2 | 4;
+            return 0;
+        }
+        int n = Size(g.Body);
+        bool single = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable;
+        // at many sites only when the copy is about as small as the call (parameter moves, local resets)
+        int copy = Copy(g);
+        // (a function that calls others, inlined into its one caller up to a smaller size: measured on the module)
+        bool leaf = Leaf(g.Body);
+        if (tiny)
+        {
+            int locals = Locals(g.Body);
+            // (the size once the variable traffic is out, as the back end's locals pass made it before this round ran
+            // there: a getter is a load and a return, Hash.Combine a few operations)
+            if (n <= 64) { var cb = Cleaned(g); n = Size(cb); locals = Locals(cb); copy = n + g.Sig.Params.Length + 2 * locals + 2; }
+            if (leaf && n <= 4 && locals == 0 && g.Sig.Params.Length <= 2) return 1;
+            // (a leaf the first round found too large for the variable traffic it had then: Hash.Combine)
+            if (leaf && copy <= s_tinyBody && ProgramCode(g)) { if (notes != null) notes[at] = $"tiny inline {copy} {callers.GetValueOrDefault(g)} {g.Name}"; return 1; }
+            // (marked AggressiveInlining, and small now that what it called went into it)
+            if (g.InlineHint && copy <= HintedBody) return 1;
+            if (leaf && copy <= s_loopBody && StraightLine(g.Body)) return 2;
+            return 0;
+        }
+        if (copy <= SmallBody || single && n <= (leaf ? SingleCallerBody : SingleCallerCalling)) return 1;
+        // (marked AggressiveInlining: as for one that can throw, above)
+        if (g.InlineHint && copy <= HintedBody) return 1;
+        if (g.InlineHint && copy <= 2 * s_loopBody) return 2;
+        if (leaf && copy <= s_loopBody && StraightLine(g.Body)) return 2;
+        return 0;
+    }
+
+    /// <summary>A pass that reads its callees' bodies as it leaves them (this round's rewrite, FrameSlots), by the schedule of
+    /// Graph.Levels: the units of a level on every core, each function's new inline scopes kept apart and made the module's
+    /// in list order after the level (LowModule.ResolveScopes); a unit of several functions (a recursion) after them, one
+    /// function after the other in list order, on this thread. job(i) returns whether function i changed.</summary>
+    public static bool[] ByLevels(LowModule m, int count, Func<int, LowFunction> fn, List<List<int[]>> levels, Func<int, bool> job)
+    {
+        var did = new bool[count];
+        var logs = new LowModule.ScopeLog?[count];
+        var singles = new List<int>();
+        foreach (var level in levels)
+        {
+            singles.Clear();
+            foreach (var u in level) if (u.Length == 1) singles.Add(u[0]);
+            if (singles.Count > 1) Work.Each(singles.Count, k => { int i = singles[k]; logs[i] = LowModule.WithLocalScopes(() => did[i] = job(i)); }, 1);
+            else foreach (int i in singles) did[i] = job(i);
+            foreach (int i in singles)
+                if (logs[i] is { } log) { m.ResolveScopes(fn(i).Body!, log); logs[i] = null; }
+            foreach (var u in level)
+                if (u.Length > 1) foreach (int i in u) did[i] = job(i);
+        }
+        return did;
     }
 
     /// <summary>What inlining leaves to tidy: the copies' branches from block to block merged, what no one reads taken out.</summary>
@@ -296,7 +357,7 @@ public static class Inliner
         for (var r = b.Region; r != null; r = r.Parent) if (r.Kind == RegionKind.Try) { inTry = true; break; }
         if (!inTry) return false;
         // (the values the handlers read, once per body: a copy brings no handler, and the nodes keep their identity)
-        if (!s_handlerUses.TryGetValue(body, out var used))
+        if (!HandlerUses.TryGetValue(body, out var used))
         {
             used = [];
             foreach (var x in body.Blocks)
@@ -305,13 +366,14 @@ public static class Inliner
                 for (var r = x.Region; r != null && !handler; r = r.Parent) handler = r.IsHandler;
                 if (handler) foreach (var n in x.Phis.Concat(x.Code)) foreach (var a in n.A) used.Add(a);
             }
-            s_handlerUses[body] = used;
+            HandlerUses[body] = used;
         }
         for (int i = at; i < b.Code.Count; i++) if (used.Contains(b.Code[i])) return true;
         return false;
     }
-    /// <summary>(Cleared each round: a round's replaced uses may name other values.)</summary>
-    static readonly Dictionary<Body, HashSet<Node>> s_handlerUses = [];
+    /// <summary>(Per thread, cleared for each function a pass rewrites: a round's replaced uses may name other values.)</summary>
+    [ThreadStatic] static Dictionary<Body, HashSet<Node>>? t_handlerUses;
+    internal static Dictionary<Body, HashSet<Node>> HandlerUses => t_handlerUses ??= [];
 
     /// <summary>The call site: its block split after the call (the rest, the continuation, gets the call's uses). Returns
     /// the continuation; the call is taken out of its block, which ends with a branch the caller sets.</summary>
