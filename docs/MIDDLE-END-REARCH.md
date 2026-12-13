@@ -137,6 +137,14 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    checkpoint: scan CPU and allocation per body.
 2. **Templates in the scan and specialisation** (3.2): definitions evaluated once with holes, shape classes, stamps.
    Checkpoint: bodies processed, evaluations.
+   **Measured before building (baeb57af, f449), and not built:** templates here save at most 0.75-1.25 s of the scan's
+   19 s CPU (4-6.5%; f179 about 1%). 60% of evaluations are of generic instantiations, but they fall into 19,045
+   classes for 29,694 evaluations, because instantiations of one definition rarely get the same argument and return
+   facts, and 74-77% of an evaluation is the oracle's answers (646,176 call asks, 5.8 s), which are each
+   instantiation's own facts and are how the engine records what wakes it: a stamp would have to ask them again.
+   The scan's lever is the cost of a call answer, not repetition. Whether templates pay in the solve, the plan and
+   lowering is measured in stage 3 (classes keyed on what those stages read) before anything is built on it; the
+   27,147 to 9,000 figure in 3.2 and 4 is unconfirmed until then.
 3. **Solve and memory plan on the flat form, with templates; the decide pass** (3.3). Checkpoint: no dead jobs.
 4. **Lowering and the fused low passes on the flat form** (3.4); late generation by key (3.5). Bytes may change here:
    judged by the numbers gate.
