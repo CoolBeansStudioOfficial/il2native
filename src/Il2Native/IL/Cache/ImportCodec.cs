@@ -23,7 +23,7 @@ namespace Il2Native.IL.Cache;
 internal sealed class ImportCodec
 {
     /// <summary>The format's version (the first byte of every entry): a change of layout takes a new number.</summary>
-    public const byte Version = 6;
+    public const byte Version = 7;
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;
@@ -49,7 +49,7 @@ internal sealed class ImportCodec
             "AttributeQueryUnknownType", "MarshalTargets", "MarshalUnknown", "Flow", "Aliased", "AliasedPairs", "RefViews", "Calls", "CallTargets",
             "Slots", "SlotCalls", "Constructs", "Initializes", "Stores", "WildStores", "CallsUnknown", "Intrinsics", "IntrinsicsByAddress",
             "MayThrow", "MayReturn", "ObservesLifetime", "StaticsRead", "Delegates", "DelegateInvokes", "CallsIndirect",
-            "_unaddressed", "ReturnsRead", "OutWrites", "ReturnReadPath", "EmitTypes", "ReplacedCalls", "ReplacedSlots",
+            "_unaddressed", "_throwSite", "_rethrowSite", "_implicitSite", "ReturnsRead", "OutWrites", "ReturnReadPath", "EmitTypes", "ReplacedCalls", "ReplacedSlots",
         ],
         [typeof(Il2Native.IL.Memory.Plan.OutWrite)] = ["Param", "Direct", "Callee", "CalleeParam"],
         [typeof(FlowFacts)] = ["Edges", "Sinks", "NamedTypes", "Makes"],
@@ -237,6 +237,7 @@ internal sealed class ImportCodec
         Mark(ref w, "MethodSummary.DelegateInvokes"); Types(ref w, s.DelegateInvokes);
         Mark(ref w, "MethodSummary.CallsIndirect"); w.Bool(s.CallsIndirect);
         Mark(ref w, "MethodSummary._unaddressed"); Methods(ref w, Unaddressed(s));
+        Mark(ref w, "MethodSummary._throwSite"); w.Bool(ThrowSite(s)); w.Bool(RethrowSite(s)); w.Bool(ImplicitSite(s));
         Mark(ref w, "MethodSummary.ReturnsRead"); w.Bool(s.ReturnsRead);
         Mark(ref w, "MethodSummary.OutWrites");
         w.Bool(s.OutWrites != null);
@@ -306,6 +307,7 @@ internal sealed class ImportCodec
         ReadTypes(ref r, s.DelegateInvokes);
         s.CallsIndirect = r.Bool();
         ReadMethods(ref r, Unaddressed(s));
+        ThrowSite(s) = r.Bool(); RethrowSite(s) = r.Bool(); ImplicitSite(s) = r.Bool();
         s.ReturnsRead = r.Bool();
         if (r.Bool())
         {
@@ -332,6 +334,12 @@ internal sealed class ImportCodec
     /// summary's edges were ever extended).</summary>
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_unaddressed")]
     static extern ref HashSet<MethodDesc> Unaddressed(MethodSummary s);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_throwSite")]
+    static extern ref bool ThrowSite(MethodSummary s);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_rethrowSite")]
+    static extern ref bool RethrowSite(MethodSummary s);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_implicitSite")]
+    static extern ref bool ImplicitSite(MethodSummary s);
 
     // ------------------------------------------------------------------ values
 

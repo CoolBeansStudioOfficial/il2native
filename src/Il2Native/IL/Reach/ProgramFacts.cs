@@ -356,7 +356,8 @@ public sealed class ProgramFacts : ISccpOracle
         // idioms rewrote the body before it)
         if (!NoIdioms && Previous != null && Il2Native.IL.Lower.ConsoleIdiom.SiteRule(call, Previous) is (var idiomHelper, var idiomOne))
         {
-            if (idiomOne) { removable = true; return Val.Of(1); }
+            // (the import folds the call (ImportFacts.Folds), so the idioms after it no longer see it: the rule is noted here)
+            if (idiomOne) { Il2Native.IL.Lower.ConsoleIdiom.NoteTextApplied(); removable = true; return Val.Of(1); }
             removable = false;
             return Opaque(idiomHelper!) ? Val.Bottom : Previous.Return(idiomHelper!);
         }

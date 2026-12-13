@@ -416,7 +416,12 @@ public sealed class MethodSummary
                 if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn)
                 {
                     into.Add(new(b, n, ReachKind.Construct, t));
-                    if (n.A[1].X is MethodDesc dm) into.Add(new(b, n, ReachKind.Delegate, dm, t));
+                    if (n.A[1].X is MethodDesc dm)
+                    {
+                        into.Add(new(b, n, ReachKind.Delegate, dm, t));
+                        // (a delegate over a static method of a type with a precise initializer runs it first: lowering makes the creation call it)
+                        if (dm.Signature.IsStatic && !dm.IsStaticConstructor && dm.OwningType is MetadataType { IsBeforeFieldInit: false } dt && dt != owner) into.Add(new(b, n, ReachKind.Init, dt));
+                    }
                     break;
                 }
                 if (!t.IsValueType) into.Add(new(b, n, ReachKind.Construct, t));

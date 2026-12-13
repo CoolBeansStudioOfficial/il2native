@@ -637,7 +637,7 @@ public sealed partial class IlCompiler
     (IlCompiler Host, Engine Engine, MethodSource Source, EngineOptions Options) FlowEngine(MethodDesc? entry)
     {
         // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
-        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
+        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _round = 0, FinalRound = false };
         CarryOver(x);
         x._pluginState = _pluginState;
         // (the plugin pass's analysis imports with no preinitialization, Preinit/Emit.cs PreinitOff)

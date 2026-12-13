@@ -121,6 +121,9 @@ public sealed partial class IlCompiler
         sink.Conditional(new KeyNode(BoxFromIdSiteKey), Gen(GenKind.BoxFromIdClosure, t), why);
     }
 
+    /// <summary>The key of the set of the live implementation interfaces (GenKind.DynamicImplementation), which a generic slot's rule reads.</summary>
+    const string DynamicImplementations = "dynamic casts: the implementation interfaces";
+
     /// <summary>The rules of a type the program constructs.</summary>
     void ConstructedGeneratorNeeds(TypeDesc t, IDepSink sink)
     {
@@ -149,9 +152,25 @@ public sealed partial class IlCompiler
                     sink.Add(new Cell('x', new CanonSupertypes(cb)), (t, (TypeDesc)bi));
     }
 
+    static readonly string[] s_univTemplateHelpers = ["ReleaseFields", "InstanceSize", "RetainFields", "StaticAddress", "DescOf", "FieldAddress", "CtxLayout", "ArenaVisitFields", "ArenaIsSlotField", "ArenaClearFields"];
+
+    /// <summary>A universal template that joins the program (UniversalLowering.cs NoteUniversalTemplate, at its type id; its code's lowering):
+    /// the layout run time its objects, statics, fields and arenas call (DynLayout), its object constructed, its records, and the universal array
+    /// (RequestUnivArray). One set for every such template: what one of them asks, any can.</summary>
+    void UniversalTemplateNeeds(TypeDesc t, IDepSink sink)
+    {
+        if (t.GetTypeDefinition() is not MetadataType ud || !UniversalParametersOk(ud)) return;
+        foreach (var n in s_univTemplateHelpers) Helper(sink, "Il2Native.Runtime", "DynLayout", n, "a universal template's run time");
+        if (!t.IsValueType && !t.IsGenericDefinition) sink.Static(new ConstructedNode(t), "a universal template's objects");
+        sink.Static(RecordNode(t), "a universal template"); sink.Static(RecordNode(ud), "a universal template's definition");
+        sink.Static(RecordNode(_ctx.UniversalCanonType), "a universal template");
+        sink.Static(UniversalArrayNode, "a universal template's made vectors");
+    }
+
     /// <summary>The rules of a type lowering gives an id (lowering's _types: a constructed type, one with a record, one a test names).</summary>
     void TypeWithIdNeeds(TypeDesc t, IDepSink sink)
     {
+        if (IlContext.IsUniversalTemplate(t) && !t.IsValueType) UniversalTemplateNeeds(t, sink);
         // (RequestArrayTypes: the elements a Type from elsewhere can be, once an array creator's element is not followed: the type argument of
         // a generic collection interface the program names, and the element of a vector of references it names)
         if (t is MetadataType mt && IsCollectionInterfaceInstance(mt)) sink.Conditional(new KeyNode(ArraysUnknownKey), Gen(GenKind.ArrayOf, mt.Instantiation[0]), "an element a Type from elsewhere can be");
@@ -229,6 +248,7 @@ public sealed partial class IlCompiler
             case (GenKind.ObjectArrayThunk, TypeDesc t): DelegateThunkNeeds(t, objectArray: true, (x, why) => sink.Static(x, why)); break;
             case (GenKind.DynamicThunk, TypeDesc t): DelegateThunkNeeds(t, objectArray: false, (x, why) => sink.Static(x, why)); break;
             case (GenKind.DynamicImplementation, TypeDesc impl):
+                sink.Add(new Cell('x', DynamicImplementations), impl);
                 // (each slot of an interface the implementation interface is (or derives from) that a call through it uses: its default method)
                 foreach (var it in new[] { impl }.Concat(impl.RuntimeInterfaces))
                     foreach (var slot in it.GetVirtualMethods())
@@ -401,6 +421,41 @@ public sealed partial class IlCompiler
         }
     }
 
+    /// <summary>What Assemblies.cs AttributeValue makes for one value: the box of a value an object parameter takes (Boxed), an array (each
+    /// element as its own value).</summary>
+    static void AttributeValueNeeds(TypeDesc pt, object? value, TypeDesc? valueType, IDepSink sink)
+    {
+        if (pt.IsObject && value != null && valueType != null && !valueType.IsObject)
+        {
+            if (valueType.IsValueType && valueType.Category != TypeFlags.Nullable) { sink.Static(new ConstructedNode(valueType), "an attribute value's box"); return; }
+            AttributeValueNeeds(valueType, value, null, sink);
+            return;
+        }
+        if (pt is ArrayType { IsSzArray: true } sz && !(sz.ElementType.IsValueType && !sz.ElementType.IsPrimitive && !sz.ElementType.IsEnum) && !sz.ElementType.IsPointer
+            && value is System.Collections.Immutable.ImmutableArray<CustomAttributeTypedArgument<TypeDesc>> items)
+        {
+            sink.Static(new ConstructedNode(sz), "an attribute value's array");
+            foreach (var x in items) AttributeValueNeeds(sz.ElementType, x.Value, x.Type, sink);
+        }
+    }
+
+    /// <summary>A listed member's attributes (MemberRecords.cs MemberAttributes: made when a query can ask for their type, any type when one
+    /// is not followed, all of them for a type kept whole), each an AttributeNode of the member's owner's definition.</summary>
+    void MemberAttributeNeeds(EcmaModule m, TypeDesc owner, CustomAttributeHandleCollection handles, IDepSink sink)
+    {
+        if (handles.Count == 0 || owner.GetTypeDefinition() is not EcmaType od) return;
+        var md = m.MetadataReader;
+        bool whole = KeptWhole(owner);
+        foreach (var h in handles)
+        {
+            if (m.GetObject(md.GetCustomAttribute(h).Constructor, NotFoundBehavior.ReturnNull) is not MethodDesc ctor) continue;
+            var node = new AttributeNode(od, h);
+            if (whole) { sink.Static(node, "a kept member's attribute"); continue; }
+            sink.Conditional(new KeyNode(AttributeTypeAnyKey), node, "a member's attribute, a query's type not followed");
+            AttributeTypeConditions(ctor.OwningType, null, node, sink);
+        }
+    }
+
     /// <summary>ProgramFacts.ContainsInChain as conditions: the attribute type or a base of it (but <paramref name="except"/>), or the generic
     /// definition of one, is the node's condition (an attribute query's type, or a Type object for the assembly records).</summary>
     static void AttributeTypeConditions(TypeDesc at, TypeDesc? except, DepNode node, IDepSink sink, GenKind condition = GenKind.AttributeQueryType)
@@ -426,6 +481,14 @@ public sealed partial class IlCompiler
         catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { return; }
         var at = ctor.OwningType;
         sink.Static(new MethodNode(ctor), "an attribute's constructor");
+        // (the values AttributeFactory makes, Assemblies.cs AttributeValue: an object argument's box, an array argument)
+        for (int i = 0; i < v.FixedArguments.Length && i < ctor.Signature.Length; i++) AttributeValueNeeds(ctor.Signature[i], v.FixedArguments[i].Value, v.FixedArguments[i].Type, sink);
+        foreach (var na in v.NamedArguments)
+        {
+            var npt = na.Kind == CustomAttributeNamedArgumentKind.Field ? at.GetFields().FirstOrDefault(f => f.GetName() == na.Name)?.FieldType
+                : AttributeNamedSetter(at, na.Name) is { } ns ? ns.Signature[0] : null;
+            if ((npt ?? na.Type) is { } nt) AttributeValueNeeds(nt, na.Value, na.Type, sink);
+        }
         foreach (var na in v.NamedArguments)
         {
             if (na.Kind == CustomAttributeNamedArgumentKind.Field || AttributeNamedSetter(at, na.Name) is not { } setter) continue;
@@ -469,6 +532,11 @@ public sealed partial class IlCompiler
     {
         if (slot.OwningType is MetadataType so && IsCollectionInterfaceInstance(so)) TypeWithIdNeeds(so, sink);
         if (DynamicSlot(slot)) sink.Conditional(new KeyNode(DynamicCastsKey), RecordNode(slot.OwningType), "a dynamic cast's slot");
+        // (a generic method's instance used through an interface (a GvmUseNode): each implementation interface's default method, instantiated
+        // as the call is (RequestDynamicCastables over the instantiated stubs; the DynamicImplementation rule covers the slots that are not generic))
+        if (DynamicSlot(slot) && slot.HasInstantiation)
+            foreach (var o in facts.Set(new Cell('x', DynamicImplementations)))
+                if (o is TypeDesc impl && DynamicDefault(slot, impl) is { } gdim) sink.Static(new MethodNode(gdim), "a dynamic cast's generic default method");
         if (slot.IsGenericMethodDefinition || slot.OwningType is not InstantiatedType owner || owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
         if (owner.IsCanonicalSubtype(CanonicalFormKind.Any))
         {
@@ -561,6 +629,8 @@ public sealed partial class IlCompiler
     {
         // (a site that makes an object of a type given as a type object: the box-from-id closure is wanted, Memory/BoxesFromIds.cs)
         if (Il2Native.IL.Memory.Solver.IsBoxFromIdSite(m)) sink.Static(new KeyNode(BoxFromIdSiteKey), "a box from a type id");
+        // (universal code: the run time its lowering calls, UniversalLowering.cs (CtxLayout, FieldAddress, the arena's))
+        if (IlContext.IsUniversalTemplate(m.OwningType)) UniversalTemplateNeeds(m.OwningType, sink);
         // (ReflectedArrayRanks: the ranks the program's own code asks of a rank-taking creator, or a record's thunk of one)
         if (m is ReflectionThunk { What: ReflectionThunk.Kind.Method, Ctor: { } creator } && RankTaking(creator) && ArrayCreators().Contains(creator))
             sink.Conditional(IntrinsicNode(ArrayOfIntrinsic), Gen(GenKind.ArrayRank, -1), "a record's thunk of an array creator");

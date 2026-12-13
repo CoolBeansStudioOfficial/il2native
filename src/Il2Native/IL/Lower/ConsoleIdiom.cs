@@ -52,6 +52,7 @@ public static class ConsoleIdiom
     /// <summary>Whether a compilation has proven the console's text rule since <see cref="Reset"/>.</summary>
     public static bool TextApplied { get; private set; }
     public static void Reset() { Applied = false; DecoderApplied = false; TextApplied = false; }
+    internal static void NoteTextApplied() => TextApplied = true;
 
     /// <summary>Rewrites the encoder calls of the shape in the body, when the facts prove the encoder is the UTF-8 one.</summary>
     /// <summary>The idioms over a body: the fact-free one (TypeNameIdiom) always (the kept raw body's: facts null), and the three

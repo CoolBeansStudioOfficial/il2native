@@ -5,6 +5,7 @@
 //   node tools/middle-gate.mjs compare  [--part p,...] [--runs N]   measures again, prints one table, exit 1 on a regression
 //   node tools/middle-gate.mjs bytes-save [--part i/n]              the quick set's modules into tests/out/middle/bytes/
 //   node tools/middle-gate.mjs bytes      [--part i/n]              the quick set again into tests/out/middle/bytes-now/, cmp'd with bytes/
+//   node tools/middle-gate.mjs closed                            the quick set compiled and run: every job passes (sizes reported)
 //   node tools/middle-gate.mjs workers    [--runs N]                the quick set with 1 worker and with all cores, N runs each: identical bytes
 //   node tools/middle-gate.mjs goal       [--part p,...] [--runs N] the compiler compiled ahead of time against NativeAOT (tools/goal-time.ps1)
 //
@@ -279,26 +280,36 @@ if (cmd === 'bytes-save' || cmd === 'bytes') {
   process.exit(bad.length ? 1 : 0);
 }
 
-// closed: the quick set compiled (the closed path is the only one since ME-A.2, docs/MIDDLE-END-PLAN.md phase A). A program passes when it
-// compiles and its module is byte-identical to bytes-save, or its tests pass and its size is within 1.5% of it (a scan rule that marks more than lowering asked makes the module bigger: to be narrowed). Fails when any module differs or fewer pass than the best run so far
-// (tests/out/middle/closed-best.txt). What lowering still asked for is grouped in tests/out/middle/closed-groups.txt.
+// closed: the quick set compiled and run (the closed path is the only one since ME-A.2, docs/MIDDLE-END-PLAN.md phase A). It passes when
+// every job of the quick set passes its tests (ME-T.3: judged by the run, not by the old path's bytes, which the middle end's
+// rewrite no longer reproduces). The modules' sizes are reported beside the old path's (tests/out/middle/bytes, bytes-save), not gated.
+// The jobs that passed are kept as the best run so far (tests/out/middle/closed-best.txt). What lowering still asked for is grouped in
+// tests/out/middle/closed-groups.txt. IL2NATIVE_PROCESSORS from the environment, so the same gate runs serial or with workers.
 if (cmd === 'closed') {
   const dir = join(outDir, 'bytes-closed'), list = join(outDir, 'closed-worklist.tsv'), best = join(outDir, 'closed-best.txt');
   rmSync(dir, { recursive: true, force: true }); rmSync(list, { force: true });
   mkdirSync(dir, { recursive: true });
   const r = spawnSync(process.execPath, [join(root, 'tools', 'il-tests.mjs'), '--no-build', '--modes', 'shipped', ...QUICK], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...env, IL2NATIVE_IL_TESTS_DUMP: dir, IL2NATIVE_DATAFLOW_MISSES: list } });
-  writeFileSync(join(outDir, 'closed.log'), (r.stdout ?? '') + (r.stderr ?? ''));
+  const out = (r.stdout ?? '') + (r.stderr ?? '');
+  writeFileSync(join(outDir, 'closed.log'), out);
+  const jobs = Number(/^(\d+) jobs \(/m.exec(out)?.[1] ?? NaN);
+  const failed = [...new Set([...out.matchAll(/^== FAILED (.+)$/gm)].map((m) => m[1].trim()))];
+  const passed = Number.isFinite(jobs) ? jobs - failed.length : 0;
+  // (the sizes: each module beside the old path's, when that has one)
   const saved = join(outDir, 'bytes');
-  const all = readdirSync(saved).filter((f) => f.endsWith('.wasm'));
-  // (a module that differs from the old path by order alone still passes: its tests pass on the closed path and its size is within 1.5%)
-  const failed = new Set([...((r.stdout ?? '') + (r.stderr ?? '')).matchAll(/== FAILED \S+ \S+ \S+ (\S+)/g)].map((m) => m[1]));
-  let same = 0, near = 0; const differ = [], missing = [];
-  for (const f of all) {
-    if (!existsSync(join(dir, f))) missing.push(f);
-    else if (Buffer.compare(readFileSync(join(saved, f)), readFileSync(join(dir, f))) === 0) same++;
-    else if (!failed.has(f.replace(/^[^.]*\./, '').replace(/\.wasm$/, '')) && Math.abs(readFileSync(join(dir, f)).length - readFileSync(join(saved, f)).length) * 66 <= readFileSync(join(saved, f)).length) { same++; near++; }
-    else differ.push(f);
+  const mods = readdirSync(dir).filter((f) => f.endsWith('.wasm'));
+  let total = 0, savedTotal = 0, compared = 0, bigger = 0, smaller = 0;
+  const growth = [];
+  for (const f of mods) {
+    const n = readFileSync(join(dir, f)).length;
+    total += n;
+    if (!existsSync(join(saved, f))) continue;
+    const o = readFileSync(join(saved, f)).length;
+    savedTotal += o; compared++;
+    if (n > o) bigger++; else if (n < o) smaller++;
+    growth.push([f, n, o]);
   }
+  growth.sort((a, b) => (b[1] - b[2]) / b[2] - (a[1] - a[2]) / a[2]);
   const groups = new Map();
   if (existsSync(list)) for (const line of readFileSync(list, 'utf8').split(/\r?\n/)) {
     const c = line.split('\t');
@@ -310,11 +321,14 @@ if (cmd === 'closed') {
   const sorted = [...groups].sort((x, y) => y[1].programs.size - x[1].programs.size || y[1].n - x[1].n);
   writeFileSync(join(outDir, 'closed-groups.txt'), sorted.map(([k, g]) => `${g.programs.size} programs, ${g.n} asks: ${k}\n    e.g. ${g.example}`).join('\n') + '\n');
   const was = existsSync(best) ? Number(readFileSync(best, 'utf8')) : 0;
-  const ok = differ.length === 0 && same >= was;
-  if (ok && same > was) writeFileSync(best, String(same));
-  for (const f of differ.slice(0, 20)) console.log(`${f}: differs from the old path`);
+  const ok = Number.isFinite(jobs) && jobs > 0 && failed.length === 0;
+  if (passed > was) writeFileSync(best, String(passed));
+  for (const f of failed.slice(0, 40)) console.log(`FAILED ${f}`);
   console.log(sorted.slice(0, 12).map(([k, g]) => `  ${g.programs.size} programs, ${g.n} asks: ${k}`).join('\n'));
-  console.log(`closed: ${same} of ${all.length} pass (${near} of them differ in order only; best so far ${Math.max(was, ok ? same : was)}), ${differ.length} differ, ${missing.length} do not compile: ${ok ? 'PASS' : 'FAIL'}`);
+  const pct = (a, b) => (b ? ((100 * (a - b)) / b).toFixed(2) : '?');
+  console.log(`sizes: ${mods.length} modules, ${total} bytes; ${compared} beside the old path's: ${total && compared ? growth.reduce((n, g) => n + g[1], 0) : 0} vs ${savedTotal} bytes (${pct(growth.reduce((n, g) => n + g[1], 0), savedTotal)}%), ${bigger} bigger, ${smaller} smaller`);
+  for (const [f, n, o] of growth.slice(0, 5)) console.log(`  most grown: ${f} ${o} -> ${n} (${pct(n, o)}%)`);
+  console.log(`closed: ${passed} of ${jobs} jobs pass (best so far ${Math.max(was, passed)}), ${failed.length} fail: ${ok ? 'PASS' : 'FAIL'}`);
   process.exit(ok ? 0 : 1);
 }
 

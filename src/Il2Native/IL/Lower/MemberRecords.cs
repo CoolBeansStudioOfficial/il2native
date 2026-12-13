@@ -798,6 +798,21 @@ public sealed partial class IlCompiler
             _ => [],
         };
         foreach (var t in types) BoxFromIdClosureOf(t, "a box from a type id: a listed member's type", sink);
+        // (the entry's attributes, MemberAttributes: the member's own and, for a method, its parameters' (ParamAttributes))
+        switch (member)
+        {
+            case MethodDesc m when m.GetTypicalMethodDefinition() is EcmaMethod em:
+            {
+                var md = em.MetadataReader;
+                var def = md.GetMethodDefinition(em.Handle);
+                MemberAttributeNeeds(em.Module, m.OwningType, def.GetCustomAttributes(), sink);
+                foreach (var ph in def.GetParameters()) MemberAttributeNeeds(em.Module, m.OwningType, md.GetParameter(ph).GetCustomAttributes(), sink);
+                break;
+            }
+            case FieldDesc f when f.GetTypicalFieldDefinition() is EcmaField ef:
+                MemberAttributeNeeds(ef.Module, f.OwningType, ef.MetadataReader.GetFieldDefinition(ef.Handle).GetCustomAttributes(), sink);
+                break;
+        }
     }
 
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(FieldDesc f)
