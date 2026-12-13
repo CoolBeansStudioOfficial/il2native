@@ -206,7 +206,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The types Type.GetType("name") with a constant name finds: Type objects the program can get (like typeof's).</summary>
     public readonly HashSet<TypeDesc> NamedTypes = [];
     /// <summary>A method reached other than by the calls the propagation saw (its parameters' values are not known).</summary>
-    public bool IsIndirect(MethodDesc m) => _indirect.Contains(m);
+    public bool IsIndirect(MethodDesc m) { lock (_indirect) return _indirect.Contains(m); }
     readonly Dictionary<FieldDesc, Val> _fields = new();
 
     public Val InstanceField(Node load) => Previous != null && load.X is FieldDesc f ? Previous.Field(f) : Val.Bottom;
@@ -292,7 +292,8 @@ public sealed class ProgramFacts : ISccpOracle
 
     public bool IsDirectCallee(MethodDesc caller, MethodDesc m) => _directCallees.TryGetValue(caller, out var d) && d.Contains(m);
 
-    public void MarkIndirect(MethodDesc m) { if (_indirect.Add(m)) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); } }
+    // (locked: the engine's processings mark on all cores (ME-B.4, TryCoreMethod); the set is a union, read at the fixed point and after)
+    public void MarkIndirect(MethodDesc m) { bool added; lock (_indirect) added = _indirect.Add(m); if (added) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); } }
 
     /// <summary>The IR inliner put a callee's body into the caller: the callee's own direct calls are the caller's now
     /// (their argument meets are in the callee's summary, merged too), so lowering them in the caller does not make
@@ -367,7 +368,14 @@ public sealed class ProgramFacts : ISccpOracle
                 var iv = ImplValue(impl, args, ref a);
                 if (iv.State == Val.S.Bottom)
                 {
-                    if (bottomFirst && Pure.AlwaysImpure(impl)) Previous.BottomImpls.TryAdd(m, impl);
+                    // (kept at the merge, in node order, when in the engine (IMergeSink): which implementation is asked first changes what the
+                    // processing reads, so the first writer must be the lowest node of the batch, not the fastest worker; ME-B.4)
+                    if (bottomFirst && Pure.AlwaysImpure(impl))
+                    {
+                        var memo = Previous.BottomImpls;
+                        if (RoundFacts.Current is Il2Native.IL.Reach.Dataflow.IMergeSink ms) ms.Merge(() => memo.TryAdd(m, impl));
+                        else memo.TryAdd(m, impl);
+                    }
                     return Val.Bottom;
                 }
                 r = Val.Meet(r, iv);

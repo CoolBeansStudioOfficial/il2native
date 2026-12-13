@@ -555,6 +555,26 @@ is opened a second time only to be specialised for its own lowering.
 - Gates: **full**, **numbers**, **workers**, **speed** (scan: `f449` at most 5 s). Commit `ME-B.4`.
 - With ME-B.1 and ME-B.2 the parallel part is the import (independent per method, no shared writes) and the
   per-component propagation; the engine's own bookkeeping stays serial and small.
+- **As written (code-first, build only; not yet tested):**
+  - The batch model (unchanged): a batch is the whole queue (its never-processed part first, `FreshFirst`); each node's sources run
+    against the cells as they stand at the batch's start into a private context (reads logged, sink calls recorded); then, on the
+    engine's thread in node-id order, every context's reads are registered and its sink calls replayed. The batch count is the depth of
+    the graph's discovery, not a size cap, so it is not changed.
+  - Every node of a batch, of every kind (methods, slots, constructed, init, reflected, flow, generated, needs), is processed on the
+    run's workers (`EngineWorkers`: deep-stack threads made once per `Run`, the engine's thread working too; `Work.Workers`, one per core
+    up to 16, `IL2NATIVE_PROCESSORS=n` that many, which is the **workers** gate's switch); a batch under 32 nodes on the engine's thread.
+    `EngineOptions.Executor`, `IImportExecutor`, `EngineExecutor` and `IL2NATIVE_ENGINE_WORKERS` are deleted.
+  - Shared state, each made safe without depending on order: `MethodSource._slots` and `GenericsSource._gvms` keyed by the node
+    (concurrent; a node is processed by one worker at a time); the constructed list's copy and `DispatchIndex` under one lock (a cache of
+    a function of the set's prefix, which is the same for every worker of a batch); `_topReceiverMethods` is the method's own set cell
+    (`TopReceiverSites`), read with a no-wake hint (only the node adds to it); `RoundFacts.BottomImpls` (first writer wins) is written at
+    the merge in node order (`IMergeSink`); `IlCompiler._impl` concurrent; `ProgramFacts._indirect` locked; `KeptTypes` made once under a
+    lock; the preinit manager under one lock, a cycle of static constructors lazy whichever type of it is asked first; the loaded
+    assemblies frozen per batch (`EngineOptions.BatchPhase`, `IlContext.FreezeModules`; a qualified type name looks in its own assembly as
+    `Load` returns it); the reflection warnings a set; `Val.EngineThread` set on the workers.
+  - Cheaper bookkeeping: a value read is logged with its `Val` in place (no box); the merge reuses each node's read-cell and dependency
+    lists and one scratch set; the method source's dedup sets are per-worker scratch.
+  - Not done: ordering a batch by component (the engine has no call graph; inside a batch the order changes nothing).
 
 ### Phase C: the per-method back half (R3, R4; about 14 s to 2.5 s)
 

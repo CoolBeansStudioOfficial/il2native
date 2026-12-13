@@ -69,10 +69,25 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _keptDefs = [];
     HashSet<TypeDesc>? _keptSet;
 
+    readonly object _keptLock = new();
+
     List<TypeDesc> KeptTypes()
     {
-        if (_keptList != null) return _keptList;
-        _keptList = [];
+        // (made once under a lock and published whole: the engine's processings ask on all cores, ME-B.4; the modules it reads are the
+        // batch's (IlContext.FreezeModules))
+        if (System.Threading.Volatile.Read(ref _keptList) is { } done) return done;
+        lock (_keptLock)
+        {
+            if (_keptList != null) return _keptList;
+            var list = KeptTypesMade();
+            System.Threading.Volatile.Write(ref _keptList, list);
+            return list;
+        }
+    }
+
+    List<TypeDesc> KeptTypesMade()
+    {
+        var _keptList = new List<TypeDesc>();
         _keptSet = [];
         if (s_traceMembers) Console.Error.WriteLine($"kept: {KeepMetadata.Count} settings, round {_round}");
         if (KeepMetadata.Count == 0) return _keptList;

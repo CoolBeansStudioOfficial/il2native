@@ -157,8 +157,12 @@ sealed class FlowBuilder
         string ns = dot < 0 ? "" : parts[0][..dot], first = dot < 0 ? parts[0] : parts[0][(dot + 1)..];
         if (ctx is not Il2Native.IL.Types.IlContext ic) return null;
         // (an assembly the name gives is loaded if it is not yet, as .NET's loader does; it is the only one looked in)
-        if (assembly.Length > 0) ic.Load(assembly, throwIfNotFound: false);
-        foreach (var m in ic.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
+        // (the one assembly the name gives is looked in as Load returns it, not through Modules: the engine's batch sees the modules of its
+        // start only (IlContext.FreezeModules), and a qualified name's answer does not depend on when its assembly was loaded)
+        var mods = new List<Internal.TypeSystem.Ecma.EcmaModule>();
+        if (assembly.Length == 0) mods.AddRange(ic.Modules);
+        else if (ic.Load(assembly, throwIfNotFound: false) is { } lm) mods.Add(lm);
+        foreach (var m in mods.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
         {
             if (assembly.Length > 0 && m.Assembly.GetName().Name != assembly) continue;
             if (m.GetType(System.Text.Encoding.UTF8.GetBytes(ns), System.Text.Encoding.UTF8.GetBytes(first), NotFoundBehavior.ReturnNull) is not MetadataType t) continue;
@@ -168,7 +172,7 @@ sealed class FlowBuilder
         // (ignoring case, as Type.GetType(name, throwOnError, ignoreCase: true) matches: the first of the assemblies' types in the
         // same order whose full name equals it so)
         if (ignoreCase)
-            foreach (var m in ic.Modules.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
+            foreach (var m in mods.OrderBy(x => x.Assembly.GetName().Name, StringComparer.Ordinal))
             {
                 if (assembly.Length > 0 && m.Assembly.GetName().Name != assembly) continue;
                 foreach (var t in m.GetAllTypes())

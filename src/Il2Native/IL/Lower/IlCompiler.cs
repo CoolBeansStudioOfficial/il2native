@@ -45,7 +45,8 @@ public sealed partial class IlCompiler
     /// <summary>Per dispatch slot, how many of _constructedOrder (append-only) its implementations were resolved over:
     /// the pairs resolved are a prefix for each slot, so a count stands for them (a set of the pairs was quadratic).</summary>
     readonly Dictionary<MethodDesc, int> _resolvedUpTo = new();
-    Dictionary<(TypeDesc, MethodDesc), MethodDesc?> _impl = new();
+    // (a memo of a pure function of the pair: concurrent, the engine's processings ask it on all cores, ME-B.4)
+    System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, MethodDesc), MethodDesc?> _impl = new();
     DispatchIndex.Defs _dispatchDefs = new();
     DispatchIndex? _dispatchIndex;
 
@@ -851,10 +852,10 @@ public sealed partial class IlCompiler
 
     MethodDesc? Implementation(TypeDesc x, MethodDesc slot)
     {
-        ImplCalls++;
-        if (_impl.TryGetValue((x, slot), out var r)) { ImplHits++; return r; }
+        System.Threading.Interlocked.Increment(ref ImplCalls);
+        if (_impl.TryGetValue((x, slot), out var r)) { System.Threading.Interlocked.Increment(ref ImplHits); return r; }
         r = ImplementationOn(_ctx, x, slot);
-        if (r == null) ImplNull++;
+        if (r == null) System.Threading.Interlocked.Increment(ref ImplNull);
         // (a type unrelated to the slot's owner is answered by CanCastTo alone: not kept, so that the cache grows with
         // the pairs that can dispatch, not with every constructed type times every slot)
         if (r != null || slot.HasInstantiation && !slot.IsGenericMethodDefinition) _impl[(x, slot)] = r;

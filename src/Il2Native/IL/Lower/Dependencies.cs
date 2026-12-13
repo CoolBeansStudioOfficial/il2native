@@ -653,9 +653,9 @@ public sealed partial class IlCompiler
         // (the single-threaded build is compiled again as the threaded one once Threads.SpawnCore is reached: the engine stops when
         // it marks it rather than at the solve after it; so for the features, Threads.cs EarlyStop)
         o.OnMarked = EarlyStop();
-        // (the batch's imports on several threads, their results applied in node-id order as before: the fixed point and the module do not
-        // depend on it; IL2NATIVE_ENGINE_WORKERS=n that many)
-        o.Executor = EngineExecutor();
+        // (a batch's processings read the assemblies loaded at its start: an unqualified type name (TypeFlow FindPlainType) is not found in
+        // one another worker of the same batch loads, so the answer does not depend on the workers' timing; ME-B.4)
+        if (_ctx is Il2Native.IL.Types.IlContext ic) o.BatchPhase = ic.FreezeModules;
         var e = new Engine(sources, o);
         e.Root(new RootNode("program"), "roots");
         // (the keepers' helpers are the plan's own, known before the solve; the groups' and the parts' are declared by the constructed types
@@ -886,33 +886,6 @@ public sealed partial class IlCompiler
 
     static readonly object s_requireLogLock = new();
 
-    /// <summary>The engine's import executor (one per process: its threads are kept for the next compile): IL2NATIVE_ENGINE_WORKERS=n
-    /// workers (0 or unset: serial, null). Off by default: ci on 42dd4f25 found imports that are not thread-safe (f125: a
-    /// collection changed concurrently; f208: an invalid module; wrong output in f197, f504 and others).</summary>
-    static Il2Native.IL.Reach.Dataflow.IImportExecutor? EngineExecutor()
-    {
-        int n = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_ENGINE_WORKERS"), out int w) && w > 0 ? w : 0;
-        if (n < 2) return null;
-        lock (s_requireLogLock)
-        {
-            if (s_engineExec == null || s_engineExec.Workers != n) s_engineExec = new EngineImports(new Il2Native.IL.Cache.ParallelImportExecutor(n), n);
-            return s_engineExec;
-        }
-    }
-    static EngineImports? s_engineExec;
-
-    sealed class EngineImports(Il2Native.IL.Cache.ParallelImportExecutor p, int workers) : Il2Native.IL.Reach.Dataflow.IImportExecutor
-    {
-        public readonly int Workers = workers;
-        int _busy;
-        // (a second compile of the process while one runs its batch: its batch one after the other)
-        public void Run(IReadOnlyList<Il2Native.IL.Reach.Dataflow.MethodNode> batch, Action<Il2Native.IL.Reach.Dataflow.MethodNode> importOne)
-        {
-            if (System.Threading.Interlocked.Exchange(ref _busy, 1) == 1) { foreach (var n in batch) importOne(n); return; }
-            try { p.Run(batch, importOne); }
-            finally { System.Threading.Volatile.Write(ref _busy, 0); }
-        }
-    }
     static string Program(MethodDesc? entry) => entry?.OwningType.GetTypeDefinition() is MetadataType t ? t.Module.ToString() ?? "-" : "-";
 }
 

@@ -71,7 +71,7 @@ const chosen = claims.filter((c) => prefixes.length === 0 || prefixes.some((p) =
 // turns an optimization off, analysis precision that changes the code included, and SPEC 7 wants a break twin for it):
 const notOptimizations = {
   // compile speed only: the module is the same bytes either way
-  speed: ['ASK_HINTS', 'ELEMS_MEMO', 'ENGINE_WORKERS', 'IMPLS_MEMO', 'IMPORT_CACHE', 'PARALLEL_LOWERING', 'REACH_WORKERS', 'READ_DEDUP',
+  speed: ['ASK_HINTS', 'ELEMS_MEMO', 'IMPLS_MEMO', 'IMPORT_CACHE', 'PARALLEL_LOWERING', 'REACH_WORKERS', 'READ_DEDUP',
     'REINTERPRET_INDEX', 'SHARED_IMPL', 'SHARED_PURE', 'STOREIDX', 'WILD_JOIN', 'HASHSEQ', 'ESCAPE_AT_FREEZE', 'EARLY_STOPS', 'CLONE_PREDICT',
     // (the engine's queue order: the same fixed point, but for where a range is widened)
     'FRESH_FIRST',

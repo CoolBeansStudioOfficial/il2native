@@ -21,11 +21,17 @@ public sealed partial class IlCompiler
         get
         {
             if (_ctx.PreinitState is PreinitManager m) return m;
-            var mgr = new PreinitManager(_ctx, Facts.Substitutions);
-            _ctx.PreinitState = mgr;
-            return mgr;
+            // (one per context, made under a lock: the engine's processings may ask first on several workers at once; ME-B.4)
+            lock (s_preMgrLock)
+            {
+                if (_ctx.PreinitState is PreinitManager m2) return m2;
+                var mgr = new PreinitManager(_ctx, Facts.Substitutions);
+                _ctx.PreinitState = mgr;
+                return mgr;
+            }
         }
     }
+    static readonly object s_preMgrLock = new();
 
     static readonly bool s_preinitStats = Environment.GetEnvironmentVariable("IL2NATIVE_PREINIT_STATS") == "1";
 

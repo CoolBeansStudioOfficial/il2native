@@ -73,6 +73,16 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// <summary>The files of every assembly made loadable (the plugins' generated sources compile against them).</summary>
     public IEnumerable<string> AssemblyPaths { get { lock (_loadLock) return new List<string>(_paths.Values); } }
 
+    /// <summary>The engine's batch phase (EngineOptions.BatchPhase): while a batch's nodes are processed, Modules is the list as it stood at
+    /// the batch's start; an assembly loaded meanwhile is seen from the next batch on (Load still loads it and returns it).</summary>
+    public void FreezeModules(bool frozen)
+    {
+        if (!frozen) { lock (_loadLock) _frozenModules = null; return; }
+        var now = (List<EcmaModule>)Modules;
+        lock (_loadLock) _frozenModules = now;
+    }
+    List<EcmaModule>? _frozenModules;
+
     /// <summary>The assemblies loaded so far.</summary>
     public IEnumerable<EcmaModule> Modules
     {
@@ -80,6 +90,7 @@ public sealed class IlContext : MetadataTypeSystemContext
         {
             lock (_loadLock)
             {
+                if (_frozenModules != null) return _frozenModules;
                 // (by load order, then by name: the names are distinct, so the order is total)
                 var all = new List<KeyValuePair<string, EcmaModule>>(_modules);
                 int Order(string k) => _order.TryGetValue(k, out int i) ? i : int.MaxValue;

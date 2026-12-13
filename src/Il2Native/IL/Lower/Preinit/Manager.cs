@@ -15,6 +15,8 @@ internal sealed class TypeResult
     public string? Why;
     public Dictionary<FieldDesc, object?>? Statics;
     public bool InProgress;
+    /// <summary>Its constructor is in a cycle of static constructors asked while it ran (PreinitManager.Scan): it stays lazy.</summary>
+    public bool Cyclic;
 }
 
 /// <summary>Static constructor preinitialization for a whole compilation (NativeAOT's
@@ -89,10 +91,35 @@ internal sealed class PreinitManager
     /// <summary>The type's result (interpreted on the first ask): Ok with its statics, or not Ok with the reason.</summary>
     public TypeResult Scan(MetadataType t)
     {
+        // (one interpretation at a time (the engine's processings ask on all cores, ME-B.4; the lock is re-entered by the nested asks of one
+        // chain), so the only types in progress are the chain's own)
+        lock (Gate) return ScanLocked(t);
+    }
+
+    /// <summary>The manager's lock: a scan, a refusal and a read of a result's statics hold it.</summary>
+    public object Gate => _results;
+    readonly List<TypeResult> _chain = [];
+
+    TypeResult ScanLocked(MetadataType t)
+    {
         if (_results.TryGetValue(t, out var r))
-            return r.InProgress ? new TypeResult { Why = "static constructors in a cycle" } : r;
+        {
+            if (!r.InProgress) return r;
+            // (a cycle: every type of it, from the one asked again to the last asked, stays lazy whatever type of it was asked first, so
+            // the outcome does not depend on the order types are asked in (which, with the engine's workers, is their timing))
+            for (int i = _chain.IndexOf(r); i >= 0 && i < _chain.Count; i++) _chain[i].Cyclic = true;
+            return new TypeResult { Why = "static constructors in a cycle" };
+        }
         r = new TypeResult { InProgress = true };
         _results[t] = r;
+        _chain.Add(r);
+        try { Interpret(t, r); }
+        finally { _chain.RemoveAt(_chain.Count - 1); }
+        return r;
+    }
+
+    void Interpret(MetadataType t, TypeResult r)
+    {
         string? why = Policy(t);
         if (why == null)
         {
@@ -112,10 +139,10 @@ internal sealed class PreinitManager
                 why = "internal: " + e.GetType().Name + " " + e.Message;
             }
         }
+        if (r.Cyclic) { why = "static constructors in a cycle"; r.Ok = false; r.Statics = null; }
         r.Why = why;
         r.InProgress = false;
         Trace(t, r);
-        return r;
     }
 
     string? Policy(MetadataType t)
@@ -129,6 +156,11 @@ internal sealed class PreinitManager
     /// <summary>A later check keeps the type lazy (the graph has an object the module cannot hold in data). Sticky: every
     /// round after it leaves the type lazy too.</summary>
     public void Refuse(MetadataType t, string why)
+    {
+        lock (Gate) RefuseLocked(t, why);
+    }
+
+    void RefuseLocked(MetadataType t, string why)
     {
         if (!_results.TryGetValue(t, out var r)) return;
         if (r.Ok) lock (Refusals) Refusals.Add(t);
@@ -155,9 +187,12 @@ internal sealed class PreinitManager
     public Val? StaticValue(FieldDesc f)
     {
         if (!f.IsStatic || f.IsLiteral || f.IsThreadStatic || f.HasRva || f.OwningType is not MetadataType { HasStaticConstructor: true } owner) return null;
-        var r = Scan(owner);
-        if (!r.Ok || !r.Statics!.TryGetValue(f, out var v)) return null;
-        return ValOf(v, f.FieldType);
+        lock (Gate)
+        {
+            var r = Scan(owner);
+            if (!r.Ok || !r.Statics!.TryGetValue(f, out var v)) return null;
+            return ValOf(v, f.FieldType);
+        }
     }
 
     /// <summary>The constant propagation's value for a stored value of the type (null: no value known).</summary>

@@ -65,9 +65,9 @@ public sealed class GenericsSource : IDependencySource
     public MethodDesc SlotOf(GvmUseNode g) => _ctx.GetInstantiatedMethod(g.Slot, g.Inst);
 
     // (each node's implementations found so far and how far into the constructed list it looked: the list only grows, so a
-    // node processed again looks at the new types only, and declares the ones before again. Non-method nodes are processed on
-    // the engine's thread, one at a time.)
-    readonly Dictionary<GvmUseNode, (int UpTo, List<(TypeDesc Type, MethodDesc Impl)> Impls)> _gvms = new();
+    // node processed again looks at the new types only, and declares the ones before again. A node is processed by one worker at a time,
+    // in batches one after the other (ME-B.4), so its entry is its own; concurrent for the other nodes' entries.)
+    readonly System.Collections.Concurrent.ConcurrentDictionary<GvmUseNode, (int UpTo, List<(TypeDesc Type, MethodDesc Impl)> Impls)> _gvms = new();
 
     void Gvm(GvmUseNode g, IFactView facts, IDepSink sink)
     {

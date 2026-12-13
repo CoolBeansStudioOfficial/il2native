@@ -64,8 +64,12 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// <summary>Closed path: the dispatches a final body makes on a receiver its constant propagation has Top (no slot use declared for them,
     /// Evaluation.Dispatches), each a TopReceiverSlot; the site's own cell, Cell('x', the site), is the meet of its receiver's values over the imports.</summary>
     public static readonly Cell TopReceiverSlots = new('x', "top receiver slots");
-    /// (a method's sites once listed stay listed by its later imports, in the order found: what a node declares only grows, the check's rule)
-    readonly ConcurrentDictionary<MethodDesc, List<TopReceiverSlot>> _topReceiverMethods = new();
+    /// <summary>A method's own Top-receiver sites so far: a set cell its evaluations add to (a method's sites once listed stay listed by its
+    /// later evaluations, in the order found: what a node declares only grows, the check's rule).</summary>
+    static Cell TopReceiverSitesOf(MethodDesc m) => new('x', new TopReceiverSites(m));
+    sealed record TopReceiverSites(MethodDesc Method);
+    /// <summary>A read of a node's own output: final whatever the answer, so it is not registered and wakes no one.</summary>
+    static readonly AskHint s_ownOutput = new(null, static _ => true);
 
     /// <summary>The node a slot's use is: an instantiated generic virtual slot's GvmUseNode, else its SlotUseNode.</summary>
     public static DepNode SlotUse(MethodDesc slot) => slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new SlotUseNode(slot);
@@ -113,9 +117,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             {
                 case MethodNode { Method: var m }: Method(m, facts, sink); break;
                 case ConstructedNode { Type: var t }: Constructed(t, sink); break;
-                case SlotUseNode { Slot: var slot }: Slot(slot, facts, sink); break;
-                case SlotSetNode { Slot: var slot }: Slot(slot, facts, sink, use: false); break;
-                case GvmUseNode { Slot: var def, Inst: var inst }: Slot(_host.TypeSystem.GetInstantiatedMethod(def, inst), facts, sink); break;
+                case SlotUseNode { Slot: var slot }: Slot(n, slot, facts, sink); break;
+                case SlotSetNode { Slot: var slot }: Slot(n, slot, facts, sink, use: false); break;
+                case GvmUseNode { Slot: var def, Inst: var inst }: Slot(n, _host.TypeSystem.GetInstantiatedMethod(def, inst), facts, sink); break;
                 case InitNode { Type: var t }: Init(t, sink); break;
                 case RootNode:
                     foreach (var m in _roots) { sink.Static(new MethodNode(m), "root"); Unknown(m, sink); }
@@ -188,20 +192,22 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (DispatchFor). Each such site is listed (TopReceiverSlots), and its receiver's value is the site's cell: the meet over the evaluations,
         // so Top at the fixed point means Top in the specialised body, where the engine's step at the fixed point declares the use (Lower/Dependencies.cs FixedPointSteps))
         {
+            // (the sites listed so far are a fact of the fixed point (ME-B.4): the method's own set cell, which only its evaluations add to, read
+            // with no wake (it is this node's own output: its next evaluation reads what this one adds), then this evaluation's Top sites)
+            var own = TopReceiverSitesOf(m);
+            var sites = new List<TopReceiverSlot>(facts.Ask(own, static s => { var l = new List<TopReceiverSlot>(s.Count); foreach (TopReceiverSlot x in s) l.Add(x); return l; }, s_ownOutput));
             foreach (var (slot, arg, rv) in ev.Dispatches)
                 if (rv.State == Val.S.Top)
                 {
-                    var listed = _topReceiverMethods.GetOrAdd(m, _ => []);
                     var site = new TopReceiverSlot(m, slot, arg);
-                    lock (listed) if (!listed.Contains(site)) listed.Add(site);
+                    if (!sites.Contains(site)) sites.Add(site);
                 }
-            if (_topReceiverMethods.TryGetValue(m, out var sites))
+            if (sites.Count > 0)
             {
                 // (a listed site this evaluation no longer has (its block not executable, or its call made direct): its cell is given a value, so the scan declares no use for it)
-                List<TopReceiverSlot> copy;
-                lock (sites) copy = [.. sites];
-                foreach (var site in copy)
+                foreach (var site in sites)
                 {
+                    sink.Add(own, site);
                     sink.Add(TopReceiverSlots, site);
                     bool present = false;
                     foreach (var (slot, arg, _) in ev.Dispatches) if (slot == site.Slot && arg == site.Arg) { present = true; break; }
@@ -211,13 +217,16 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             }
         }
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
-        var met = new HashSet<MethodDesc>();
+        // (the worker's scratch sets, cleared and not made again (R4))
+        var met = t_met ??= [];
+        met.Clear();
         foreach (var x in ev.Meets) met.Add(x.Callee);
         _summaries[m] = s;
         // (the calls of the body the facts would make, in the blocks its constant propagation found executable, and function pointers. A
         // helper a fact-guarded rule put in place of a call is a replacement (the idioms, the format lowering: ME-B.2's site rules), as is a
         // target the facts made a dispatch call directly (Devirt): "call the facts introduced".)
-        var declared = new HashSet<MethodDesc>();
+        var declared = t_declared ??= [];
+        declared.Clear();
         foreach (var c in ev.Introduced)
         {
             if (!declared.Add(c)) continue;
@@ -293,6 +302,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 if (Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(x)) sink.Contribute(new Cell('r', x), Val.Bottom);
     }
 
+    [ThreadStatic] static HashSet<MethodDesc>? t_met, t_declared;
+
     void Constructed(TypeDesc t, IDepSink sink)
     {
         sink.Add(AllConstructed, t);
@@ -303,7 +314,11 @@ public sealed class MethodSource : IDependencySource, ISummarySource
 
     // (a slot's implementations found so far and how far into the constructed list it looked: the list only grows, so the
     // next processing looks at the new types only, and declares the ones before again)
-    readonly Dictionary<MethodDesc, (int UpTo, List<(TypeDesc Type, MethodDesc Impl)> Impls)> _slots = new();
+    // (keyed by the node (a slot use, a slot set, a generic virtual use of one slot are three nodes): a node is processed by one worker at a
+    // time, in batches one after the other, so its entry is its own; the value is a function of the set's prefix, which grows in order)
+    readonly ConcurrentDictionary<DepNode, (int UpTo, List<(TypeDesc Type, MethodDesc Impl)> Impls)> _slots = new();
+    // (the constructed list's copy and the dispatch index over it, shared by every slot node: a cache of a function of the set's prefix, under
+    // _constructed's lock; every worker of a batch asks with the same prefix (the cells do not change in a batch))
     readonly List<TypeDesc> _constructed = [];
     Il2Native.IL.Lower.DispatchIndex? _index;
 
@@ -344,9 +359,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
             && def.GetName() is "IList`1" or "ICollection`1" or "IEnumerable`1" or "IReadOnlyList`1" or "IReadOnlyCollection`1");
     }
 
-    void Slot(MethodDesc slot, IFactView facts, IDepSink sink, bool use = true)
+    void Slot(DepNode node, MethodDesc slot, IFactView facts, IDepSink sink, bool use = true)
     {
-        if (!_slots.TryGetValue(slot, out var st)) st = (0, []);
+        if (!_slots.TryGetValue(node, out var st)) st = (0, []);
         // (narrow wakes, ME-B.2: the types constructed under the owner, so a slot use wakes on a type that may dispatch to it only. The
         // set only grows, in order: the next processing looks at the new types only. IL2NATIVE_NO_NARROW_SLOTS=1: every constructed type)
         if (!s_noNarrowSlots && NarrowOwner(slot.OwningType))
@@ -363,23 +378,28 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                     if (_host.Resolve(t, slot) is { } impl) st.Impls.Add((t, impl));
                 }
                 st = (un, st.Impls);
-                _slots[slot] = st;
+                _slots[node] = st;
             }
             SlotImpls(slot, st.Impls, facts, sink, use);
             return;
         }
         var all = facts.Set(AllConstructed);
-        if (_constructed.Count < all.Count)
-        {
-            int skip = _constructed.Count, k = 0;
-            foreach (TypeDesc t in all) if (k++ >= skip) _constructed.Add(t);
-        }
         int n = all.Count;
         if (st.UpTo < n)
         {
-            _index ??= new Il2Native.IL.Lower.DispatchIndex(_host.DispatchDefs);
+            List<int> candidates;
+            lock (_constructed)
+            {
+                if (_constructed.Count < n)
+                {
+                    int skip = _constructed.Count, k = 0;
+                    foreach (TypeDesc t in all) { if (k >= n) break; if (k++ >= skip) _constructed.Add(t); }
+                }
+                _index ??= new Il2Native.IL.Lower.DispatchIndex(_host.DispatchDefs);
+                candidates = [.. _index.Candidates(_constructed, slot.OwningType, st.UpTo, n)];
+            }
             HashSet<TypeDesc>? found = null;
-            foreach (int i in _index.Candidates(_constructed, slot.OwningType, st.UpTo, n))
+            foreach (int i in candidates)
                 if (_host.Resolve(_constructed[i], slot) is { } impl) { st.Impls.Add((_constructed[i], impl)); (found ??= []).Add(_constructed[i]); }
             // (a slot whose owner is canonical (shared code's Base<__Canon>.Hit, ISink<__Canon>.Put) is called on objects of exact
             // types (Sub<R3>) that no CanCastTo takes to it: the slot as each of the type's own bases or interfaces with the same
@@ -391,7 +411,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                     if (found == null || !found.Contains(_constructed[i]))
                         foreach (var impl in CanonImpls(_constructed[i], slot, ow)) st.Impls.Add((_constructed[i], impl));
             st = (n, st.Impls);
-            _slots[slot] = st;
+            _slots[node] = st;
         }
         SlotImpls(slot, st.Impls, facts, sink, use);
     }

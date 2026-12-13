@@ -92,7 +92,6 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     public readonly GenericsSource Generics;
     /// <summary>Where a flow could not be followed (as the rounds' warnings: "reflection: ..."), in the order found.</summary>
     public readonly ConcurrentDictionary<string, int> Warnings = new();
-    int _warned;
 
     /// <summary><paramref name="instantiations"/>: source (IlCompiler.MakeInstantiationSource), or null.</summary>
     public ReflectionSource(IReachHost host, TypeSystemContext ctx, IInstantiationSource? instantiations = null)
@@ -407,7 +406,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// <summary>Type.FromId (null: none in this CoreLib).</summary>
     readonly MethodDesc? FromId;
 
-    void Warn(string w) { if (Warnings.TryAdd(w, System.Threading.Interlocked.Increment(ref _warned)) && s_trace) Console.Error.WriteLine("reflection: " + w); }
+    void Warn(string w) { if (Warnings.TryAdd(w, 1) && s_trace) Console.Error.WriteLine("reflection: " + w); }
 
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_MEMBERS_TRACE") == "1";
 

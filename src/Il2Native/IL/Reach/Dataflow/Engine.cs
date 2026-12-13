@@ -17,7 +17,9 @@ using PL = Il2Native.IL.Lower.PhaseLog;
 // with a buffering context: its reads are answered from the cells as they stand at the batch's start and logged, its sink
 // calls recorded, not applied. Then, serially, every batch node's reads are registered (ascending id) and every node's sink
 // calls replayed (ascending id). Node ids are interned only in the replay. So the result, including where widening falls,
-// is the same whichever executor imports the batch (serial or parallel).
+// is the same with one worker or many (ME-B.4: every node of a batch, of every kind, is processed on the run's workers; what a source
+// keeps across processings is either the node's own (one worker at a time: a node is in a batch once), a memo of a pure function, or
+// given to the merge through IMergeSink).
 namespace Il2Native.IL.Reach.Dataflow;
 
 public sealed class EngineOptions
@@ -36,8 +38,10 @@ public sealed class EngineOptions
     public bool Trace = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE") == "1";
     /// <summary>IL2NATIVE_DATAFLOW_TRACE_EVERY=n: the batch line every n batches (50).</summary>
     internal static readonly int TraceEvery = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_TRACE_EVERY"), out var te) && te > 0 ? te : 50;
-    /// <summary>Who runs a batch's MethodNodes (a parallel one can be supplied); null: one after the other.</summary>
-    public IImportExecutor? Executor;
+    /// <summary>Called on the engine's thread with true before a batch's nodes are processed (on the workers) and with false after,
+    /// before the merge: the host freezes what a processing may read that is not a cell (Lower/Dependencies.cs FlowEngine: the loaded
+    /// assemblies an unqualified type name is looked up in), so every node of the batch reads the same, whatever the workers' timing.</summary>
+    public Action<bool>? BatchPhase;
     /// <summary>Every switch an import depends on that is not a fact (feature switches, substitutions, threads, checked, the
     /// plugins' paths and content hashes): the persisted import cache's key names it.</summary>
     public string ImportConfig = "";
@@ -60,18 +64,85 @@ public sealed class EngineOptions
     public Func<Result, List<(DepNode Node, string Why)>>? AtFixedPoint;
 }
 
-/// <summary>Runs a batch's imports. The batch is the whole queue's MethodNodes at that point, never sized
-/// by the thread count; importOne may run on any thread, in any order: its results are applied in node-id order after.</summary>
-public interface IImportExecutor
+/// <summary>The engine's workers for one Run (ME-B.4): threads of a deep stack that wait between batches; the engine's thread works too.
+/// A batch is a list fixed beforehand; each item is one node's processing into its own context, taken in any order by any worker.
+/// A failure is the lowest item's that failed, as a serial loop's.</summary>
+sealed class EngineWorkers : IDisposable
 {
-    void Run(IReadOnlyList<MethodNode> batch, Action<MethodNode> importOne);
+    readonly Thread[] _threads;
+    readonly SemaphoreSlim _go = new(0);
+    readonly ManualResetEventSlim _done = new(false);
+    volatile bool _stop;
+    Action<int>? _item;
+    int _count, _next, _pending, _failedAt;
+    Exception? _failure;
+    readonly object _gate = new();
+
+    public int Count => _threads.Length + 1;
+
+    public EngineWorkers(int workers)
+    {
+        _threads = new Thread[workers - 1];
+        for (int t = 0; t < _threads.Length; t++)
+        {
+            _threads[t] = new Thread(Loop, 256 << 20) { IsBackground = true, Name = "il2native engine " + (t + 1) };
+            _threads[t].Start();
+        }
+    }
+
+    void Loop()
+    {
+        // (ranges are on in a processing, as on the engine's thread: Val.EngineThread)
+        Val.EngineThread = true;
+        for (; ; )
+        {
+            _go.Wait();
+            if (_stop) return;
+            Drain();
+            if (Interlocked.Decrement(ref _pending) == 0) _done.Set();
+        }
+    }
+
+    void Drain()
+    {
+        var item = _item!;
+        for (; ; )
+        {
+            int i = Interlocked.Increment(ref _next);
+            if (i >= _count || i > Volatile.Read(ref _failedAt)) return;
+            try { item(i); }
+            catch (Exception e) { lock (_gate) if (i < _failedAt) { _failedAt = i; _failure = e; } }
+        }
+    }
+
+    /// <summary>item(0..count-1) on every worker; returns when all are done.</summary>
+    public void Run(int count, Action<int> item)
+    {
+        _item = item; _count = count; _next = -1; _failedAt = int.MaxValue; _failure = null;
+        _pending = _threads.Length;
+        _done.Reset();
+        _go.Release(_threads.Length);
+        Drain();
+        if (_threads.Length > 0) _done.Wait();
+        _item = null;
+        if (_failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(_failure).Throw();
+    }
+
+    public void Dispose()
+    {
+        _stop = true;
+        _go.Release(_threads.Length);
+        foreach (var t in _threads) t.Join();
+        _go.Dispose(); _done.Dispose();
+    }
 }
 
-/// <summary>The default executor: one import after the other, in the batch's order.</summary>
-public sealed class SerialExecutor : IImportExecutor
+/// <summary>A processing's view can also take what it keeps for later processings outside the cells (a memo whose first writer wins):
+/// applied at the merge, in node order, so that no processing of the same batch sees it and the first writer is the lowest node, not the
+/// fastest worker (ME-B.4).</summary>
+public interface IMergeSink
 {
-    public static readonly SerialExecutor Instance = new();
-    public void Run(IReadOnlyList<MethodNode> batch, Action<MethodNode> importOne) { foreach (var n in batch) importOne(n); }
+    void Merge(Action atMerge);
 }
 
 /// <summary>A monotonicity violation found by the check: a source is not monotone in the facts it reads.</summary>
@@ -132,6 +203,13 @@ public sealed class Engine
     readonly HashSet<int> _violators = [];
     public long Ticks;
     int _runs;
+    EngineWorkers? _workers;
+    /// <summary>The workers of a run: Work.Workers (the cores, at most 16; IL2NATIVE_PROCESSORS=n, the workers gate's switch, that many).</summary>
+    static int WorkerCount => Il2Native.IL.Ir.Work.Workers;
+    /// <summary>A batch smaller than this is processed on the engine's thread (waking the workers costs more).</summary>
+    const int s_parallelFrom = 32;
+    // (the merge's scratch, cleared and not made again: a node's read cells, deduplicated)
+    readonly HashSet<Cell> _seenScratch = new();
 
     sealed record Asked(Func<IReadOnlyCollection<object>, object?> Question, object? Answer);
 
@@ -199,6 +277,9 @@ public sealed class Engine
         bool wasEngine = Val.EngineThread;
         Val.EngineThread = true;
         long t0 = PL.Start();
+        // (the workers of this run, ME-B.4: one per core (Work.Workers: IL2NATIVE_PROCESSORS, the workers gate's switch); none for one)
+        int workers = WorkerCount;
+        _workers = workers > 1 ? new EngineWorkers(workers) : null;
         try
         {
             for (; ; )
@@ -218,7 +299,7 @@ public sealed class Engine
                 if (!grew) break;
             }
         }
-        finally { Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0); }
+        finally { _workers?.Dispose(); _workers = null; Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0); }
         sw.Stop();
         Ticks += sw.ElapsedTicks;
         if (s_evaluations != null) WriteEvaluations();
@@ -241,22 +322,20 @@ public sealed class Engine
         foreach (var q in ids) _done.Add(q);
         if (s_evaluations != null) foreach (var q in ids) { while (_evals.Count <= q) _evals.Add(0); _evals[q]++; }
         var ctxs = new Ctx[ids.Length];
-        var methods = new List<MethodNode>();
-        var at = new Dictionary<DepNode, int>();
-        // (everything but the imports runs here, one after the other; the imports by the executor)
-        for (int j = 0; j < ids.Length; j++)
+        int methods = 0;
+        foreach (var q in ids) if (_nodes[q] is MethodNode) methods++;
+        // (every node of the batch, of every kind, processed against the cells as they stand at the batch's start, each into its own
+        // context: nothing is written to the graph or the cells until the merge below, so a processing is a function of (node, the facts at
+        // the batch's start) and the workers' number and timing cannot change a context. Below s_parallelFrom nodes, on this thread.)
+        _o.BatchPhase?.Invoke(true);
+        try
         {
-            int k = _o.ReverseOrder ? ids.Length - 1 - j : j;
-            var n = _nodes[ids[k]];
-            if (n is MethodNode mn) { methods.Add(mn); at[mn] = k; continue; }
-            ctxs[k] = Buffered(ids[k]);
+            int count = ids.Length;
+            void One(int j) { int k = _o.ReverseOrder ? count - 1 - j : j; ctxs[k] = Buffered(ids[k]); }
+            if (_workers == null || count < s_parallelFrom) for (int j = 0; j < count; j++) One(j);
+            else _workers.Run(count, One);
         }
-        if (methods.Count > 0)
-        {
-            if (_o.ReverseOrder) methods.Reverse();
-            var ex = _o.Executor ?? SerialExecutor.Instance;
-            ex.Run(methods, mn => { int k = at[mn]; ctxs[k] = Buffered(ids[k]); });
-        }
+        finally { _o.BatchPhase?.Invoke(false); }
         // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
         long t0 = PL.Start();
         for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k] ?? throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}"));
@@ -266,8 +345,8 @@ public sealed class Engine
         PL.End(PL.T.EngineReplay, t0);
         // (the contexts' lists back to the pool: registered and replayed, nothing reads them again)
         if (!s_noCtxPool) foreach (var c in ctxs) c.Recycle(_ctxLists);
-        _importsDone += methods.Count;
-        if (_o.Trace && Batches % EngineOptions.TraceEvery == 0) Console.Error.WriteLine($"dataflow: batch {Batches} at {Il2Native.IL.Lower.PhaseLog.Stamp} s: {ids.Length} nodes ({methods.Count} imports, {_importsDone} in all), {_nodes.Count} marked, {_queue.Count} queued");
+        _importsDone += methods;
+        if (_o.Trace && Batches % EngineOptions.TraceEvery == 0) Console.Error.WriteLine($"dataflow: batch {Batches} at {Il2Native.IL.Lower.PhaseLog.Stamp} s: {ids.Length} nodes ({methods} imports, {_importsDone} in all), {_nodes.Count} marked, {_queue.Count} queued");
     }
 
     /// <summary>Every source that handles the node, in source order, run against the cells as they stand with one context
@@ -296,8 +375,11 @@ public sealed class Engine
         if (_keyedOf.Remove(id, out var keyedOld))
             foreach (var (c, key) in keyedOld)
                 if (_keyed.TryGetValue(c, out var byKey) && byKey.TryGetValue(key, out var ids)) ids.Remove(id);
-        var cells = new List<Cell>();
-        var seen = new HashSet<Cell>();
+        // (the node's list of the processing before, cleared, and the merge's scratch set: no new collections per node)
+        var cells = old ?? new List<Cell>();
+        cells.Clear();
+        var seen = _seenScratch;
+        seen.Clear();
         foreach (var r in ctx.Reads)
         {
             if (seen.Add(r.Cell)) cells.Add(r.Cell);
@@ -334,8 +416,9 @@ public sealed class Engine
     void Replay(int id, Ctx ctx)
     {
         HashSet<object>? deps = _depsOf != null ? [] : null;
-        var last = new List<(DepNode, DepNode?, string)>();
-        _lastDeps[id] = last;
+        // (the node's list of the processing before, cleared: it is replaced whole)
+        if (_lastDeps.TryGetValue(id, out var last)) last.Clear();
+        else _lastDeps[id] = last = [];
         Dictionary<Cell, object>? contribs = _contribOf != null ? new() : null;
         HashSet<DepNode>? replaced = null;
         foreach (var op in ctx.Ops)
@@ -371,6 +454,8 @@ public sealed class Engine
                     AddTo(op.Cell, op.Member!);
                     break;
             }
+        // (what a processing keeps for later processings outside the cells (IMergeSink: a memo whose first writer wins), applied here, in node order)
+        if (ctx.AtMerge is { } am) { foreach (var a in am) a(); am.Clear(); }
         if (deps != null) CheckMonotone(id, deps, contribs!, replaced);
     }
 
@@ -726,7 +811,14 @@ public sealed class Engine
 
     enum ReadKind : byte { Value, Types, Set, Marked, Ask }
 
-    readonly record struct Read(Cell Cell, ReadKind Kind, object? Answer, int Count = 0, Func<IReadOnlyCollection<object>, object?>? Question = null, AskHint? Hint = null);
+    /// <summary>A read as the context logs it: a value read's answer in place (Val), not boxed; a mark's as one of two boxes. No allocation per
+    /// read but the list's own growth (the list is pooled).</summary>
+    readonly record struct Read(Cell Cell, ReadKind Kind, object? Boxed, int Count = 0, Func<IReadOnlyCollection<object>, object?>? Question = null, AskHint? Hint = null, Val Value = default)
+    {
+        /// <summary>The answer as an object (cold paths: the check, the reads' text).</summary>
+        public object? Answer => Kind == ReadKind.Value ? Value : Boxed;
+    }
+    static readonly object s_yes = true, s_no = false;
 
     /// <summary>One node's processing: the view it reads through (each read answered from the cells as they stand and
     /// logged) and the sink it adds through (each call recorded, applied after the batch).</summary>
@@ -736,7 +828,7 @@ public sealed class Engine
     /// <summary>IL2NATIVE_NO_CTX_POOL=1: new lists for each processing.</summary>
     static readonly bool s_noCtxPool = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CTX_POOL") == "1";
 
-    sealed class Ctx : IFactView, IDepSink
+    sealed class Ctx : IFactView, IDepSink, IMergeSink
     {
         readonly Engine e;
         readonly int id;
@@ -759,10 +851,14 @@ public sealed class Engine
             pool.Add((Reads, Ops));
         }
 
-        public Val Value(Cell c) { var v = e.ValueOf(c); Reads.Add(new(c, ReadKind.Value, v)); return v; }
+        public Val Value(Cell c) { var v = e.ValueOf(c); Reads.Add(new(c, ReadKind.Value, null, Value: v)); return v; }
         public TypeSet Types(Cell c) { var t = e.TypesOf(c); Reads.Add(new(c, ReadKind.Types, t)); return t; }
         public IReadOnlyCollection<object> Set(Cell c) { var s = e.SetOf(c); Reads.Add(new(c, ReadKind.Set, null, s.Count)); return s; }
-        public bool IsMarked(DepNode n) { bool m = e.Marked(n); Reads.Add(new(new Cell('m', n), ReadKind.Marked, m)); return m; }
+        public bool IsMarked(DepNode n) { bool m = e.Marked(n); Reads.Add(new(new Cell('m', n), ReadKind.Marked, m ? s_yes : s_no)); return m; }
+
+        /// <summary>IMergeSink: run at the merge, after this node's sink calls, in node order.</summary>
+        public List<Action>? AtMerge;
+        public void Merge(Action a) => (AtMerge ??= []).Add(a);
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question)
         {
             var a = question(e.SetOf(c));
