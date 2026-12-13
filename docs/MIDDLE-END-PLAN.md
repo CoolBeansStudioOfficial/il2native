@@ -849,7 +849,13 @@ As written (2026-12-12; published, not run: no gate, no compile with it yet):
   `StackFrame.GetMethod` reports, a plugin's `Assembly.Location`). 20.8 MB on the homelab, ilc 12.3 s.
 - Plugins (SPEC 12.1) are .NET libraries loaded at run time, which NativeAOT cannot do. The published compiler refuses
   `--plugin` with an error (feature switch `Il2Native.Plugins.IsSupported`, false there; the loading is trimmed away);
-  the compiler on .NET (the default build, the package's) keeps them. **Owner's decision**: whether that split stays.
+  the compiler on .NET (the default build, the package's) keeps them.
+  **Owner's decision (2026-12-12)**: plugins must work in the fast compiler. The NativeAOT publish is a stand-in for
+  timing the goal, not the product: the fast compiler that ships is the self-hosted one (SPEC 14), which loads a
+  plugin's IL because IL2Native compiles all IL (SPEC 12.1). The refusal is a limit of the stand-in only.
+  **Follows, after the gates pass**: the plugin interface becomes stage to stage (a plugin reads one stage's frozen
+  result and changes what the next stage is given), in place of version 8's hooks matched by IL offset on re-imported
+  bodies. SPEC 19's Invisible API example is not built yet; it is the case the new interface must make writable.
 - The command line runs the compile on a 256 MB-stack thread, as the workers.
 - Start-up marks under `IL2NATIVE_IL_PHASES`: `start main`, `start compile`, `start first import`, each with the
   milliseconds since the process started.
