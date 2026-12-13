@@ -130,6 +130,8 @@ public sealed partial class IlCompiler
         "rt.arena_is_slot" => LateFn(ref _isSlotDisp, name, t),
         "rt.weak_any" => LateFn(ref _weakAnyFn, name, t),
         "rt.weak_dying" => LateFn(ref _weakDyingFn, name, t),
+        "rt.part_uoff" => LateFn(ref _partUOffFn, name, t),
+        "rt.part_list_info" => LateFn(ref _partListInfoFn, name, t),
         _ => throw new InvalidOperationException("LateFn " + name),
     };
 

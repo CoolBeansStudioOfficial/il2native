@@ -787,6 +787,19 @@ public sealed partial class IlCompiler
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(MethodDesc m)
         => m.IsStaticConstructor ? null : m.IsConstructor ? (CtorThunkable(m) ? ReflectionThunk.ForCtor(m) : null) : MethodThunkable(m) ? ReflectionThunk.ForMethod(m) : null;
 
+    // (the types a listed member's entry makes reflectable (MakeMethod, MakeCtor, MakeField): each a type a box from a type id can make,
+    // Runtime2.cs CheckBoxesFromIds)
+    void Il2Native.IL.Memory.IReachHost.RecordedMemberNeeds(TypeSystemEntity member, Il2Native.IL.Reach.Dataflow.IDepSink sink)
+    {
+        IEnumerable<TypeDesc> types = member switch
+        {
+            MethodDesc m when Listable(m) || m.IsConstructor => RecordedTypes(m),
+            FieldDesc f => [RecordedFieldType(f), f.OwningType],
+            _ => [],
+        };
+        foreach (var t in types) BoxFromIdClosureOf(t, "a box from a type id: a listed member's type", sink);
+    }
+
     MethodDesc? Il2Native.IL.Memory.IReachHost.ReflectionThunkOf(FieldDesc f)
         => f.OwningType.IsGenericDefinition || !ReflectionThunk.CanAccess(f) ? null : ReflectionThunk.ForField(f);
 

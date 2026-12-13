@@ -84,15 +84,15 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
         // (the shape's needs of each node, made once per kept raw body (the skeleton's), kept for the blocks this evaluation found executable,
         // but a cast or type test the facts remove: the specialised body has none of it)
         var sk = ev.Skeleton;
-        if (System.Threading.Volatile.Read(ref sk.Shape) is not List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node Node, DepNode Need, string Why)> byNode)
+        if (System.Threading.Volatile.Read(ref sk.Shape) is not List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node? Node, DepNode Need, string Why)> byNode)
         {
             var made = c.ShapeNeedsByNode(ev.Raw);
-            byNode = System.Threading.Interlocked.CompareExchange(ref sk.Shape, made, null) as List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node, DepNode, string)> ?? made;
+            byNode = System.Threading.Interlocked.CompareExchange(ref sk.Shape, made, null) as List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node?, DepNode, string)> ?? made;
         }
         var add = new List<(DepNode, string)>();
         var once = new HashSet<DepNode>();
         foreach (var (b, n, need, why) in byNode)
-            if (ev.Executable(b) && !ev.CastRemoved(n) && once.Add(need)) add.Add((need, why));
+            if (ev.Executable(b) && (n == null || !ev.CastRemoved(n)) && once.Add(need)) add.Add((need, why));
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs
         // UnivArraysForCreators; lowering reads the merged flag, Facts.ArrayElementUnknown, of which this evaluation's summary is one part)
         if (s.ArrayElementUnknown && once.Add(c.UniversalArrayNode)) add.Add((c.UniversalArrayNode, "the universal array"));
@@ -290,8 +290,9 @@ public sealed partial class IlCompiler
                 // (the plan returns a keeper: Memory/Plan.cs's Rt.ReturnKeepers calls)
                 foreach (var name in new[] { "Hold", "HoldFrom", "Take" }) Helper(sink, "Il2Native.Runtime", "Rt+ReturnKeepers", name, "the plan's keepers");
                 break;
-            case ConstructedNode { Type: ArrayType { IsSzArray: true } ua } when ua.ElementType == ua.Context.UniversalCanonType:
-                // (the universal array is constructed: its run time, UniversalArrays.cs UnivArrayConstructed)
+            case ConstructedNode { Type: var ua } when IsUnivArrayType(ua):
+                // (a universal array (any rank, Constructed's IsUnivArrayType) is constructed: its run time, UniversalArrays.cs
+                // UnivArrayConstructed; no box of __UniversalCanon)
                 foreach (var name in s_univArrayHelpers) Helper(sink, "Il2Native.Runtime", "DynTypes", name, "the universal array's run time");
                 break;
             case ConstructedNode { Type: ArrayType { ElementType.IsValueType: true } at }:
@@ -495,9 +496,15 @@ public sealed partial class IlCompiler
 
     /// <summary>ShapeNeeds of each node of a body, with its block, in node order (the skeleton's, made once per kept raw body: ShapeFacet
     /// keeps the needs of the blocks an evaluation found executable, but a cast's the facts remove). Repeats are kept: the reader dedupes.</summary>
-    internal List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node Node, DepNode Need, string Why)> ShapeNeedsByNode(Il2Native.IL.Ir.Body b)
+    internal List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node? Node, DepNode Need, string Why)> ShapeNeedsByNode(Il2Native.IL.Ir.Body b)
     {
-        var r = new List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node, DepNode, string)>();
+        var r = new List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node?, DepNode, string)>();
+        // (a catch clause's type: the exception tested with rt.isinst where the try's handlers are lowered (FunctionLowering's catch of a
+        // type other than object), kept with the try's entry block)
+        foreach (var rg in b.Regions)
+            foreach (var h in rg.Handlers)
+                if (h.Filter == null && h.CatchType is { IsObject: false } catchT && TypeTestNode(catchT) is { } ctn)
+                    r.Add((rg.Entry ?? b.Blocks[0], null, ctn, "a catch clause's type test"));
         var one = new List<(DepNode, string)>();
         foreach (var bl in b.Blocks)
             foreach (var n in bl.Code)
@@ -526,6 +533,10 @@ public sealed partial class IlCompiler
                 // FunctionLowering's castclass and isinst, the same type)
                 if (n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst && n.X is TypeDesc ct
                     && TypeTestNode(ct.IsNullable ? ct.Instantiation[0] : ct) is { } ttn && seen.Add(ttn)) r.Add((ttn, "a type test"));
+                // (an unbox: its box tested with rt.isinst of the type (UnboxFn, UnboxTested); a Nullable<T>'s of T exactly)
+                if (n.Op is Il2Native.IL.Ir.Opc.UnboxAny or Il2Native.IL.Ir.Opc.Unbox && n.X is TypeDesc ut
+                    && (n.Op == Il2Native.IL.Ir.Opc.UnboxAny && ut.IsNullable ? UnboxTested(ut.Instantiation[0], true) : UnboxTested(ut, false)) is { } utt
+                    && TypeTestNode(utt) is { } utn && seen.Add(utn)) r.Add((utn, "an unbox's type test"));
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
                 // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate)
                 if (n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2
@@ -733,7 +744,7 @@ public sealed partial class IlCompiler
             if (n is MethodNode { Method: var am } && !am.IsAbstract && !LoweredInline(am))
                 for (int i = am.Signature.IsStatic ? 0 : 1, k = am.Signature.Length + (am.Signature.IsStatic ? 0 : 1); i < k; i++)
                     if (FinalView.ReadsAsBottom(r, new Cell('a', am, i))) Add(new ArgumentUnknownNode(am, i), "at the fixed point: lowered with an argument no call passed");
-        // (a dispatch the final body makes on an argument whose value its propagation has Top, which the import declared no slot
+        // (a dispatch the final body makes on an argument, or on another value (Arg -1: a field's, a call's), whose value its propagation has Top, which the import declared no slot
         // use for, is lowered as a dispatch, which asks for the slot's use (DispatchFor): declared where the receiver is still Top at the fixed
         // point (the site's cell, MethodSource.TopReceiverSlots) while the argument's own cell is not (lowering reads that Top as Bottom, and
         // may then call a known target), and not in a method the rules above give an unknown argument (its import comes again))
@@ -742,7 +753,7 @@ public sealed partial class IlCompiler
             foreach (var (rn, _) in roots) if (rn is ReceiverUnknownNode { Method: var um }) again.Add(um); else if (rn is ArgumentUnknownNode { Method: var am2 }) again.Add(am2);
             foreach (var o in r.Set(MethodSource.TopReceiverSlots))
                 if (o is TopReceiverSlot { Method: var tm, Slot: var ts, Arg: var ta } site && !again.Contains(tm) && r.IsLive(new MethodNode(tm))
-                    && r.Value(new Cell('x', site)).State == Val.S.Top && !FinalView.ReadsAsBottom(r, new Cell('a', tm, ta)))
+                    && r.Value(new Cell('x', site)).State == Val.S.Top && (ta < 0 || !FinalView.ReadsAsBottom(r, new Cell('a', tm, ta))))
                     Add(MethodSource.SlotUse(ts), "at the fixed point: a dispatch on a receiver the engine has none of");
         }
         // ---- the records' flow
@@ -773,8 +784,19 @@ public sealed partial class IlCompiler
         // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
         foreach (var q in scanQueries.Distinct())
         {
-            if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) continue;
             int members = ReflectionSource.Members(q.Kind, q.Scope, q.Arity);
+            if (q.Target is { } qt && (qt.IsGenericDefinition || qt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)))
+            {
+                // (an open target's record lists the members its closed bases declare too (MembersOf's inherited ones, LambdaExpression.Compile on
+                // Expression`1), with their invoke thunks: the first closed base reflected, its own bases with it)
+                for (var bt = qt.BaseType; bt != null; bt = bt.BaseType)
+                    if (!bt.IsGenericDefinition && !bt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
+                    {
+                        if (!bt.IsObject) Add(new ReflectedNode(bt, members, q.Name), "at the fixed point: a query the records answer, on an open type's closed base");
+                        break;
+                    }
+                continue;
+            }
             Add(q.Target == null ? new ReflectedNode(_ctx.GetWellKnownType(WellKnownType.Object), members | ReflectionSource.AnyType, q.Name) : new ReflectedNode(q.Target, members, q.Name), "at the fixed point: a query the records answer");
         }
         // (shared code serves instances made at run time (CanonActive's rule over the resolution): the node lowering reads, and the

@@ -63,6 +63,9 @@ public interface IReachHost
     MethodDesc? ReflectionThunkOf(MethodDesc member) => null;
     /// <summary>The same for a reflected field (MemberRecords.MakeField), once FieldInfo's GetValue or SetValue is reached.</summary>
     MethodDesc? ReflectionThunkOf(FieldDesc field) => null;
+    /// <summary>A member a record lists (a reflected method, constructor or field): what its entry needs that the scan's reflection rules
+    /// do not declare (the types it makes reflectable, MemberRecords.RecordedTypes, in the box-from-id closure).</summary>
+    void RecordedMemberNeeds(TypeSystemEntity member, Il2Native.IL.Reach.Dataflow.IDepSink sink) { }
     /// <summary>The method, imported (or why not); null when lowering makes its function without IL (an import, a
     /// P/Invoke, an array's method, a delegate's Invoke): nothing to import.</summary>
     ImportedMethod? Import(MethodDesc m);

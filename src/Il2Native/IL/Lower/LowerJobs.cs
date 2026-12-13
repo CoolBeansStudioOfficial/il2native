@@ -600,6 +600,9 @@ public sealed partial class IlCompiler
         // the held body another job's reads see do not change while the jobs run)
         var u = isVariant ? ImportMethod(m) : _solver?.Peek(m);
         if (!isVariant && u != null) { var solver = _solver!; Later(() => { solver.Take(m); u.Body = null; }); }
+        // (a live method the load holds no unit of: one without IL (IReachHost.Import's NoIl: a runtime-implemented member, string's
+        // constructors), whose function lowering makes all the same: its own import here, a function of the method and the frozen facts)
+        if (u == null && _flow != null && _flow.IsLive(new Il2Native.IL.Reach.Dataflow.MethodNode(m))) u = ImportMethod(m);
         if (u == null)
         {
             // (no specialised body: the method is not live, so a function made for it during PreCreate is a gap of the scan)

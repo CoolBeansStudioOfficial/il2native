@@ -39,8 +39,8 @@ public sealed class ImportFacts
     public readonly Dictionary<int, MethodDesc> Devirt = new();
     /// <summary>The import with these facts folds the call node (Importer's Call: a known object, or a static call's constant or nothing):
     /// no call is left of it. The one rule both the import (its order: before the format lowering and Devirt) and the engine's evaluation
-    /// of a kept raw body (Reach/Dataflow/Skeleton.cs) follow. (The import does not fold a constrained call; a raw node does not say
-    /// it was one: to verify.)</summary>
+    /// of a kept raw body (Reach/Dataflow/Skeleton.cs) follow. A constrained call folds too (a raw node does not say it was one): its value
+    /// is the raw node's, the call the constraint resolved.</summary>
     public bool Folds(Node n) => n.ILOffset >= 0 && n.X is MethodDesc m && (Objects.ContainsKey(n.ILOffset) || m.Signature.IsStatic && Calls.ContainsKey(n.ILOffset));
     public bool IsEmpty => BranchTo.Count == 0 && Calls.Count == 0 && Objects.Count == 0 && FormatArgs.Count == 0 && Casts.Count == 0 && Devirt.Count == 0;
 }

@@ -547,6 +547,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 {
                     if (m.IsConstructor || m.IsStaticConstructor || !Named(m.GetName()) || !InScope(m.Signature.IsStatic, IsPublic(m))) continue;
                     matched++;
+                    _host.RecordedMemberNeeds(m, sink);
                     if (m.IsGenericMethodDefinition) { sink.Add(ReflectedGenericMethods, m); continue; }
                     Invocable(m, "reflected method", sink);
                 }
@@ -554,6 +555,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 foreach (var fd in b.GetFields())
                 {
                     if (!Named(fd.GetName()) || !InScope(fd.IsStatic, IsPublic(fd))) continue;
+                    _host.RecordedMemberNeeds(fd, sink);
                     // (the record's get and set thunk, which lowering makes once FieldInfo's GetValue or SetValue is reached: marked with them)
                     if (_host.ReflectionThunkOf(fd) is { } fthunk) foreach (var fi in FieldInvokers()) sink.Conditional(fi, new MethodNode(fthunk), "reflected field (its thunk)");
                     if (fd.IsLiteral) continue;
@@ -603,6 +605,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// virtual one dispatched; a static one starting its type's initializer.</summary>
     void Invocable(MethodDesc m, string why, IDepSink sink)
     {
+        // (its record entry's types: a constructor's, a property's or an event's accessor's, a method's)
+        _host.RecordedMemberNeeds(m, sink);
         if (HasSignatureVariables(m.Instantiation) || m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
         // (a reflected member's body is called only through its record's invoke thunk, which RuntimeMethodInfo.InternalInvoke (a
         // constructor's: RuntimeConstructorInfo.InternalInvoke) alone reads: MethodInfo.Invoke, CreateDelegate's binding and

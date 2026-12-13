@@ -934,7 +934,7 @@ public sealed partial class IlCompiler
     /// CLR allows only of T exactly); otherwise as UnboxableKind allows for an enum or a primitive.</summary>
     internal LowFunction UnboxFn(TypeDesc t, bool exact = false)
     {
-        bool loose = !exact && UnboxableKind(t) != null;
+        bool loose = UnboxTested(t, exact) == null;
         var cache = loose ? _unbox : _unboxExact;
         if (cache.TryGetValue(t, out var f)) return f;
         if (InJob) return StandFn(("unbox", t, loose), (loose ? "rt.unbox " : "rt.unbox_exact ") + t, new LowSig([VK.I32], [VK.I32]), () => UnboxFn(t, exact)); // (at the join)
@@ -952,6 +952,10 @@ public sealed partial class IlCompiler
     /// enum's as another enum of the same underlying type; int and uint, bool and byte, char and ushort stay apart);
     /// null for any other type.</summary>
     static TypeFlags? UnboxableKind(TypeDesc t) => t.IsEnum ? t.UnderlyingType.Category : t.IsPrimitive ? t.Category : null;
+
+    /// <summary>The type whose rt.isinst an unbox to t tests the box with (UnboxFn), or null when it compares the element type instead
+    /// (UnboxTestFn): UnboxFn's choice, and the scan's (Dependencies.cs ShapeOf: the type test's node).</summary>
+    internal static TypeDesc? UnboxTested(TypeDesc t, bool exact) => !exact && UnboxableKind(t) != null ? null : t;
 
     /// <summary>The unbox test of an enum or a primitive: the constructed boxes of the same element type (UnboxableKind).</summary>
     LowFunction UnboxTestFn(TypeDesc t)

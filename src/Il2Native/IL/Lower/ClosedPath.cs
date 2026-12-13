@@ -58,6 +58,9 @@ public sealed partial class IlCompiler
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (its own imports and fact reads see the final facts, read-only, Top read as Bottom)
             c.Facts.Previous = new RoundFacts { PreinitValue = c.Facts.PreinitStatic };
+            // (the specialisation's: the engine's own view over the fixed point, so that its decisions are the last evaluation's)
+            c.Facts.SpecialiseFacts = new RoundFacts { Optimistic = true, PreinitValue = c.Facts.PreinitStatic };
+            c.Facts.SpecialiseCells = r;
             RoundFacts.Current = new FinalView(r);
             c.LoadPhase(entry, r);
             if (trace) Report("specialised");
@@ -160,6 +163,8 @@ public sealed partial class IlCompiler
         _flow = r;
         Kept = x.Kept;
         Facts.Previous = new RoundFacts { PreinitValue = Facts.PreinitStatic };
+        Facts.SpecialiseFacts = new RoundFacts { Optimistic = true, PreinitValue = Facts.PreinitStatic };
+        Facts.SpecialiseCells = r;
         var before = RoundFacts.Current;
         RoundFacts.Current = new FinalView(r);
         try { LoadPhase(entry, r); }

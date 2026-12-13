@@ -92,7 +92,11 @@ public sealed partial class IlCompiler
         {
             case RootNode: KeptTypeNeeds(sink); break;
             case ConstructedNode { Type: var t }: ConstructedGeneratorNeeds(t, sink); TypeWithIdNeeds(t, sink); break;
-            case GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc t }: TypeWithIdNeeds(t, sink); RecordAttributeNeeds(t, sink); break;
+            case GeneratedNode { Kind: GenKind.ReflectionRecord, Key: TypeDesc t }:
+                TypeWithIdNeeds(t, sink); RecordAttributeNeeds(t, sink);
+                // (a type with a record is reflectable (LowerJobs.cs PreMake): a box from a type id can make it (Runtime2.cs CheckBoxesFromIds))
+                sink.Conditional(new KeyNode(BoxFromIdSiteKey), Gen(GenKind.BoxFromIdClosure, t), "a box from a type id: a reflectable type");
+                break;
             case GeneratedNode { Kind: GenKind.TypeTest, Key: TypeDesc t }:
                 TypeWithIdNeeds(t, sink);
                 // (RequestDynamicCastables: an interface a test or a cast names has its id and name once a dynamic cast can ask of it)
@@ -109,6 +113,13 @@ public sealed partial class IlCompiler
     }
 
     // ------------------------------------------------------------------ the types
+
+    /// <summary>t in the box-from-id closure, once a box-from-id site is loaded.</summary>
+    void BoxFromIdClosureOf(TypeDesc t, string why, IDepSink sink)
+    {
+        if (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
+        sink.Conditional(new KeyNode(BoxFromIdSiteKey), Gen(GenKind.BoxFromIdClosure, t), why);
+    }
 
     /// <summary>The rules of a type the program constructs.</summary>
     void ConstructedGeneratorNeeds(TypeDesc t, IDepSink sink)
@@ -243,6 +254,11 @@ public sealed partial class IlCompiler
                 // (Memory/BoxesFromIds.cs BoxFromIdTypesOf, one type at a time: every relation of a type object, array_of over the constructed vectors)
                 var vectors = facts.Set(new Cell('x', new SzArraysOf(t))).OfType<TypeDesc>().ToList();
                 TypeObjectRelations(t, _ => true, true, () => vectors, x => sink.Static(Gen(GenKind.BoxFromIdClosure, x), "a box from a type id: a relation"));
+                // (with the universal array, a value type's value fields are reflectable too (UniversalArrays.cs UnivArraysForCreators,
+                // NoteUniversalValue: each descriptor's nested values))
+                if (t.IsValueType && t is DefType vdt && !t.IsGenericDefinition)
+                    foreach (var f in vdt.GetFields())
+                        if (!f.IsStatic && f.FieldType.IsValueType) sink.Conditional(new KeyNode(ArrayElementUnknownKey), Gen(GenKind.BoxFromIdClosure, f.FieldType), "a box from a type id: a universal value's field");
                 if (Il2Native.IL.Memory.Solver.IsBoxableFromId(t) && Il2Native.IL.Memory.Solver.BoxFromIdSeedable(t)) sink.Static(new ConstructedNode(t), "a box from a type id");
                 break;
             }
@@ -511,6 +527,8 @@ public sealed partial class IlCompiler
                 // (CanonActive: an array made of a Type from elsewhere is served by the template arrays (CanonicalArrays.cs MadeArraysWanted))
                 sink.Static(CanonNode, "an array creator's element not followed");
                 sink.Conditional(IntrinsicNode(ArrayOfIntrinsic), new KeyNode(ArraysUnknownKey), "an array creator's element not followed");
+                // (the primitives' descriptors, reflectable (UnivArraysForCreators): in the box-from-id closure)
+                foreach (var wk in s_primitives) sink.Conditional(new KeyNode(BoxFromIdSiteKey), Gen(GenKind.BoxFromIdClosure, _ctx.GetWellKnownType(wk)), "a box from a type id: a universal primitive");
                 break;
             case MarshalUnknownKey:
                 sink.Conditional(IntrinsicNode(MarshalingIntrinsic), new KeyNode(MarshalAnyKey), "a marshalling call's type not followed");

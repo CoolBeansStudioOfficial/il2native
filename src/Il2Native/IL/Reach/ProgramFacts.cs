@@ -17,8 +17,45 @@ public sealed class ProgramFacts : ISccpOracle
 {
     public readonly Substitutions Substitutions = new();
     public readonly PureCalls Pure;
-    /// <summary>The round before's facts (null in the first round).</summary>
-    public RoundFacts? Previous;
+    /// <summary>The round before's facts (null in the first round); while this thread specialises a body (<see cref="Specialising"/>), the
+    /// specialisation's view.</summary>
+    public RoundFacts? Previous
+    {
+        get => t_spec is { } s && ReferenceEquals(s.Facts, this) ? s.View : _previous;
+        set => _previous = value;
+    }
+    RoundFacts? _previous;
+
+    /// <summary>The view the specialisation solves and imports under (ME-B.2): the engine's own, optimistic, over the fixed point's cells
+    /// as the engine has them (<see cref="SpecialiseCells"/>), so that each decision the specialised import takes is the one the engine's
+    /// last evaluation of the method took (Reach/Dataflow/Skeleton.cs): a branch on a Top condition goes no way in both, an idiom's rule
+    /// reads the same answers. Null: the specialisation reads <see cref="Previous"/> and the thread's view (no engine ran).</summary>
+    public RoundFacts? SpecialiseFacts;
+    /// <summary>The fixed point's cells, unchanged (the engine's Result): the specialisation's RoundFacts.Current.</summary>
+    public Il2Native.IL.Reach.Dataflow.IFactView? SpecialiseCells;
+    [ThreadStatic] static (ProgramFacts Facts, RoundFacts View)? t_spec;
+
+    /// <summary>This thread's reads of these facts are the specialisation's view until the result is disposed.</summary>
+    SpecialiseScope Specialising() => new(this);
+
+    readonly struct SpecialiseScope : IDisposable
+    {
+        readonly (ProgramFacts, RoundFacts)? _spec;
+        readonly Il2Native.IL.Reach.Dataflow.IFactView? _current;
+        readonly bool _set;
+        public SpecialiseScope(ProgramFacts p)
+        {
+            _spec = t_spec; _current = RoundFacts.Current; _set = p.SpecialiseFacts != null;
+            if (!_set) return;
+            t_spec = (p, p.SpecialiseFacts!);
+            RoundFacts.Current = p.SpecialiseCells;
+        }
+        public void Dispose()
+        {
+            if (!_set) return;
+            t_spec = _spec; RoundFacts.Current = _current;
+        }
+    }
     /// <summary>Imports kept across rounds (shared by the rounds of one compilation).</summary>
     public ImportCache? Cache;
 
@@ -87,6 +124,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// function of the method and the final facts: the solver's load makes them on all cores.</summary>
     public Body Specialise(MethodDesc m, MethodIL il, Body raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts)
     {
+        using var view = Specialising();
         Sccp s;
         long ts = PL.Start();
         try { s = Sccp.Solve(raw, this); }
@@ -108,6 +146,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// specialised seed (<see cref="SpecialisedSeed"/>), as Specialise's caller sets it.</summary>
     public Body Directed(MethodDesc m, MethodIL il, ImportFacts? facts)
     {
+        using var view = Specialising();
         var b = Imported(m, il, facts is { IsEmpty: false } ? facts : null);
         Idioms(b);
         return b;

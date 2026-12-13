@@ -109,7 +109,8 @@ public sealed class Evaluation
     public HashSet<MethodDesc>? FactCalls;
     /// <summary>The slots used: a dispatch that runs, on a receiver that is not Top (a Top receiver has no object yet), or a ldvirtftn.</summary>
     public readonly HashSet<MethodDesc> SlotUses = [];
-    /// <summary>Each dispatch on an argument of the method, with its receiver (MethodSource.TopReceiverSlots).</summary>
+    /// <summary>Each dispatch that runs, with its receiver (MethodSource.TopReceiverSlots): Arg the argument the receiver is, or -1 for any
+    /// other receiver (a field's value, a call's: Top while no object of it is made, yet the specialised body keeps the dispatch).</summary>
     public readonly List<(MethodDesc Slot, int Arg, Val Receiver)> Dispatches = [];
     /// <summary>Each dispatch that runs, with its arguments (DispatchFacts), but the ones an idiom replaced.</summary>
     public readonly List<(MethodDesc Slot, Val[] Args)> Sites = [];
@@ -176,7 +177,7 @@ public sealed class Evaluation
                 if (rule is { Rule: Rule.Helper or Rule.Devirt } hr) ev.Meets.Add(((MethodDesc)hr.X!, Operands(n, sccp, 0)));
                 if (rule != null) continue;
                 if (!ReceiverTop(n, sccp)) ev.SlotUses.Add(slot);
-                if (n.A.Length > 0 && n.A[0] is { Op: Opc.Arg } ra) ev.Dispatches.Add((slot, (int)ra.I, sccp.Operand(n, 0)));
+                if (n.A.Length > 0) ev.Dispatches.Add((slot, n.A[0] is { Op: Opc.Arg } ra ? (int)ra.I : -1, sccp.Operand(n, 0)));
                 continue;
             }
             // (a Meet: a direct call or a newobj)
