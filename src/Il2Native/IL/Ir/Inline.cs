@@ -359,11 +359,59 @@ public static class Inline
         if (s_protosMade.TryGetValue(sol, out _)) return;
         var g = sol.CallGraph;
         var ids = sol.Methods;
-        foreach (var comp in g.Components)
-            foreach (int i in comp)
-                if (g.Callers(i).Length > 0 || g.SelfLoop(i)) ProtoOf(sol, ids[i], callee);
+        // (by the components' levels (CallGraph.Level): a component's prototypes read only those of its callee components, all of a lower
+        // level, so one level's are made on the pool, each in its own job layer (the solution's memos read shared, filled apart, the key
+        // table frozen, a set pool per worker, as a lowering job's plan) and with its nodes' hashes from its method's seed; a prototype asked
+        // that is not made yet is an error (LevelOrder), never made on another thread's behalf)
+        var levels = new List<List<int>>();
+        for (int c = 0; c < g.Components.Length; c++)
+            foreach (int i in g.Components[c])
+            {
+                if (g.Callers(i).Length == 0 && !g.SelfLoop(i)) continue;
+                while (levels.Count <= g.Level[c]) levels.Add([]);
+                levels[g.Level[c]].Add(i);
+            }
+        var preinited = PreinitedType;
+        var view = Il2Native.IL.Reach.RoundFacts.Current;
+        bool outer = !ProtoClock.IsRunning;
+        if (outer) ProtoClock.Start();
+        sol.Jobs(true);
+        try
+        {
+            foreach (var level in levels)
+            {
+                // (a prototype whose making asks one the call graph does not place below it (a callee outside the graph) is made again
+                // after the level, on this thread, in the level's order, as the serial making did: making that one on the way)
+                var later = new bool[level.Count];
+                Work.Each(level.Count, k => later[k] = !Make(ids[level[k]], true), per: 4);
+                for (int k = 0; k < level.Count; k++) if (later[k]) Make(ids[level[k]], false);
+            }
+        }
+        finally { sol.Jobs(false); if (outer) ProtoClock.Stop(); }
         s_protosMade.AddOrUpdate(sol, new object());
+
+        // (one prototype, in its own job layer, its nodes' hashes from its method's seed; false: it asked one out of level order)
+        bool Make(MethodDesc m, bool levelOrder)
+        {
+            var hadPre = PreinitedType; var hadView = Il2Native.IL.Reach.RoundFacts.Current;
+            PreinitedType = preinited; Il2Native.IL.Reach.RoundFacts.Current = view; t_levelOrder = levelOrder; t_levelTop = m;
+            Memory.JobLayer.Enter();
+            int seq = HashSeq.Seed(unchecked(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(m) * 31 + 977));
+            try { ProtoOf(sol, m, callee); return true; }
+            catch (OutOfLevel) { return false; }
+            finally
+            {
+                HashSeq.Restore(seq); Memory.JobLayer.Exit();
+                PreinitedType = hadPre; Il2Native.IL.Reach.RoundFacts.Current = hadView; t_levelOrder = false; t_levelTop = null;
+            }
+        }
     }
+
+    sealed class OutOfLevel : Exception { }
+
+    /// <summary>Set while a level of MakeProtos is made on the pool: a prototype asked that is not made yet is out of level order.</summary>
+    [ThreadStatic] static bool t_levelOrder;
+    [ThreadStatic] static MethodDesc? t_levelTop;
 
     static Proto? ProtoOf(ProgramSolution sol, MethodDesc m, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
     {
@@ -372,6 +420,12 @@ public static class Inline
         lock (cache) if (cache.TryGetValue(m, out p)) return p;
         // (after MakeProtos, read only: one not made is none, whatever the order of the jobs)
         if (s_protosMade.TryGetValue(sol, out _)) return null;
+        // (MakeProtos' levels: a callee's prototype is of a lower level, made before; one that is not is not made here, on this thread's behalf)
+        if (t_levelOrder && !ReferenceEquals(m, t_levelTop))
+        {
+            lock (cache) if (cache.TryGetValue(m, out p)) return p;
+            throw new OutOfLevel();
+        }
         System.Threading.Interlocked.Increment(ref s_asked);
         // (while it is made, a recursive request gets none: recursion is never inlined)
         lock (cache) cache[m] = null;
