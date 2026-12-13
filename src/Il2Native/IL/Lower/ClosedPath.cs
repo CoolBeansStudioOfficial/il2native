@@ -43,7 +43,8 @@ public sealed partial class IlCompiler
         PhaseLog.Mark("r0 engine start");
         var r = e.Run();
         PhaseLog.Mark("r0 engine");
-        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {x.Kept.RawImports} raw imports, {x.Kept.Specialised} specialised imports, {src.Evaluations} evaluations, {e.Redone} redone, {e.Batches} batches, {e.FixedPointSteps} steps at the fixed point{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
+        IlCompiler? loweringCompiler = null;
+        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {x.Kept.RawImports} raw imports, {x.Kept.Specialised} specialised imports, {loweringCompiler?.Facts.Remade ?? 0} bodies made again (Respecialise), {src.Evaluations} evaluations, {e.Redone} redone, {e.Batches} batches, {e.FixedPointSteps} steps at the fixed point{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
 
         var before = RoundFacts.Current;
@@ -62,8 +63,11 @@ public sealed partial class IlCompiler
             c.Facts.SpecialiseFacts = new RoundFacts { Optimistic = true, PreinitValue = c.Facts.PreinitStatic };
             c.Facts.SpecialiseCells = r;
             RoundFacts.Current = new FinalView(r);
+            loweringCompiler = c;
             c.LoadPhase(entry, r);
             if (trace) Report("specialised");
+            // (R1: every specialised import is made by the load (Specialise); nothing after it imports a body again, checked after lowering)
+            int specialised = x.Kept.Specialised;
             c.SolvePhase();
             var listed = new List<string>();
             // (the helper families the solve picked are the scan's to have declared (PlanKeys): one it did not mark is its gap)
@@ -73,6 +77,8 @@ public sealed partial class IlCompiler
 
             // ---- lower, once
             c._main = c.LowerPhase(entry);
+            if (x.Kept.Specialised != specialised)
+                throw new InvalidOperationException($"import once (R1): {x.Kept.Specialised - specialised} specialised imports after the freeze ({specialised} made by the load)");
             // (the box-from-id step: the boxable types of lowering's reflectable closure, Runtime2.cs)
             c.BoxFromIdRound();
             c._solver!.Report();

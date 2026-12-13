@@ -200,6 +200,8 @@ sealed class LowJob(int index, MethodDesc m, LowFunction f)
     public readonly int Index = index;
     public readonly MethodDesc M = m;
     public readonly LowFunction F = f;
+    /// <summary>The job's time (Stopwatch ticks): IL2NATIVE_TIMES reports the jobs whose function is dead after the low passes' mark.</summary>
+    public long Ticks;
     // (the context: what the compiler's fields were while one method was lowered at a time)
     public MethodDesc? Compiling;
     public int LoweringPos = -1;
@@ -461,6 +463,7 @@ public sealed partial class IlCompiler
             long tj = PhaseLog.Start();
             foreach (var j in jobs) Join(j);
             AddJobFunctions(jobs);
+            if (s_jobTimes) JobTimes = jobs.Select(x => (x.F, _variantOf.ContainsKey(x.F), x.Ticks)).ToArray();
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
         }
         finally { _inJobs = false; Solution?.Jobs(false); }
@@ -484,13 +487,38 @@ public sealed partial class IlCompiler
         Il2Native.IL.Reach.RoundFacts.Current = view;
         t_job = j; Il2Native.IL.Ir.LowModule.JobThread = true;
         Il2Native.IL.Memory.JobLayer.Enter(); // (the solution's memos: read shared, filled in the job's own layer)
+        // (the hashes of the nodes the job makes (its body's copy, its plan's, its lowering's) from the job's own seed, not from what the
+        // worker ran before: HashSeq.Seed)
+        int seq = Il2Native.IL.Ir.HashSeq.Seed(unchecked(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(j.M) * 31 + (_variantOf.TryGetValue(j.F, out var jv) ? (int)jv.Kind * 65599 + (int)jv.Mask + 1 : 0)));
         try { LowerJobCore(j.M, j.F); }
         finally
         {
+            Il2Native.IL.Ir.HashSeq.Restore(seq);
             Il2Native.IL.Memory.JobLayer.Exit(); j.Compiling = null; t_job = null; Il2Native.IL.Ir.LowModule.JobThread = false;
             Il2Native.IL.Reach.RoundFacts.Current = had;
+            if (t0 != 0) j.Ticks = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
             PhaseLog.End(PhaseLog.T.LowerMethod, t0);
         }
+    }
+
+    static readonly bool s_jobTimes = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
+    /// <summary>Each job's function, whether it is a variant's, and its time (IL2NATIVE_TIMES: ReportDeadJobs).</summary>
+    (LowFunction F, bool Variant, long Ticks)[]? JobTimes;
+
+    /// <summary>IL2NATIVE_TIMES: the jobs whose function the low passes found dead (no root reaches it: LowModule.MarkDead), and their time.</summary>
+    void ReportDeadJobs()
+    {
+        if (JobTimes is not { } jt) return;
+        int dead = 0, deadVar = 0, vars = 0; long all = 0, deadT = 0, deadVarT = 0;
+        foreach (var (f, v, t) in jt)
+        {
+            all += t; if (v) vars++;
+            if (!f.Dead) continue;
+            dead++; deadT += t;
+            if (v) { deadVar++; deadVarT += t; }
+        }
+        double ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        Console.Error.WriteLine($"      jobs: {jt.Length} ({vars} variants), {ms(all):F0} ms; dead after lowering: {dead} ({deadVar} variants), {ms(deadT):F0} ms ({ms(deadVarT):F0} ms variants); module functions {Module.Functions.Count}");
     }
 
     /// <summary>Below this many jobs they run on the compile's thread, in list order: posting them costs more than they take.</summary>
@@ -595,12 +623,13 @@ public sealed partial class IlCompiler
         // (IL2NATIVE_IL_WHY=name: for each method whose name contains it, the chain of methods that first reached it)
         if (s_why != null && m.ToString()!.Contains(s_why))
             Console.Error.WriteLine($"why {m}:{WhyReached(m)}");
-        // (the specialised body the load holds. A variant is imported afresh, as the inliner's callees are: the entry's body is the entry's;
-        // its facts are merged again, which changes nothing)
+        // (the specialised body the load holds. A variant lowers a plain copy of it (below): the same body a specialised import of the method
+        // gives, made once in Specialise (R1: no import after the freeze, counted at the join of CompileClosed))
         bool isVariant = _variantOf.TryGetValue(f, out var variant);
         // (a job takes only its own unit: read here (Peek), released at the join (Solver.Take, and its body let go), so the solver's tables and
         // the held body another job's reads see do not change while the jobs run)
-        var u = isVariant ? ImportMethod(m) : _solver?.Peek(m);
+        var u = _solver?.Peek(m);
+        if (isVariant && u?.Body == null) u = ImportMethod(m);
         if (!isVariant && u != null) { var solver = _solver!; Later(() => { solver.Take(m); u.Body = null; }); }
         // (a live method the load holds no unit of: one without IL (IReachHost.Import's NoIl: a runtime-implemented member, string's
         // constructors), whose function lowering makes all the same: its own import here, a function of the method and the frozen facts)
@@ -663,8 +692,9 @@ public sealed partial class IlCompiler
                 LoweringPos = lp;
             }
             // (the held body stays as the solve saw it, for every other job's reads (HeldBody, the memos over another method's body): the
-            // job lowers a copy of it (OwnerFacts.JobCopy); a body let go is made again, the job's own)
-            var body = !isVariant && u.Body is { } held ? Il2Native.IL.Memory.OwnerFacts.JobCopy(held) : u.JobBody()!;
+            // job lowers a copy of it (OwnerFacts.JobCopy); a body let go is made again, the job's own. A variant's is a plain copy: not the held
+            // body's for the owners' flow (its entry is not the one the solve saw), as its own import was)
+            var body = u.Body is { } held ? isVariant ? Il2Native.IL.Ir.BodyCopy.Of(held) : Il2Native.IL.Memory.OwnerFacts.JobCopy(held) : u.JobBody()!;
             long ts = PhaseLog.Start();
             GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)

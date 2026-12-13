@@ -201,7 +201,7 @@ internal sealed class LowTranslation
             else if (f.Body != null) LowStructure.Translate(t, f, wf);
             else if (f.ForwardTo != null) Forwarder(wf, t.Fn(f.ForwardTo));
             else wf.Body.Add(new Instr { Op = Op.Unreachable, Pos = -1 });
-        }, 1 << 30);
+        });
         return t;
     }
 

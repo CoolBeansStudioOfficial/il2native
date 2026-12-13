@@ -163,6 +163,18 @@ public sealed class RoundFacts
         return v;
     }
 
+    /// <summary>A slot's implementations as they are now, in the engine's order (the order Impls lists), read with no wake: what the reader
+    /// takes from a member it read stays (the set only grows, in order). A reader that stops at a member (ProgramFacts.Call at an
+    /// implementation whose value is Bottom) is not processed again for the slot's later ones; one that reads them all says so (ImplsRead).</summary>
+    internal IReadOnlyCollection<object> ImplsNoWake(MethodDesc slot) => View.Ask(new Cell('i', slot), s_whole, s_stays);
+
+    /// <summary>The reader used every implementation ImplsNoWake gave: it is processed again at the slot's next one (as a read of the set).</summary>
+    internal void ImplsRead(MethodDesc slot) => View.Ask(new Cell('i', slot), s_count, s_changes);
+
+    static readonly Func<IReadOnlyCollection<object>, IReadOnlyCollection<object>> s_whole = s => s;
+    static readonly Func<IReadOnlyCollection<object>, object?> s_count = s => s.Count;
+    static readonly AskHint s_stays = new(null, _ => true), s_changes = new(null, null);
+
     MethodDesc[]? ImplsCore(MethodDesc slot)
     {
         var set = View.Set(new Cell('i', slot));

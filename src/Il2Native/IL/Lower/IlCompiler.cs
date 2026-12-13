@@ -389,7 +389,7 @@ public sealed partial class IlCompiler
         DisposePdbs();
         bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
         // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end
-        if (optimize) LowPasses.Run(Module);
+        if (optimize) { LowPasses.Run(Module); ReportDeadJobs(); }
         // (the stores of floats are .NET's NaN in every build: SPEC 8's meaning, which the optimized passes give too)
         else Il2Native.IL.Opt.FloatStores.Run(Module);
         Module.AfterOptimize?.Invoke(Module.Functions);

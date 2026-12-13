@@ -789,13 +789,14 @@ public sealed class Engine
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question)
         {
             var a = question(e.SetOf(c));
-            Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s)));
+            Reads.Add(new(c, ReadKind.Ask, a, 0, question as Func<IReadOnlyCollection<object>, object?> ?? (s => question(s))));
             return a;
         }
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question, AskHint hint)
         {
             var a = question(e.SetOf(c));
-            Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s), s_noAskHints ? null : hint));
+            // (a question whose answer is a reference is its own untyped question (Func is covariant in its result): no wrapper per read)
+            Reads.Add(new(c, ReadKind.Ask, a, 0, question as Func<IReadOnlyCollection<object>, object?> ?? (s => question(s)), s_noAskHints ? null : hint));
             return a;
         }
 

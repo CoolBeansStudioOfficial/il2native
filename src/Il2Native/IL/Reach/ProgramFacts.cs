@@ -156,9 +156,15 @@ public sealed class ProgramFacts : ISccpOracle
     /// the raw body's.</summary>
     public static int SpecialisedSeed(MethodDesc m) => unchecked(m.GetHashCode() * 31 + 17);
 
+    int _remade;
+    /// <summary>The specialised bodies made again (<see cref="Respecialise"/>: a reader's after the join let its unit's body go), counted
+    /// apart from the specialised imports (the dataflow line).</summary>
+    public int Remade => System.Threading.Volatile.Read(ref _remade);
+
     /// <summary>The specialised body made again (<see cref="Directed"/> under the specialised seed).</summary>
     public Body Respecialise(MethodDesc m, MethodIL il, ImportFacts? facts)
     {
+        System.Threading.Interlocked.Increment(ref _remade);
         int seq = HashSeq.Seed(SpecialisedSeed(m));
         try { return Directed(m, il, facts); }
         finally { HashSeq.Restore(seq); }
@@ -398,13 +404,20 @@ public sealed class ProgramFacts : ISccpOracle
         // only (serial; lowering's reads stay as they were).
         bool bottomFirst = Previous != null;
         if (bottomFirst && Previous!.BottomImpls.TryGetValue(m, out var bi) && Previous.Implements(m, bi) && ImplValue(bi, args, ref a).State == Val.S.Bottom) return Val.Bottom;
-        // otherwise every implementation over the types the round before constructed, with the same value
-        if (Previous is { Optimistic: true } && Previous.Impls(m) is { Length: 0 }) return Val.Top;
-        if (Previous != null && Previous.Impls(m) is { Length: > 0 } impls)
+        // otherwise every implementation over the types the round before constructed, with the same value. Read in the slot's order with
+        // no wake (RoundFacts.ImplsNoWake): a call that stops at one whose value is Bottom is not evaluated again when the slot gains more
+        // (its value cannot change); one that reads them all is, at the next (ImplsRead). (The import cache's log reads the set whole.)
+        if (Previous != null)
         {
+            if (Previous.CurLog != null) _ = Previous.Impls(m);
+            var set = Previous.ImplsNoWake(m);
+            int n = set.Count, k = 0;
+            if (n == 0) { Previous.ImplsRead(m); return Previous.Optimistic ? Val.Top : Val.Bottom; }
             var r = Val.Top;
-            foreach (var impl in impls)
+            foreach (var o in set)
             {
+                if (k++ >= n) break;
+                var impl = (MethodDesc)o;
                 var iv = ImplValue(impl, args, ref a);
                 if (iv.State == Val.S.Bottom)
                 {
@@ -420,6 +433,7 @@ public sealed class ProgramFacts : ISccpOracle
                 }
                 r = Val.Meet(r, iv);
             }
+            Previous.ImplsRead(m);
             return r;
         }
         return Val.Bottom;
