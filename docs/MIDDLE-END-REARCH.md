@@ -1,0 +1,156 @@
+# Middle end: the re-architecture
+
+Status: proposal, 2026-12-13. Not started. Follows `MIDDLE-END-PLAN.md` (the single-pass structure, done) and
+`MIDDLE-END-PROFILE.md` (where the time goes).
+
+## 1. Goal and rule
+
+- **Goal:** a compile faster than NativeAOT's (ilc + link) of the same source on the same machine, timed with the
+  ahead-of-time compiler, cache off. f449: 1.57 s. We are at 15.9 s. hello (0.24 s against 0.64 s) already wins; f179
+  is 1.41 s against 1.08 s.
+- **Rule (owner, 2026-12-13):** speed comes from producing the same or better output faster. No pass dropped, no
+  analysis coarsened, no budget lowered, and none of NativeAOT's compromises (shared generic bodies with a run-time
+  type argument, less devirtualization, less inlining). Where NativeAOT is fast because it gives something up, we solve
+  the problem instead.
+
+## 2. What the measurements say (f449, 16 workers, AOT compiler)
+
+| | Now | NativeAOT |
+|---|---|---|
+| Wall | 15.9 s | 1.57 s |
+| CPU | 77 s (about 26 s of it GC) | 3.8 s |
+| Functions lowered | 27,147 jobs: 16,660 live, 10,487 dead | 6,816 emitted |
+| Distinct bodies in the output | about 8,500 (after the merges and constant sharing) | 6,816 |
+| Allocated | about 25 GB | |
+| Serial wall | about 5 s | |
+| Walks of a body | about 89 per lowering job, 77–120 per function in the low passes | |
+| IR nodes per IL instruction | 9.4 at lowering | |
+
+Three facts decide the design:
+
+1. **Our output already holds about as many distinct bodies as NativeAOT's.** `MergeIdenticalBodies` forwards 11,723
+   functions and `ShareConstants` turns 9,031 into stubs over 709 shared bodies; the 9,910 generic functions end as
+   4,788 bodies. We do the full work on every instantiation and find out afterwards that most of it was the same work.
+2. **That sameness cannot be found early by comparing bodies.** Exact identity after specialisation catches only 1,999
+   jobs (3.5% of CPU); most identity appears only after inlining and folding, or holds only up to constants (type ids,
+   callee instantiations). The largest definitions (`SZArrayHelper.GetEnumerator` 159, `EqualityComparer` 127,
+   `ObjectEqualityComparer.Equals` 117) merge to nothing early and to 2–10 bodies late.
+3. **A third of the lowering is dead** (10,487 jobs, 8 s CPU), and per body the cost is in object churn and repeated
+   walks, not in the algorithms.
+
+So the three levers are: do each definition's work once (not each instantiation's), do no dead work, and make the work
+on one body about five times cheaper.
+
+## 3. The design
+
+### 3.1 Flat IR
+
+One representation from import to the back end's input.
+
+- A body is a set of arrays: fixed-size node records (opcode, type, operands as indices), blocks as index ranges with
+  successor lists, regions. Indices are dense and stable: the index of a node is its identity. Removing marks dead;
+  compaction is an explicit step that returns the remap.
+- No per-node objects, no hash codes (today's depend on the creating thread and reach output order), no dictionaries
+  keyed by node: every side table is an array indexed by node or block.
+- A body carries a **shape version** (control flow) and a **value version**. Analyses (dominators as tree intervals,
+  liveness, uses, loops) are cached on the body against the version and shared by every pass and by the verifier.
+- Bodies live in **per-worker arenas** reset between methods; what outlives a job (held bodies, summaries) is copied
+  once into a compact frozen form. Target: under 2 GB allocated on f449.
+- References out of a body (methods, types, fields, functions) are stable keys, never object identities, so a body
+  means the same thing on any thread and in any order.
+
+### 3.2 Templates: a generic definition's work is done once
+
+This is the answer to shared generics. The output stays fully specialised: every instantiation gets code as specialised
+as today's, and nothing takes a type argument at run time that it does not take today.
+
+- **A template** is a definition's body processed with its type parameters as **holes**: a hole stands for whatever of
+  the type argument the code can observe (layout class, type id, the callee instantiation a call resolves to, a static's
+  storage, a constant).
+- The scan, the solve and the memory plan run on the template wherever the result does not depend on the hole's value;
+  where a fact does depend on it (a call that devirtualizes for one argument and not another, a type test that folds, a
+  different ownership signature of a callee), the template **splits** into shape classes on exactly that fact. A shape
+  class is (definition, the values of the facts its code depends on). Measured: 2,588 live definitions, and splitting
+  by shape and callee adds about 2,400 classes.
+- **Instantiating** a shape class for one argument is filling holes: no import, no evaluation, no plan, no low passes.
+  Where today's output is a stub passing constants to a shared body (9,031 functions), the instantiation is that stub,
+  made directly. Where today's output is a forwarder (11,723), it is that forwarder, made directly. Where the
+  instantiation is inlined into its callers, the callers take the class's body with holes filled.
+- Value-type arguments with different layouts are different shape classes by construction, so they stay specialised.
+- The decisions today's late passes take (which bodies merge, which share with constants as parameters) become the
+  template's own: same output, decided before the work instead of after it. The late merges stay as a check and for
+  the non-generic matches (unrelated functions that happen to be identical).
+
+Expected: bodies fully processed fall from 27,147 to roughly 9,000 (4,788 generic + about 4,000 non-generic and
+thunks); the rest are stamps.
+
+### 3.3 Decide before lowering: no dead work
+
+- The solve produces, per call site, the frozen decision lowering takes today inside the job: which ownership variant
+  it calls, and whether it inlines. That needs the plan's liveness at last use and the inliner's growth accounting to
+  run as a **decide** pass over the solved bodies (bottom-up by call-graph level, on the pool), separate from the
+  **apply** pass in the job.
+- The job list is then exactly what is emitted. A job that turns out dead is a compile error in debug builds.
+- One inliner, bottom-up, before lowering, with today's budgets and heuristics moved, not changed; the low passes'
+  two inline rounds remain only for what lowering itself exposes (fast paths), and are measured to see if they still
+  find anything.
+- The scan declares the memory plan's group and arena run time only once the solve knows a group exists (a second,
+  bounded declaration step after the solve: no re-scan). This also removes most of the 3.9% size growth.
+
+### 3.4 About ten walks per body
+
+- The plan's single-purpose walks and the per-function low passes are fused into a fixed sequence of combined passes
+  over the flat body. Fusing may not change what a pass decides; where it changes the order two passes see each other's
+  results, the numbers gate (run-time speed and size) must show the same or better, or the fusion does not land.
+- Analyses are computed once per version (3.1), which is where most of the 240 M block-hash lookups go.
+
+### 3.5 No serial stage over 0.1 s
+
+- Groups: unions interned; per-body flow on the pool, merged in key order; the owners' solve by call-graph level.
+- Late generation (dispatch, destroy switch, records): cases keyed structurally and built per item on the pool; emitted
+  in key order. With templates most cases are stamps.
+- Engine register/replay, the join, may-throw propagation, section writing: per item with an ordered merge.
+- Rule carried from the profile: everything a job reads is made before the jobs; no lock and no lazy table on a job's
+  path; membership is by index, never a search.
+
+## 4. Budget
+
+| | Now | Target |
+|---|---|---|
+| Bodies fully processed | 27,147 | about 9,000 |
+| CPU per processed body, all stages | 2.8 ms | at most 0.8 ms |
+| Stamps | 0 | about 8,000 at under 0.02 ms |
+| Total CPU incl. GC | 77 s | about 8 s |
+| Serial wall | about 5 s | at most 0.3 s |
+| Wall at the measured 6× scaling | 15.9 s | about 1.5 s |
+
+This is tight. It asks for a per-body cost within about 1.5× of RyuJIT's while also doing the whole-program ownership
+analysis NativeAOT does not do. Whether it holds is not known until stage 1 is measured; each stage below ends with
+the goal timed, and the plan is re-judged there.
+
+## 5. Order of work
+
+Each stage lands in place, behind the existing gates (workers, closed, the full suite, numbers). No second pipeline
+and no switch. Output is byte-identical through stages 1–3 unless stated.
+
+1. **Flat IR at import, in the scan and in specialisation** (3.1). The engine's evaluation reads flat bodies. Measured
+   checkpoint: scan CPU and allocation per body.
+2. **Templates in the scan and specialisation** (3.2): definitions evaluated once with holes, shape classes, stamps.
+   Checkpoint: bodies processed, evaluations.
+3. **Solve and memory plan on the flat form, with templates; the decide pass** (3.3). Checkpoint: no dead jobs.
+4. **Lowering and the fused low passes on the flat form** (3.4); late generation by key (3.5). Bytes may change here:
+   judged by the numbers gate.
+5. **Back end reads the flat low form**; remaining serial stretches (3.5).
+6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
+
+## 6. Risks and open points
+
+- **Templates are the unproven part.** The memory model's facts (ownership, groups, type sets) must be shown to be
+  either independent of a hole or a split cause; a fact missed is wrong code, not slow code. The proofs of the memory
+  model have to be restated over templates. Smallest first step: templates for definitions whose instantiations
+  already end as one body today (the measured 4,788-body set), checked by comparing with today's output.
+- **The decide pass** duplicates analysis the job does today (liveness at last use); it only pays if apply becomes
+  cheap. Measured before it is committed to.
+- **Per-body cost of 0.8 ms** is an estimate from walk and allocation counts, not a measurement.
+- Even if the full target is missed, each stage is a gain on its own: no dead work (−8 s CPU), templates (about half
+  the bodies), flat IR (allocation and walks).
