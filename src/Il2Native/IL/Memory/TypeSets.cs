@@ -2359,6 +2359,12 @@ public sealed partial class ProgramSolution
                     if (IntrinsicSignatures.WritesThroughFirstRef(cm) && n.A.Length > 1) WriteThrough(m, n.A[0], n.A[1], st, addrs, of, enqueue);
                     break;
                 }
+                // (Unsafe.Add, AddByteOffset, ... on a ref of a reference type whose result this site places (TypeRoots.cs SpanElementAddress):
+                // the move is modelled here, its result the moved blocks' keys. Its address is not given to the callee's body, whose own
+                // arithmetic sees the union of every caller's address with an offset it cannot see, and so would escape every block any caller
+                // moves within, and their siblings (Span<object>.get_Item's Unsafe.Add<object> is a live method since the scan marks the
+                // calls it evaluates: a span over one field escaped the fields before it)
+                if (ElementArithmetic(m, cm) && SpanElementAddress(cm, n, x => AddrOf(m, x, st, addrs)) != null) break;
                 var recv = n.A.Length > 0 && n.A[0].Kind == VK.Ref ? of(n.A[0]) : null;
                 if ((CallKind)n.Sub == CallKind.Direct) { Args(cm, n, 0, null); WriteParamStores(st, n, cm, recv, 0, enqueue, of); }
                 else foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) { Args(t, n, 0, null); WriteParamStores(st, n, t, DispatchedTo(cm, t, recv), 0, enqueue, of); }
