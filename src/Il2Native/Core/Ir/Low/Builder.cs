@@ -166,15 +166,32 @@ public sealed class LowBuilder
         {
             code();
             if (_frames.Count != frames) throw new InvalidOperationException("a trial's code left constructs open");
-            var idx = new Dictionary<Node, int>();
             var order = new List<Node>();
             for (int i = curCount; i < cur.Code.Count; i++) order.Add(cur.Code[i]);
             var newBlocks = new List<Block>();
             for (int i = blocks; i < Body.Blocks.Count; i++) if (_trialNew.Contains(Body.Blocks[i])) newBlocks.Add(Body.Blocks[i]);
             var bix = new Dictionary<Block, int>();
             foreach (var nb in newBlocks) { bix[nb] = bix.Count; foreach (var n in nb.Code) order.Add(n); }
-            foreach (var n in order) idx[n] = idx.Count;
-            object Ref(Node a) => idx.TryGetValue(a, out int i) ? i : a;
+            // (the trial's operations by their places: by their ids, which the trial gave them from `next` on, each once;
+            // a dictionary only when they are not so)
+            int span = Body.ValueCount - next;
+            Node[]? who = new Node[Math.Max(span, 0)];
+            for (int i = 0; i < order.Count && who != null; i++)
+            {
+                int j = order[i].Id - next;
+                if ((uint)j >= (uint)span || who[j] != null) who = null;
+                else who[j] = order[i];
+            }
+            int[]? place = null;
+            Dictionary<Node, int>? idx = null;
+            if (who != null) { place = new int[span]; for (int i = 0; i < order.Count; i++) place[order[i].Id - next] = i; }
+            else { idx = new Dictionary<Node, int>(); foreach (var n in order) idx[n] = idx.Count; }
+            object Ref(Node a)
+            {
+                if (idx != null) return idx.TryGetValue(a, out int i) ? i : a;
+                int j = a.Id - next;
+                return (uint)j < (uint)span && who![j] == a ? place![j] : a;
+            }
             foreach (var n in order)
             {
                 var ops = new List<object>();
@@ -195,7 +212,7 @@ public sealed class LowBuilder
                 from.Succs.RemoveAt(from.Succs.LastIndexOf(to));
                 to.Preds.RemoveAt(to.Preds.LastIndexOf(from));
             }
-            for (int i = Body.Blocks.Count - 1; i >= blocks; i--) Body.Blocks[i].Region.Blocks.Remove(Body.Blocks[i]);
+            for (int i = Body.Blocks.Count - 1; i >= blocks; i--) RemoveLast(Body.Blocks[i].Region.Blocks, Body.Blocks[i]);
             Body.Blocks.RemoveRange(blocks, Body.Blocks.Count - blocks);
             cur.Code.RemoveRange(curCount, cur.Code.Count - curCount);
             for (int i = Body.Regions.Count - 1; i >= regions; i--)
@@ -473,14 +490,30 @@ public sealed class LowBuilder
 
     Block Place(Block b, Region? r = null)
     {
-        if (!Body.Blocks.Contains(b))
+        if (!InBody(b))
         {
             b.Region = r ?? b.Region;
             b.Id = Body.Blocks.Count;
+            (_placedAt ??= new())[b] = Body.Blocks.Count;
             Body.Blocks.Add(b);
             b.Region.Blocks.Add(b);
         }
         return b;
+    }
+
+    /// <summary>Where Place put each construct's end (only Place puts one in the body): whether it is still there is read
+    /// at that index, and searched for (from the end) only when blocks before it were taken out since. A search of the
+    /// whole list each time made large generated functions quadratic.</summary>
+    Dictionary<Block, int>? _placedAt;
+
+    bool InBody(Block b)
+    {
+        if (_placedAt == null || !_placedAt.TryGetValue(b, out int at)) return false;
+        var blocks = Body.Blocks;
+        if (at < blocks.Count && blocks[at] == b) return true;
+        int i = blocks.LastIndexOf(b);
+        if (i >= 0) _placedAt[b] = i;
+        return i >= 0;
     }
 
     public void End()
@@ -502,7 +535,7 @@ public sealed class LowBuilder
         _frames.RemoveAt(_frames.Count - 1);
         _region = f.Outer;
         // (the dead block FallToEnd left is not needed: the code goes on at the end)
-        if (_cur.Code.Count == 0 && _cur.Preds.Count == 0) { Body.Blocks.Remove(_cur); _cur.Region.Blocks.Remove(_cur); }
+        if (_cur.Code.Count == 0 && _cur.Preds.Count == 0) { RemoveLast(Body.Blocks, _cur); RemoveLast(_cur.Region.Blocks, _cur); }
         _cur = end;
         // (nothing branches to the end: the code after it is reached by no path)
         Top.Dead = end.Preds.Count == 0;
