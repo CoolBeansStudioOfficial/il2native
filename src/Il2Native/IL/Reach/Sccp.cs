@@ -148,11 +148,6 @@ public sealed class Sccp
         return preds.Count == 1 ? Refined(x, v, preds[0].Ix, b) : v;
     }
 
-    // ---- (temporary, stages 3-4) the scan's reads through the Node form FlatToNodes made of this body (Node.Fx, Block.Fx)
-    public bool Executable(Block b) => _exec[Fx(b.Fx)];
-    public Val Operand(Node n, int i) => Operand(_body.Node(Fx(n.Fx)), i);
-    static int Fx(int fx) => fx >= 0 ? fx : throw new InvalidOperationException("a Node not made from the solved flat body");
-
     readonly bool _noRefine = Val.NoRanges;
 
     /// <summary>Branch refinement (the π-nodes of e-SSA, without renaming): an integer x reaching a block through the
@@ -232,6 +227,8 @@ public sealed class Sccp
         hi = Math.Min(hi, ch);
     }
     public bool Executable(FBlock b) => _exec[b.Ix];
+    /// <summary>The block of this index can run.</summary>
+    public bool Executable(int block) => _exec[block];
     public bool IsRemovable(FNode call) => _removable[call.Ix];
 
     /// <summary>The blocks of the body's list that can run, in its order.</summary>

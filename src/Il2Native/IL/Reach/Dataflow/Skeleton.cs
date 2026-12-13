@@ -29,11 +29,10 @@ public sealed class KeptBody
 {
     public readonly MethodDesc Method;
     public MethodIL? Il;
-    /// <summary>The import with no facts (ProgramFacts.ImportRaw), flat and frozen: what the constant propagation solves (the engine's
-    /// evaluations, the specialisation, PureCalls); null: no IL, a substitution, or the import failed (Error).</summary>
+    /// <summary>The import with no facts (ProgramFacts.ImportRaw), flat and frozen: what the scan reads (the skeleton, the engine's
+    /// evaluations, the facets) and the specialisation and PureCalls solve; null: no IL, a substitution, or the import failed (Error).</summary>
     public FBody? Flat;
-    /// <summary>(temporary, stages 3-4: FlatToNodes) the same body in the Node form, which the scan, the solve and the plans walk.</summary>
-    public Body? Raw;
+    Body? _nodes;
     /// <summary>The method's IL is what .NET refuses (this reason): Il is the body that throws it (Lower/ThrowingBodies.cs).</summary>
     public string? Throws;
     public ExceptionDispatchInfo? Error;
@@ -44,10 +43,22 @@ public sealed class KeptBody
     /// <summary>The skeleton of the raw body (made by the first evaluation that asks; thread-safe: one is kept).</summary>
     public Skeleton? SkeletonOf(IReachHost host)
     {
-        if (Raw == null || Flat == null) return null;
+        if (Flat == null) return null;
         if (Volatile.Read(ref _skeleton) is { } s) return s;
-        var made = new Skeleton(Raw, Flat, host);
+        var made = new Skeleton(Flat, host);
         return Interlocked.CompareExchange(ref _skeleton, made, null) ?? made;
+    }
+
+    /// <summary>(temporary, stages 3-4: FlatToNodes) the raw body in the Node form, for the readers that are not the scan's (the solve, the
+    /// plans, Borrows, Immortals: IReachHost.RawBody), made once when first asked (ProgramFacts.RawNodes); null with no flat body.</summary>
+    public Body? Nodes
+    {
+        get
+        {
+            if (Flat == null) return null;
+            if (Volatile.Read(ref _nodes) is { } b) return b;
+            lock (this) return _nodes ??= Il2Native.IL.Reach.ProgramFacts.RawNodes(Flat);
+        }
     }
 }
 
@@ -71,20 +82,19 @@ public sealed class KeptBodies
 /// order, and the full summary's reach lists (every block executable, no rule).</summary>
 public sealed class Skeleton
 {
-    public readonly Body Raw;
-    /// <summary>The raw body the Node form was made from (Node.Fx and Block.Fx index it): the constant propagation's.</summary>
-    public readonly FBody Flat;
+    /// <summary>The kept raw body, flat and frozen.</summary>
+    public readonly FBody Raw;
     internal readonly MethodSummary.ReachItem[] Items;
     internal readonly MethodSummary Full;
     /// <summary>The facets' own per-node lists of the body (ShapeFacet's), made once by the facet that keeps them here.</summary>
     internal object? Shape;
 
-    public Skeleton(Body raw, FBody flat, IReachHost host)
+    public Skeleton(FBody raw, IReachHost host)
     {
-        Raw = raw; Flat = flat;
+        Raw = raw;
         var items = new List<MethodSummary.ReachItem>();
         foreach (var b in raw.Blocks)
-            foreach (var n in b.Code) MethodSummary.ReachOf(b, n, raw.Method, host, items);
+            foreach (var n in b.Code) MethodSummary.ReachOf(b.Ix, n, raw.Method, host, items);
         Items = items.ToArray();
         Full = new MethodSummary(raw.Method);
         foreach (var it in Items) Full.ApplyReach(it);
@@ -98,7 +108,8 @@ public sealed class Skeleton
 public sealed class Evaluation
 {
     public readonly MethodDesc Method;
-    public readonly Body Raw;
+    /// <summary>The kept raw body the evaluation solved (flat, frozen; the skeleton's).</summary>
+    public readonly FBody Raw;
     public readonly Skeleton Skeleton;
     public readonly Sccp Sccp;
     /// <summary>The decisions the import directed by these facts would take (Sccp.Facts: the specialisation's own function).</summary>
@@ -123,49 +134,54 @@ public sealed class Evaluation
 
     Evaluation(MethodDesc m, Skeleton sk, Sccp sccp, ImportFacts? f, MethodSummary s) { Method = m; Raw = sk.Raw; Skeleton = sk; Sccp = sccp; Facts = f; Summary = s; }
 
-    public bool Executable(Block b) => Sccp.Executable(b);
+    /// <summary>The raw body's block of this index runs under the evaluation's facts.</summary>
+    public bool Executable(int block) => Sccp.Executable(block);
+    public bool Executable(FBlock b) => Sccp.Executable(b);
     /// <summary>A cast or type test the facts prove (ImportFacts.Casts): the specialised import makes it its operand, no test.</summary>
-    public bool CastRemoved(Node n) => Facts != null && n.Op is Opc.CastClass or Opc.IsInst && n.ILOffset >= 0 && Facts.Casts.Contains(n.ILOffset);
+    public bool CastRemoved(FNode n) => Facts != null && n.Op is Opc.CastClass or Opc.IsInst && n.ILOffset >= 0 && Facts.Casts.Contains(n.ILOffset);
 
-    enum Rule : byte { Folded, Helper, Format, Devirt }
+    /// <summary>What the import directed by the facts makes of a node (None: the node as it is).</summary>
+    enum Rule : byte { None, Folded, Helper, Format, Devirt }
 
     /// <summary>A dispatch whose receiver is Top has no receiver yet, so it cannot run yet: no slot use.</summary>
-    static bool ReceiverTop(Node n, Sccp sccp) => n.Op == Opc.Call && n.A.Length > 0 && sccp.Operand(n, 0).State == Val.S.Top;
+    static bool ReceiverTop(FNode n, Sccp sccp) => n.Op == Opc.Call && n.ArgCount > 0 && sccp.Operand(n, 0).State == Val.S.Top;
 
     internal static Evaluation Run(MethodDesc m, Skeleton sk, ProgramFacts pf, RoundFacts view)
     {
         var raw = sk.Raw;
         long ts = PL.Start();
-        var sccp = Sccp.Solve(sk.Flat, pf);
+        var sccp = Sccp.Solve(raw, pf);
         PL.End(PL.T.Sccp, ts);
         long tu = PL.Start();
         var s = MethodSummary.FromConstants(m, sccp);
         var f = Sccp.Facts(sccp);
         var ev = new Evaluation(m, sk, sccp, f, s);
         bool all = true;
-        foreach (var b in sk.Flat.Blocks) if (!sccp.Executable(b)) { all = false; break; }
+        foreach (var b in raw.Blocks) if (!sccp.Executable(b)) { all = false; break; }
         ev.AllExecutable = all;
         // ---- pass 1: each call's rule, and the meets, the sites and the slot uses (needed whether or not the lists are shared)
-        Dictionary<Node, (Rule Rule, object? X)>? rules = null;
+        // (by node index; made at the first rule)
+        (Rule Rule, object? X)[]? rules = null;
         var items = sk.Items;
         // (the GetType() calls the type-name idiom takes with the ToString after them: the specialised import removes them
         // (TypeNameIdiom.Apply), so they are no meets: met, Exception.GetType's object.GetType declared Type.FromId and
-        // RuntimeType with its tables in every program whose exceptions have a default message)
-        HashSet<Node>? takenGets = null;
+        // RuntimeType with its tables in every program whose exceptions have a default message; by node index)
+        bool[]? takenGets = null;
         if (f != null && !pf.NoIdioms)
             for (int k = 0; k < items.Length; k++)
             {
                 ref readonly var it = ref items[k];
-                if (it.Kind == RK.Slot && sccp.Executable(it.Block) && it.Node is { Op: Opc.Call, ILOffset: >= 0 } tn && f.Devirt.TryGetValue(tn.ILOffset, out var tdv)
-                    && Il2Native.IL.Lower.TypeNameIdiom.HelperFor(raw, tn, tdv) != null)
-                    (takenGets ??= []).Add(tn.A[0]);
+                if (it.Kind != RK.Slot || !sccp.Executable(it.Block)) continue;
+                var tn = raw.Node(it.Node);
+                if (tn.Op == Opc.Call && tn.ILOffset >= 0 && f.Devirt.TryGetValue(tn.ILOffset, out var tdv) && Il2Native.IL.Lower.TypeNameIdiom.HelperFor(raw, tn, tdv) != null)
+                    (takenGets ??= new bool[raw.NodeCount])[tn.Arg(0).Ix] = true;
             }
         for (int k = 0; k < items.Length; k++)
         {
             ref readonly var it = ref items[k];
             if (it.Kind is not (RK.Meet or RK.Slot or RK.VirtFtn) || !sccp.Executable(it.Block)) continue;
-            var n = it.Node;
-            if (takenGets != null && takenGets.Contains(n)) { (rules ??= new())[n] = (Rule.Folded, null); continue; }
+            var n = raw.Node(it.Node);
+            if (takenGets != null && takenGets[it.Node]) { (rules ??= new (Rule, object?)[raw.NodeCount])[it.Node] = (Rule.Folded, null); continue; }
             if (it.Kind == RK.VirtFtn) { ev.SlotUses.Add((MethodDesc)it.X!); continue; }
             (Rule Rule, object? X)? rule = null;
             if (n.Op == Opc.Call && n.X is MethodDesc md)
@@ -184,8 +200,8 @@ public sealed class Evaluation
                     // it a typeof, Summary.cs's TypeOf rule)
                     if (f.Objects.TryGetValue(n.ILOffset, out var fo) && fo is TypeDesc ft && !s.TypeObjects.Contains(ft)) s.TypeObjects.Add(ft);
                 }
-                else if (Importer.IsFormatCall(md) && n.A.Length == md.Signature.Length && n.A[0] is { Op: Opc.LdStr, X: string fmt }
-                    && Importer.PlanFormat(md.Context, fmt, new ArraySegment<Node>(n.A, 1, n.A.Length - 1), f != null && n.ILOffset >= 0 && f.FormatArgs.TryGetValue(n.ILOffset, out var known) ? known : null, true) is { } plan)
+                else if (Importer.IsFormatCall(md) && n.ArgCount == md.Signature.Length && n.Arg(0) is { Op: Opc.LdStr, X: string fmt }
+                    && Importer.PlanFormat(md.Context, fmt, Holes(n), f != null && n.ILOffset >= 0 && f.FormatArgs.TryGetValue(n.ILOffset, out var known) ? known : null, true) is { } plan)
                     rule = (Rule.Format, plan);
                 else if (idiom is (null, true)) rule = (Rule.Folded, null);
                 else if (idiom is ({ } helper, false)) rule = (Rule.Helper, helper);
@@ -193,7 +209,7 @@ public sealed class Evaluation
                     // (a devirtualized RuntimeType.ToString of a GetType() the idiom takes: its helper, as the specialised import's idioms make it)
                     rule = !pf.NoIdioms && Il2Native.IL.Lower.TypeNameIdiom.HelperFor(raw, n, dv) is { } th ? (Rule.Helper, th) : (Rule.Devirt, dv);
             }
-            if (rule is { } r) (rules ??= new())[n] = r;
+            if (rule is { } r) (rules ??= new (Rule, object?)[raw.NodeCount])[it.Node] = r;
             if (it.Kind == RK.Slot)
             {
                 var slot = (MethodDesc)it.X!;
@@ -201,7 +217,7 @@ public sealed class Evaluation
                 if (rule is { Rule: Rule.Helper or Rule.Devirt } hr) ev.Meets.Add(((MethodDesc)hr.X!, Operands(n, sccp, 0)));
                 if (rule != null) continue;
                 if (!ReceiverTop(n, sccp)) ev.SlotUses.Add(slot);
-                if (n.A.Length > 0) ev.Dispatches.Add((slot, n.A[0] is { Op: Opc.Arg } ra ? (int)ra.I : -1, sccp.Operand(n, 0)));
+                if (n.ArgCount > 0) ev.Dispatches.Add((slot, n.Arg(0) is { Op: Opc.Arg } ra ? (int)ra.I : -1, sccp.Operand(n, 0)));
                 continue;
             }
             // (a Meet: a direct call or a newobj)
@@ -224,7 +240,8 @@ public sealed class Evaluation
             {
                 ref readonly var it = ref items[k];
                 if (!sccp.Executable(it.Block)) continue;
-                if (rules == null || !rules.TryGetValue(it.Node, out var r))
+                var r = rules != null ? rules[it.Node] : default;
+                if (r.Rule == Rule.None)
                 {
                     s.ApplyReach(it);
                     if (rawCalls != null && it.Kind is RK.Call or RK.CallOnly) rawCalls.Add((MethodDesc)it.X!);
@@ -277,17 +294,26 @@ public sealed class Evaluation
     }
 
     /// <summary>A call's operand values where it runs; skip: leading slots before them (a newobj's object, NonNull).</summary>
-    static Val[] Operands(Node n, Sccp sccp, int skip)
+    static Val[] Operands(FNode n, Sccp sccp, int skip)
     {
-        var ops = new Val[n.A.Length + skip];
+        int na = n.ArgCount;
+        var ops = new Val[na + skip];
         for (int i = 0; i < skip; i++) ops[i] = Val.NonNull;
-        for (int i = 0; i < n.A.Length; i++) ops[i + skip] = sccp.Operand(n, i);
+        for (int i = 0; i < na; i++) ops[i + skip] = sccp.Operand(n, i);
         return ops;
+    }
+
+    /// <summary>A format call's arguments after the format (Importer.PlanFormat's holes).</summary>
+    static FNode[] Holes(FNode n)
+    {
+        var h = new FNode[n.ArgCount - 1];
+        for (int i = 0; i < h.Length; i++) h[i] = n.Arg(i + 1);
+        return h;
     }
 
     /// <summary>The format lowering's calls' arguments (Importer's LowerFormat: each typed hole's FormatHole.Of&lt;T&gt; of its argument, then
     /// Concat8 of the pieces: a literal, an argument, null for one proven null, a hole's string, null for the pieces past the last).</summary>
-    static void FormatMeets(Evaluation ev, Node n, Sccp sccp, (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts) plan)
+    static void FormatMeets(Evaluation ev, FNode n, Sccp sccp, (List<object> Pieces, bool[] Nulled, TypeDesc?[] Typed, MethodDesc Concat, MethodDesc? HoleOf, bool ByFacts) plan)
     {
         var ctx = ev.Method.Context;
         var str = ctx.GetWellKnownType(WellKnownType.String);

@@ -32,7 +32,7 @@ public sealed partial class IlCompiler : IReachHost
     }
 
     KeptBody? Il2Native.IL.Reach.Dataflow.IDataflowHost.Kept(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport);
-    Body? IReachHost.RawBody(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport).Raw;
+    Body? IReachHost.RawBody(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport).Nodes;
     /// <summary>The kept raw body in the flat form (the constant propagation's, PureCalls), or null.</summary>
     FBody? RawFlat(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport).Flat;
 
@@ -66,13 +66,13 @@ public sealed partial class IlCompiler : IReachHost
         if (Facts.Substitutions.Method(m) is not null) { k.Substituted = true; return k; }
         // (the node hashes from the method's own seed: the body is the same whichever thread makes it first, HashSeq.Seed)
         int seq = Il2Native.IL.Ir.HashSeq.Seed(m.GetHashCode());
-        // (the flat body the specialisation solves, and (temporary, stages 3-4) its Node form for the scan, the solve and the plans)
-        try { k.Flat = Facts.ImportRaw(m, k.Il); k.Raw = Il2Native.IL.Reach.ProgramFacts.RawNodes(k.Flat); }
+        // (the flat body the scan and the specialisation read; its Node form (temporary, stages 3-4) is made only if the solve or a plan asks, KeptBody.Nodes)
+        try { k.Flat = Facts.ImportRaw(m, k.Il); }
         catch (System.Exception e) when (k.Throws == null && ThrowingBodies.Applies(e))
         {
             // (IL .NET refuses: the body that throws what .NET throws, ThrowingBodies.cs)
             k.Il = ThrowingBodies.Body(m, e); k.Throws = e.Message; k.Flat = null;
-            try { k.Flat = Facts.ImportRaw(m, k.Il); k.Raw = Il2Native.IL.Reach.ProgramFacts.RawNodes(k.Flat); }
+            try { k.Flat = Facts.ImportRaw(m, k.Il); }
             catch (System.Exception e2) { k.Error = ExceptionDispatchInfo.Capture(e2); k.Flat = null; }
         }
         catch (System.Exception e) { k.Error = ExceptionDispatchInfo.Capture(e); k.Flat = null; }

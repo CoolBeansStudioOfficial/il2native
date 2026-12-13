@@ -121,12 +121,13 @@ public sealed class ProgramFacts : ISccpOracle
         return body;
     }
 
-    /// <summary>(temporary, stages 3-4) A kept raw body's Node form, for the scan, the solve and the plans (Lower/Phases.cs RawImport), timed
-    /// as ToNodes; made on the import's own thread right after it (the hash sequence advanced past it); the flat body stays.</summary>
+    /// <summary>(temporary, stages 3-4) A kept raw body's Node form, for the readers that are not the scan's (the solve's, the plans',
+    /// Borrows', Immortals': IReachHost.RawBody), made when first asked (KeptBody.Nodes), timed as ToNodes. Its nodes' hashes are the flat
+    /// body's births from its HashBase (FlatToNodes), so it is the same body on whatever thread asks; the thread's sequence is not moved.</summary>
     public static Body RawNodes(FBody raw)
     {
         long t0 = PL.Start();
-        var body = FlatToNodes.ToBody(raw, advance: true);
+        var body = FlatToNodes.ToBody(raw);
         PL.End(PL.T.ToNodes, t0);
         return body;
     }
@@ -157,9 +158,15 @@ public sealed class ProgramFacts : ISccpOracle
         summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, s);
         facts = Sccp.Facts(s);
         PL.End(PL.T.Summary, tu);
-        var final = Directed(m, il, facts);
+        var flat = DirectedFlat(m, il, facts);
         tu = PL.Start();
-        summary.AddEdges(final, host);
+        // (the reach edges from the flat body, the memory facts (temporary, stage 3) from its Node form)
+        try { summary.AddReach(flat, host); }
+        catch { flat.Release(); throw; }
+        PL.End(PL.T.Summary, tu);
+        var final = ToNodes(flat);
+        tu = PL.Start();
+        summary.AddMemory(final, host);
         PL.End(PL.T.Summary, tu);
         return final;
     }
@@ -168,12 +175,15 @@ public sealed class ProgramFacts : ISccpOracle
     /// plugins' hooks and the idioms): the import is deterministic, so this is the body Specialise made, made again for a reader that
     /// needs it after lowering took the kept one (ImportedMethod.TakeBody, ProgramSolution.BodyOf). Its node hashes start from the
     /// specialised seed (<see cref="SpecialisedSeed"/>), as Specialise's caller sets it.</summary>
-    public Body Directed(MethodDesc m, MethodIL il, ImportFacts? facts)
+    public Body Directed(MethodDesc m, MethodIL il, ImportFacts? facts) => ToNodes(DirectedFlat(m, il, facts));
+
+    /// <summary>The specialised import, hooks and idioms, flat (<see cref="Directed"/> before its Node form).</summary>
+    FBody DirectedFlat(MethodDesc m, MethodIL il, ImportFacts? facts)
     {
         using var view = Specialising();
         var b = Imported(m, il, facts is { IsEmpty: false } ? facts : null);
         Idioms(b, Previous);
-        return ToNodes(b);
+        return b;
     }
 
     /// <summary>The node-hash seed of a method's specialised body (HashSeq.Seed): the same body on any worker, and a seed apart from

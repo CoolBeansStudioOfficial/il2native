@@ -352,7 +352,7 @@ public sealed partial class IlCompiler
     {
         // (in a job: listed at the join, in the job's order)
         var mine = new List<(string, DepNode, DepNode?, string)>();
-        new InstantiationSource(_ => body).Dependencies(body.Method, null!, new ListSink(mine, body.Method.ToString()!));
+        InstantiationSource.DeclaredBy(body, new ListSink(mine, body.Method.ToString()!));
         Later(() => _instDeclared.AddRange(mine));
         System.Threading.Interlocked.Increment(ref InstChecked);
     }

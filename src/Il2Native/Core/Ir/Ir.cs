@@ -71,8 +71,8 @@ static class HashSeq
     public static int At(int at) => unchecked(at * -1640531535);
 }
 
-/// <summary>What the predicates the flat IR and the Node form share read of a node (temporary, stages 3-4: the rules the import takes
-/// and the engine's evaluation of a kept raw body reads, one implementation over both forms until the Node form is gone).</summary>
+/// <summary>What the predicates the flat IR and the Node form share read of a node (temporary, stages 3-4: the rules the import takes,
+/// the engine's scan of a kept raw body and lowering read, one implementation over both forms until the Node form is gone).</summary>
 public interface IIrNode<T> where T : IIrNode<T>
 {
     Opc Op { get; }
@@ -81,6 +81,11 @@ public interface IIrNode<T> where T : IIrNode<T>
     object? X { get; }
     long I { get; }
     int ILOffset { get; }
+    /// <summary>BinOp, CmpOp, UnOp, CallKind, or a conversion's target, by operation.</summary>
+    byte Sub { get; }
+    bool Ovf { get; }
+    int Id { get; }
+    InlineFrame? Inl { get; }
     int ArgCount { get; }
     T Arg(int i);
     /// <summary>The node is none (the Node form's null, the flat form's default handle).</summary>
@@ -95,6 +100,10 @@ public sealed class Node : IIrNode<Node>
     object? IIrNode<Node>.X => X;
     long IIrNode<Node>.I => I;
     int IIrNode<Node>.ILOffset => ILOffset;
+    byte IIrNode<Node>.Sub => Sub;
+    bool IIrNode<Node>.Ovf => Ovf;
+    int IIrNode<Node>.Id => Id;
+    InlineFrame? IIrNode<Node>.Inl => Inl;
     int IIrNode<Node>.ArgCount => A.Length;
     Node IIrNode<Node>.Arg(int i) => A[i];
     static bool IIrNode<Node>.Nil(Node n) => n is null;
@@ -102,10 +111,7 @@ public sealed class Node : IIrNode<Node>
     readonly int _hash;
     public Node() { _hash = HashSeq.Next(); }
     /// <summary>(temporary, stages 3-4: FlatToNodes) a node with the hash its flat row's birth gives.</summary>
-    internal Node(int hash, int fx) { _hash = hash; Fx = fx; }
-    /// <summary>(temporary, stages 3-4) the row this node was made from by FlatToNodes (-1: none): the scan reads the constant
-    /// propagation of the flat body (Reach/Sccp.cs) through it for the Node form it walks.</summary>
-    public readonly int Fx = -1;
+    internal Node(int hash) { _hash = hash; }
     public override int GetHashCode() => _hash;
     public Opc Op;
     public VK Kind;
@@ -195,9 +201,7 @@ public sealed class Block
     readonly int _hash;
     public Block() { _hash = HashSeq.Next(); }
     /// <summary>(temporary, stages 3-4: FlatToNodes) a block with the hash its flat row's birth gives.</summary>
-    internal Block(int hash, int fx) { _hash = hash; Fx = fx; }
-    /// <summary>(temporary, stages 3-4) the row this block was made from by FlatToNodes (-1: none); see Node.Fx.</summary>
-    public readonly int Fx = -1;
+    internal Block(int hash) { _hash = hash; }
     public override int GetHashCode() => _hash;
     public int Id;
     public int ILStart;

@@ -114,16 +114,16 @@ public sealed class GenericsSource : IDependencySource
         }
     }
 
-    [ThreadStatic] static (MethodDesc? M, Body? B, Evaluation? E) t_body;
+    [ThreadStatic] static (MethodDesc? M, FBody? B, Evaluation? E) t_body;
 
     /// <summary>Whether the block runs in the evaluation being told on this thread (InstantiationSource reads the body's executable blocks
-    /// only); every block outside an evaluation (lowering's own reads).</summary>
-    public static bool Executing(Body body, Block b) => t_body.E is not { } e || !ReferenceEquals(e.Raw, body) || e.Executable(b);
+    /// only); every block of another body.</summary>
+    public static bool Executing(FBody body, FBlock b) => t_body.E is not { } e || !ReferenceEquals(e.Raw, body) || e.Executable(b);
 
-    /// <summary>For source (its InstantiationSource(Func&lt;MethodDesc, Body?&gt;)): the kept raw body of the evaluation being told, while
+    /// <summary>For source (its InstantiationSource(Func&lt;MethodDesc, FBody?&gt;)): the kept raw body of the evaluation being told, while
     /// IInstantiationSource.Dependencies runs for it on this thread; else the method's kept raw body (Lower/Phases.cs: a reader of a raw
     /// body never imports it again).</summary>
-    public static Func<MethodDesc, Body?> Bodies(IDataflowHost host) => m => t_body.M == m && t_body.B != null ? t_body.B : host.Kept(m)?.Raw;
+    public static Func<MethodDesc, FBody?> Bodies(IDataflowHost host) => m => t_body.M == m && t_body.B != null ? t_body.B : host.Kept(m)?.Flat;
 }
 
 }

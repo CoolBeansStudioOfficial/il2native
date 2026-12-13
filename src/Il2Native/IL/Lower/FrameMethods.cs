@@ -72,7 +72,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The definition a throw node notes (ThrowSiteNote of the node's method: an inlined callee's or the body's), or null: none.</summary>
-    internal static MethodDesc? ThrowSiteMethod(Node n, MethodDesc bodyMethod)
+    internal static MethodDesc? ThrowSiteMethod<T>(T n, MethodDesc bodyMethod) where T : IIrNode<T>
         => Ir.Constants.Frames && n.Op == Opc.Throw && (n.Inl?.Method ?? bodyMethod).GetTypicalMethodDefinition() is EcmaMethod em && HiddenThrower(em) ? em : null;
 
     /// <summary>Whether a method's frames name it (a function's or an inlined call's): the program's (it has a PDB), not hidden. One rule, two

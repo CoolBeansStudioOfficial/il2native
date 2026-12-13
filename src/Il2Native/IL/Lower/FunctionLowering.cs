@@ -18,8 +18,8 @@ sealed partial class FunctionLowering
     readonly IlCompiler C;
     /// <summary>Whether a stelem of a reference is checked for covariance (Rt.StoreCheck): not a null, nor a value of the array's own
     /// sealed element type. The scan's declaration of Rt.StoreCheck reads the same test (Dependencies.cs).</summary>
-    internal static bool StoreChecked(Node n) => n.Op == Opc.StElem && n.Ovf && n.A.Length > 2 && n.A[2].Kind == VK.Ref && n.A[2].Op != Opc.LdNull
-        && !(n.A[0].Type is ArrayType { ElementType: var se } && (se.IsValueType || se is MetadataType { IsSealed: true } && !se.IsInterface && n.A[2].Type == se));
+    internal static bool StoreChecked<T>(T n) where T : IIrNode<T> => n.Op == Opc.StElem && n.Ovf && n.ArgCount > 2 && n.Arg(2).Kind == VK.Ref && n.Arg(2).Op != Opc.LdNull
+        && !(n.Arg(0).Type is ArrayType { ElementType: var se } && (se.IsValueType || se is MetadataType { IsSealed: true } && !se.IsInterface && n.Arg(2).Type == se));
 
     /// <summary>Array accesses whose index is proven in range of an array that is not null (Ir/BoundsFacts.cs): lowered
     /// without the call that checks them.</summary>

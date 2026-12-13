@@ -84,15 +84,16 @@ sealed class ShapeFacet(IlCompiler c) : IImportFacet
         // (the shape's needs of each node, made once per kept raw body (the skeleton's), kept for the blocks this evaluation found executable,
         // but a cast or type test the facts remove: the specialised body has none of it)
         var sk = ev.Skeleton;
-        if (System.Threading.Volatile.Read(ref sk.Shape) is not List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node? Node, DepNode Need, string Why)> byNode)
+        if (System.Threading.Volatile.Read(ref sk.Shape) is not List<(int Block, int Node, DepNode Need, string Why)> byNode)
         {
             var made = c.ShapeNeedsByNode(ev.Raw);
-            byNode = System.Threading.Interlocked.CompareExchange(ref sk.Shape, made, null) as List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node?, DepNode, string)> ?? made;
+            byNode = System.Threading.Interlocked.CompareExchange(ref sk.Shape, made, null) as List<(int, int, DepNode, string)> ?? made;
         }
         var add = new List<(DepNode, string)>();
         var once = new HashSet<DepNode>();
+        var raw = ev.Raw;
         foreach (var (b, n, need, why) in byNode)
-            if (ev.Executable(b) && (n == null || !ev.CastRemoved(n)) && once.Add(need)) add.Add((need, why));
+            if (ev.Executable(b) && (n < 0 || !ev.CastRemoved(raw.Node(n))) && once.Add(need)) add.Add((need, why));
         // (an array creator over an element the flow does not follow, with universal code: the universal array, UniversalArrays.cs
         // UnivArraysForCreators; lowering reads the merged flag, Facts.ArrayElementUnknown, of which this evaluation's summary is one part)
         if (s.ArrayElementUnknown && once.Add(c.UniversalArrayNode)) add.Add((c.UniversalArrayNode, "the universal array"));
@@ -489,11 +490,11 @@ public sealed partial class IlCompiler
 
     /// <summary>The IR test both the scan's declaration (ShapeNeeds) and lowering's floating remainder (FunctionLowering.Binary) use:
     /// a float's Rem is Rt.FMod.</summary>
-    internal static bool IsFloatRem(Il2Native.IL.Ir.Node n) => n.Kind is Il2Native.IL.Ir.VK.F32 or Il2Native.IL.Ir.VK.F64 && (Il2Native.IL.Ir.BinOp)n.Sub == Il2Native.IL.Ir.BinOp.Rem;
+    internal static bool IsFloatRem<T>(T n) where T : Il2Native.IL.Ir.IIrNode<T> => n.Kind is Il2Native.IL.Ir.VK.F32 or Il2Native.IL.Ir.VK.F64 && (Il2Native.IL.Ir.BinOp)n.Sub == Il2Native.IL.Ir.BinOp.Rem;
 
     /// <summary>The IR test both the scan's declaration (ShapeNeeds) and lowering's newobj of an array (FunctionLowering.NewObj, the MdArrayCtor
     /// of a non-vector array) use: the constructor's owning type is an array type.</summary>
-    internal static bool IsMdArrayCtor(Il2Native.IL.Ir.Node n) => n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType: ArrayType };
+    internal static bool IsMdArrayCtor<T>(T n) where T : Il2Native.IL.Ir.IIrNode<T> => n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType: ArrayType };
 
     /// <summary>What an import's IR shape makes lowering ask for: the runtime
     /// helpers FunctionLowering and the rt.* parts call for its operations. Conservative where lowering's choice depends on a
@@ -505,17 +506,18 @@ public sealed partial class IlCompiler
     /// <summary>A type test of t lowering lowers (rt.isinst; none for a canonical base type, which every object is): its state is NoteTypeTest's.</summary>
     internal static DepNode? TypeTestNode(TypeDesc t) => t is CanonBaseType ? null : new GeneratedNode(GenKind.TypeTest, t);
 
-    /// <summary>ShapeNeeds of each node of a body, with its block, in node order (the skeleton's, made once per kept raw body: ShapeFacet
-    /// keeps the needs of the blocks an evaluation found executable, but a cast's the facts remove). Repeats are kept: the reader dedupes.</summary>
-    internal List<(Il2Native.IL.Ir.Block Block, Il2Native.IL.Ir.Node? Node, DepNode Need, string Why)> ShapeNeedsByNode(Il2Native.IL.Ir.Body b)
+    /// <summary>ShapeNeeds of each node of a kept raw body (flat), with its block's index and its own (-1: a region's), in node order (the
+    /// skeleton's, made once per kept raw body: ShapeFacet keeps the needs of the blocks an evaluation found executable, but a cast's the
+    /// facts remove). Repeats are kept: the reader dedupes.</summary>
+    internal List<(int Block, int Node, DepNode Need, string Why)> ShapeNeedsByNode(Il2Native.IL.Ir.FBody b)
     {
-        var r = new List<(Il2Native.IL.Ir.Block, Il2Native.IL.Ir.Node?, DepNode, string)>();
+        var r = new List<(int, int, DepNode, string)>();
         // (a catch clause's type: the exception tested with rt.isinst where the try's handlers are lowered (FunctionLowering's catch of a
         // type other than object), kept with the try's entry block)
         foreach (var rg in b.Regions)
             foreach (var h in rg.Handlers)
-                if (h.Filter == null && h.CatchType is { IsObject: false } catchT && TypeTestNode(catchT) is { } ctn)
-                    r.Add((rg.Entry ?? b.Blocks[0], null, ctn, "a catch clause's type test"));
+                if (h.Filter.IsNull && h.CatchType is { IsObject: false } catchT && TypeTestNode(catchT) is { } ctn)
+                    r.Add(((rg.Entry.IsNull ? b.Blocks[0] : rg.Entry).Ix, -1, ctn, "a catch clause's type test"));
         var one = new List<(DepNode, string)>();
         foreach (var bl in b.Blocks)
             foreach (var n in bl.Code)
@@ -526,13 +528,13 @@ public sealed partial class IlCompiler
                 if (ReadsAssemblyRecords(n)) one.Add((new KeyNode(AssemblyRecordsKey), "the assembly records"));
                 // (a throw in a method traces hide: its note's record, once the notes' table is lowered (FrameMethods.cs ThrowSiteMethod))
                 if (ThrowSiteMethod(n, b.Method) is { } tdef) one.Add((new GeneratedNode(GenKind.ThrowSite, tdef), "a throw in a hidden method"));
-                foreach (var (d, why) in one) r.Add((bl, n, d, why));
+                foreach (var (d, why) in one) r.Add((bl.Ix, n.Ix, d, why));
             }
         return r;
     }
 
     /// <summary>What one node's shape makes lowering ask for (ShapeNeeds' rule, per node).</summary>
-    void ShapeOf(Il2Native.IL.Ir.Node n, List<(DepNode, string)> r)
+    void ShapeOf(Il2Native.IL.Ir.FNode n, List<(DepNode, string)> r)
     {
         void H(string ns, string type, string name, string why)
         {
@@ -552,8 +554,8 @@ public sealed partial class IlCompiler
                     && TypeTestNode(utt) is { } utn && seen.Add(utn)) r.Add((utn, "an unbox's type test"));
                 // (a delegate over an instance method with a target lowering cannot see is not null: rt.delegate_null_this throws ArgumentException,
                 // Runtime2.DelegateNullThis, FunctionLowering's newobj of a delegate)
-                if (n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.A.Length == 2
-                    && n.A[1].Op == Il2Native.IL.Ir.Opc.LdFtn && n.A[1].X is MethodDesc { Signature.IsStatic: false } dfm && n.A[0].Kind == Il2Native.IL.Ir.VK.Ref
+                if (n.Op == Il2Native.IL.Ir.Opc.NewObj && n.X is MethodDesc { OwningType.IsDelegate: true, Signature.Length: 2 } dctor && n.ArgCount == 2
+                    && n.Arg(1).Op == Il2Native.IL.Ir.Opc.LdFtn && n.Arg(1).X is MethodDesc { Signature.IsStatic: false } dfm && n.Arg(0).Kind == Il2Native.IL.Ir.VK.Ref
                     && !IsOpenInstanceDelegate(dfm, dctor.OwningType) && _ctx.SystemModule.GetType("System"u8, "ArgumentException"u8, throwIfNotFound: false) is DefType ae
                     && ae.GetMethods().FirstOrDefault(x => x.IsConstructor && x.Signature.Length == 1 && x.Signature[0].IsString) is { } aec && seen.Add(new RuntimeHelperNode(aec)))
                 {

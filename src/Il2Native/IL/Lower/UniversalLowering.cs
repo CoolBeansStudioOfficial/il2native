@@ -100,7 +100,7 @@ public sealed partial class IlCompiler
     /// (FunctionLowering.LowerUniversal: DynLayout.BoxValue, UnboxValue), an operation over a vector of the universal argument (LowerUniversalArray:
     /// DynTypes.NewUnivArray, UnivElemAddr), and the counts of a universal value a node loads, stores, copies or drops (UniversalCounts:
     /// DynLayout.RetainAt, ReleaseAt). The scan declares them per node (Dependencies.cs ShapeOf); (type, name) of Il2Native.Runtime.</summary>
-    internal static void UniversalNodeHelpers(Node n, Action<string, string> helper)
+    internal static void UniversalNodeHelpers<T>(T n, Action<string, string> helper) where T : IIrNode<T>
     {
         if (n.Op == Opc.Box && n.X is TypeDesc bt && Kinds.IsUniversal(bt)) helper("DynLayout", "BoxValue");
         if (n.Op == Opc.UnboxAny && n.X is TypeDesc ut && Kinds.IsUniversal(ut)) helper("DynLayout", "UnboxValue");

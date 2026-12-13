@@ -195,8 +195,22 @@ public sealed class MethodSummary
         return s;
     }
 
-    /// <summary>The reach edges and memory facts of the body lowering lowers.</summary>
-    public void AddEdges(Body body, IReachHost host) { Edges(body, host); ReturnsRead = Plan.ReturnsReadAddress(body); OutWrites = Plan.OutWritesOf(body); ReturnReadPath = ReturnsRead ? Plan.ReturnReadPathOf(body) : null; }
+    /// <summary>The reach edges of the body lowering lowers, from its flat form (ReachOf, the engine's skeleton's function).</summary>
+    public void AddReach(FBody body, IReachHost host)
+    {
+        var items = new List<ReachItem>();
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+            {
+                items.Clear();
+                ReachOf(b.Ix, n, body.Method, host, items);
+                foreach (var it in items) ApplyReach(it);
+            }
+        FinishReach(body.Method.Context);
+    }
+
+    /// <summary>The memory facts of the body lowering lowers (temporary, stage 3: its Node form, which the memory plan reads).</summary>
+    public void AddMemory(Body body, IReachHost host) { MemoryFacts(body, host); ReturnsRead = Plan.ReturnsReadAddress(body); OutWrites = Plan.OutWritesOf(body); ReturnReadPath = ReturnsRead ? Plan.ReturnReadPathOf(body) : null; }
 
     /// <summary>Some return gives an address into an object read from a field, an element, a byref or a static (Plan.Replaceable
     /// read off the body alone, init-only fields aside): the keeper rule asks it when the body is no longer held.</summary>
@@ -380,78 +394,82 @@ public sealed class MethodSummary
         Meet,
     }
 
-    /// <summary>One reach edge of one node of a body, with its block (the engine's skeleton keeps them, Reach/Dataflow/Skeleton.cs).</summary>
-    internal readonly record struct ReachItem(Block Block, Node Node, ReachKind Kind, object? X, TypeDesc? Type = null);
+    /// <summary>One reach edge of one node of a flat body: the node's block and its index (the engine's skeleton keeps them,
+    /// Reach/Dataflow/Skeleton.cs); a slot call's and a delegate's node id, and a delegate's target's id and type.</summary>
+    internal readonly record struct ReachItem(int Block, int Node, ReachKind Kind, object? X, TypeDesc? Type = null, int Id = -1, int TargetId = -1, TypeDesc? TargetType = null);
 
-    /// <summary>The reach edges of one node: the one function both Edges (the body lowering lowers) and the engine's skeleton of a
-    /// kept raw body (Reach/Dataflow/Skeleton.cs) call, so what the scan declares of a node is what the summary of its body has.</summary>
-    internal static void ReachOf(Block b, Node n, MethodDesc method, IReachHost host, List<ReachItem> into)
+    /// <summary>The reach edges of one node (<paramref name="b"/> its block's index): the one function both AddReach (the body lowering
+    /// lowers) and the engine's skeleton of a kept raw body (Reach/Dataflow/Skeleton.cs) call, so what the scan declares of a node is
+    /// what the summary of its body has.</summary>
+    internal static void ReachOf(int b, FNode n, MethodDesc method, IReachHost host, List<ReachItem> into)
     {
-        if (!CannotThrowByItself(n.Op)) into.Add(new(b, n, ReachKind.Implicit, null));
+        int ix = n.Ix;
+        if (!CannotThrowByItself(n.Op)) into.Add(new(b, ix, ReachKind.Implicit, null));
         var owner = method.OwningType;
         switch (n.Op)
         {
             case Opc.Call when n.X is MethodDesc m:
-                if ((CallKind)n.Sub == CallKind.Direct) into.Add(new(b, n, ReachKind.Meet, m));
+                if ((CallKind)n.Sub == CallKind.Direct) into.Add(new(b, ix, ReachKind.Meet, m));
                 if (host.LoweredInline(m))
                 {
-                    into.Add(new(b, n, ReachKind.Intrinsic, m));
+                    into.Add(new(b, ix, ReachKind.Intrinsic, m));
                     // (Generics.New<T..>("Name`n"): lowering allocates Name<T..> and calls its default
                     // constructor, IlCompiler.cs: a constructed type and a call edge like a newobj's)
-                    if (NewByName(m, n) is { } made) { into.Add(new(b, n, ReachKind.Construct, made.OwningType)); into.Add(new(b, n, ReachKind.CallOnly, made)); }
+                    if (NewByName(m, n) is { } made) { into.Add(new(b, ix, ReachKind.Construct, made.OwningType)); into.Add(new(b, ix, ReachKind.CallOnly, made)); }
                     break;
                 }
-                if (Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { into.Add(new(b, n, ReachKind.DelegateInvoke, m.OwningType)); break; }
+                if (Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(m) && m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod { IsRuntimeImplemented: true }) { into.Add(new(b, ix, ReachKind.DelegateInvoke, m.OwningType)); break; }
                 if ((CallKind)n.Sub == CallKind.Direct)
                 {
-                    into.Add(new(b, n, ReachKind.Call, m));
-                    if (!m.IsStaticConstructor && (m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType) && m.OwningType is MetadataType { IsBeforeFieldInit: false } it) into.Add(new(b, n, ReachKind.Init, it));
+                    into.Add(new(b, ix, ReachKind.Call, m));
+                    if (!m.IsStaticConstructor && (m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType) && m.OwningType is MetadataType { IsBeforeFieldInit: false } it) into.Add(new(b, ix, ReachKind.Init, it));
                 }
-                else into.Add(new(b, n, ReachKind.Slot, m, n.A.Length > 0 && n.A[0].Kind == VK.Ref ? n.A[0].Type : null));
+                else into.Add(new(b, ix, ReachKind.Slot, m, n.ArgCount > 0 && n.Arg(0).Kind == VK.Ref ? n.Arg(0).Type : null, n.Id));
                 break;
             case Opc.NewObj when n.X is MethodDesc ctor:
             {
-                into.Add(new(b, n, ReachKind.Meet, ctor));
-                if (ctor.OwningType is ArrayType) { into.Add(new(b, n, ReachKind.Construct, ctor.OwningType)); break; }
+                into.Add(new(b, ix, ReachKind.Meet, ctor));
+                if (ctor.OwningType is ArrayType) { into.Add(new(b, ix, ReachKind.Construct, ctor.OwningType)); break; }
                 var t = ctor.OwningType;
-                if (t.IsDelegate && ctor.Signature.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn)
+                if (t.IsDelegate && ctor.Signature.Length == 2 && n.Arg(1).Op is Opc.LdFtn or Opc.LdVirtFtn)
                 {
-                    into.Add(new(b, n, ReachKind.Construct, t));
-                    if (n.A[1].X is MethodDesc dm)
+                    into.Add(new(b, ix, ReachKind.Construct, t));
+                    if (n.Arg(1).X is MethodDesc dm)
                     {
-                        into.Add(new(b, n, ReachKind.Delegate, dm, t));
+                        var target = n.Arg(0);
+                        into.Add(new(b, ix, ReachKind.Delegate, dm, t, n.Id, target.Id, target.Kind == VK.Ref ? target.Type : null));
                         // (a delegate over a static method of a type with a precise initializer runs it first: lowering makes the creation call it)
-                        if (dm.Signature.IsStatic && !dm.IsStaticConstructor && dm.OwningType is MetadataType { IsBeforeFieldInit: false } dt && dt != owner) into.Add(new(b, n, ReachKind.Init, dt));
+                        if (dm.Signature.IsStatic && !dm.IsStaticConstructor && dm.OwningType is MetadataType { IsBeforeFieldInit: false } dt && dt != owner) into.Add(new(b, ix, ReachKind.Init, dt));
                     }
                     break;
                 }
-                if (!t.IsValueType) into.Add(new(b, n, ReachKind.Construct, t));
-                into.Add(new(b, n, ReachKind.Call, host.ConstructorTarget(ctor)));
-                if (t is MetadataType { IsBeforeFieldInit: false } ct && !t.IsString) into.Add(new(b, n, ReachKind.Init, ct));
+                if (!t.IsValueType) into.Add(new(b, ix, ReachKind.Construct, t));
+                into.Add(new(b, ix, ReachKind.Call, host.ConstructorTarget(ctor)));
+                if (t is MetadataType { IsBeforeFieldInit: false } ct && !t.IsString) into.Add(new(b, ix, ReachKind.Init, ct));
                 break;
             }
             case Opc.LdFtn when n.X is MethodDesc fm:
-                into.Add(new(b, n, ReachKind.CallOnly, fm));
+                into.Add(new(b, ix, ReachKind.CallOnly, fm));
                 break;
             case Opc.LdVirtFtn when n.X is MethodDesc vm:
-                into.Add(vm.IsVirtual && !vm.IsFinal ? new(b, n, ReachKind.VirtFtn, vm, n.A.Length > 0 && n.A[0].Kind == VK.Ref ? n.A[0].Type : null) : new(b, n, ReachKind.CallOnly, vm));
+                into.Add(vm.IsVirtual && !vm.IsFinal ? new(b, ix, ReachKind.VirtFtn, vm, n.ArgCount > 0 && n.Arg(0).Kind == VK.Ref ? n.Arg(0).Type : null) : new(b, ix, ReachKind.CallOnly, vm));
                 break;
             case Opc.NewArr when n.Type is ArrayType at:
-                into.Add(new(b, n, ReachKind.Construct, at));
+                into.Add(new(b, ix, ReachKind.Construct, at));
                 break;
             case Opc.Box when n.X is TypeDesc bt:
                 // (a box of __UniversalCanon is the argument's object, or a box of a value type known at run time only; of a struct over it
                 // (List<U>.Enumerator), a box of the made instance's boxed id: universal lowering's DynLayout.BoxValue for each Kinds.IsUniversal type)
                 if (bt == bt.Context.UniversalCanonType || bt.IsNullable && bt.Instantiation[0] == bt.Context.UniversalCanonType || Kinds.IsUniversal(bt)) break;
-                into.Add(new(b, n, ReachKind.Construct, bt.IsNullable ? bt.Instantiation[0] : bt));
+                into.Add(new(b, ix, ReachKind.Construct, bt.IsNullable ? bt.Instantiation[0] : bt));
                 break;
             case Opc.LdSFld or Opc.LdSFldA or Opc.StSFld when n.X is FieldDesc sf:
-                if (n.Op == Opc.StSFld) into.Add(new(b, n, ReachKind.StaticRead, sf));
-                if (sf.OwningType != owner) into.Add(new(b, n, ReachKind.Init, sf.OwningType));
-                if (n.Op != Opc.StSFld) into.Add(new(b, n, ReachKind.StaticRead, sf));
+                if (n.Op == Opc.StSFld) into.Add(new(b, ix, ReachKind.StaticRead, sf));
+                if (sf.OwningType != owner) into.Add(new(b, ix, ReachKind.Init, sf.OwningType));
+                if (n.Op != Opc.StSFld) into.Add(new(b, ix, ReachKind.StaticRead, sf));
                 break;
-            case Opc.Throw: into.Add(new(b, n, ReachKind.Throw, null)); break;
-            case Opc.Rethrow: into.Add(new(b, n, ReachKind.Rethrow, null)); break;
+            case Opc.Throw: into.Add(new(b, ix, ReachKind.Throw, null)); break;
+            case Opc.Rethrow: into.Add(new(b, ix, ReachKind.Rethrow, null)); break;
         }
     }
 
@@ -464,18 +482,13 @@ public sealed class MethodSummary
         {
             case ReachKind.Call: Calls.Add((MethodDesc)it.X!); CallTargets.Add((MethodDesc)it.X!); break;
             case ReachKind.CallOnly: Calls.Add((MethodDesc)it.X!); break;
-            case ReachKind.Slot: Slots.Add((MethodDesc)it.X!); SlotCalls.Add(((MethodDesc)it.X!, it.Type, it.Node.Id)); break;
+            case ReachKind.Slot: Slots.Add((MethodDesc)it.X!); SlotCalls.Add(((MethodDesc)it.X!, it.Type, it.Id)); break;
             case ReachKind.VirtFtn: Slots.Add((MethodDesc)it.X!); SlotCalls.Add(((MethodDesc)it.X!, it.Type, -1)); break;
             case ReachKind.Construct: Constructs.Add((TypeDesc)it.X!); break;
             case ReachKind.Init: Initializes.Add((TypeDesc)it.X!); break;
             case ReachKind.StaticRead: StaticsRead.Add((FieldDesc)it.X!); break;
             case ReachKind.Intrinsic: Intrinsics.Add((MethodDesc)it.X!); break;
-            case ReachKind.Delegate:
-            {
-                var n = it.Node;
-                Delegates.Add((it.Type!, (MethodDesc)it.X!, n.Id, n.A[0].Id, n.A[0].Kind == VK.Ref ? n.A[0].Type : null));
-                break;
-            }
+            case ReachKind.Delegate: Delegates.Add((it.Type!, (MethodDesc)it.X!, it.Id, it.TargetId, it.TargetType)); break;
             case ReachKind.DelegateInvoke: DelegateInvokes.Add((TypeDesc)it.X!); break;
             case ReachKind.Throw: _throwSite = true; break;
             case ReachKind.Rethrow: _rethrowSite = true; break;
@@ -516,16 +529,12 @@ public sealed class MethodSummary
         Initializes = full.Initializes; StaticsRead = full.StaticsRead; Intrinsics = full.Intrinsics; Delegates = full.Delegates; DelegateInvokes = full.DelegateInvokes;
     }
 
-    void Edges(Body body, IReachHost host)
+    /// <summary>The memory facts of a body's nodes (its reach edges are AddReach's, from the flat form).</summary>
+    void MemoryFacts(Body body, IReachHost host)
     {
-        var items = new List<ReachItem>();
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
-                items.Clear();
-                ReachOf(b, n, body.Method, host, items);
-                foreach (var it in items) ApplyReach(it);
-                // (the memory facts; the reach edges are ReachOf's)
                 switch (n.Op)
                 {
                     case Opc.Call when n.X is MethodDesc m:
@@ -605,7 +614,6 @@ public sealed class MethodSummary
                         break;
                 }
             }
-        FinishReach(body.Method.Context);
     }
 
     /// <summary>A node whose lowering can request no throw helper: a local, a constant, a move, a branch or a return
@@ -636,21 +644,21 @@ public sealed class MethodSummary
     /// call's type arguments, as IlCompiler's lowering makes it), or null (no literal, no such type or constructor).</summary>
     /// <summary>A Generics.New or NewOfNullableArg call that lowering makes a trap (IlCompiler.cs: NewOfNullableArg of a
     /// type argument that is not a Nullable, a type with no default constructor): it never produces a value.</summary>
-    internal static bool NewTraps(MethodDesc m, Node n) => IsNew(m) && NewByName(m, n) == null && n.A.Length > 0 && n.A[0].Op == Opc.LdStr
+    internal static bool NewTraps<T>(MethodDesc m, T n) where T : IIrNode<T> => IsNew(m) && NewByName(m, n) == null && n.ArgCount > 0 && n.Arg(0).Op == Opc.LdStr
         && (m.GetName() == "NewOfNullableArg" && !m.Instantiation[0].IsNullable || NewDefinition(m, n) is { } gd && gd.Instantiation.Length == (m.GetName() == "NewOfNullableArg" ? 1 : m.Instantiation.Length));
 
     static bool IsNew(MethodDesc m) => m.GetName() is "New" or "NewOfNullableArg" && m.OwningType is MetadataType g && g.GetName() == "Generics" && g.GetNamespace() == "Il2Native.Runtime";
 
-    static MetadataType? NewDefinition(MethodDesc m, Node n)
+    static MetadataType? NewDefinition<T>(MethodDesc m, T n) where T : IIrNode<T>
     {
-        if (n.A.Length == 0 || n.A[0].Op != Opc.LdStr || n.A[0].X is not string name || name.LastIndexOf('.') is not (> 0 and var dot)) return null;
+        if (n.ArgCount == 0 || n.Arg(0).Op != Opc.LdStr || n.Arg(0).X is not string name || name.LastIndexOf('.') is not (> 0 and var dot)) return null;
         return m.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(name[..dot]), System.Text.Encoding.UTF8.GetBytes(name[(dot + 1)..]), throwIfNotFound: false) as MetadataType;
     }
 
-    internal static MethodDesc? NewByName(MethodDesc m, Node n)
+    internal static MethodDesc? NewByName<T>(MethodDesc m, T n) where T : IIrNode<T>
     {
         if (m.GetName() is not ("New" or "NewOfNullableArg") || m.OwningType is not MetadataType g || g.GetName() != "Generics" || g.GetNamespace() != "Il2Native.Runtime") return null;
-        if (n.A.Length == 0 || n.A[0].Op != Opc.LdStr || n.A[0].X is not string name || name.LastIndexOf('.') is not (> 0 and var dot)) return null;
+        if (n.ArgCount == 0 || n.Arg(0).Op != Opc.LdStr || n.Arg(0).X is not string name || name.LastIndexOf('.') is not (> 0 and var dot)) return null;
         if (m.Context.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes(name[..dot]), System.Text.Encoding.UTF8.GetBytes(name[(dot + 1)..]), throwIfNotFound: false) is not MetadataType gd) return null;
         var args = Enumerable.Range(0, m.Instantiation.Length).Select(i => m.Instantiation[i]).ToArray();
         // (over a universal argument, universal code makes the instance over T's exact type at run time, from the universal template of the

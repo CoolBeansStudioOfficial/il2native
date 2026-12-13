@@ -48,28 +48,17 @@ public static class TypeNameIdiom
     /// <summary>The helper the call <paramref name="n"/> of the body becomes when its target is <paramref name="target"/> (the facts'
     /// devirtualized one): Apply's condition, read by the engine's evaluation of the raw body too (Reach/Dataflow/Skeleton.cs), so that
     /// what the scan declares is what the specialised body calls. Null: the call stays.</summary>
-    public static MethodDesc? HelperFor(Body body, Node n, MethodDesc target)
+    public static MethodDesc? HelperFor(FBody body, FNode n, MethodDesc target)
     {
-        if (Shape(n, target) is not { } g || Block(body, g) == null) return null;
-        int uses = 0;
-        foreach (var b in body.Blocks)
-        {
-            foreach (var p in b.Phis) foreach (var a in p.A) if (a == g) uses++;
-            foreach (var x in b.Code) foreach (var a in x.A) if (a == g) uses++;
-        }
-        return uses == 1 ? Helper(body.Method.Context) : null;
+        // (the GetType call in a block of the body (a call is in its code: FIndex.BlockOf), and taken by this call alone)
+        if (Shape(n, target) is not { IsNull: false } g || body.Index.BlockOf[g.Ix] < 0) return null;
+        return body.Uses.Count(g) == 1 ? Helper(body.Method.Context) : null;
     }
 
     static FBlock Block(FBody body, FNode n)
     {
         foreach (var b in body.Blocks) if (b.Code.Contains(n)) return b;
         return default;
-    }
-
-    static Block? Block(Body body, Node n)
-    {
-        foreach (var b in body.Blocks) if (b.Code.Contains(n)) return b;
-        return null;
     }
 
     static bool IsRuntimeTypeToString(MethodDesc m) =>
