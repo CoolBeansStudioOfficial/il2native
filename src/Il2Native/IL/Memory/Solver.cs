@@ -886,13 +886,13 @@ public sealed partial class ProgramSolution
     /// types narrow it), in stable order.</summary>
     public IReadOnlyList<MethodDesc> Targets(MethodDesc slot)
     {
-        if (_targets.TryGetValue(slot, out var r)) return r;
+        // (a lowering job asks too (the plan's out keeps): in a job the entry is the job's own, JobLayer)
+        if (_targets.TryGet(slot, out var r)) return r;
         var set = new HashSet<MethodDesc>();
         // (only the constructed types the slot's owner admits can implement it: its cone)
         foreach (int i in ConeOf(slot.OwningType)) set.UnionWith(CanonDispatch.Impls(_host, _all![i], slot));
         r = set.OrderBy(m => StableKey.Of(m), StringComparer.Ordinal).ToArray();
-        _targets[slot] = r;
-        return r;
+        return _targets.Put(slot, r);
     }
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<(MethodDesc, TypeDesc), MethodDesc[]> _targetsByReceiver = new();
@@ -960,7 +960,10 @@ public sealed partial class ProgramSolution
         var declared = recv.Type is { IsValueType: false } rtype ? rtype : m.OwningType;
         // (a canonical form admits every type, as object does: ConeOf)
         if (declared.IsCanonicalSubtype(CanonicalFormKind.Any)) declared = declared.Context.GetWellKnownType(WellKnownType.Object);
-        int cone = Types.Intern(declared);
+        // (a lowering job asks too (the owners' flow's call targets): there the shared type table is only read, and a declared type it
+        // lacks names no id: no reader of a saturated set names its cone's type, only that it saturated)
+        int cone = JobLayer.InJob ? Types.IdOf(declared) : Types.Intern(declared);
+        if (cone < 0) cone = int.MaxValue;
         var ids = new List<int>();
         for (int i = 0; i < _constructed.Count; i++)
         {

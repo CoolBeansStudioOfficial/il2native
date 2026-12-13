@@ -441,6 +441,8 @@ public sealed partial class IlCompiler
         PhaseLog.End(PhaseLog.T.LowerMerge, tm);
         // (the inliner's prototypes, before any job changes its held body in place: the jobs only read them)
         MakeInlinePrototypes();
+        // (RuntimeType's layout, which typeof(T) asks (PreallocatedType): made here, not by the first job that asks)
+        _ = RtLayout();
         _inJobs = true;
         Solution?.Jobs(true); // (the key table frozen (a job's new keys are its own), a set pool per worker while the jobs run)
         var jobs = new LowJob[_jobs.Count];

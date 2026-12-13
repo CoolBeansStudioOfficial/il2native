@@ -140,7 +140,7 @@ public sealed partial class ProgramSolution
             throw new InvalidOperationException($"type sets: an element read in {reader} saw id {rs.Items[^1]} past the {_all.Length} constructed types outside the token solve");
         // (the element types a receiver set's arrays have, in the set's order, once per set and solve: the scan was a fifth of f449's
         // compile, with List.Contains over thousands of arrays. null: a receiver that is no such array, which reads the key.)
-        if (!_elemsOfSet.TryGetValue(rs, out var elems))
+        if (!_elemsOfSet.TryGet(rs, out var elems))
         {
             List<TypeDesc>? found = new(2);
             HashSet<TypeDesc>? seen = rs.Count > 8 ? new() : null;
@@ -151,7 +151,7 @@ public sealed partial class ProgramSolution
                 if (seen != null ? seen.Add(a.ElementType) : !found.Contains(a.ElementType)) found.Add(a.ElementType);
             }
             elems = found?.ToArray();
-            _elemsOfSet[rs] = elems;
+            _elemsOfSet.Put(rs, elems);
         }
         if (elems == null) return ReadKey(st, k, staticType, reader);
         IdSet? acc = IdSet.Empty;
@@ -286,26 +286,32 @@ public sealed partial class ProgramSolution
     /// <summary>The delegate model is on for the groups (the sets solved, no delegate made by reflection or the object-array thunks).</summary>
     internal bool DelegateModelOn => TypeSetsSolved && !_dlgDynamic;
 
+    /// <summary>The delegate sites by delegate type (DelegateTargetSet's), made once: in the freeze stage (FreezeReads) before the lowering
+    /// jobs ask, not by the first job that asks (two jobs filled one table at once).</summary>
+    Dictionary<TypeDesc, List<(MethodDesc Caller, int TargetNode, TypeDesc? TargetType)>> DelegateSites()
+    {
+        if (_dlgSites is { } made) return made;
+        var sites = new Dictionary<TypeDesc, List<(MethodDesc Caller, int TargetNode, TypeDesc? TargetType)>>();
+        foreach (var m in Methods.Items)
+            if (Summary(m) is { } su)
+                foreach (var dl in su.Delegates)
+                {
+                    if (!sites.TryGetValue(dl.Delegate, out var l)) sites[dl.Delegate] = l = [];
+                    l.Add((m, dl.TargetNode, dl.TargetType));
+                }
+        EnsureIndex();
+        _allIndex ??= _all!.Select((t, i) => (t, i)).ToDictionary(x => x.t, x => x.i);
+        return _dlgSites = sites;
+    }
+
     internal IdSet? DelegateTargetSet(TypeDesc d)
     {
         if (!TypeSetsSolved || _dlgDynamic || _dlgUnknown.Contains(d) || !_dlgMethods.ContainsKey(d)) return null;
-        if (_dlgTargets.TryGetValue(d, out var known)) return known;
-        if (_dlgSites == null)
-        {
-            _dlgSites = new();
-            foreach (var m in Methods.Items)
-                if (Summary(m) is { } su)
-                    foreach (var dl in su.Delegates)
-                    {
-                        if (!_dlgSites.TryGetValue(dl.Delegate, out var l)) _dlgSites[dl.Delegate] = l = [];
-                        l.Add((m, dl.TargetNode, dl.TargetType));
-                    }
-            EnsureIndex();
-            _allIndex ??= _all!.Select((t, i) => (t, i)).ToDictionary(x => x.t, x => x.i);
-        }
+        if (_dlgTargets.TryGet(d, out var known)) return known;
+        var dlgSites = DelegateSites();
         var ids = new List<int>();
         IdSet? r = null;
-        bool ok = _dlgSites.TryGetValue(d, out var sites);
+        bool ok = dlgSites.TryGetValue(d, out var sites);
         if (ok)
             foreach (var (caller, node, ttype) in sites!)
             {
@@ -314,7 +320,7 @@ public sealed partial class ProgramSolution
                 foreach (var t in ex) if (_allIndex!.TryGetValue(t, out int i)) ids.Add(i);
             }
         if (ok) r = Pool.Of(ids);
-        return _dlgTargets[d] = r;
+        return _dlgTargets.Put(d, r);
     }
     Dictionary<TypeDesc, List<(MethodDesc Caller, int TargetNode, TypeDesc? TargetType)>>? _dlgSites;
     readonly Dictionary<TypeDesc, IdSet?> _dlgTargets = new();
@@ -508,6 +514,10 @@ public sealed partial class ProgramSolution
         if (_anyUnsafeAs == true) Reinterpretations();
         _frozenHolds.Clear(); _frozenExact.Clear();
         _allIndex ??= BuildAllIndex(); // (Exact's index: made here, not by the first job that asks)
+        // (the delegate sites and the holder counts: made here, not by the first job that asks)
+        if (!_dlgDynamic) DelegateSites();
+        _ = ReflectScope(); // (reflection's settable fields, which InitPatternField asks)
+        HolderCounts();
         _frozenState = st;
         // (the site tokens' state too: a token query then reads it in place on its own thread, SiteTokens.cs TokRead)
         FreezeTokReads();
@@ -1086,7 +1096,7 @@ public sealed partial class ProgramSolution
     internal bool InitPatternField(FieldDesc f)
     {
         if (_tokMode) return false;
-        if (_splitField.TryGetValue(f, out bool known)) return known;
+        if (_splitField.TryGet(f, out bool known)) return known;
         bool ok = false;
         string why = "";
         try
@@ -1102,26 +1112,31 @@ public sealed partial class ProgramSolution
         }
         catch (Exception e) { ok = false; why = e.Message; }
         if (s_holderTrace != null && f.ToString()!.Contains(s_holderTrace, StringComparison.Ordinal)) Console.Error.WriteLine("holder: " + f + (ok ? " split, " + HolderCount(f.OwningType) + " holder types" : " not split: " + why));
-        return _splitField[f] = ok;
+        return _splitField.Put(f, ok);
     }
 
     /// <summary>The constructed classes that hold the fields of a class (any instantiation of its definition is among their bases).</summary>
     int HolderCount(TypeDesc owner)
     {
-        if (_holderCount == null)
+        return HolderCounts().GetValueOrDefault(owner.GetTypeDefinition());
+    }
+
+    /// <summary>The holder counts by class definition, made once: in the freeze stage (FreezeReads) before the lowering jobs ask, not by
+    /// the first job that asks.</summary>
+    Dictionary<TypeDesc, int> HolderCounts()
+    {
+        if (_holderCount is { } made) return made;
+        var counts = new Dictionary<TypeDesc, int>();
+        foreach (var t in _all!)
         {
-            _holderCount = new();
-            foreach (var t in _all!)
+            if (t.IsValueType || t is ArrayType || t.IsInterface) continue;
+            for (var b = (TypeDesc?)t; b != null; b = b.BaseType)
             {
-                if (t.IsValueType || t is ArrayType || t.IsInterface) continue;
-                for (var b = (TypeDesc?)t; b != null; b = b.BaseType)
-                {
-                    var d = b.GetTypeDefinition();
-                    _holderCount[d] = _holderCount.GetValueOrDefault(d) + 1;
-                }
+                var d = b.GetTypeDefinition();
+                counts[d] = counts.GetValueOrDefault(d) + 1;
             }
         }
-        return _holderCount.GetValueOrDefault(owner.GetTypeDefinition());
+        return _holderCount = counts;
     }
 
     /// <summary>The constructed type of this index has the field (its definition's class is among its bases): a store through a
@@ -1130,10 +1145,10 @@ public sealed partial class ProgramSolution
     {
         if (typeIndex >= _all!.Length) return false;
         var owner = f.OwningType.GetTypeDefinition();
-        if (_holds.TryGetValue((typeIndex, owner), out bool known)) return known;
+        if (_holds.TryGet((typeIndex, owner), out bool known)) return known;
         bool r = false;
         for (var b = (TypeDesc?)_all[typeIndex]; b != null && !r; b = b.BaseType) r = b.GetTypeDefinition() == owner;
-        return _holds[(typeIndex, owner)] = r;
+        return _holds.Put((typeIndex, owner), r);
     }
 
     /// <summary>A store of a value set into a split field of the objects of a holder set: the key of each exact holder type, the wild key
@@ -1244,7 +1259,8 @@ public sealed partial class ProgramSolution
     int LocalVarKey(MethodDesc m, int slot, TypeDesc? type)
     {
         int id = Keys.Intern(new MemKey(KeyKind.Var, m, slot));
-        if (!_localTypes.ContainsKey(id)) _localTypes[id] = type;
+        // (in a lowering job the key may be the job's own (KeyTable), its id another job's too: the entry is the job's own, JobLayer)
+        if (!_localTypes.Has(id)) _localTypes.Put(id, type);
         return id;
     }
 
@@ -1253,7 +1269,7 @@ public sealed partial class ProgramSolution
     readonly Dictionary<TypeDesc, FieldDesc[]> _refFieldsOf = new();
     FieldDesc[] RefFieldsOf(TypeDesc t)
     {
-        if (_refFieldsOf.TryGetValue(t, out var r)) return r;
+        if (_refFieldsOf.TryGet(t, out var r)) return r;
         var l = new List<FieldDesc>();
         var seen = new HashSet<TypeDesc>();
         void Walk(TypeDesc x)
@@ -1267,7 +1283,7 @@ public sealed partial class ProgramSolution
             }
         }
         Walk(t);
-        return _refFieldsOf[t] = [.. l];
+        return _refFieldsOf.Put(t, [.. l]);
     }
 
     /// <summary>A read of a frame variable's key: the key, the reference fields of the variable's type (a field's address names the
@@ -1276,7 +1292,7 @@ public sealed partial class ProgramSolution
     {
         IdSet? acc = ReadKey(st, Keys[keyId], staticType, reader);
         bool escaped = st.Ids.TryGetValue(new Var(VarKind.Key, null, 0, Keys[keyId]), out int vid) && st.Escaped.Contains(vid);
-        if (acc != null && _localTypes.TryGetValue(keyId, out var lt) && lt != null)
+        if (acc != null && _localTypes.TryGet(keyId, out var lt) && lt != null)
             foreach (var fd in RefFieldsOf(lt))
             {
                 acc = Join(acc, ReadKey(st, FKey(fd), staticType, reader));
@@ -1492,13 +1508,13 @@ public sealed partial class ProgramSolution
     /// <summary>A method's [Il2Native.Runtime.RawStores] contract ("elements", "frame"), or null..</summary>
     string? RawStoresOf(MethodDesc m)
     {
-        if (_rawStores.TryGetValue(m, out var r)) return r;
+        if (_rawStores.TryGet(m, out var r)) return r;
         r = m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em && Internal.TypeSystem.Ecma.MetadataExtensions.GetDecodedCustomAttribute(em, "Il2Native.Runtime", "RawStoresAttribute") is { } a
             && a.FixedArguments.Length == 1 && a.FixedArguments[0].Value is string into && into is "elements" or "frame" or "modeled" ? into : null;
         // (dotnet/runtime's MethodBaseInvoker.CheckArguments, not a file of this repository: its span copyOfParameters is
         // over a local, a stack-allocated struct or stackalloc memory in every caller, never a field)
         if (r == null && m.GetName() == "CheckArguments" && m.OwningType is MetadataType mbi && mbi.GetName() == "MethodBaseInvoker" && mbi.GetNamespace() == "System.Reflection") r = "elements";
-        return _rawStores[m] = r;
+        return _rawStores.Put(m, r);
     }
 
     /// <summary>A method's values between its evaluations, by Node.Id: they only grow, so a later evaluation
@@ -2078,7 +2094,7 @@ public sealed partial class ProgramSolution
     readonly Dictionary<MethodDesc, string?> _arraysApi = new();
     string? ArraysApi(MethodDesc m)
     {
-        if (_arraysApi.TryGetValue(m, out var r)) return r;
+        if (_arraysApi.TryGet(m, out var r)) return r;
         r = m.OwningType is MetadataType t && t.GetName() == "Il2NativeArrays" && t.GetNamespace() == "Il2Native.Runtime" && m.Signature.IsStatic
             ? m.GetName() switch
             {
@@ -2089,7 +2105,7 @@ public sealed partial class ProgramSolution
                 _ => null,
             }
             : null;
-        return _arraysApi[m] = r;
+        return _arraysApi.Put(m, r);
     }
 
     /// <summary>The slow path of Array.Copy, whose GetBoxed and SetBoxed take the arrays of every call of Array.Copy: its
@@ -2213,7 +2229,7 @@ public sealed partial class ProgramSolution
     /// <summary>The library's reference-slot methods: "exchange" (Interlocked.Exchange, CompareExchange: read the old
     /// value, maybe store the new one), "read" (Volatile.Read), "write" (Volatile.Write), or null.</summary>
     readonly Dictionary<MethodDesc, string?> _refSlot = new();
-    string? RefSlotApi(MethodDesc m) { if (!_refSlot.TryGetValue(m, out var r)) _refSlot[m] = r = RefSlotApi0(m); return r; }
+    string? RefSlotApi(MethodDesc m) { if (!_refSlot.TryGet(m, out var r)) r = _refSlot.Put(m, RefSlotApi0(m)); return r; }
 
     static string? RefSlotApi0(MethodDesc m)
     {
@@ -2239,7 +2255,7 @@ public sealed partial class ProgramSolution
         // them is a site token read in the wrong mode, the c553 class)
         if (!tokenSets && !_tokMode && set.Count > 0 && set.Items[^1] >= _all!.Length)
             throw new InvalidOperationException($"type sets: TargetsOver of {slot} read a set with id {set.Items[^1]} past the {_all.Length} constructed types outside the token solve");
-        if (_targetsOver.TryGetValue((slot, set, tokenSets), out var known)) return known;
+        if (_targetsOver.TryGet((slot, set, tokenSets), out var known)) return known;
         var r = new HashSet<MethodDesc>();
         foreach (int i in set.Items) r.UnionWith(CanonDispatch.Impls(_host, TypeOfId(i), slot));
         // (sorted by stable key, as before; the keys of distinct methods differ)
@@ -2248,7 +2264,7 @@ public sealed partial class ProgramSolution
         keyed.Sort((a, b) => string.CompareOrdinal(a.K, b.K));
         var sorted = new MethodDesc[keyed.Count];
         for (int i = 0; i < sorted.Length; i++) sorted[i] = keyed[i].M;
-        return _targetsOver[(slot, set, tokenSets)] = sorted;
+        return _targetsOver.Put((slot, set, tokenSets), sorted);
     }
 
     // (a slot's targets over a receiver set: the same for every call that asks; keyed by the mode the set is read in, since

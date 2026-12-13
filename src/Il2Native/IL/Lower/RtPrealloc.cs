@@ -25,11 +25,20 @@ public sealed partial class IlCompiler
     bool _rtLayoutAsked;
 
     /// <summary>RuntimeType and the offset of its handle's value in its objects (Type._impl, RuntimeTypeHandle.value), from
-    /// the type system's layout; null where CoreLib has no such fields (the tests' stub CoreLib).</summary>
+    /// the type system's layout; null where CoreLib has no such fields (the tests' stub CoreLib). Made before the lowering jobs
+    /// (LowerJobs), which only read it: made on a job's first ask, another job read the flag already set and the layout not yet
+    /// made, and lowered typeof(T) as a call of Type.FromId where the first one used the preallocated object.</summary>
     (MetadataType Type, int ValueOffset)? RtLayout()
     {
         if (_rtLayoutAsked) return _rtLayout;
+        AssertNotInJob("the RuntimeType layout");
+        _rtLayout = RtLayout0();
         _rtLayoutAsked = true;
+        return _rtLayout;
+    }
+
+    (MetadataType Type, int ValueOffset)? RtLayout0()
+    {
         if (_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is not MetadataType rt) return null;
         FieldDesc? impl = null;
         for (var t = (DefType?)rt; t != null && impl == null; t = t.BaseType)
@@ -38,8 +47,7 @@ public sealed partial class IlCompiler
         FieldDesc? value = null; int count = 0;
         foreach (var f in handle.GetFields()) if (!f.IsStatic) { value = f; count++; }
         if (count != 1 || value == null || Kinds.SizeOf(value.FieldType) != 4) return null;
-        _rtLayout = (rt, IlContext.FieldOffset(impl) + IlContext.FieldOffset(value));
-        return _rtLayout;
+        return (rt, IlContext.FieldOffset(impl) + IlContext.FieldOffset(value));
     }
 
     /// <summary>Whether typeof(T) is a preallocated object: T a type of the program's own (not shared code's type argument,

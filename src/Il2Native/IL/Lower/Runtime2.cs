@@ -1293,6 +1293,9 @@ public sealed partial class IlCompiler
     internal LowFunction DelegateInvoke(MethodDesc invoke)
     {
         if (_invokes.TryGetValue(invoke, out var f)) return f;
+        // (a lowering job's call of an Invoke PreCreate did not make (one the inliner exposed): a stand-in, the real one made at the join in
+        // the jobs' order, not added to the module by whichever job came first)
+        if (InJob) return JobFn(_invokes, "delegate invoke", invoke, "delegate invoke " + invoke, Sig(invoke), () => DelegateInvoke(invoke));
         var sig = Sig(invoke);
         f = Module.AddFunction("delegate invoke " + invoke, sig);
         _invokes[invoke] = f;

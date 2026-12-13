@@ -76,11 +76,11 @@ public sealed partial class ProgramSolution
     FieldDesc? InlineElementField(TypeDesc t)
     {
         if (t is not MetadataType { IsValueType: true, IsInlineArray: true } st) return null;
-        if (_inlineElementField.TryGetValue(t, out var known)) return known;
+        if (_inlineElementField.TryGet(t, out var known)) return known;
         FieldDesc? only = null;
         bool one = true;
         foreach (var x in st.GetFields()) { if (x.IsStatic) continue; if (only != null) { one = false; break; } only = x; }
-        return _inlineElementField[t] = one && only != null && Kinds.Of(only.FieldType) == VK.Ref ? only : null;
+        return _inlineElementField.Put(t, one && only != null && Kinds.Of(only.FieldType) == VK.Ref ? only : null);
     }
 
     /// <summary>The address a call returns when it moves a reference's address within the block it names (Unsafe.Add, Subtract,

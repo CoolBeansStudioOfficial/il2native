@@ -53,12 +53,13 @@ public sealed partial class ProgramSolution
     HashSet<FieldDesc>? ReflectScope()
     {
         if (_reflectScopeDone) return _reflectScope;
-        _reflectScopeDone = true;
+        // (made in the freeze stage before the lowering jobs read it (FreezeReads); the flag set last: a reader that sees it sees the scope)
         var thunks = new List<FieldDesc>();
         foreach (var m in Methods.Items)
             if (m is ReflectionThunk { What: ReflectionThunk.Kind.Field, Field: { } f }) thunks.Add(f);
         _reflectThunkFields = thunks;
         _reflectScope = _ts == null ? null : thunks.Select(f => f.GetTypicalFieldDefinition()).ToHashSet();
+        _reflectScopeDone = true;
         if (s_reflectTrace) ReflectTrace();
         return _reflectScope;
     }
