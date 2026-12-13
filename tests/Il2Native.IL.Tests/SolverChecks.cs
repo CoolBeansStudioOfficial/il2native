@@ -386,31 +386,6 @@ static class SolverChecks
             }
             // (the load has every method lowering lowers: the dependents' releases are counted exactly when a setter is loaded)
             c.Eq($"{name}: the solve counts the dependents' releases {(hasDependents ? "(a dependent handle can be made)" : "not (none can)")}", sol.DependentsReleased, hasDependents);
-            if (!hasDependents)
-            {
-                // (a late import (lowering lowered a method the load did not have): one with no reference in it, Rt.InitFrameObject that
-                // lowering calls for a frame object, changes nothing the solve decided; one with references is a gap of the scan)
-                var rt = (Internal.TypeSystem.MetadataType)ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8);
-                var ifo = rt.GetMethods().Single(m => m.GetName() == "InitFrameObject");
-                var il = Internal.IL.EcmaMethodIL.Create((Internal.TypeSystem.Ecma.EcmaMethod)ifo);
-                var late = comp.ScannedSolver(entry);
-                late.Solve();
-                late.Late(new ImportedMethod(ifo) { Il = il, Body = Il2Native.IL.Ir.Importer.Import(ifo, il) });
-                c.True($"{name}: a late import with no reference in it is no gap of the scan", late.LateUnseen == null);
-                late.Late(new ImportedMethod(rt.GetMethods().First(m => m.GetName() == "Release")));
-                c.True($"{name}: one the type sets did not see is", late.LateUnseen != null);
-                // (a dependent handle's setter imported late after a solve that left the dependents' releases out: the module may not be
-                // encoded, the compile's error)
-                var ws = (Internal.TypeSystem.MetadataType)ctx.SystemModule.GetType("Il2Native.Runtime"u8, "WeakSlots"u8);
-                var link = ws.GetMethods().Single(m => m.GetName() == "LinkDependent");
-                var setter = comp.ScannedSolver(entry);
-                setter.Solve();
-                bool threw = false;
-                try { setter.Late(new ImportedMethod(link)); } catch (InvalidOperationException) { threw = true; }
-                bool encodable = true;
-                try { setter.CheckEncodable(); } catch (InvalidOperationException) { encodable = false; }
-                c.True($"{name}: a late dependent setter fails the compile when the module is encoded, not before", !threw && !encodable);
-            }
         }
     }
 }

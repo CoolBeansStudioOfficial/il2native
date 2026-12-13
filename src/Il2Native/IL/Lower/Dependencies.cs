@@ -668,7 +668,6 @@ public sealed partial class IlCompiler
     byte[] FlowEmit(IlCompiler c, Result r, MethodDesc? entry, bool trace, Action<string> report)
     {
                 c.WriteLinkSites();
-                c._solver?.CheckEncodable();
                 var bytes = c.Emit(c._main);
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } softFile)
                     AppendShared(softFile, c.SoftMisses.Select(x => $"{Program(entry)}	0	Soft	False	{x.What}	{x.By}	{x.Node}".Replace('\n', ' ')));

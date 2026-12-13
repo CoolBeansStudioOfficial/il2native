@@ -9,7 +9,7 @@
 // A build is  name=[@ref][,SWITCH=value ...][,+cold|+warm]
 //   @ref          the compiler of that commit (a git worktree under tests/out/compile-bench/trees, built once per
 //                 commit); no @ref: this tree
-//   SWITCH=value  compiler switches for that build's runs (IL2NATIVE_DATAFLOW=1, IL2NATIVE_CACHE=on, IL2NATIVE_PARALLEL=0, ...)
+//   SWITCH=value  compiler switches for that build's runs (IL2NATIVE_DATAFLOW=1, IL2NATIVE_CACHE=on, IL2NATIVE_PROCESSORS=1, ...)
 //   +cold         a cached compile from an empty cache: a fresh IL2NATIVE_CACHE_DIR for every run (IL2NATIVE_CACHE=on unless given)
 //   +warm         a cached compile from a full cache: one untimed run fills the build's IL2NATIVE_CACHE_DIR, then the runs
 // Default builds: main=@origin/main head=   (this tree against main).
@@ -37,7 +37,7 @@
 //   node tools/compile-bench.mjs --runs 1 main=@main                    # main's baseline alone
 //   node tools/compile-bench.mjs off=IL2NATIVE_CACHE=off cold=+cold warm=+warm
 //   node tools/compile-bench.mjs rounds= dataflow=IL2NATIVE_DATAFLOW=1
-//   node tools/compile-bench.mjs --programs self --runs 1 serial=IL2NATIVE_PARALLEL=0 parallel=IL2NATIVE_PARALLEL=1
+//   node tools/compile-bench.mjs --programs self --runs 1 one=IL2NATIVE_PROCESSORS=1 all=IL2NATIVE_PROCESSORS=16
 //
 // What is measured. The compiles run with IL2NATIVE_IL_PHASES=1 and IL2NATIVE_IL_ROUNDS_TRACE=1. On Linux the process is
 // started under a small Python wrapper (getrusage of the child: exact wall, user + system CPU and peak RSS); while it

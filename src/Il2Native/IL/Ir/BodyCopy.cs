@@ -5,9 +5,8 @@ using System.Reflection;
 
 namespace Il2Native.IL.Ir;
 
-/// <summary>An exact copy of a body: every block, node, region and variable with its id and fields, the same graph. F2's lowering
-/// waves (Lower/ParallelLowering.cs) keep one of each wave method's body as the reach phase held it, so that a method lowered
-/// again serially lowers that body, as the serial loop does, and not a new import (whose facts are later ones).
+/// <summary>An exact copy of a body: every block, node, region and variable with its id and fields, the same graph: a reader that
+/// changes a body it does not own (the inliner's callees, ME-B.1) takes one.
 /// The copy names every field of the IR's classes; a field added to one and not here is a compile-time error of the first copy
 /// (the field counts are checked once), not a silent difference.</summary>
 public static class BodyCopy

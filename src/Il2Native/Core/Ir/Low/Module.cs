@@ -199,7 +199,6 @@ public sealed class LowModule
     /// The exact instances of one generic definition share a holder by frame name, so their bodies stay alike for shared code.</summary>
     public int InlineScope(int parent, LowFunction fn, int pos)
     {
-        SerialOnly("an inline scope");
         var hk = (fn.FrameName ?? fn.Name, fn.ProgramCode);
         if (_inlineScopeIds.TryGetValue((parent, hk, pos), out int id)) return id;
         if (!_scopeHolders.TryGetValue(hk, out var holder))
@@ -227,25 +226,8 @@ public sealed class LowModule
     public bool ValidateAlways;
     public readonly List<string> ValidationProblems = [];
 
-    /// <summary>Lowering's parallel waves: set on a thread that lowers a method of a wave. The module is the driver's:
-    /// a wave thread's table slots go to the method's log, and any other addition throws, so that the method is lowered
-    /// again serially in its place.</summary>
-    [ThreadStatic] public static IWaveRoute? Wave;
-
-    public interface IWaveRoute
-    {
-        int TableSlot(LowFunction f);
-    }
-
-    /// <summary>On a wave thread: a request lowering cannot buffer.</summary>
-    public static void SerialOnly(string what)
-    {
-        if (Wave != null) throw new WaveSerialOnlyException(what);
-    }
-
     public LowFunction AddFunction(string name, LowSig sig)
     {
-        SerialOnly("a function: " + name);
         var f = new LowFunction(name, sig) { Order = Functions.Count };
         Functions.Add(f);
         return f;
@@ -260,7 +242,6 @@ public sealed class LowModule
 
     public int TableSlot(LowFunction f)
     {
-        if (Wave is { } w && !f.InTable) return w.TableSlot(f);
         if (!f.InTable) { f.InTable = true; f.TableIndex = Table.Count; Table.Add(f); }
         return f.TableIndex;
     }
@@ -304,4 +285,3 @@ public sealed class LowModule
     }
 }
 
-public sealed class WaveSerialOnlyException(string what) : Exception("serial only in a lowering wave: " + what);

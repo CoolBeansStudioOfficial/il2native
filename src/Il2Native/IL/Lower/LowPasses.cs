@@ -129,8 +129,8 @@ static class LowPasses
 
     static void Each(System.Collections.Generic.List<LowFunction> fs, Action<LowFunction> pass)
     {
-        if (fs.Count < 64 || Environment.ProcessorCount < 2) { foreach (var f in fs) pass(f); return; }
-        System.Threading.Tasks.Parallel.For(0, fs.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, i => pass(fs[i]));
+        if (fs.Count < 64) { foreach (var f in fs) pass(f); return; }
+        Work.Each(fs.Count, i => pass(fs[i]));
     }
 
     static System.Collections.Generic.IEnumerable<LowFunction> Bodies(LowModule m)

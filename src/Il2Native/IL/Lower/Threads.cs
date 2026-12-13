@@ -351,9 +351,9 @@ public sealed partial class IlCompiler
 
     LowGlobal? _threadId, _tlsBase;
     /// <summary>The current thread's managed id (1 for the main thread; a worker's from __thread_entry).</summary>
-    internal LowGlobal ThreadIdGlobal { get { if (_threadId == null) { LowModule.SerialOnly("a global"); _threadId = new LowGlobal("__thread_id", VK.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
+    internal LowGlobal ThreadIdGlobal { get { if (_threadId == null) { _threadId = new LowGlobal("__thread_id", VK.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
     /// <summary>The current thread's block of thread statics.</summary>
-    internal LowGlobal TlsBaseGlobal { get { if (_tlsBase == null) { LowModule.SerialOnly("a global"); _tlsBase = new LowGlobal("__tls_base", VK.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
+    internal LowGlobal TlsBaseGlobal { get { if (_tlsBase == null) { _tlsBase = new LowGlobal("__tls_base", VK.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
 
     // ------------------------------------------------------------------ thread statics
 
@@ -389,7 +389,6 @@ public sealed partial class IlCompiler
             {
                 if (_tlsOffsets != null) throw new InvalidOperationException($"the thread static {f} reached after the thread-local block was laid out");
                 // (a new thread-local block on a wave thread: lowered again serially, so the blocks keep the serial loop's order)
-                LowModule.SerialOnly("a thread-local block");
                 at = _tlsBlocks.Count;
                 _tlsIntrinsicAt[f] = at;
                 _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
@@ -399,7 +398,7 @@ public sealed partial class IlCompiler
             return;
         }
         int idx = TlsBlockFor(f.OwningType, f.HasGCStaticBase ? 3 : 2);
-        if (!_tlsFieldSet.Contains(f)) { LowModule.SerialOnly("a thread static's first use"); _tlsFieldSet.Add(f); _tlsFields.Add(f); }
+        if (!_tlsFieldSet.Contains(f)) { _tlsFieldSet.Add(f); _tlsFields.Add(f); }
         int off = f.Offset.AsInt, i = idx;
         e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(LOp.I32Add);
     }
@@ -411,7 +410,6 @@ public sealed partial class IlCompiler
         if (!_tlsBlockAt.TryGetValue((owner, kind), out int idx))
         {
             if (_tlsOffsets != null) throw new InvalidOperationException($"a thread static of {owner} reached after the thread-local block was laid out");
-            LowModule.SerialOnly("a thread-local block");
             var dt = (DefType)owner;
             int size = kind == 2 ? dt.ThreadNonGcStaticFieldSize.AsInt : dt.ThreadGcStaticFieldSize.AsInt;
             int align = kind == 2 ? Math.Max(8, dt.ThreadNonGcStaticFieldAlignment.AsInt) : 8;
@@ -1244,7 +1242,7 @@ public sealed partial class IlCompiler
         r = !SharedForm(t) && Groups.SccOf(t) == 0 && !Groups.CycleTypes.Contains(t) && !Groups.PartTypes.Any(p => p.Type == t) && !Groups.PartListTypes.Any(p => p.ListType == t);
         return _loopFree[t] = r;
     }
-    // (concurrent: parallel lowering's workers (IL2NATIVE_PARALLEL) ask at once; the answer is a pure function of the type)
+    // (concurrent: a pure function of the type, asked from any worker)
     readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, bool> _loopFree = new();
 
     /// <summary>No cycle-capable or part type is a value of this static type (unknown exact types: the cone).</summary>

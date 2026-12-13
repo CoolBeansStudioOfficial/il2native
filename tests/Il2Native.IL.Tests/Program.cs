@@ -63,7 +63,6 @@ try
     if (c.Wants("e2e")) EndToEnd.Run(c);
     if (c.Wants("fw")) EndToEnd.RunFramework(c);
     if (Checks.FirstShard) foreach (var g in Worker.Groups) if (g.AfterPrograms && g.Filters.Any(c.Wants)) g.Run(c);
-    if (filter == "parallel" && Checks.FirstShard) ParallelChecks.Run(c);   // (only by name: tests 540-549)
     if (filter == "cycles") EndToEnd.RunCycles(c);   // (only by name; CI runs it in its own job)
     // (only by name, "threads" or a program's "tNNN"; CI runs it in its own job)
     if (filter == "threads" || filter.Length > 1 && filter[0] == 't' && char.IsDigit(filter[1])) EndToEnd.RunThreads(c, filter == "threads" ? "" : filter);

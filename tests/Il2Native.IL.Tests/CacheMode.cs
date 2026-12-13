@@ -21,8 +21,8 @@ namespace Il2Native.IL.Tests;
 ///             shares it across processes too, the test shards writing at once): entries made by other programs, whose
 ///             facts differ, are hits or misses by their recorded reads
 ///   crossverify  IL2NATIVE_CACHE=verify on the shared directory
-///   serial    IL2NATIVE_PARALLEL=0, cache off
-///   parallel  IL2NATIVE_PARALLEL=$IL2NATIVE_CACHE_PARALLEL (default 1), cache off
+///   serial    IL2NATIVE_PROCESSORS=1 (one worker), cache off
+///   parallel  IL2NATIVE_PROCESSORS=$IL2NATIVE_CACHE_PARALLEL (default: unset, every core), cache off
 ///   name:SW=v;SW2=v  any other mode, given by its switches
 /// A switch the compiler does not have yet is simply not read, so on a compiler without the cache every mode is a
 /// plain compile and the mode checks that compiling a program again in one process makes the same bytes.
@@ -43,7 +43,7 @@ static class CacheRunner
     static List<Mode> Modes()
     {
         var list = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_MODES") is { Length: > 0 } m ? m : "off,cold,warm,verify,cross,serial,parallel";
-        var par = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_PARALLEL") is { Length: > 0 } p ? p : "1";
+        var par = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_PARALLEL") is { Length: > 0 } p ? p : null;
         var modes = new List<Mode>();
         foreach (var name in list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             modes.Add(name switch
@@ -54,8 +54,8 @@ static class CacheRunner
                 "verify" => new(name, new() { ["IL2NATIVE_CACHE"] = "verify" }, "own"),
                 "cross" => new(name, new() { ["IL2NATIVE_CACHE"] = "on" }, "shared"),
                 "crossverify" => new(name, new() { ["IL2NATIVE_CACHE"] = "verify" }, "shared"),
-                "serial" => new(name, new() { ["IL2NATIVE_CACHE"] = "off", ["IL2NATIVE_PARALLEL"] = "0" }, null),
-                "parallel" => new(name, new() { ["IL2NATIVE_CACHE"] = "off", ["IL2NATIVE_PARALLEL"] = par }, null),
+                "serial" => new(name, new() { ["IL2NATIVE_CACHE"] = "off", ["IL2NATIVE_PROCESSORS"] = "1" }, null),
+                "parallel" => new(name, new() { ["IL2NATIVE_CACHE"] = "off", ["IL2NATIVE_PROCESSORS"] = par }, null),
                 _ when name.Contains(':') => new(name[..name.IndexOf(':')], name[(name.IndexOf(':') + 1)..].Split(';', StringSplitOptions.RemoveEmptyEntries).Select(kv => kv.Split('=', 2)).ToDictionary(kv => kv[0], kv => (string?)(kv.Length > 1 ? kv[1] : "")), null),
                 _ => throw new ArgumentException($"IL2NATIVE_CACHE_MODES: no mode \"{name}\" (off, cold, warm, verify, cross, crossverify, serial, parallel, or name:SW=v;SW=v)"),
             });

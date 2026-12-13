@@ -26,7 +26,7 @@ public sealed partial class IlCompiler
     LowFunction? _createInstance, _structCtor;
 
     /// <summary>The program takes the Type object of t (typeof): Activator can be asked for one.</summary>
-    internal void NoteTypeOf(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.TypeOf, t); return; } if (_typeOfs.Add(t)) _typeOfOrder.Add(t); }
+    internal void NoteTypeOf(TypeDesc t) { if (_typeOfs.Add(t)) _typeOfOrder.Add(t); }
 
     /// <summary>rt.create_instance(type id, nonPublic, wrap) -> the new object (its body when the program is known).</summary>
     LowFunction CreateInstanceFn => _createInstance ??= Module.AddFunction("rt.create_instance", new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]));

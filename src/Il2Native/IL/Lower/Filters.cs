@@ -30,7 +30,7 @@ public sealed partial class IlCompiler
     LowFunction? _ehPush, _ehPop, _firstPass, _firstPassFrom, _ehDecide, _ehTest, _throwHook;
     const int EhRecordsSize = 1 << 17;
 
-    LowGlobal EhGlobal(ref LowGlobal? g, string name) { if (g == null) { LowModule.SerialOnly("a global"); g = new LowGlobal(name, VK.I32, true, 0); Module.Globals.Add(g); } return g; }
+    LowGlobal EhGlobal(ref LowGlobal? g, string name) { if (g == null) { g = new LowGlobal(name, VK.I32, true, 0); Module.Globals.Add(g); } return g; }
     static readonly VK I = VK.I32;
 
     internal LowFunction EhPush => _ehPush ??= Module.AddFunction("rt.eh_push", new LowSig([I, I], [I]));
@@ -62,7 +62,6 @@ public sealed partial class IlCompiler
 
     internal int NewEhSite(List<(TypeDesc? type, LowFunction? filter, bool onePass)> clauses)
     {
-        LowModule.SerialOnly("an exception site");
         _ehSites.Add(clauses.Select(c => new EhClauseInfo(c.type, c.filter, c.onePass)).ToList());
         if (clauses.Any(c => c.filter != null || c.onePass)) _anyFilter = true;
         return _ehSites.Count - 1;
@@ -213,7 +212,7 @@ sealed partial class FunctionLowering
     /// <summary>A filter as a function of its own: (the method's frame base, the exception) -> whether it takes it.</summary>
     LowFunction MakeFilterFn(Region f)
     {
-        var fn = C.OwnFunction($"filter {f.Start:x} in {_body.Method}", new LowSig([VK.I32, VK.I32], [VK.I32]));
+        var fn = C.Module.AddFunction($"filter {f.Start:x} in {_body.Method}", new LowSig([VK.I32, VK.I32], [VK.I32]));
         new FunctionLowering(C, _body, _own, fn).RunFilter(f);
         return fn;
     }

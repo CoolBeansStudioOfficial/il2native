@@ -22,25 +22,8 @@ internal sealed class WasmModule
     /// <summary>False: no count fast paths (IL/Opt/RcFastPaths.cs): a checked build's counts check for a poisoned object, a watched address's count is logged, in rt.retain and rt.release.</summary>
     public bool CountFastPaths = true;
 
-    /// <summary>F2's waves (IL/Lower/ParallelLowering.cs): set on a thread that lowers a method of a parallel wave. The module is
-    /// the driver's: a wave thread's table slots go to the method's log (<see cref="IWaveRoute.TableSlot"/>), and any other
-    /// addition throws <see cref="WaveSerialOnlyException"/>, so that the method is lowered again serially in its place.</summary>
-    [ThreadStatic] internal static IWaveRoute? Wave;
-
-    internal interface IWaveRoute
-    {
-        int TableSlot(WasmFunction f);
-    }
-
-    /// <summary>On a wave thread: a request lowering cannot buffer (the method is lowered again serially, in queue order).</summary>
-    internal static void SerialOnly(string what)
-    {
-        if (Wave != null) throw new WaveSerialOnlyException(what);
-    }
-
     public WasmFunction AddFunction(string name, FuncType type)
     {
-        SerialOnly("a function: " + name);
         var f = new WasmFunction(name, type) { Order = Functions.Count };
         Functions.Add(f);
         return f;
@@ -97,7 +80,6 @@ internal sealed class WasmModule
 
     public int TableSlot(WasmFunction f)
     {
-        if (Wave is { } w && !f.InTable) return w.TableSlot(f);
         if (!f.InTable) { f.InTable = true; f.TableIndex = Table.Count; Table.Add(f); }
         return f.TableIndex;
     }
@@ -185,7 +167,6 @@ internal sealed class WasmModule
     readonly Dictionary<(string, bool), WasmFunction> _scopeHolders = [];
     public int InlineScope(int parent, WasmFunction fn, int pos)
     {
-        SerialOnly("an inline scope");
         // (a frame name and whether it is the program's: one method name in the program and in a library, two holders)
         var key = (fn.FrameName ?? fn.Name, fn.ProgramCode);
         if (_inlineScopeIds.TryGetValue((parent, key, pos), out int id)) return id;
@@ -217,40 +198,22 @@ internal sealed class WasmModule
     {
         var fns = Functions;
         int n = fns.Count;
-        if (n < s_parallelFrom
- || Environment.ProcessorCount < 2)
+        if (n < s_parallelFrom)
         {
             foreach (var f in fns) if (!f.IsImport) pass(f);
             return;
         }
         var mayThrow = Locals.MayThrow; bool threads = Locals.Threads;
-        int workers = Math.Min(Environment.ProcessorCount, 16);
-        // (small enough that the large functions do not all fall to one worker)
-        int Chunk = Math.Clamp(n / (workers * 8), 8, 512);
-        int next = 0;
-        var failures = new System.Collections.Concurrent.ConcurrentDictionary<int, Exception>();
-        Parallel.For(0, workers, new ParallelOptions { MaxDegreeOfParallelism = workers }, _ =>
+        // (the compile's pool, ME-C.1; the per-thread settings set on the worker for each function)
+        Il2Native.IL.Ir.Work.Each(n, i =>
         {
+            var f = fns[i];
+            if (f.IsImport) return;
             var (m0, t0) = (Locals.MayThrow, Locals.Threads);
             Locals.MayThrow = mayThrow; Locals.Threads = threads;
-            try
-            {
-                while (true)
-                {
-                    int start = Interlocked.Add(ref next, Chunk) - Chunk;
-                    if (start >= n) break;
-                    for (int i = start; i < Math.Min(n, start + Chunk); i++)
-                    {
-                        var f = fns[i];
-                        if (f.IsImport) continue;
-                        try { pass(f); }
-                        catch (Exception ex) { failures.TryAdd(i, ex); break; }
-                    }
-                }
-            }
+            try { pass(f); }
             finally { Locals.MayThrow = m0; Locals.Threads = t0; }
         });
-        if (!failures.IsEmpty) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[failures.Keys.Min()]).Throw();
     }
 
     public Encoded Encode(bool optimize)
@@ -639,6 +602,3 @@ internal sealed class Writer
     public byte[] ToArray() => _ms.ToArray();
 }
 
-/// <summary>A request a parallel lowering wave cannot buffer (F2, IL/Lower/ParallelLowering.cs): the method is lowered again
-/// serially in its place in the queue, so the module is the serial loop's.</summary>
-internal sealed class WaveSerialOnlyException(string what) : Exception("serial only in a lowering wave: " + what);

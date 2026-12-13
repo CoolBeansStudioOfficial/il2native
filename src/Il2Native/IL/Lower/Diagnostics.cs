@@ -75,7 +75,6 @@ namespace Il2Native.IL.Lower
 
         internal void Report(DiagnosticSeverity severity, string id, string message, MethodDesc? at = null, int ilOffset = 0)
         {
-            Il2Native.IL.Ir.LowModule.SerialOnly("a diagnostic");
             var d = Locate(new Diagnostic(severity, id, message), at, ilOffset);
             Diagnostics.Add(d);
             if (s_diagNow) Console.Error.WriteLine($"diag: {d}");
@@ -86,7 +85,6 @@ namespace Il2Native.IL.Lower
 
         internal void Warn(string id, string message, MethodDesc? at = null, int ilOffset = 0)
         {
-            if (Wave is { } wave) { wave.Warn(id, message, at, ilOffset); return; }
             Report(DiagnosticSeverity.Warning, id, message, at, ilOffset);
         }
 
@@ -148,7 +146,6 @@ namespace Il2Native.IL.Lower
         /// they are scheduled).</summary>
         internal void NoteBlockingWait(MethodDesc caller, MethodDesc callee, int ilOffset)
         {
-            if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.BlockingWait, caller, callee, ilOffset); return; }
             if (callee.OwningType is not MetadataType t || !s_blockingWaits.Contains($"{t.GetNamespace()}.{t.GetName()}.{callee.GetName()}")) return;
             if (!IsProgramMethod(caller) || caller.GetName().Contains('<') && caller.GetName() != "<Main>$") return; // (top-level statements' Main is <Main>$)
             for (var o = caller.OwningType as MetadataType; o != null; o = o.ContainingType)

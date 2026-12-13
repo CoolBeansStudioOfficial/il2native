@@ -15,10 +15,8 @@ namespace Il2Native.IL.Memory;
 /// order, dispatch targets, receiver types, and the may-facts (Mods, release effects, escape, signatures), each solved
 /// when first asked for. Every fact only grows and the solution is the least fixed point, so it does not depend on the
 /// order of the worklist.</para>
-/// <para>Lowering then plans and lowers each method in the order it is reached from main, taking the body imported here. A
-/// method lowering imports itself (a late import, counted in <see cref="LateImports"/>) is outside the solution
-/// (<see cref="ProgramSolution.Covers"/> is false for it: a plan treats such a callee as unknown); one whose code can change what
-/// the solve decided is a gap of the scan, the compile's error (<see cref="CheckEncodable"/>).</para></summary>
+/// <para>Lowering then plans and lowers each method of the frozen live list, taking the body loaded here (Lower/LowerJobs.cs). Nothing
+/// is imported late: a method lowering asks for that the load does not have is the closed world's error (ClosedMiss).</para></summary>
 public sealed partial class Solver
 {
     readonly IReachHost _host;
@@ -36,8 +34,6 @@ public sealed partial class Solver
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     static readonly bool s_heap = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE_HEAP") == "1";
 
-    /// <summary>Methods lowering imported itself (not loaded here).</summary>
-    public int LateImports;
     /// <summary>Methods imported here that lowering never took (their import was work for nothing).</summary>
     public int Unused => _units.Count(u => u.Value != null && !_taken.Contains(u.Key));
 
@@ -120,51 +116,10 @@ public sealed partial class Solver
     public MethodSummary? SummaryOf(MethodDesc m) => _units.TryGetValue(m, out var u) ? u?.Summary : null;
     public List<TypeDesc> ConstructedList => _constructed;
     public List<MethodDesc> SlotList => _slots;
-    public HashSet<MethodDesc> LoweredSet() { var r = new HashSet<MethodDesc>(_taken); r.UnionWith(_late); return r; }
+    public HashSet<MethodDesc> LoweredSet() => new(_taken);
     public HashSet<MethodDesc> ReachedSet() { var r = new HashSet<MethodDesc>(); foreach (var m in _order) if (_units[m] is { Summary: not null }) r.Add(m); return r; }
 
-    /// <summary>A method lowering imported itself: the scan did not mark it live, so the load did not have it.</summary>
-    public void Late(ImportedMethod u)
-    {
-        LateImports++; _late.Add(u.Method);
-        if (s_lateTrace) Console.Error.WriteLine("mem: late import " + u.Method);
-        if (s_lateTrace && Environment.GetEnvironmentVariable("IL2NATIVE_LATE_STACK") is { Length: > 0 } ls && u.Method.ToString()!.Contains(ls)) Console.Error.WriteLine(Environment.StackTrace);
-        // (the type sets did not see its stores and calls: a gap of the scan; not for one with no reference in it, operand or value,
-        // which can change no type set: Rt.InitFrameObject, which lowering calls for a frame object. A method it calls that is new
-        // is imported late itself)
-        if (_typeSets && !RefFree(u)) _lateUnseen ??= u.Method;
-        // (a threaded build: the analysis decided its statics' and counts' plainness before this function was known)
-        if (Il2Native.IL.Lower.IlCompiler.ThreadBuild && u.Summary is { } lsum && (lsum.StaticsRead.Count > 0 || lsum.StaticsWritten.Count > 0 || lsum.Intrinsics.Count > 0)) _lateUnseen ??= u.Method;
-        if (ProgramState.IsDependentSetter(u.Method))
-        {
-            // (from now on the program has dependents; the solve left their releases out, so its plans may be wrong)
-            ProgramState.Of(u.Method.Context).DependentsSeen = true;
-            if (_skipDependents) _lateUnseen ??= u.Method;
-        }
-    }
-
-    bool _skipDependents, _typeSets;
-
-    static bool RefFree(ImportedMethod u) => u.Body is { } b && b.Blocks.All(bl => bl.Phis.Concat(bl.Code).All(n =>
-        n.Kind != VK.Ref && !(n.Kind == VK.Ptr && n.Type is ByRefType) && n.A.All(a => a.Kind != VK.Ref && !(a.Kind == VK.Ptr && a.Type is ByRefType))));
-
-    /// <summary>The first late import whose code can change what the solve decided (Late), or null: the module may not be encoded.</summary>
-    public MethodDesc? LateUnseen => _lateUnseen;
-    MethodDesc? _lateUnseen;
-
-    /// <summary>Before the module is encoded: a late import the solve's facts depend on is the compile's error (the closed world: the
-    /// scan marks everything lowering lowers, and nothing is solved again).</summary>
-    public void CheckEncodable()
-    {
-        if (_lateUnseen != null)
-            throw new InvalidOperationException($"closed world: lowering imported {_lateUnseen}, which the scan did not mark live, and the solve's facts depend on its code (its references, its statics in a threaded build, or a dependent handle's releases)");
-    }
     static readonly bool s_verify = Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY") == "1";
-    static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2NATIVE_LATE_TRACE") == "1";
-    readonly HashSet<MethodDesc> _late = [];
-
-    /// <summary>The methods lowering imported itself (the checked build's reflection scope reads them: MemberRecords.CheckReflectionScope).</summary>
-    public IReadOnlyCollection<MethodDesc> LateImported => _late;
 
     // ------------------------------------------------------------------ phase 2: solve
 
@@ -178,12 +133,11 @@ public sealed partial class Solver
         // (a body let go is made again by the facts that specialised it, ImportedMethod.Respecialised: never a bare import)
         sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? u.Body ?? u.Respecialised() : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
-        // ExchangeDependent can run. The load has every method lowering lowers (a late setter is the compile's error, Late), so the
+        // ExchangeDependent can run. The load has every method lowering lowers (nothing is imported late: Lower/LowerJobs.cs), so the
         // rule holds from the first solve)
         var state = ProgramState.Of(_order.Count > 0 ? _order[0].Context : null);
         if (_order.Any(ProgramState.IsDependentSetter)) state.DependentsSeen = true;
         bool skip = !state.DependentsSeen;
-        _skipDependents = skip;
         sol.DependentsReleased = !skip;
         foreach (var m in _order)
         {
@@ -201,10 +155,9 @@ public sealed partial class Solver
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
         sol.PrepareAddressSites();
-        // (the type sets on every solve: a late import whose stores they do not see is the compile's error, Late)
+        // (the type sets on every solve: nothing is imported late)
         sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets");
         sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens");
-        _typeSets = sol.TypeSetsSolved;
         // (the released types before the groups: the groups' proofs (OwnedStores, through the owners' body flows) ask
         // for the solved facts, whose release effects are made from them once; asked before, every method released
         // anything and the facts stayed Wild for the round. They read only the type sets, solved above)
@@ -262,7 +215,7 @@ public sealed partial class Solver
                 Console.Error.WriteLine("mem: why Wild on return " + wm + ": " + ws.WhyReturnWild(wm));
             }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_MEM_FACTS_DUMP") is { Length: > 0 } dump && _solution is { } ds && ds.Methods.Count > 0) ds.DumpFacts(dump);
-        if (s_trace) Console.Error.WriteLine($"mem: lowering took {_taken.Count} reached methods, imported {LateImports} late; {Unused} reached methods never lowered; {_clock.ElapsedMilliseconds} ms since the reach phase began, live heap {(s_heap ? GC.GetTotalMemory(true) / (1 << 20) : -1)} MB, peak {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
+        if (s_trace) Console.Error.WriteLine($"mem: lowering took {_taken.Count} reached methods; {Unused} reached methods never lowered; {_clock.ElapsedMilliseconds} ms since the reach phase began, live heap {(s_heap ? GC.GetTotalMemory(true) / (1 << 20) : -1)} MB, peak {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20} MB");
     }
 }
 

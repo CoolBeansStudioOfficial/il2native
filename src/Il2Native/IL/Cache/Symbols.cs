@@ -12,19 +12,14 @@ namespace Il2Native.IL.Cache;
 // members: 62 makers, 10 notes, 9 memos, direct Module writes, the shared _compiling). The dataflow engine's `needs` routes
 // IlCompiler's makers through it; FunctionLowering and its partials call nothing else that makes or notes.
 //
-// One ISymbols object serves one method's lowering: IlCompiler.SymbolsFor(MethodDesc at) binds the requesting method
-// (what IlCompiler._compiling is today: MarkIndirect, the _why* tables, Needs), so no request reads shared state to
-// learn who asks. Serially it is IlCompiler's own (each call does what the maker does today). In a parallel wave it is a
-// SymbolLog(buffer: true): requests are recorded and answered with stand-ins, and after the wave the logs are applied
-// to the compiler in queue order (ApplyTo), then each body is patched (Patch) from stand-ins to the real objects and
-// numbers. Applied in queue order, the module gets the same functions, type ids, table slots, literals, scopes and
-// notes in the same order as the serial loop: the bytes do not depend on the number of threads.
+// The lowering waves that implemented it (SymbolLog, Lower/ParallelLowering.cs) are deleted (ME-C.1, Lower/LowerJobs.cs, whose
+// inventory lists the same requests); the cache's codec (LoweredCodec) still reads bodies through it, until ME-D.2 decides the cache.
 //
 // Kept as piece 1 wrote them (LoweredCodec calls them): Function, Dispatch, Generated, TypeId, Constructed, Literal,
 // StaticAddress, Warn, and SymbolKind's first ten numbers.
 
 /// <summary>Lowering's symbol requests and notes. Every member is abstract (but At), so the
-/// compiler checks that IlCompiler's implementation and SymbolLog cover all of them.
+/// compiler checks that an implementation covers all of them.
 /// <para>Stand-in numbers (buffered waves) never reach a body as a bare constant: a type id is emitted with LowBuilder.Tid
 /// (Instr.Ref a TypeIdRef); a table slot with LowBuilder.I32Fn (Instr.Ref the function itself, the marker the back end
 /// already reads for table constants); LinkSite and EhSite are addresses (LowBuilder.I32Addr); positions and inline scopes
@@ -132,7 +127,7 @@ internal enum NoteKind : byte
     /// <summary>A recorded side effect: an ldstr text the intern table emits (IlLiteral,
     /// Lower/InternTable.cs). a: the string. A plain set addition, replayed in queue order.</summary>
     IlLiteral,
-    /// <summary>F2 (Lower/ParallelLowering.cs): a core method looked up for the generated code (IlCompiler.CoreIndirect, from
+    /// <summary>A core method looked up for the generated code (IlCompiler.CoreIndirect, from
     /// CoreMethod and TryCoreMethod). a: the MethodDesc.</summary>
     CoreIndirect,
     /// <summary>typeof(T)'s preallocated object noted as an entry (IlCompiler.RtEntry; also asks T's and RuntimeType's type

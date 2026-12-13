@@ -19,7 +19,6 @@ public sealed partial class IlCompiler
     /// <summary>An ldstr's literal: StringLiteral's object (the same address), noted for the intern table.</summary>
     internal IAddress IlLiteral(string s)
     {
-        if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.IlLiteral, s); return StringLiteral(s); }
         _ilLiterals.Add(s);
         return StringLiteral(s);
     }

@@ -60,9 +60,7 @@ public sealed partial class IlCompiler
     /// <summary>typeof(T)'s object: its address, laid out with the data (the type noted as an entry).</summary>
     internal IAddress RtEntry(TypeDesc t)
     {
-        // (F2: on a wave thread, a note replayed in queue order, which makes the entry and its type ids where serial lowering would)
-        if (!_rtEntries.ContainsKey(t) && Wave is { } wave) wave.Note(Il2Native.IL.Cache.NoteKind.RtEntry, t);
-        else if (!_rtEntries.ContainsKey(t))
+        if (!_rtEntries.ContainsKey(t))
         {
             if (_rtLaidOut) throw new InvalidOperationException($"IL2NATIVE: typeof({t}) lowered after the preallocated type objects were laid out");
             _rtEntries[t] = null; _rtEntryOrder.Add(t);

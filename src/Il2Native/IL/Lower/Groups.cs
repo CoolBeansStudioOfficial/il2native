@@ -53,7 +53,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2NATIVE_MEMSTATS=1: the sites of the links, numbered, for the report of the arena merges (Rt.LinkSite); the compiler
     /// writes them to IL2NATIVE_LINKSITES (a text file: number, tab, method, the store).</summary>
     readonly List<string> _linkSites = new();
-    internal int LinkSite(string description) { LowModule.SerialOnly("a link site"); _linkSites.Add(description); return _linkSites.Count; }
+    internal int LinkSite(string description) { _linkSites.Add(description); return _linkSites.Count; }
     internal LowFunction LinkSiteFn => ArenaRt("LinkSite");
     void WriteLinkSites()
     {

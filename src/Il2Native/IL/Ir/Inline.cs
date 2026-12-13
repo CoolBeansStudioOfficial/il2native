@@ -341,9 +341,8 @@ public static class Inline
         var cache = s_protos.GetValue(sol, _ => new());
         Proto? p;
         lock (cache) if (cache.TryGetValue(m, out p)) return p;
-        // (F2's lowering waves: a prototype is made only in queue order: on the compiling thread, or by a wave's plan, which are made one at
-        // a time in queue order with the bodies held as the serial loop holds them (Lower/ParallelLowering.cs). Which prototypes exist when
-        // a method is planned, and how each was made, are the serial loop's)
+        // (a prototype is made by a plan, and the plans are made one at a time in the job list's order (Lower/LowerJobs.cs): which prototypes
+        // exist when a method is planned, and how each was made, do not depend on the workers)
         s_asked++;
         // (while it is made, a recursive request gets none: recursion is never inlined)
         cache[m] = null;

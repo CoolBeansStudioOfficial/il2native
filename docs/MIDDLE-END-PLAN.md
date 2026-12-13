@@ -232,7 +232,7 @@ All commands run from the repository root, on the homelab.
 | **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the reference (`tests/out/middle/bytes`) |
 | **workers** | `node tools/middle-gate.mjs workers` (ME-B) | the quick set's modules are byte-identical with 1 worker and with all cores, three runs each |
 | **closed** | `node tools/middle-gate.mjs closed` | no program that compiled closed stops compiling; each module is identical to the old path's, or its tests pass and its size is within 1% |
-| **order** | `node tools/middle-gate.mjs order` (after **closed**) | every program of the closed set compiles, passes its tests and lowers the same methods when the method asked for last is lowered first |
+| ~~**order**~~ | deleted by ME-C.1 (no order of asks is left to vary: the job list is fixed); **workers** replaces it | |
 
 - **same-bytes** compares with the old path until the cutover (ME-A.2). After it, and after any task that is
   meant to change bytes, the reference is saved again (`bytes-save`) in that task's commit, with **full** passing.
@@ -597,6 +597,46 @@ is opened a second time only to be specialised for its own lowering.
 - Gates: **full**, **numbers**, **workers**, **speed** (lower: `f449` at most 1.5 s). `bytes-save`. Commit `ME-C.1`.
 - The first step of the job is the specialisation of ME-B.2: the kept body folded with the frozen facts.
 - Budget: 0.5 ms of CPU per body for the whole job, the low passes and the encode included.
+- **As written, part one (code-first, build only; not yet tested).** The structure is in; the jobs do not run on the pool yet.
+  - The pool (`Core/Ir/Low/Work.cs`): one pool of deep-stack workers, made on first use and kept for the process (so also once per
+    compile), size the cores up to 16 or `IL2NATIVE_PROCESSORS`; `Work.Each` posts a fixed list as a job (at most `Workers` takers, one
+    taker in list order when there is one worker; a worker that posts takes items itself, so nesting never waits on a full pool; the
+    lowest failing item's exception). Every parallel step uses it: the engine's batches (`EngineWorkers` deleted), the specialisation,
+    the solve's stage 1 (`Owners.MakeLocals`), the low passes' `Each`, `Forwards.Each`, the verifier, the back end's `EachFunction` and
+    its translation. No `Parallel.For` and no thread per call is left in the compiler. `Work.WorkerIndex`/`PoolSize` are the keys of
+    per-worker scratch (none uses them yet).
+  - The job list (`Lower/LowerJobs.cs`, whose head comment is the inventory of what a method's lowering creates in shared state, its
+    key and where it is made now): `PreCreate` makes a function for every live `MethodNode` in a stable order (the name, ordinal; ties
+    in the fixed point's node order) and every variant `Signatures.VariantsOf` gives a covered live method (ChooseVariant's only
+    candidates), before any method is lowered; a function made as its own body is a job. `FunctionFor`/`VariantFor` only ask after it:
+    a method or variant not made is `ClosedMiss`, listed with the scan's gaps (a marked but not live method included, which the old path
+    imported late without a word), answered with a trap. `LowerJob` is the old per-method compile with no late import. The jobs run once,
+    in list order, before the generated parts (`ResolveDispatch`, `Finish`, the records), which only take functions already made.
+  - Deleted: the queue and `DrainQueue`, `IL/Lower/ParallelLowering.cs` (waves, replay, `IL2NATIVE_LOWER_ORDER`, `IL2NATIVE_WAVE_STATS`),
+    `IL/Cache/SymbolLog.cs`, `IL/Cache/LoweringWaves.cs`, `IL/Cache/ImportExecutor.cs` and `ImportHarness.cs` (`IL2NATIVE_PARALLEL`,
+    `CacheSettings.Parallel`), every `LowModule.Wave`/`SerialOnly` hook (the IR's and the WASM module's), the canonical notes' routing,
+    `FunctionLowering.Observer`, the late import (`Solver.Late`, `LateImports`, `LateUnseen`, `CheckEncodable`, `LateImported`), `NeedLog`
+    (nothing read it) and the askers' table. Tests deleted with them: `ParallelChecks` (540-549), `WaveChecks`, and the late-import
+    checks of `SolverChecks`; the cache runner's serial and parallel modes set `IL2NATIVE_PROCESSORS`.
+  - Marks: `pre-create` (counted as lowering), `lower` (the jobs only), `lower parts` (the generated parts' requests, counted as late).
+    The **order** gate is replaced by **workers** (`tools/middle-gate.mjs workers`).
+  - Left for part two, in this order: (1) make from their nodes in `PreCreate` what the frozen program names (dispatch stubs from the used
+    slots, type ids numbered by stable key, `rt.isinst`/`rt.cast` from the type tests); (2) the rest of the inventory's SHARED rows as
+    references by key in a per-job record, resolved at the join in key order (literals, data blobs, static blocks, positions and scopes,
+    link and exception sites, table slots, notes and sets); (3) the plan's whole-program memos (`ProgramBorrows`' effects, the key ids, the
+    set pool, the site tokens' store, the inliner's prototypes) made before the jobs or per job; (4) the canonical state (`t_canon`) and
+    `PhaseLog.Lowered` into the compilation; then `LowerJobs` runs on `Work.Each` with each worker's scratch (`LowBuilder`, the planner's
+    `InsertScratch`, work lists) reused, and the per-function low passes move into the job. Until (1)-(4) the jobs write shared tables,
+    so they run one at a time.
+  - Low passes: none moved. The per-function passes that read only their function (`Graph.Simplify`, `CountPairs.EmptyCleanups`,
+    `ConstBranches`, `InitChecks`, `NullChecks.Run`, `SmallBlocks`, `SameBaseLoads`, `CountConstants`, `IfConvert`, `LoopLoads`,
+    `StaticLoads`, `CountPairs.Run`) all run after whole-module steps (the late rewrites of `GenerateLate`, `FinishBodies`, the
+    forwarders' merge, the inliner's rounds, `FrameSlots`, `ShareConstants`), so moving them into a serial job would change their input;
+    the whole-module ones stay (`Forwards`, `Inliner`, `LeafReleases`, `RcFastPaths`, `ShareConstants`, `FrameSlots`, `Fresh`,
+    `NullChecks.ExpandAll`, `FloatStores`, `NoReturn`).
+  - What may change, for the gates: every live method is lowered (before, only the ones asked for: a method inlined everywhere was no
+    function) and every variant the solve makes (before, only the chosen ones); the function order is the stable order; methods first
+    asked by `Finish` and the records are lowered before them. **numbers** shows what that costs in size; `bytes-save` after **full**.
 
 **ME-C.2 The low passes and the back end.**
 - First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps

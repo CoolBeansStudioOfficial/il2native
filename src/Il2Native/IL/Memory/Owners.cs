@@ -213,18 +213,17 @@ public sealed partial class OwnerFacts
         var bodies = new Body?[n];
         for (int i = 0; i < n; i++) if (!_locals.ContainsKey(methods[i])) bodies[i] = _sol.HeldBody(methods[i]);
         var made = new FlowLocal?[n];
-        if (s_flowWorkers < 2 || n < 64)
+        // (the solve's stage 1, on the compile's pool: Work.Each, ME-C.1)
+        if (n < 64)
             for (int i = 0; i < n; i++) { if (bodies[i] is { } b) made[i] = new FlowLocal(this, methods[i], b, held: true, takes: false); }
         else
-            System.Threading.Tasks.Parallel.For(0, n, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = s_flowWorkers }, i =>
+            Il2Native.IL.Ir.Work.Each(n, i =>
             {
                 if (bodies[i] is { } b) made[i] = new FlowLocal(this, methods[i], b, held: true, takes: false);
             });
         for (int i = 0; i < n; i++)
             if (made[i] is { } l) { l.FindTakes(); _locals[methods[i]] = l; }
     }
-
-    static readonly int s_flowWorkers = Environment.ProcessorCount;
 
     /// <summary>The held body's local part, made on first use (once per body).</summary>
     FlowLocal? LocalOf(MethodDesc m, Body? held)

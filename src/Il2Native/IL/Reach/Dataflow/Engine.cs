@@ -64,79 +64,6 @@ public sealed class EngineOptions
     public Func<Result, List<(DepNode Node, string Why)>>? AtFixedPoint;
 }
 
-/// <summary>The engine's workers for one Run (ME-B.4): threads of a deep stack that wait between batches; the engine's thread works too.
-/// A batch is a list fixed beforehand; each item is one node's processing into its own context, taken in any order by any worker.
-/// A failure is the lowest item's that failed, as a serial loop's.</summary>
-sealed class EngineWorkers : IDisposable
-{
-    readonly Thread[] _threads;
-    readonly SemaphoreSlim _go = new(0);
-    readonly ManualResetEventSlim _done = new(false);
-    volatile bool _stop;
-    Action<int>? _item;
-    int _count, _next, _pending, _failedAt;
-    Exception? _failure;
-    readonly object _gate = new();
-
-    public int Count => _threads.Length + 1;
-
-    public EngineWorkers(int workers)
-    {
-        _threads = new Thread[workers - 1];
-        for (int t = 0; t < _threads.Length; t++)
-        {
-            _threads[t] = new Thread(Loop, 256 << 20) { IsBackground = true, Name = "il2native engine " + (t + 1) };
-            _threads[t].Start();
-        }
-    }
-
-    void Loop()
-    {
-        // (ranges are on in a processing, as on the engine's thread: Val.EngineThread)
-        Val.EngineThread = true;
-        for (; ; )
-        {
-            _go.Wait();
-            if (_stop) return;
-            Drain();
-            if (Interlocked.Decrement(ref _pending) == 0) _done.Set();
-        }
-    }
-
-    void Drain()
-    {
-        var item = _item!;
-        for (; ; )
-        {
-            int i = Interlocked.Increment(ref _next);
-            if (i >= _count || i > Volatile.Read(ref _failedAt)) return;
-            try { item(i); }
-            catch (Exception e) { lock (_gate) if (i < _failedAt) { _failedAt = i; _failure = e; } }
-        }
-    }
-
-    /// <summary>item(0..count-1) on every worker; returns when all are done.</summary>
-    public void Run(int count, Action<int> item)
-    {
-        _item = item; _count = count; _next = -1; _failedAt = int.MaxValue; _failure = null;
-        _pending = _threads.Length;
-        _done.Reset();
-        _go.Release(_threads.Length);
-        Drain();
-        if (_threads.Length > 0) _done.Wait();
-        _item = null;
-        if (_failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(_failure).Throw();
-    }
-
-    public void Dispose()
-    {
-        _stop = true;
-        _go.Release(_threads.Length);
-        foreach (var t in _threads) t.Join();
-        _go.Dispose(); _done.Dispose();
-    }
-}
-
 /// <summary>A processing's view can also take what it keeps for later processings outside the cells (a memo whose first writer wins):
 /// applied at the merge, in node order, so that no processing of the same batch sees it and the first writer is the lowest node, not the
 /// fastest worker (ME-B.4).</summary>
@@ -203,7 +130,7 @@ public sealed class Engine
     readonly HashSet<int> _violators = [];
     public long Ticks;
     int _runs;
-    EngineWorkers? _workers;
+    bool _parallel;
     /// <summary>The workers of a run: Work.Workers (the cores, at most 16; IL2NATIVE_PROCESSORS=n, the workers gate's switch, that many).</summary>
     static int WorkerCount => Il2Native.IL.Ir.Work.Workers;
     /// <summary>A batch smaller than this is processed on the engine's thread (waking the workers costs more).</summary>
@@ -277,9 +204,8 @@ public sealed class Engine
         bool wasEngine = Val.EngineThread;
         Val.EngineThread = true;
         long t0 = PL.Start();
-        // (the workers of this run, ME-B.4: one per core (Work.Workers: IL2NATIVE_PROCESSORS, the workers gate's switch); none for one)
-        int workers = WorkerCount;
-        _workers = workers > 1 ? new EngineWorkers(workers) : null;
+        // (the workers of this run, ME-B.4: the compile's pool (Work.Each, ME-C.1); none for one)
+        _parallel = WorkerCount > 1;
         try
         {
             for (; ; )
@@ -299,7 +225,7 @@ public sealed class Engine
                 if (!grew) break;
             }
         }
-        finally { _workers?.Dispose(); _workers = null; Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0); }
+        finally { _parallel = false; Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0); }
         sw.Stop();
         Ticks += sw.ElapsedTicks;
         if (s_evaluations != null) WriteEvaluations();
@@ -332,8 +258,9 @@ public sealed class Engine
         {
             int count = ids.Length;
             void One(int j) { int k = _o.ReverseOrder ? count - 1 - j : j; ctxs[k] = Buffered(ids[k]); }
-            if (_workers == null || count < s_parallelFrom) for (int j = 0; j < count; j++) One(j);
-            else _workers.Run(count, One);
+            if (!_parallel || count < s_parallelFrom) for (int j = 0; j < count; j++) One(j);
+            // (ranges are on in a processing, as on the engine's thread: Val.EngineThread, set on the pool's worker for the item)
+            else Il2Native.IL.Ir.Work.Each(count, j => { bool was = Val.EngineThread; Val.EngineThread = true; try { One(j); } finally { Val.EngineThread = was; } }, per: 1);
         }
         finally { _o.BatchPhase?.Invoke(false); }
         // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)

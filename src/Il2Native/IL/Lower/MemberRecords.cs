@@ -312,21 +312,14 @@ public sealed partial class IlCompiler
     readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
 
     /// <summary>The checked build's assert of the reflection scope (Memory/ReflectWrites.cs): a field
-    /// a record keeps a writing thunk for is one the solve let reflection set, or its thunk, imported late (it was queued
-    /// by the call before this one, and the loop that calls this drained the queue), is a late import the solve did not see,
-    /// which fails the compile (Solver.CheckEncodable).</summary>
+    /// a record keeps a writing thunk for is one the solve let reflection set (nothing is imported late: the world is closed, ME-C.1).</summary>
     void CheckReflectionScope()
     {
-        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver.LateUnseen != null) return;
+        if (!Checked || Solution is not { } sol || _solver is not { } solver || solver == null) return;
         if (sol.ReflectionScoped)
             foreach (var (f, thunk) in _fieldThunks)
                 if (thunk != null && !f.IsLiteral && !sol.ReflectionSettable(f))
                     throw new InvalidOperationException($"reflection scope: the record of {f.OwningType} keeps a writing thunk for {f}, outside the fields the solve let reflection set (Memory/ReflectWrites.cs)");
-        // (FieldThunkValue's guard: the records are a field thunk's only holder, so SetValueInternal is its one caller with
-        // arguments; a thunk the IR names, late imports included, must have been refused the modelled value)
-        foreach (var t in Il2Native.IL.Memory.ProgramSolution.ThunksNamedBy(solver.LateImported.Select(m => solver.SummaryOf(m))))
-            if (sol.FieldThunkValue(t) != null)
-                throw new InvalidOperationException($"reflection scope: {t} is named by code imported late, after the solve gave its read of args[0] SetValueInternal's value (Memory/ReflectWrites.cs FieldThunkValue)");
     }
 
     /// <summary>The nested types of a type (not generic ones) a query can find, in declaration order, made reflectable.</summary>

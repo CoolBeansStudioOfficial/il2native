@@ -33,7 +33,6 @@ public sealed partial class IlCompiler
 
     internal Blob DataBlob(byte[] bytes, int align, List<(int, IAddress)>? relocs = null)
     {
-        LowModule.SerialOnly("a data blob");
         var b = new Blob { Bytes = bytes, Align = align, Relocs = relocs ?? [], Why = s_reachFile ? GeneratedBy() : null };
         _blobs.Add(b);
         return b;
@@ -53,7 +52,7 @@ public sealed partial class IlCompiler
     internal void WatchEvent(LowBuilder e, int kind, int addrLocal = 0)
     {
         if (s_watch is not int watch) return;
-        if (_watchCount == null) { LowModule.SerialOnly("a global"); _watchCount = new LowGlobal("il2native.watch", VK.I32, true, 0); Module.Globals.Add(_watchCount); }
+        if (_watchCount == null) { _watchCount = new LowGlobal("il2native.watch", VK.I32, true, 0); Module.Globals.Add(_watchCount); }
         e.Get(addrLocal); e.I32(watch); e.Op(LOp.I32Eq);
         e.If();
         e.GGet(_watchCount); e.I32(1); e.Op(LOp.I32Add); e.GSet(_watchCount);
@@ -668,7 +667,7 @@ public sealed partial class IlCompiler
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;
 
-    internal void Reflectable(TypeDesc t) { if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.Reflectable, t); return; } TypeId(t); if (_reflectable.Add(t)) { _reflectableOrder.Add(t); Soft(RecordNode(t), "reflectable"); } }
+    internal void Reflectable(TypeDesc t) { TypeId(t); if (_reflectable.Add(t)) { _reflectableOrder.Add(t); Soft(RecordNode(t), "reflectable"); } }
 
     /// <summary>A type whose name and table entries the program can see.</summary>
     bool IsReflectable(TypeDesc t) => _allTypesReflectable || _reflectable.Contains(t);
@@ -1319,8 +1318,7 @@ public sealed partial class IlCompiler
     {
         var fn = DelegateTargetFn0(m, virtualCall, delegateType);
         // (Delegate.Method: the method a delegate's function calls, kept for the program that asks: DelegateMethods.cs)
-        if (LowModule.Wave != null) { if (!_delegateFnMethods.ContainsKey(fn)) LowModule.SerialOnly("a delegate's method"); }
-        else _delegateFnMethods.TryAdd(fn, m);
+        _delegateFnMethods.TryAdd(fn, m);
         return fn;
     }
 

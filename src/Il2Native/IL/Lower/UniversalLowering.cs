@@ -39,7 +39,6 @@ public sealed partial class IlCompiler
     internal (LowGlobal Exact, LowGlobal Layout) UnivCtxGlobals(TypeDesc template)
     {
         if (_univCtx.TryGetValue(template, out var g)) return g;
-        LowModule.SerialOnly("a global");
         g = (new LowGlobal("univ.exact " + template, VK.I32, true, -1), new LowGlobal("univ.layout " + template, VK.I32, true, 0));
         Module.Globals.Add(g.Item1); Module.Globals.Add(g.Item2);
         _univCtx[template] = g;
@@ -336,8 +335,6 @@ public sealed partial class IlCompiler
     internal void RequestUniversalArena()
     {
         if (_univArenaAsked) return;
-        // (F2: in a lowering wave, replayed in queue order; the flag is not the wave thread's to set, ParallelLowering.cs)
-        if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.UnivArena); return; }
         _univArenaAsked = true;
         foreach (var n in (string[])["ArenaVisitFields", "ArenaIsSlotField", "ArenaClearFields", "InstanceSize"]) FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", n));
     }

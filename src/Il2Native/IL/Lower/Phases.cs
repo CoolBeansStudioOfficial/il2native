@@ -199,9 +199,6 @@ public sealed partial class IlCompiler : IReachHost
         // (a method of a class no object is made of is a trap, not inlined: Dependencies.cs NeverMade)
         if (NeverMade(callee)) return null;
         var u = ImportMethod(callee);
-        // (F2: on a wave thread a failed import may be a request the wave cannot make: the method is lowered again serially, where the
-        // import gives the serial answer)
-        if (u.Error != null && InWave) u.Error.Throw();
         if (u.Body == null || u.Error != null) return null;
         var ctx = new PlanContext(callee, u.Body, Solution, variant) { FinalRound = FinalRound };
         return (u.Body, Plan.Build(ctx));

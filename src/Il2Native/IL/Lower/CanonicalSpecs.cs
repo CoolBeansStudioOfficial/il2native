@@ -35,7 +35,7 @@ public sealed partial class IlCompiler
     internal readonly LowGlobal CanonCtx = new("__canon_ctx", VK.I32, true, 0);
     bool _canonCtxAdded;
     /// <summary>The global the instance a static method of a template runs for is passed in (read at entry: DynTypes.RunCctor and the calls of shared code set it).</summary>
-    internal LowGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { LowModule.SerialOnly("a global"); _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
+    internal LowGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
     LowFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new LowSig([VK.I32, VK.I32], []));
     LowFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new LowSig([VK.I32, VK.I32], [VK.I32]));
     readonly HashSet<TypeDesc> _programThreadInstances = [];
@@ -46,7 +46,7 @@ public sealed partial class IlCompiler
     LowFunction? _releaseDynBlock, _releaseDynThread;
     LowFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new LowSig([VK.I32, VK.I32], []));
     /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
-    internal void NoteDynThreadStatics() { if (_releaseDynThread == null && Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.DynThreadStatics); return; } if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
+    internal void NoteDynThreadStatics() { if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
 
     /// <summary>The program can make instances at run time that only shared code serves: a generic definition reaches MakeGenericType (IL2NATIVE_CANONICAL=1).</summary>
@@ -95,8 +95,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The calling thread's compilation state, to hand to the threads that lower for the same compilation.</summary>
     internal static CanonState CurrentCanonState => CanonNow;
-    /// <summary>A lowering thread (a wave) works for the compilation whose state this is, until the scope ends. Adds made
-    /// on such a thread must go through the waves' replay (ISymbols) in queue order to keep the bytes; reads see the shared state.</summary>
+    /// <summary>A thread that lowers for another works for the compilation whose state this is, until the scope ends.</summary>
     internal static System.IDisposable EnterCanonState(CanonState state) { var old = t_canon; t_canon = state; return new CanonScope(old); }
     sealed class CanonScope(CanonState? old) : System.IDisposable { public void Dispose() => t_canon = old; }
 
@@ -122,15 +121,8 @@ public sealed partial class IlCompiler
     internal static void NoteFatSigOf(MethodDesc m) => NoteFatSig(Sig(m));
     internal static bool FatSigPossible(LowSig t) { var c = CanonNow; lock (c.Lock) return c.FatSigs != null && c.FatSigs.Contains(SigKey(t)); }
 
-    // The route of the adds: a lowering thread of a wave sets it, so its adds go
-    // to its method's log and are replayed through ApplyCanonNote in queue order (the serial insertion order); a serial compile never
-    // sets it, so each add is applied where it is made, as before. Sets: 0 Known (key: true), 1 FatSigs (key: SigKey), 2 RdOwners,
-    // 3 StaticOwners (key: the TypeDesc).
-    [System.ThreadStatic] static System.Action<int, object>? t_canonNote;
-    static void NoteCanon(int set, object key) { if (t_canonNote is { } n) n(set, key); else ApplyCanonNote(set, key); }
-    /// <summary>The calling thread's adds go to <paramref name="note"/> until the scope ends (then the route it had before).</summary>
-    internal static System.IDisposable RouteCanonNotes(System.Action<int, object> note) { var old = t_canonNote; t_canonNote = note; return new NoteScope(old); }
-    sealed class NoteScope(System.Action<int, object>? old) : System.IDisposable { public void Dispose() => t_canonNote = old; }
+    // (each add applied where it is made. Sets: 0 Known (key: true), 1 FatSigs (key: SigKey), 2 RdOwners, 3 StaticOwners (key: the TypeDesc))
+    static void NoteCanon(int set, object key) => ApplyCanonNote(set, key);
     /// <summary>One add, applied to the calling thread's compilation state (under its lock; the sets keep insertion order).</summary>
     internal static void ApplyCanonNote(int set, object key)
     {
@@ -304,7 +296,6 @@ public sealed partial class IlCompiler
     internal Blob? RdExpression(TypeDesc t)
     {
         if (_rdBlobs.TryGetValue(t, out var b)) return b;
-        LowModule.SerialOnly("a type expression");
         var w = new List<int>();
         var consts = new Dictionary<int, TypeDesc>();
         Blob? result = null;
@@ -637,7 +628,6 @@ public sealed partial class IlCompiler
 
     internal void NoteCanonStructArray(ArrayType at)
     {
-        if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.CanonStructArray, at); return; }
         if (_canonStructArrays.Contains(at)) return;
         _canonStructArrays.Add(at);
         Constructed(at); Reflectable(at);

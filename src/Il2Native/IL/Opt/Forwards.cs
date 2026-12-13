@@ -191,8 +191,8 @@ public static class BodyKey
     /// parallelForEach). Each i writes only its own result; the callers then read the results in order.</summary>
     public static void Each(int n, Action<int> body)
     {
-        if (n < 256 || Environment.ProcessorCount < 2) { for (int i = 0; i < n; i++) body(i); return; }
-        System.Threading.Tasks.Parallel.For(0, n, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 16) }, body);
+        if (n < 256) { for (int i = 0; i < n; i++) body(i); return; }
+        Il2Native.IL.Ir.Work.Each(n, body);
     }
 
     public static List<long> Stream(LowFunction f, bool framed, Symbols symbols)

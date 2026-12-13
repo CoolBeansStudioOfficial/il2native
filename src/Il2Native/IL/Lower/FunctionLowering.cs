@@ -247,13 +247,8 @@ sealed partial class FunctionLowering
 
     // ------------------------------------------------------------------ the function
 
-    /// <summary>Called with each method as its lowering starts (null by default): the import harness
-    /// (Cache/ImportHarness.cs) takes the encoded round's compiler and its methods from it.</summary>
-    internal static Action<IlCompiler, MethodDesc>? Observer;
-
     public void Run()
     {
-        Observer?.Invoke(C, _body.Method);
         // (IL2NATIVE_IL_TRACE=name: a call of the host's il2native_trace.enter(the method's number, its first three i32
         // arguments) on entry to each method whose name contains it; host/run.mjs logs any import it does not know)
         if (s_trace != null && _body.Method.ToString()!.Contains(s_trace))
@@ -400,7 +395,7 @@ sealed partial class FunctionLowering
         foreach (var n in b.Code)
         {
             // il-runtime: each operation's file and line, from the PDB (DebugInfo.cs)
-            if (n.ILOffset >= 0) { E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); E.CurrentPos = C.NodePosition(n.Inl, _body.Method, n.ILOffset); if (!IlCompiler.InWave) C.LoweringPos = E.CurrentPos; }
+            if (n.ILOffset >= 0) { E.CurrentInl = C.InlineScopeOf(n.Inl, _body.Method); E.CurrentPos = C.NodePosition(n.Inl, _body.Method, n.ILOffset); C.LoweringPos = E.CurrentPos; }
             if (n.IsTerminator) { EmitTerminator(x, b, n, ctx); return; }
             EmitOp(n);
         }
@@ -1580,7 +1575,7 @@ sealed partial class FunctionLowering
     LowFunction GuardFallbackChecked(Node n, MethodDesc m, TypeDesc[] tested)
     {
         var f = C.GuardFallback(m, tested);
-        if (!C.IsWaveStandIn(f) && f.Sig.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Sig.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
+        if (f.Sig.Params.Length != n.A.Length + (n.Kind == VK.Struct ? 1 : 0)) throw new InvalidOperationException($"guard fallback {f.Name} has {f.Sig.Params.Length} parameters, the call of {m} in {_body.Method} {n.A.Length} operands");
         return f;
     }
 

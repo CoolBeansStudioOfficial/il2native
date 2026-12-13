@@ -131,15 +131,15 @@ public sealed partial class IlCompiler
     {
         var units = new Il2Native.IL.Memory.ImportedMethod?[methods.Count];
         var host = (Il2Native.IL.Memory.IReachHost)this;
-        if (s_specialiseWorkers < 2 || methods.Count < 64)
+        if (methods.Count < 64)
         {
             for (int i = 0; i < units.Length; i++) units[i] = host.Import(methods[i]);
             return units;
         }
         var view = RoundFacts.Current;
-        System.Threading.Tasks.Parallel.For(0, units.Length, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = s_specialiseWorkers }, i =>
+        Il2Native.IL.Ir.Work.Each(units.Length, i =>
         {
-            // (the final view is the thread's, as lowering's waves set it: ParallelLowering.cs)
+            // (the final view is the thread's: set on the pool's worker for the item)
             var had = RoundFacts.Current;
             RoundFacts.Current = view;
             try { units[i] = host.Import(methods[i]); }
@@ -147,8 +147,6 @@ public sealed partial class IlCompiler
         });
         return units;
     }
-
-    static readonly int s_specialiseWorkers = Environment.ProcessorCount;
 
     /// <summary>The solver over the program's fixed point, loaded and not solved, for a compiler that lowers nothing (the plugin pass's
     /// analysis, the solver's checks): the engine run from the entry and this compiler's roots, its live set loaded under its final facts.</summary>

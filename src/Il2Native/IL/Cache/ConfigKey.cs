@@ -76,7 +76,7 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
     static readonly HashSet<string> s_notInputs = new(StringComparer.Ordinal)
     {
         "IL2NATIVE_CACHE", "IL2NATIVE_CACHE_DIR", "IL2NATIVE_CACHE_STATS", "IL2NATIVE_CACHE_CAP_MB",
-        "IL2NATIVE_SHARD", "IL2NATIVE_PARALLEL", "IL2NATIVE_IL_PHASES", "IL2NATIVE_IL_ROUNDS_TRACE", "IL2NATIVE_TIMES",
+        "IL2NATIVE_SHARD", "IL2NATIVE_IL_PHASES", "IL2NATIVE_IL_ROUNDS_TRACE", "IL2NATIVE_TIMES",
         // (locations; host and test variables the compiler never reads)
         "IL2NATIVE_FRAMEWORK", "IL2NATIVE_REPO", "IL2NATIVE_REFERENCE_DIR", "IL2NATIVE_NETWASM_CACHE", "IL2NATIVE_FS_ROOT", "IL2NATIVE_FS_NO_TMP",
         "IL2NATIVE_PROCESSORS", "IL2NATIVE_RANDOM_SEED", "IL2NATIVE_LIVE_OUT", "IL2NATIVE_RCSTATS_OUT", "IL2NATIVE_IL_TESTS_DUMP", "IL2NATIVE_CACHECHECKS_CHILD",
@@ -106,23 +106,10 @@ public sealed record ConfigKey(Guid CompilerMvid, string FrameworkHash, string P
 public enum CacheMode : byte { Off, On, Verify }
 
 /// <summary>The per-compile switches: IL2NATIVE_CACHE=off|on|verify, IL2NATIVE_CACHE_DIR,
-/// IL2NATIVE_CACHE_STATS=1, IL2NATIVE_CACHE_CAP_MB (default 2048), and IL2NATIVE_PARALLEL.</summary>
+/// IL2NATIVE_CACHE_STATS=1 and IL2NATIVE_CACHE_CAP_MB (default 2048).</summary>
 public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long CapBytes)
 {
     public const long DefaultCap = 2048L << 20;
-
-    /// <summary>IL2NATIVE_PARALLEL, as the import executor's worker count (piece 5, Cache/ImportExecutor.cs): 0 serial
-    /// (also unset, until piece 4's runs), 1 one worker per core up to 16, n n workers. The executor for a compile is
-    /// ParallelImportExecutor.For(settings.Parallel).</summary>
-    public int Parallel { get; init; }
-
-    /// <summary>IL2NATIVE_PARALLEL's value as a worker count (the same rule as ParallelImportExecutor.Workers).</summary>
-    public static int ParallelWorkers(string? v) => v switch
-    {
-        null or "" or "0" => 0,
-        "1" => Math.Min(Environment.ProcessorCount, 16),
-        _ => int.TryParse(v, out int n) && n > 1 ? n : 0,
-    };
 
     /// <summary>The switches as they are now. Call once at the start of a compile and pass the value down (
     /// RULE: never kept in a static, since the suite runner changes them between compiles in one process). Off by default.</summary>
@@ -136,8 +123,7 @@ public sealed record CacheSettings(CacheMode Mode, string? Dir, bool Stats, long
         };
         long cap = long.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_CAP_MB"), out var mb) && mb > 0 ? mb << 20 : DefaultCap;
         return new CacheSettings(mode, NullIfEmpty(Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_DIR")),
-            Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_STATS") == "1", cap)
-        { Parallel = ParallelWorkers(Environment.GetEnvironmentVariable("IL2NATIVE_PARALLEL")) };
+            Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_STATS") == "1", cap);
     }
 
     /// <summary>The user's writable store (the overlay) when IL2NATIVE_CACHE_DIR is not set: %LOCALAPPDATA%\il2native\cache

@@ -38,7 +38,7 @@ public sealed partial class IlCompiler
     {
         get
         {
-            if (_throwSiteGlobal == null) { LowModule.SerialOnly("a global"); _throwSiteGlobal = new LowGlobal("__throw_site", VK.I32, true, 0); Module.Globals.Add(_throwSiteGlobal); }
+            if (_throwSiteGlobal == null) { _throwSiteGlobal = new LowGlobal("__throw_site", VK.I32, true, 0); Module.Globals.Add(_throwSiteGlobal); }
             return _throwSiteGlobal;
         }
     }
@@ -49,7 +49,6 @@ public sealed partial class IlCompiler
         if (!Ir.Constants.Frames || m.GetTypicalMethodDefinition() is not EcmaMethod em) return 0;
         var def = (MethodDesc)em;
         if (_throwSiteNotes.TryGetValue(def, out int note)) return note;
-        LowModule.SerialOnly("a throw site's note"); // numbered in lowering order (f547)
         bool hidden = HasHidden(em);
         for (var t = (MetadataType?)em.OwningType; t != null; t = t.ContainingType)
         {

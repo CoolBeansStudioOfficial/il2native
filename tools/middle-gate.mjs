@@ -5,6 +5,7 @@
 //   node tools/middle-gate.mjs compare  [--part p,...] [--runs N]   measures again, prints one table, exit 1 on a regression
 //   node tools/middle-gate.mjs bytes-save [--part i/n]              the quick set's modules into tests/out/middle/bytes/
 //   node tools/middle-gate.mjs bytes      [--part i/n]              the quick set again into tests/out/middle/bytes-now/, cmp'd with bytes/
+//   node tools/middle-gate.mjs workers    [--runs N]                the quick set with 1 worker and with all cores, N runs each: identical bytes
 //
 // Parts (default: all of them; each part is one run of one existing tool, so a long one can be split over calls):
 //   rc            tools/rc-share.mjs --kernels bench,frames --json: the executed and avoidable removal shares, per kernel
@@ -316,33 +317,36 @@ if (cmd === 'closed') {
   process.exit(ok ? 0 : 1);
 }
 
-// order: the closed set again with the method asked for last lowered first (IL2NATIVE_LOWER_ORDER=last). The module's order differs, so
-// its bytes do; a program passes when it compiles, its tests pass and its size is within 0.2% of the closed run's (bytes-closed, which
-// `closed` wrote). A failure is a fact lowering fills as it goes and reads elsewhere (docs/MIDDLE-END-PLAN.md ME-1.8).
-if (cmd === 'order') {
-  const dir = join(outDir, 'bytes-order'), closed = join(outDir, 'bytes-closed');
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-  const r = spawnSync(process.execPath, [join(root, 'tools', 'il-tests.mjs'), '--no-build', '--modes', 'shipped', ...QUICK], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...env, IL2NATIVE_LOWER_ORDER: 'last', IL2NATIVE_IL_TESTS_DUMP: dir } });
-  const out = (r.stdout ?? '') + (r.stderr ?? '');
-  writeFileSync(join(outDir, 'order.log'), out);
-  const failed = new Set([...out.matchAll(/== FAILED \S+ \S+ \S+ (\S+)/g)].map((m) => m[1]));
-  const baseFail = existsSync(join(outDir, 'baseline-fail.txt')) ? readFileSync(join(outDir, 'baseline-fail.txt'), 'utf8') : '';
-  const all = readdirSync(closed).filter((f) => f.endsWith('.wasm'));
+// workers (ME-C.1, replaces `order`): the quick set compiled with one worker (IL2NATIVE_PROCESSORS=1: every parallel step a list processed
+// in order, rule 7) and with every core (unset), three runs each; every module must be byte-identical across all six runs. The list of
+// methods to lower is fixed before lowering in a stable order (Lower/LowerJobs.cs), so no order of asks is left to vary; a difference is
+// state a parallel step fills in the order its workers finish.
+if (cmd === 'workers') {
+  const runsEach = +opt('--runs', 3);
+  const dirs = [];
+  for (const [label, extra] of [['one', { IL2NATIVE_PROCESSORS: '1' }], ['all', {}]]) {
+    for (let i = 0; i < runsEach; i++) {
+      const dir = join(outDir, `bytes-workers-${label}-${i}`);
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      const e = { ...env, ...extra, IL2NATIVE_IL_TESTS_DUMP: dir };
+      if (!('IL2NATIVE_PROCESSORS' in extra)) delete e.IL2NATIVE_PROCESSORS;
+      const r = spawnSync(process.execPath, [join(root, 'tools', 'il-tests.mjs'), '--no-build', '--modes', 'shipped', ...QUICK], { encoding: 'utf8', maxBuffer: 1 << 30, env: e });
+      writeFileSync(join(outDir, `workers-${label}-${i}.log`), (r.stdout ?? '') + (r.stderr ?? ''));
+      dirs.push(dir);
+    }
+  }
+  const all = new Set(dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith('.wasm'))));
   const bad = [];
-  // (the low passes number and merge functions in index order, so the module differs by a little: the methods lowered must not)
-  for (const f of all) {
-    const name = f.replace(/^[^.]*\./, '').replace(/\.wasm$/, '');
-    if (!existsSync(join(dir, f))) { bad.push(`${f}: does not compile`); continue; }
-    const ma = readFileSync(join(closed, f)), mb = readFileSync(join(dir, f)), a = ma.length, b = mb.length;
-    const fn = f.replace(/wasm$/, 'funcs');
-    const ca = existsSync(join(closed, fn)) ? readFileSync(join(closed, fn), 'utf8') : 'no list', cb = existsSync(join(dir, fn)) ? readFileSync(join(dir, fn), 'utf8') : 'no list either';
-    if (failed.has(name) && !baseFail.includes(name)) bad.push(`${f}: its tests fail`);
-    else if (ca !== cb) bad.push(`${f}: lowers ${ca.split('\n').length - 1} methods closed, ${cb.split('\n').length - 1} in the other order, and not the same ones`);
-    else if (Math.abs(a - b) * 100 > a) bad.push(`${f}: ${a} bytes closed, ${b} in the other order`);
+  for (const f of [...all].sort()) {
+    const present = dirs.filter((d) => existsSync(join(d, f)));
+    if (present.length !== dirs.length) { bad.push(`${f}: compiles in ${present.length} of ${dirs.length} runs`); continue; }
+    const first = readFileSync(join(dirs[0], f));
+    const differ = dirs.slice(1).filter((d) => !first.equals(readFileSync(join(d, f))));
+    if (differ.length) bad.push(`${f}: differs from ${dirs[0]} in ${differ.map((d) => d.replace(/^.*bytes-workers-/, '')).join(', ')}`);
   }
   console.log(bad.join('\n'));
-  console.log(`order: ${all.length} modules, ${bad.length} depend on the order: ${bad.length ? 'FAIL' : 'PASS'}`);
+  console.log(`workers: ${all.size} modules, ${bad.length} depend on the workers: ${bad.length ? 'FAIL' : 'PASS'}`);
   process.exit(bad.length ? 1 : 0);
 }
 
@@ -375,7 +379,10 @@ if (cmd === 'speed' || cmd === 'speed-save') {
       // scan, before the solve; counted apart too. The request passes and resumes they replace are gone)
       else if (n === 'fixed point step') { p.scan += ms; p.fixedPoint = (p.fixedPoint ?? 0) + ms; p.fixedPointSteps = (p.fixedPointSteps ?? 0) + 1; }
       else if (n.startsWith('host:')) p.host = (p.host ?? 0) + ms;
+      // (ME-C.1: "pre-create" makes every function of the frozen program, "lower" is the jobs; "lower parts" the generated parts' requests after them)
       else if (n === 'lower') { p.lower += ms; p.lowers++; }
+      else if (n === 'pre-create') p.lower += ms;
+      else if (n === 'lower parts') p.late += ms;
       else if (n === 'low passes') p.low += ms;
       else if (n === 'back end') p.back += ms;
       else if (n === 'generate late' || n.includes('layout')) p.late += ms;
@@ -425,5 +432,5 @@ if (cmd === 'speed' || cmd === 'speed-save') {
   process.exit(bad ? 1 : 0);
 }
 
-console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed | order | speed-save|speed [--part hello,f10,f179,bench,f449] [--runs N]');
+console.error('usage: node tools/middle-gate.mjs baseline|compare [--part p,...] [--runs N] | bytes-save|bytes [--part i/n] | closed | workers [--runs N] | speed-save|speed [--part hello,f10,f179,bench,f449] [--runs N]');
 process.exit(2);

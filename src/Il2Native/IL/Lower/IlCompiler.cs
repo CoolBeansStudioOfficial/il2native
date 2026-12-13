@@ -33,7 +33,6 @@ public sealed partial class IlCompiler
     /// <summary>The module's largest memory in pages (0: the default, 1 GiB); a compiler that compiles large programs asks for up to 65536 (4 GiB).</summary>
     public int MaxPages;
     readonly Dictionary<MethodDesc, LowFunction> _functions = new();
-    readonly Queue<(MethodDesc, LowFunction)> _queue = new();
     /// <summary>Set once the last compile of what was reached is done (Emit): a method asked for after it would be made and queued but never compiled, its call left to a function with no body, so it is a build error (LateRequest).</summary>
     bool _lateClosed;
 
@@ -167,7 +166,6 @@ public sealed partial class IlCompiler
     /// (CoreCalled).</summary>
     void CoreIndirect(MethodDesc r)
     {
-        if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.CoreIndirect, r); return; }
         if (_flow == null) Facts.MarkIndirect(r);
         else _coreAsked.Add(r);
     }
@@ -278,9 +276,6 @@ public sealed partial class IlCompiler
     internal readonly RcStats? RcStats;
 
     Il2Native.IL.Memory.Solver? _solver;
-    /// <summary>IL2NATIVE_MEM_TRACE=2: each method lowering imports itself (not reached by the reach phase), with what
-    /// reached it.</summary>
-    static readonly bool s_lateTrace = Environment.GetEnvironmentVariable("IL2NATIVE_MEM_TRACE") == "2";
     /// <summary>The round's whole-program solution (null before the solve phase).</summary>
     internal Il2Native.IL.Memory.ProgramSolution? Solution;
 
@@ -302,35 +297,25 @@ public sealed partial class IlCompiler
         // imported, before the first method is lowered, so that a method's lowering does not depend on which methods merged before it:
         // a wave method lowered again serially came after its wave's later methods merged (t483's parallel mode).)
         PremergeFlags();
+        // (every function of the frozen program made before any method is lowered, in the live list's stable order: LowerJobs.cs)
+        PreCreate();
         var main = entry != null ? FunctionFor(entry) : null;
         // il-runtime: [UnmanagedCallersOnly(EntryPoint)] exports, wrapped (Exports.cs)
         foreach (var (name, m) in AllExports(entry)) Export(name, m);
         ExportPluginParts();
         ExportStateParts();
-        for (; ; )
-        {
-            DrainQueue();
-            if (!ResolveDispatch()) break;
-        }
+        // (one job per method of the fixed list, once: LowerJobs.cs. The generated parts below only take functions already made)
+        LowerJobs();
+        while (ResolveDispatch()) { }
         // the runtime's whole-program functions
         _compiling = null;
         Finish(main, entry);
-        // the generated parts may reach more code (a destroy reaches FreeObject): compile it too
-        for (; ; )
-        {
-            DrainQueue();
-            if (!ResolveDispatch()) break;
-        }
-        // the reflection records the code reads (Assemblies.cs: assemblies' attributes), and what their factories reach
+        while (ResolveDispatch()) { }
+        // the reflection records the code reads (Assemblies.cs: assemblies' attributes)
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
         while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestMemberTokens() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
-            for (; ; )
-            {
-                DrainQueue();
-                _compiling = null;
-                if (!ResolveDispatch()) break;
-            }
+            while (ResolveDispatch()) _compiling = null;
         _compiling = null;
         // A module with no Main is embedded by a host, which calls its exports (Packages.cs): the host also gets the
         // function table, to call the function pointers the program hands it and to hand the program its own (a
@@ -353,15 +338,10 @@ public sealed partial class IlCompiler
             var ff = Module.AddFunction("il2native_native_free", new LowSig([VK.I32], []));
             ff.Exports.Add("il2native_native_free");
             var fe = new LowBuilder(ff); fe.Get(0); fe.Call(FunctionFor(nfree));
-            for (; ; )
-            {
-                DrainQueue();
-                _compiling = null;
-                if (!ResolveDispatch()) break;
-            }
+            while (ResolveDispatch()) _compiling = null;
         }
-        EndWaves(); // (F2: ParallelLowering.cs)
-        PhaseLog.Mark($"r{_round} lower");
+        // (the generated parts' requests: the jobs' mark is "lower", LowerJobs.cs)
+        PhaseLog.Mark($"r{_round} lower parts");
         return main;
     }
 
@@ -452,28 +432,30 @@ public sealed partial class IlCompiler
         if (_lateClosed) throw new InvalidOperationException($"{m} was first asked for after the last compile (GenerateLate): it would never be compiled; ask for it in Finish");
     }
 
-    /// <summary>Every method whose lowering asked for a method not yet compiled (null: code no method's lowering made); null once the
-    /// method is compiled from the reach phase's body. A late import's requesters are all of them (CompileMethodCore), and a request
-    /// after its late import is recorded at once: the thread escape analysis gets an edge from each, not only the first (t688).</summary>
-    readonly Dictionary<MethodDesc, HashSet<MethodDesc?>?> _askers = new();
-
-    void NoteAsker(MethodDesc m)
-    {
-        if (_lateWhy.ContainsKey(m)) { Needs.Method(m, _compiling); return; }
-        if (_askers.TryGetValue(m, out var s)) { s?.Add(_compiling); return; }
-        _askers[m] = [_compiling];
-    }
-
+    /// <summary>The function of a method, asked for by lowering or the generated parts. Every function is made before lowering
+    /// (PreCreate, LowerJobs.cs); one asked for that the frozen program does not have is the closed world's error (ClosedMiss), and
+    /// is answered with a trap so that lowering goes on and lists every such ask.</summary>
     internal LowFunction FunctionFor(MethodDesc m)
     {
-        if (Wave is { } wave) return wave.Function(m); // (F2: a wave's request, replayed in queue order: ParallelLowering.cs)
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         if (_flow != null) CoreCalled(m);
-        if (s_fnTrace != null && !_functions.ContainsKey(m) && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " first asked for by " + _compiling);
-        NoteAsker(m);
+        if (s_fnTrace != null && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " asked for by " + _compiling);
+        if (_why.TryAdd(m, _compiling) && _dispatchWhy.slot != null) _whyDispatch[m] = _dispatchWhy;
+        else if (_compiling == null && s_reachFile) _whyGen.TryAdd(m, GeneratedBy());
         if (_functions.TryGetValue(m, out var f)) return f;
         Require(new Il2Native.IL.Reach.Dataflow.MethodNode(m), "function");
+        // (made during PreCreate (a function's own making asks for another: a counted allocator's inner function, a trap's helper);
+        // after it, no function is made: the method is not in the frozen live list)
+        if (_jobsFixed) return _functions[m] = ClosedMiss(m, "function");
+        return MakeFunction(m);
+    }
+
+    /// <summary>Makes the function of a method of the frozen program (PreCreate): its declaration, signature and stable name, and its
+    /// job when it is lowered from its own body. No ask is recorded: asks are FunctionFor's.</summary>
+    LowFunction MakeFunction(MethodDesc m)
+    {
+        LowFunction? f;
         if (m is ArrayMethod am) return MdArrayMethod(am);
         // (a delegate type's Invoke has no IL: the generated invoke, also as a function value, a delegate of a
         // delegate's Invoke)
@@ -533,10 +515,7 @@ public sealed partial class IlCompiler
         SetFamilyHook(f, m, "");
         _functions[m] = f;
         LateRequest(m);
-        _queue.Enqueue((m, f));
-        _why[m] = _compiling;
-        if (_dispatchWhy.slot != null) _whyDispatch[m] = _dispatchWhy;
-        else if (_compiling == null && s_reachFile) _whyGen[m] = GeneratedBy();
+        _jobs.Add((m, f));
         return f;
     }
 
@@ -544,6 +523,7 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<(MethodDesc, Il2Native.IL.Memory.Variant), LowFunction> _variantFns = new();
     readonly Dictionary<LowFunction, Il2Native.IL.Memory.Variant> _variantOf = new();
+    readonly HashSet<(MethodDesc, Il2Native.IL.Memory.Variant)> _variantAsked = [];
 
     /// <summary>A specialization variant of a method (an owned entry, a borrowed-return entry: Signatures.VariantsOf),
     /// the function a direct call whose plan chose it calls (MethodPlan.Callees). Made when first asked for, named by
@@ -551,29 +531,43 @@ public sealed partial class IlCompiler
     /// from a fresh import of the method, planned for that entry.</summary>
     internal LowFunction VariantFor(MethodDesc m, Il2Native.IL.Memory.Variant v)
     {
-        if (Wave is { } wave) return wave.Variant(m, v);
         if (v.Kind == Il2Native.IL.Memory.VariantKind.Entry) return FunctionFor(m);
-        NoteAsker(m);
+        // (the first ask's, as when the ask made the function)
+        if (_variantAsked.Add((m, v)))
+        {
+            if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
+            if (_flow != null) CoreCalled(m);
+            _why.TryAdd(m, _compiling);
+        }
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
         Require(new Il2Native.IL.Reach.Dataflow.MethodNode(m), "variant");
-        // (only a method lowered from its own IL has variants: not an array's method, a delegate's Invoke, an import,
-        // a P/Invoke, an internal call, the counted allocator)
-        var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
-        if (m is ArrayMethod || typical == null || IsDelegateInvoke(m) && typical.IsRuntimeImplemented || typical.IsPInvoke || typical.IsInternalCall
-            || typical.HasCustomAttribute("Il2Native.Runtime", "ImportAttribute"))
-            throw new Il2Native.IL.Memory.PlanVerifyException($"{m} has no IL body of its own: it has no variant {v.Suffix}");
+        if (!HasOwnIl(m)) throw new Il2Native.IL.Memory.PlanVerifyException($"{m} has no IL body of its own: it has no variant {v.Suffix}");
         if (Il2Native.IL.Memory.Pipeline.Verify && Solution != null && Solution.Covers(m) && !Il2Native.IL.Memory.Signatures.VariantsOf(Solution, m).Contains(v))
             throw new Il2Native.IL.Memory.PlanVerifyException($"{m}: the variant {v.Suffix} is not one Signatures.VariantsOf makes");
-        if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
-        if (_flow != null) CoreCalled(m);
-        f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
+        // (every variant the solve makes is made before lowering, PreCreate: one made by no solve is the closed world's error)
+        if (_jobsFixed) return _variantFns[(m, v)] = ClosedMiss(m, "variant " + v.Suffix);
+        return MakeVariant(m, v);
+    }
+
+    /// <summary>Only a method lowered from its own IL has variants: not an array's method, a delegate's Invoke, an import, a P/Invoke,
+    /// an internal call, the counted allocator.</summary>
+    static bool HasOwnIl(MethodDesc m)
+    {
+        var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
+        return !(m is ArrayMethod || typical == null || IsDelegateInvoke(m) && typical.IsRuntimeImplemented || typical.IsPInvoke || typical.IsInternalCall
+            || typical.HasCustomAttribute("Il2Native.Runtime", "ImportAttribute"));
+    }
+
+    /// <summary>Makes a variant's function and its job (PreCreate).</summary>
+    LowFunction MakeVariant(MethodDesc m, Il2Native.IL.Memory.Variant v)
+    {
+        var f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
         SetFrame(f, m);
         SetFamilyHook(f, m, v.Suffix);
         _variantFns[(m, v)] = f;
         _variantOf[f] = v;
         LateRequest(m);
-        _queue.Enqueue((m, f));
-        if (!_why.ContainsKey(m)) _why[m] = _compiling;
+        _jobs.Add((m, f));
         return f;
     }
 
@@ -649,127 +643,11 @@ public sealed partial class IlCompiler
         return sb.ToString();
     }
 
-    /// <summary>A method's code; outside it no method is being compiled (what is reached then is reached by the generated
-    /// code, not by a call the constant propagation saw: ProgramFacts.MarkIndirect).</summary>
-    void CompileMethod(MethodDesc m, LowFunction f)
-    {
-        long t0 = PhaseLog.Start();
-        try { CompileMethodCore(m, f); }
-        finally { _compiling = null; PhaseLog.End(PhaseLog.T.LowerMethod, t0); }
-    }
-
-    static readonly string? s_why = Environment.GetEnvironmentVariable("IL2NATIVE_IL_WHY") is { Length: > 0 } why0 ? why0 : null;
-
-    void CompileMethodCore(MethodDesc m, LowFunction f)
-    {
-        _compiling = m;
-        PhaseLog.Lowered++;
-        // (Memory/BoxesFromIds.cs: a site that makes an object of a type given as a type object makes the value types the
-        // reach constructed for it; lowering's dispatch and destroy cover what it constructs)
-        if (_solver != null && Il2Native.IL.Memory.Solver.IsBoxFromIdSite(m)) foreach (var bt in _solver.BoxFromIdTypes) Constructed(bt);
-        // (IL2NATIVE_IL_WHY=name: for each method whose name contains it, the chain of methods that first reached it)
-        if (s_why != null && m.ToString()!.Contains(s_why))
-            Console.Error.WriteLine($"why {m}:{WhyReached(m)}");
-        // (the body the reach phase imported; a method only lowering reaches is imported now: a late import. A variant
-        // is imported afresh, as the inliner's callees are: the entry's body is the entry's; its facts are merged
-        // again, which changes nothing, and stand even when no call uses the entry)
-        bool isVariant = _variantOf.TryGetValue(f, out var variant);
-        var u = isVariant ? ImportMethod(m) : _solver?.Take(m);
-        HashSet<MethodDesc?>? askers = null;
-        if (!isVariant) { _askers.Remove(m, out askers); _askers[m] = null; }
-        if (u == null)
-        {
-            u = ImportMethod(m);
-            _solver?.Late(u);
-            // (the requesters: every method whose lowering asked for this one, _askers (the first, FunctionFor's _why, without a record);
-            // not _compiling, which is this method itself here: that self edge left every late import out of the thread escape
-            // analysis' closure, t800. Null (generated code, a dispatch's implementation): asked for by no method, so called from anywhere)
-            var by = _why.GetValueOrDefault(m);
-            _lateWhy[m] = by;
-            if (askers == null) Needs.Method(m, by);
-            else foreach (var a in askers) Needs.Method(m, a);
-            if (s_lateTrace) Console.Error.WriteLine($"mem: late {m} <- {(_why.GetValueOrDefault(m) is { } w ? w.ToString() : _whyDispatch.TryGetValue(m, out var d) ? "dispatch " + d.slot : "generated")}");
-        }
-        if (u.ErrorBeforeImport) u.Error!.Throw();
-        var typical = m.GetTypicalMethodDefinition() as EcmaMethod;
-        if (u.Il == null)
-        {
-            // (a delegate's BeginInvoke and EndInvoke are the runtime's, and .NET's throw PlatformNotSupportedException)
-            if (m.OwningType.IsDelegate && m.Name.ToString() is "BeginInvoke" or "EndInvoke")
-            {
-                var pe = new LowBuilder(f);
-                pe.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported")));
-                pe.Unreachable();
-                return;
-            }
-            // (an internal call the runtime does not serve, or a member that needs a capability the module lacks (MissingCapability): what
-            // .NET throws where the platform lacks a feature, catchable, instead of a trap that ends the program)
-            if (ThrowsNotSupported(typical))
-            {
-                Warn(DiagnosticIds.NeedsCapability, $"{m} needs a capability the module does not have: it throws PlatformNotSupportedException", m);
-                var pe = new LowBuilder(f);
-                pe.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported")));
-                pe.Unreachable();
-                return;
-            }
-            // (any other member without a body, a method the runtime would implement: the same catchable exception, not a trap)
-            Warn(DiagnosticIds.NoBody, $"{m} has no IL body: it throws PlatformNotSupportedException", m);
-            var ne = new LowBuilder(f);
-            ne.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported")));
-            ne.Unreachable();
-            return;
-        }
-        if (typical?.IsAggressiveInlining == true) f.InlineHint = true;
-        if (typical?.IsNoInlining == true) f.NoInline = true;
-        // (an ILLink substitution: the stub is the body)
-        if (Facts.Substitutions.Method(m) is { } stub)
-        {
-            if (isVariant) throw new Il2Native.IL.Memory.PlanVerifyException($"{m} is an ILLink substitution: it has no variant {variant.Suffix}");
-            var se = new LowBuilder(f);
-            if (stub.HasValue) { if (f.Sig.Results[0] == VK.I64) se.I64(stub.Value); else se.I32((int)stub.Value); }
-            return;
-        }
-        try
-        {
-            // (this round's facts from the method's constant propagation, recorded where its import used to be)
-            long tm = PhaseLog.Start();
-            if (u.Summary != null) Facts.Merge(u.Summary);
-            PhaseLog.End(PhaseLog.T.LowerMerge, tm);
-            u.Error?.Throw();
-            if (u.Throws != null)
-            {
-                // (at the method's own line, or its assembly and member: not the line another method's lowering left)
-                int lp = LoweringPos; LoweringPos = -1;
-                Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
-                LoweringPos = lp;
-            }
-            var body = u.TakeBody()!;
-            long ts = PhaseLog.Start();
-            Il2Native.IL.Ir.GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
-            Il2Native.IL.Ir.IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
-            PhaseLog.End(PhaseLog.T.LowerShape, ts);
-            long tp = PhaseLog.Start();
-            var plan = PlanMethod(m, body, variant);
-            PhaseLog.End(PhaseLog.T.LowerPlan, tp);
-            if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
-            long tl = PhaseLog.Start();
-            new FunctionLowering(this, body, plan, f).Run();
-            PhaseLog.End(PhaseLog.T.LowerCode, tl);
-        }
-        catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
-        {
-            if (!Lenient) throw new InvalidOperationException($"{m}: {e.Message}\n  reached from: {WhyReached(m)}", e);
-            Warn(DiagnosticIds.NotCompiled, "not compiled: " + e.Message);
-            f.ResetBody(); new LowBuilder(f).Unreachable();
-        }
-    }
-
     // ------------------------------------------------------------------ types
 
     internal int TypeId(TypeDesc t)
     {
         if (_typeIds.TryGetValue(t, out int id)) return id;
-        if (Wave is { } wave) return wave.TypeId(t);
         id = _types.Count;
         _typeIds[t] = id;
         _types.Add(t);
@@ -785,21 +663,18 @@ public sealed partial class IlCompiler
 
     /// <summary>A universal template whose static universal code reads (Array.Empty&lt;U&gt;'s EmptyArray&lt;U&gt;.Value): noted as one, so that its
     /// statics have a layout row (DynLayout.StaticAddress), even when its type id was given before (f921: "the statics of EmptyArray`1[Pt] have no
-    /// layout"). On a wave thread a template not noted yet sends the method to the serial loop.</summary>
+    /// layout").</summary>
     internal void NoteStaticOwnerTemplate(TypeDesc t)
     {
         TypeId(t);
         if (!UniversalTemplateToNote(t)) return;
-        if (Wave != null) throw new InvalidOperationException("a universal template noted on a wave thread");
         NoteUniversalTemplate(t);
     }
 
     /// <summary>A type whose objects the program makes (dispatch and destroy cover these).</summary>
     internal void Constructed(TypeDesc t)
     {
-        if (Wave is { } wave) { wave.Constructed(t); return; }
         TypeId(t);
-        Needs.Type(t, _compiling);
         Require(new Il2Native.IL.Reach.Dataflow.ConstructedNode(t), "constructed");
         if (_constructed.Add(t)) { _constructedOrder.Add(t); _whyConstructed[t] = _compiling; }
         // a value element's box is made by the runtime (Array.Copy, GetValue, Clone box an element of the array's type):
@@ -810,10 +685,6 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<TypeDesc, MethodDesc?> _whyConstructed = new();
-    /// <summary>The method being lowered when lowering imported a method late (the worklist ties the seed to it).</summary>
-    internal readonly Dictionary<MethodDesc, MethodDesc?> _lateWhy = new();
-    /// <summary>Every request of lowering that the IR's summaries do not show, with its requesters (Lower/Need.cs).</summary>
-    internal readonly NeedLog Needs = new();
     internal MethodDesc? WhyConstructed(TypeDesc t) => _whyConstructed.GetValueOrDefault(t);
 
     // ------------------------------------------------------------------ dispatch
@@ -821,7 +692,6 @@ public sealed partial class IlCompiler
     internal LowFunction DispatchFor(MethodDesc slot)
     {
         if (_stubs.TryGetValue(slot, out var f)) return f;
-        if (Wave is { } wave) return wave.Dispatch(slot);
         // (an instantiated generic virtual slot is the engine's GvmUseNode, as MethodSource declares it)
         Require(slot.HasInstantiation && !slot.IsGenericMethodDefinition ? new Il2Native.IL.Reach.Dataflow.GvmUseNode(slot.GetMethodDefinition(), slot.Instantiation) : new Il2Native.IL.Reach.Dataflow.SlotUseNode(slot), "dispatch");
         // (a generic virtual method: a stub per instantiation called, every program method instantiated; each case the
@@ -841,7 +711,6 @@ public sealed partial class IlCompiler
     {
         var key = slot + "|" + string.Join(",", tested.Select(t => t.ToString()).OrderBy(x => x, StringComparer.Ordinal));
         if (_guardFallbacks.TryGetValue(key, out var g)) { if (g.Slot != slot) Console.Error.WriteLine($"guard fallback key collision: {key}: {g.Slot} ({g.Slot.GetHashCode()}) and {slot}"); return g.F; }
-        if (Wave is { } wave) return wave.GuardFallback(slot, tested);
         DispatchFor(slot);
         var f = Module.AddFunction("guard fallback " + slot, Sig(slot));
         _guardFallbacks[key] = (f, slot, tested.ToHashSet());
@@ -944,7 +813,7 @@ public sealed partial class IlCompiler
         if (RequestDynTypes()) any = true;
         if (RequestDynamicCastables()) any = true;
         if (s_rcDiagOn && _rcDiag == null && Rt.RetainContentsIfMade != null) { _rcDiag = FunctionFor(CoreMethod("Il2Native.Runtime", "RcDiag", "Report")); any = true; }
-        return any || _queue.Count > 0;
+        return any;
     }
 
     // ------------------------------------------------------------------ type tests
@@ -1032,7 +901,6 @@ public sealed partial class IlCompiler
         NoteStaticOwner(owner);
         if (!_staticBlockAt.TryGetValue((owner, kind), out int i))
         {
-            LowModule.SerialOnly("a static block");
             var dt = (DefType)owner;
             int size = kind switch
             {
@@ -1062,7 +930,6 @@ public sealed partial class IlCompiler
         // (one address object per field: IL/Opt/StaticLoads.cs knows a slot by its object)
         if (_staticAddrs.TryGetValue(f, out var known)) return known;
         // (F2: on a wave thread, a stand-in; the replay asks again in queue order, which makes the block where serial lowering would)
-        if (Wave is { } wave) return wave.StaticField(f);
         var block = StaticBlock(f.OwningType, (f.IsThreadStatic ? 2 : 0) + (f.HasGCStaticBase ? 1 : 0));
         int off = f.Offset.AsInt;
         return _staticAddrs[f] = new LateAddr(() => block.Address + off);
@@ -1079,7 +946,6 @@ public sealed partial class IlCompiler
     /// further up the stack, storing nothing while the loop runs) before the loop.</summary>
     internal void NoteStableStatic(LowFunction fn, MethodDesc m, FieldDesc f, IAddress slot)
     {
-        if (Wave is { } wave) { wave.Note(Il2Native.IL.Cache.NoteKind.StableStatic, (fn, f, slot)); return; }
         if (Solution is not { } sol || f.IsThreadStatic || f.HasRva || sol.Threaded) return;
         if (fn.StableStatics != null && fn.StableStatics.ContainsKey(slot)) return;
         bool ok = !(m.IsStaticConstructor && m.OwningType.GetTypeDefinition() == f.OwningType.GetTypeDefinition()) && sol.WrittenOnlyByOwnCctor(f);
@@ -1098,7 +964,6 @@ public sealed partial class IlCompiler
         if (_named.TryGetValue(name, out var a)) return a;
         // (a new block on a wave thread: the method is lowered again serially in its place, so the blocks are made in the
         // serial loop's order; f129's parallel mode: rt.ref.locks made by Rt.PlaceLockWord's wave moved the later blocks)
-        LowModule.SerialOnly("a named static block");
         int i = _staticBlocks.Count;
         _staticBlocks.Add((null!, false, size, align));
         a = new LateAddr(() => _blockOffsets[i]);
@@ -1110,7 +975,6 @@ public sealed partial class IlCompiler
     IAddress InitFlag(TypeDesc t)
     {
         if (_initFlags.TryGetValue(t, out var a)) return a;
-        LowModule.SerialOnly("an initialization flag");
         int i = _staticBlocks.Count;
         _staticBlocks.Add((t, false, 4, 4));
         a = new LateAddr(() => _blockOffsets[i]);
@@ -1124,7 +988,6 @@ public sealed partial class IlCompiler
     internal IAddress StringLiteral(string s)
     {
         if (_literals.TryGetValue(s, out var l)) return l.addr;
-        if (Wave is { } wave) return wave.Literal(s);
         int i = _literalOrder.Count;
         _literalOrder.Add(s);
         if (s_reachFile) _literalWhy[i] = _compiling?.ToString() ?? GeneratedBy();
@@ -1197,7 +1060,6 @@ public sealed partial class IlCompiler
                 {
                     // (the value types boxed so far; later ones are planned as they are boxed: Boxed. In a lowering wave the methods
                     // before it in the wave have not noted their boxes yet: lowered again serially in its place, t494)
-                    LowModule.SerialOnly("the field plans' first request");
                     _fieldPlansWanted = true;
                     foreach (var c in _boxedValues.ToList()) PlanOf(c);
                 }
