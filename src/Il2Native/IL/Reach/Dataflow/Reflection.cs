@@ -572,8 +572,12 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                     var p = md.GetPropertyDefinition(ph);
                     if (!Named(md.GetString(p.Name))) continue;
                     var acc = p.GetAccessors();
-                    foreach (var ah in new[] { acc.Getter, acc.Setter })
-                        if (!ah.IsNil && Accessor(b, pe, ah) is { } am && InScope(am.Signature.IsStatic, IsPublic(am))) { Invocable(am, "reflected property", sink); matched++; }
+                    // (a property in scope by any accessor is listed with both (MembersOf's PropRecord): GetSetMethod(true) gives a non-public one)
+                    var get = acc.Getter.IsNil ? null : Accessor(b, pe, acc.Getter);
+                    var set = acc.Setter.IsNil ? null : Accessor(b, pe, acc.Setter);
+                    if (!(get != null && InScope(get.Signature.IsStatic, IsPublic(get)) || set != null && InScope(set.Signature.IsStatic, IsPublic(set)))) continue;
+                    if (get != null) { Invocable(get, "reflected property", sink); matched++; }
+                    if (set != null) { Invocable(set, "reflected property", sink); matched++; }
                 }
             }
             if (want(QKind.Event) && b.GetTypeDefinition() is EcmaType ee)
@@ -590,7 +594,8 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
             }
             if (want(QKind.Nested) && b == mt)
                 foreach (var nt in mt.GetNestedTypes())
-                    if (!nt.IsGenericDefinition && Named(nt.GetName())) { sink.Static(new GeneratedNode(GenKind.ReflectionRecord, nt), "reflected nested type"); matched++; }
+                    // (GetNestedType hands out the nested type's Type object: Activator and GetUninitializedObject can be asked for it)
+                    if (!nt.IsGenericDefinition && Named(nt.GetName())) { TypeObject(nt, "reflected nested type", sink); matched++; }
         }
     }
 

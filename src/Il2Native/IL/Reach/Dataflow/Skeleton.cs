@@ -172,7 +172,13 @@ public sealed class Evaluation
                     if (!s.ReplacedCalls.Contains(md)) s.ReplacedCalls.Add(md);
                     if (!one0 && (CallKind)n.Sub != CallKind.Direct && !s.ReplacedSlots.Contains(md)) s.ReplacedSlots.Add(md);
                 }
-                if (f != null && f.Folds(n)) rule = (Rule.Folded, null);
+                if (f != null && f.Folds(n))
+                {
+                    rule = (Rule.Folded, null);
+                    // (a call folded to a type's Type object (Type.GetType of a constant name, GetType() of an exact object): the import makes
+                    // it a typeof, Summary.cs's TypeOf rule)
+                    if (f.Objects.TryGetValue(n.ILOffset, out var fo) && fo is TypeDesc ft && !s.TypeObjects.Contains(ft)) s.TypeObjects.Add(ft);
+                }
                 else if (Importer.IsFormatCall(md) && n.A.Length == md.Signature.Length && n.A[0] is { Op: Opc.LdStr, X: string fmt }
                     && Importer.PlanFormat(md.Context, fmt, new ArraySegment<Node>(n.A, 1, n.A.Length - 1), f != null && n.ILOffset >= 0 && f.FormatArgs.TryGetValue(n.ILOffset, out var known) ? known : null, true) is { } plan)
                     rule = (Rule.Format, plan);

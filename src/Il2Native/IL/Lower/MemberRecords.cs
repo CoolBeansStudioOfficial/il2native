@@ -121,7 +121,6 @@ public sealed partial class IlCompiler
 
     /// <summary>Whether a type's metadata is kept whole by the project's setting.</summary>
     bool KeptWhole(TypeDesc t) { KeptTypes(); return _keptSet!.Contains(t); }
-    bool _attrAll;
 
     /// <summary>How a flow makes the types and methods MakeGenericType and MakeGenericMethod ask for, and finds a type's generic methods: one
     /// wiring, two users: lowering's records (ResolveMemberQueries) and the engine's step at the fixed point (Dependencies.cs FixedPointSteps).</summary>
@@ -551,7 +550,6 @@ public sealed partial class IlCompiler
     TypeMembers MembersOf(TypeDesc t, List<MemberQuery> qs)
     {
         var r = new TypeMembers();
-        _attrAll = KeptWhole(t);
         // (a virtual member a derived one overrides is not listed again: its slot is taken; a hiding non-virtual one is)
         var overriddenMethods = new HashSet<string>(StringComparer.Ordinal);
         var seenProps = new HashSet<string>(StringComparer.Ordinal);
@@ -601,7 +599,7 @@ public sealed partial class IlCompiler
                     var ptype = get != null ? get.Signature.ReturnType : set!.Signature[set.Signature.Length - 1];
                     int pflags = (isStatic ? 1 : 0) | AccessBits((EcmaMethod)(get ?? set!).GetTypicalMethodDefinition()) | (get != null && IsPublic(get) ? 256 : 0) | (set != null && IsPublic(set) ? 512 : 0);
                     Reflectable(ptype); Reflectable(b);
-                    r.Props.Add(new PropRecord(name, ptype, pflags, get, set, b, MetadataTokens.GetToken(ph), MemberAttributes((EcmaModule)et.Module, pd.GetCustomAttributes())));
+                    r.Props.Add(new PropRecord(name, ptype, pflags, get, set, b, MetadataTokens.GetToken(ph), MemberAttributes((EcmaModule)et.Module, pd.GetCustomAttributes(), b)));
                     if (get != null) propMethods.Add(get);
                     if (set != null) propMethods.Add(set);
                 }
@@ -729,7 +727,7 @@ public sealed partial class IlCompiler
         if ((fa & System.Reflection.FieldAttributes.InitOnly) != 0) flags |= 16;
         // (the field's attributes as the metadata has them, in the high half: Meta.FieldAttrs)
         flags |= ((int)fa & 0xFFFF) << 16;
-        return new FieldRecord(f, thunk, flags, MemberAttributes(ef.Module, ef.MetadataReader.GetFieldDefinition(ef.Handle).GetCustomAttributes()));
+        return new FieldRecord(f, thunk, flags, MemberAttributes(ef.Module, ef.MetadataReader.GetFieldDefinition(ef.Handle).GetCustomAttributes(), f.OwningType));
     }
 
     /// <summary>Whether a record's invoke thunk can be called: the invoker that reads it (RuntimeMethodInfo.InternalInvoke, RuntimeConstructorInfo.InternalInvoke,
@@ -757,9 +755,9 @@ public sealed partial class IlCompiler
         {
             if (!_methodThunks.TryGetValue(m, out thunk) && InvokerReached("RuntimeMethodInfo", "InternalInvoke")) { thunk = FunctionFor(ReflectionThunk.ForMethod(m)); thunk.TableRoot = true; _methodThunks[m] = thunk; }
         }
-        ParamAttributes(em, pi);
+        ParamAttributes(em, pi, m.OwningType);
         NotePointerTarget(m);
-        return new MethodRecord(m, m.GetName(), pi, ret, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
+        return new MethodRecord(m, m.GetName(), pi, ret, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes(), m.OwningType));
     }
 
     /// <summary>The types a method's or constructor's record names, in the order MakeMethod and MakeCtor make them reflectable (each gets a type
@@ -807,6 +805,14 @@ public sealed partial class IlCompiler
                 var def = md.GetMethodDefinition(em.Handle);
                 MemberAttributeNeeds(em.Module, m.OwningType, def.GetCustomAttributes(), sink);
                 foreach (var ph in def.GetParameters()) MemberAttributeNeeds(em.Module, m.OwningType, md.GetParameter(ph).GetCustomAttributes(), sink);
+                // (an accessor's property, listed with it: the property's attributes, MembersOf's PropRecord)
+                if ((def.Attributes & System.Reflection.MethodAttributes.SpecialName) != 0 && em.OwningType is EcmaType aet)
+                    foreach (var prh in md.GetTypeDefinition(aet.Handle).GetProperties())
+                    {
+                        var pd = md.GetPropertyDefinition(prh);
+                        var acc = pd.GetAccessors();
+                        if (acc.Getter == em.Handle || acc.Setter == em.Handle) MemberAttributeNeeds(em.Module, m.OwningType, pd.GetCustomAttributes(), sink);
+                    }
                 break;
             }
             case FieldDesc f when f.GetTypicalFieldDefinition() is EcmaField ef:
@@ -832,9 +838,9 @@ public sealed partial class IlCompiler
                 _ctorThunks[c] = thunk;
             }
         }
-        ParamAttributes(em, pi);
+        ParamAttributes(em, pi, c.OwningType);
         NotePointerTarget(c);
-        return new CtorRecord(c, pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes()));
+        return new CtorRecord(c, pi, thunk, MemberAttributes(em.Module, em.MetadataReader.GetMethodDefinition(em.Handle).GetCustomAttributes(), c.OwningType));
     }
 
     /// <summary>The signature a record lists for a method: for a method of a canonical template, the definition's own (its types name the generic parameters T,
@@ -911,14 +917,14 @@ public sealed partial class IlCompiler
     /// <summary>The attributes of a member an attribute query can ask for, with their factories (the rule of a type's:
     /// the type of the attribute, or a base of it, is asked for).</summary>
     /// <summary>The attributes of a method's parameters an attribute query can ask for (ParameterInfo.GetCustomAttributes, IsDefined).</summary>
-    void ParamAttributes(EcmaMethod em, ParamInfo pi)
+    void ParamAttributes(EcmaMethod em, ParamInfo pi, TypeDesc owner)
     {
         var md = em.MetadataReader;
         foreach (var ph in md.GetMethodDefinition(em.Handle).GetParameters())
         {
             var p = md.GetParameter(ph);
             if (p.SequenceNumber < 1 || p.SequenceNumber > pi.Types.Length) continue;
-            var l = MemberAttributes(em.Module, p.GetCustomAttributes());
+            var l = MemberAttributes(em.Module, p.GetCustomAttributes(), owner);
             if (l.Count == 0) continue;
             pi.Attrs ??= new List<(TypeDesc, LowFunction)>[pi.Types.Length];
             pi.Attrs[p.SequenceNumber - 1] = l;
@@ -936,12 +942,12 @@ public sealed partial class IlCompiler
         return DataBlob([.. words.SelectMany(BitConverter.GetBytes)], 4, relocs);
     }
 
-    List<(TypeDesc Type, LowFunction Factory)> MemberAttributes(EcmaModule m, CustomAttributeHandleCollection handles)
+    List<(TypeDesc Type, LowFunction Factory)> MemberAttributes(EcmaModule m, CustomAttributeHandleCollection handles, TypeDesc owner)
     {
         var list = new List<(TypeDesc, LowFunction)>();
         if (handles.Count == 0) return list;
         var md = m.MetadataReader;
-        bool anyType = Facts.AttributeQueryUnknownType || _attrAll;
+        bool anyType = Facts.AttributeQueryUnknownType || KeptWhole(owner);
         foreach (var h in handles)
         {
             var ca = md.GetCustomAttribute(h);

@@ -27,11 +27,11 @@ namespace System
             {
 
                 int size = Il2Native.Runtime.Il2NativeArrays.ElementSize(arr);
-                // (an array of more dimensions has their lengths before its elements)
-                int rank = arr.Rank, from = Il2Native.Runtime.Rt.AddressOf(arr);
-                int made = rank == 1 ? Il2Native.Runtime.Rt.AllocArray(arr.Length, size, id)
-                    : Il2Native.Runtime.Rt.AllocArrayWithHeader(arr.Length, size, id, Il2Native.Runtime.Il2NativeArrays.Data(arr) - from);
-                if (rank != 1) Il2Native.Runtime.Mem.Copy(made + 16, from + 16, 4 * rank);
+                // (an array that is not a vector, a T[*] too, has its lengths, lower bounds and exact id before its elements: all copied)
+                bool vector = Il2Native.Runtime.Il2NativeArrays.IsVector(arr);
+                int from = Il2Native.Runtime.Rt.AddressOf(arr), header = Il2Native.Runtime.Il2NativeArrays.Data(arr) - from;
+                int made = vector ? Il2Native.Runtime.Rt.AllocArray(arr.Length, size, id) : Il2Native.Runtime.Rt.AllocArrayWithHeader(arr.Length, size, id, header);
+                if (!vector) Il2Native.Runtime.Mem.Copy(made + 16, from + 16, header - 16);
                 var copy = Il2Native.Runtime.Rt.Take<Array>(made);
                 Il2Native.Runtime.Il2NativeArrays.CopyElements(arr, 0, copy, 0, arr.Length, size);
                 return copy;

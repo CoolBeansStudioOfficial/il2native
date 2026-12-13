@@ -240,6 +240,7 @@ public sealed partial class IlCompiler
                 }
                 if (LiveCounter != null) RuntimeHelper(sink, LiveCounter, "il2native_live");
                 if (Ir.Constants.MemStats) Helper(sink, "Il2Native.Runtime", "Rt", "MemStatsReport", "il2native_memstats");
+                if (DropStats) Helper(sink, "Il2Native.Runtime", "Rt", "DropStatsReport", "il2native_dropstats");
                 if (DataflowCheck is "1" or "trap" && FailFastMethod() is { } ff) RuntimeHelper(sink, ff, "the no-receiver trap's report");
                 // (the exports lowering wraps, IlCompiler.cs LowerPhase: AllExports, Packages.cs, which adds the event loop's host exports of a
                 // single-threaded build to the export modules' that the engine roots; called from outside, with arguments of their own)
@@ -320,6 +321,8 @@ public sealed partial class IlCompiler
                     if ((em.IsPInvoke || em.IsInternalCall) && NativeMethod(m) is { } server) RuntimeHelper(sink, server, "native server");
                     // (an internal call no runtime method serves, or a member that needs a missing capability: it throws PlatformNotSupportedException, FunctionFor)
                     else if (ThrowsNotSupported(em)) Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported", "a member .NET's platform lacks");
+                    // (a delegate's BeginInvoke and EndInvoke: the function throws PlatformNotSupportedException, LowerJob)
+                    if (DelegateAsyncInvoke(m)) Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported", "a delegate's BeginInvoke or EndInvoke");
                     // (an async state machine's catch or filter takes Rt.OnAsyncCatch (FunctionLowering.cs OnAsyncCatchFn, DebugInfo.cs): the
                     // handlers lowering gives a try's catches and filters, not its finally or fault blocks)
                     if (IsAsyncStateMachineMethod(m) && Internal.IL.EcmaMethodIL.Create(em) is { } ail
@@ -396,6 +399,9 @@ public sealed partial class IlCompiler
     }
 
     internal const string PlanGroups = "plan: groups", PlanKeepers = "plan: keepers";
+
+    /// <summary>IL2NATIVE_DROP_STATS=1: the module exports il2native_dropstats (GenerateLate), which calls Rt.DropStatsReport; the scan declares it.</summary>
+    internal static bool DropStats => Environment.GetEnvironmentVariable("IL2NATIVE_DROP_STATS") == "1";
     static readonly string[] s_arenaHelpers = ["ArenaRetain", "ArenaRelease", "AllocObjectArena", "FreeObjectArena", "ArenaVisit", "ArenaVisitElement",
         "ArenaArrayCopy", "ArenaArrayClear", "ArenaLink", "ArenaUnlink", "ArenaLinkAt", "ArenaUnlinkAt", "ArenaPin", "ArenaPinElements", "ArenaLinkFresh",
         "ArenaUnlinkFresh", "ArenaMove", "ArenaLinkDependent", "ArenaUnlinkDependent", "ArenaRetainSlow", "ArenaReleaseSlow", "LinkSite"];
@@ -447,8 +453,6 @@ public sealed partial class IlCompiler
 
     /// <summary>The entry of the program the engine reaches (its host's), for the main export's needs.</summary>
     MethodDesc? _flowEntry;
-    /// <summary>This compiler is the dataflow engine's host (its imports are the engine's): LoweredInline's narrower rule.</summary>
-    bool _flowHost;
 
     static void Unknown(MethodDesc m, IDepSink sink)
     {
@@ -461,6 +465,10 @@ public sealed partial class IlCompiler
     /// <summary>A method without IL that lowering lowers as a throw of PlatformNotSupportedException: an internal call (one the natives table
     /// does not serve) or a member that needs a capability the module lacks. One rule, two users: FunctionFor and LoweringNeeds.</summary>
     internal static bool ThrowsNotSupported(EcmaMethod? typical) => typical is { IsInternalCall: true } || typical?.HasCustomAttribute("Il2Native.Runtime", "MissingCapabilityAttribute") == true;
+
+    /// <summary>A delegate's BeginInvoke or EndInvoke: the runtime's, and its function throws PlatformNotSupportedException as .NET's does
+    /// (LowerJobs.cs LowerJob, and the scan's declaration of the helper).</summary>
+    internal static bool DelegateAsyncInvoke(MethodDesc m) => m.OwningType.IsDelegate && m.GetName() is "BeginInvoke" or "EndInvoke";
 
     void Helper(IDepSink sink, string ns, string type, string name, string why)
     {
@@ -653,7 +661,6 @@ public sealed partial class IlCompiler
         x._pluginAnalysis = _pluginAnalysis;
         x.DataflowCheck = DataflowCheck;
         x._flowEntry = entry;
-        x._flowHost = true;
         IDataflowHost h = x;
         var roots = new List<MethodDesc>();
         var rootSet = new HashSet<MethodDesc>();

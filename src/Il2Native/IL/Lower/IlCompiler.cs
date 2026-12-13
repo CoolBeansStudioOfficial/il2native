@@ -1546,7 +1546,7 @@ public sealed partial class IlCompiler
             new LowBuilder(mf).Call(FunctionFor(memstats));
         }
         // IL2NATIVE_DROP_STATS=1: the check at the drop's totals, which the host prints at the end (Runtime.cs, DropStatsReport)
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_DROP_STATS") == "1" && TryCoreMethod("Il2Native.Runtime", "Rt", "DropStatsReport") is { } dropstats)
+        if (DropStats && TryCoreMethod("Il2Native.Runtime", "Rt", "DropStatsReport") is { } dropstats)
         {
             var df = Module.AddFunction("il2native_dropstats", new LowSig([], []));
             df.Exports.Add("il2native_dropstats");
@@ -1607,8 +1607,11 @@ public sealed partial class IlCompiler
             // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs;
             // the DispatchCasesHook may give the cases instead: identical implementations merged, universal adapters)
             var candidates = new List<(TypeDesc type, MethodDesc impl)>();
-            foreach (var p in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Select(x => (x, impl: Implementation(x, slot))).Concat(TemplateDispatch(slot).Where(p => p.MethodArgs == null).Select(p => (x: p.Template, impl: Implementation(p.Template, p.Slot)))).Where(p => p.impl != null))
-                candidates.Add((p.x, p.impl!));
+            // (loops, the LINQ budget: LinqChecks)
+            foreach (var x in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count))
+                if (Implementation(x, slot) is { } ximpl) candidates.Add((x, ximpl));
+            foreach (var p in TemplateDispatch(slot))
+                if (p.MethodArgs == null && Implementation(p.Template, p.Slot) is { } timpl) candidates.Add((p.Template, timpl));
             IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>? hooked = null;
             DispatchCasesHook(slot, candidates, ref hooked);
             var cases = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
@@ -1621,10 +1624,18 @@ public sealed partial class IlCompiler
                         e.Call(fn);
                         e.Return();
                     }));
-            else foreach (var g in candidates.GroupBy(p => p.impl))
+            else
             {
-                var impl = g.Key;
-                cases.Add((g.Select(p => Final(p.type)).ToList(), () =>
+                // (the implementations in the order first met, each with its types' ids)
+                var byImpl = new Dictionary<MethodDesc, List<int>>();
+                var impls = new List<MethodDesc>();
+                foreach (var (ct, ci) in candidates)
+                {
+                    if (!byImpl.TryGetValue(ci, out var ids)) { byImpl[ci] = ids = []; impls.Add(ci); }
+                    ids.Add(Final(ct));
+                }
+                foreach (var impl in impls)
+                cases.Add((byImpl[impl], () =>
                 {
                     // (a struct's method on its box: this is the value, after the header)
                     for (int i = 0; i < f.Sig.Params.Length; i++) { e.Get(i); if (i == 0 && impl.OwningType.IsValueType) { e.I32(IlContext.ObjectHeader); e.Op(LOp.I32Add); } }
@@ -1645,9 +1656,9 @@ public sealed partial class IlCompiler
             }
             EmitIdSwitch(e, tid, cases, s_idSwitchTrace ? "dispatch " + slot : null);
             // (a generic virtual method on a template's object: the canonical instantiation, told the arguments by the context record before the call)
-            foreach (var (tmpl, cslot, margs) in TemplateDispatch(slot).Where(p => p.MethodArgs != null))
+            foreach (var (tmpl, cslot, margs) in TemplateDispatch(slot))
             {
-                if (Implementation(tmpl, cslot) is not { } gimpl) continue;
+                if (margs == null || Implementation(tmpl, cslot) is not { } gimpl) continue;
                 EmitIdTest(e, tid, [Final(tmpl)]);
                 e.If();
                 EmitMethodContext(e, margs!);
@@ -1657,7 +1668,12 @@ public sealed partial class IlCompiler
                 e.End();
             }
             // (a receiver that implements IDynamicInterfaceCastable and no more of the interface: DynamicCasts.cs)
-            if (_dynamicCasts) EmitDynamicDispatch(e, f, slot, tid, DynamicTypes().Select(Final).ToList(), Final);
+            if (_dynamicCasts)
+            {
+                var dynIds = new List<int>();
+                foreach (var dt in DynamicTypes()) dynIds.Add(Final(dt));
+                EmitDynamicDispatch(e, f, slot, tid, dynIds, Final);
+            }
             // (IL2NATIVE_IL_TRACE_DISPATCH=1: the type id no case had, the object's count and address, before the trap)
             if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_TRACE_DISPATCH") == "1") { e.Get(tid); e.Get(0); e.Load(LOp.I32Load); e.Get(0); e.Call(TraceImport); }
             // (with shared canonical code about, a receiver no case has is a type of a call shared code makes that the program has no dispatch for: a clear exception, not a trap)
@@ -1672,7 +1688,9 @@ public sealed partial class IlCompiler
         foreach (var (f, slot, tested) in _guardFallbacks.Values)
         {
             var e = new LowBuilder(f);
-            bool reachable = RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count).Any(x => !tested.Contains(x) && Implementation(x, slot) != null);
+            bool reachable = false;
+            foreach (var x in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count))
+                if (!tested.Contains(x) && Implementation(x, slot) != null) { reachable = true; break; }
             if (reachable) { for (int i = 0; i < f.Sig.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
             else { e.Get(0); e.Call(Rt.NonNull); e.Drop(); e.Unreachable(); }
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Sig.Params)}] results [{string.Join(",", f.Sig.Results)}] body {f.Body?.ValueCount} reachable {reachable}");
@@ -1681,22 +1699,31 @@ public sealed partial class IlCompiler
         foreach (var (_, (f, slots)) in _overridden)
         {
             var e = new LowBuilder(f);
-            var ids = RelatedConstructed(slots[0].OwningType, 0, _constructedOrder.Count).Where(x => slots.Any(s => Implementation(x, s) is { } impl && impl != s)).Select(Final).ToList();
+            var ids = new List<int>();
+            foreach (var x in RelatedConstructed(slots[0].OwningType, 0, _constructedOrder.Count))
+                foreach (var s in slots)
+                    if (Implementation(x, s) is { } impl && impl != s) { ids.Add(Final(x)); break; }
             if (ids.Count == 0) { e.I32(0); continue; }
             int tid = e.AddLocal(VK.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(LOp.I32Load, 4); e.Set(tid);
             EmitIdTest(e, tid, ids);
         }
         // type tests: the constructed types that cast to the target (an unbox test: the boxes of the same element type)
-        foreach (var (t, f, unbox) in _isinst.Select(p => (p.Key, p.Value, false)).Concat(_unboxTest.Select(p => (p.Key, p.Value, true))).ToList())
+        var typeTests = new List<(TypeDesc, LowFunction, bool)>();
+        foreach (var p in _isinst) typeTests.Add((p.Key, p.Value, false));
+        foreach (var p in _unboxTest) typeTests.Add((p.Key, p.Value, true));
+        foreach (var (t, f, unbox) in typeTests)
         {
             var e = new LowBuilder(f);
-            var ids = (unbox ? _constructedOrder.Where(x => x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) : RelatedConstructed(t, 0, _constructedOrder.Count).Where(x => x.CanCastTo(t))).Select(Final).ToList();
+            var ids = new List<int>();
+            if (unbox) { foreach (var x in _constructedOrder) if (x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) ids.Add(Final(x)); }
+            else foreach (var x in RelatedConstructed(t, 0, _constructedOrder.Count)) if (x.CanCastTo(t)) ids.Add(Final(x));
             e.Get(0); e.Op(LOp.I32Eqz); e.If(); e.I32(0); e.Return(); e.End();
             // (the objects of a canonical template are the instance they hold the id of: the test is DynTypes.IsInstance's, the template's own test aside)
             if (!unbox && (CanonTemplates.Count > 0 || _canonArrayType != null))
             {
-                var tmplIds = CanonTemplates.Where(x => _typeIds.ContainsKey(x)).Select(Final).ToList();
+                var tmplIds = new List<int>();
+                foreach (var x in CanonTemplates) if (_typeIds.ContainsKey(x)) tmplIds.Add(Final(x));
                 foreach (var (cat, _) in CanonArrayTemplates()) tmplIds.Add(Final(cat));
                 int th = e.AddLocal(VK.I32);
                 e.Get(0); e.Load(LOp.I32Load, 4); e.Set(th);
@@ -1704,7 +1731,7 @@ public sealed partial class IlCompiler
                 IsUniversalTemplateHook(t, ref univ);
                 if (!IlContext.IsCanonTemplate(t) && !univ)
                 {
-                    ids = ids.Where(x => !tmplIds.Contains(x)).ToList();
+                    ids.RemoveAll(x => tmplIds.Contains(x));
                     EmitIdTest(e, th, tmplIds); e.If();
                     e.Get(0); e.I32(Final(t)); e.Call(_dynIsInst!); e.If(VK.I32); e.Get(0); e.Else(); e.I32(0); e.End(); e.Return();
                     e.End();
@@ -1718,7 +1745,9 @@ public sealed partial class IlCompiler
             if (dynamic)
             {
                 if (ids.Count > 0) { EmitIdTest(e, tid, ids); e.If(); e.Get(0); e.Return(); e.End(); }
-                EmitIdTest(e, tid, DynamicTypes().Select(Final));
+                var dynIds = new List<int>();
+                foreach (var dt in DynamicTypes()) dynIds.Add(Final(dt));
+                EmitIdTest(e, tid, dynIds);
                 e.If(VK.I32); e.Get(0); e.I32(Final(t)); e.I32(0); e.Call(_dynamicHelper!); e.If(VK.I32); e.Get(0); e.Else(); e.I32(0); e.End(); e.Else(); e.I32(0); e.End();
                 continue;
             }
@@ -1781,7 +1810,9 @@ public sealed partial class IlCompiler
                 if (IsLeafDestroy(x)) e.Return(); else EmitDestroyLeave(e);
             }
             bool UniversalDestroy(TypeDesc x) { bool d = false; UniversalDestroyHook(e, x, ref d); return d; }
-            EmitDestroySwitch(e, tid, _constructedOrder.Select(x => (Final(x), IsLeafDestroy(x), (Action)(() => Case(x)))).ToList(), _types.Count + 2);
+            var destroyCases = new List<(int, bool, Action)>(_constructedOrder.Count);
+            foreach (var x in _constructedOrder) destroyCases.Add((Final(x), IsLeafDestroy(x), () => Case(x)));
+            EmitDestroySwitch(e, tid, destroyCases, _types.Count + 2);
             e.Call(_destroyDone!); // (no case: as one)
         }
         // retain_contents: each constructed type's references counted (an object copied whole: MemberwiseClone)
@@ -1871,7 +1902,8 @@ public sealed partial class IlCompiler
     /// <summary>tid is one of the ids: ranges of consecutive ids, each one unsigned comparison.</summary>
     static void EmitIdTest(LowBuilder e, int tid, IEnumerable<int> idsIn)
     {
-        var ids = idsIn.Distinct().OrderBy(x => x).ToList();
+        var idSet = new SortedSet<int>(idsIn);
+        var ids = new List<int>(idSet);
         bool first = true;
         for (int i = 0; i < ids.Count;)
         {

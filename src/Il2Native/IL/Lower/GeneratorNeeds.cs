@@ -431,6 +431,12 @@ public sealed partial class IlCompiler
             AttributeValueNeeds(valueType, value, null, sink);
             return;
         }
+        // (a Type value: the type made reflectable, its record's Type object made by Type.FromId, Assemblies.cs AttributeValue)
+        if (pt is MetadataType tt && tt.GetName() == "Type" && tt.GetNamespace() == "System" && value is TypeDesc td)
+        {
+            if (!td.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) sink.Static(RecordNode(td), "an attribute value's Type");
+            return;
+        }
         if (pt is ArrayType { IsSzArray: true } sz && !(sz.ElementType.IsValueType && !sz.ElementType.IsPrimitive && !sz.ElementType.IsEnum) && !sz.ElementType.IsPointer
             && value is System.Collections.Immutable.ImmutableArray<CustomAttributeTypedArgument<TypeDesc>> items)
         {

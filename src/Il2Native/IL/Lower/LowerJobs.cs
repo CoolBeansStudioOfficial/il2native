@@ -649,7 +649,7 @@ public sealed partial class IlCompiler
         if (u.Il == null)
         {
             // (a delegate's BeginInvoke and EndInvoke are the runtime's, and .NET's throw PlatformNotSupportedException)
-            if (m.OwningType.IsDelegate && m.Name.ToString() is "BeginInvoke" or "EndInvoke")
+            if (DelegateAsyncInvoke(m))
             {
                 var pe = new LowBuilder(f);
                 pe.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ThrowHelpers", "PlatformNotSupported")));
