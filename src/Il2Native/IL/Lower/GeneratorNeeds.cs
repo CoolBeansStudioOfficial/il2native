@@ -504,6 +504,11 @@ public sealed partial class IlCompiler
             // (AttributeFactory calls Meta.AttributeSetter with the property's name before the setter)
             if (HelperMethod("Il2Native.Runtime", "Meta", "AttributeSetter") is { } attributeSetter) RuntimeHelper(sink, attributeSetter, "an attribute's setter helper");
         }
+        // (an argument naming a type for an annotated parameter, field or property: what the annotation keeps of it, as lowering's records keep it
+        // (Assemblies.cs AttributeArgumentTypes, MemberRecords.cs ResolveMemberQueries); a type named by a string is reflectable)
+        if (at is DefType adt)
+            AttributeArgumentTypes(m, ctor, adt, v, named => sink.Static(RecordNode(named), "an attribute argument's type name"),
+                (t, mask) => FlowSolver.DamQueries(t, mask, q => QueryNeeds(q, "an annotated attribute argument's type", sink)));
         sink.Static(new ConstructedNode(at), "an attribute's type");
         sink.Static(RecordNode(at), "an attribute's type");
         for (TypeDesc? b = at; b != null && !b.IsObject; b = b.BaseType) sink.Static(new ConstructedNode(b.MakeArrayType()), "an attribute's array");

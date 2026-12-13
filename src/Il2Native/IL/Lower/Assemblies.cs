@@ -496,6 +496,12 @@ public sealed partial class IlCompiler
     /// keep it for a custom attribute's arguments: `[TypeConverter(typeof(ComponentConverter))]` keeps ComponentConverter's
     /// public constructors, which TypeDescriptor.GetConverter finds by GetConstructor(Type[]).</summary>
     void AnnotatedAttributeArguments(EcmaModule m, MethodDesc ctor, DefType at, CustomAttributeValue<TypeDesc> v)
+        => AttributeArgumentTypes(m, ctor, at, v, named => { Reflectable(named); NoteTypeOf(named); }, (t, mask) => _attributeArgumentTypes.Add((t, mask)));
+
+    /// <summary>The types an attribute's arguments name for an annotated parameter, field or property (AnnotatedAttributeArguments): each
+    /// with its mask (<paramref name="annotated"/>), and a type named by a string first (<paramref name="byName"/>: a Type object, as
+    /// Type.GetType("name")'s). One rule, two users: lowering's factory and the scan's kept attribute (GeneratorNeeds.cs AttributeNeeds).</summary>
+    internal static void AttributeArgumentTypes(EcmaModule m, MethodDesc ctor, DefType at, CustomAttributeValue<TypeDesc> v, Action<TypeDesc> byName, Action<TypeDesc, int> annotated)
     {
         void Arg(object? value, int mask)
         {
@@ -506,10 +512,10 @@ public sealed partial class IlCompiler
                 try { named = m.GetTypeByCustomAttributeTypeName(name); }
                 catch (Exception ex) when (ex is BadImageFormatException or TypeSystemException) { named = null; }
                 // (a name Type.GetType finds at run time, as Type.GetType("name")'s are)
-                if (named != null) { Reflectable(named); NoteTypeOf(named); }
+                if (named != null) byName(named);
             }
             if (named == null || named.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) return;
-            _attributeArgumentTypes.Add((named, mask));
+            annotated(named, mask);
         }
         for (int i = 0; i < v.FixedArguments.Length; i++)
             Arg(v.FixedArguments[i].Value, Il2Native.IL.Reach.FlowSolver.Annotation(new Il2Native.IL.Reach.FlowLoc(ctor, i + 1)));
