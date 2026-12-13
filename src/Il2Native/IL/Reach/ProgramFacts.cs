@@ -443,7 +443,12 @@ public sealed class ProgramFacts : ISccpOracle
     /// the Type object of a type whose name is plain (not generic, not an array, a pointer or a by-ref: the namespace,
     /// the containing types joined with '+', the name, as .NET's RuntimeType gives them) are its text. Both calls have
     /// no effect and the receiver is known not null, so they go (Sccp.Facts' Objects).</summary>
-    static bool IsObjectGetType(MethodDesc m) => m.GetName() == "GetType" && m.Signature.Length == 0 && !m.Signature.IsStatic && m.OwningType.IsObject;
+    // (and CoreLib's Exception.GetType, `new Type GetType() => base.GetType()`: its value without its callee's return, so that the
+    // first evaluation of Exception.GetClassName already devirtualizes GetType().ToString() and the type-name idiom takes it;
+    // from a Top return the GetType call was met first, and a mark stays: Type.FromId and RuntimeType with its tables were live
+    // in every program with an exception's default message)
+    static bool IsObjectGetType(MethodDesc m) => m.GetName() == "GetType" && m.Signature.Length == 0 && !m.Signature.IsStatic
+        && (m.OwningType.IsObject || m.OwningType is MetadataType et && et.GetNamespace() == "System" && et.GetName() == "Exception" && et.Module == et.Context.SystemModule);
 
     static Val? TypeObjectCall(MethodDesc m, Val[] args)
     {

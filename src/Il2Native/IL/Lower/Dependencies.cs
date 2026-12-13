@@ -551,7 +551,7 @@ public sealed partial class IlCompiler
                 {
                     case Il2Native.IL.Ir.Opc.LdElem or Il2Native.IL.Ir.Opc.LdElemA or Il2Native.IL.Ir.Opc.StElem:
                         H("Il2Native.Runtime", "ThrowHelpers", "IndexOutOfRange", "rt.elem_addr");
-                        if (n.Op == Il2Native.IL.Ir.Opc.StElem && n.A.Length > 2 && n.A[2].Kind == Il2Native.IL.Ir.VK.Ref) H("Il2Native.Runtime", "Rt", "StoreCheck", "stelem.ref");
+                        if (FunctionLowering.StoreChecked(n)) H("Il2Native.Runtime", "Rt", "StoreCheck", "stelem.ref");
                         if (n.Op == Il2Native.IL.Ir.Opc.LdElemA) H("System", "ThrowHelper", "ThrowArrayTypeMismatchException", "ldelema");
                         break;
                     // (a floating remainder is C#'s fmod: FunctionLowering.Binary calls Rt.FMod for IsFloatRem nodes)
@@ -582,6 +582,10 @@ public sealed partial class IlCompiler
                         break;
                     case Il2Native.IL.Ir.Opc.TypeOf:
                         H("System", "Type", "FromId", "typeof");
+                        break;
+                    // (a multi-dimensional array's Set of a reference: its covariance check, MdArrays.cs MdArrayMethod)
+                    case Il2Native.IL.Ir.Opc.Call when n.X is MethodDesc { OwningType: ArrayType { IsSzArray: false } mat } msm && msm.GetName() == "Set" && !mat.ElementType.IsValueType:
+                        H("Il2Native.Runtime", "Rt", "StoreCheck", "a multi-dimensional array's Set");
                         break;
                     // (object.GetType() is an intrinsic: Runtime2 lowers it as Type.FromId of the object's type id, a helper call no seen
                     // call gives; undeclared, the first lowering lowered FromId and RuntimeType's names outside the fixed point, with no

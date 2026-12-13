@@ -16,6 +16,11 @@ namespace Il2Native.IL.Lower;
 sealed partial class FunctionLowering
 {
     readonly IlCompiler C;
+    /// <summary>Whether a stelem of a reference is checked for covariance (Rt.StoreCheck): not a null, nor a value of the array's own
+    /// sealed element type. The scan's declaration of Rt.StoreCheck reads the same test (Dependencies.cs).</summary>
+    internal static bool StoreChecked(Node n) => n.Op == Opc.StElem && n.Ovf && n.A.Length > 2 && n.A[2].Kind == VK.Ref && n.A[2].Op != Opc.LdNull
+        && !(n.A[0].Type is ArrayType { ElementType: var se } && (se.IsValueType || se is MetadataType { IsSealed: true } && !se.IsInterface && n.A[2].Type == se));
+
     /// <summary>Array accesses whose index is proven in range of an array that is not null (Ir/BoundsFacts.cs): lowered
     /// without the call that checks them.</summary>
     readonly HashSet<Node> _inBounds;
@@ -1039,8 +1044,7 @@ sealed partial class FunctionLowering
                 // covariance check (ArrayTypeMismatchException), unless the value is null, or the array's element type
                 // is sealed and the value is of that type (an object stored into a string[] reached through an object[]
                 // local is checked: the array's exact type does not say what the value is)
-                if (n.Ovf && n.A[2].Kind == VK.Ref && n.A[2].Op != Opc.LdNull
-                    && !(n.A[0].Type is ArrayType { ElementType: var se } && (se.IsValueType || se is MetadataType { IsSealed: true } && !se.IsInterface && n.A[2].Type == se)))
+                if (StoreChecked(n))
                 {
                     Get(n.A[0]); Get(n.A[2]); E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "Rt", "StoreCheck")));
                 }

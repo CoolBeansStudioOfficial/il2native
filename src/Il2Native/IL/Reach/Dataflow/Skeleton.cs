@@ -143,11 +143,24 @@ public sealed class Evaluation
         // ---- pass 1: each call's rule, and the meets, the sites and the slot uses (needed whether or not the lists are shared)
         Dictionary<Node, (Rule Rule, object? X)>? rules = null;
         var items = sk.Items;
+        // (the GetType() calls the type-name idiom takes with the ToString after them: the specialised import removes them
+        // (TypeNameIdiom.Apply), so they are no meets: met, Exception.GetType's object.GetType declared Type.FromId and
+        // RuntimeType with its tables in every program whose exceptions have a default message)
+        HashSet<Node>? takenGets = null;
+        if (f != null && !pf.NoIdioms)
+            for (int k = 0; k < items.Length; k++)
+            {
+                ref readonly var it = ref items[k];
+                if (it.Kind == RK.Slot && sccp.Executable(it.Block) && it.Node is { Op: Opc.Call, ILOffset: >= 0 } tn && f.Devirt.TryGetValue(tn.ILOffset, out var tdv)
+                    && Il2Native.IL.Lower.TypeNameIdiom.HelperFor(raw, tn, tdv) != null)
+                    (takenGets ??= []).Add(tn.A[0]);
+            }
         for (int k = 0; k < items.Length; k++)
         {
             ref readonly var it = ref items[k];
             if (it.Kind is not (RK.Meet or RK.Slot or RK.VirtFtn) || !sccp.Executable(it.Block)) continue;
             var n = it.Node;
+            if (takenGets != null && takenGets.Contains(n)) { (rules ??= new())[n] = (Rule.Folded, null); continue; }
             if (it.Kind == RK.VirtFtn) { ev.SlotUses.Add((MethodDesc)it.X!); continue; }
             (Rule Rule, object? X)? rule = null;
             if (n.Op == Opc.Call && n.X is MethodDesc md)
