@@ -690,6 +690,32 @@ is opened a second time only to be specialised for its own lowering.
     the owners' `Gate` (`KeyTable` ids and `SetPool` sets interned in ask order, `ProgramBorrows`, `SiteTokens`, the query flows,
     `Inline.s_protos`). The plan for the last: prototypes made before the jobs, callees first, with no callee of the same call-graph
     component inlined into a prototype; key ids above the frozen count local to the job; a set pool per worker.
+- **As written, part four (code-first, build only; not yet tested).** The compiler's side of a job writes no shared table: every maker
+  on its path is converted (the inventory in `Lower/LowerJobs.cs` gives each row's treatment). The jobs still run one at a time, because
+  the solution's memos remain (below).
+  - One helper for a function made per key on first ask: `JobFn(table, kind, key, name, signature, make)`, a stand-in per (kind, key) in a
+    job whose real function the join makes once per key in the first asker's (job, ask) order: the linked struct, move and clear structs,
+    locked structs, the move-take wrapper, md-array constructors, a type's static init and a preinitialized type's count init. The
+    parameterless getters (`StandFn`: arena link/unlink at and `LateFn`'s, release live, the runtime and place locks, bulk, load retain,
+    store ref, cctor enter/exit, check live, loop safe point, the universal locked/linked/id-answer functions) and the blobs and globals
+    (`Stand`: universal info and implements tables, its context globals, the canonical info table, `RdExpression`, attribute data, frame
+    methods, throw sites) likewise. Numbers given on first ask are `StandInt` in a marked constant (`I32Stand`): link sites, throw-site
+    notes, a dictionary's slots (the slot's load reads it as an address in a job); a dictionary layout is a stand-in layout and blob.
+  - `Later` (read only after the jobs): `NoteTypeOf`, `NoteToken`, `IlLiteral`'s set, `RtEntry` (its address read after the layout),
+    `Boxed`'s plans, the cctor types, the TLS blocks and thread statics (the address reads the index by key after the layout), the canonical
+    struct arrays, `NoteInstDeclared`, `NoteDynThreadStatics`, `RequestUniversalArena`, the escape's test notes, and in `PlanMethod` an
+    inlined callee's `Facts.Merge` and direct callees.
+  - Made in `PreCreate`: the group facts, `CanonActive` (so `CanonKnown` is fixed), the state functions; the compile-time static
+    constructors (`PreinitAll`: every type the engine asked of and every live constructor's owner, in key order; after `PreCreate` a type
+    not run is lazy).
+  - The solver's unit: a job reads its own (`Peek`) and lowers the held body object itself (`JobBody`); `Take` and the body's release are at
+    the join. The inliner's prototypes are made before the jobs (`Inline.MakeProtos`: every method of the call graph with a caller,
+    components callees first, a prototype inlining no callee of its own component), then read only. The set pool is a worker's own while
+    the jobs run (`WorkerPools`; sets are equal by content). Counters: `Interlocked` or under a lock.
+  - Left before `Work.Each`: the solution's memos a plan reads and fills behind the owners' `Gate` in the job's order of asks: `KeyTable`
+    ids interned after the solve, `ProgramBorrows`, the site tokens' store, the owners' query and asked flows (a held body's flow made on
+    first ask from a body its own job changes in place), and the lazy memos that read another method's `HeldBody` (`TypeSets`,
+    `SiteTokens`, `CloneTokens`).
 
 **ME-C.2 The low passes and the back end.**
 - First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps

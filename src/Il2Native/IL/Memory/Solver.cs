@@ -250,7 +250,13 @@ public sealed partial class ProgramSolution
     public IdTable<TypeDesc> Types { get { EnsureIds(); return _types; } }
     public readonly KeyTable Keys = new();
     public readonly SiteTable Sites = new();
-    public readonly SetPool Pool = new();
+    readonly SetPool _pool = new();
+    SetPool?[]? _workerPools;
+    /// <summary>The solution's set pool. While the lowering jobs run (WorkerPools), a pool worker's own (Work.WorkerIndex): a pool is not
+    /// thread-safe, and the sets are equal by content (IdSet.Equals, GetHashCode), so which pool interned a set changes no answer.</summary>
+    public SetPool Pool => _workerPools is { } wp && Il2Native.IL.Ir.Work.WorkerIndex is var w and >= 0 && w < wp.Length ? wp[w] ??= new SetPool() : _pool;
+    /// <summary>The lowering jobs start (true: a pool per worker, made on first use) or end (false: the workers' pools let go).</summary>
+    internal void WorkerPools(bool on) => _workerPools = on ? new SetPool?[Il2Native.IL.Ir.Work.PoolSize] : null;
     readonly List<MethodDesc> _arrival = [];
     readonly Dictionary<MethodDesc, MethodSummary> _summaries = new();
     readonly List<TypeDesc> _constructed = [];

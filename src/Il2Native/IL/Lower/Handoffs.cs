@@ -112,6 +112,8 @@ public sealed partial class IlCompiler
     internal LowFunction MoveTakeWrapper(LowFunction f, ArrayType at, int ss, int si, int ds, int di, int ls)
     {
         if (_moveTake.TryGetValue((f, at), out var w)) return w;
+        // (in a job: a stand-in, made at the join for the real callee)
+        if (InJob) return JobFn(_moveTake, "move take", (f, (TypeDesc)at), "rt.move_take " + at + " " + f.Name, f.Sig, () => MoveTakeWrapper(R(f), at, ss, si, ds, di, ls));
         w = Module.AddFunction("rt.move_take " + at + " " + f.Name, f.Sig);
         _moveTake[(f, at)] = w;
         var e = new LowBuilder(w);

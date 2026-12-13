@@ -42,6 +42,12 @@ public sealed partial class IlCompiler
     {
         if (_mdCtors.TryGetValue((at, nArgs, shared), out var f)) return f;
         Constructed(at);
+        if (InJob)
+        {
+            var sig = new VK[nArgs + (shared ? 1 : 0)];
+            Array.Fill(sig, VK.I32);
+            return JobFn(_mdCtors, "md ctor", (at, nArgs, shared), (shared ? "rt.md_new_shared " : "rt.md_new ") + at + (nArgs == 2 * at.Rank ? " bounds" : ""), new LowSig(sig, [VK.I32]), () => MdArrayCtor(at, nArgs, shared)); // (at the join)
+        }
         int rank = at.Rank;
         bool bounds = nArgs == 2 * rank;
         if (!bounds && nArgs != rank) throw new NotSupportedException($"a constructor of {at} with {nArgs} arguments");

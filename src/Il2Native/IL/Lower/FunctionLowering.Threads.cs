@@ -73,7 +73,10 @@ sealed partial class FunctionLowering
         // (for the tests: a count of a value that can only be an immortal instance, which CountRetain and the plan should have left out;
         // asked of the type sets here, not of the plan's mark, so a count path that misses the gate shows)
         if (C.KeepEscape && C.Solution is { } isol && v.Kind == VK.Ref && isol.ExactTypes(_body.Method, v) is { } ets && ets.Any() && ets.All(isol.IsImmortalInstanceType))
-            isol.ThreadEscape.NoteImmortalCount(_body.Method);
+        {
+            var m = _body.Method;
+            C.Later(() => isol.ThreadEscape.NoteImmortalCount(m)); // (the tests' notes: at the join)
+        }
         // (the functions are asked for only when used: asking makes them)
         if (!IlCompiler.ThreadBuild) return retain ? C.Rt.Retain : C.Rt.Release;
         // (the part protocol's own code: every count in it is of a local pair, InPartProtocol)
@@ -100,10 +103,10 @@ sealed partial class FunctionLowering
     LowFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
     LowFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
     /// <summary>For the tests (KeepEscape): a field's slot reached on the shared or the plain path (Memory/Threads.cs FieldSlotShared).</summary>
-    bool NoteFieldSlot(FieldDesc? f, bool shared) { if (f != null && C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NoteFieldSlot(f, shared); return shared; }
+    bool NoteFieldSlot(FieldDesc? f, bool shared) { if (f != null && C.KeepEscape && C.Solution is { } sol) C.Later(() => sol.ThreadEscape.NoteFieldSlot(f, shared)); return shared; }
 
     /// <summary>The method has a plain count, for the tests (KeepEscape: ThreadEscape.PlainCountIn, "// atomic-counts:").</summary>
-    void NotePlainCount() { if (C.KeepEscape && C.Solution is { } sol) sol.ThreadEscape.NotePlainCount(_body.Method); }
+    void NotePlainCount() { if (C.KeepEscape && C.Solution is { } sol) { var m = _body.Method; C.Later(() => sol.ThreadEscape.NotePlainCount(m)); } } // (at the join)
 
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
     /// object's field or element another thread may reach, a static a worker touches, or a place known only by its

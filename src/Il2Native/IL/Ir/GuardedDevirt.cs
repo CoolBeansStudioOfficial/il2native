@@ -56,8 +56,8 @@ static class GuardedDevirt
                 var join = Rewrite(body, sol, b, k, kb, targets);
                 if (inLoop.Contains(b)) inLoop.Add(join);
                 done++;
-                Sites++;
-                if (kb >= 0) Merged++;
+                System.Threading.Interlocked.Increment(ref Sites); // (statistics: sums, whatever the order)
+                if (kb >= 0) System.Threading.Interlocked.Increment(ref Merged);
                 if (s_trace) Console.Error.WriteLine($"guarded devirt: {body.Method}: {n.X}{(kb >= 0 ? " and a second call on the same receiver" : "")} over {string.Join(", ", targets.Select(t => t.Type))}");
                 work.Enqueue(join);
                 break;

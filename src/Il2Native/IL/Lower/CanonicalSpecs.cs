@@ -28,7 +28,7 @@ public sealed partial class IlCompiler
     readonly Dictionary<TypeDesc, List<int>> _specExprs = new();
     /// <summary>The generated function rt.exact_tid(object) -> the id of the object's exact type.</summary>
     internal LowFunction ExactTidFn => _exactTid ?? StandFn("rt.exact_tid", "rt.exact_tid", new LowSig([VK.I32], [VK.I32]), () => _exactTid ??= Module.AddFunction("rt.exact_tid", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
-    internal Blob CanonInfoTable => _canonInfo ??= DataBlob(new byte[12], 4);
+    internal Blob CanonInfoTable => _canonInfo ?? Stand("canon info", () => new Blob { Bytes = new byte[12], Align = 4 }, () => _canonInfo ??= DataBlob(new byte[12], 4)); // (in a job: at the join)
 
     readonly List<TypeDesc> _canonTemplateList = [];
     int _canonScan;
@@ -47,7 +47,7 @@ public sealed partial class IlCompiler
     LowFunction? _releaseDynBlock, _releaseDynThread;
     LowFunction ReleaseDynBlockFn => _releaseDynBlock ?? StandFn("rt.release_dyn_block", "rt.release_dyn_block", new LowSig([VK.I32, VK.I32], []), () => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new LowSig([VK.I32, VK.I32], []))); // (in a job: at the join)
     /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
-    internal void NoteDynThreadStatics() { if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
+    internal void NoteDynThreadStatics() { if (_releaseDynThread == null && InJob) { Later(NoteDynThreadStatics); return; } if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();
 
     /// <summary>The program can make instances at run time that only shared code serves: a generic definition reaches MakeGenericType (IL2NATIVE_CANONICAL=1).</summary>
@@ -283,11 +283,24 @@ public sealed partial class IlCompiler
     internal Blob? RdExpression(TypeDesc t)
     {
         if (_rdBlobs.TryGetValue(t, out var b)) return b;
+        // (in a job: whether it is expressible is the type's shape alone; the blob a stand-in, made at the join)
+        if (InJob) return RdExpressible(t) ? Stand(("rd expression", t), () => new Blob { Bytes = new byte[4], Align = 4 }, () => RdExpression(t)!) : null;
         var w = new List<int>();
         var consts = new Dictionary<int, TypeDesc>();
         Blob? result = null;
         if (RdExpr(t, w, consts)) { result = DataBlob(new byte[4 * w.Count], 4); _rdPendingBlobs.Add((result, w, consts)); }
         return _rdBlobs[t] = result;
+    }
+
+    /// <summary>RdExpr's answer without its notes (a job's question: RdExpression).</summary>
+    static bool RdExpressible(TypeDesc t)
+    {
+        if (t is RuntimeDeterminedType) return true;
+        if (!t.IsRuntimeDeterminedSubtype) return true;
+        if (t is ArrayType at) return RdExpressible(at.ElementType);
+        if (t is not MetadataType { HasInstantiation: true } mt) return false;
+        for (int i = 0; i < mt.Instantiation.Length; i++) if (!RdExpressible(mt.Instantiation[i])) return false;
+        return true;
     }
 
     bool RdExpr(TypeDesc t, List<int> o, Dictionary<int, TypeDesc> consts)
@@ -337,7 +350,10 @@ public sealed partial class IlCompiler
     /// <summary>A shared method's body as lowering lowers it: what the source declares for it, checked when the ids are final.</summary>
     internal void NoteInstDeclared(Body body)
     {
-        new InstantiationSource(_ => body).Dependencies(body.Method, null!, new ListSink(_instDeclared, body.Method.ToString()!));
+        // (in a job: listed at the join, in the job's order)
+        var mine = new List<(string, DepNode, DepNode?, string)>();
+        new InstantiationSource(_ => body).Dependencies(body.Method, null!, new ListSink(mine, body.Method.ToString()!));
+        Later(() => _instDeclared.AddRange(mine));
         System.Threading.Interlocked.Increment(ref InstChecked);
     }
 
@@ -616,6 +632,7 @@ public sealed partial class IlCompiler
     internal void NoteCanonStructArray(ArrayType at)
     {
         if (_canonStructArrays.Contains(at)) return;
+        if (InJob) { Later(() => NoteCanonStructArray(at)); return; } // (at the join)
         _canonStructArrays.Add(at);
         Constructed(at); Reflectable(at);
     }

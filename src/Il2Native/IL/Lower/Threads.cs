@@ -387,28 +387,31 @@ public sealed partial class IlCompiler
             // (a runtime static marked [Intrinsic]: the arena machinery's scratch state, each thread's own in a program
             // with threads, Runtime.cs's IntrinsicAttribute; in a block of its own in the thread's block)
             if (!IsIntrinsicStatic(f)) { e.I32Addr(StaticAddress(f)); return; }
-            if (!_tlsIntrinsicAt.TryGetValue(f, out int at))
-            {
-                if (_tlsOffsets != null) throw new InvalidOperationException($"the thread static {f} reached after the thread-local block was laid out");
-                // (a new thread-local block on a wave thread: lowered again serially, so the blocks keep the serial loop's order)
-                at = _tlsBlocks.Count;
-                _tlsIntrinsicAt[f] = at;
-                _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
-                _tlsBlockKeys.Add("field " + f);
-            }
-            int j = at;
-            e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[j])); e.Op(LOp.I32Add);
+            // (the block made now, or at the join in a job; the address reads its index by key after the layout)
+            if (!_tlsIntrinsicAt.ContainsKey(f)) Later(() => TlsIntrinsicBlock(f));
+            e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[_tlsIntrinsicAt[f]])); e.Op(LOp.I32Add);
             return;
         }
-        int idx = TlsBlockFor(f.OwningType, f.HasGCStaticBase ? 3 : 2);
-        if (!_tlsFieldSet.Contains(f)) { _tlsFieldSet.Add(f); _tlsFields.Add(f); }
-        int off = f.Offset.AsInt, i = idx;
-        e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[i] + off)); e.Op(LOp.I32Add);
+        var key = (f.OwningType, f.HasGCStaticBase ? 3 : 2);
+        Later(() => { TlsBlockFor(key.OwningType, key.Item2); if (_tlsFieldSet.Add(f)) _tlsFields.Add(f); }); // (in a job: at the join)
+        int off = f.Offset.AsInt;
+        e.GGet(TlsBaseGlobal); e.I32Addr(new LateAddr(() => TlsOffsets()[_tlsBlockAt[key]] + off)); e.Op(LOp.I32Add);
+    }
+
+    /// <summary>The thread-local block of an [Intrinsic] runtime static (made when first asked, before the layout; not in a job).</summary>
+    void TlsIntrinsicBlock(FieldDesc f)
+    {
+        if (_tlsIntrinsicAt.ContainsKey(f)) return;
+        if (_tlsOffsets != null) throw new InvalidOperationException($"the thread static {f} reached after the thread-local block was laid out");
+        _tlsIntrinsicAt[f] = _tlsBlocks.Count;
+        _tlsBlocks.Add((f.OwningType, Math.Max(4, Kinds.SizeOf(f.FieldType)), 8));
+        _tlsBlockKeys.Add("field " + f);
     }
 
     /// <summary>The index of a type's block of thread statics among the thread-local blocks (made when first asked, before the layout).</summary>
     internal int TlsBlockFor(TypeDesc owner, int kind)
     {
+        AssertNotInJob("thread-local block"); // (a job's ask is Later: EmitStaticAddr)
         NoteStaticOwner(owner);
         if (!_tlsBlockAt.TryGetValue((owner, kind), out int idx))
         {
@@ -534,6 +537,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_lockEnter != null) return _lockEnter;
+            if (InJob) return StandFn("rt.lock_enter", "rt.lock_enter", new LowSig([], []), () => LockEnter); // (in a job: at the join)
             _lockEnter = Module.AddFunction("rt.lock_enter", new LowSig([], []));
             var e = new LowBuilder(_lockEnter);
             int cur = e.AddLocal(VK.I32), n = e.AddLocal(VK.I32);
@@ -566,6 +570,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_lockExit != null) return _lockExit;
+            if (InJob) return StandFn("rt.lock_exit", "rt.lock_exit", new LowSig([], []), () => LockExit); // (in a job: at the join)
             _lockExit = Module.AddFunction("rt.lock_exit", new LowSig([], []));
             var e = new LowBuilder(_lockExit);
             e.I32Addr(LockDepth); e.I32Addr(LockDepth); e.Load(LOp.I32Load); e.I32(1); e.Op(LOp.I32Sub); e.Store(LOp.I32Store);
@@ -617,6 +622,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_placeLockWait != null) return _placeLockWait;
+            if (InJob) return StandFn("rt.place_lock_wait", "rt.place_lock_wait", new LowSig([VK.I32], []), () => PlaceLockWaitFn); // (in a job: at the join)
             _placeLockWait = Module.AddFunction("rt.place_lock_wait", new LowSig([VK.I32], []));
             var e = new LowBuilder(_placeLockWait);
             int n = e.AddLocal(VK.I32);
@@ -646,6 +652,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_refLock != null) return _refLock;
+            if (InJob) return StandFn("rt.ref_lock", "rt.ref_lock", new LowSig([VK.I32], [VK.I32]), () => RefLockFn); // (in a job: at the join)
             _refLock = Module.AddFunction("rt.ref_lock", new LowSig([VK.I32], [VK.I32]));
             var e = new LowBuilder(_refLock);
             int s = e.AddLocal(VK.I32);
@@ -659,6 +666,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_refUnlock != null) return _refUnlock;
+            if (InJob) return StandFn("rt.ref_unlock", "rt.ref_unlock", new LowSig([VK.I32], []), () => RefUnlockFn); // (in a job: at the join)
             _refUnlock = Module.AddFunction("rt.ref_unlock", new LowSig([VK.I32], []));
             EmitRefUnlock(new LowBuilder(_refUnlock), 0);
             return _refUnlock;
@@ -672,6 +680,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_bulkEnter != null) return _bulkEnter;
+            if (InJob) return StandFn("rt.bulk_enter", "rt.bulk_enter", new LowSig([], []), () => BulkEnterFn); // (in a job: at the join)
             _bulkEnter = Module.AddFunction("rt.bulk_enter", new LowSig([], []));
             var e = new LowBuilder(_bulkEnter);
             int p = e.AddLocal(VK.I32), end = e.AddLocal(VK.I32);
@@ -692,6 +701,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_bulkExit != null) return _bulkExit;
+            if (InJob) return StandFn("rt.bulk_exit", "rt.bulk_exit", new LowSig([], []), () => BulkExitFn); // (in a job: at the join)
             _bulkExit = Module.AddFunction("rt.bulk_exit", new LowSig([], []));
             var e = new LowBuilder(_bulkExit);
             int p = e.AddLocal(VK.I32), end = e.AddLocal(VK.I32);
@@ -713,6 +723,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_loadRetain != null) return _loadRetain;
+            if (InJob) return StandFn("rt.load_retain", "rt.load_retain", new LowSig([VK.I32], [VK.I32]), () => LoadRetainFn); // (in a job: at the join)
             _loadRetain = Module.AddFunction("rt.load_retain", new LowSig([VK.I32], [VK.I32]));
             var e = new LowBuilder(_loadRetain);
             int s = e.AddLocal(VK.I32), p = e.AddLocal(VK.I32), r = e.AddLocal(VK.I32);
@@ -758,6 +769,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_storeRef != null) return _storeRef;
+            if (InJob) return StandFn("rt.store_ref", "rt.store_ref", new LowSig([VK.I32, VK.I32], [VK.I32]), () => StoreRefFn); // (in a job: at the join)
             _storeRef = Module.AddFunction("rt.store_ref", new LowSig([VK.I32, VK.I32], [VK.I32]));
             var e = new LowBuilder(_storeRef);
             int s = e.AddLocal(VK.I32), old = e.AddLocal(VK.I32);
@@ -783,6 +795,7 @@ public sealed partial class IlCompiler
     LowFunction StructLockedFn(TypeDesc t, int kind)
     {
         if (_structLocked.TryGetValue((t, kind), out var f)) return f;
+        if (InJob) return JobFn(_structLocked, "struct locked", (t, kind), (kind == 2 ? "rt.load_struct_locked " : kind == 1 ? "rt.store_struct_moved " : "rt.store_struct_locked ") + t, new LowSig([VK.I32, VK.I32], []), () => StructLockedFn(t, kind));
         f = Module.AddFunction((kind == 2 ? "rt.load_struct_locked " : kind == 1 ? "rt.store_struct_moved " : "rt.store_struct_locked ") + t, new LowSig([VK.I32, VK.I32], []));
         _structLocked[(t, kind)] = f;
         var e = new LowBuilder(f);
@@ -861,6 +874,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_cctorEnter != null) return _cctorEnter;
+            if (InJob) return StandFn("rt.cctor_enter", "rt.cctor_enter", new LowSig([VK.I32], [VK.I32]), () => CctorEnterFn); // (in a job: at the join)
             _cctorEnter = Module.AddFunction("rt.cctor_enter", new LowSig([VK.I32], [VK.I32]));
             var e = new LowBuilder(_cctorEnter);
             var tid = ThreadIdGlobal;
@@ -912,6 +926,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_cctorExit != null) return _cctorExit;
+            if (InJob) return StandFn("rt.cctor_exit", "rt.cctor_exit", new LowSig([VK.I32], []), () => CctorExitFn); // (in a job: at the join)
             _cctorExit = Module.AddFunction("rt.cctor_exit", new LowSig([VK.I32], []));
             var e = new LowBuilder(_cctorExit);
             e.Get(0); e.I32(-1); e.Store(LOp.I32AtomicStore);

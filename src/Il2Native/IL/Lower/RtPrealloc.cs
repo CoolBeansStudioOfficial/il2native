@@ -60,13 +60,20 @@ public sealed partial class IlCompiler
     /// <summary>typeof(T)'s object: its address, laid out with the data (the type noted as an entry).</summary>
     internal IAddress RtEntry(TypeDesc t)
     {
+        // (in a job: noted at the join, in the job's order; the address is read after the layout)
+        if (!_rtEntries.ContainsKey(t)) Later(() => NoteRtEntry(t));
+        return new LateAddr(() => _rtEntries[t]!.Address);
+    }
+
+    /// <summary>typeof(T)'s object noted as an entry (before the layout; not in a job).</summary>
+    void NoteRtEntry(TypeDesc t)
+    {
         if (!_rtEntries.ContainsKey(t))
         {
             if (_rtLaidOut) throw new InvalidOperationException($"IL2NATIVE: typeof({t}) lowered after the preallocated type objects were laid out");
             _rtEntries[t] = null; _rtEntryOrder.Add(t);
             TypeId(t); TypeId(RtLayout()!.Value.Type);
         }
-        return new LateAddr(() => _rtEntries[t]!.Address);
     }
 
     /// <summary>At the layout: the entries' objects, then their table, by final id.</summary>

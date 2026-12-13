@@ -44,7 +44,8 @@ namespace Il2Native.IL.Lower;
 //                                                                                        the table blobs' getters (names, instances, ...) 2
 //   a static block, init flag, named       StaticAddress, StaticBlock, InitFlag,         2: stand-in addresses; laid out in key order
 //   block                                  NamedStatic ((owner, kind), type, name)       (_staticBlockKeys)
-//   a thread-local block, a thread static  TlsBlockFor, EmitStaticAddr (owner, field)    SHARED (insert; laid out in key order already)
+//   a thread-local block, a thread static  TlsBlockFor, EmitStaticAddr (owner, field)    2: Later; the address reads the block's index by key after
+//                                                                                        the layout (laid out in key order, _tlsBlockKeys)
 //   a stable static                        NoteStableStatic (FieldDesc)                  the job's own function; its slot and flag stand-ins
 //                                                                                        replaced in StableStatics at the join
 //   positions, inline scopes               PositionOf, InlineScopeOf                     1: each job's method's lines read in PreCreate; 2 an
@@ -66,30 +67,55 @@ namespace Il2Native.IL.Lower;
 //                                          plans, _delegateMethodUsed, _dynamicUsed, ...
 //   the job's context                      _compiling, LoweringPos, _dispatchWhy         the job's (LowJob; JobCtx: the running job's, or the joined
 //                                                                                        job's); RoundFacts.Current set on the job's thread
-//   other makers on the job's path         Groups (linked struct, move/clear structs,    SHARED (not converted): each still writes its table where
-//                                          arena), Threads (locked struct, part slow and  the job asks
-//                                          dispatch), Handoffs (MoveTakeWrapper), MdArrays,
-//                                          UniversalLowering (linked, locked, id answer,
-//                                          arena), Statics (CctorCheck, init functions),
-//                                          Preinit/Emit, RtEntry, IlLiteral, Boxed,
-//                                          NoteToken, NoteBlockingWait, ThrowSiteNote,
-//                                          LinkSite, NoteTypeOf, NoteCanon (fat sig, rd
-//                                          owner), NoteCanonStructArray, NoteInstDeclared,
-//                                          NoteDynThreadStatics, RdExpression, DictLayoutOf
+//   a function per struct, type or key     JobFn (kind, key): LinkedStructFn, MoveStructs, 2: a stand-in per (kind, key) in a job; the real one made
+//   made on first ask                      ClearStructs, StructLockedFn, MoveTakeWrapper, at the join once per key, in the first asker's (job, ask)
+//                                          MdArrayCtor, static init (CctorCheck), count  order (a later asker's make finds it in the table)
+//                                          init (PreinitCountTrigger)
+//   the parameterless getters' functions   StandFn: arena link/unlink at, Groups' LateFn  2: a stand-in of the name; made at the join (their bodies
+//                                          ones, release live, the runtime lock, place    too, or by the generated parts after the jobs as before)
+//                                          locks, bulk, load retain, store ref, cctor
+//                                          enter/exit, check live, loop safe point,
+//                                          universal locked/linked/id answer
+//   module globals and blobs of universal  UnivCtxGlobals (template), UnivInfoTable,     2: stand-in globals and blobs (Stand); made at the join
+//   and shared code, the table blobs       the implements tables (definition),
+//                                          CanonInfoTable, RdExpression (type),
+//                                          AttributeData, FrameMethods, ThrowSites
+//   numbers given on first ask             LinkSite (a stamp), ThrowSiteNote (method),    2: StandInt, the constant marked (I32Stand, IntMark); a
+//                                          a dictionary slot (layout, slot)               slot's load reads it as an address (DictSlotLocal)
+//   a dictionary layout                    DictLayoutOf ((kind, owner, code))            2: a stand-in layout and blob, the real ones at the join
+//   notes and sets                         NoteTypeOf, NoteToken, IlLiteral, RtEntry,      2: Later (each read after the jobs: sorted, by key, or a
+//                                          Boxed's plans, the cctor types,                 set); RtEntry's address is read after the layout
+//                                          NoteCanonStructArray, NoteInstDeclared,
+//                                          NoteDynThreadStatics, RequestUniversalArena,
+//                                          the escape's test notes (KeepEscape)
+//   the canonical sets                     NoteCanon (fat signatures, rd and statics      3: under the state's lock, read sorted after the jobs;
+//                                          owners)                                        whether shared code is on (CanonActive) fixed in PreCreate
+//   compile-time static constructors       Preinit (TypeDesc)                            1: PreinitAll in PreMake (every type the engine asked of,
+//                                                                                        every live constructor's, in key order); frozen after
+//                                                                                        PreCreate (another type is lazy)
+//   made on first read, read by every job  Groups, CanonActive, StateFns                 1: made in PreCreate
+//   NoteBlockingWait, the ThreadEscape     (Report; concurrent memos)                    3: Report is Later; the escape's memos are concurrent and
+//   queries                                                                              pure functions of the frozen solution
 //   facts merged (LowerMerge)              Facts.Merge (the method's summary)            3: every job's summary merged before the jobs; an inlined
-//                                                                                        callee's merge in PlanMethod is SHARED
-//   the solver's units (_units, _taken)    Solver.Take (MethodDesc)                      SHARED: a job takes its body (TakeBody empties the held
-//                                                                                        unit the inliner's prototypes read, HeldBody)
-//   the plan's memos (borrows, key ids,    PlanMethod -> the solution (ProgramBorrows,   SHARED in the solution, behind the owners' Gate: the plan
-//   the set pool, site tokens' store,      SiteTokens, the owners' query flows,          reads and fills them. Inline.s_protos is order-dependent in
-//   the inliner's prototypes)              KeyTable, SetPool, Inline.s_protos)           a recursive cycle and reads HeldBody (see Take)
-//   counters                               PhaseLog.Lowered, the T.Lower* timers         Interlocked; Inline's s_asked, s_imported, s_kept and
-//                                                                                        FunctionLowering.Plan's stats are not (SHARED)
+//                                                                                        callee's merge and direct callees in PlanMethod: Later
+//   the solver's units (_units, _taken)    Solver.Peek, Take (MethodDesc)                2: a job reads its own unit (Peek) and lowers its body (the
+//                                                                                        held object, JobBody); Take and the body's release at the join
+//   the inliner's prototypes               Inline.ProtoOf (MethodDesc)                   1: MakeProtos before the jobs (callees first over the call
+//                                                                                        graph's components; none inlines a callee of its own
+//                                                                                        component), read only in the jobs
+//   the set pool                           ProgramSolution.Pool                          3: one per worker while the jobs run (WorkerPools); sets are
+//                                                                                        equal by content
+//   the plan's other memos (borrows, key   PlanMethod -> the solution (ProgramBorrows,   SHARED in the solution, behind the owners' Gate: the plan
+//   ids, site tokens' store, the owners'   SiteTokens, KeyTable, the owners' query and    reads and fills them in the job's order of asks; a lazy
+//   flows, the plans' bodies)              asked flows, s_bodies; HeldBody readers in     memo may read another method's held body, which that
+//                                          TypeSets, SiteTokens, CloneTokens)             method's job changes in place
+//   counters                               PhaseLog.Lowered, the T.Lower* timers,        3: Interlocked, or under a lock (FunctionLowering.Plan's
+//                                          Inline's, GuardedDevirt's                     stats): sums
 //   late imports, the wave logs, replay    Solver.Late, NeedLog, ParallelLowering.cs     DELETED
 //
 // The jobs run first (RunJob: the job's thread marked, LowModule.JobThread for the module's debug check), then the join (Join, one thread,
-// the jobs in list order). Because SHARED rows remain on the job's path the jobs still run one at a time in list order (LowerJobs), so the
-// module does not depend on the workers; once none remains the loop is Work.Each (the join is already apart). A debug build asserts that
+// the jobs in list order). Because the plan's memos (the SHARED row) remain on the job's path the jobs still run one at a time in list order
+// (LowerJobs), so the module does not depend on the workers; once none remains the loop is Work.Each (the join is already apart). A debug build asserts that
 // the module (AddFunction, TableSlot, InlineScope) and the converted tables are not written in a job (AssertNotInJob). Unreferenced
 // functions (a method inlined at every call, a variant no plan chose, a stub or test no code calls) are not emitted: the back end's live
 // set (Wasm/WasmModule.cs) drops them.
@@ -135,6 +161,8 @@ public sealed partial class IlCompiler
     LowJob? JobCtx => t_job ?? _joining;
     /// <summary>A lowering job runs on this thread: shared state is read, never written (Later, Stand).</summary>
     internal static bool InJob => t_job != null;
+    /// <summary>The job running on this thread (null off a job): for a maker with a stand-in of its own shape (DictLayoutOf).</summary>
+    internal static LowJob? CurrentJob => t_job;
 
     /// <summary>A write to the compilation's shared state: in a job, made at the join (in the job's order, with the context it was asked in);
     /// else now.</summary>
@@ -175,6 +203,29 @@ public sealed partial class IlCompiler
 
     /// <summary>A function made on demand (a runtime helper, a cast): in a job a stand-in of the same name and signature (Stand).</summary>
     internal LowFunction StandFn(object key, string name, LowSig sig, Func<LowFunction> make) => Stand(key, () => new LowFunction(name, sig), make);
+
+    /// <summary>A function per key made on first ask (a struct's, a type's, a signature's: <paramref name="made"/> is its table): the made one
+    /// when there is one (the table is only read in a job); in a job a stand-in keyed by (kind, key), whose real one the join makes once per
+    /// key (the first asker's (job, ask) order; a later asker's make finds it in the table); else made now.</summary>
+    internal LowFunction JobFn<K>(IReadOnlyDictionary<K, LowFunction> made, string kind, K key, string name, LowSig sig, Func<LowFunction> make) where K : notnull
+    {
+        if (made.TryGetValue(key, out var f)) return f;
+        if (!InJob) return make();
+        return StandFn((kind, key), name, sig, () => made.TryGetValue(key, out var g) ? g : make());
+    }
+
+    /// <summary>A getter's function made on first ask (<paramref name="made"/> its field; <paramref name="make"/> sets it, `_x ??= ...`): in
+    /// a job a stand-in (keyed by its name), made at the join.</summary>
+    internal LowFunction JobFn(LowFunction? made, string name, LowSig sig, Func<LowFunction> make) =>
+        made ?? (InJob ? StandFn(("getter", name), name, sig, make) : make());
+
+    /// <summary>A constant that may be a job's stand-in number (StandInt): marked, so the join gives it (Relocate).</summary>
+    internal static Node I32Stand(LowBuilder e, int v)
+    {
+        var n = e.I32(v);
+        if (v >= LowJob.StandBase) n.X = LowJob.IntMark;
+        return n;
+    }
 
     /// <summary>An address made on demand (a literal, a static block, a data blob): in a job a stand-in whose address is the real one's.</summary>
     internal IAddress StandAddr(object key, Func<IAddress> make)
@@ -224,6 +275,11 @@ public sealed partial class IlCompiler
                     if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v))) MakeVariant(m, v);
             }
         if (_flow != null) PreMake();
+        // (what a job reads that is made on first ask, made here: the group facts, whether shared code is on (CanonActive notes it), the
+        // thread runtime's state functions)
+        _ = Groups;
+        _ = CanonActive;
+        if (WantsState && ThreadBuild) StateFns();
         // (each job's method's lines read and numbered, in the list's order: a job reads them; an inlined callee's that is no job's is
         // numbered at the join, PositionOf)
         foreach (var (m, _) in _jobs) PositionOf(m, 0);
@@ -243,9 +299,11 @@ public sealed partial class IlCompiler
         var records = new List<TypeDesc>();
         var tests = new List<TypeDesc>();
         var slots = new List<MethodDesc>();
+        var cctorOwners = new List<TypeDesc>();
         foreach (var n in _flow!.LiveNodes)
             switch (n)
             {
+                case Il2Native.IL.Reach.Dataflow.MethodNode { Method: { IsStaticConstructor: true } cc }: cctorOwners.Add(cc.OwningType); break;
                 case Il2Native.IL.Reach.Dataflow.ConstructedNode { Type: var t }: constructed.Add(t); break;
                 case Il2Native.IL.Reach.Dataflow.GeneratedNode { Kind: Il2Native.IL.Reach.Dataflow.GenKind.ReflectionRecord, Key: TypeDesc t }: records.Add(t); break;
                 case Il2Native.IL.Reach.Dataflow.GeneratedNode { Kind: Il2Native.IL.Reach.Dataflow.GenKind.TypeTest, Key: TypeDesc t }: tests.Add(t); break;
@@ -256,6 +314,7 @@ public sealed partial class IlCompiler
         foreach (var t in ByKey(records)) Reflectable(t);
         foreach (var t in ByKey(tests)) IsInstFn(t);
         foreach (var s in ByKey(slots)) DispatchFor(s);
+        PreinitAll(cctorOwners);
         static IEnumerable<T> ByKey<T>(List<T> xs) where T : notnull => xs.Select((x, i) => (X: x, I: i, K: x.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).ThenBy(x => x.I).Select(x => x.X);
     }
 
@@ -299,8 +358,8 @@ public sealed partial class IlCompiler
         return f;
     }
 
-    /// <summary>The jobs, in list order, after their facts are merged. One at a time: a job still writes the SHARED rows of the inventory above, whose
-    /// numbering is then the list's order, never the workers'.</summary>
+    /// <summary>The jobs, in list order, after their facts are merged and the inliner's prototypes made. One at a time: a job's plan still
+    /// reads and fills the solution's memos (the SHARED row of the inventory above), whose state is then the list's order's, never the workers'.</summary>
     void LowerJobs()
     {
         int typeOfs = _typeOfOrder.Count;
@@ -311,7 +370,10 @@ public sealed partial class IlCompiler
             foreach (var (m, f) in _jobs)
                 if (!_variantOf.ContainsKey(f) && _solver.Peek(m)?.Summary is { } sum) Facts.Merge(sum);
         PhaseLog.End(PhaseLog.T.LowerMerge, tm);
+        // (the inliner's prototypes, before any job changes its held body in place: the jobs only read them)
+        MakeInlinePrototypes();
         _inJobs = true;
+        Solution?.WorkerPools(true); // (a set pool per worker while the jobs run)
         var jobs = new LowJob[_jobs.Count];
         for (int i = 0; i < jobs.Length; i++) jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
         try
@@ -325,13 +387,14 @@ public sealed partial class IlCompiler
                 try { RunJob(jobs[i]); }
                 finally { Il2Native.IL.Reach.RoundFacts.Current = had; }
             }
+            Solution?.WorkerPools(false);
             // (the join: one thread, the jobs in list order, each job's writes in the order it asked)
             long tj = PhaseLog.Start();
             foreach (var j in jobs) Join(j);
             AddJobFunctions(jobs);
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
         }
-        finally { _inJobs = false; }
+        finally { _inJobs = false; Solution?.WorkerPools(false); }
         // (the join: the types whose Type object the jobs made, in key order, not the order the jobs asked in (a set's adds; the
         // activation candidates read the list))
         _typeOfOrder.Sort(typeOfs, _typeOfOrder.Count - typeOfs, Comparer<TypeDesc>.Create((a, b) => string.CompareOrdinal(a.ToString(), b.ToString())));
@@ -453,7 +516,10 @@ public sealed partial class IlCompiler
         // (the specialised body the load holds. A variant is imported afresh, as the inliner's callees are: the entry's body is the entry's;
         // its facts are merged again, which changes nothing)
         bool isVariant = _variantOf.TryGetValue(f, out var variant);
-        var u = isVariant ? ImportMethod(m) : _solver?.Take(m);
+        // (a job takes only its own unit: read here (Peek), released at the join (Solver.Take, and its body let go), so the solver's tables and
+        // the held body another job's reads see do not change while the jobs run)
+        var u = isVariant ? ImportMethod(m) : _solver?.Peek(m);
+        if (!isVariant && u != null) { var solver = _solver!; Later(() => { solver.Take(m); u.Body = null; }); }
         if (u == null)
         {
             // (no specialised body: the method is not live, so a function made for it during PreCreate is a gap of the scan)
@@ -511,7 +577,7 @@ public sealed partial class IlCompiler
                 Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
                 LoweringPos = lp;
             }
-            var body = u.TakeBody()!;
+            var body = u.JobBody()!;
             long ts = PhaseLog.Start();
             GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)

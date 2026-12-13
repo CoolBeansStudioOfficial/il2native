@@ -227,7 +227,7 @@ public static class Inline
 
     /// <summary>A call node that may be inlined, with its target and the target's prototype (the site's own checks
     /// included; the size caps are the caller's).</summary>
-    static (MethodDesc Target, Proto P)? Candidate(ProgramSolution sol, MethodSummary origin, MethodDesc caller, Node n, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
+    static (MethodDesc Target, Proto P)? Candidate(ProgramSolution sol, MethodSummary origin, MethodDesc caller, Node n, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee, bool proto = false)
     {
         if (n.Op != Opc.Call || n.X is not MethodDesc m) return null;
         bool knownNonNull = n.A.Length > 0 && (IsKnownNonNull(n.A[0]) || n.NonNullThis);
@@ -240,6 +240,9 @@ public static class Inline
             m = targets[0];
         }
         if (m == caller || origin.Intrinsics.Contains(m)) return null;
+        // (a prototype inlines no callee of its own call-graph component: which prototypes of a cycle hold which then does not depend on
+        // the order they are asked in, and every prototype is made from those of lower components alone, MakeProtos)
+        if (proto && SameComponent(sol, caller, m)) return null;
         // (an Interlocked or Volatile operation on a location: the call site checks the location for null, FunctionLowering.Call; a body inlined there would not)
         if (m.OwningType is MetadataType lot && lot.GetNamespace() == "System.Threading" && lot.GetName() is "Interlocked" or "Volatile" && m.Signature.Length > 0 && m.Signature[0].IsByRef) return null;
         if (ProtoOf(sol, m, callee) is not { } p) return null;
@@ -336,22 +339,48 @@ public static class Inline
 
     // ------------------------------------------------------------------ the callee
 
+    /// <summary>Methods a and b are in one component of the solution's call graph (a method the graph does not number is its own).</summary>
+    static bool SameComponent(ProgramSolution sol, MethodDesc a, MethodDesc b)
+    {
+        var g = sol.CallGraph;
+        int ia = sol.Methods.IdOf(a), ib = sol.Methods.IdOf(b);
+        return ia >= 0 && ib >= 0 && ia < g.Count && ib < g.Count && g.ComponentOf[ia] == g.ComponentOf[ib];
+    }
+
+    /// <summary>The solutions whose prototypes are all made (MakeProtos): a prototype not made then is none (read only in the jobs).</summary>
+    static readonly ConditionalWeakTable<ProgramSolution, object> s_protosMade = new();
+
+    /// <summary>Every prototype, made before the lowering jobs (ME-C.1): of each method of the call graph that has a caller (a method no
+    /// call names is never a site's target), the components callees first, each component's members in id order. A prototype inlines no
+    /// callee of its own component (Candidate), so each is made from those of lower components alone: the same prototypes in any order.
+    /// The held bodies are copied here, before any job changes its own in place. Then the jobs only read them (ProtoOf).</summary>
+    public static void MakeProtos(ProgramSolution sol, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
+    {
+        if (s_protosMade.TryGetValue(sol, out _)) return;
+        var g = sol.CallGraph;
+        var ids = sol.Methods;
+        foreach (var comp in g.Components)
+            foreach (int i in comp)
+                if (g.Callers(i).Length > 0 || g.SelfLoop(i)) ProtoOf(sol, ids[i], callee);
+        s_protosMade.AddOrUpdate(sol, new object());
+    }
+
     static Proto? ProtoOf(ProgramSolution sol, MethodDesc m, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
     {
         var cache = s_protos.GetValue(sol, _ => new());
         Proto? p;
         lock (cache) if (cache.TryGetValue(m, out p)) return p;
-        // (a prototype is made by a plan, and the plans are made one at a time in the job list's order (Lower/LowerJobs.cs): which prototypes
-        // exist when a method is planned, and how each was made, do not depend on the workers)
-        s_asked++;
+        // (after MakeProtos, read only: one not made is none, whatever the order of the jobs)
+        if (s_protosMade.TryGetValue(sol, out _)) return null;
+        System.Threading.Interlocked.Increment(ref s_asked);
         // (while it is made, a recursive request gets none: recursion is never inlined)
-        cache[m] = null;
+        lock (cache) cache[m] = null;
         bool outer = !ProtoClock.IsRunning;
         if (outer) ProtoClock.Start();
         try { p = MakeProto(sol, m, callee); }
-        catch { cache.Remove(m); throw; } // (a failed make leaves no answer: the next request makes it again)
+        catch { lock (cache) cache.Remove(m); throw; } // (a failed make leaves no answer: the next request makes it again)
         finally { if (outer) ProtoClock.Stop(); }
-        cache[m] = p;
+        lock (cache) cache[m] = p;
         return p;
     }
 
@@ -380,7 +409,7 @@ public static class Inline
         }
         else
         {
-            s_imported++;
+            System.Threading.Interlocked.Increment(ref s_imported);
             if (callee(m, Variant.Entry) is not { } c) return null;
             body = c.Body; plan = c.Plan;
         }
@@ -397,7 +426,7 @@ public static class Inline
         foreach (var blk in body.Blocks.ToList())
             foreach (var n in blk.Code.ToList())
             {
-                if (Candidate(sol, sum, m, n, callee) is not { } nc) continue;
+                if (Candidate(sol, sum, m, n, callee, proto: true) is not { } nc) continue;
                 if (p.Size - 1 + nc.P.Size > limit) continue;
                 p.Size += nc.P.Size - 1;
                 Splice(body, n, nc.P, p.Facts, touched, replaced);
@@ -426,7 +455,7 @@ public static class Inline
         // array, r52_reflected_arrays checked)
         if (p.MayThrow && m.OwningType is MetadataType rto && (rto.GetNamespace().StartsWith("Il2Native.Runtime") || rto.GetNamespace() == "System" && rto.GetName() == "Array")) return null;
         if (thisArg != null) p.FirstEffectDerefsThis = FirstEffectDerefsThis(body, thisArg, sol);
-        s_kept++;
+        System.Threading.Interlocked.Increment(ref s_kept);
         return p;
     }
 

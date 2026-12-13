@@ -62,6 +62,9 @@ public sealed partial class IlCompiler
     {
         if (PreinitOff || t is not MetadataType { HasStaticConstructor: true } mt) return null;
         if (_preInfo.TryGetValue(t, out var known)) return known;
+        // (from PreCreate on, the answers are PreMake's (PreinitAll: every type the engine asked about, every live constructor's owner, in key
+        // order); another type is lazy, its constructor run before its first use (a closed miss if it is not live))
+        if (_jobsFixed) return null;
         var res = PreMgr.Scan(mt);
         TypeResult? r = res.Ok ? RegisterPreinit(mt, res) : null;
         // (no solution yet: the answer may change, not kept)
@@ -302,6 +305,13 @@ public sealed partial class IlCompiler
     internal void PreinitCountTrigger(LowBuilder e, TypeDesc t)
     {
         if (!CountObjects || !_preOwned.TryGetValue(t, out var objs) || objs.Count == 0) return;
+        var f = JobFn(_countInit, "count init", t, "count init " + t, new LowSig([], []), () => CountInitFn(t, objs)); // (in a job: at the join)
+        e.I32Addr(InitFlag(t)); e.Load(LOp.I32Load); e.I32(-1); e.Op(LOp.I32Ne); e.If(); e.Call(f); e.End();
+    }
+
+    /// <summary>The body that counts a preinitialized type's data objects, once (PreinitCountTrigger; not in a job).</summary>
+    LowFunction CountInitFn(TypeDesc t, List<PObj> objs)
+    {
         if (!_countInit.TryGetValue(t, out var f))
         {
             f = Module.AddFunction("count init " + t, new LowSig([], []));
@@ -324,6 +334,18 @@ public sealed partial class IlCompiler
                 c.Get(addr); c.Get(addr); c.Load(LOp.I32Load); c.I32(g.Count()); c.Op(LOp.I32Add); c.Store(LOp.I32Store);
             }
         }
-        e.I32Addr(InitFlag(t)); e.Load(LOp.I32Load); e.I32(-1); e.Op(LOp.I32Ne); e.If(); e.Call(f); e.End();
+        return f;
+    }
+
+    /// <summary>The static constructors run at compile time before the jobs (PreMake): each type the engine asked about and each live
+    /// constructor's owner, in key order (the objects a type brings into the data are those no earlier type had: the key's order, not the
+    /// order lowering asked in).</summary>
+    void PreinitAll(IEnumerable<TypeDesc> liveCctorOwners)
+    {
+        if (PreinitOff) return;
+        var types = new List<TypeDesc>();
+        lock (_preinitSeen) types.AddRange(_preinitSeen.Keys);
+        types.AddRange(liveCctorOwners);
+        foreach (var t in types.Distinct().Select(t => (T: t, K: t.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).Select(x => x.T).ToList()) Preinit(t);
     }
 }

@@ -69,6 +69,17 @@ public sealed partial class IlCompiler
             : structCtx ? (1, null, -3)
             : genericCtx ? (1, m.OwningType.HasInstantiation ? m.OwningType.GetTypeDefinition() : null, -1)
             : (0, m.OwningType.GetTypeDefinition(), -1);
+        lock (_dictLayouts) if (_dictLayouts.TryGetValue(key, out var have)) return have;
+        // (in a job: a stand-in layout (its blob a stand-in), the real one made at the join, in the job's order)
+        if (CurrentJob is { } j)
+        {
+            var sk = ("dict layout", key);
+            if (j.Stands.TryGetValue(sk, out var s)) return (DictionaryLayout)s;
+            var sl = new DictionaryLayout(key.kind, key.def, key.code, new Blob { Bytes = new byte[16], Align = 4 });
+            j.Stands[sk] = sl;
+            Later(() => { var real = DictLayoutOf(m); j.Real[sl] = real; j.Real[sl.Blob] = real.Blob; });
+            return sl;
+        }
         lock (_dictLayouts)
         {
             if (_dictLayouts.TryGetValue(key, out var l)) return l;
@@ -78,6 +89,9 @@ public sealed partial class IlCompiler
             return _dictLayouts[key] = l;
         }
     }
+
+    /// <summary>A lookup's slot in a layout: in a job a stand-in number (the slots are numbered at the join, in the jobs' order of asks).</summary>
+    internal int DictSlotOf(DictionaryLayout l, DictSlot s) => InJob ? StandInt(("dict slot", l, s), () => R(l).SlotFor(s)) : l.SlotFor(s);
 
     /// <summary>Each layout's blob, when the ids are final: [kind, owner, slot count, cache 0, the expression of each slot...] (DynDict's layout).</summary>
     void FillDictLayouts(System.Func<TypeDesc, int> final)
@@ -125,12 +139,15 @@ sealed partial class FunctionLowering
     int DictSlotLocal(DictSlot s)
     {
         var m = _body.Method;
-        int slot = _dictLayout!.SlotFor(s);
+        int slot = C.DictSlotOf(_dictLayout!, s);
         int v = E.AddLocal(VK.I32);
-        E.Get(_dict); E.Load(LOp.I32Load, 4 + 4 * slot); E.Set(v);
+        // (a job's slot is a stand-in number, given at the join: a marked constant, not a load's offset)
+        if (slot >= LowJob.StandBase) { E.Get(_dict); IlCompiler.I32Stand(E, slot); E.I32(4); E.Op(LOp.I32Mul); E.Op(LOp.I32Add); E.Load(LOp.I32Load, 4); }
+        else { E.Get(_dict); E.Load(LOp.I32Load, 4 + 4 * slot); }
+        E.Set(v);
         E.Get(v); E.I32(0); E.Op(LOp.I32LtS);
         E.If();
-        E.Get(_dict); E.I32(slot);
+        E.Get(_dict); IlCompiler.I32Stand(E, slot);
         // (what DynTypes.LookupGM took: `this` where the owner's arguments come from it)
         if (_dictLayout.Kind == 1 && !m.Signature.IsStatic && !m.OwningType.IsValueType) E.Get(0); else E.I32(0);
         E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynDict", "Fill")));

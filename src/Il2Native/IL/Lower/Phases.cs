@@ -178,16 +178,23 @@ public sealed partial class IlCompiler : IReachHost
             // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
             if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
             body.Edited();
-            // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them)
+            // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them. In a job at the join, in
+            // the job's order: a job reads the facts merged before the jobs (LowerJobs), where a callee that is a job of its own is merged already)
             foreach (var c in Inline.InlinedInto(plan))
                 if (Solution.Summary(c) is { } s)
-                {
-                    // (F2: merged here too in a wave, whose plans are made one at a time in queue order, as the serial loop merges them)
-                    Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct);
-                }
+                    Later(() => { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); });
         }
         if (Pipeline.Verify) Verify.Check(ctx, plan);
         return plan;
+    }
+
+    /// <summary>The inliner's prototypes, made before the jobs (Ir/Inline.cs MakeProtos), around the same hook PlanMethod sets.</summary>
+    void MakeInlinePrototypes()
+    {
+        if (!Pipeline.Planned || Solution == null || !FinalRound) return;
+        Inline.PreinitedType = t => Preinit(t) != null;
+        try { Inline.MakeProtos(Solution, CalleeForInline); }
+        finally { Inline.PreinitedType = null; }
     }
 
     /// <summary>A callee's planned body for the IR inliner (Ir/Inline.cs): imported afresh (import is deterministic)

@@ -28,8 +28,8 @@ public sealed partial class IlCompiler
     internal void Boxed(TypeDesc t)
     {
         Constructed(t);
-        if (!t.IsValueType || !_boxedValues.Add(t)) return;
-        if (_fieldPlansWanted) PlanOf(t);
+        if (!t.IsValueType) return;
+        Later(() => { if (_boxedValues.Add(t) && _fieldPlansWanted) PlanOf(t); }); // (in a job: at the join)
     }
     readonly Dictionary<string, Blob> _planLists = new();
     bool _fieldPlansWanted;

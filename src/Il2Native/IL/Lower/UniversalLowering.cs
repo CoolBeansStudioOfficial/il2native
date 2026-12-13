@@ -31,7 +31,7 @@ public sealed partial class IlCompiler
     internal IReadOnlyList<TypeDesc> UniversalTemplates => _univTemplates;
 
     /// <summary>DynLayout.Info's blob (made when universal code first needs it; filled by FillUnivInfo).</summary>
-    internal Blob UnivInfoTable => _univInfo ??= DataBlob(new byte[8], 4);
+    internal Blob UnivInfoTable => _univInfo ?? Stand("univ info", () => new Blob { Bytes = new byte[8], Align = 4 }, () => _univInfo ??= DataBlob(new byte[8], 4)); // (in a job: at the join)
 
     readonly Dictionary<TypeDesc, (LowGlobal, LowGlobal)> _univCtx = new();
 
@@ -39,6 +39,9 @@ public sealed partial class IlCompiler
     internal (LowGlobal Exact, LowGlobal Layout) UnivCtxGlobals(TypeDesc template)
     {
         if (_univCtx.TryGetValue(template, out var g)) return g;
+        // (in a job: stand-in globals, made at the join)
+        if (InJob) return (Stand(("univ exact", template), () => new LowGlobal("univ.exact " + template, VK.I32, true, -1), () => UnivCtxGlobals(template).Item1),
+            Stand(("univ layout", template), () => new LowGlobal("univ.layout " + template, VK.I32, true, 0), () => UnivCtxGlobals(template).Item2));
         g = (new LowGlobal("univ.exact " + template, VK.I32, true, -1), new LowGlobal("univ.layout " + template, VK.I32, true, 0));
         Module.Globals.Add(g.Item1); Module.Globals.Add(g.Item2);
         _univCtx[template] = g;
@@ -54,6 +57,7 @@ public sealed partial class IlCompiler
     internal LowFunction UnivStructLockedFn(int kind)
     {
         if (_univLocked[kind] is { } have) return have;
+        if (InJob) return StandFn(("univ locked", kind), kind == 2 ? "rt.univ_load_locked" : kind == 1 ? "rt.univ_store_moved" : "rt.univ_store_locked", new LowSig([VK.I32, VK.I32, VK.I32], []), () => UnivStructLockedFn(kind)); // (at the join)
         var f = Module.AddFunction(kind == 2 ? "rt.univ_load_locked" : kind == 1 ? "rt.univ_store_moved" : "rt.univ_store_locked", new LowSig([VK.I32, VK.I32, VK.I32], []));
         _univLocked[kind] = f;
         var e = new LowBuilder(f);
@@ -335,6 +339,7 @@ public sealed partial class IlCompiler
     internal void RequestUniversalArena()
     {
         if (_univArenaAsked) return;
+        if (InJob) { Later(RequestUniversalArena); return; } // (at the join)
         _univArenaAsked = true;
         foreach (var n in (string[])["ArenaVisitFields", "ArenaIsSlotField", "ArenaClearFields", "InstanceSize"]) FunctionFor(CoreMethod("Il2Native.Runtime", "DynLayout", n));
     }
@@ -415,6 +420,7 @@ public sealed partial class IlCompiler
     internal LowFunction UnivLinkedFn(int kind)
     {
         if (_univLinked[kind] is { } have) return have;
+        if (InJob) return StandFn(("univ linked", kind), kind == 0 ? "rt.univ_copy_assign_linked" : kind == 1 ? "rt.univ_move_assign_linked" : "rt.univ_release_linked", new LowSig([VK.I32, VK.I32, VK.I32, VK.I32], []), () => UnivLinkedFn(kind)); // (at the join)
         var f = Module.AddFunction(kind == 0 ? "rt.univ_copy_assign_linked" : kind == 1 ? "rt.univ_move_assign_linked" : "rt.univ_release_linked", new LowSig([VK.I32, VK.I32, VK.I32, VK.I32], []));
         _univLinked[kind] = f;
         var e = new LowBuilder(f);
@@ -482,7 +488,8 @@ public sealed partial class IlCompiler
             // (the generic definition is a constant; the answer is T's exact id's, from the table FillUnivInfo writes for this definition)
             e.Drop();
             var gi = GenericDefinition(n.A[0]);
-            if (!_univImplements.TryGetValue(gi, out var table)) _univImplements[gi] = table = DataBlob(new byte[4], 4);
+            if (!_univImplements.TryGetValue(gi, out var table))
+                table = Stand(("univ implements", gi), () => new Blob { Bytes = new byte[4], Align = 4 }, () => _univImplements.TryGetValue(gi, out var b) ? b : _univImplements[gi] = DataBlob(new byte[4], 4)); // (in a job: at the join)
             e.I32Addr(table); fl.PushUniversalDescriptor(t); e.Load(LOp.I32Load, 12); e.Call(UnivIdAnswerFn);
             done = true;
             return;
@@ -534,6 +541,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_univIdAnswer is { } have) return have;
+            if (InJob) return StandFn("rt.univ_id_answer", "rt.univ_id_answer", new LowSig([VK.I32, VK.I32], [VK.I32]), () => UnivIdAnswerFn); // (at the join)
             var f = _univIdAnswer = Module.AddFunction("rt.univ_id_answer", new LowSig([VK.I32, VK.I32], [VK.I32]));
             var e = new LowBuilder(f);
             int i = e.AddLocal(VK.I32), at = e.AddLocal(VK.I32);

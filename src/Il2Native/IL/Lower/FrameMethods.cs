@@ -28,9 +28,9 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _frameOwners = [];
 
     /// <summary>Rt.FrameMethods: [groups, names, (prefix, first, count) per group, (rest, entry) per name], made when it is lowered.</summary>
-    internal Blob FrameMethodsTable => _frameMethodsTable ??= WithRecords(DataBlob(new byte[8], 4));
+    internal Blob FrameMethodsTable => _frameMethodsTable ?? Stand("frame methods", () => new Blob { Bytes = new byte[8], Align = 4 }, () => _frameMethodsTable ??= WithRecords(DataBlob(new byte[8], 4))); // (in a job: at the join)
     /// <summary>Rt.ThrowSites: [count, the entry of each note's method].</summary>
-    internal Blob ThrowSitesTable => _throwSitesTable ??= WithRecords(DataBlob(new byte[4], 4));
+    internal Blob ThrowSitesTable => _throwSitesTable ?? Stand("throw sites", () => new Blob { Bytes = new byte[4], Align = 4 }, () => _throwSitesTable ??= WithRecords(DataBlob(new byte[4], 4))); // (in a job: at the join)
     /// <summary>(the entries are of the member records, which are made once the types' records are: TypeInfo.Meta's table, MemberRecords.cs)</summary>
     Blob WithRecords(Blob table) { _ = TypeTable("meta"); return table; }
     /// <summary>The note of the last throw in a hidden method (1-based, 0 none); a thread's own (a global is the instance's).</summary>
@@ -57,6 +57,8 @@ public sealed partial class IlCompiler
             if (t.ContainingType == null && t.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)) { hidden = false; break; }
         }
         note = 0;
+        // (in a job: a stand-in number, given at the join in the job's order (the caller marks its constant, I32Stand))
+        if (hidden && InJob) return StandInt(("throw site", def), () => ThrowSiteNote(m));
         if (hidden) { _throwSites.Add(def); note = _throwSites.Count; }
         return _throwSiteNotes[def] = note;
     }

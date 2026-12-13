@@ -56,8 +56,17 @@ public sealed partial class IlCompiler
     /// <summary>A loop head's safe point: the park flag's test inline, the parking out of line.</summary>
     internal void EmitLoopSafePoint(LowBuilder e)
     {
-        if (_loopSafePoint == null)
+        e.I32Addr(ParkFlag); e.Load(LOp.I32AtomicLoad);
+        e.If(); e.Call(LoopSafePointFn); e.End();
+    }
+
+    /// <summary>The out-of-line parking of a loop head's safe point (in a job: a stand-in, made at the join).</summary>
+    LowFunction LoopSafePointFn
+    {
+        get
         {
+            if (_loopSafePoint != null) return _loopSafePoint;
+            if (InJob) return StandFn("il2native.loop_safepoint", "il2native.loop_safepoint", new LowSig([], []), () => LoopSafePointFn);
             StateFns();
             var f = Module.AddFunction("il2native.loop_safepoint", new LowSig([], []));
             var x = new LowBuilder(f);
@@ -67,10 +76,8 @@ public sealed partial class IlCompiler
             x.I32Addr(LockOwner); x.Load(LOp.I32AtomicLoad); x.GGet(ThreadIdGlobal); x.Op(LOp.I32Ne);
             x.Op(LOp.I32And);
             x.If(); x.Call(SafePointFn!); x.End();
-            _loopSafePoint = f;
+            return _loopSafePoint = f;
         }
-        e.I32Addr(ParkFlag); e.Load(LOp.I32AtomicLoad);
-        e.If(); e.Call(_loopSafePoint); e.End();
     }
 
     void ExportStateParts()
@@ -107,6 +114,7 @@ public sealed partial class IlCompiler
     internal void StateFns()
     {
         if (SafePointFn != null) return;
+        AssertNotInJob("state functions"); // (made before the jobs when the build wants them: PreCreate)
         WorkerEnter = Module.AddFunction("il2native.worker_enter", new LowSig([], []));
         { var x = new LowBuilder(WorkerEnter); x.I32Addr(WorkerCount); x.I32(1); x.Load(LOp.I32AtomicRmwAdd); x.Drop(); }
         WorkerExit = Module.AddFunction("il2native.worker_exit", new LowSig([], []));

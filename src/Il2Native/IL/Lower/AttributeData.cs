@@ -33,7 +33,7 @@ public sealed partial class IlCompiler
     Blob? _attributeData;
 
     /// <summary>TypeInfo.AttributeData: the table of attribute data (made when the code that reads it is lowered).</summary>
-    internal Blob AttributeDataTable => _attributeData ??= DataBlob(new byte[4], 4);
+    internal Blob AttributeDataTable => _attributeData ?? Stand("attribute data", () => new Blob { Bytes = new byte[4], Align = 4 }, () => _attributeData ??= DataBlob(new byte[4], 4)); // (in a job: at the join)
 
     /// <summary>The types the attribute data of each factory names have ids (and names, for the Type values asked of them); true when any is new.</summary>
     bool RequestAttributeData()

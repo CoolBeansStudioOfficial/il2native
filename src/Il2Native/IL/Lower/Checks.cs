@@ -34,6 +34,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_checkLive != null) return _checkLive;
+            if (InJob) return StandFn("rt.check_live", "rt.check_live", new LowSig([VK.I32], [VK.I32]), () => CheckLive); // (at the join)
             var f = Module.AddFunction("rt.check_live", new LowSig([VK.I32], [VK.I32]));
             var e = new LowBuilder(f);
             e.Get(0);

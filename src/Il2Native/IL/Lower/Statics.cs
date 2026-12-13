@@ -26,16 +26,21 @@ public sealed partial class IlCompiler
     internal void CctorCheck(LowBuilder e, TypeDesc t)
     {
         if (t.GetStaticConstructor() is not { } cctor) return;
-        _cctorTypes.Add(t);
+        Later(() => _cctorTypes.Add(t)); // (in a job: at the join)
         // (preinitialized: its statics are data, nothing runs and there is nothing to check, Preinit/Emit.cs)
         if (Preinit(t) != null) { PreinitCountTrigger(e, t); return; }
-        if (!_init.TryGetValue(t, out var f))
-        {
-            f = Module.AddFunction("static init " + t, new LowSig([], []));
-            _init[t] = f;
-            EmitInit(new LowBuilder(f), t, cctor);
-        }
+        var f = JobFn(_init, "static init", t, "static init " + t, new LowSig([], []), () => StaticInitFn(t, cctor));
         e.I32Addr(InitFlag(t)); e.Load(LOp.I32Load); e.I32(-1); e.Op(LOp.I32Ne); e.If(); e.Call(f); e.End();
+    }
+
+    /// <summary>A type's static init function (made once; not in a job: CctorCheck's JobFn).</summary>
+    LowFunction StaticInitFn(TypeDesc t, MethodDesc cctor)
+    {
+        if (_init.TryGetValue(t, out var f)) return f;
+        f = Module.AddFunction("static init " + t, new LowSig([], []));
+        _init[t] = f;
+        EmitInit(new LowBuilder(f), t, cctor);
+        return f;
     }
 
     /// <summary>A call that triggers the initializer of a type without beforefieldinit: a static method, a constructor,

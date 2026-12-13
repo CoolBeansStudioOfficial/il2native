@@ -40,6 +40,10 @@ public sealed class ImportedMethod
     /// <summary>The specialised body made again from the IL and the decisions (null: none to make).</summary>
     public Body? Respecialised() => Il != null && Error == null && !Substituted && Specialiser != null ? Specialiser.Respecialise(Method, Il, Facts) : null;
 
+    /// <summary>The body for a lowering job: the one kept (the same object: the owners' held flow is of it, OwnerFacts.PlanFlow), or the same
+    /// one made again; the unit keeps it until the join releases it (Solver.Take), so no table another job reads changes in a job.</summary>
+    public Body? JobBody() => Body ?? Respecialised();
+
     /// <summary>The body for lowering: the one kept, or the same one made again (Respecialised).</summary>
     public Body? TakeBody()
     {

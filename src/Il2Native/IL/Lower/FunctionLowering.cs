@@ -450,7 +450,7 @@ sealed partial class FunctionLowering
             case Opc.Throw:
                 // il-runtime: throw null is a NullReferenceException; the trace and the first pass (Filters.cs)
                 // (a throw in a method traces hide notes the method, for Exception.TargetSite: FrameMethods.cs)
-                if (C.ThrowSiteNote(n.Inl?.Method ?? _body.Method) is int note and > 0) { E.I32(note); E.GSet(C.ThrowSiteGlobal); }
+                if (C.ThrowSiteNote(n.Inl?.Method ?? _body.Method) is int note and > 0) { IlCompiler.I32Stand(E, note); E.GSet(C.ThrowSiteGlobal); }
                 Get(n.A[0]); E.Call(C.Rt.NonNull); E.Call(C.ThrowHook);
                 Get(n.A[0]);
                 if ((n.Moves & 1) != 0) Clear(n.A[0]); else { Rc(n, RcCategory.Generic); E.Call(C.Rt.Retain); }
@@ -1384,7 +1384,7 @@ sealed partial class FunctionLowering
         if (Il2Native.IL.Ir.Constants.MemStats)
         {
             // (the diagnosis of the arena merges: which store made each)
-            E.I32(C.LinkSite(_body.Method + " | " + site.Op + " " + (site.X is FieldDesc lf ? lf.OwningType + "::" + lf.GetName() : site.X?.ToString()) + " | container " + (site.A.Length > 0 ? site.A[0].Type : null) + " | value " + v.Type + " | " + gk));
+            IlCompiler.I32Stand(E, C.LinkSite(_body.Method + " | " + site.Op + " " + (site.X is FieldDesc lf ? lf.OwningType + "::" + lf.GetName() : site.X?.ToString()) + " | container " + (site.A.Length > 0 ? site.A[0].Type : null) + " | value " + v.Type + " | " + gk));
             E.Call(C.LinkSiteFn);
         }
         int val = E.AddLocal(VK.I32), old = E.AddLocal(VK.I32);

@@ -53,7 +53,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2NATIVE_MEMSTATS=1: the sites of the links, numbered, for the report of the arena merges (Rt.LinkSite); the compiler
     /// writes them to IL2NATIVE_LINKSITES (a text file: number, tab, method, the store).</summary>
     readonly List<string> _linkSites = new();
-    internal int LinkSite(string description) { _linkSites.Add(description); return _linkSites.Count; }
+    internal int LinkSite(string description) => StandInt(new object(), () => { _linkSites.Add(description); return _linkSites.Count; }); // (in a job: numbered at the join, in the job's order)
     internal LowFunction LinkSiteFn => ArenaRt("LinkSite");
     void WriteLinkSites()
     {
@@ -84,6 +84,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_linkAt != null) return _linkAt;
+            if (InJob) return StandFn("arena.link at", "arena.link at", new LowSig([VK.I32, VK.I32], [VK.I32]), () => LinkAtFn); // (at the join)
             _linkAt = Module.AddFunction("arena.link at", new LowSig([VK.I32, VK.I32], [VK.I32]));
             var e = new LowBuilder(_linkAt);
             e.Get(1); e.I32Addr(new LateAddr(() => _heapBase)); e.Op(LOp.I32LtU);
@@ -99,6 +100,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_unlinkAt != null) return _unlinkAt;
+            if (InJob) return StandFn("arena.unlink at", "arena.unlink at", new LowSig([VK.I32, VK.I32], []), () => UnlinkAtFn); // (at the join)
             _unlinkAt = Module.AddFunction("arena.unlink at", new LowSig([VK.I32, VK.I32], []));
             var e = new LowBuilder(_unlinkAt);
             e.Get(1); e.I32Addr(new LateAddr(() => _heapBase)); e.Op(LOp.I32LtU);
@@ -109,7 +111,27 @@ public sealed partial class IlCompiler
     }
 
     static readonly LowSig s_i_i = new([VK.I32], [VK.I32]), s_i_v = new([VK.I32], []), s_ii_i = new([VK.I32, VK.I32], [VK.I32]);
-    LowFunction LateFn(ref LowFunction? f, string name, LowSig t) => f ??= Module.AddFunction(name, t);
+    // (in a job: a stand-in, made at the join; the field is read by EmitGroupsLate after the jobs)
+    LowFunction LateFn(ref LowFunction? f, string name, LowSig t)
+    {
+        if (f != null || !InJob) return f ??= Module.AddFunction(name, t);
+        return StandFn(("late fn", name), name, t, () => LateFnByName(name, t));
+    }
+    LowFunction LateFnByName(string name, LowSig t) => name switch
+    {
+        "rt.scc_of" => LateFn(ref _sccOfFn, name, t),
+        "rt.group_local_type" => LateFn(ref _localTypeFn, name, t),
+        "rt.arena_fin_type" => LateFn(ref _finTypeFn, name, t),
+        "rt.arena_slots" => LateFn(ref _slotsFn, name, t),
+        "rt.arena_clear" => LateFn(ref _clearDisp, name, t),
+        "rt.arena_finalize" => LateFn(ref _finDisp, name, t),
+        "rt.arena_free" => LateFn(ref _freeDisp, name, t),
+        "rt.arena_visit" => LateFn(ref _visitDisp, name, t),
+        "rt.arena_is_slot" => LateFn(ref _isSlotDisp, name, t),
+        "rt.weak_any" => LateFn(ref _weakAnyFn, name, t),
+        "rt.weak_dying" => LateFn(ref _weakDyingFn, name, t),
+        _ => throw new InvalidOperationException("LateFn " + name),
+    };
 
     /// <summary>The group intrinsics (Runtime.cs's arena block) when some type is cycle-capable; false: the caller's
     /// stub (no groups).</summary>
@@ -392,6 +414,7 @@ public sealed partial class IlCompiler
     LowFunction LinkedStructFn(string name, TypeDesc st, bool copy)
     {
         if (_linkedStructFns.TryGetValue((st, copy), out var f)) return f;
+        if (InJob) return JobFn(_linkedStructFns, "linked struct", (st, copy), name + TypeName(st), copy ? new LowSig([VK.I32, VK.I32], []) : new LowSig([VK.I32], []), () => LinkedStructFn(name, st, copy));
         f = Module.AddFunction(name + TypeName(st), copy ? new LowSig([VK.I32, VK.I32], []) : new LowSig([VK.I32], []));
         _linkedStructFns[(st, copy)] = f;
         var e = new LowBuilder(f);
@@ -420,6 +443,7 @@ public sealed partial class IlCompiler
     internal LowFunction MoveStructsFn(TypeDesc st)
     {
         if (_moveStructs.TryGetValue(st, out var f)) return f;
+        if (InJob) return JobFn(_moveStructs, "move structs", st, "rt.move_structs " + TypeName(st), new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]), () => MoveStructsFn(st));
         f = Module.AddFunction("rt.move_structs " + TypeName(st), new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]));
         _moveStructs[st] = f;
         var e = new LowBuilder(f);
@@ -441,6 +465,7 @@ public sealed partial class IlCompiler
     internal LowFunction ClearStructsFn(TypeDesc st)
     {
         if (_clearStructs.TryGetValue(st, out var f)) return f;
+        if (InJob) return JobFn(_clearStructs, "clear structs", st, "rt.clear_structs " + TypeName(st), new LowSig([VK.I32, VK.I32], []), () => ClearStructsFn(st));
         f = Module.AddFunction("rt.clear_structs " + TypeName(st), new LowSig([VK.I32, VK.I32], []));
         _clearStructs[st] = f;
         var e = new LowBuilder(f);
@@ -513,6 +538,7 @@ public sealed partial class IlCompiler
         get
         {
             if (_releaseLive != null) return _releaseLive;
+            if (InJob) return StandFn("rt.release_live", "rt.release_live", s_i_v, () => ReleaseLiveFn); // (at the join)
             _releaseLive = Module.AddFunction("rt.release_live", s_i_v);
             var e = new LowBuilder(_releaseLive);
             e.Get(0); e.If(); e.Get(0); e.Load(LOp.I32Load); e.If(); e.Get(0); e.Call(Rt.Release); e.End(); e.End();
