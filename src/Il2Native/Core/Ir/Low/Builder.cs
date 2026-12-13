@@ -299,7 +299,8 @@ public sealed class LowBuilder
     public Node Tid(int id) { var n = New(Opc.Const, VK.I32); n.I = id; n.X = TypeIdRef.Of(id); Push(n); return n; }
     /// <summary>A function's table index (a delegate's or filter's target): the function is live only while some live
     /// code loads it.</summary>
-    public Node I32Fn(LowModule m, LowFunction f) { var n = New(Opc.Const, VK.I32); n.I = m.TableSlot(f); n.X = f; Push(n); return n; }
+    /// <summary>A function's table slot (in a lowering job the slot is given at the join, in the job's order: IL/Lower/LowerJobs.cs).</summary>
+    public Node I32Fn(LowModule m, LowFunction f) { var n = New(Opc.Const, VK.I32); n.I = LowModule.JobThread ? -1 : m.TableSlot(f); n.X = f; Push(n); return n; }
     /// <summary>An address fixed when the data is laid out, plus an offset.</summary>
     public Node I32Addr(IAddress a, int offset = 0) { var n = New(Opc.Const, VK.I32); n.I = offset; n.X = a; Push(n); return n; }
 

@@ -166,6 +166,7 @@ public sealed partial class IlCompiler
     /// (CoreCalled).</summary>
     void CoreIndirect(MethodDesc r)
     {
+        if (InJob) { Later(() => CoreIndirect(r)); return; } // (noted at the join)
         if (_flow == null) Facts.MarkIndirect(r);
         else _coreAsked.Add(r);
     }
@@ -437,12 +438,30 @@ public sealed partial class IlCompiler
     /// is answered with a trap so that lowering goes on and lists every such ask.</summary>
     internal LowFunction FunctionFor(MethodDesc m)
     {
+        // (in a job: the ask noted at the join, in the job's order; the function is PreCreate's, or the closed world's miss made at the join)
+        if (InJob)
+        {
+            Later(() => NoteFunctionAsk(m));
+            return _functions.TryGetValue(m, out var jf) ? jf : StandFn(("function", m), m.ToString()!, Sig(m), () => FunctionMade(m));
+        }
+        NoteFunctionAsk(m);
+        return FunctionMade(m);
+    }
+
+    /// <summary>What an ask for a method's function notes: it is reached other than by a seen call, the core method is called, the first asker.</summary>
+    void NoteFunctionAsk(MethodDesc m)
+    {
         // (a method reached other than by the calls the constant propagation saw: its arguments are not known)
         if (_compiling == null || !Facts.IsDirectCallee(_compiling, m)) Facts.MarkIndirect(m);
         if (_flow != null) CoreCalled(m);
         if (s_fnTrace != null && m.ToString()!.Contains(s_fnTrace)) Console.Error.WriteLine("fn: " + m + " asked for by " + _compiling);
         if (_why.TryAdd(m, _compiling) && _dispatchWhy.slot != null) _whyDispatch[m] = _dispatchWhy;
         else if (_compiling == null && s_reachFile) _whyGen.TryAdd(m, GeneratedBy());
+    }
+
+    /// <summary>A method's function, made before the jobs, or the closed world's miss.</summary>
+    LowFunction FunctionMade(MethodDesc m)
+    {
         if (_functions.TryGetValue(m, out var f)) return f;
         Require(new Il2Native.IL.Reach.Dataflow.MethodNode(m), "function");
         // (made during PreCreate (a function's own making asks for another: a counted allocator's inner function, a trap's helper);
@@ -532,6 +551,18 @@ public sealed partial class IlCompiler
     internal LowFunction VariantFor(MethodDesc m, Il2Native.IL.Memory.Variant v)
     {
         if (v.Kind == Il2Native.IL.Memory.VariantKind.Entry) return FunctionFor(m);
+        // (in a job: the ask noted at the join; the variant is PreCreate's, or the closed world's miss made at the join)
+        if (InJob)
+        {
+            Later(() => NoteVariantAsk(m, v));
+            return _variantFns.TryGetValue((m, v), out var jf) ? jf : StandFn(("variant", m, v), m.ToString() + v.Suffix, Sig(m), () => VariantMade(m, v));
+        }
+        NoteVariantAsk(m, v);
+        return VariantMade(m, v);
+    }
+
+    void NoteVariantAsk(MethodDesc m, Il2Native.IL.Memory.Variant v)
+    {
         // (the first ask's, as when the ask made the function)
         if (_variantAsked.Add((m, v)))
         {
@@ -539,6 +570,10 @@ public sealed partial class IlCompiler
             if (_flow != null) CoreCalled(m);
             _why.TryAdd(m, _compiling);
         }
+    }
+
+    LowFunction VariantMade(MethodDesc m, Il2Native.IL.Memory.Variant v)
+    {
         if (_variantFns.TryGetValue((m, v), out var f)) return f;
         Require(new Il2Native.IL.Reach.Dataflow.MethodNode(m), "variant");
         if (!HasOwnIl(m)) throw new Il2Native.IL.Memory.PlanVerifyException($"{m} has no IL body of its own: it has no variant {v.Suffix}");
@@ -573,7 +608,8 @@ public sealed partial class IlCompiler
 
     readonly Dictionary<MethodDesc, MethodDesc?> _whyStub = new();
     readonly Dictionary<MethodDesc, (MethodDesc slot, TypeDesc type)> _whyDispatch = new();
-    (MethodDesc slot, TypeDesc type) _dispatchWhy;
+    (MethodDesc slot, TypeDesc type) _dispatchWhy { get => JobCtx is { } j ? j.DispatchWhy : _dispatchWhyOff; set { if (JobCtx is { } j) j.DispatchWhy = value; else _dispatchWhyOff = value; } }
+    (MethodDesc slot, TypeDesc type) _dispatchWhyOff;
 
     /// <summary>IL2NATIVE_IL_REACH=path: every method compiled with what first reached it (a caller, or a dispatch slot and
     /// the constructed type it was resolved for), and every constructed type with the method that first made it: the
@@ -614,7 +650,9 @@ public sealed partial class IlCompiler
     }
 
     readonly Dictionary<MethodDesc, MethodDesc?> _why = new();
-    MethodDesc? _compiling;
+    /// <summary>The method being lowered: the running job's (or the job being joined), else the compiler's own (LowerJobs.cs).</summary>
+    MethodDesc? _compiling { get => JobCtx is { } j ? j.Compiling : _compilingOff; set { if (JobCtx is { } j) j.Compiling = value; else _compilingOff = value; } }
+    MethodDesc? _compilingOff;
     internal static readonly bool s_reachFile = Environment.GetEnvironmentVariable("IL2NATIVE_IL_REACH") is { Length: > 0 };
     readonly Dictionary<MethodDesc, string> _whyGen = new();
     readonly Dictionary<int, string> _literalWhy = new();
@@ -648,6 +686,9 @@ public sealed partial class IlCompiler
     internal int TypeId(TypeDesc t)
     {
         if (_typeIds.TryGetValue(t, out int id)) return id;
+        // (in a job: a stand-in id, the type's id given at the join in the job's order; the job's code holds it only as Tid's symbol)
+        if (InJob) return StandInt(("type id", t), () => TypeId(t));
+        AssertNotInJob("type id");
         id = _types.Count;
         _typeIds[t] = id;
         _types.Add(t);
@@ -666,6 +707,7 @@ public sealed partial class IlCompiler
     /// layout").</summary>
     internal void NoteStaticOwnerTemplate(TypeDesc t)
     {
+        if (InJob) { Later(() => NoteStaticOwnerTemplate(t)); return; } // (at the join)
         TypeId(t);
         if (!UniversalTemplateToNote(t)) return;
         NoteUniversalTemplate(t);
@@ -716,6 +758,8 @@ public sealed partial class IlCompiler
     {
         var key = slot + "|" + string.Join(",", tested.Select(t => t.ToString()).OrderBy(x => x, StringComparer.Ordinal));
         if (_guardFallbacks.TryGetValue(key, out var g)) { if (g.Slot != slot) Console.Error.WriteLine($"guard fallback key collision: {key}: {g.Slot} ({g.Slot.GetHashCode()}) and {slot}"); return g.F; }
+        // (in a job: the key recorded, the function made at the join once per key, in the first asker's (job, ask) order)
+        if (InJob) { DispatchFor(slot); return StandFn(("guard fallback", key), "guard fallback " + slot, Sig(slot), () => GuardFallback(slot, tested)); }
         DispatchFor(slot);
         var f = Module.AddFunction("guard fallback " + slot, Sig(slot));
         _guardFallbacks[key] = (f, slot, tested.ToHashSet());
@@ -828,6 +872,7 @@ public sealed partial class IlCompiler
     internal LowFunction OverriddenFn(string key, MethodDesc[] slots)
     {
         if (_overridden.TryGetValue(key, out var f)) return f.Item1;
+        if (InJob) return StandFn(("overridden", key), "rt.overridden " + key, new LowSig([VK.I32], [VK.I32]), () => OverriddenFn(key, slots)); // (at the join)
         var fn = Module.AddFunction("rt.overridden " + key, new LowSig([VK.I32], [VK.I32]));
         _overridden[key] = (fn, slots);
         return fn;
@@ -839,6 +884,8 @@ public sealed partial class IlCompiler
         if (_isinst.TryGetValue(t, out var f)) return f;
         // (in a job: made by PreMake from the type's test node, LowerJobs.cs; a CanonBaseType has no node and is made where asked)
         if (_inJobs && TypeTestNode(t) is { } tn) return JobMiss(tn, "rt.isinst " + t, new LowSig([VK.I32], [VK.I32]), "type test");
+        // (a CanonBaseType's, in a job: made at the join)
+        if (InJob) return StandFn(("isinst", t), "rt.isinst " + t, new LowSig([VK.I32], [VK.I32]), () => IsInstFn(t));
         f = Module.AddFunction("rt.isinst " + t, new LowSig([VK.I32], [VK.I32]));
         _isinst[t] = f;
         NoteTypeTest(t);
@@ -850,6 +897,7 @@ public sealed partial class IlCompiler
     /// its node (GenKind.TypeTest, declared from the imported bodies by ShapeNeeds), whose rules are Lower/GeneratorNeeds.cs TypeWithIdNeeds.</summary>
     internal void NoteTypeTest(TypeDesc t)
     {
+        if (InJob) { Later(() => NoteTypeTest(t)); return; } // (at the join)
         if (CanonActive && t is MetadataType { HasInstantiation: true } && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any)) Reflectable(t);
         else if (CanonActive) TypeId(t);
     }
@@ -857,6 +905,8 @@ public sealed partial class IlCompiler
     internal LowFunction CastFn(TypeDesc t)
     {
         if (_cast.TryGetValue(t, out var f)) return f;
+        // (in a job: made at the join, its body then: it calls the type test, a literal and a throw helper)
+        if (InJob) return StandFn(("cast", t), "rt.cast " + t, new LowSig([VK.I32], [VK.I32]), () => CastFn(t));
         f = Module.AddFunction("rt.cast " + t, new LowSig([VK.I32], [VK.I32]));
         _cast[t] = f;
         var e = new LowBuilder(f);
@@ -874,6 +924,7 @@ public sealed partial class IlCompiler
         bool loose = !exact && UnboxableKind(t) != null;
         var cache = loose ? _unbox : _unboxExact;
         if (cache.TryGetValue(t, out var f)) return f;
+        if (InJob) return StandFn(("unbox", t, loose), (loose ? "rt.unbox " : "rt.unbox_exact ") + t, new LowSig([VK.I32], [VK.I32]), () => UnboxFn(t, exact)); // (at the join)
         f = Module.AddFunction((loose ? "rt.unbox " : "rt.unbox_exact ") + t, new LowSig([VK.I32], [VK.I32]));
         cache[t] = f;
         var e = new LowBuilder(f);
@@ -893,6 +944,7 @@ public sealed partial class IlCompiler
     LowFunction UnboxTestFn(TypeDesc t)
     {
         if (_unboxTest.TryGetValue(t, out var f)) return f;
+        if (InJob) return StandFn(("unbox test", t), "rt.unboxtest " + t, new LowSig([VK.I32], [VK.I32]), () => UnboxTestFn(t)); // (at the join)
         f = Module.AddFunction("rt.unboxtest " + t, new LowSig([VK.I32], [VK.I32]));
         _unboxTest[t] = f;
         return f;
@@ -905,6 +957,7 @@ public sealed partial class IlCompiler
     /// (one thread for now: a thread static is a static of its own block).</summary>
     IAddress StaticBlock(TypeDesc owner, int kind)
     {
+        if (InJob) return StandAddr(("static block", owner, kind), () => StaticBlock(owner, kind)); // (at the join)
         NoteStaticOwner(owner);
         if (!_staticBlockAt.TryGetValue((owner, kind), out int i))
         {
@@ -941,9 +994,9 @@ public sealed partial class IlCompiler
         if (f.IsLiteral) throw new NotSupportedException($"a load of the literal field {f}");
         // (a field with data in the image: "..."u8, array initializers: the data itself)
         if (f.HasRva) return FieldData(f);
-        // (one address object per field: IL/Opt/StaticLoads.cs knows a slot by its object)
+        // (one address object per field: IL/Opt/StaticLoads.cs knows a slot by its object; a job's stand-in is replaced by it at the join)
         if (_staticAddrs.TryGetValue(f, out var known)) return known;
-        // (F2: on a wave thread, a stand-in; the replay asks again in queue order, which makes the block where serial lowering would)
+        if (InJob) return StandAddr(("static", f), () => StaticAddress(f));
         var block = StaticBlock(f.OwningType, (f.IsThreadStatic ? 2 : 0) + (f.HasGCStaticBase ? 1 : 0));
         int off = f.Offset.AsInt;
         return _staticAddrs[f] = new LateAddr(() => block.Address + off);
@@ -976,8 +1029,9 @@ public sealed partial class IlCompiler
     internal IAddress NamedStatic(string name, int size, int align)
     {
         if (_named.TryGetValue(name, out var a)) return a;
-        // (a new block on a wave thread: the method is lowered again serially in its place, so the blocks are made in the
-        // serial loop's order; f129's parallel mode: rt.ref.locks made by Rt.PlaceLockWord's wave moved the later blocks)
+        // (in a job: made at the join; the layout orders the blocks by key, _staticBlockKeys)
+        if (InJob) return StandAddr(("named", name), () => NamedStatic(name, size, align));
+        AssertNotInJob("static block " + name);
         int i = _staticBlocks.Count;
         _staticBlocks.Add((null!, false, size, align));
         _staticBlockKeys.Add("named " + name);
@@ -990,6 +1044,7 @@ public sealed partial class IlCompiler
     IAddress InitFlag(TypeDesc t)
     {
         if (_initFlags.TryGetValue(t, out var a)) return a;
+        if (InJob) return StandAddr(("init flag", t), () => InitFlag(t)); // (at the join)
         int i = _staticBlocks.Count;
         _staticBlocks.Add((t, false, 4, 4));
         _staticBlockKeys.Add("init " + t);
@@ -1004,6 +1059,9 @@ public sealed partial class IlCompiler
     internal IAddress StringLiteral(string s)
     {
         if (_literals.TryGetValue(s, out var l)) return l.addr;
+        // (in a job: the literal made at the join; the layout orders the literals by their text)
+        if (InJob) return StandAddr(("literal", s), () => StringLiteral(s));
+        AssertNotInJob("literal");
         int i = _literalOrder.Count;
         _literalOrder.Add(s);
         if (s_reachFile) _literalWhy[i] = _compiling?.ToString() ?? GeneratedBy();
@@ -1068,17 +1126,18 @@ public sealed partial class IlCompiler
             // (reflection's tables, empty for now: no assembly, resource, name or instance records are kept yet; a
             // type has no reflection record and no generic parameter is a type with an id)
             // (the assemblies and their kept attributes, the manifest resources: Assemblies.cs)
-            case "InternPool.Literals": _internWanted = true; e.I32Addr(new LateAddr(() => _internTable!.Address)); fl.SetResult(n); return true;
-            case "TypeInfo.AssemblyNames": _assembliesWanted = true; e.I32Addr(new LateAddr(() => _assemblyTable!.Address)); fl.SetResult(n); return true;
-            case "TypeInfo.ManifestResources": _assembliesWanted = true; _resourcesWanted = true; e.I32Addr(new LateAddr(() => _resourceTable!.Address)); fl.SetResult(n); return true;
+            // (the flags a job sets are set at the join, Later: the generated parts read them after the jobs)
+            case "InternPool.Literals": Later(() => _internWanted = true); e.I32Addr(new LateAddr(() => _internTable!.Address)); fl.SetResult(n); return true;
+            case "TypeInfo.AssemblyNames": Later(() => _assembliesWanted = true); e.I32Addr(new LateAddr(() => _assemblyTable!.Address)); fl.SetResult(n); return true;
+            case "TypeInfo.ManifestResources": Later(() => { _assembliesWanted = true; _resourcesWanted = true; }); e.I32Addr(new LateAddr(() => _resourceTable!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.FieldPlans":
-                if (!_fieldPlansWanted)
+                Later(() =>
                 {
-                    // (the value types boxed so far; later ones are planned as they are boxed: Boxed. In a lowering wave the methods
-                    // before it in the wave have not noted their boxes yet: lowered again serially in its place, t494)
+                    if (_fieldPlansWanted) return;
+                    // (the value types boxed so far; later ones are planned as they are boxed: Boxed)
                     _fieldPlansWanted = true;
                     foreach (var c in _boxedValues.ToList()) PlanOf(c);
-                }
+                });
                 e.I32Addr(new LateAddr(() => _fieldPlans!.Address)); fl.SetResult(n); return true;
             case "TypeInfo.ResourceInit": e.Call(ResourceInitFn); return true;
             case "TypeInfo.ResourceUnpack": e.Call(ResourceUnpackFn); return true;
@@ -1151,7 +1210,7 @@ public sealed partial class IlCompiler
             case "Rt.FusedDrop": e.I32(0); break; // (a group's members are let go in the three passes, Lower/Groups.cs)
             // (a delegate's Target: the object it holds; lambdas' singletons are .NET's targets too, as the IL has them)
             case "Delegate.TargetOf": { int t = e.AddLocal(VK.I32); e.Set(t); e.Drop(); e.Get(t); e.Call(Rt.Retain); break; }
-            case "Rt.DelegateMethodEntry": _delegateMethodUsed = true; e.Call(DelegateMethodFn); break;
+            case "Rt.DelegateMethodEntry": Later(() => _delegateMethodUsed = true); e.Call(DelegateMethodFn); break;
             // (decided by the instantiation: the string is a literal naming a generic definition in CoreLib)
             case "Generics.IsNullable" or "Generics.IsEnum" or "Generics.Implements" or "Generics.New" or "Generics.NewOfNullableArg" when AnyUniversalArgument(m):
             {
@@ -1216,17 +1275,17 @@ public sealed partial class IlCompiler
             case "Rt.ArrayMoveMode": e.I32(0); break;
             case "Rt.MarkConstructed": Constructed(m.Instantiation[0]); e.Tid(TypeId(m.Instantiation[0])); break;
             // (the delegate thunks: DelegateThunks.cs, the dispatch written once the types are final)
-            case "Rt.ObjectArrayDelegate": _objectArrayUsed = true; e.Call(ObjectArrayDelegateFn); break;
-            case "Rt.DelegateArity": _dynamicUsed = true; e.Call(DelegateArityFn); break;
-            case "Rt.DynamicInvokeRaw": _dynamicUsed = true; e.Call(DynamicInvokeFn); break;
-            case "Rt.DynamicArguments": _dynamicUsed = true; e.Call(DynamicArgumentsFn); break;
+            case "Rt.ObjectArrayDelegate": Later(() => _objectArrayUsed = true); e.Call(ObjectArrayDelegateFn); break;
+            case "Rt.DelegateArity": Later(() => _dynamicUsed = true); e.Call(DelegateArityFn); break;
+            case "Rt.DynamicInvokeRaw": Later(() => _dynamicUsed = true); e.Call(DynamicInvokeFn); break;
+            case "Rt.DynamicArguments": Later(() => _dynamicUsed = true); e.Call(DynamicArgumentsFn); break;
             case "Rt.ArrayRankAt": case "Il2NativeArrays.RankOf": e.Call(ArrayFn("rank")); break;
             case "Rt.ArrayElementSizeAt": case "Il2NativeArrays.ElementSize": e.Call(ArrayFn("elem_size")); break;
             case "Il2NativeArrays.HasCountedElements": e.Call(ArrayFn("counted")); break;
             case "Il2NativeArrays.CopyElements": e.Call(ArrayFn("copy")); break;
             case "Il2NativeArrays.ClearElements": e.Call(ArrayFn("clear")); break;
             case "Il2NativeArrays.AssignElement": e.Call(ArrayFn("assign")); break;
-            case "Il2NativeArrays.BoxesElements": _boxesElements = true; break;
+            case "Il2NativeArrays.BoxesElements": Later(() => _boxesElements = true); break;
             case "TextScan.Eq16":
             {
                 int v = e.AddLocal(VK.I32);
@@ -1379,12 +1438,10 @@ public sealed partial class IlCompiler
             case "Atomic.Notify": e.Drop(); e.Drop(); e.I32(0); break;
             case "Rt.TypeName":
                 e.Call(Rt.NonNull); e.Load(LOp.I32Load, 4);
-                _nameTable ??= StaticNameTable();
-                e.I32(2); e.Op(LOp.I32Shl); e.I32Addr(_nameTable); e.Op(LOp.I32Add); e.Load(LOp.I32Load);
+                e.I32(2); e.Op(LOp.I32Shl); e.I32Addr(NameTableAddr); e.Op(LOp.I32Add); e.Load(LOp.I32Load);
                 break;
             case "Rt.TypeNameById":
-                _nameTable ??= StaticNameTable();
-                e.I32(2); e.Op(LOp.I32Shl); e.I32Addr(_nameTable); e.Op(LOp.I32Add); e.Load(LOp.I32Load);
+                e.I32(2); e.Op(LOp.I32Shl); e.I32Addr(NameTableAddr); e.Op(LOp.I32Add); e.Load(LOp.I32Load);
                 break;
             default:
                 if (!Lenient) throw new NotSupportedException($"the intrinsic {key}");
@@ -1397,6 +1454,8 @@ public sealed partial class IlCompiler
     }
 
     IAddress StaticNameTable() => new LateAddr(() => _nameTableAt);
+    /// <summary>The names' table by id (made on first ask; in a job at the join).</summary>
+    IAddress NameTableAddr => _nameTable ?? StandAddr("name table", () => _nameTable ??= StaticNameTable());
     int _nameTableAt;
 
     // ------------------------------------------------------------------ the generated whole-program parts
@@ -1909,7 +1968,7 @@ public sealed partial class IlCompiler
         static LowSig FT(VK[] p, VK[] r) => new(p, r);
         static readonly VK I = VK.I32, L = VK.I64;
 
-        public LowFunction Destroy => _destroy ??= M.AddFunction("rt.destroy", FT([I], []));
+        public LowFunction Destroy => _destroy ?? c.StandFn("rt.destroy", "rt.destroy", FT([I], []), () => _destroy ??= M.AddFunction("rt.destroy", FT([I], [])));
 
         /// <summary>retain(p) -> p: count + 1 unless null or immortal (a count of 0 or below).</summary>
         public LowFunction Retain
@@ -1917,7 +1976,8 @@ public sealed partial class IlCompiler
             get
             {
                 if (_retain != null) return _retain;
-                _retain = M.AddFunction("rt.retain", FT([I], [I]));
+                if (InJob) return c.StandFn("rt.retain", "rt.retain", FT([I], [I]), () => Retain); // (at the join)
+                _retain =M.AddFunction("rt.retain", FT([I], [I]));
                 var e = new LowBuilder(_retain);
                 int r = e.AddLocal(I);
                 c.WatchEvent(e, 1);
@@ -1939,7 +1999,8 @@ public sealed partial class IlCompiler
             get
             {
                 if (_release != null) return _release;
-                _release = M.AddFunction("rt.release", FT([I], []));
+                if (InJob) return c.StandFn("rt.release", "rt.release", FT([I], []), () => Release); // (at the join)
+                _release =M.AddFunction("rt.release", FT([I], []));
                 var e = new LowBuilder(_release);
                 int r = e.AddLocal(I);
                 // (IL2NATIVE_IL_WATCH=address, a debugging aid: each release of that object logged, and the one that
@@ -1967,7 +2028,8 @@ public sealed partial class IlCompiler
             get
             {
                 if (_nonNull != null) return _nonNull;
-                _nonNull = M.AddFunction("rt.nonnull", FT([I], [I]));
+                if (InJob) return c.StandFn("rt.nonnull", "rt.nonnull", FT([I], [I]), () => NonNull); // (at the join)
+                _nonNull =M.AddFunction("rt.nonnull", FT([I], [I]));
                 var e = new LowBuilder(_nonNull);
                 e.Get(0); e.Op(LOp.I32Eqz); e.If(); e.Call(Throw("NullReference")); e.End(); e.Get(0);
                 return _nonNull;
@@ -1980,6 +2042,8 @@ public sealed partial class IlCompiler
         LowFunction Cached(string key, LowSig t, Action<LowBuilder> body)
         {
             if (_cache.TryGetValue(key, out var f)) return f;
+            // (in a job: a stand-in of the key's name and signature, the helper and its body made at the join)
+            if (InJob) return c.StandFn(("rt", key), key, t, () => Cached(key, t, body));
             f = M.AddFunction(key, t);
             _cache[key] = f;
             body(new LowBuilder(f));
@@ -2262,7 +2326,7 @@ public sealed partial class IlCompiler
 
         LowFunction? _retainContents;
         /// <summary>(object): a count for each reference in it (its body: by type, when the program's types are known).</summary>
-        public LowFunction RetainContents => _retainContents ??= M.AddFunction("rt.retain_contents", FT([I], []));
+        public LowFunction RetainContents => _retainContents ?? c.StandFn("rt.retain_contents", "rt.retain_contents", FT([I], []), () => _retainContents ??= M.AddFunction("rt.retain_contents", FT([I], [])));
         public LowFunction? RetainContentsIfMade => _retainContents;
 
         public LowFunction PlainAdd64 => Cached("rt.plain_add64", FT([I, L], [L]), e =>

@@ -21,7 +21,7 @@ public sealed partial class IlCompiler
     /// <summary>The record methods (constructors too) a pointer can be asked of, with their functions, in the order the records were made.</summary>
     readonly Dictionary<MethodDesc, LowFunction> _pointerFns = new();
 
-    internal LowFunction MethodPointerFn => _methodPointerFn ??= Module.AddFunction("rt.method_pointer", new LowSig([VK.I32], [VK.I32]));
+    internal LowFunction MethodPointerFn => _methodPointerFn ?? StandFn("rt.method_pointer", "rt.method_pointer", new LowSig([VK.I32], [VK.I32]), () => _methodPointerFn ??= Module.AddFunction("rt.method_pointer", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
 
     /// <summary>Whether a pointer can be asked of a record's method: CoreLib's RuntimeMethodHandle.GetFunctionPointer or GetNativeCode was
     /// reached by the round before (or there is none), and so was the method (the reach needs its body then).</summary>

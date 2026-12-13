@@ -29,9 +29,9 @@ public sealed partial class IlCompiler
     internal void NoteTypeOf(TypeDesc t) { if (_typeOfs.Add(t)) _typeOfOrder.Add(t); }
 
     /// <summary>rt.create_instance(type id, nonPublic, wrap) -> the new object (its body when the program is known).</summary>
-    LowFunction CreateInstanceFn => _createInstance ??= Module.AddFunction("rt.create_instance", new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]));
+    LowFunction CreateInstanceFn => _createInstance ?? StandFn("rt.create_instance", "rt.create_instance", new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]), () => _createInstance ??= Module.AddFunction("rt.create_instance", new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]))); // (in a job: at the join)
     /// <summary>rt.struct_ctor(type id, address, wrap): a struct's parameterless constructor on the value at address.</summary>
-    LowFunction StructCtorFn => _structCtor ??= Module.AddFunction("rt.struct_ctor", new LowSig([VK.I32, VK.I32, VK.I32], []));
+    LowFunction StructCtorFn => _structCtor ?? StandFn("rt.struct_ctor", "rt.struct_ctor", new LowSig([VK.I32, VK.I32, VK.I32], []), () => _structCtor ??= Module.AddFunction("rt.struct_ctor", new LowSig([VK.I32, VK.I32, VK.I32], []))); // (in a job: at the join)
 
     /// <summary>RuntimeType.CreateInstanceOfT (this), CreateInstanceMono (this, nonPublic, wrap) and
     /// CallDefaultStructConstructor (this, ref value).</summary>

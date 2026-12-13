@@ -660,6 +660,34 @@ is opened a second time only to be specialised for its own lowering.
     logs, `_why*`, `MarkIndirect`/`CoreCalled`, the solver's `Take`, the plan's memos (`ProgramBorrows`, `KeyTable`, `SetPool`, `SiteTokens`,
     `Inline.s_protos`, which is order-dependent in a recursive cycle) and the job's context on the compiler (`_compiling`, `LoweringPos`,
     `_dispatchWhy`; `RoundFacts.Current` is per thread and must be set on each worker).
+- **As written, part three (code-first, build only; not yet tested).** A job's output is apart; the jobs still run one at a time, in list
+  order, because SHARED rows remain on the job's path (the inventory lists them).
+  - `LowJob` (`Lower/LowerJobs.cs`) is one job's context and output: `Compiling`, `LoweringPos`, `DispatchWhy` (the compiler's fields are
+    now properties over the running job's, or the joined job's), the writes it deferred and its stand-ins. `RunJob` marks the thread
+    (`t_job`, `LowModule.JobThread`) and sets `RoundFacts.Current`; `Join` (one thread, the jobs in list order) makes each deferred write by
+    calling the same function the job would have, with the context it was asked in, then `Relocate` replaces the stand-ins in the job's
+    code; `AddJobFunctions` puts a job's own functions (filters, `JobFunction`) right after its function.
+  - Two treatments. A write the job does not read back is `Later`: the miss logs (`Require`, `Soft`, `NoteJobMiss`), diagnostics
+    (`Report`), `_why*`, `CoreIndirect`, the intrinsics' flags, `Reflectable`'s other asks, the canon context's registration. A write
+    whose result the job holds is a stand-in, one per key per job (`Stand`, `StandFn`, `StandAddr`, `StandInt`): guarded-call fallbacks,
+    type ids no node names (the `Tid` symbol), cast/unbox/overridden functions, `IsInstFn` of a canonical base, static blocks, init flags,
+    named statics and string literals (`JobAddr`), data blobs and field data (a blob of the same bytes), the table blobs, the runtime
+    helpers (`RtFns`, `ThrowNew`, `DelegateNullThis`, `ArrayFn`, the parameterless `_x ??= AddFunction` getters: exceptions, activation,
+    resources, canonical specs, delegates, finalizers, method pointers, plain counts, universal stubs), module globals (thread id, TLS
+    base, throw site, watch counter), delegate target functions, closed-world and job-miss traps, an inlined callee's positions and
+    inline scopes (the job's own method's are read in `PreCreate`), exception sites (a marked constant), and table slots (`Builder.I32Fn`
+    leaves -1 in a job). The join makes each in the job's order of asks, the jobs in list order, so what the module gets does not depend
+    on when a job ran.
+  - A debug build asserts that the module (`AddFunction`, a new `TableSlot`, `InlineScope`), diagnostics and the converted tables are not
+    written in a job (`AssertNotInJob`, `[Conditional("DEBUG")]`).
+  - Left before `Work.Each`: the makers of Groups, Threads (locked struct, the part's slow paths, TLS blocks and thread statics), Handoffs,
+    MdArrays, UniversalLowering, Statics (`CctorCheck`, init functions), `Preinit/Emit.cs`, `RtEntry`, `IlLiteral`, `Boxed`/`PlanOf`,
+    `NoteToken`, `NoteBlockingWait`, the throw-site notes, `LinkSite`, `NoteTypeOf`, the canonical notes (`NoteCanon`, struct arrays,
+    instance declarations, dynamic thread statics, `RdExpression`), `DictLayoutOf`; in the plan, an inlined callee's `Facts.Merge`, the
+    inliner's and plan's counters, `Solver.Take` (it empties the held unit `Inline`'s prototypes read), and the solution's memos behind
+    the owners' `Gate` (`KeyTable` ids and `SetPool` sets interned in ask order, `ProgramBorrows`, `SiteTokens`, the query flows,
+    `Inline.s_protos`). The plan for the last: prototypes made before the jobs, callees first, with no callee of the same call-graph
+    component inlined into a prototype; key ids above the frozen count local to the job; a set pool per worker.
 
 **ME-C.2 The low passes and the back end.**
 - First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps

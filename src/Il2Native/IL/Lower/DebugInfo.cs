@@ -95,8 +95,12 @@ public sealed partial class IlCompiler
     /// <summary>The position (an index into the line table) of an IL offset of a method, or -1.</summary>
     internal int PositionOf(MethodDesc m, int ilOffset)
     {
+        // (in a job: a method whose lines PreCreate did not read (an inlined callee that is no job's) gets a stand-in position, the line
+        // read and numbered at the join)
+        if (InJob && !_seqPoints.ContainsKey(m)) return StandInt(("position", m, ilOffset), () => PositionOf(m, ilOffset));
         if (!_seqPoints.TryGetValue(m, out var sp))
         {
+            AssertNotInJob("positions");
             sp = null;
             if (m.GetTypicalMethodDefinition() is EcmaMethod em && PdbOf(em.Module) is { } pdb)
             {
@@ -131,7 +135,8 @@ public sealed partial class IlCompiler
     /// _frameHolders for the frame and its parents).</summary>
     internal int NodePosition(Il2Native.IL.Ir.InlineFrame? f, MethodDesc bodyMethod, int ilOffset)
     {
-        while (f != null && (_frameHolders.TryGetValue(f.Method, out var holder) && holder == null))
+        // (a hidden frame: InlineScopeOf gave it no holder; asked of the method itself, which a job reads without the holders' table)
+        while (f != null && IsHiddenFrame(f.Method))
         {
             ilOffset = f.CallILOffset;
             f = f.Parent;
@@ -150,6 +155,8 @@ public sealed partial class IlCompiler
     {
         if (f == null) return 0;
         if (_inlineScopes.TryGetValue((f, bodyMethod), out int s)) return s;
+        // (in a job: a stand-in scope, the scope (its parents', its holder, its call's position) made at the join in the job's order)
+        if (InJob) return StandInt(("scope", f, bodyMethod), () => InlineScopeOf(f, bodyMethod));
         int parent = InlineScopeOf(f.Parent, bodyMethod);
         if (!_frameHolders.TryGetValue(f.Method, out var holder))
         {
@@ -282,9 +289,11 @@ public sealed partial class IlCompiler
 
     /// <summary>(ex): a catch took the exception: its trace ends at this frame.</summary>
     /// <summary>(ex): a catch in an async method's MoveNext took the exception (Rt.OnAsyncCatch: its trace ends at an async frame).</summary>
-    internal LowFunction OnAsyncCatchFn => _onAsyncCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oc ? FunctionFor(oc) : OnCatchFn;
+    internal LowFunction OnAsyncCatchFn => _onAsyncCatch ?? StandFn("on async catch", "rt.on_async_catch", new LowSig([VK.I32], []),
+        () => _onAsyncCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnAsyncCatch") is { } oc ? FunctionFor(oc) : OnCatchFn);
     LowFunction? _onAsyncCatch;
-    internal LowFunction OnCatchFn => _onCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new LowSig([VK.I32], []));
+    internal LowFunction OnCatchFn => _onCatch ?? StandFn("on catch", "rt.on_catch", new LowSig([VK.I32], []),
+        () => _onCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new LowSig([VK.I32], [])));
 
     /// <summary>The PDB readers let go once the program is lowered (the back end reads the positions from the module).</summary>
     internal void DisposePdbs() { foreach (var p in _pdbProviders) p.Dispose(); _pdbProviders.Clear(); }

@@ -201,6 +201,7 @@ public sealed class LowModule
     {
         var hk = (fn.FrameName ?? fn.Name, fn.ProgramCode);
         if (_inlineScopeIds.TryGetValue((parent, hk, pos), out int id)) return id;
+        AssertNotInJob("inline scope");
         if (!_scopeHolders.TryGetValue(hk, out var holder))
             _scopeHolders[hk] = holder = new LowFunction("inline frame " + hk.Item1, new LowSig([], [])) { FrameName = hk.Item1, ProgramCode = hk.Item2 };
         InlineScopes.Add((parent, holder, pos));
@@ -226,8 +227,19 @@ public sealed class LowModule
     public bool ValidateAlways;
     public readonly List<string> ValidationProblems = [];
 
+    /// <summary>Set on a thread while it runs a lowering job (IL/Lower/LowerJobs.cs): the module is not written there; a debug
+    /// build checks it (the job's functions, slots and scopes are made at the join).</summary>
+    [ThreadStatic] public static bool JobThread;
+
+    [System.Diagnostics.Conditional("DEBUG")]
+    static void AssertNotInJob(string what)
+    {
+        if (JobThread) throw new InvalidOperationException($"the module written in a lowering job ({what}): it is written at the join");
+    }
+
     public LowFunction AddFunction(string name, LowSig sig)
     {
+        AssertNotInJob("function " + name);
         var f = new LowFunction(name, sig) { Order = Functions.Count };
         Functions.Add(f);
         return f;
@@ -242,6 +254,7 @@ public sealed class LowModule
 
     public int TableSlot(LowFunction f)
     {
+        if (!f.InTable) AssertNotInJob("table slot of " + f.Name);
         if (!f.InTable) { f.InTable = true; f.TableIndex = Table.Count; Table.Add(f); }
         return f.TableIndex;
     }

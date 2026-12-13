@@ -101,7 +101,7 @@ public sealed partial class IlCompiler
 
     LowFunction? _finSwap;
     /// <summary>Rt.FinSwap (FinalizerThread.Enter and Leave): its body is written once every block of thread statics is known (EmitFinSwapLate).</summary>
-    internal LowFunction FinSwapFn => _finSwap ??= Module.AddFunction("rt.fin_swap", new LowSig([], []));
+    internal LowFunction FinSwapFn => _finSwap ?? StandFn("rt.fin_swap", "rt.fin_swap", new LowSig([], []), () => _finSwap ??= Module.AddFunction("rt.fin_swap", new LowSig([], []))); // (in a job: at the join)
 
     /// <summary>GenerateLate's end: rt.fin_swap exchanges each block of thread statics of a type outside Il2Native.Runtime (the
     /// runtime's own stay the real thread's: the code the finalizer interrupted is still under way there) with its place

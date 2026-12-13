@@ -50,9 +50,10 @@ public sealed partial class IlCompiler
     /// (typeId) -> descriptor).</summary>
     internal LowFunction UnivStubFn(int k) => k switch
     {
-        0 => _univTypeElemSize ??= Module.AddFunction("rt.univ_type_elem_size", new LowSig([VK.I32], [VK.I32])),
-        1 => _univNote ??= Module.AddFunction("rt.univ_note", new LowSig([VK.I32, VK.I32], [])),
-        _ => _univMadeDesc ??= Module.AddFunction("rt.univ_made_desc", new LowSig([VK.I32], [VK.I32])),
+        // (in a job: at the join)
+        0 => _univTypeElemSize ?? StandFn("rt.univ_type_elem_size", "rt.univ_type_elem_size", new LowSig([VK.I32], [VK.I32]), () => _univTypeElemSize ??= Module.AddFunction("rt.univ_type_elem_size", new LowSig([VK.I32], [VK.I32]))),
+        1 => _univNote ?? StandFn("rt.univ_note", "rt.univ_note", new LowSig([VK.I32, VK.I32], []), () => _univNote ??= Module.AddFunction("rt.univ_note", new LowSig([VK.I32, VK.I32], []))),
+        _ => _univMadeDesc ?? StandFn("rt.univ_made_desc", "rt.univ_made_desc", new LowSig([VK.I32], [VK.I32]), () => _univMadeDesc ??= Module.AddFunction("rt.univ_made_desc", new LowSig([VK.I32], [VK.I32]))),
     };
 
     /// <summary>The stubs' bodies (late: whether the program has the universal array, and universal templates, is known): DynArrays' and DynLayout's

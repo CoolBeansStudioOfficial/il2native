@@ -33,22 +33,23 @@ public sealed partial class IlCompiler
     LowGlobal EhGlobal(ref LowGlobal? g, string name) { if (g == null) { g = new LowGlobal(name, VK.I32, true, 0); Module.Globals.Add(g); } return g; }
     static readonly VK I = VK.I32;
 
-    internal LowFunction EhPush => _ehPush ??= Module.AddFunction("rt.eh_push", new LowSig([I, I], [I]));
-    internal LowFunction EhPop => _ehPop ??= Module.AddFunction("rt.eh_pop", new LowSig([I], []));
-    internal LowFunction FirstPass => _firstPass ??= Module.AddFunction("rt.first_pass", new LowSig([I], []));
-    internal LowFunction EhDecide => _ehDecide ??= Module.AddFunction("rt.eh_decide", new LowSig([I, I], [I]));
+    internal LowFunction EhPush => _ehPush ?? StandFn("rt.eh_push", "rt.eh_push", new LowSig([I, I], [I]), () => _ehPush ??= Module.AddFunction("rt.eh_push", new LowSig([I, I], [I])));
+    internal LowFunction EhPop => _ehPop ?? StandFn("rt.eh_pop", "rt.eh_pop", new LowSig([I], []), () => _ehPop ??= Module.AddFunction("rt.eh_pop", new LowSig([I], [])));
+    internal LowFunction FirstPass => _firstPass ?? StandFn("rt.first_pass", "rt.first_pass", new LowSig([I], []), () => _firstPass ??= Module.AddFunction("rt.first_pass", new LowSig([I], [])));
+    internal LowFunction EhDecide => _ehDecide ?? StandFn("rt.eh_decide", "rt.eh_decide", new LowSig([I, I], [I]), () => _ehDecide ??= Module.AddFunction("rt.eh_decide", new LowSig([I, I], [I])));
     // (a finally block that runs during an unwind keeps the first pass's decision for the exception in flight: what is thrown and caught
     // inside it decides for itself, and the decision comes back when the block ends and the unwind goes on)
     LowFunction? _ehSaveRecord, _ehSaveClause, _ehRestore;
-    internal LowFunction EhSaveRecord => _ehSaveRecord ??= Module.AddFunction("rt.eh_save_record", new LowSig([], [I]));
-    internal LowFunction EhSaveClause => _ehSaveClause ??= Module.AddFunction("rt.eh_save_clause", new LowSig([], [I]));
-    internal LowFunction EhRestore => _ehRestore ??= Module.AddFunction("rt.eh_restore", new LowSig([I, I], []));
+    internal LowFunction EhSaveRecord => _ehSaveRecord ?? StandFn("rt.eh_save_record", "rt.eh_save_record", new LowSig([], [I]), () => _ehSaveRecord ??= Module.AddFunction("rt.eh_save_record", new LowSig([], [I])));
+    internal LowFunction EhSaveClause => _ehSaveClause ?? StandFn("rt.eh_save_clause", "rt.eh_save_clause", new LowSig([], [I]), () => _ehSaveClause ??= Module.AddFunction("rt.eh_save_clause", new LowSig([], [I])));
+    internal LowFunction EhRestore => _ehRestore ?? StandFn("rt.eh_restore", "rt.eh_restore", new LowSig([I, I], []), () => _ehRestore ??= Module.AddFunction("rt.eh_restore", new LowSig([I, I], [])));
     /// <summary>(ex): before a throw, the exception's trace and the first pass.</summary>
     internal LowFunction ThrowHook
     {
         get
         {
             if (_throwHook != null) return _throwHook;
+            if (InJob) return StandFn("rt.throw_hook", "rt.throw_hook", new LowSig([I], []), () => ThrowHook); // (at the join)
             _throwHook = Module.AddFunction("rt.throw_hook", new LowSig([I], []));
             // (the trace: DebugInfo.cs)
             if (TryCoreMethod("Il2Native.Runtime", "Rt", "OnThrow") is { } ot) _onThrow = FunctionFor(ot);
@@ -57,11 +58,14 @@ public sealed partial class IlCompiler
     }
     LowFunction? _onThrow;
     /// <summary>Rt.RaiseFirstChance (ex), for a rethrow when the program can add a first-chance handler (Ir.Constants.FirstChance).</summary>
-    internal LowFunction? RaiseFirstChanceFn => _raiseFirstChance ??= TryCoreMethod("Il2Native.Runtime", "Rt", "RaiseFirstChance") is { } m ? FunctionFor(m) : null;
+    internal LowFunction? RaiseFirstChanceFn => _raiseFirstChance ?? (TryCoreMethod("Il2Native.Runtime", "Rt", "RaiseFirstChance") is { } m0
+        ? (InJob ? FunctionFor(m0) : _raiseFirstChance ??= FunctionFor(m0)) : null); // (in a job: PreCreate's function, the field set off the jobs)
     LowFunction? _raiseFirstChance;
 
     internal int NewEhSite(List<(TypeDesc? type, LowFunction? filter, bool onePass)> clauses)
     {
+        // (in a job: a stand-in number, the site numbered at the join in the job's order, its filters' stand-ins replaced)
+        if (InJob) return StandInt(new object(), () => NewEhSite(clauses.Select(c => (c.type, c.filter == null ? null : R(c.filter), c.onePass)).ToList()));
         _ehSites.Add(clauses.Select(c => new EhClauseInfo(c.type, c.filter, c.onePass)).ToList());
         if (clauses.Any(c => c.filter != null || c.onePass)) _anyFilter = true;
         return _ehSites.Count - 1;
@@ -193,7 +197,8 @@ sealed partial class FunctionLowering
         }
         int site = C.NewEhSite(clauses);
         int rec = E.AddLocal(VK.I32);
-        E.I32(site); if (_fb >= 0) { E.Get(_fb); _frameBaseEscapes = true; } else E.I32(0); E.Call(C.EhPush); E.Set(rec);
+        var siteConst = E.I32(site); if (site >= LowJob.StandBase) siteConst.X = LowJob.IntMark; // (a job's stand-in number: given at the join)
+        if (_fb >= 0) { E.Get(_fb); _frameBaseEscapes = true; } else E.I32(0); E.Call(C.EhPush); E.Set(rec);
         _twoPass[tr] = twoPass;
         return rec;
     }
@@ -212,7 +217,7 @@ sealed partial class FunctionLowering
     /// <summary>A filter as a function of its own: (the method's frame base, the exception) -> whether it takes it.</summary>
     LowFunction MakeFilterFn(Region f)
     {
-        var fn = C.Module.AddFunction($"filter {f.Start:x} in {_body.Method}", new LowSig([VK.I32, VK.I32], [VK.I32]));
+        var fn = C.JobFunction($"filter {f.Start:x} in {_body.Method}", new LowSig([VK.I32, VK.I32], [VK.I32]));
         new FunctionLowering(C, _body, _own, fn).RunFilter(f);
         return fn;
     }

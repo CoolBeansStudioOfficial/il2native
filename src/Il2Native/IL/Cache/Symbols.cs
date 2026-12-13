@@ -122,7 +122,7 @@ internal enum NoteKind : byte
     /// <summary>a: the RcStats record (IlCompiler.RcStats, measuring mode only).</summary>
     RcStats,
     /// <summary>The canon sets (CanonicalSpecs.NoteCanon): a: the key, i: the set (0 Known,
-    /// 1 FatSigs, 2 RdOwners, 3 StaticOwners); replayed through IlCompiler.ApplyCanonNote.</summary>
+    /// 1 FatSigs, 2 RdOwners, 3 StaticOwners); the sets are the compilation's (CanonicalSpecs, CanonShared).</summary>
     CanonSpec,
     /// <summary>A recorded side effect: an ldstr text the intern table emits (IlLiteral,
     /// Lower/InternTable.cs). a: the string. A plain set addition, replayed in queue order.</summary>

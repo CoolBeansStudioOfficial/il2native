@@ -29,10 +29,10 @@ public sealed partial class IlCompiler
     LowFunction? _objectArrayDelegateFn, _delegateArityFn, _dynamicInvokeFn, _dynamicArgumentsFn;
     readonly Dictionary<TypeDesc, LowFunction> _objectArrayThunks = new(), _dynamicThunks = new(), _argumentThunks = new();
 
-    internal LowFunction ObjectArrayDelegateFn => _objectArrayDelegateFn ??= Module.AddFunction("rt.object_array_delegate", new LowSig([VK.I32, VK.I32], [VK.I32]));
-    internal LowFunction DelegateArityFn => _delegateArityFn ??= Module.AddFunction("rt.delegate_arity", new LowSig([VK.I32], [VK.I32]));
-    internal LowFunction DynamicInvokeFn => _dynamicInvokeFn ??= Module.AddFunction("rt.dynamic_invoke", new LowSig([VK.I32, VK.I32], [VK.I32]));
-    internal LowFunction DynamicArgumentsFn => _dynamicArgumentsFn ??= Module.AddFunction("rt.dynamic_arguments", new LowSig([VK.I32, VK.I32], [VK.I32]));
+    internal LowFunction ObjectArrayDelegateFn => _objectArrayDelegateFn ?? StandFn("rt.object_array_delegate", "rt.object_array_delegate", new LowSig([VK.I32, VK.I32], [VK.I32]), () => _objectArrayDelegateFn ??= Module.AddFunction("rt.object_array_delegate", new LowSig([VK.I32, VK.I32], [VK.I32]))); // (in a job: at the join)
+    internal LowFunction DelegateArityFn => _delegateArityFn ?? StandFn("rt.delegate_arity", "rt.delegate_arity", new LowSig([VK.I32], [VK.I32]), () => _delegateArityFn ??= Module.AddFunction("rt.delegate_arity", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
+    internal LowFunction DynamicInvokeFn => _dynamicInvokeFn ?? StandFn("rt.dynamic_invoke", "rt.dynamic_invoke", new LowSig([VK.I32, VK.I32], [VK.I32]), () => _dynamicInvokeFn ??= Module.AddFunction("rt.dynamic_invoke", new LowSig([VK.I32, VK.I32], [VK.I32]))); // (in a job: at the join)
+    internal LowFunction DynamicArgumentsFn => _dynamicArgumentsFn ?? StandFn("rt.dynamic_arguments", "rt.dynamic_arguments", new LowSig([VK.I32, VK.I32], [VK.I32]), () => _dynamicArgumentsFn ??= Module.AddFunction("rt.dynamic_arguments", new LowSig([VK.I32, VK.I32], [VK.I32]))); // (in a job: at the join)
 
     /// <summary>The thunks the program's delegate types need, made in the lowering's fixpoint; true if any was made.</summary>
     internal bool RequestDelegateThunks()

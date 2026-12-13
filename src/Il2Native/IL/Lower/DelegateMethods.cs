@@ -126,7 +126,7 @@ public sealed partial class IlCompiler
         }
     }
 
-    internal LowFunction DelegateMethodFn => _delegateMethodFn ??= Module.AddFunction("rt.delegate_method", new LowSig([VK.I32], [VK.I32]));
+    internal LowFunction DelegateMethodFn => _delegateMethodFn ?? StandFn("rt.delegate_method", "rt.delegate_method", new LowSig([VK.I32], [VK.I32]), () => _delegateMethodFn ??= Module.AddFunction("rt.delegate_method", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
 
     /// <summary>The queries the delegates' methods make: the method by name in its own type, with its own scope.</summary>
     void DelegateMethodQueries(List<MemberQuery> queries)

@@ -33,6 +33,12 @@ public sealed partial class IlCompiler
 
     internal Blob DataBlob(byte[] bytes, int align, List<(int, IAddress)>? relocs = null)
     {
+        // (in a job: a stand-in of the same bytes; the blob made at the join, in the job's order (its (job, ask) stamp), its relocations'
+        // stand-ins replaced)
+        if (InJob)
+            return Stand(new object(), () => new Blob { Bytes = bytes, Align = align, Relocs = relocs ?? [] },
+                () => DataBlob(bytes, align, relocs?.Select(r => (r.Item1, R(r.Item2))).ToList()));
+        AssertNotInJob("data blob");
         var b = new Blob { Bytes = bytes, Align = align, Relocs = relocs ?? [], Why = s_reachFile ? GeneratedBy() : null };
         _blobs.Add(b);
         return b;
@@ -40,7 +46,7 @@ public sealed partial class IlCompiler
 
     LowFunction? _trace;
     /// <summary>IL2NATIVE_IL_TRACE's import (a debugging aid): il2native_trace.enter(a, b, c).</summary>
-    internal LowFunction TraceImport => _trace ??= Module.AddImport("il2native_trace", "enter", "trace", new LowSig([VK.I32, VK.I32, VK.I32], []));
+    internal LowFunction TraceImport => _trace ?? StandFn("trace import", "trace", new LowSig([VK.I32, VK.I32, VK.I32], []), () => _trace ??= Module.AddImport("il2native_trace", "enter", "trace", new LowSig([VK.I32, VK.I32, VK.I32], [])));
 
     static readonly int? s_watch = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH"), out int w) ? w : null;
     static readonly int s_watchAt = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH_AT"), out int wa) ? wa : -1;
@@ -52,18 +58,18 @@ public sealed partial class IlCompiler
     internal void WatchEvent(LowBuilder e, int kind, int addrLocal = 0)
     {
         if (s_watch is not int watch) return;
-        if (_watchCount == null) { _watchCount = new LowGlobal("il2native.watch", VK.I32, true, 0); Module.Globals.Add(_watchCount); }
+        var watchCount = _watchCount ?? Stand("watch count", () => new LowGlobal("il2native.watch", VK.I32, true, 0), () => { if (_watchCount == null) { _watchCount = new LowGlobal("il2native.watch", VK.I32, true, 0); Module.Globals.Add(_watchCount); } return _watchCount; });
         e.Get(addrLocal); e.I32(watch); e.Op(LOp.I32Eq);
         e.If();
-        e.GGet(_watchCount); e.I32(1); e.Op(LOp.I32Add); e.GSet(_watchCount);
-        e.I32(kind * 1000); e.Get(addrLocal); e.Load(LOp.I32Load, 4); e.I32(65536); e.Op(LOp.I32Mul); e.Get(addrLocal); e.Load(LOp.I32Load); e.Op(LOp.I32Add); e.Op(LOp.I32Add); e.GGet(_watchCount); e.I32(0); e.Call(TraceImport);
-        e.GGet(_watchCount); e.I32(s_watchAt); e.Op(LOp.I32Eq); e.If(); e.Unreachable(); e.End();
+        e.GGet(watchCount); e.I32(1); e.Op(LOp.I32Add); e.GSet(watchCount);
+        e.I32(kind * 1000); e.Get(addrLocal); e.Load(LOp.I32Load, 4); e.I32(65536); e.Op(LOp.I32Mul); e.Get(addrLocal); e.Load(LOp.I32Load); e.Op(LOp.I32Add); e.Op(LOp.I32Add); e.GGet(watchCount); e.I32(0); e.Call(TraceImport);
+        e.GGet(watchCount); e.I32(s_watchAt); e.Op(LOp.I32Eq); e.If(); e.Unreachable(); e.End();
         e.End();
     }
 
     Blob? _emptyTable;
     /// <summary>A table of no entries (its count, 0, then zeros).</summary>
-    internal Blob EmptyTable => _emptyTable ??= DataBlob(new byte[16], 4);
+    internal Blob EmptyTable => _emptyTable ?? Stand("empty table", () => new Blob { Bytes = new byte[16], Align = 4 }, () => _emptyTable ??= DataBlob(new byte[16], 4));
 
     readonly Dictionary<FieldDesc, Blob> _rva = new();
 
@@ -71,6 +77,7 @@ public sealed partial class IlCompiler
     internal Blob FieldData(FieldDesc f)
     {
         if (_rva.TryGetValue(f, out var b)) return b;
+        if (InJob) { var ed = ((EcmaField)f.GetTypicalFieldDefinition()).GetFieldRvaData(); return Stand(("rva", f), () => new Blob { Bytes = ed, Align = 8 }, () => FieldData(f)); } // (at the join)
         var ef = (EcmaField)f.GetTypicalFieldDefinition();
         b = DataBlob(ef.GetFieldRvaData(), 8);
         _rva[f] = b;
@@ -221,7 +228,7 @@ public sealed partial class IlCompiler
             // (the assembly of the method that calls it, known here: CoreCLR walks the stack to it. The IR inliner does
             // not splice a body with this call into another method: Ir/Inline.cs's CallsExecutingAssembly)
             case "System.Reflection.Assembly.GetExecutingAssembly" when Inline.IsExecutingAssembly(m):
-                _assembliesWanted = true;
+                Later(() => _assembliesWanted = true);
                 e.I32(fl.Method.GetTypicalMethodDefinition() is EcmaMethod caller ? AssemblyIndex(caller.Module) : 0);
                 e.Call(FunctionFor(CoreMethod("System.Reflection", "RuntimeAssembly", "OfIndex")));
                 break;
@@ -419,7 +426,7 @@ public sealed partial class IlCompiler
         : Kinds.SizeOf(t);
 
     LowFunction? _hasComponentSize;
-    LowFunction HasComponentSizeFn() => _hasComponentSize ??= Module.AddFunction("rt.has_component_size", new LowSig([VK.I32], [VK.I32]));
+    LowFunction HasComponentSizeFn() => _hasComponentSize ?? StandFn("rt.has_component_size", "rt.has_component_size", new LowSig([VK.I32], [VK.I32]), () => _hasComponentSize ??= Module.AddFunction("rt.has_component_size", new LowSig([VK.I32], [VK.I32])));
 
     // ------------------------------------------------------------------ type tables (TypeInfo.*)
 
@@ -429,10 +436,10 @@ public sealed partial class IlCompiler
     /// <summary>The names of the types the program can ask for by name (TypeInfo.NameTable; Type.GetType(string),
     /// Assembly.GetType): [count], then (minus the name's length, type id) for each reflectable type: the name itself is
     /// the type's FullName, made when a name of that length is looked for.</summary>
-    internal Blob NameTableBlob => _typeNames ??= DataBlob(new byte[4], 4);
+    internal Blob NameTableBlob => _typeNames ?? Stand("name table", () => new Blob { Bytes = new byte[4] }, () => _typeNames ??= DataBlob(new byte[4], 4));
     /// <summary>The program's types (TypeInfo.ProgramTypes; Assembly.GetTypes of the program): [count], the ids of the
     /// reflectable types of the program's assembly, in metadata order.</summary>
-    internal Blob ProgramTypesBlob => _programTypes ??= DataBlob(new byte[4], 4);
+    internal Blob ProgramTypesBlob => _programTypes ?? Stand("program types", () => new Blob { Bytes = new byte[4] }, () => _programTypes ??= DataBlob(new byte[4], 4));
 
     /// <summary>Once the program's types are asked for (Assembly.GetTypes, GetExportedTypes, Module.GetTypes read TypeInfo.ProgramTypes): every
     /// type of the program's assembly is one the program can get a Type object of, as .NET lists them all (generic definitions as such),
@@ -454,7 +461,7 @@ public sealed partial class IlCompiler
     /// <summary>The program's members by metadata token (TypeInfo.MemberTokens; Module.ResolveMethod, ResolveField and ResolveMember
     /// of the program's module): [count], then (token, handle) for each method, constructor and field of the program's assembly, by
     /// token; the handle is the member's record entry, as ldtoken's (TokenAddress), 0 when it has none.</summary>
-    internal Blob MemberTokensBlob => _memberTokens ??= DataBlob(new byte[4], 4);
+    internal Blob MemberTokensBlob => _memberTokens ?? Stand("member tokens", () => new Blob { Bytes = new byte[4] }, () => _memberTokens ??= DataBlob(new byte[4], 4));
     readonly List<(int Token, object Member)> _tokenTable = new();
     /// <summary>The static constructors the token table lists: their records are made (a type's records leave them out otherwise,
     /// MemberRecords.cs), as .cctor with no invoke thunk.</summary>
@@ -510,17 +517,18 @@ public sealed partial class IlCompiler
     /// <summary>The table of generic instances (TypeInfo.Instances, GenericTypeDefinition and MakeGenericType read it):
     /// [count] then per instance of a type the program names [definition id, instance id, argument count, argument ids...].
     /// Filled when the ids are final (EmitTypeTables); the definitions are made reflectable with their instances.</summary>
-    internal Blob InstancesTable => _instances ??= DataBlob(new byte[4], 4);
+    internal Blob InstancesTable => _instances ?? Stand("instances", () => new Blob { Bytes = new byte[4] }, () => _instances ??= DataBlob(new byte[4], 4));
 
     Blob? _mdArrays;
     /// <summary>The table of the constructed arrays that are not vectors (TypeInfo.MdArrays, DynArrays.ProgramMdArray reads it): [count] then
     /// [element id, rank, array id] each. Only a constructed type can be an object's header (its destroy, copies and casts exist). Filled when the
     /// ids are final (EmitTypeTables).</summary>
-    internal Blob MdArraysTable => _mdArrays ??= DataBlob(new byte[4], 4);
+    internal Blob MdArraysTable => _mdArrays ?? Stand("md arrays", () => new Blob { Bytes = new byte[4] }, () => _mdArrays ??= DataBlob(new byte[4], 4));
 
     /// <summary>A table by type id, filled when the module's types are known.</summary>
     internal LowFunction TypeTable(string kind) =>
-        _typeTables.TryGetValue(kind, out var f) ? f : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new LowSig([VK.I32], [VK.I32]));
+        _typeTables.TryGetValue(kind, out var f) ? f : StandFn(("type table", kind), "rt.type_" + kind + "_by_id", new LowSig([VK.I32], [VK.I32]),
+            () => _typeTables.TryGetValue(kind, out var g) ? g : _typeTables[kind] = Module.AddFunction("rt.type_" + kind + "_by_id", new LowSig([VK.I32], [VK.I32])));
 
     internal bool TryTypeInfo(LowBuilder e, string name)
     {
@@ -667,7 +675,12 @@ public sealed partial class IlCompiler
     readonly List<TypeDesc> _reflectableOrder = [];
     bool _allTypesReflectable = true;
 
-    internal void Reflectable(TypeDesc t) { TypeId(t); if (_reflectable.Add(t)) { _reflectableOrder.Add(t); Soft(RecordNode(t), "reflectable"); } }
+    internal void Reflectable(TypeDesc t)
+    {
+        // (in a job: one PreMake made is only looked up; another made at the join, in the job's order)
+        if (InJob) { if (!_reflectable.Contains(t)) Later(() => Reflectable(t)); return; }
+        TypeId(t); if (_reflectable.Add(t)) { _reflectableOrder.Add(t); Soft(RecordNode(t), "reflectable"); }
+    }
 
     /// <summary>A type whose name and table entries the program can see.</summary>
     bool IsReflectable(TypeDesc t) => _allTypesReflectable || _reflectable.Contains(t);
@@ -1043,13 +1056,16 @@ public sealed partial class IlCompiler
     readonly Dictionary<string, LowFunction> _arrayFns = new();
 
     /// <summary>A function over an array object, by its type: rank, elem_size, counted, copy, clear, assign.</summary>
-    internal LowFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, kind switch
+    internal LowFunction ArrayFn(string kind) => _arrayFns.TryGetValue(kind, out var f) ? f
+        : StandFn(("array fn", kind), "rt.array_" + kind, ArrayFnSig(kind), () => _arrayFns.TryGetValue(kind, out var g) ? g : _arrayFns[kind] = Module.AddFunction("rt.array_" + kind, ArrayFnSig(kind)));
+
+    static LowSig ArrayFnSig(string kind) => kind switch
     {
         "copy" => new LowSig([VK.I32, VK.I32, VK.I32, VK.I32, VK.I32, VK.I32], []),
         "clear" => new LowSig([VK.I32, VK.I32, VK.I32, VK.I32], []),
         "assign" => new LowSig([VK.I32, VK.I32, VK.I32], [VK.I32]),
         _ => new LowSig([VK.I32], [VK.I32]),
-    });
+    };
 
     void EmitArrayFns(Func<TypeDesc, int> final)
     {
@@ -1316,6 +1332,9 @@ public sealed partial class IlCompiler
     /// passes a boxed struct's data.</summary>
     internal LowFunction DelegateTargetFn(MethodDesc m, bool virtualCall, TypeDesc? delegateType = null)
     {
+        // (in a job: the function (a thunk, a stub, the method's) and its method's entry made at the join; the job's code takes only its table
+        // slot (Builder.I32Fn), given there too)
+        if (InJob) return StandFn(("delegate target", m, virtualCall, delegateType), "delegate target " + m, Sig(m), () => DelegateTargetFn(m, virtualCall, delegateType));
         var fn = DelegateTargetFn0(m, virtualCall, delegateType);
         // (Delegate.Method: the method a delegate's function calls, kept for the program that asks: DelegateMethods.cs)
         _delegateFnMethods.TryAdd(fn, m);
@@ -1391,6 +1410,7 @@ public sealed partial class IlCompiler
     internal LowFunction DelegateNullThis()
     {
         if (_delegateNullThis != null) return _delegateNullThis;
+        if (InJob) return StandFn("rt.delegate_null_this", "rt.delegate_null_this", new LowSig([], []), DelegateNullThis); // (at the join)
         var f = _delegateNullThis = Module.AddFunction("rt.delegate_null_this", new LowSig([], []));
         var at = (DefType)_ctx.SystemModule.GetType("System"u8, "ArgumentException"u8);
         var ctor = at.GetMethods().First(x => x.IsConstructor && x.Signature.Length == 1 && x.Signature[0].IsString);
@@ -1408,6 +1428,7 @@ public sealed partial class IlCompiler
     internal LowFunction ThrowNew(string name)
     {
         if (_throwNew.TryGetValue(name, out var f)) return f;
+        if (InJob) return StandFn(("throw new", name), "rt.throw_new " + name, new LowSig([], []), () => ThrowNew(name)); // (at the join)
         f = _throwNew[name] = Module.AddFunction("rt.throw_new " + name, new LowSig([], []));
         var at = (DefType)_ctx.SystemModule.GetType("System"u8, System.Text.Encoding.UTF8.GetBytes(name));
         var ctor = at.GetMethods().First(x => x.IsConstructor && x.Signature.Length == 0);

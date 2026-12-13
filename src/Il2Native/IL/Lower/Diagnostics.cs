@@ -71,10 +71,14 @@ namespace Il2Native.IL.Lower
         public IEnumerable<string> Warnings => Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Warning).Select(d => d.ToString());
 
         /// <summary>The source position of the operation being lowered (FunctionLowering), or -1.</summary>
-        internal int LoweringPos = -1;
+        internal int LoweringPos { get => JobCtx is { } j ? j.LoweringPos : _loweringPosOff; set { if (JobCtx is { } j) j.LoweringPos = value; else _loweringPosOff = value; } }
+        int _loweringPosOff = -1;
 
         internal void Report(DiagnosticSeverity severity, string id, string message, MethodDesc? at = null, int ilOffset = 0)
         {
+            // (in a job: reported at the join, in the job's order, where the position is the line's)
+            if (InJob) { Later(() => Report(severity, id, message, at, ilOffset)); return; }
+            AssertNotInJob("a diagnostic");
             var d = Locate(new Diagnostic(severity, id, message), at, ilOffset);
             Diagnostics.Add(d);
             if (s_diagNow) Console.Error.WriteLine($"diag: {d}");

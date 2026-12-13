@@ -27,7 +27,7 @@ public sealed partial class IlCompiler
     readonly HashSet<TypeDesc> _specDefSet = [];
     readonly Dictionary<TypeDesc, List<int>> _specExprs = new();
     /// <summary>The generated function rt.exact_tid(object) -> the id of the object's exact type.</summary>
-    internal LowFunction ExactTidFn => _exactTid ??= Module.AddFunction("rt.exact_tid", new LowSig([VK.I32], [VK.I32]));
+    internal LowFunction ExactTidFn => _exactTid ?? StandFn("rt.exact_tid", "rt.exact_tid", new LowSig([VK.I32], [VK.I32]), () => _exactTid ??= Module.AddFunction("rt.exact_tid", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
     internal Blob CanonInfoTable => _canonInfo ??= DataBlob(new byte[12], 4);
 
     readonly List<TypeDesc> _canonTemplateList = [];
@@ -36,16 +36,16 @@ public sealed partial class IlCompiler
     internal readonly LowGlobal CanonCtx = new("__canon_ctx", VK.I32, true, 0);
     bool _canonCtxAdded;
     /// <summary>The global the instance a static method of a template runs for is passed in (read at entry: DynTypes.RunCctor and the calls of shared code set it).</summary>
-    internal LowGlobal CanonCtxGlobal() { if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
-    LowFunction RunCctorFn => _runCctor ??= Module.AddFunction("rt.run_cctor", new LowSig([VK.I32, VK.I32], []));
-    LowFunction ProgramStaticsFn => _programStatics ??= Module.AddFunction("rt.program_statics", new LowSig([VK.I32, VK.I32], [VK.I32]));
+    internal LowGlobal CanonCtxGlobal() { if (!_canonCtxAdded && InJob) { Later(() => CanonCtxGlobal()); return CanonCtx; } if (!_canonCtxAdded) { _canonCtxAdded = true; Module.Globals.Add(CanonCtx); } return CanonCtx; }
+    LowFunction RunCctorFn => _runCctor ?? StandFn("rt.run_cctor", "rt.run_cctor", new LowSig([VK.I32, VK.I32], []), () => _runCctor ??= Module.AddFunction("rt.run_cctor", new LowSig([VK.I32, VK.I32], []))); // (in a job: at the join)
+    LowFunction ProgramStaticsFn => _programStatics ?? StandFn("rt.program_statics", "rt.program_statics", new LowSig([VK.I32, VK.I32], [VK.I32]), () => _programStatics ??= Module.AddFunction("rt.program_statics", new LowSig([VK.I32, VK.I32], [VK.I32]))); // (in a job: at the join)
     readonly HashSet<TypeDesc> _programThreadInstances = [];
     readonly List<TypeDesc> _programThreadStatic = [];
     LowFunction? _programThreadFn;
     /// <summary>rt.program_thread_statics(type): the calling thread's block of thread statics (references kind) of an instance the program makes itself; 0: none.</summary>
-    LowFunction ProgramThreadStaticsFn => _programThreadFn ??= Module.AddFunction("rt.program_thread_statics", new LowSig([VK.I32], [VK.I32]));
+    LowFunction ProgramThreadStaticsFn => _programThreadFn ?? StandFn("rt.program_thread_statics", "rt.program_thread_statics", new LowSig([VK.I32], [VK.I32]), () => _programThreadFn ??= Module.AddFunction("rt.program_thread_statics", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
     LowFunction? _releaseDynBlock, _releaseDynThread;
-    LowFunction ReleaseDynBlockFn => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new LowSig([VK.I32, VK.I32], []));
+    LowFunction ReleaseDynBlockFn => _releaseDynBlock ?? StandFn("rt.release_dyn_block", "rt.release_dyn_block", new LowSig([VK.I32, VK.I32], []), () => _releaseDynBlock ??= Module.AddFunction("rt.release_dyn_block", new LowSig([VK.I32, VK.I32], []))); // (in a job: at the join)
     /// <summary>A shared template's thread static is reached: the release of the blocks made for made instances, when a thread ends, is compiled.</summary>
     internal void NoteDynThreadStatics() { if (_releaseDynThread == null) { _releaseDynThread = FunctionFor(CoreMethod("Il2Native.Runtime", "DynTypes", "ReleaseThreadBlocks")); _ = ReleaseDynBlockFn; } }
     readonly Dictionary<TypeDesc, Blob?> _defVariance = new();

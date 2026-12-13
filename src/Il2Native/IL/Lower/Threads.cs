@@ -351,9 +351,9 @@ public sealed partial class IlCompiler
 
     LowGlobal? _threadId, _tlsBase;
     /// <summary>The current thread's managed id (1 for the main thread; a worker's from __thread_entry).</summary>
-    internal LowGlobal ThreadIdGlobal { get { if (_threadId == null) { _threadId = new LowGlobal("__thread_id", VK.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
+    internal LowGlobal ThreadIdGlobal { get { if (_threadId == null && InJob) return Stand("__thread_id", () => new LowGlobal("__thread_id", VK.I32, true, 1), () => ThreadIdGlobal); if (_threadId == null) { _threadId = new LowGlobal("__thread_id", VK.I32, true, 1); Module.Globals.Add(_threadId); } return _threadId; } }
     /// <summary>The current thread's block of thread statics.</summary>
-    internal LowGlobal TlsBaseGlobal { get { if (_tlsBase == null) { _tlsBase = new LowGlobal("__tls_base", VK.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
+    internal LowGlobal TlsBaseGlobal { get { if (_tlsBase == null && InJob) return Stand("__tls_base", () => new LowGlobal("__tls_base", VK.I32, true, 0), () => TlsBaseGlobal); if (_tlsBase == null) { _tlsBase = new LowGlobal("__tls_base", VK.I32, true, 0); Module.Globals.Add(_tlsBase); } return _tlsBase; } }
 
     // ------------------------------------------------------------------ thread statics
 
@@ -471,7 +471,7 @@ public sealed partial class IlCompiler
     }
 
     LowFunction? _releaseThreadStatics;
-    LowFunction ReleaseThreadStaticsFn => _releaseThreadStatics ??= Module.AddFunction("rt.release_thread_statics", new LowSig([], []));
+    LowFunction ReleaseThreadStaticsFn => _releaseThreadStatics ?? StandFn("rt.release_thread_statics", "rt.release_thread_statics", new LowSig([], []), () => _releaseThreadStatics ??= Module.AddFunction("rt.release_thread_statics", new LowSig([], []))); // (in a job: at the join)
 
     // ------------------------------------------------------------------ intrinsics
 
@@ -1222,8 +1222,8 @@ public sealed partial class IlCompiler
     /// <summary>The loop-free atomic counts of objects that are never a group's member or a part
     /// (FunctionLowering.CountWithoutLoop): named as counts (Rc.IsRetain/IsRelease read "count Retain "/"count Release ") so
     /// the module's count passes treat them as rt.retain and rt.release.</summary>
-    internal LowFunction RetainAdd => _retainAdd ??= Module.AddFunction("count Retain loop-free", new LowSig([VK.I32], [VK.I32]));
-    internal LowFunction ReleaseSub => _releaseSub ??= Module.AddFunction("count Release loop-free", new LowSig([VK.I32], []));
+    internal LowFunction RetainAdd => _retainAdd ?? StandFn("count Retain loop-free", "count Retain loop-free", new LowSig([VK.I32], [VK.I32]), () => _retainAdd ??= Module.AddFunction("count Retain loop-free", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
+    internal LowFunction ReleaseSub => _releaseSub ?? StandFn("count Release loop-free", "count Release loop-free", new LowSig([VK.I32], []), () => _releaseSub ??= Module.AddFunction("count Release loop-free", new LowSig([VK.I32], []))); // (in a job: at the join)
 
     /// <summary>Piece counts' fact, which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
     /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
@@ -1298,8 +1298,8 @@ public sealed partial class IlCompiler
     LowFunction? _retainPlain, _releasePlain;
     /// <summary>rt.retain_plain and rt.release_plain: the counts of objects no other thread can reach (the threaded
     /// build; Memory/Threads.cs); bodies written with rt.retain's (AtomicCounts).</summary>
-    internal LowFunction RetainPlain => _retainPlain ??= Module.AddFunction("rt.retain_plain", new LowSig([VK.I32], [VK.I32]));
-    internal LowFunction ReleasePlain => _releasePlain ??= Module.AddFunction("rt.release_plain", new LowSig([VK.I32], []));
+    internal LowFunction RetainPlain => _retainPlain ?? StandFn("rt.retain_plain", "rt.retain_plain", new LowSig([VK.I32], [VK.I32]), () => _retainPlain ??= Module.AddFunction("rt.retain_plain", new LowSig([VK.I32], [VK.I32]))); // (in a job: at the join)
+    internal LowFunction ReleasePlain => _releasePlain ?? StandFn("rt.release_plain", "rt.release_plain", new LowSig([VK.I32], []), () => _releasePlain ??= Module.AddFunction("rt.release_plain", new LowSig([VK.I32], []))); // (in a job: at the join)
 
     /// <summary>The release of what a slot holds (its type set, or its declared type's cone): rt.release_plain where no
     /// object of those types can be reached by another thread, else rt.release (always rt.release without threads).</summary>

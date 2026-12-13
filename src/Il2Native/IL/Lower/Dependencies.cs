@@ -135,7 +135,9 @@ public sealed partial class IlCompiler
     readonly HashSet<DepNode> _softMissed = [];
     internal void Soft(DepNode n, string what)
     {
-        if (_flow == null || _flow.IsMarked(n) || !_softMissed.Add(n)) return;
+        if (_flow == null || _flow.IsMarked(n)) return;
+        if (InJob) { Later(() => Soft(n, what)); return; } // (listed at the join, in the job's order)
+        if (!_softMissed.Add(n)) return;
         SoftMisses.Add((n, _compiling, _compiling != null ? what : what + " " + Asker()));
     }
 
@@ -163,7 +165,9 @@ public sealed partial class IlCompiler
     /// <summary>Lowering's check: the node a request maps to must be marked.</summary>
     internal void Require(DepNode n, string what)
     {
-        if (_flow == null || _flow.IsMarked(n) || !_flowMissed.Add(n)) return;
+        if (_flow == null || _flow.IsMarked(n)) return;
+        if (InJob) { Later(() => Require(n, what)); return; } // (listed at the join, in the job's order)
+        if (!_flowMissed.Add(n)) return;
         // (primary: asked by marked code or by the generated parts; else it follows from a miss before it)
         // (a dispatch's implementation is primary only when its slot is used and its type constructed in the fixed point: else the
         // slot's use or the type's construction is the miss before it)

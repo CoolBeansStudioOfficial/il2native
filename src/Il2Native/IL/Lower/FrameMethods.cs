@@ -38,6 +38,7 @@ public sealed partial class IlCompiler
     {
         get
         {
+            if (_throwSiteGlobal == null && InJob) return Stand("__throw_site", () => new LowGlobal("__throw_site", VK.I32, true, 0), () => ThrowSiteGlobal); // (at the join)
             if (_throwSiteGlobal == null) { _throwSiteGlobal = new LowGlobal("__throw_site", VK.I32, true, 0); Module.Globals.Add(_throwSiteGlobal); }
             return _throwSiteGlobal;
         }

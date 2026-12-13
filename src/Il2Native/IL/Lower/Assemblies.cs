@@ -38,8 +38,8 @@ public sealed partial class IlCompiler
     LowFunction? _resourceInit, _resourceUnpack;
     LowData? _resourceSegment;
 
-    LowFunction ResourceInitFn => _resourceInit ??= Module.AddFunction("rt.resource_init", new LowSig([VK.I32, VK.I32, VK.I32], []));
-    LowFunction ResourceUnpackFn => _resourceUnpack ??= Module.AddFunction("rt.resource_unpack", new LowSig([VK.I32, VK.I32, VK.I32], []));
+    LowFunction ResourceInitFn => _resourceInit ?? StandFn("rt.resource_init", "rt.resource_init", new LowSig([VK.I32, VK.I32, VK.I32], []), () => _resourceInit ??= Module.AddFunction("rt.resource_init", new LowSig([VK.I32, VK.I32, VK.I32], []))); // (in a job: at the join)
+    LowFunction ResourceUnpackFn => _resourceUnpack ?? StandFn("rt.resource_unpack", "rt.resource_unpack", new LowSig([VK.I32, VK.I32, VK.I32], []), () => _resourceUnpack ??= Module.AddFunction("rt.resource_unpack", new LowSig([VK.I32, VK.I32, VK.I32], []))); // (in a job: at the join)
 
     int AssemblyIndex(EcmaModule m)
     {
