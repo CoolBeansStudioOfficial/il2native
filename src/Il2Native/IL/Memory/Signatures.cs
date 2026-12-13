@@ -78,6 +78,9 @@ public static class Signatures
 
     static State StateOf(ProgramSolution sol) => s_states.GetValue(sol, NewState);
 
+    /// <summary>The intrinsics' effects from the hand table (ProgramSolution.IntrinsicEffects, read when facts are solved).</summary>
+    internal static KeySet IntrinsicEffects(ProgramSolution s, MethodDesc caller, MethodDesc m) => IntrinsicSignatures.Effects(s, caller, m, StateOf(s).ReleasesRunCode);
+
     static State NewState(ProgramSolution sol)
     {
         var st = new State();
@@ -100,9 +103,6 @@ public static class Signatures
         var st = StateOf(solution);
         if (st.Computed) return;
         st.Computed = true;
-        // the intrinsics' effects from the hand table (the hook is the solution's, read when facts are solved)
-        ProgramSolution.IntrinsicEffects = (s, caller, m) => IntrinsicSignatures.Effects(s, caller, m, StateOf(s).ReleasesRunCode);
-        ProgramSolution.DeclaredEffects = IntrinsicSignatures.DeclaredEffects;
         int n = solution.Methods.Count;
         // local facts, one pass per body (in MethodId order: deterministic)
         for (int id = 0; id < n; id++)

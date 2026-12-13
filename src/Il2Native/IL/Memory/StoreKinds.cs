@@ -78,7 +78,7 @@ public static class StoreKinds
     public static Func<ProgramSolution?, IReadOnlyList<TypeDesc>, IGroupFacts>? Provider;
 
     public static IGroupFacts For(ProgramSolution? sol, IReadOnlyList<TypeDesc> constructed) =>
-        Provider != null ? Provider(sol, constructed) : SimpleGroups.Build(sol, constructed);
+        Provider != null ? Provider(sol, constructed) : ProgramSolution.GroupsFor(sol, constructed);
 
     /// <summary>A store of a reference value at this node (the value stored, and the slot's type); null when the node is
     /// no such store.</summary>

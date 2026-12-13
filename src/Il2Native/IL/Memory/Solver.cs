@@ -984,12 +984,14 @@ public sealed partial class ProgramSolution
 
     static readonly MethodFacts Unknown = new() { Mods = KeySet.All, ReleaseEffects = KeySet.All, NotFresh = Escape.Unknown, MayReturn = true, MayThrow = true, ObservesLifetime = true };
 
-    /// <summary>Effects of an intrinsic call (its body is the compiler's own): the table of Memory/IntrinsicSignatures.cs
-    /// once it exists; until then, any key.</summary>
-    public static Func<ProgramSolution, MethodDesc, MethodDesc, KeySet> IntrinsicEffects = (_, _, _) => KeySet.All;
+    /// <summary>Effects of an intrinsic call (its body is the compiler's own): the table of Memory/IntrinsicSignatures.cs, from
+    /// the first solve of the process on (it was set by the first Signatures.Compute, so a process's first compile solved its facts
+    /// with any key for every intrinsic and the compiles after it with the table: the module depended on what the process compiled
+    /// before).</summary>
+    public static KeySet IntrinsicEffects(ProgramSolution s, MethodDesc caller, MethodDesc m) => Signatures.IntrinsicEffects(s, caller, m);
     /// <summary>The effects a method declares ([Il2Native.Runtime.DeclaredEffects]: the heap's entry points), from
     /// Memory/IntrinsicSignatures.cs; null: solve its body.</summary>
-    public static Func<ProgramSolution, MethodDesc, KeySet?> DeclaredEffects = (_, _) => null;
+    public static KeySet? DeclaredEffects(ProgramSolution s, MethodDesc m) => IntrinsicSignatures.DeclaredEffects(s, m);
 
     /// <summary>Mods, release effects, throw/return and lifetime observation over the call graph: Tarjan's strongly
     /// connected components, callees first, each component joined to its fixed point.</summary>
