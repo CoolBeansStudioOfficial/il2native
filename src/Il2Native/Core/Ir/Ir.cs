@@ -71,8 +71,34 @@ static class HashSeq
     public static int At(int at) => unchecked(at * -1640531535);
 }
 
-public sealed class Node
+/// <summary>What the predicates the flat IR and the Node form share read of a node (temporary, stages 3-4: the rules the import takes
+/// and the engine's evaluation of a kept raw body reads, one implementation over both forms until the Node form is gone).</summary>
+public interface IIrNode<T> where T : IIrNode<T>
 {
+    Opc Op { get; }
+    VK Kind { get; }
+    TypeDesc? Type { get; }
+    object? X { get; }
+    long I { get; }
+    int ILOffset { get; }
+    int ArgCount { get; }
+    T Arg(int i);
+    /// <summary>The node is none (the Node form's null, the flat form's default handle).</summary>
+    static abstract bool Nil(T n);
+}
+
+public sealed class Node : IIrNode<Node>
+{
+    Opc IIrNode<Node>.Op => Op;
+    VK IIrNode<Node>.Kind => Kind;
+    TypeDesc? IIrNode<Node>.Type => Type;
+    object? IIrNode<Node>.X => X;
+    long IIrNode<Node>.I => I;
+    int IIrNode<Node>.ILOffset => ILOffset;
+    int IIrNode<Node>.ArgCount => A.Length;
+    Node IIrNode<Node>.Arg(int i) => A[i];
+    static bool IIrNode<Node>.Nil(Node n) => n is null;
+
     readonly int _hash;
     public Node() { _hash = HashSeq.Next(); }
     /// <summary>(temporary, stages 3-4: FlatToNodes) a node with the hash its flat row's birth gives.</summary>

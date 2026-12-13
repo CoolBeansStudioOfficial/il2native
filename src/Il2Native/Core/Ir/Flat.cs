@@ -237,7 +237,7 @@ public sealed class FBody
         Value();
         if (_blockCount == _blocks.Length) Array.Resize(ref _blocks, _blocks.Length * 2);
         int ix = _blockCount++;
-        _blocks[ix] = new FBlockRow { Id = id, ILStart = ilStart, Region = region.Ix, Birth = _births++, Phis = NewSeg(0), Code = NewSeg(4), Succs = NewSeg(2), Preds = NewSeg(2) };
+        _blocks[ix] = new FBlockRow { Id = id, ILStart = ilStart, Region = region.IsNull ? -1 : region.Ix, Birth = _births++, Phis = NewSeg(0), Code = NewSeg(4), Succs = NewSeg(2), Preds = NewSeg(2) };
         return new FBlock(this, ix);
     }
 
@@ -264,7 +264,7 @@ public sealed class FBody
     public FList<FBlock> Blocks => new(this, _blockList, true);
     public FList<FRegion> Regions => new(this, _regionList, false);
     public FList<FNode> Args => new(this, _argList, false);
-    public FRegion Root { get => FRegion.Make(this, _root); set { Value(); _root = value.Ix; } }
+    public FRegion Root { get => FRegion.Make(this, _root); set { Value(); _root = value.IsNull ? -1 : value.Ix; } }
     public FVar Var(int ix) => new(this, ix);
     public FNode Node(int ix) => new(this, ix);
     public FBlock Block(int ix) => new(this, ix);
@@ -365,7 +365,7 @@ public sealed class FBody
 }
 
 /// <summary>A node of a flat body: the body and the index; the fields read and written in the body's row.</summary>
-public readonly struct FNode : IFHandle<FNode>, IEquatable<FNode>
+public readonly struct FNode : IFHandle<FNode>, IEquatable<FNode>, IIrNode<FNode>
 {
     public readonly FBody Body;
     public readonly int Ix;
@@ -401,6 +401,9 @@ public readonly struct FNode : IFHandle<FNode>, IEquatable<FNode>
 
     /// <summary>The operands (a phi's null one: the default node).</summary>
     public FList<FNode> A => new(Body, R.Args, false);
+    public int ArgCount => Body.Seg(R.Args).Count;
+    public FNode Arg(int i) => A[i];
+    public static bool Nil(FNode n) => n.Body == null;
     public void SetArgs(params ReadOnlySpan<FNode> args)
     {
         var a = A;
@@ -433,7 +436,7 @@ public readonly struct FBlock : IFHandle<FBlock>, IEquatable<FBlock>
     public int Id { get => R.Id; set { Body.Value(); R.Id = value; } }
     public int ILStart { get => R.ILStart; set { Body.Value(); R.ILStart = value; } }
     public bool NoBranchFact { get => R.NoBranchFact; set { Body.Value(); R.NoBranchFact = value; } }
-    public FRegion Region { get => FRegion.Make(Body, R.Region); set { Body.Value(); R.Region = value.Ix; } }
+    public FRegion Region { get => FRegion.Make(Body, R.Region); set { Body.Value(); R.Region = value.IsNull ? -1 : value.Ix; } }
     public int Birth => R.Birth;
     public FList<FNode> Phis => new(Body, R.Phis, false);
     public FList<FNode> Code => new(Body, R.Code, false);

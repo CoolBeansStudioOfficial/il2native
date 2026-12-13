@@ -33,7 +33,7 @@ public static class Ownership
     /// object an operand address points into): field and element addresses, a box's data, address arithmetic and
     /// conversion, and a call's returned byref (a span's, an array's data reference, an accessor's). A pointer loaded
     /// from memory points into nothing known here.</summary>
-    internal static bool Derives(Node n) => n.Kind == VK.Ptr && n.Op is Opc.LdFldA or Opc.LdElemA or Opc.Unbox or Opc.Bin or Opc.Conv or Opc.Call or Opc.CallI
+    internal static bool Derives<T>(T n) where T : IIrNode<T> => n.Kind == VK.Ptr && n.Op is Opc.LdFldA or Opc.LdElemA or Opc.Unbox or Opc.Bin or Opc.Conv or Opc.Call or Opc.CallI
         || ByRefLike(n) && n.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.LdObj or Opc.MkRefAny
         || n.Kind == VK.Ptr && n.Op == Opc.RefAnyVal
         // (a byref field's load, a span's _reference: the address it holds is into what the span keeps)
@@ -44,23 +44,24 @@ public static class Ownership
         || n.Kind == VK.I32 && n.Op is Opc.Bin or Opc.Conv;
 
     /// <summary>A value of a byref-like struct (a Span: it holds an address into an object, so it keeps it as one).</summary>
-    internal static bool ByRefLike(Node n) => n.Kind == VK.Struct && n.Type is Internal.TypeSystem.DefType { IsByRefLike: true };
+    internal static bool ByRefLike<T>(T n) where T : IIrNode<T> => n.Kind == VK.Struct && n.Type is Internal.TypeSystem.DefType { IsByRefLike: true };
 
     /// <summary>il-runtime: the runtime's own addresses of an object as an int (Rt.AddressOf, ArrayData, StringData):
     /// the runtime's C# was written for the operation-tree front end, which kept a local to the end of its scope, so
     /// `Engine.Write(Rt.ArrayData(text), n)` relied on text living on; an int derived from them keeps the object as an
     /// address does (the int itself: arithmetic on it is not followed).</summary>
-    internal static bool IsAddressOf(Node n) => n.Op == Opc.Call && n.X is Internal.TypeSystem.MethodDesc m && m.OwningType is Internal.TypeSystem.MetadataType t
+    internal static bool IsAddressOf<T>(T n) where T : IIrNode<T> => n.Op == Opc.Call && n.X is Internal.TypeSystem.MethodDesc m && m.OwningType is Internal.TypeSystem.MetadataType t
         && t.GetName() == "Rt" && t.GetNamespace() == "Il2Native.Runtime" && m.GetName() is "AddressOf" or "ArrayData" or "StringData";
 
     /// <summary>il-runtime: the reference an address points into, as Derives follows it (a pinned local keeps it:
-    /// Importer's Pinning.cs), or null.</summary>
-    public static Node? RootOf(Node n)
+    /// Importer's Pinning.cs), or none (null, the default handle). Over both forms (the import's flat one, the Node form's passes).</summary>
+    public static T? RootOf<T>(T n) where T : IIrNode<T>
     {
-        if (n.Kind == VK.Ref) return n.Op is Opc.LdNull or Opc.LdStr ? null : n;
-        if (!Derives(n)) return null;
-        foreach (var a in n.A) if (RootOf(a) is { } r) return r;
-        return null;
+        if (n.Kind == VK.Ref) return n.Op is Opc.LdNull or Opc.LdStr ? default : n;
+        if (!Derives(n)) return default;
+        for (int i = 0, c = n.ArgCount; i < c; i++)
+            if (RootOf(n.Arg(i)) is { } r && !T.Nil(r)) return r;
+        return default;
     }
 
     /// <summary>The frame variable of a byref-like struct (a Span) that operand a addresses, through field addresses
