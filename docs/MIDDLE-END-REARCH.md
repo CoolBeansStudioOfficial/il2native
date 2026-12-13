@@ -61,6 +61,15 @@ One representation from import to the back end's input.
 
 ### 3.2 Templates: a generic definition's work is done once
 
+> **Withdrawn after measurement (ba1919fb, f449).** Templates do not pay in any stage. Keyed on everything the plan
+> and lowering read (specialised body, ownership variant, plan facts, layouts), the 16,660 live jobs fall into 12,117
+> classes; the work past each class's first job is at most 2.3 s of 76 s CPU (3.6 s with dead jobs, which 3.3
+> removes anyway). Even keyed on the final code with every patchable integer and callee as a hole it is 11,505
+> classes and 2.8 s. The 7,161 live non-generic jobs are each their own class; the 9,499 live generic jobs make 4,956.
+> The sameness in today's output (11,723 forwards, 9,031 constant-sharing stubs) is mostly generated helpers and equal
+> bodies across different definitions, which only the existing late merge can find. In the scan the bound is 4-6.5%
+> (see 5, stage 2). The text below is kept as the record of the idea; nothing is built on it.
+
 This is the answer to shared generics. The output stays fully specialised: every instantiation gets code as specialised
 as today's, and nothing takes a type argument at run time that it does not take today.
 
@@ -114,6 +123,13 @@ thunks); the rest are stamps.
   path; membership is by index, never a search.
 
 ## 4. Budget
+
+> **Revised after the template measurement.** The table below assumed about 9,000 processed bodies; the real floor is
+> the 16,660 live jobs (plus about 50,000 scan evaluations). What remains: no dead jobs (7.4 s of plan and lowering
+> CPU today), the walks per body (3.4), allocation and GC (about 26 s today), the cost of a call answer in the scan
+> (5.8 s), and the serial stretches (3.5). Reaching 1.5 s wall now needs about 0.5 ms of CPU per live body all stages
+> included, a scan near 5 s CPU, and scaling close to linear on 16 workers rather than today's 6x. None of that is
+> measured; the goal is re-timed after each stage and is not promised.
 
 | | Now | Target |
 |---|---|---|
