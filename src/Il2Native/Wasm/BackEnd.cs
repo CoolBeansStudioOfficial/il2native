@@ -44,6 +44,16 @@ public static class WasmBackEnd
         bool anyDead = false;
         foreach (var f in m.Functions) if (f.Dead) { anyDead = true; break; }
         if (anyDead) m.MarkDead();
+        if (times)
+        {
+            int live = 0, dead = 0, forwarded = 0;
+            foreach (var f in m.Functions)
+                if (f.IsImport || f.Body == null) continue;
+                else if (f.ForwardTo != null) forwarded++;
+                else if (f.Dead) dead++;
+                else live++;
+            Console.Error.WriteLine($"      back end: functions with a body: {live} live, {dead} dead, {forwarded} forwarded");
+        }
         if (validate)
         {
             var found = new string?[m.Functions.Count];

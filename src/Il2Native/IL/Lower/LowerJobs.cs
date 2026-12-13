@@ -200,8 +200,9 @@ sealed class LowJob(int index, MethodDesc m, LowFunction f)
     public readonly int Index = index;
     public readonly MethodDesc M = m;
     public readonly LowFunction F = f;
-    /// <summary>The job's time (Stopwatch ticks): IL2NATIVE_TIMES reports the jobs whose function is dead after the low passes' mark.</summary>
-    public long Ticks;
+    /// <summary>The job's time (Stopwatch ticks) and the bytes it allocated on its thread (IL2NATIVE_IL_PHASES): IL2NATIVE_TIMES reports the
+    /// jobs whose function is dead after the low passes' mark.</summary>
+    public long Ticks, Bytes;
     // (the context: what the compiler's fields were while one method was lowered at a time)
     public MethodDesc? Compiling;
     public int LoweringPos = -1;
@@ -465,7 +466,7 @@ public sealed partial class IlCompiler
             long tj = PhaseLog.Start();
             foreach (var j in jobs) Join(j);
             AddJobFunctions(jobs);
-            if (s_jobTimes) JobTimes = jobs.Select(x => (x.F, _variantOf.ContainsKey(x.F), x.Ticks)).ToArray();
+            if (s_jobTimes) JobTimes = jobs.Select(x => (x.F, _variantOf.ContainsKey(x.F), x.Ticks, x.Bytes)).ToArray();
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
         }
         finally { _inJobs = false; Solution?.Jobs(false); }
@@ -482,7 +483,7 @@ public sealed partial class IlCompiler
     /// compiled (what is reached then is reached by the generated code: ProgramFacts.MarkIndirect).</summary>
     void RunJob(LowJob j, Il2Native.IL.Reach.Dataflow.IFactView? view)
     {
-        long t0 = PhaseLog.Start();
+        long t0 = PhaseLog.Start(), a0 = t0 != 0 ? GC.GetAllocatedBytesForCurrentThread() : 0;
         // (the job's context on its thread: the job (t_job, the module's debug check), the final view (RoundFacts.Current is per thread, as
         // Specialise sets it), the job layer; the worker's set pool is chosen by its index, ProgramSolution.Pool)
         var had = Il2Native.IL.Reach.RoundFacts.Current;
@@ -498,29 +499,29 @@ public sealed partial class IlCompiler
             Il2Native.IL.Ir.HashSeq.Restore(seq);
             Il2Native.IL.Memory.JobLayer.Exit(); j.Compiling = null; t_job = null; Il2Native.IL.Ir.LowModule.JobThread = false;
             Il2Native.IL.Reach.RoundFacts.Current = had;
-            if (t0 != 0) j.Ticks = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            if (t0 != 0) { j.Ticks = System.Diagnostics.Stopwatch.GetTimestamp() - t0; j.Bytes = GC.GetAllocatedBytesForCurrentThread() - a0; }
             PhaseLog.End(PhaseLog.T.LowerMethod, t0);
         }
     }
 
     static readonly bool s_jobTimes = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
     /// <summary>Each job's function, whether it is a variant's, and its time (IL2NATIVE_TIMES: ReportDeadJobs).</summary>
-    (LowFunction F, bool Variant, long Ticks)[]? JobTimes;
+    (LowFunction F, bool Variant, long Ticks, long Bytes)[]? JobTimes;
 
     /// <summary>IL2NATIVE_TIMES: the jobs whose function the low passes found dead (no root reaches it: LowModule.MarkDead), and their time.</summary>
     void ReportDeadJobs()
     {
         if (JobTimes is not { } jt) return;
-        int dead = 0, deadVar = 0, vars = 0; long all = 0, deadT = 0, deadVarT = 0;
-        foreach (var (f, v, t) in jt)
+        int dead = 0, deadVar = 0, vars = 0; long all = 0, deadT = 0, deadVarT = 0, allB = 0, deadB = 0, deadVarB = 0;
+        foreach (var (f, v, t, by) in jt)
         {
-            all += t; if (v) vars++;
+            all += t; allB += by; if (v) vars++;
             if (!f.Dead) continue;
-            dead++; deadT += t;
-            if (v) { deadVar++; deadVarT += t; }
+            dead++; deadT += t; deadB += by;
+            if (v) { deadVar++; deadVarT += t; deadVarB += by; }
         }
         double ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        Console.Error.WriteLine($"      jobs: {jt.Length} ({vars} variants), {ms(all):F0} ms; dead after lowering: {dead} ({deadVar} variants), {ms(deadT):F0} ms ({ms(deadVarT):F0} ms variants); module functions {Module.Functions.Count}");
+        Console.Error.WriteLine($"      jobs: {jt.Length} ({vars} variants), {ms(all):F0} ms, {allB >> 20} MB; dead after lowering: {dead} ({deadVar} variants), {ms(deadT):F0} ms, {deadB >> 20} MB ({ms(deadVarT):F0} ms, {deadVarB >> 20} MB variants); module functions {Module.Functions.Count}");
         ReportJobReach(jt);
     }
 

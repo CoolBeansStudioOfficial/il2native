@@ -46,7 +46,12 @@ if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
 // self-hosted build for WebAssembly, tools/selfhost-naot, has one thread and runs it there)
 if (OperatingSystem.IsBrowser() || OperatingSystem.IsWasi()) return Run(args);
 int status = 0;
-var compile = new Thread(() => status = Run(args), 256 << 20) { Name = "il2native main" };
+var compile = new Thread(() =>
+{
+    // (IL2NATIVE_IL_PHASES: each mark's CPU by thread, as the tests' host gives it: this thread is "main", the others by Windows' name)
+    if (OperatingSystem.IsWindows() && Il2Native.IL.Lower.PhaseLog.On) { Il2Native.IL.Lower.PhaseLog.ThreadName = NoDialogs.ThreadName; Il2Native.IL.Lower.PhaseLog.MainThread = (int)NoDialogs.GetCurrentThreadId(); }
+    status = Run(args);
+}, 256 << 20) { Name = "il2native main" };
 compile.Start();
 compile.Join();
 return status;
@@ -212,4 +217,25 @@ static class ProjectBuild
 static class NoDialogs
 {
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] internal static extern uint SetErrorMode(uint mode);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern nint OpenThread(uint access, int inherit, uint id);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern int CloseHandle(nint h);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern int GetThreadDescription(nint thread, out nint text);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern nint LocalFree(nint p);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
+
+    /// <summary>Windows' description of a thread of this process (the runtime's own: ".NET Server GC", ...; the compile's workers:
+    /// "il2native work n"), or null.</summary>
+    internal static string? ThreadName(int id)
+    {
+        nint h = OpenThread(0x0800, 0, (uint)id);   // (THREAD_QUERY_LIMITED_INFORMATION)
+        if (h == 0) return null;
+        try
+        {
+            if (GetThreadDescription(h, out nint text) < 0 || text == 0) return null;
+            var s = System.Runtime.InteropServices.Marshal.PtrToStringUni(text);
+            LocalFree(text);
+            return s;
+        }
+        finally { CloseHandle(h); }
+    }
 }

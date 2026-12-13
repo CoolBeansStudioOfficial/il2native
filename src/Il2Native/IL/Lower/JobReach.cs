@@ -84,7 +84,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2NATIVE_TIMES: the jobs whose function nothing reaches after lowering (LowModule.MarkDead), by kind: a method no function
     /// references at all (the plan inlined or devirtualised every site) or only dead ones, by the reason the scan marked it; a variant by
     /// its kind. Up to 12 examples each.</summary>
-    void ReportJobReach((LowFunction F, bool Variant, long Ticks)[] jt)
+    void ReportJobReach((LowFunction F, bool Variant, long Ticks, long Bytes)[] jt)
     {
         if (_reachVariants == null || _flow == null) return;
         var referenced = new HashSet<LowFunction>();
@@ -104,24 +104,24 @@ public sealed partial class IlCompiler
             }
         var methodOf = new Dictionary<LowFunction, MethodDesc>();
         foreach (var (m, f) in _jobs) methodOf[f] = m;
-        var cats = new Dictionary<string, (int N, double Ms, List<string> Ex)>(StringComparer.Ordinal);
-        foreach (var (f, isVar, ticks) in jt)
+        var cats = new Dictionary<string, (int N, double Ms, long Bytes, List<string> Ex)>(StringComparer.Ordinal);
+        foreach (var (f, isVar, ticks, bytes) in jt)
         {
             if (!f.Dead || !methodOf.TryGetValue(f, out var m)) continue;
             string refd = referenced.Contains(f) ? "referenced by dead functions only" : "referenced by no function";
             string cat = isVar
                 ? $"variant {(_variantOf.TryGetValue(f, out var v) && v.Kind == VariantKind.BorrowReturn ? "borrowed return" : "owned")}, {refd}"
                 : $"method ({(why.TryGetValue(m, out var w) ? w : "?")}), {refd}";
-            if (!cats.TryGetValue(cat, out var c)) c = (0, 0, []);
+            if (!cats.TryGetValue(cat, out var c)) c = (0, 0, 0, []);
             if (c.Ex.Count < 12) c.Ex.Add(f.Name);
-            cats[cat] = (c.N + 1, c.Ms + ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, c.Ex);
+            cats[cat] = (c.N + 1, c.Ms + ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency, c.Bytes + bytes, c.Ex);
         }
         Console.Error.WriteLine($"      job reach: {_reachVariants.Count} variants a site may choose, {_reachMs:F0} ms; dead jobs by kind:");
         var keys = new List<string>(cats.Keys);
         keys.Sort((a, b) => cats[b].N.CompareTo(cats[a].N));
         foreach (var k in keys)
         {
-            Console.Error.WriteLine($"        {cats[k].N} ({cats[k].Ms:F0} ms) {k}");
+            Console.Error.WriteLine($"        {cats[k].N} ({cats[k].Ms:F0} ms, {cats[k].Bytes >> 20} MB) {k}");
             foreach (var e in cats[k].Ex) Console.Error.WriteLine($"          {e}");
         }
     }
