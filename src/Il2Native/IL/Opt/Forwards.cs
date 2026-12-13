@@ -19,8 +19,13 @@ public static class Forwards
     /// <summary>As above; the functions whose bodies changed go into <paramref name="changed"/> (their scans let go, Graph.Touch).</summary>
     static void ResolveForwards(LowModule m, List<LowFunction>? changed)
     {
-        foreach (var f in m.Functions)
-            if (f.Body != null && ResolveForwards(f.Body)) { Graph.Touch(f); changed?.Add(f); }
+        // (each body on its own, on every core: a body's calls are its own, the forwarders' chains are only read; then the
+        // changed ones in the functions' order)
+        var fns = m.Functions;
+        var did = new bool[fns.Count];
+        BodyKey.Each(fns.Count, i => { if (fns[i].Body is { } b) did[i] = ResolveForwards(b); });
+        for (int i = 0; i < did.Length; i++)
+            if (did[i]) { Graph.Touch(fns[i]); changed?.Add(fns[i]); }
     }
 
     /// <summary>Returns whether a call changed.</summary>

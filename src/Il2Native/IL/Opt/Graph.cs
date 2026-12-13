@@ -129,11 +129,79 @@ public static class Graph
     // ------------------------------------------------------------------ values
 
     /// <summary>How many operands name each node.</summary>
-    public static Dictionary<Node, int> Uses(Body body)
+    public static UseCounts Uses(Body body) => UseCounts.Of(body);
+
+    /// <summary>How many operands name each node: by the nodes' ids, in arrays (a node is found at its id when it is the
+    /// one there), or in a dictionary when two operands of the body share an id or one is out of the body's range.</summary>
+    public sealed class UseCounts
     {
-        var u = new Dictionary<Node, int>();
-        foreach (var n in body.Nodes()) foreach (var a in n.A) u[a] = u.GetValueOrDefault(a) + 1;
-        return u;
+        readonly int[]? _count;
+        readonly Node?[]? _node;
+        readonly Dictionary<Node, int>? _dict;
+
+        UseCounts(int[] count, Node?[] node) { _count = count; _node = node; }
+        UseCounts(Dictionary<Node, int> dict) => _dict = dict;
+
+        public static UseCounts Of(Body body)
+        {
+            int n = body.ValueCount;
+            var count = new int[n];
+            var node = new Node?[n];
+            foreach (var b in body.Blocks)
+            {
+                foreach (var x in b.Phis) if (!Count(x)) return ByDictionary(body);
+                foreach (var x in b.Code) if (!Count(x)) return ByDictionary(body);
+            }
+            return new UseCounts(count, node);
+
+            bool Count(Node x)
+            {
+                foreach (var a in x.A)
+                {
+                    int id = a.Id;
+                    if ((uint)id >= (uint)n) return false;
+                    var at = node[id];
+                    if (at == null) { node[id] = a; count[id] = 1; }
+                    else if (at == a) count[id]++;
+                    else return false;
+                }
+                return true;
+            }
+        }
+
+        static UseCounts ByDictionary(Body body)
+        {
+            var u = new Dictionary<Node, int>();
+            foreach (var n in body.Nodes()) foreach (var a in n.A) u[a] = u.GetValueOrDefault(a) + 1;
+            return new UseCounts(u);
+        }
+
+        public int GetValueOrDefault(Node a)
+        {
+            if (_dict != null) return _dict.GetValueOrDefault(a);
+            int id = a.Id;
+            return (uint)id < (uint)_node!.Length && _node[id] == a ? _count![id] : 0;
+        }
+
+        /// <summary>Some operand names the node, or a count was set for it.</summary>
+        public bool ContainsKey(Node a)
+        {
+            if (_dict != null) return _dict.ContainsKey(a);
+            int id = a.Id;
+            return (uint)id < (uint)_node!.Length && _node[id] == a;
+        }
+
+        public int this[Node a]
+        {
+            get => GetValueOrDefault(a);
+            set
+            {
+                if (_dict != null) { _dict[a] = value; return; }
+                int id = a.Id;
+                if ((uint)id < (uint)_node!.Length && (_node[id] == null || _node[id] == a)) { _node[id] = a; _count![id] = value; }
+                else throw new InvalidOperationException("a use count set for a node outside the body's ids");
+            }
+        }
     }
 
     /// <summary>The node has no effect but its value: taking it out when no one uses the value changes nothing (it
@@ -208,7 +276,7 @@ public static class Graph
     /// try between the value and its store, where the variable still held what it held before. The passes that follow
     /// an address or an object through the variables lowering writes (FrameSlots, Fresh, the loops' loads) see the
     /// value itself. Returns whether anything changed; the stores no read is left for are RemoveDead's.</summary>
-    public static bool SingleStores(Body body, Dictionary<Block, Block>? idom = null)
+    public static bool SingleStores(Body body, Dominance? idom = null)
     {
         var store = new Dictionary<long, Node?>();
         var at = new Dictionary<Node, int>();
@@ -225,7 +293,7 @@ public static class Graph
             {
                 var n = b.Code[i];
                 if (n.Op != Opc.VarLd || store.GetValueOrDefault(n.I) is not { } s || !idom.ContainsKey(s.Block)) continue;
-                if (s.Block == b ? at[s] > i : !Dominates(idom, s.Block, b)) continue;
+                if (s.Block == b ? at[s] > i : !idom.Dominates(s.Block, b)) continue;
                 bool caught = false;
                 for (var r = b.Region; r != null && !caught; r = r.Parent) caught = r.Kind == RegionKind.Catch && !r.Contains(s.Block.Region);
                 if (caught) continue;
@@ -319,17 +387,9 @@ public static class Graph
         return false;
     }
 
-    public static Dictionary<Block, Block> Dominators(Body body) => LowVerifier.Dominators(body);
+    public static Dominance Dominators(Body body) => LowVerifier.Dominators(body);
 
-    public static bool Dominates(Dictionary<Block, Block> idom, Block a, Block b)
-    {
-        for (var x = b; ; )
-        {
-            if (x == a) return true;
-            if (!idom.TryGetValue(x, out var d) || d == x) return false;
-            x = d;
-        }
-    }
+    public static bool Dominates(Dominance idom, Block a, Block b) => idom.Dominates(a, b);
 
     /// <summary>A natural loop: its header and its blocks (the header's, and every block that reaches a back edge's
     /// source without passing the header).</summary>
@@ -342,14 +402,14 @@ public static class Graph
     }
 
     /// <summary>The natural loops (one per header, its back edges' bodies merged), innermost last.</summary>
-    public static List<Loop> Loops(Body body, Dictionary<Block, Block>? idom = null)
+    public static List<Loop> Loops(Body body, Dominance? idom = null)
     {
         idom ??= Dominators(body);
         var byHeader = new Dictionary<Block, Loop>();
         foreach (var b in body.Blocks)
             foreach (var s in b.Succs)
             {
-                if (!idom.ContainsKey(b) || !Dominates(idom, s, b)) continue;
+                if (!idom.ContainsKey(b) || !idom.Dominates(s, b)) continue;
                 if (!byHeader.TryGetValue(s, out var l)) byHeader[s] = l = new Loop { Header = s };
                 l.Blocks.Add(s);
                 var work = new Stack<Block>();
@@ -398,10 +458,10 @@ public static class Graph
 
     /// <summary>Whether node a's definition comes before node b on every path to b: an earlier node of b's block, or a
     /// node of a block that dominates b's.</summary>
-    public static bool NodeDominates(Dictionary<Block, Block> idom, Node a, Node b)
+    public static bool NodeDominates(Dominance idom, Node a, Node b)
     {
         if (a.Block == b.Block) return a.Block.Code.IndexOf(a) < b.Block.Code.IndexOf(b);
-        return Dominates(idom, a.Block, b.Block);
+        return idom.Dominates(a.Block, b.Block);
     }
 
     /// <summary>The blocks reached from the block by one edge or more (exception edges included).</summary>
@@ -462,7 +522,7 @@ public static class Graph
             foreach (var n in b.Code)
                 if (n.Op == Opc.VarSt && n.I >= np) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
                 else if (n.Op == Opc.VarLd && n.I >= np) { if (!loads.TryGetValue(n.I, out var l)) loads[n.I] = l = []; l.Add(n); }
-        Dictionary<Block, Block>? idom = null;
+        Dominance? idom = null;
         var repl = new Dictionary<Node, Node>();
         bool any = false;
         foreach (var (v, ls) in loads)

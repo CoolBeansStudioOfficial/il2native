@@ -95,7 +95,7 @@ public static class LowVerifier
         var idom = Dominators(body);
         var order = new Dictionary<Node, int>();
         foreach (var b in body.Blocks) for (int i = 0; i < b.Code.Count; i++) order[b.Code[i]] = i;
-        bool Dominates(Block a, Block x) { for (var y = x; y != null; y = idom.GetValueOrDefault(y)) { if (y == a) return true; if (idom.GetValueOrDefault(y) == y) break; } return false; }
+        bool Dominates(Block a, Block x) => idom.Dominates(a, x);
         foreach (var b in body.Blocks)
         {
             if (!idom.ContainsKey(b)) continue; // (unreachable: no rule)
@@ -227,7 +227,11 @@ public static class LowVerifier
     /// <summary>Immediate dominators of the blocks reachable from the entry (Cooper, Harvey and Kennedy's iteration); the
     /// entry is its own. A catch's entry is reached from every block that leads into a block of its try (an exception may
     /// leave any of them before its first node), so nothing a try defines dominates its handlers or what they reach.</summary>
-    public static Dictionary<Block, Block> Dominators(Body body)
+    public static Dominance Dominators(Body body) => Dominance.Of(body);
+
+    /// <summary>The same by dictionaries, for a body whose blocks the arrays cannot number (a successor or a handler's entry
+    /// outside the body's list).</summary>
+    internal static Dictionary<Block, Block> DominatorsByDictionaries(Body body)
     {
         var entry = body.Blocks[0];
         var rpo = new List<Block>();
