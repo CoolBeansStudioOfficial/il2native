@@ -295,6 +295,7 @@ public sealed partial class IlCompiler
     internal LowFunction OnCatchFn => _onCatch ?? StandFn("on catch", "rt.on_catch", new LowSig([VK.I32], []),
         () => _onCatch ??= TryCoreMethod("Il2Native.Runtime", "Rt", "OnCatch") is { } oc ? FunctionFor(oc) : Module.AddFunction("rt.on_catch", new LowSig([VK.I32], [])));
 
-    /// <summary>The PDB readers let go once the program is lowered (the back end reads the positions from the module).</summary>
-    internal void DisposePdbs() { foreach (var p in _pdbProviders) p.Dispose(); _pdbProviders.Clear(); }
+    /// <summary>The PDB readers let go after their last reader: the compile's reports (FlowEmit: the warnings' positions, Diagnostics.Locate,
+    /// read the PDBs after the module is emitted). The readers go with their providers: a reader of a disposed provider reads freed memory.</summary>
+    internal void DisposePdbs() { foreach (var p in _pdbProviders) p.Dispose(); _pdbProviders.Clear(); _pdbs.Clear(); }
 }

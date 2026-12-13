@@ -386,7 +386,6 @@ public sealed partial class IlCompiler
         Module.FinishBodies();
         // (values the high stage carried past a leave go through variables: SSA in the low stage's own terms, Graph.SpillTryExits)
         foreach (var f in Module.Functions) if (!f.IsImport && f.ForwardTo == null && f.Body != null) Il2Native.IL.Opt.Graph.SpillTryExits(f.Body);
-        DisposePdbs();
         bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
         // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end
         if (optimize) { LowPasses.Run(Module); ReportDeadJobs(); }

@@ -705,6 +705,8 @@ public sealed partial class IlCompiler
                     AppendShared(softFile, c.SoftMisses.Select(x => $"{Program(entry)}	0	Soft	False	{x.What}	{x.By}	{x.Node}".Replace('\n', ' ')));
                 ReportMisses(c, entry);
                 c.ReportRequiresWarnings(r);
+                // (the PDBs' last reader: the reports above locate their sites in them)
+                c.DisposePdbs();
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
                 if (KeepLowerer) Lowerer = c;
