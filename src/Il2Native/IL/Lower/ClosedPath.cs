@@ -53,6 +53,7 @@ public sealed partial class IlCompiler
             var c = FreshRound(1, true);
             // (the kept raw bodies are the compile's: the engine's host made them, the specialisation and lowering's readers take them, ME-B.1)
             c.Kept = x.Kept;
+            c.ScanHost = x;
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (its own imports and fact reads see the final facts, read-only, Top read as Bottom)

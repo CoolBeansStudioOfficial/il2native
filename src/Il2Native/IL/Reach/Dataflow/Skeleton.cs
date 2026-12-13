@@ -164,7 +164,9 @@ public sealed class Evaluation
                     rule = (Rule.Format, plan);
                 else if (idiom is (null, true)) rule = (Rule.Folded, null);
                 else if (idiom is ({ } helper, false)) rule = (Rule.Helper, helper);
-                else if (it.Kind == RK.Slot && f != null && n.ILOffset >= 0 && f.Devirt.TryGetValue(n.ILOffset, out var dv)) rule = (Rule.Devirt, dv);
+                else if (it.Kind == RK.Slot && f != null && n.ILOffset >= 0 && f.Devirt.TryGetValue(n.ILOffset, out var dv))
+                    // (a devirtualized RuntimeType.ToString of a GetType() the idiom takes: its helper, as the specialised import's idioms make it)
+                    rule = !pf.NoIdioms && Il2Native.IL.Lower.TypeNameIdiom.HelperFor(raw, n, dv) is { } th ? (Rule.Helper, th) : (Rule.Devirt, dv);
             }
             if (rule is { } r) (rules ??= new())[n] = r;
             if (it.Kind == RK.Slot)

@@ -92,6 +92,7 @@ public static class BodyCopy
         dst.Root = R(src.Root);
         foreach (var r in src.Regions) dst.Regions.Add(R(r));
         dst.SetNextId(src.ValueCount);
+        dst.SetVersion(src.Version);
         return dst;
     }
 
@@ -108,8 +109,8 @@ public static class BodyCopy
         // (ME-D.1: annotated, so the compiler compiled ahead of time keeps the metadata of every field of the classes counted; without it
         // NativeAOT keeps none for reflection, and the counts are wrong)
         static int Count([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.NonPublicFields)] Type t) => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length;
-        // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 10 + the id counter)
-        if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 11)
+        // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 10 + the id counter + the edit count)
+        if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 12)
             throw new InvalidOperationException($"BodyCopy: the IR's fields changed (Node {Count(typeof(Node))}, Block {Count(typeof(Block))}, Region {Count(typeof(Region))}, Var {Count(typeof(Var))}, Body {Count(typeof(Body))}): copy the new ones");
     }
 }

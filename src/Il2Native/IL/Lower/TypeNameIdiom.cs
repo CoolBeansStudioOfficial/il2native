@@ -42,6 +42,22 @@ public static class TypeNameIdiom
         }
     }
 
+    /// <summary>The helper the call <paramref name="n"/> of the body becomes when its target is <paramref name="target"/> (the facts'
+    /// devirtualized one): Apply's condition, read by the engine's evaluation of the raw body too (Reach/Dataflow/Skeleton.cs), so that
+    /// what the scan declares is what the specialised body calls. Null: the call stays.</summary>
+    public static MethodDesc? HelperFor(Body body, Node n, MethodDesc target)
+    {
+        if (n.Op != Opc.Call || n.A.Length != 1 || !IsRuntimeTypeToString(target)) return null;
+        if (n.A[0] is not { Op: Opc.Call, A.Length: 1 } g || g.X is not MethodDesc gm || !IsObjectGetType(gm) || Block(body, g) == null) return null;
+        int uses = 0;
+        foreach (var b in body.Blocks)
+        {
+            foreach (var p in b.Phis) foreach (var a in p.A) if (a == g) uses++;
+            foreach (var x in b.Code) foreach (var a in x.A) if (a == g) uses++;
+        }
+        return uses == 1 ? Helper(body.Method.Context) : null;
+    }
+
     static Block? Block(Body body, Node n)
     {
         foreach (var b in body.Blocks) if (b.Code.Contains(n)) return b;

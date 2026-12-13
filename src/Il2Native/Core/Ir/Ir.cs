@@ -206,6 +206,8 @@ public sealed class Body
     /// for (Memory/Owners.cs FlowLocal.Current: lowering's plan reuses the solve's local part of an unchanged body).</summary>
     public int Version => _version;
     public void Edited() => _version++;
+    /// <summary>(BodyCopy) a copy's edit count, its source's.</summary>
+    internal void SetVersion(int version) => _version = version;
 
     /// <summary>Every node of the blocks, each block's phis then its code.</summary>
     public IEnumerable<Node> Nodes()

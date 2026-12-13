@@ -340,11 +340,16 @@ public sealed partial class IlCompiler
     /// <summary>The static constructors run at compile time before the jobs (PreMake): each type the engine asked about and each live
     /// constructor's owner, in key order (the objects a type brings into the data are those no earlier type had: the key's order, not the
     /// order lowering asked in).</summary>
+    /// <summary>The engine's host (ClosedPath.cs): the compiler the scan's preinit answers were asked of.</summary>
+    internal IlCompiler? ScanHost;
+
     void PreinitAll(IEnumerable<TypeDesc> liveCctorOwners)
     {
         if (PreinitOff) return;
         var types = new List<TypeDesc>();
-        lock (_preinitSeen) types.AddRange(_preinitSeen.Keys);
+        // (the types the engine asked about are its host's: a compiler of its own, Dependencies.cs FlowEngine)
+        var host = ScanHost ?? this;
+        lock (host._preinitSeen) types.AddRange(host._preinitSeen.Keys);
         types.AddRange(liveCctorOwners);
         foreach (var t in types.Distinct().Select(t => (T: t, K: t.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).Select(x => x.T).ToList()) Preinit(t);
     }
