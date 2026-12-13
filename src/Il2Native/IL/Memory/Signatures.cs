@@ -613,6 +613,34 @@ public static class Signatures
         return mask == 0 && vs.Contains(br) ? br : Variant.Entry;
     }
 
+    /// <summary>Every variant of <paramref name="callee"/> a plan may give the direct site <paramref name="call"/> (Plan's Call over
+    /// ChooseVariant), for any answer of what only the plan knows there: which operands are owned at their last use (any subset of the
+    /// handed-over parameters an operand is passed to), whether Pays holds (the operands may be literals once inlined), whether the result is
+    /// used borrowed. The candidates are ChooseVariant's: an owned variant within that subset (a small method's) or the all-HandOver one,
+    /// never one owning a constructor's new object; the borrowed-return one; the Entry is always possible and not listed. The site may
+    /// be one GuardedDevirt makes of a dispatch (<paramref name="callee"/> its target, the call's operands the same). Lower/JobReach.cs:
+    /// the variants a lowering job can ask for.</summary>
+    public static void PossibleVariants(ProgramSolution sol, Node call, MethodDesc callee, Action<Variant> add)
+    {
+        if (!sol.Covers(callee)) return;
+        var vs = VariantsOf(sol, callee);
+        if (vs.Count == 0) return;
+        uint all = HandOverMask(Demand(sol, callee));
+        uint cand = 0;
+        // (Plan's Call: only a counted operand (its kind, which no rewrite changes) is handed over)
+        for (int k = 0; k < call.A.Length; k++) { int p = ParamOf(call, k); if (p is >= 0 and < MaxParams && Ownership.IsRef(call.A[k])) cand |= 1u << p; }
+        cand &= all;
+        bool thisFree = call.Op == Opc.NewObj;
+        // (the borrowed-return entry stays only at a call whose counted result is used borrowed: never at a constructor)
+        bool mayBorrow = call.Op == Opc.Call && call.HasValue && Ownership.IsRef(call);
+        foreach (var v in vs)
+        {
+            if (v.Kind == VariantKind.BorrowReturn) { if (mayBorrow) add(v); continue; }
+            if (v.Kind != VariantKind.Owned || cand == 0 || thisFree && Owns(v, 0)) continue;
+            if ((v.Mask & ~cand) == 0 || v.Mask == all) add(v);
+        }
+    }
+
     /// <summary>An owned variant for <paramref name="owns"/> at a site that hands over <paramref name="handed"/>: the
     /// operations it saves (2 per handed-over parameter the callee stores) at least those it adds (2 per KeepAlive:
     /// an owned parameter whose operand is counted and not handed over).</summary>

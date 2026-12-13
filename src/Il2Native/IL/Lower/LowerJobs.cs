@@ -24,7 +24,7 @@ namespace Il2Native.IL.Lower;
 //   item                                   maker (key)                                   now
 //   ------------------------------------   -------------------------------------------   ---------------------------------------------------
 //   a method's function                    FunctionFor (MethodDesc)                      1: each live MethodNode (PreCreate); the ask's notes 2
-//   a variant's function                   VariantFor ((MethodDesc, Variant))            1: Signatures.VariantsOf of each covered method; notes 2
+//   a variant's function                   VariantFor ((MethodDesc, Variant))            1: of Signatures.VariantsOf, those a live body's site may choose (JobReach.cs); notes 2
 //   a dispatch stub                        DispatchFor (slot MethodDesc)                 1: the live SlotUseNode/GvmUseNode (PreMake)
 //   a guarded call's fallback              GuardFallback (slot + sorted tested types)    2: a stand-in per key; made at the join once per key, in
 //                                                                                        the first asker's (job, ask) order
@@ -337,13 +337,15 @@ public sealed partial class IlCompiler
                 if (n is Il2Native.IL.Reach.Dataflow.MethodNode mn) live.Add(mn.Method);
         var order = live.Select((m, i) => (M: m, I: i, K: m.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).ThenBy(x => x.I).Select(x => x.M).ToList();
         foreach (var m in order) if (!_functions.ContainsKey(m)) MakeFunction(m);
-        // (the variants a plan can choose: Signatures.VariantsOf of each covered method, ChooseVariant's only candidates)
+        // (the variants a plan can choose: Signatures.VariantsOf of each covered method, ChooseVariant's only candidates, of those a site of
+        // a live method's specialised body may choose (JobReach.cs))
+        ComputeJobReach(order);
         if (Solution is { SignaturesComputed: true } sol && Il2Native.IL.Memory.Pipeline.Planned)
             foreach (var m in order)
             {
                 if (!sol.Covers(m) || !HasOwnIl(m) || Facts.Substitutions.Method(m) != null) continue;
                 foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
-                    if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v))) MakeVariant(m, v);
+                    if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v)) && (_reachVariants == null || _reachVariants.Contains((m, v)))) MakeVariant(m, v);
             }
         if (_flow != null) PreMake();
         // (what a job reads that is made on first ask, made here: the group facts, whether shared code is on (CanonActive notes it), the
@@ -519,6 +521,7 @@ public sealed partial class IlCompiler
         }
         double ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         Console.Error.WriteLine($"      jobs: {jt.Length} ({vars} variants), {ms(all):F0} ms; dead after lowering: {dead} ({deadVar} variants), {ms(deadT):F0} ms ({ms(deadVarT):F0} ms variants); module functions {Module.Functions.Count}");
+        ReportJobReach(jt);
     }
 
     /// <summary>Below this many jobs they run on the compile's thread, in list order: posting them costs more than they take.</summary>
