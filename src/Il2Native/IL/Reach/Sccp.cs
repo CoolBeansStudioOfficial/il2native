@@ -57,12 +57,17 @@ public readonly struct Val : IEquatable<Val>
         // (two integers: the range of both; a null and a constant never meet here, references only have the constant 0)
         if (a.Type == null && b.Type == null && a.IsInt(out long al, out long ah) && b.IsInt(out long bl, out long bh))
             return Between(Math.Min(al, bl), Math.Max(ah, bh));
-        if (a.State == S.NonNull && b.State == S.NonNull) return a.Type != null && a.Type == b.Type ? Exact(a.Type) : NonNull;
+        // (a Type object is a RuntimeType (ProgramFacts.ExactClass): two of them, or one and an exact RuntimeType, meet at an exact
+        // RuntimeType, which is below both. Read as untyped, GetType()'s value going from an exact receiver's typeof to the
+        // RuntimeType of any receiver met lower than the value it went to: a descent the engine's check took for a rise)
+        if (a.State == S.NonNull && b.State == S.NonNull) { var ta = ClassOf(a); return ta != null && ta == ClassOf(b) ? Exact(ta) : NonNull; }
         // (null, or one exact type: a receiver whose call has one implementation, or throws)
         var t = a.Type ?? b.Type;
         if (t != null && (a.Type == t || a.Equals(Null)) && (b.Type == t || b.Equals(Null))) return new(S.Typed, 0, t);
         return Bottom;
     }
+    /// <summary>A non-null reference's exact class: its Type, or RuntimeType for a Type object.</summary>
+    static Internal.TypeSystem.TypeDesc? ClassOf(Val v) => v.Type ?? (v.Obj is Internal.TypeSystem.TypeDesc td ? td.Context.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) : null);
     public bool Equals(Val o) => State == o.State && V == o.V && Type == o.Type && Hi == o.Hi && Equals(Obj, o.Obj);
     public override bool Equals(object? o) => o is Val v && Equals(v);
     public override int GetHashCode() => HashCode.Combine(State, V, Type, Hi, Obj);
