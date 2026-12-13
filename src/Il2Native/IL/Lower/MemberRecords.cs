@@ -285,7 +285,7 @@ public sealed partial class IlCompiler
                 }
                 if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
                 if (q.Target == null && q.Name == null && q.Kind != QKind.Ctor && LiveOnlyTarget(mt)) { liveOnly ??= []; liveOnly.Add(q); }
-                if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}:{q.Arity}")) list.Add(q);
+                if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}:{q.Arity}{(q.Exact != null ? ":" + q.Exact : "")}")) list.Add(q);
             }
             if (list.Count == 0) continue;
             string key = string.Join("|", clauses);
@@ -522,20 +522,22 @@ public sealed partial class IlCompiler
     /// <summary>Wanted, where a live-only query (LiveOnlyTarget) counts only for a live method.</summary>
     bool WantedMethod(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, MethodDesc m, int paramCount = -1)
     {
-        if (_liveOnly == null) return Wanted(qs, kind, name, isStatic, isPublic, paramCount);
+        if (_liveOnly == null) return Wanted(qs, kind, name, isStatic, isPublic, paramCount, m);
         var strong = new List<MemberQuery>(qs.Count);
         foreach (var q in qs) if (!_liveOnly.Contains(q)) strong.Add(q);
-        if (Wanted(strong, kind, name, isStatic, isPublic, paramCount)) return true;
-        return Live(m) && Wanted(qs, kind, name, isStatic, isPublic, paramCount);
+        if (Wanted(strong, kind, name, isStatic, isPublic, paramCount, m)) return true;
+        return Live(m) && Wanted(qs, kind, name, isStatic, isPublic, paramCount, m);
     }
 
     // ------------------------------------------------------------------------------------------------ what a type keeps
 
-    static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1)
+    /// <summary>Whether a query asks for a member (<paramref name="m"/>: the method or constructor, which an exact query (MemberQuery.Exact) names alone).</summary>
+    static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1, MethodDesc? m = null)
     {
         foreach (var q in qs)
         {
             if (q.Kind != kind && q.Kind != QKind.Member) continue;
+            if (q.Exact != null && q.Exact != m) continue;
             if (q.Arity >= 0 && paramCount >= 0 && q.Arity != paramCount) continue;
             if (((isStatic ? QStatic : QInstance) & q.Scope) == 0 || ((isPublic ? QPublic : QNonPublic) & q.Scope) == 0) continue;
             if (q.Name != null && !string.Equals(q.Name, name, (q.Scope & QIgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
@@ -621,16 +623,14 @@ public sealed partial class IlCompiler
             var declaredVirtual = new List<string>();
             foreach (var m in b.GetMethods())
             {
-                if (m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsStaticConstructor && !_tokenCctors.Contains(m) || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke") continue;
-                if (m.GetTypicalMethodDefinition() is not EcmaMethod em) continue;
-                // (a member the runtime boundary adds that .NET's type does not have: not listed, Boundary/Runtime.cs NotReflectedAttribute)
-                if (em.HasCustomAttribute("Il2Native.Runtime", "NotReflectedAttribute")) continue;
+                if (m.IsStaticConstructor && !_tokenCctors.Contains(m) || !ListedKind(m)) continue;
+                var em = (EcmaMethod)m.GetTypicalMethodDefinition();
                 bool isPublic = IsPublic(m);
                 if (m.IsConstructor || m.IsStaticConstructor)
                 {
                     // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
                     if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
-                    if (!m.IsStaticConstructor && !Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length)) continue;
+                    if (!m.IsStaticConstructor && !Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length, m)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;
                 }
@@ -662,6 +662,14 @@ public sealed partial class IlCompiler
         }
         return r;
     }
+
+    /// <summary>A method or constructor of a type MembersOf can list: no generic method instance (its definition is listed), P/Invoke or
+    /// delegate method but Invoke, and not one the runtime boundary adds that .NET's type does not have (Boundary/Runtime.cs NotReflectedAttribute).</summary>
+    static bool ListedKind(MethodDesc m) => !(m.HasInstantiation && !m.IsGenericMethodDefinition || m.IsPInvoke || m.OwningType.IsDelegate && !m.IsConstructor && m.GetName() != "Invoke")
+        && m.GetTypicalMethodDefinition() is EcmaMethod em && !em.HasCustomAttribute("Il2Native.Runtime", "NotReflectedAttribute");
+
+    /// <summary>Whether the record of a frame's method (FrameMethods.cs FrameQuery) lists it, as MembersOf does: the scan's declaration of the entry (GeneratorNeeds.cs FrameRecordNeeds).</summary>
+    internal static bool FrameRecordListed(MethodDesc def) => NotCanon(def.OwningType) && ListedKind(def) && (def.IsConstructor || Listable(def));
 
     static MethodDesc? AccessorOf(TypeDesc owner, MethodDefinitionHandle h)
     {

@@ -524,6 +524,8 @@ public sealed partial class IlCompiler
                 ShapeOf(n, one);
                 // (the assembly records: a body that reads them makes the kept attributes' factories, GeneratorNeeds.cs AssemblyRecordNeeds)
                 if (ReadsAssemblyRecords(n)) one.Add((new KeyNode(AssemblyRecordsKey), "the assembly records"));
+                // (a throw in a method traces hide: its note's record, once the notes' table is lowered (FrameMethods.cs ThrowSiteMethod))
+                if (ThrowSiteMethod(n, b.Method) is { } tdef) one.Add((new GeneratedNode(GenKind.ThrowSite, tdef), "a throw in a hidden method"));
                 foreach (var (d, why) in one) r.Add((bl, n, d, why));
             }
         return r;

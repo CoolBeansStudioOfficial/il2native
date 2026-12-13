@@ -55,6 +55,8 @@ public enum GenKind : byte
     TypeObject, Activated, ArrayOf, MarshalRecord, ObjectArrayThunk, DynamicThunk, DynamicImplementation,
     EmitType, ArrayElement, MarshalTarget, AttributeTarget, AttributeQueryType, DelegateMethod,
     TemplateDefinition, ArrayRank, BoxFromIdClosure, AttributesKept, MadeMethod,
+    // (a frame's method's record (FrameMethod, Key: its definition, Lower/FrameMethods.cs FrameQuery); a hidden method a marked throw notes (ThrowSite))
+    ThrowSite,
 }
 
 /// <summary>A custom attribute lowering makes a factory for (Lower/Assemblies.cs AttributeFactory): of an assembly (Owner: its module) or

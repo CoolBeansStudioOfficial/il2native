@@ -19,8 +19,9 @@ public enum QKind : byte { Field, Property, Method, Ctor, Event, Member, Nested,
 
 /// <summary>A reflection query resolved to a type: the members of Target (null: not known, any type the program
 /// constructs) of this kind, the name asked for (null: any name) and the binding scope (Scope: bits 4 instance, 8
-/// static, 16 public, 32 non-public, as BindingFlags); Arity: the parameter count of the constructors asked for (-1: any).</summary>
-public readonly record struct MemberQuery(TypeDesc? Target, QKind Kind, string? Name, int Scope, int Arity = -1);
+/// static, 16 public, 32 non-public, as BindingFlags); Arity: the parameter count of the constructors asked for (-1: any); Exact: the one
+/// method or constructor asked for (a frame's method, Lower/FrameMethods.cs), its overloads not.</summary>
+public readonly record struct MemberQuery(TypeDesc? Target, QKind Kind, string? Name, int Scope, int Arity = -1, MethodDesc? Exact = null);
 
 /// <summary>A place a Type object can be held: a parameter (method, argument index; the receiver is 0), a method's
 /// return (index -1) or a field (-2).</summary>

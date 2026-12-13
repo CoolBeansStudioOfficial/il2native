@@ -289,6 +289,8 @@ public sealed partial class IlCompiler
                 break;
             case (GenKind.AttributesKept, TypeDesc t): KeptAttributesNeeds(t, sink); break;
             case (GenKind.MadeMethod, MethodDesc mm): MadeMethodNeeds(mm, "a made method", sink); break;
+            case (GenKind.ThrowSite, MethodDesc tdef): sink.Conditional(IntrinsicNode(ThrowSitesIntrinsic), Gen(GenKind.FrameMethod, tdef), "a hidden thrower's record"); break;
+            case (GenKind.FrameMethod, MethodDesc fdef): FrameRecordNeeds(fdef, sink); break;
         }
     }
 
@@ -644,9 +646,29 @@ public sealed partial class IlCompiler
             foreach (int r in CreatorSites(em)) sink.Conditional(IntrinsicNode(ArrayOfIntrinsic), Gen(GenKind.ArrayRank, r < 0 ? -1 : r), "an array creator's rank");
         // (ldtoken of a field, method or constructor in a marked body: the handle is the record entry, TokenQueriesOf)
         foreach (var o in TokenMembersOf(m)) TokenNeeds(o, sink);
+        // (a frame's method: its record, once the frames' table is lowered (FrameMethods.cs FrameMethodQueries))
+        if (Ir.Constants.Frames && IsFrameMethod(m)) sink.Conditional(IntrinsicNode(FrameMethodsIntrinsic), Gen(GenKind.FrameMethod, m.GetTypicalMethodDefinition()), "a frame's method");
         // (the Enumerable methods a marked Queryable method stands for, made methods as MakeGenericMethod's: QueryableCounterparts)
         if (m.HasInstantiation)
             foreach (var mm in QueryableCounterparts([m])) sink.Static(Gen(GenKind.MadeMethod, mm), "a Queryable method's Enumerable counterpart");
+    }
+
+    const string FrameMethodsIntrinsic = "Rt.FrameMethods", ThrowSitesIntrinsic = "Rt.ThrowSites";
+
+    /// <summary>A frame's method's record (FrameQuery, exactly the method): the owner's record, the entry's types and attributes,
+    /// and its invoke thunk once the invoker is marked, as MembersOf makes them. Its body is the frame's own; the thunk alone calls it anew.</summary>
+    void FrameRecordNeeds(MethodDesc def, IDepSink sink)
+    {
+        if (FrameQuery(def) is not { Target: { } owner }) return;
+        // (the owner is lowering's type object too (NoteTypeOf), which only Activator's candidates read, by the engine's own Activated nodes; it is
+        // no type a query not followed reaches (lowering's anyTarget has the code's type objects), so not the engine's TypeObject node)
+        sink.Static(RecordNode(owner), "a frame's method's owner");
+        if (!FrameRecordListed(def)) return;
+        ((Il2Native.IL.Memory.IReachHost)this).RecordedMemberNeeds(def, sink);
+        // (a generic method a record lists: a MakeGenericMethod not followed can make its shared instance (OpenGenerics.cs OpenGenericMethodInstances's recordDefs))
+        if (def.IsGenericMethodDefinition) sink.Add(ReflectionSource.ReflectedGenericMethods, def);
+        if (((Il2Native.IL.Memory.IReachHost)this).ReflectionThunkOf(def) is { } thunk)
+            foreach (var inv in InvokerMethods(def.IsConstructor ? "RuntimeConstructorInfo" : "RuntimeMethodInfo", "InternalInvoke")) sink.Conditional(new MethodNode(inv), new MethodNode(thunk), "a frame's method's invoke thunk");
     }
 
     /// <summary>A member the code takes the handle of (NoteToken): TokenQueriesOf's queries, and a generic method instance's invoke thunk.</summary>

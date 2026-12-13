@@ -50,12 +50,7 @@ public sealed partial class IlCompiler
         if (!Ir.Constants.Frames || m.GetTypicalMethodDefinition() is not EcmaMethod em) return 0;
         var def = (MethodDesc)em;
         if (_throwSiteNotes.TryGetValue(def, out int note)) return note;
-        bool hidden = HasHidden(em);
-        for (var t = (MetadataType?)em.OwningType; t != null; t = t.ContainingType)
-        {
-            if (t is EcmaType et && et.HasCustomAttribute("System.Diagnostics", "StackTraceHiddenAttribute")) hidden = true;
-            if (t.ContainingType == null && t.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)) { hidden = false; break; }
-        }
+        bool hidden = HiddenThrower(em);
         note = 0;
         // (in a job: a stand-in number, given at the join in the job's order (the caller marks its constant, I32Stand))
         if (hidden && InJob) return StandInt(("throw site", def), () => ThrowSiteNote(m));
@@ -63,40 +58,75 @@ public sealed partial class IlCompiler
         return _throwSiteNotes[def] = note;
     }
 
-    /// <summary>The definitions of the program's methods that are frames of a trace (a function's or an inlined call's), by frame name;
-    /// on a clash, the state machine's method (its MoveNext writes the async method's name).</summary>
-    SortedDictionary<string, MethodDesc> FrameMethodDefs()
+    /// <summary>Whether a throw in the method leaves a note (ThrowSiteNote): the method or a type around it is hidden from traces, and it is
+    /// not the runtime's own. One rule, two users: lowering's notes and the scan's declaration of the note's record (Dependencies.cs ShapeNeedsByNode).</summary>
+    static bool HiddenThrower(EcmaMethod em)
     {
-        var r = new SortedDictionary<string, MethodDesc>(StringComparer.Ordinal);
-        void Add(MethodDesc m)
+        bool hidden = HasHidden(em);
+        for (var t = (MetadataType?)em.OwningType; t != null; t = t.ContainingType)
         {
-            if (IsHiddenFrame(m) || !IsProgramMethod(m)) return;
-            var def = m.GetTypicalMethodDefinition();
-            var name = FrameName(def);
-            if (r.TryGetValue(name, out var had) && (had == def || StateMachineOrigin(had) != null || StateMachineOrigin(def) == null)) return;
-            r[name] = def;
+            if (t is EcmaType et && et.HasCustomAttribute("System.Diagnostics", "StackTraceHiddenAttribute")) hidden = true;
+            if (t.ContainingType == null && t.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)) return false;
         }
+        return hidden;
+    }
+
+    /// <summary>The definition a throw node notes (ThrowSiteNote of the node's method: an inlined callee's or the body's), or null: none.</summary>
+    internal static MethodDesc? ThrowSiteMethod(Node n, MethodDesc bodyMethod)
+        => Ir.Constants.Frames && n.Op == Opc.Throw && (n.Inl?.Method ?? bodyMethod).GetTypicalMethodDefinition() is EcmaMethod em && HiddenThrower(em) ? em : null;
+
+    /// <summary>Whether a method's frames name it (a function's or an inlined call's): the program's (it has a PDB), not hidden. One rule, two
+    /// users: the frames lowering lists (FrameDefs) and the scan's declaration of their records (GeneratorNeeds.cs MethodGeneratorNeeds).</summary>
+    internal bool IsFrameMethod(MethodDesc m) => !IsHiddenFrame(m) && IsProgramMethod(m);
+
+    /// <summary>The definitions of the methods that are frames of a trace (a function's or an inlined call's), each once.</summary>
+    List<MethodDesc> FrameDefs()
+    {
+        var r = new List<MethodDesc>();
+        var seen = new HashSet<MethodDesc>();
+        void Add(MethodDesc m) { if (IsFrameMethod(m) && seen.Add(m.GetTypicalMethodDefinition())) r.Add(m.GetTypicalMethodDefinition()); }
         foreach (var m in _functions.Keys.ToList()) Add(m);
         foreach (var (m, _) in _variantFns.Keys.ToList()) Add(m);
         foreach (var (m, holder) in _frameHolders) if (holder != null) Add(m);
         return r;
     }
 
-    /// <summary>The queries the frames' methods and the hidden throwers make: each method by name in its definition's type.</summary>
+    /// <summary>The frames' definitions by frame name; on a clash, the state machine's method (its MoveNext writes the async method's name).</summary>
+    SortedDictionary<string, MethodDesc> FrameMethodDefs()
+    {
+        var r = new SortedDictionary<string, MethodDesc>(StringComparer.Ordinal);
+        foreach (var def in FrameDefs())
+        {
+            var name = FrameName(def);
+            if (r.TryGetValue(name, out var had) && (StateMachineOrigin(had) != null || StateMachineOrigin(def) == null)) continue;
+            r[name] = def;
+        }
+        return r;
+    }
+
+    /// <summary>The query of a frame's method (or a hidden thrower's): the method itself, exactly (MemberQuery.Exact; not its overloads, which
+    /// a query by name would reflect, each invocable and each more frames), in its definition's type; null for a type initializer or an owner
+    /// that is no metadata type. One rule, two users: lowering's records (FrameMethodQueries) and the scan's (GeneratorNeeds.cs FrameRecordNeeds).</summary>
+    internal static MemberQuery? FrameQuery(MethodDesc def)
+    {
+        if (def.OwningType is not MetadataType owner || def.IsStaticConstructor) return null;
+        int access = IsPublic(def) ? QPublic : QNonPublic;
+        return def.IsConstructor ? new MemberQuery(owner, QKind.Ctor, ".ctor", QInstance | access, def.Signature.Length, def)
+            : new MemberQuery(owner, QKind.Method, def.GetName(), (def.Signature.IsStatic ? QStatic : QInstance) | access, -1, def);
+    }
+
+    /// <summary>The queries the frames' methods and the hidden throwers make: each method exactly (FrameQuery).</summary>
     void FrameMethodQueries(List<MemberQuery> queries)
     {
         var defs = new List<MethodDesc>();
-        if (_frameMethodsTable != null) defs.AddRange(FrameMethodDefs().Values);
+        if (_frameMethodsTable != null) defs.AddRange(FrameDefs());
         if (_throwSitesTable != null) defs.AddRange(_throwSites);
         foreach (var def in defs)
         {
-            var owner = def.OwningType;
-            if (owner is not MetadataType || def.IsStaticConstructor) continue;
+            if (FrameQuery(def) is not { Target: { } owner } q) continue;
             if (owner.IsGenericDefinition) _frameOwners.Add(owner);
             Reflectable(owner); NoteTypeOf(owner);
-            int access = IsPublic(def) ? QPublic : QNonPublic;
-            if (def.IsConstructor) queries.Add(new MemberQuery(owner, QKind.Ctor, ".ctor", QInstance | access, def.Signature.Length));
-            else queries.Add(new MemberQuery(owner, QKind.Method, def.GetName(), (def.Signature.IsStatic ? QStatic : QInstance) | access));
+            queries.Add(q);
         }
     }
 
