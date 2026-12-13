@@ -35,6 +35,50 @@ static class BoolThreading
             body.Blocks.RemoveAll(gone.Contains);
             gone.Clear();
         }
+        FoldConstantBranches(body);
+    }
+
+    /// <summary>A branch on a pure test of constants only goes one way. It is what threading leaves when the import's facts took the
+    /// other inputs of M's phi away (a BranchTo fact dropped a predecessor, the phi of one input is that input, RemoveTrivialPhis): the
+    /// import without the facts threaded each constant input's edge past M, so the engine's evaluation of it never runs M's other way, and
+    /// the import with the facts goes M's way only, the same blocks. The blocks no way reaches then leave (not the entry, nor a region's).</summary>
+    static void FoldConstantBranches(Body body)
+    {
+        bool folded = false;
+        foreach (var b in body.Blocks)
+        {
+            if (b.Term is not { Op: Opc.BrIf } term || term.A.Length != 1 || b.Succs.Count != 2 || b.Succs[0] == b.Succs[1]) continue;
+            if (Eval(term.A[0], null, 0) is not { } v) continue;
+            int drop = v != 0 ? 1 : 0;
+            var d = b.Succs[drop];
+            int ix = d.Preds.IndexOf(b);
+            if (ix < 0) continue;
+            d.Preds.RemoveAt(ix);
+            foreach (var ph in d.Phis) ph.A = ph.A.Where((_, i) => i != ix).ToArray();
+            b.Succs.RemoveAt(drop);
+            term.Op = Opc.Br; term.A = [];
+            b.NoBranchFact = true;
+            folded = true;
+        }
+        if (!folded) return;
+        var heads = new HashSet<Block>(body.Blocks.Where(x => x.ILStart < 0));
+        foreach (var r in body.Regions) heads.Add(r.Entry);
+        var gone = new HashSet<Block>();
+        var work = new Stack<Block>(body.Blocks.Where(x => x.Preds.Count == 0 && !heads.Contains(x)));
+        while (work.Count > 0)
+        {
+            var x = work.Pop();
+            if (!gone.Add(x)) continue;
+            foreach (var s in x.Succs)
+            {
+                int ix = s.Preds.IndexOf(x);
+                if (ix < 0) continue;
+                s.Preds.RemoveAt(ix);
+                foreach (var ph in s.Phis) ph.A = ph.A.Where((_, i) => i != ix).ToArray();
+                if (s.Preds.Count == 0 && !heads.Contains(s)) work.Push(s);
+            }
+        }
+        body.Blocks.RemoveAll(gone.Contains);
     }
 
     static bool Thread(Body body, Block m, HashSet<Block> gone)
@@ -101,7 +145,7 @@ static class BoolThreading
     }
 
     /// <summary>The value of a pure test with the phi as c: null when it is not made of what this evaluates.</summary>
-    static long? Eval(Node n, Node phi, long c)
+    static long? Eval(Node n, Node? phi, long c)
     {
         if (n == phi) return c;
         switch (n.Op)

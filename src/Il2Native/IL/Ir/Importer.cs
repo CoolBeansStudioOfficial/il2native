@@ -1281,7 +1281,14 @@ public sealed partial class Importer
                     var t = (TypeDesc)I._il.GetObject(utok);
                     _rdPending = I.RdIndexOf(utok);
                     var o = Pop();
-                    if (!t.IsValueType) { Push(Add(Opc.CastClass, VK.Ref, StackType.ObjRef, t, o).WithX(t)); return true; }
+                    // (of a reference type: castclass, folded as castclass is: the engine's facts prove it at this offset as one (Sccp.Facts' Casts),
+                    // and the scan reads a proved cast as one the specialised body does not keep (Evaluation.CastRemoved: no type test declared))
+                    if (!t.IsValueType)
+                    {
+                        if (CastOfBox(o, t) || BoxCastKnown(o, t) == true) { Push(o); return true; }
+                        Push(Add(Opc.CastClass, VK.Ref, StackType.ObjRef, t, o).WithX(t));
+                        return true;
+                    }
                     if (UnboxOfBox(o, t) is { } boxed) { Push(boxed); return true; } // (BoxFolds.cs)
                     Push(AddOfType(Opc.UnboxAny, t, o).WithX(t));
                     return true;
