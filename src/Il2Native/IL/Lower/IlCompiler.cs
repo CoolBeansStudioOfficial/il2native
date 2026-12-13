@@ -271,6 +271,8 @@ public sealed partial class IlCompiler
         // (IL2NATIVE_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
         if (Il2Native.IL.Memory.Pipeline.Planned || Il2Native.IL.Memory.Borrows.Stats) { Il2Native.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
         PhaseLog.Mark($"r{_round} signatures");
+        // (the freeze stage: what a lowering job's plan asks of the solution about another method, made here (Memory/JobLayer.cs))
+        Solution.FreezeForJobs();
     }
 
     /// <summary>Executed counts per count site (IL2NATIVE_COUNT_RC=1, Lower/RcStats.cs), or null.</summary>

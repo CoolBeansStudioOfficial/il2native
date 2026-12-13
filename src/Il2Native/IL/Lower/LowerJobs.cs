@@ -105,17 +105,65 @@ namespace Il2Native.IL.Lower;
 //                                                                                        component), read only in the jobs
 //   the set pool                           ProgramSolution.Pool                          3: one per worker while the jobs run (WorkerPools); sets are
 //                                                                                        equal by content
-//   the plan's other memos (borrows, key   PlanMethod -> the solution (ProgramBorrows,   SHARED in the solution, behind the owners' Gate: the plan
-//   ids, site tokens' store, the owners'   SiteTokens, KeyTable, the owners' query and    reads and fills them in the job's order of asks; a lazy
-//   flows, the plans' bodies)              asked flows, s_bodies; HeldBody readers in     memo may read another method's held body, which that
-//                                          TypeSets, SiteTokens, CloneTokens)             method's job changes in place
+//   the plan's memos in the solution      PlanMethod -> the solution (part five, below)   3 or the job's own: frozen in the freeze stage, or filled in
+//                                                                                        the job's layer (JobLayer); SHARED rows listed below
+//   the held bodies                        Solver's units (HeldBody, BodyOf)             3: a job lowers a copy (OwnerFacts.JobCopy); the held body
+//                                                                                        stays as the solve saw it for every other job's reads
 //   counters                               PhaseLog.Lowered, the T.Lower* timers,        3: Interlocked, or under a lock (FunctionLowering.Plan's
 //                                          Inline's, GuardedDevirt's                     stats): sums
 //   late imports, the wave logs, replay    Solver.Late, NeedLog, ParallelLowering.cs     DELETED
 //
+// The solution's memos a job's plan reaches (ME-C.1 part five). The freeze stage (ProgramSolution.FreezeForJobs, after the signatures,
+// PhaseLog "Solve: plan facts") makes what a plan asks about another method; at the jobs' start (ProgramSolution.Jobs) the key table is
+// frozen. In a job (JobLayer.Enter in RunJob) a shared memo is only read: an entry the job computes goes into the job's own layer, made from
+// frozen inputs, so its value is what it would be if computed right after the freeze, whatever ran before or beside the job.
+//
+//   memo                                   key            reads                              asked by   treatment
+//   -------------------------------------  -------------  ---------------------------------  ---------  -------------------------------------
+//   KeyTable ids                           MemKey         -                                  all        frozen at the jobs' start; a job's new
+//                                                                                                       key is its own (ids from the frozen
+//                                                                                                       count up, the job's order of asks)
+//   owners' FieldKey/ElemKey/KeyProv/      field, type,   the key table                      own+other  shared ones read; the job's in its layer
+//   InnerKeys (_fieldKeys, _elemKeys,      key id
+//   _keyProv, _inner)
+//   owners' AliasesOf (_aliasesOfSlot,     slot key id    every key's canonical shape        own        shape index complete over the frozen keys
+//   the shape index)                                                                                    (IndexKeys; answers made before let go);
+//                                                                                                       a job's keys in its own index, a job with
+//                                                                                                       keys of its own asks afresh
+//   owners' plan flow (PlanFlow, s_bodies) PlanContext    the job's body (a copy)            own        the job's own (a local part of its own;
+//                                                                                                       the held body's query flow is never
+//                                                                                                       taken in a job)
+//   owners' HeldFlow (_askedFlows,         method         the held body (unchanged)          other      in a job made from the held body, the
+//   _locals, _queryFlows)                                                                               job's own (no caller in a job today)
+//   owners' solve (_methods, _sharedWhy)   -              all held bodies                    all        frozen (FreezeForJobs solves it in every
+//                                                                                                       round)
+//   ProgramBorrows: slot keys, ref-cast    -              summaries, the key table           all        frozen (ProgramBorrows.Freeze)
+//   targets, Unsafe.As, reflection switch
+//   ProgramBorrows: call/return effects    method         solved facts                       other      frozen for every method of the solution;
+//   (_calls, _returns)                                                                                  a method outside it: the job's layer
+//   ProgramBorrows: init-only, destroy     field, type    raw bodies (kept), facts           other      the job's layer (pure functions)
+//   ProgramBorrows: FilterMods             -              every method's IL, facts           all        lazy, once under a lock (a set naming a
+//                                                                                                       job's key is not kept)
+//   the keeper analyses (MayKeep, lend,    method         summaries, held bodies, borrows    other      frozen for every method (Plan.FreezeForJobs,
+//   OutKeeps, ReloadPath)                                                                               method-id order: their recursion cut)
+//   type sets' alias cache (_aliasCache)   key pair       types, reinterpretations           all        the job's layer; the reinterpretations
+//                                                                                                       and FrameKey/LocalKey frozen
+//   SHARED (not yet converted; why the jobs still run one at a time):
+//   the site tokens' queries (TokFieldHolds, field, type,  the token solve, through TokScope  all        TokScope swaps the solution's type-set
+//   TokElementsHold(Exact), TokSlotHolds,  token           (SwapStore)                                  store for every thread: ThreadEscape's
+//   CloneSlotHolds)                                                                                     MayShareField/Elements ask them in a job
+//   the lazy memos over held bodies        method,        held bodies (unchanged now)        other      plain dictionaries filled on first ask
+//   (SiteTokens _fresh/_usersOf/           (method, k)                                                  (writes, and busy sets that cut a
+//   _paramNoEscape, CloneTokens _shapes/                                                                recursion in the order of asks); most
+//   _paramReadOnly, TypeSets _paramStores/                                                              are asked only inside the solve
+//   _passThrough, the cone and exact sets)
+//   the owners' Gate                       -              BodyFlow (Unions, pools)           all        one lock for every flow made or asked
+//   Groups', Handoff's, ThreadEscape's     various        frozen by ProgramSolution.Freeze   all        concurrent or frozen (the old parallel
+//   caches                                                (ThreadEscape.Freeze)                         lowering's); not re-checked one by one
+//
 // The jobs run first (RunJob: the job's thread marked, LowModule.JobThread for the module's debug check), then the join (Join, one thread,
-// the jobs in list order). Because the plan's memos (the SHARED row) remain on the job's path the jobs still run one at a time in list order
-// (LowerJobs), so the module does not depend on the workers; once none remains the loop is Work.Each (the join is already apart). A debug build asserts that
+// the jobs in list order). Because SHARED memos remain on the job's path (above) the jobs still run one at a time in list order (LowerJobs),
+// so the module does not depend on the workers; once none remains the loop is Work.Each (the join is already apart). A debug build asserts that
 // the module (AddFunction, TableSlot, InlineScope) and the converted tables are not written in a job (AssertNotInJob). Unreferenced
 // functions (a method inlined at every call, a variant no plan chose, a stub or test no code calls) are not emitted: the back end's live
 // set (Wasm/WasmModule.cs) drops them.
@@ -359,7 +407,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The jobs, in list order, after their facts are merged and the inliner's prototypes made. One at a time: a job's plan still
-    /// reads and fills the solution's memos (the SHARED row of the inventory above), whose state is then the list's order's, never the workers'.</summary>
+    /// reaches memos of the solution that are not frozen or per job (the SHARED rows of the memo table above).</summary>
     void LowerJobs()
     {
         int typeOfs = _typeOfOrder.Count;
@@ -373,7 +421,7 @@ public sealed partial class IlCompiler
         // (the inliner's prototypes, before any job changes its held body in place: the jobs only read them)
         MakeInlinePrototypes();
         _inJobs = true;
-        Solution?.WorkerPools(true); // (a set pool per worker while the jobs run)
+        Solution?.Jobs(true); // (the key table frozen (a job's new keys are its own), a set pool per worker while the jobs run)
         var jobs = new LowJob[_jobs.Count];
         for (int i = 0; i < jobs.Length; i++) jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
         try
@@ -387,14 +435,14 @@ public sealed partial class IlCompiler
                 try { RunJob(jobs[i]); }
                 finally { Il2Native.IL.Reach.RoundFacts.Current = had; }
             }
-            Solution?.WorkerPools(false);
+            Solution?.Jobs(false);
             // (the join: one thread, the jobs in list order, each job's writes in the order it asked)
             long tj = PhaseLog.Start();
             foreach (var j in jobs) Join(j);
             AddJobFunctions(jobs);
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
         }
-        finally { _inJobs = false; Solution?.WorkerPools(false); }
+        finally { _inJobs = false; Solution?.Jobs(false); }
         // (the join: the types whose Type object the jobs made, in key order, not the order the jobs asked in (a set's adds; the
         // activation candidates read the list))
         _typeOfOrder.Sort(typeOfs, _typeOfOrder.Count - typeOfs, Comparer<TypeDesc>.Create((a, b) => string.CompareOrdinal(a.ToString(), b.ToString())));
@@ -410,8 +458,9 @@ public sealed partial class IlCompiler
     {
         long t0 = PhaseLog.Start();
         t_job = j; Il2Native.IL.Ir.LowModule.JobThread = true;
+        Il2Native.IL.Memory.JobLayer.Enter(); // (the solution's memos: read shared, filled in the job's own layer)
         try { LowerJobCore(j.M, j.F); }
-        finally { j.Compiling = null; t_job = null; Il2Native.IL.Ir.LowModule.JobThread = false; PhaseLog.End(PhaseLog.T.LowerMethod, t0); }
+        finally { Il2Native.IL.Memory.JobLayer.Exit(); j.Compiling = null; t_job = null; Il2Native.IL.Ir.LowModule.JobThread = false; PhaseLog.End(PhaseLog.T.LowerMethod, t0); }
     }
 
     /// <summary>A job's writes made, in the order it asked, each in the context it was asked in (the method, the line, the dispatch); then
@@ -577,7 +626,9 @@ public sealed partial class IlCompiler
                 Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
                 LoweringPos = lp;
             }
-            var body = u.JobBody()!;
+            // (the held body stays as the solve saw it, for every other job's reads (HeldBody, the memos over another method's body): the
+            // job lowers a copy of it (OwnerFacts.JobCopy); a body let go is made again, the job's own)
+            var body = !isVariant && u.Body is { } held ? Il2Native.IL.Memory.OwnerFacts.JobCopy(held) : u.JobBody()!;
             long ts = PhaseLog.Start();
             GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)

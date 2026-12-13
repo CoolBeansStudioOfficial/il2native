@@ -212,6 +212,23 @@ public static class Plan
 
     static readonly ConditionalWeakTable<ProgramSolution, Dictionary<MethodDesc, bool>> s_mayKeep = new();
 
+    /// <summary>The freeze stage (ProgramSolution.FreezeForJobs, ME-C.1 part five): the keeper analyses (MayKeep with its lend entries,
+    /// OutKeeps, ReloadPath) of every method of the solution, in method-id order, over the bodies as the solve left them. They are
+    /// callee-side facts a caller's plan reads, least fixed points whose recursion cut makes an answer depend on the order of asks:
+    /// asked first here, in one order, a job only reads them (an ask for a method outside the solution is a constant).</summary>
+    internal static void FreezeForJobs(ProgramSolution sol)
+    {
+        if (!Pipeline.Planned) return;
+        foreach (var m in sol.Methods.Items)
+        {
+            if (sol.Summary(m) is not { } s) continue;
+            if (s.OutWrites != null) OutKeeps(sol, m);
+            if (!ReturnsAddress(m)) continue;
+            ReloadPath(sol, m);
+            MayKeep(sol, m, Variant.Entry); // (the entry's answer and, for a method with owned variants, its lent one)
+        }
+    }
+
     /// <summary>The one lock of a solution's keeper analyses (MayKeep, OutKeeps, ReloadPath), which call each other:
     /// a lock of each, taken in either order, could deadlock two planner threads.</summary>
     static Dictionary<MethodDesc, bool> KeeperLock(ProgramSolution sol)

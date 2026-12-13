@@ -816,11 +816,20 @@ public sealed partial class ProgramSolution
     bool? _anyUnsafeAs;
     readonly Dictionary<(MemKey, MemKey), bool> _aliasCache = new();
 
+    /// <summary>The freeze stage (FreezeForJobs): what KeysMayAlias0 makes once on first ask, made before the jobs (whether the program
+    /// reinterprets references, the list of its reinterpretations and the any-container masks), so a job only reads them.</summary>
+    void FreezeAliasForJobs()
+    {
+        _anyUnsafeAs ??= Methods.Items.Any(m => Summary(m) is { } su && su.Aliased.Count > 0);
+        if (_anyUnsafeAs == true) RelMasks(null, Reinterpretations(), _host.DispatchDefs);
+    }
+
     /// <summary>A write to slot-like key w may reach what a read of key r sees (RefStores' rule, by types).</summary>
     bool KeysMayAlias(MemKey r, MemKey w)
     {
-        if (_aliasCache.TryGetValue((r, w), out var known)) return known;
-        return _aliasCache[(r, w)] = KeysMayAlias0(r, w);
+        // (a pure function of the two keys; in a lowering job filled in the job's own layer, JobLayer)
+        if (_aliasCache.TryGet((r, w), out var known)) return known;
+        return _aliasCache.Put((r, w), KeysMayAlias0(r, w));
     }
 
     Dictionary<long, bool> _aliasById = new();

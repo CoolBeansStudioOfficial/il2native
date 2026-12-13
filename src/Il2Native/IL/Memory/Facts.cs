@@ -100,11 +100,32 @@ public readonly record struct MemKey(KeyKind Kind, object? Target, int Index = 0
 public sealed class KeyTable
 {
     readonly IdTable<MemKey> _t = new();
-    public int Count => _t.Count;
-    public MemKey this[int id] => _t[id];
-    public int Intern(MemKey k) => _t.Intern(k);
-    public int IdOf(MemKey k) => _t.IdOf(k);
+    /// <summary>The count when the lowering jobs started (-1: they do not run): the shared table is only read in a job.</summary>
+    int _frozen = -1;
+    /// <summary>In a lowering job (JobLayer) after the freeze, the job's own keys (ids from the frozen count up, in the job's order of
+    /// asks): a job sees the frozen keys and its own, never another job's, so its ids do not depend on what ran beside it; an id of the
+    /// job's never reaches a shared memo (those entries are the job's too) or the module (no key id does).</summary>
+    IdTable<MemKey>? Local => _frozen >= 0 ? JobLayer.Own(this, () => new IdTable<MemKey>()) : null;
+    public int Count => Local is { } l ? _frozen + l.Count : _t.Count;
+    public MemKey this[int id] => id < _t.Count ? _t[id] : Local![id - _frozen];
+    public int Intern(MemKey k)
+    {
+        int id = _t.IdOf(k);
+        if (id >= 0) return id;
+        return Local is { } l ? _frozen + l.Intern(k) : _t.Intern(k);
+    }
+    public int IdOf(MemKey k)
+    {
+        int id = _t.IdOf(k);
+        if (id >= 0 || Local is not { } l) return id;
+        id = l.IdOf(k);
+        return id < 0 ? -1 : _frozen + id;
+    }
     public int[] StableOrder() => _t.StableOrder(k => k.ToString());
+    /// <summary>The count of keys every job shares (the whole table off the jobs).</summary>
+    public int SharedCount => _t.Count;
+    /// <summary>The lowering jobs start (the table frozen at its count) or end (ME-C.1 part five).</summary>
+    internal void FreezeForJobs(bool on) => _frozen = on ? _t.Count : -1;
 }
 
 // ======================================================================================================== sets

@@ -228,9 +228,9 @@ public sealed partial class OwnerFacts
     /// <summary>The held body's local part, made on first use (once per body).</summary>
     FlowLocal? LocalOf(MethodDesc m, Body? held)
     {
-        if (_locals.TryGetValue(m, out var l)) return l;
+        if (_locals.TryGet(m, out var l)) return l;
         if (held == null) return null;
-        return _locals[m] = new FlowLocal(this, m, held, held: true);
+        return _locals.Put(m, new FlowLocal(this, m, held, held: true));
     }
 
     BodyFlow? HeldFlow(MethodDesc m)
@@ -238,7 +238,11 @@ public sealed partial class OwnerFacts
         if (_flows.TryGetValue(m, out var f)) return f;
         lock (Gate)
         {
-            if (_askedFlows.TryGetValue(m, out f)) return f;
+            if (_askedFlows.TryGet(m, out f)) return f;
+            // (in a job: the held body is the solve's (a job lowers a copy, JobCopy), and the flow the job's own, made from a local part of
+            // its own over it: a shared local part fills itself on first use (its nodes' paths, address keys), which would hold the
+            // job's keys (ME-C.1 part five))
+            if (JobLayer.InJob) return _locals.TryGetValue(m, out var jl) ? _askedFlows.Put(m, new BodyFlow(new FlowLocal(this, m, jl.B, held: true), solving: false)) : null;
             if (!_locals.TryGetValue(m, out var l)) return null;
             // (the held body's one query flow while the body is the solve's (FlowLocal.Current); after the freeze lowering may have changed
             // it in place: a local part of the body as it is now, once, as the flow made on first ask was before)
@@ -271,7 +275,28 @@ public sealed partial class OwnerFacts
     {
         bool held = _locals.TryGetValue(c.Method, out var hl) && hl.B == c.Body;
         if (held && (!_sol.Frozen || hl!.Current)) return QueryFlow(hl!, take: _sol.Frozen);
+        // (a job's copy of the held body (JobCopy) is the held body's for the node-id facts (CallTargetsOf, ExactTypes, AddrParamKeys: a
+        // copy keeps the ids); its flow is its own, made from a local part of its own)
+        if (!held && hl != null && s_jobCopies.TryGetValue(c.Body, out var of) && of == hl.B) held = true;
         return new BodyFlow(new FlowLocal(this, c.Method, c.Body, held: held), solving: false);
+    }
+
+    /// <summary>A lowering job's body: a copy of the held one, which stays as the solve saw it for every other job's reads (HeldBody,
+    /// the lazy memos over another method's body; ME-C.1 part five); the copy is the held body's for the node-id facts (PlanFlow).</summary>
+    public static Body JobCopy(Body held)
+    {
+        var b = Il2Native.IL.Ir.BodyCopy.Of(held);
+        s_jobCopies.AddOrUpdate(b, held);
+        return b;
+    }
+    static readonly ConditionalWeakTable<Body, Body> s_jobCopies = new();
+
+    /// <summary>The freeze stage (ProgramSolution.FreezeForJobs): solved, and the shared shape index complete over the keys so far.</summary>
+    internal void FreezeForJobs()
+    {
+        EnsureSolved();
+        if (_top) return;
+        Extend(_shapes, _sol.Keys.SharedCount);
     }
     readonly HashSet<MethodDesc> _external = new();
     internal (long Ms, long Bytes, int Bodies, int Flows, int Iterations, int Keys, int Shared, int Stores, long PeakMb) Stats;
@@ -357,28 +382,28 @@ public sealed partial class OwnerFacts
 
     internal int FieldKey(FieldDesc f)
     {
-        if (_fieldKeys.TryGetValue(f, out int k)) return k;
-        return _fieldKeys[f] = _sol.Keys.Intern(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f));
+        if (_fieldKeys.TryGet(f, out int k)) return k;
+        return _fieldKeys.Put(f, _sol.Keys.Intern(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f)));
     }
 
     internal int ElemKey(TypeDesc e)
     {
-        if (_elemKeys.TryGetValue(e, out int k)) return k;
-        return _elemKeys[e] = _sol.Keys.Intern(MemKey.Elem(e));
+        if (_elemKeys.TryGet(e, out int k)) return k;
+        return _elemKeys.Put(e, _sol.Keys.Intern(MemKey.Elem(e)));
     }
 
     /// <summary>{Key(k)}, made once per key.</summary>
     internal Prov KeyProv(int key)
     {
-        if (_keyProv.TryGetValue(key, out var p)) return p;
-        return _keyProv[key] = new Prov(_sol.Pool.Of(key), 0, false);
+        if (_keyProv.TryGet(key, out var p)) return p;
+        return _keyProv.Put(key, new Prov(_sol.Pool.Of(key), 0, false));
     }
 
     /// <summary>The keys of the counted reference fields inside a struct, recursively (where a struct's references live).</summary>
     internal int[] InnerKeys(TypeDesc structType)
     {
-        if (_inner.TryGetValue(structType, out var r)) return r;
-        _inner[structType] = [];   // (a recursive struct cannot exist; a guard all the same)
+        if (_inner.TryGet(structType, out var r)) return r;
+        _inner.Put(structType, []);   // (a recursive struct cannot exist; a guard all the same)
         var l = new List<int>();
         if (structType is DefType dt)
             foreach (var f in dt.GetFields())
@@ -387,7 +412,7 @@ public sealed partial class OwnerFacts
                 if (IsStructType(f.FieldType)) l.AddRange(InnerKeys(f.FieldType));
                 else l.Add(FieldKey(f));
             }
-        return _inner[structType] = [.. l.Distinct().OrderBy(x => x)];
+        return _inner.Put(structType, [.. l.Distinct().OrderBy(x => x)]);
     }
 
     /// <summary>A struct-typed key: its "object" is inline in its container, so it is never Shared (2.3: copies of a
@@ -437,8 +462,11 @@ public sealed partial class OwnerFacts
     /// included; struct keys are expanded to their inner keys by the caller.</summary>
     int[] AliasesOf(int slotKey)
     {
-        if (_aliasesOfSlot.TryGetValue(slotKey, out var r)) return r;
-        return _aliasesOfSlot[slotKey] = AliasesByShape(slotKey);
+        // (in a job with keys of its own (KeyTable: ids from the frozen count up): over the frozen keys and the job's as they stand, not
+        // a memo, whose entry would miss the job's later keys; else memoised, in the job's layer in a job (JobLayer))
+        if (_sol.Keys.Count > _sol.Keys.SharedCount) return AliasesByShape(slotKey);
+        if (_aliasesOfSlot.TryGet(slotKey, out var r)) return r;
+        return _aliasesOfSlot.Put(slotKey, AliasesByShape(slotKey));
     }
 
     /// <summary>What KeysMayAlias reads of a canonical key besides its identity: its kind, the type its slot holds and the type
@@ -451,35 +479,66 @@ public sealed partial class OwnerFacts
         _ => new(k.Kind, k.Target, null),
     };
 
-    // (the keys of AliasesOf's kinds by shape, in key order, extended as keys are added)
-    readonly Dictionary<AliasShape, List<int>> _keysByShape = new();
-    readonly List<MemKey> _canonOf = [];
-    int _shapedUpTo;
+    /// <summary>The keys of AliasesOf's kinds by shape, in key order, extended as keys are added; each key's canonical form. The shared
+    /// index covers the shared keys (made complete before the jobs, IndexKeys); a job's own keys are in the job's own index.</summary>
+    sealed class ShapeIndex(int first)
+    {
+        public readonly int First = first;
+        public readonly Dictionary<AliasShape, List<int>> ByShape = new();
+        public readonly List<MemKey> Canon = [];
+        public int UpTo => First + Canon.Count;
+    }
+    readonly ShapeIndex _shapes = new(0);
+
+    void Extend(ShapeIndex x, int to)
+    {
+        for (int id = x.UpTo; id < to; id++)
+        {
+            var mk = _sol.Keys[id];
+            var c = CanonKey(mk);
+            x.Canon.Add(c);
+            if (mk.Kind is not (KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot)) continue;
+            var sh = ShapeOf(c);
+            if (!x.ByShape.TryGetValue(sh, out var l)) x.ByShape[sh] = l = [];
+            l.Add(id);
+        }
+    }
+
+    /// <summary>Before the jobs (ProgramSolution.Jobs): the shared shape index complete over the frozen keys, and the alias answers made
+    /// before it let go (an entry made over fewer keys than the freeze's is not what it would be after it).</summary>
+    internal void IndexKeys()
+    {
+        if (_top) return;
+        Extend(_shapes, _sol.Keys.SharedCount);
+        _aliasesOfSlot.Clear();
+    }
 
     /// <summary>AliasesOf's answer by shapes (the same list): each shape of keys asked once, through a key of it, and the keys
     /// whose canonical form is the slot's own (KeysMayAlias' identity) added whatever their shape says.</summary>
     int[] AliasesByShape(int slotKey)
     {
-        for (; _shapedUpTo < _sol.Keys.Count; _shapedUpTo++)
-        {
-            var mk = _sol.Keys[_shapedUpTo];
-            var c = CanonKey(mk);
-            _canonOf.Add(c);
-            if (mk.Kind is not (KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot)) continue;
-            var sh = ShapeOf(c);
-            if (!_keysByShape.TryGetValue(sh, out var l)) _keysByShape[sh] = l = [];
-            l.Add(_shapedUpTo);
-        }
-        var slotCanon = slotKey >= 0 && slotKey < _canonOf.Count ? _canonOf[slotKey] : default;
+        // (off a job the shared index is extended to every key; in a job it is complete (IndexKeys) and only read, and the job's own keys
+        // are in its own index)
+        if (!JobLayer.InJob) Extend(_shapes, _sol.Keys.Count);
+        var own = JobLayer.Own(_shapes, () => new ShapeIndex(_sol.Keys.SharedCount));
+        if (own != null) Extend(own, _sol.Keys.Count);
+        MemKey CanonOf(int k) => k < _shapes.UpTo ? _shapes.Canon[k] : own!.Canon[k - own.First];
+        var slotCanon = slotKey >= 0 && slotKey < _sol.Keys.Count ? CanonOf(slotKey) : default;
         var r = new List<int>();
-        foreach (var (sh, keys) in _keysByShape)
+        void Shape(List<int> keys, List<int>? more)
         {
             int rep = -1;
-            foreach (int k in keys) if (k != slotKey && _canonOf[k] != slotCanon) { rep = k; break; }
+            foreach (int k in keys) if (k != slotKey && CanonOf(k) != slotCanon) { rep = k; break; }
+            if (rep < 0 && more != null) foreach (int k in more) if (k != slotKey && CanonOf(k) != slotCanon) { rep = k; break; }
             bool shapeAliases = rep >= 0 && KeysMayAlias(rep, slotKey);
             foreach (int k in keys)
-                if (k != slotKey && (shapeAliases || _canonOf[k] == slotCanon)) r.Add(k);
+                if (k != slotKey && (shapeAliases || CanonOf(k) == slotCanon)) r.Add(k);
+            if (more != null)
+                foreach (int k in more)
+                    if (k != slotKey && (shapeAliases || CanonOf(k) == slotCanon)) r.Add(k);
         }
+        foreach (var (sh, keys) in _shapes.ByShape) Shape(keys, own != null && own.ByShape.TryGetValue(sh, out var m) ? m : null);
+        if (own != null) foreach (var (sh, keys) in own.ByShape) if (!_shapes.ByShape.ContainsKey(sh)) Shape(keys, null);
         r.Sort();
         r.Insert(0, slotKey);
         return [.. r];

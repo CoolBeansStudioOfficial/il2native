@@ -716,6 +716,29 @@ is opened a second time only to be specialised for its own lowering.
     ids interned after the solve, `ProgramBorrows`, the site tokens' store, the owners' query and asked flows (a held body's flow made on
     first ask from a body its own job changes in place), and the lazy memos that read another method's `HeldBody` (`TypeSets`,
     `SiteTokens`, `CloneTokens`).
+- **As written, part five (code-first, build only; not yet tested).** A freeze stage between the solve and the jobs; the jobs still run
+  one at a time, because the site tokens' queries remain (below). The memo table is in `Lower/LowerJobs.cs`' head.
+  - The freeze stage (`ProgramSolution.FreezeForJobs`, after the signatures, mark `Solve: plan facts`): the owners' solve in every round
+    and their key-shape index; the borrows' slot keys, ref-cast targets and every method's call and return effects
+    (`ProgramBorrows.Freeze`); the keeper analyses (`MayKeep` with its lend entries, `OutKeeps`, `ReloadPath`) of every method in method-id
+    order (their recursion cut made the answers depend on the order of asks); the type sets' fixed keys and reinterpretations.
+  - The job layer (`Memory/JobLayer.cs`): in a job a shared memo is only read; an entry the job computes goes into its own table, let go
+    when the job ends (`TryGet`/`Put`): the owners' key ids, inner keys and alias answers, the borrows' init-only, destroy and call
+    effects of a method outside the solution, the type sets' alias cache. Its value is made from frozen inputs only, so it is what it
+    would be right after the freeze, whatever ran before or beside the job.
+  - `KeyTable`: frozen at the jobs' start (`ProgramSolution.Jobs`, after the prototypes); a key a job interns is its own, ids from the
+    frozen count up in the job's order of asks (the plans intern keys of their own bodies: interning all of them beforehand would be
+    every plan's work). No key id reaches the module, and none of the job's reaches a shared memo (those entries are the job's own); the
+    owners' alias answers made before the freeze over fewer keys are let go (`IndexKeys`).
+  - Bodies: a job lowers a copy of the held body (`OwnerFacts.JobCopy`: one `BodyCopy` per job, released with the held one at the join),
+    so every lazy memo over another method's body reads the body as the solve saw it; the copy keeps node ids, so it is the held body's
+    for the node-id facts, and its flow is its own (a local part per job; before, an untouched body's first plan reused the solve's
+    query flow).
+  - Left before `Work.Each`: the site tokens' queries (`TokFieldHolds`, `TokElementsHold(Exact)`, `TokSlotHolds`, `CloneSlotHolds`) swap
+    the solution's type-set store for every thread (`TokScope`) and `ThreadEscape` asks them in a job (threaded programs): the store
+    chosen per thread, or the answers made in the freeze stage for every field and element key; the plain dictionaries over held bodies
+    in `SiteTokens`, `CloneTokens`, `TypeSets` (most asked only inside the solve: checked one by one, each then frozen or per job); the
+    owners' `Gate` (one lock for every flow); a per-worker `LowBuilder` scratch.
 
 **ME-C.2 The low passes and the back end.**
 - First a profile (`dotnet-trace`, main thread only) of `LowPasses.Run`, `GenerateLate` and the encode: which steps

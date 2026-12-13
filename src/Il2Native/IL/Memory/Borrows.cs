@@ -1129,6 +1129,20 @@ sealed class ProgramBorrows
 
     public int Id(MemKey k) => _s.Keys.Intern(k);
 
+    /// <summary>The freeze stage (ProgramSolution.FreezeForJobs, ME-C.1 part five): the whole-program parts made once (the slot keys over
+    /// the keys the solve interned, the ref-cast targets, the reflection switch) and every covered method's call and return
+    /// effects (a caller's plan reads its callees'), so a job only reads them. Each is a function of the solved facts, which do not change
+    /// after the solve: made here it is what the first plan to ask made before.</summary>
+    internal void Freeze()
+    {
+        if (_s.Methods.Count == 0) return;
+        EnsureSlots();
+        _ = RefCastTarget(_s.Methods[0].Context.GetWellKnownType(WellKnownType.Object));
+        _ = AnyUnsafeAs;
+        _initOnlyOff ??= _s.Methods.Items.Any(m => m.GetName().StartsWith("SetValue", StringComparison.Ordinal) && DerivesFrom(m.OwningType, "System.Reflection", "FieldInfo"));
+        foreach (var m in _s.Methods.Items) { Of(m); OfReturn(m); }
+    }
+
     // ---- aliasing (RefStores' rule: a ref T names any slot of type T; Unsafe.As merges)
 
     List<(int Id, MemKey Key)>? _slots;
@@ -1208,15 +1222,22 @@ sealed class ProgramBorrows
 
     /// <summary>The ids of every key a write to which may write one of these (the keys themselves; slot keys and, for
     /// an element key, element keys of a castable type).</summary>
+    /// <summary>The slot and element keys a write may alias, over the keys interned when first asked (the freeze stage: every key the
+    /// solve and the signatures interned).</summary>
+    void EnsureSlots()
+    {
+        if (_slots != null) return;
+        JobLayer.AssertShared("the borrows' slot keys");
+        if (_s.Methods.Count > 0) _s.Facts(_s.Methods[0]); // (the Mods solved: their keys interned)
+        var slots = new List<(int Id, MemKey Key)>();
+        for (int i = 0; i < _s.Keys.Count; i++) if (_s.Keys[i].Kind is KeyKind.Slot or KeyKind.Elem) slots.Add((i, _s.Keys[i]));
+        _slots = slots;
+    }
+
     public AliasSet Aliases(List<MemKey> keys)
     {
         if (keys.Count == 0) return new AliasSet(IdSet.Empty, false, _ => false);
-        if (_slots == null)
-        {
-            if (_s.Methods.Count > 0) _s.Facts(_s.Methods[0]); // (the Mods solved: their keys interned)
-            _slots = [];
-            for (int i = 0; i < _s.Keys.Count; i++) if (_s.Keys[i].Kind is KeyKind.Slot or KeyKind.Elem) _slots.Add((i, _s.Keys[i]));
-        }
+        EnsureSlots();
         var ids = new List<int>();
         var set = new HashSet<MemKey>();
         foreach (var k in keys)
@@ -1246,8 +1267,8 @@ sealed class ProgramBorrows
     {
         if (k.Kind != KeyKind.Field) return false;
         var f = (FieldDesc)k.Target!;
-        if (_initOnly.TryGetValue(f, out var r)) return r;
-        return _initOnly[f] = ComputeInitOnly(f);
+        if (_initOnly.TryGet(f, out var r)) return r;
+        return _initOnly.Put(f, ComputeInitOnly(f));
     }
 
     /// <summary>The field is `initonly`, of a class; no code takes its address (the constant propagation's field
@@ -1330,8 +1351,8 @@ sealed class ProgramBorrows
     public KeySet DestroyEffects(TypeDesc? t)
     {
         if (t == null) return _s.DestroyEffects(null);
-        if (_destroy.TryGetValue(t, out var r)) return r;
-        return _destroy[t] = _s.DestroyEffects(t);
+        if (_destroy.TryGet(t, out var r)) return r;
+        return _destroy.Put(t, _s.DestroyEffects(t));
     }
 
     // ---- calls: Mods ∪ ReleaseEffects of every target
@@ -1399,7 +1420,7 @@ sealed class ProgramBorrows
 
     KeySet Of(MethodDesc t)
     {
-        if (_calls.TryGetValue(t, out var r)) return r;
+        if (_calls.TryGet(t, out var r)) return r;
         if (!_s.Covers(t)) r = ProgramSolution.DeclaredImport(_s, t) ?? KeySet.All;   // (a declared host import: its keys, Solver.Callee)
         else
         {
@@ -1407,18 +1428,16 @@ sealed class ProgramBorrows
             // (the solve's Mods include the static constructors it may start)
             r = f.Mods.Join(f.ReleaseEffects, _s.Pool);
         }
-        _calls[t] = r;
-        return r;
+        return _calls.Put(t, r);
     }
 
     KeySet OfReturn(MethodDesc t)
     {
-        if (_returns.TryGetValue(t, out var r)) return r;
+        if (_returns.TryGet(t, out var r)) return r;
         if (!_s.Covers(t)) r = ProgramSolution.DeclaredImport(_s, t) ?? KeySet.All;
         else if (_s.Summary(t) is { MayReturn: false } && ProgramSolution.DeclaredEffects(_s, t) == null) r = KeySet.Empty;
         else r = _s.ReturnMods(t);
-        _returns[t] = r;
-        return r;
+        return _returns.Put(t, r);
     }
 
     /// <summary>What a node of the method may start itself (Summary's Initializes rules): a static of another type, a
@@ -1450,7 +1469,22 @@ sealed class ProgramBorrows
     /// during the first pass, before a handler of any frame below it.</summary>
     public KeySet FilterMods()
     {
-        if (_filterMods is { } known) return known;
+        // (made on first ask (most plans never ask), once, under a lock: a function of the solved facts, so whichever job asks first
+        // makes the same set; the callees' effects it joins are the freeze stage's. A set naming a job's own key (a method outside the
+        // freeze's, DeclaredImport) is that job's alone: not kept)
+        lock (this)
+        {
+            if (_filterMods is { } known) return known;
+            var r = MakeFilterMods();
+            bool own = false;
+            foreach (int k in r.Keys.Items) if (k >= _s.Keys.SharedCount) { own = true; break; }
+            if (!own) _filterMods = r;
+            return r;
+        }
+    }
+
+    KeySet MakeFilterMods()
+    {
         var r = KeySet.Empty;
         // (a FirstChanceException handler runs at the throw, Rt.OnThrow, before any handler of any frame: the filters' timing. backlog 162817, t804)
         bool throwJoined = !Ir.Constants.FirstChance;
@@ -1464,7 +1498,6 @@ sealed class ProgramBorrows
             catch (Exception) { filter = false; }
             if (filter) r = r.Join(Of(m), _s.Pool);
         }
-        _filterMods = r;
         return r;
     }
 }
