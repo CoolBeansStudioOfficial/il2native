@@ -121,17 +121,6 @@ public sealed class ProgramFacts : ISccpOracle
         return body;
     }
 
-    /// <summary>(temporary, stages 3-4) A kept raw body's Node form, for the readers that are not the scan's (the solve's, the plans',
-    /// Borrows', Immortals': IReachHost.RawBody), made when first asked (KeptBody.Nodes), timed as ToNodes. Its nodes' hashes are the flat
-    /// body's births from its HashBase (FlatToNodes), so it is the same body on whatever thread asks; the thread's sequence is not moved.</summary>
-    public static Body RawNodes(FBody raw)
-    {
-        long t0 = PL.Start();
-        var body = FlatToNodes.ToBody(raw);
-        PL.End(PL.T.ToNodes, t0);
-        return body;
-    }
-
     /// <summary>A method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies): the import with no facts, the plugins' hooks, and the
     /// idioms that read no fact (TypeNameIdiom), frozen. It reads no fact, so it is made once per compile; nothing writes it after.</summary>
     public FBody ImportRaw(MethodDesc m, MethodIL il)
@@ -160,15 +149,11 @@ public sealed class ProgramFacts : ISccpOracle
         PL.End(PL.T.Summary, tu);
         var flat = DirectedFlat(m, il, facts);
         tu = PL.Start();
-        // (the reach edges from the flat body, the memory facts (temporary, stage 3) from its Node form)
-        try { summary.AddReach(flat, host); }
+        // (the reach edges and the memory facts from the flat body)
+        try { summary.AddReach(flat, host); summary.AddMemory(flat, host); }
         catch { flat.Release(); throw; }
         PL.End(PL.T.Summary, tu);
-        var final = ToNodes(flat);
-        tu = PL.Start();
-        summary.AddMemory(final, host);
-        PL.End(PL.T.Summary, tu);
-        return final;
+        return ToNodes(flat);
     }
 
     /// <summary>The specialised body from the method's IL and the decisions its specialisation took (<see cref="Specialise"/>'s import, the

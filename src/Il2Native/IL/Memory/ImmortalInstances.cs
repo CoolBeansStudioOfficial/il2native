@@ -194,7 +194,8 @@ public sealed partial class ProgramSolution
         && m.Signature.Length == 1 && m.Signature[0].IsSzArray && m.OwningType is MetadataType o && o.GetName() == "MemoryMarshal" && o.GetNamespace() == "System.Runtime.InteropServices";
 
     /// <summary>A body as the solve imported it (its node ids are the type sets'), else the method's IL as it is.</summary>
-    Body? ProofBody(MethodDesc m) => BodyOf?.Invoke(m) ?? ImportBody(m);
+    // (temporary, until the held bodies are flat (ME-R3 (a)): the raw body's Node form for a method with no specialised one)
+    Body? ProofBody(MethodDesc m) => BodyOf?.Invoke(m) ?? (ImportBody(m) is { } raw ? FlatToNodes.ToBody(raw) : null);
 
     /// <summary>Every instance of the class is immortal (a marked class, proven: Memory/ImmortalInstances.cs). The first ask runs the
     /// proof, which fails the build at a site of the wrong shape.</summary>

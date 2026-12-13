@@ -356,25 +356,25 @@ public static class Plan
     /// <summary>Replaceable from the body alone (MethodSummary.ReturnsRead): some return's address points into an object
     /// read from a field that is not declared initonly, an element, a byref or a static that is not initonly, through
     /// derived addresses, phis and byref-like locals. Calls are not followed (MayKeep follows them).</summary>
-    internal static bool ReturnsReadAddress(Body body)
+    internal static bool ReturnsReadAddress(FBody body)
     {
         if (!ReturnsAddress(body.Method)) return false;
-        var seen = new HashSet<Node>();
-        Dictionary<long, List<Node>>? varStores = null;
-        bool Read(Node x, int depth)
+        var seen = new HashSet<FNode>();
+        Dictionary<long, List<FNode>>? varStores = null;
+        bool Read(FNode x, int depth)
         {
             if (depth > 64 || !seen.Add(x)) return false;
             if (x.Kind == VK.Ref)
                 return x.Op switch
                 {
-                    Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.A.Length > 0 && x.A[0].Kind == VK.Ref && Read(x.A[0], depth + 1),
+                    Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.ArgCount > 0 && x.Arg(0).Kind == VK.Ref && Read(x.Arg(0), depth + 1),
                     Opc.LdSFld => x.X is not FieldDesc { IsInitOnly: true, IsThreadStatic: false },
                     Opc.LdElem or Opc.LdInd => true,
-                    Opc.CastClass or Opc.IsInst or Opc.Phi => x.A.Any(a => Read(a, depth + 1)),
-                    Opc.Call when IsForwardingAs(x) => Read(x.A[0], depth + 1),
+                    Opc.CastClass or Opc.IsInst or Opc.Phi => AnyArg(x, a => Read(a, depth + 1)),
+                    Opc.Call when IsForwardingAs(x) => Read(x.Arg(0), depth + 1),
                     _ => false,
                 };
-            if (x.Op == Opc.Phi) return x.A.Any(a => Read(a, depth + 1));
+            if (x.Op == Opc.Phi) return AnyArg(x, a => Read(a, depth + 1));
             if (x.Op is Opc.VarLd or Opc.LocA)
             {
                 if (varStores == null)
@@ -383,17 +383,17 @@ public static class Plan
                     foreach (var b in body.Blocks)
                         foreach (var n in b.Code)
                         {
-                            if (n.Op == Opc.VarSt && n.A.Length > 0) { if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = []; l.Add(n.A[0]); }
+                            if (n.Op == Opc.VarSt && n.ArgCount > 0) { if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = []; l.Add(n.Arg(0)); }
                             foreach (var (slot, operand) in Ownership.ByRefLikeLocalWrites(body, n)) { if (!varStores.TryGetValue(slot, out var l)) varStores[slot] = l = []; l.Add(operand); }
                         }
                 }
                 return varStores.TryGetValue(x.I, out var vs) && vs.Any(a => Read(a, depth + 1));
             }
-            return Ownership.Derives(x) && x.A.Any(a => Read(a, depth + 1));
+            return Ownership.Derives(x) && AnyArg(x, a => Read(a, depth + 1));
         }
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.Ret && n.A.Length == 1 && n.A[0].Kind is VK.Ptr or VK.Struct && Read(n.A[0], 0)) return true;
+                if (n.Op == Opc.Ret && n.ArgCount == 1 && n.Arg(0).Kind is VK.Ptr or VK.Struct && Read(n.Arg(0), 0)) return true;
         return false;
     }
 
@@ -406,9 +406,9 @@ public static class Plan
     internal static bool OutParam(TypeDesc? t) => t is ByRefType { ParameterType: DefType { IsByRefLike: true, IsValueType: true } };
 
     /// <summary>The parameter a pointer is (through field addresses inside it), or -1.</summary>
-    static int ArgRootOf(Node p)
+    static int ArgRootOf(FNode p)
     {
-        for (int guard = 0; guard < 8 && p.Op == Opc.LdFldA && p.A.Length == 1; guard++) p = p.A[0];
+        for (int guard = 0; guard < 8 && p.Op == Opc.LdFldA && p.ArgCount == 1; guard++) p = p.Arg(0);
         return p.Op == Opc.Arg ? (int)p.I : -1;
     }
 
@@ -422,31 +422,31 @@ public static class Plan
     /// <summary>The out parameters' writes of a body (null: none). An address written into what an out parameter points
     /// to outlives the call as a returned one does: the callee holds a keeper of each address there at its return,
     /// the caller takes them (OutKeeps).</summary>
-    internal static List<OutWrite>? OutWritesOf(Body body)
+    internal static List<OutWrite>? OutWritesOf(FBody body)
     {
         var outs = new HashSet<int>();
         foreach (var a in body.Args) if (OutParam(a.Type)) outs.Add((int)a.I);
         if (outs.Count == 0) return null;
         var r = new List<OutWrite>();
-        Dictionary<long, List<Node>>? varStores = null;
+        Dictionary<long, List<FNode>>? varStores = null;
         // (what an address value is made from: a replaceable read, or the address-returning calls it comes from)
-        void Sources(Node v, int param)
+        void Sources(FNode v, int param)
         {
-            var seen = new HashSet<Node>();
+            var seen = new HashSet<FNode>();
             bool direct = false;
             var callees = new List<MethodDesc>();
-            void Walk(Node x, int depth)
+            void Walk(FNode x, int depth)
             {
                 if (direct || depth > 64 || !seen.Add(x)) return;
                 if (x.Kind == VK.Ref)
                 {
                     switch (x.Op)
                     {
-                        case Opc.LdFld: if (x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false }) direct = true; else if (x.A.Length > 0 && x.A[0].Kind == VK.Ref) Walk(x.A[0], depth + 1); break;
+                        case Opc.LdFld: if (x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false }) direct = true; else if (x.ArgCount > 0 && x.Arg(0).Kind == VK.Ref) Walk(x.Arg(0), depth + 1); break;
                         case Opc.LdSFld: if (x.X is not FieldDesc { IsInitOnly: true, IsThreadStatic: false }) direct = true; break;
                         case Opc.LdElem or Opc.LdInd: direct = true; break;
                         case Opc.CastClass or Opc.IsInst or Opc.Phi: foreach (var a in x.A) Walk(a, depth + 1); break;
-                        case Opc.Call when IsForwardingAs(x): Walk(x.A[0], depth + 1); break;
+                        case Opc.Call when IsForwardingAs(x): Walk(x.Arg(0), depth + 1); break;
                     }
                     return;
                 }
@@ -459,7 +459,7 @@ public static class Plan
                         foreach (var b in body.Blocks)
                             foreach (var n in b.Code)
                             {
-                                if (n.Op == Opc.VarSt && n.A.Length > 0) { if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = []; l.Add(n.A[0]); }
+                                if (n.Op == Opc.VarSt && n.ArgCount > 0) { if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = []; l.Add(n.Arg(0)); }
                                 foreach (var (slot, operand) in Ownership.ByRefLikeLocalWrites(body, n)) { if (!varStores.TryGetValue(slot, out var l)) varStores[slot] = l = []; l.Add(operand); }
                             }
                     }
@@ -478,22 +478,22 @@ public static class Plan
             if (direct) r.Add(new OutWrite(param, true, null, -1));
             else foreach (var c in callees) r.Add(new OutWrite(param, false, c, -1));
         }
-        static bool Carries(Node v) => v.Kind == VK.Ptr || Ownership.ByRefLike(v);
+        static bool Carries(FNode v) => v.Kind == VK.Ptr || Ownership.ByRefLike(v);
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
                 int i;
                 switch (n.Op)
                 {
-                    case Opc.StInd when n.A.Length > 1 && outs.Contains(i = ArgRootOf(n.A[0])) && Carries(n.A[1]): Sources(n.A[1], i); break;
-                    case Opc.StFld when n.A.Length > 1 && n.A[0].Kind == VK.Ptr && outs.Contains(i = ArgRootOf(n.A[0])) && Carries(n.A[1]): Sources(n.A[1], i); break;
+                    case Opc.StInd when n.ArgCount > 1 && outs.Contains(i = ArgRootOf(n.Arg(0))) && Carries(n.Arg(1)): Sources(n.Arg(1), i); break;
+                    case Opc.StFld when n.ArgCount > 1 && n.Arg(0).Kind == VK.Ptr && outs.Contains(i = ArgRootOf(n.Arg(0))) && Carries(n.Arg(1)): Sources(n.Arg(1), i); break;
                     case Opc.CpBlk or Opc.CallI:
                         foreach (var a in n.A) if (a.Kind == VK.Ptr && outs.Contains(i = ArgRootOf(a))) r.Add(new OutWrite(i, true, null, -1));
                         break;
                     case Opc.Call or Opc.NewObj when n.X is MethodDesc c:
-                        for (int k = 0; k < n.A.Length; k++)
+                        for (int k = 0; k < n.ArgCount; k++)
                         {
-                            if (n.A[k].Kind != VK.Ptr || !outs.Contains(i = ArgRootOf(n.A[k]))) continue;
+                            if (n.Arg(k).Kind != VK.Ptr || !outs.Contains(i = ArgRootOf(n.Arg(k)))) continue;
                             int pk = Signatures.ParamOf(n, k);
                             if (c.OwningType.IsDelegate && c.GetName() == "Invoke") r.Add(new OutWrite(i, true, null, -1));
                             else if (pk >= 0 && OutParam(ParamType(c, pk))) r.Add(new OutWrite(i, false, c, pk));
@@ -502,6 +502,12 @@ public static class Plan
                 }
             }
         return r.Count == 0 ? null : r.Distinct().ToList();
+    }
+
+    static bool AnyArg(FNode x, Func<FNode, bool> f)
+    {
+        foreach (var a in x.A) if (f(a)) return true;
+        return false;
     }
 
     static readonly ConditionalWeakTable<ProgramSolution, Dictionary<MethodDesc, int[]>> s_outKeeps = new();
@@ -541,29 +547,29 @@ public static class Plan
     /// <summary>The one chain of fields from a parameter (LdFld over LdFld over Arg, at most 3) that every replaceable
     /// object some return's address points into is read by, or null: another kind of read (an element, a static, a
     /// byref's target, a cast), two chains, or a chain too long.</summary>
-    internal static (int Arg, FieldDesc[] Steps, MethodDesc[] Via)? ReturnReadPathOf(Body body)
+    internal static (int Arg, FieldDesc[] Steps, MethodDesc[] Via)? ReturnReadPathOf(FBody body)
     {
         (int, FieldDesc[])? path = null;
         var via = new List<MethodDesc>();
         bool fail = false;
-        var seen = new HashSet<Node>();
-        Dictionary<long, List<Node>>? varStores = null;
-        static (int, FieldDesc[])? Chain(Node x)
+        var seen = new HashSet<FNode>();
+        Dictionary<long, List<FNode>>? varStores = null;
+        static (int, FieldDesc[])? Chain(FNode x)
         {
             var steps = new List<FieldDesc>();
-            while (x.Op == Opc.LdFld && x.X is FieldDesc f && !f.IsStatic && x.A.Length == 1 && steps.Count < 3) { steps.Insert(0, f); x = x.A[0]; }
+            while (x.Op == Opc.LdFld && x.X is FieldDesc f && !f.IsStatic && x.ArgCount == 1 && steps.Count < 3) { steps.Insert(0, f); x = x.Arg(0); }
             return x.Op == Opc.Arg && steps.Count > 0 ? ((int)x.I, steps.ToArray()) : null;
         }
-        void Base(Node x)
+        void Base(FNode x)
         {
             // (a replaceable read: Replaceable's syntactic part)
             bool replaceable = x.Op switch
             {
-                Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.A.Length > 0 && x.A[0].Kind == VK.Ref && ReturnsReadChain(x.A[0]),
+                Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.ArgCount > 0 && x.Arg(0).Kind == VK.Ref && ReturnsReadChain(x.Arg(0)),
                 Opc.LdSFld => x.X is not FieldDesc { IsInitOnly: true, IsThreadStatic: false },
                 Opc.LdElem or Opc.LdInd => true,
-                Opc.CastClass or Opc.IsInst or Opc.Phi => x.A.Any(ReturnsReadChain),
-                Opc.Call => IsForwardingAs(x) && ReturnsReadChain(x.A[0]),
+                Opc.CastClass or Opc.IsInst or Opc.Phi => AnyArg(x, ReturnsReadChain),
+                Opc.Call => IsForwardingAs(x) && ReturnsReadChain(x.Arg(0)),
                 _ => false,
             };
             if (!replaceable) return;
@@ -572,15 +578,15 @@ public static class Plan
             if (path == null) path = c;
             else if (path.Value.Item1 != c.Value.Item1 || !path.Value.Item2.SequenceEqual(c.Value.Item2)) fail = true;
         }
-        static bool ReturnsReadChain(Node x) => x.Op switch
+        static bool ReturnsReadChain(FNode x) => x.Op switch
         {
-            Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.A.Length > 0 && x.A[0].Kind == VK.Ref && ReturnsReadChain(x.A[0]),
+            Opc.LdFld => x.X is not FieldDesc { IsInitOnly: true, OwningType.IsValueType: false } || x.ArgCount > 0 && x.Arg(0).Kind == VK.Ref && ReturnsReadChain(x.Arg(0)),
             Opc.LdSFld => x.X is not FieldDesc { IsInitOnly: true, IsThreadStatic: false },
             Opc.LdElem or Opc.LdInd => true,
-            Opc.CastClass or Opc.IsInst or Opc.Phi => x.A.Any(ReturnsReadChain),
+            Opc.CastClass or Opc.IsInst or Opc.Phi => AnyArg(x, ReturnsReadChain),
             _ => false,
         };
-        void Walk(Node x, int depth)
+        void Walk(FNode x, int depth)
         {
             if (fail || depth > 64 || !seen.Add(x)) return;
             if (x.Kind == VK.Ref) { Base(x); return; }
@@ -593,7 +599,7 @@ public static class Plan
                     foreach (var b in body.Blocks)
                         foreach (var n in b.Code)
                         {
-                            if (n.Op == Opc.VarSt && n.A.Length > 0) { if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = []; l.Add(n.A[0]); }
+                            if (n.Op == Opc.VarSt && n.ArgCount > 0) { if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = []; l.Add(n.Arg(0)); }
                             foreach (var (slot, operand) in Ownership.ByRefLikeLocalWrites(body, n)) { if (!varStores.TryGetValue(slot, out var l)) varStores[slot] = l = []; l.Add(operand); }
                         }
                 }
@@ -611,7 +617,7 @@ public static class Plan
         }
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.Ret && n.A.Length == 1 && n.A[0].Kind is VK.Ptr or VK.Struct) Walk(n.A[0], 0);
+                if (n.Op == Opc.Ret && n.ArgCount == 1 && n.Arg(0).Kind is VK.Ptr or VK.Struct) Walk(n.Arg(0), 0);
         return fail || path == null ? null : (path.Value.Item1, path.Value.Item2, via.ToArray());
     }
 
@@ -743,7 +749,7 @@ public static class Plan
     }
 
     /// <summary>Unsafe.As&lt;T&gt;(object), the reference forwarding cast (lowering's intrinsic: its operand as it is).</summary>
-    internal static bool IsForwardingAs(Node n) => n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct && n.Kind == VK.Ref && n.A.Length == 1 && n.A[0].Kind == VK.Ref
+    internal static bool IsForwardingAs<T>(T n) where T : IIrNode<T> => n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct && n.Kind == VK.Ref && n.ArgCount == 1 && n.Arg(0).Kind == VK.Ref
         && n.X is MethodDesc m && m.GetName() == "As" && m.OwningType is MetadataType t && t.GetName() == "Unsafe" && t.GetNamespace() == "System.Runtime.CompilerServices";
 
     internal static bool IsGcKeepAlive(Node n) => n.Op == Opc.Call && n.X is MethodDesc m && m.GetName() == "KeepAlive"

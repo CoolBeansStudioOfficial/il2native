@@ -93,7 +93,7 @@ public sealed class FArena
 }
 
 /// <summary>A method's body in the flat form.</summary>
-public sealed class FBody
+public sealed class FBody : IIrVars
 {
     public MethodDesc Method = null!;
     FArena? _arena;
@@ -266,6 +266,7 @@ public sealed class FBody
     public FList<FNode> Args => new(this, _argList, false);
     public FRegion Root { get => FRegion.Make(this, _root); set { Value(); _root = value.IsNull ? -1 : value.Ix; } }
     public FVar Var(int ix) => new(this, ix);
+    public TypeDesc? VarType(int ix) => (TypeDesc?)_ops[_vars[ix].Type];
     public FNode Node(int ix) => new(this, ix);
     public FBlock Block(int ix) => new(this, ix);
 
@@ -277,6 +278,29 @@ public sealed class FBody
             foreach (var n in b.Phis) yield return n;
             foreach (var n in b.Code) yield return n;
         }
+    }
+
+    /// <summary>The blocks of the body's list that lie on a cycle of its flow (a successor path back to themselves), by block index.</summary>
+    public bool[] OnCycle()
+    {
+        var r = new bool[_blockCount];
+        var seen = new bool[_blockCount];
+        var work = new Stack<int>();
+        foreach (var b in Blocks)
+        {
+            Array.Clear(seen);
+            work.Clear();
+            foreach (int s in b.Succs.Ixs) work.Push(s);
+            while (work.Count > 0)
+            {
+                int x = work.Pop();
+                if (x == b.Ix) { r[x] = true; break; }
+                if (seen[x]) continue;
+                seen[x] = true;
+                foreach (int s in Block(x).Succs.Ixs) work.Push(s);
+            }
+        }
+        return r;
     }
 
     // ---- life

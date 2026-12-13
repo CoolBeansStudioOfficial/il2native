@@ -32,7 +32,6 @@ public sealed class KeptBody
     /// <summary>The import with no facts (ProgramFacts.ImportRaw), flat and frozen: what the scan reads (the skeleton, the engine's
     /// evaluations, the facets) and the specialisation and PureCalls solve; null: no IL, a substitution, or the import failed (Error).</summary>
     public FBody? Flat;
-    Body? _nodes;
     /// <summary>The method's IL is what .NET refuses (this reason): Il is the body that throws it (Lower/ThrowingBodies.cs).</summary>
     public string? Throws;
     public ExceptionDispatchInfo? Error;
@@ -47,18 +46,6 @@ public sealed class KeptBody
         if (Volatile.Read(ref _skeleton) is { } s) return s;
         var made = new Skeleton(Flat, host);
         return Interlocked.CompareExchange(ref _skeleton, made, null) ?? made;
-    }
-
-    /// <summary>(temporary, stages 3-4: FlatToNodes) the raw body in the Node form, for the readers that are not the scan's (the solve, the
-    /// plans, Borrows, Immortals: IReachHost.RawBody), made once when first asked (ProgramFacts.RawNodes); null with no flat body.</summary>
-    public Body? Nodes
-    {
-        get
-        {
-            if (Flat == null) return null;
-            if (Volatile.Read(ref _nodes) is { } b) return b;
-            lock (this) return _nodes ??= Il2Native.IL.Reach.ProgramFacts.RawNodes(Flat);
-        }
     }
 }
 

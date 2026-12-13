@@ -71,7 +71,7 @@ public interface IReachHost
     ImportedMethod? Import(MethodDesc m);
     /// <summary>The method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies: the import with no facts, made once per compile), read
     /// only; null: none (no IL, a substitution, a failed import). Every analysis that reads a body as its IL gives it takes this one.</summary>
-    Body? RawBody(MethodDesc m) => null;
+    FBody? RawBody(MethodDesc m) => null;
     /// <summary>Lowering expands a call to this method itself (an intrinsic of il2native's or upstream's).</summary>
     bool LoweredInline(MethodDesc m);
     /// <summary>The method a constructor call becomes (string's static Ctor), or the constructor itself.</summary>
@@ -209,8 +209,8 @@ public sealed class MethodSummary
         FinishReach(body.Method.Context);
     }
 
-    /// <summary>The memory facts of the body lowering lowers (temporary, stage 3: its Node form, which the memory plan reads).</summary>
-    public void AddMemory(Body body, IReachHost host) { MemoryFacts(body, host); ReturnsRead = Plan.ReturnsReadAddress(body); OutWrites = Plan.OutWritesOf(body); ReturnReadPath = ReturnsRead ? Plan.ReturnReadPathOf(body) : null; }
+    /// <summary>The memory facts of the body lowering lowers, from its flat form.</summary>
+    public void AddMemory(FBody body, IReachHost host) { MemoryFacts(body, host); ReturnsRead = Plan.ReturnsReadAddress(body); OutWrites = Plan.OutWritesOf(body); ReturnReadPath = ReturnsRead ? Plan.ReturnReadPathOf(body) : null; }
 
     /// <summary>Some return gives an address into an object read from a field, an element, a byref or a static (Plan.Replaceable
     /// read off the body alone, init-only fields aside): the keeper rule asks it when the body is no longer held.</summary>
@@ -530,7 +530,7 @@ public sealed class MethodSummary
     }
 
     /// <summary>The memory facts of a body's nodes (its reach edges are AddReach's, from the flat form).</summary>
-    void MemoryFacts(Body body, IReachHost host)
+    void MemoryFacts(FBody body, IReachHost host)
     {
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
@@ -543,27 +543,27 @@ public sealed class MethodSummary
                             MayThrow = true;
                             if (IntrinsicSignatures.WritesThroughFirstRef(m))
                             {
-                                if (n.A.Length > 0 && AddressKey(n.A[0]) is { } ak) { Stores.Add(ak); if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m); }
+                                if (n.ArgCount > 0 && AddressKey(n.Arg(0)) is { } ak) { Stores.Add(ak); if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m); }
                                 else { _unaddressed.Add(m); IntrinsicsByAddress.Remove(m); }
-                                if (n.A.Length > 0) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
+                                if (n.ArgCount > 0) foreach (var pk in Provenance(n.Arg(0))) Stores.Add(pk);
                             }
                             else if (IntrinsicSignatures.IsRawBlockWrite(m) || IntrinsicSignatures.IsBlockWrite(m))
                             {
                                 // (a block move or fill of memory that holds no reference (Buffer.Memmove<char>: `Unsafe.As<char, byte>(ref destination)`):
                                 // it writes what the ref names and no reference, so the summary says that, not every key)
-                                if (IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && WritesNoReferences(n.A[0]))
+                                if (IntrinsicSignatures.IsRawBlockWrite(m) && n.ArgCount > 0 && WritesNoReferences(n.Arg(0)))
                                 {
-                                    foreach (var pk in WrittenKeys(n.A[0])) Stores.Add(pk);
+                                    foreach (var pk in WrittenKeys(n.Arg(0))) Stores.Add(pk);
                                     if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
                                 }
                                 // (a block copy or fill into the method's stackalloc buffer or an array's elements: RawTargetOf)
-                                else if (n.A.Length > 0 && RawTargetOf(n.A[0]) is { Proven: true } bw)
+                                else if (n.ArgCount > 0 && RawTargetOf(n.Arg(0)) is { Proven: true } bw)
                                 {
                                     if (bw.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(bw.Element!));
                                     if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
                                 }
                                 // (through a typed raw pointer, T* with T a primitive wider than a byte: TypedBlockKeys)
-                                else if (n.A.Length > 0 && TypedBlockKeys(n.A[0], body.Method) is { } tk)
+                                else if (n.ArgCount > 0 && TypedBlockKeys(n.Arg(0), body.Method) is { } tk)
                                 {
                                     foreach (var k in tk) Stores.Add(k);
                                     if (!_unaddressed.Contains(m)) IntrinsicsByAddress.Add(m);
@@ -589,18 +589,18 @@ public sealed class MethodSummary
                     case Opc.StFld when n.X is FieldDesc f:
                         Stores.Add(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f));
                         // (a field of a struct reached through a ref a reinterpreting call made: the location of the original ref)
-                        if (n.A.Length > 0 && n.A[0].Kind != VK.Ref) foreach (var pk in Provenance(n.A[0])) Stores.Add(pk);
+                        if (n.ArgCount > 0 && n.Arg(0).Kind != VK.Ref) foreach (var pk in Provenance(n.Arg(0))) Stores.Add(pk);
                         break;
                     case Opc.StElem:
-                        Stores.Add(n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A[2].Type ?? body.Method.Context.GetWellKnownType(WellKnownType.Object)));
+                        Stores.Add(n.Arg(0).Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.Arg(2).Type ?? body.Method.Context.GetWellKnownType(WellKnownType.Object)));
                         MayThrow = true;
                         break;
                     case Opc.StInd: case Opc.InitObj:
-                        AddressStore(body, n.A[0], StoredType(n));
+                        AddressStore(body, n.Arg(0), StoredType(n));
                         break;
                     case Opc.CpBlk: case Opc.InitBlk:
-                        if (n.A.Length > 0 && RawTargetOf(n.A[0]) is { Proven: true } bk) { if (bk.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(bk.Element!)); break; }
-                        if (n.A.Length > 0 && TypedBlockKeys(n.A[0], body.Method) is { } bkeys) { foreach (var k in bkeys) Stores.Add(k); break; }
+                        if (n.ArgCount > 0 && RawTargetOf(n.Arg(0)) is { Proven: true } bk) { if (bk.Place == RawPlace.Elements) Stores.Add(MemKey.Elem(bk.Element!)); break; }
+                        if (n.ArgCount > 0 && TypedBlockKeys(n.Arg(0), body.Method) is { } bkeys) { foreach (var k in bkeys) Stores.Add(k); break; }
                         WildStores = true;
                         break;
                     case Opc.Throw: case Opc.Rethrow:
@@ -672,11 +672,11 @@ public sealed class MethodSummary
     readonly HashSet<MethodDesc> _unaddressed = [];
 
     /// <summary>The key an address names when it is a field's, a static's or an element's (RefStores' rule), or null.</summary>
-    internal static MemKey? AddressKey(Node addr) => addr.Op switch
+    internal static MemKey? AddressKey<T>(T addr) where T : IIrNode<T> => addr.Op switch
     {
         Opc.LdFldA when addr.X is FieldDesc f => f.IsStatic ? MemKey.Static(f) : MemKey.Field(f),
         Opc.LdSFldA when addr.X is FieldDesc sf => MemKey.Static(sf),
-        Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType at => MemKey.Elem(at.ElementType),
+        Opc.LdElemA when addr.ArgCount > 0 && addr.Arg(0).Type is ArrayType at => MemKey.Elem(at.ElementType),
         _ => null,
     };
 
@@ -690,17 +690,17 @@ public sealed class MethodSummary
     /// reinterpreting call produced (`Unsafe.As&lt;T, VolatileObject&gt;(ref location).Value = v`: the field written is the helper's, the
     /// memory is the ref's), the location the original ref names: the static, field or element it was the address of, and every slot of
     /// its type (a ref T names any slot of type T, RefStores' rule). The store then hits what is read from that location.</summary>
-    internal static IEnumerable<MemKey> Provenance(Node addr, int depth = 0)
+    internal static IEnumerable<MemKey> Provenance<T>(T addr, int depth = 0) where T : IIrNode<T>
     {
         if (depth > 8) yield break;
         switch (addr.Op)
         {
-            case Opc.LdFldA or Opc.LdElemA when addr.A.Length > 0:
-                foreach (var k in Provenance(addr.A[0], depth + 1)) yield return k;
+            case Opc.LdFldA or Opc.LdElemA when addr.ArgCount > 0:
+                foreach (var k in Provenance(addr.Arg(0), depth + 1)) yield return k;
                 break;
-            case Opc.Call when addr.X is MethodDesc m && IsReinterpret(m) && addr.A.Length > 0:
+            case Opc.Call when addr.X is MethodDesc m && IsReinterpret(m) && addr.ArgCount > 0:
             {
-                var src = addr.A[0];
+                var src = addr.Arg(0);
                 if (AddressKey(src) is { } ak) yield return ak;
                 if (src.Type is ByRefType br) yield return MemKey.Slot(br.ParameterType);
                 foreach (var k in Provenance(src, depth + 1)) yield return k;
@@ -710,33 +710,33 @@ public sealed class MethodSummary
     }
 
     /// <summary>The keys the memory at an address is: the key its own shape names (a static's, a field's, an element's) and its provenance's.</summary>
-    internal static IEnumerable<MemKey> WrittenKeys(Node addr) { if (AddressKey(addr) is { } k) yield return k; foreach (var p in Provenance(addr)) yield return p; }
+    internal static IEnumerable<MemKey> WrittenKeys<T>(T addr) where T : IIrNode<T> { if (AddressKey(addr) is { } k) yield return k; foreach (var p in Provenance(addr)) yield return p; }
 
     /// <summary>The address is of memory that holds no reference: a ref made from a ref to a type with no references by a reinterpreting
     /// call, the address of such a field, the address of an element of an array of such.</summary>
-    internal static bool WritesNoReferences(Node addr, int depth = 0)
+    internal static bool WritesNoReferences<T>(T addr, int depth = 0) where T : IIrNode<T>
     {
         if (depth > 8) return false;
         switch (addr.Op)
         {
             case Opc.LdFldA when addr.X is FieldDesc f: return !Kinds.Counted(f.FieldType);
-            case Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType at: return !Kinds.Counted(at.ElementType);
-            case Opc.Call when addr.X is MethodDesc m && IsReinterpret(m) && addr.A.Length > 0:
-                return addr.A[0].Type is ByRefType br && !Kinds.Counted(br.ParameterType) || WritesNoReferences(addr.A[0], depth + 1);
+            case Opc.LdElemA when addr.ArgCount > 0 && addr.Arg(0).Type is ArrayType at: return !Kinds.Counted(at.ElementType);
+            case Opc.Call when addr.X is MethodDesc m && IsReinterpret(m) && addr.ArgCount > 0:
+                return addr.Arg(0).Type is ByRefType br && !Kinds.Counted(br.ParameterType) || WritesNoReferences(addr.Arg(0), depth + 1);
         }
         return false;
     }
 
     /// <summary>A store through an address: the key it names (RefStores' rule: a field's, an element's or a static's
     /// address names that key; any other ref T names every slot of type T; a raw pointer names anything).</summary>
-    void AddressStore(Body body, Node addr, TypeDesc? stored)
+    void AddressStore(FBody body, FNode addr, TypeDesc? stored)
     {
         foreach (var k in Provenance(addr)) Stores.Add(k);
         switch (addr.Op)
         {
             case Opc.LdFldA when addr.X is FieldDesc f: Stores.Add(f.IsStatic ? MemKey.Static(f) : MemKey.Field(f)); return;
             case Opc.LdSFldA when addr.X is FieldDesc sf: Stores.Add(MemKey.Static(sf)); return;
-            case Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType at: Stores.Add(MemKey.Elem(at.ElementType)); return;
+            case Opc.LdElemA when addr.ArgCount > 0 && addr.Arg(0).Type is ArrayType at: Stores.Add(MemKey.Elem(at.ElementType)); return;
             case Opc.LocA: return; // (the method's own frame variable)
         }
         // (a raw pointer into the method's stackalloc buffer, or into an array's elements: RawTargetOf)
@@ -757,8 +757,8 @@ public sealed class MethodSummary
     }
 
     /// <summary>The type a StInd or InitObj stores: its own (stind.i2 stores an Int16, whatever number the value is), else its value's.</summary>
-    internal static TypeDesc? StoredType(Node n) =>
-        n.X as TypeDesc ?? (n.Op == Opc.StInd && n.Type is { IsPrimitive: true } pt ? pt : null) ?? (n.A.Length > 1 ? n.A[1].Type : null);
+    internal static TypeDesc? StoredType<T>(T n) where T : IIrNode<T> =>
+        n.X as TypeDesc ?? (n.Op == Opc.StInd && n.Type is { IsPrimitive: true } pt ? pt : null) ?? (n.ArgCount > 1 ? n.Arg(1).Type : null);
 
     internal static WellKnownType[] SameWidth(TypeDesc t) => t.Category switch
     {
@@ -786,32 +786,32 @@ public sealed class MethodSummary
         public bool Proven => Place is RawPlace.Frame or RawPlace.Elements;
     }
 
-    internal static RawTarget RawTargetOf(Node addr)
+    internal static RawTarget RawTargetOf<T>(T addr) where T : IIrNode<T>
     {
-        var r = Raw(addr, [], 0);
+        var r = Raw(addr, new HashSet<T>(), 0);
         return r.Proven ? r : new(RawPlace.Unknown, null);
     }
 
-    static RawTarget Raw(Node a, HashSet<Node> open, int depth)
+    static RawTarget Raw<T>(T a, HashSet<T> open, int depth) where T : IIrNode<T>
     {
         RawTarget unknown = new(RawPlace.Unknown, null);
         if (depth > 16) return unknown;
         switch (a.Op)
         {
             case Opc.LocAlloc: return new(RawPlace.Frame, null);
-            case Opc.LdElemA when a.A.Length > 0 && a.A[0].Type is ArrayType at && !Kinds.Counted(at.ElementType): return new(RawPlace.Elements, at.ElementType);
+            case Opc.LdElemA when a.ArgCount > 0 && a.Arg(0).Type is ArrayType at && !Kinds.Counted(at.ElementType): return new(RawPlace.Elements, at.ElementType);
             case Opc.Const when a.I == 0 && a.Kind is VK.I32 or VK.I64 or VK.Ptr: return new(RawPlace.Null, null);
             case Opc.LdNull: return new(RawPlace.Null, null);
-            case Opc.Conv when (VK)a.Sub == VK.Ptr && a.A.Length == 1 && !a.Ovf: return Raw(a.A[0], open, depth + 1);
-            case Opc.Bin when (BinOp)a.Sub is BinOp.Add or BinOp.Sub && a.A.Length == 2 && !a.Ovf:
+            case Opc.Conv when (VK)a.Sub == VK.Ptr && a.ArgCount == 1 && !a.Ovf: return Raw(a.Arg(0), open, depth + 1);
+            case Opc.Bin when (BinOp)a.Sub is BinOp.Add or BinOp.Sub && a.ArgCount == 2 && !a.Ovf:
             {
                 // (base plus an offset; only the left operand of a subtraction is the base)
-                var l = Raw(a.A[0], open, depth + 1);
-                if (l.Place is RawPlace.Pending or RawPlace.Frame or RawPlace.Elements && Offset(a.A[1], [], depth + 1)) return l;
+                var l = Raw(a.Arg(0), open, depth + 1);
+                if (l.Place is RawPlace.Pending or RawPlace.Frame or RawPlace.Elements && Offset(a.Arg(1), new HashSet<T>(), depth + 1)) return l;
                 if ((BinOp)a.Sub == BinOp.Add)
                 {
-                    var r = Raw(a.A[1], open, depth + 1);
-                    if (r.Place is RawPlace.Pending or RawPlace.Frame or RawPlace.Elements && Offset(a.A[0], [], depth + 1)) return r;
+                    var r = Raw(a.Arg(1), open, depth + 1);
+                    if (r.Place is RawPlace.Pending or RawPlace.Frame or RawPlace.Elements && Offset(a.Arg(0), new HashSet<T>(), depth + 1)) return r;
                 }
                 return unknown;
             }
@@ -820,9 +820,9 @@ public sealed class MethodSummary
                 // (a loop's pointer: the phi is assumed to be the join of its other inputs, and checked against them)
                 if (!open.Add(a)) return new(RawPlace.Pending, null);
                 var j = new RawTarget(RawPlace.Pending, null);
-                foreach (var x in a.A)
+                for (int q = 0, qc = a.ArgCount; q < qc; q++)
                 {
-                    var t = Raw(x, open, depth + 1);
+                    var t = Raw(a.Arg(q), open, depth + 1);
                     if (t.Place is RawPlace.Pending or RawPlace.Null) continue;
                     if (t.Place == RawPlace.Unknown) return unknown;
                     if (j.Place == RawPlace.Pending) j = t;
@@ -842,11 +842,11 @@ public sealed class MethodSummary
     /// bool or native int: those are the generic pointers (Buffer.Memmove, CopyBlock over anything). The writes are every
     /// primitive of T's width, as slots and as elements. Not in the runtime's own Il2Native.* code, which may write an object's
     /// address as a number. Null: not such a pointer.</summary>
-    internal static List<MemKey>? TypedBlockKeys(Node addr, MethodDesc method)
+    internal static List<MemKey>? TypedBlockKeys<T>(T addr, MethodDesc method) where T : IIrNode<T>
     {
         if (method.OwningType is MetadataType ot && ot.Module == ot.Context.SystemModule && ot.GetNamespace().StartsWith("Il2Native", StringComparison.Ordinal)) return null;
         TypeDesc? t = null;
-        if (!TypedSource(addr, [], 0, ref t) || t == null) return null;
+        if (!TypedSource(addr, new HashSet<T>(), 0, ref t) || t == null) return null;
         var keys = new List<MemKey>();
         foreach (var w in SameWidth(t)) { var pt = t.Context.GetWellKnownType(w); keys.Add(MemKey.Slot(pt)); keys.Add(MemKey.Elem(pt)); }
         return keys;
@@ -854,7 +854,7 @@ public sealed class MethodSummary
 
     /// <summary>Joins the declared element type of the pointer's sources into <paramref name="t"/>; false: a source that is not a
     /// typed pointer, or two that disagree. A phi met again on its own loop joins nothing.</summary>
-    static bool TypedSource(Node a, HashSet<Node> open, int depth, ref TypeDesc? t)
+    static bool TypedSource<T>(T a, HashSet<T> open, int depth, ref TypeDesc? t) where T : IIrNode<T>
     {
         if (depth > 16) return false;
         switch (a.Op)
@@ -866,28 +866,34 @@ public sealed class MethodSummary
                 if (t != null && t != e) return false;
                 t = e;
                 return true;
-            case Opc.Conv when (VK)a.Sub == VK.Ptr && a.A.Length == 1 && !a.Ovf: return TypedSource(a.A[0], open, depth + 1, ref t);
-            case Opc.Bin when (BinOp)a.Sub is BinOp.Add or BinOp.Sub && a.A.Length == 2 && !a.Ovf:
-                if (Offset(a.A[1], [], depth + 1)) return TypedSource(a.A[0], open, depth + 1, ref t);
-                return (BinOp)a.Sub == BinOp.Add && Offset(a.A[0], [], depth + 1) && TypedSource(a.A[1], open, depth + 1, ref t);
+            case Opc.Conv when (VK)a.Sub == VK.Ptr && a.ArgCount == 1 && !a.Ovf: return TypedSource(a.Arg(0), open, depth + 1, ref t);
+            case Opc.Bin when (BinOp)a.Sub is BinOp.Add or BinOp.Sub && a.ArgCount == 2 && !a.Ovf:
+                if (Offset(a.Arg(1), new HashSet<T>(), depth + 1)) return TypedSource(a.Arg(0), open, depth + 1, ref t);
+                return (BinOp)a.Sub == BinOp.Add && Offset(a.Arg(0), new HashSet<T>(), depth + 1) && TypedSource(a.Arg(1), open, depth + 1, ref t);
             case Opc.Phi:
                 if (!open.Add(a)) return true;
-                foreach (var x in a.A) if (!TypedSource(x, open, depth + 1, ref t)) return false;
+                for (int q = 0, qc = a.ArgCount; q < qc; q++) if (!TypedSource(a.Arg(q), open, depth + 1, ref t)) return false;
                 return true;
         }
         return false;
     }
 
+    static bool AllOffsets<T>(T x, HashSet<T> open, int depth) where T : IIrNode<T>
+    {
+        for (int q = 0, qc = x.ArgCount; q < qc; q++) if (!Offset(x.Arg(q), open, depth + 1)) return false;
+        return true;
+    }
+
     /// <summary>A number that is no address: made from constants, numbers read and arithmetic, with no conversion of a pointer or a reference.</summary>
-    static bool Offset(Node x, HashSet<Node> open, int depth)
+    static bool Offset<T>(T x, HashSet<T> open, int depth) where T : IIrNode<T>
     {
         if (depth > 16) return false;
         switch (x.Op)
         {
             case Opc.Const: case Opc.SizeOf: return true;
-            case Opc.Conv: return x.A.Length == 1 && x.A[0].Kind is VK.I32 or VK.I64 && Offset(x.A[0], open, depth + 1);
-            case Opc.Bin: case Opc.Un: return x.A.All(o => Offset(o, open, depth + 1));
-            case Opc.Phi: return !open.Add(x) || x.A.All(o => Offset(o, open, depth + 1));
+            case Opc.Conv: return x.ArgCount == 1 && x.Arg(0).Kind is VK.I32 or VK.I64 && Offset(x.Arg(0), open, depth + 1);
+            case Opc.Bin: case Opc.Un: return AllOffsets(x, open, depth);
+            case Opc.Phi: return !open.Add(x) || AllOffsets(x, open, depth);
         }
         return x.Kind is VK.I32 or VK.I64;
     }

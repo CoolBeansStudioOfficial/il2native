@@ -1314,32 +1314,14 @@ sealed class ProgramBorrows
     {
         // (the constructor's kept raw body, read only: IReachHost.RawBody)
         if (_s.RawBody(ctor) is not { } body) return false;
-        var looping = Looping(body);
+        var looping = body.OnCycle();
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
-                if (n.Op == Opc.StFld && n.X is FieldDesc f && MemKey.Field(f) == key && (n.A[0].Op != Opc.Arg || n.A[0].I != 0 || looping.Contains(b))) return false;
+                if (n.Op == Opc.StFld && n.X is FieldDesc f && MemKey.Field(f) == key && (n.Arg(0).Op != Opc.Arg || n.Arg(0).I != 0 || looping[b.Ix])) return false;
                 if (n.Op == Opc.Call && n.X is MethodDesc c && c != ctor && writers.Contains(c)) return false;
             }
         return true;
-    }
-
-    /// <summary>The blocks on a cycle of the CFG.</summary>
-    static HashSet<Block> Looping(Body body)
-    {
-        var r = new HashSet<Block>();
-        foreach (var b in body.Blocks)
-        {
-            var seen = new HashSet<Block>();
-            var work = new Stack<Block>(b.Succs);
-            while (work.Count > 0)
-            {
-                var x = work.Pop();
-                if (x == b) { r.Add(b); break; }
-                if (seen.Add(x)) foreach (var s in x.Succs) work.Push(s);
-            }
-        }
-        return r;
     }
 
     // ---- destroy effects: the solve's, per type (ProgramSolution.DestroyEffects)

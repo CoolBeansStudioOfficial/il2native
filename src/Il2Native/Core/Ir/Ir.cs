@@ -73,6 +73,13 @@ static class HashSeq
 
 /// <summary>What the predicates the flat IR and the Node form share read of a node (temporary, stages 3-4: the rules the import takes,
 /// the engine's scan of a kept raw body and lowering read, one implementation over both forms until the Node form is gone).</summary>
+/// <summary>A body's frame variables, over both forms (the Node form's Vars, the flat form's rows).</summary>
+public interface IIrVars
+{
+    int VarCount { get; }
+    TypeDesc? VarType(int i);
+}
+
 public interface IIrNode<T> where T : IIrNode<T>
 {
     Opc Op { get; }
@@ -222,8 +229,10 @@ public sealed class Block
 /// (Low/Verifier.cs states its rules); the only form a back end reads.</summary>
 public enum Stage : byte { High, Low }
 
-public sealed class Body
+public sealed class Body : IIrVars
 {
+    int IIrVars.VarCount => Vars.Count;
+    TypeDesc? IIrVars.VarType(int i) => Vars[i].Type;
     public MethodDesc Method = null!;
     public Stage Stage;
     /// <summary>The low stage: the function the body is (its signature, name and facts).</summary>

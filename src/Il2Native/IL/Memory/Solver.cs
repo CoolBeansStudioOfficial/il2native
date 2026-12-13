@@ -267,7 +267,7 @@ public sealed partial class ProgramSolution
 
     internal ProgramSolution(IReachHost host) { _host = host; }
     /// <summary>A method's kept raw body, read only (IReachHost.RawBody: never imported again).</summary>
-    internal Body? RawBody(MethodDesc m) => _host.RawBody(m);
+    internal FBody? RawBody(MethodDesc m) => _host.RawBody(m);
 
     internal void SetReleased(MethodDesc m, TypeDesc[]? released, (TypeDesc, int, FieldDesc?, MethodDesc?)[]? releasedReturning)
     {
@@ -431,7 +431,7 @@ public sealed partial class ProgramSolution
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
-                        if (n.Op == Il2Native.IL.Ir.Opc.Ret) { any = true; if (n.A.Length != 1 || StaticReadOnlyLoad(n.A[0]) is not { } f || !Persistent(f)) ok = false; }
+                        if (n.Op == Il2Native.IL.Ir.Opc.Ret) { any = true; if (n.ArgCount != 1 || StaticReadOnlyLoad(n.Arg(0)) is not { } f || !Persistent(f)) ok = false; }
                         else if (n.Op is Il2Native.IL.Ir.Opc.Call or Il2Native.IL.Ir.Opc.CallI or Il2Native.IL.Ir.Opc.NewObj or Il2Native.IL.Ir.Opc.StFld or Il2Native.IL.Ir.Opc.StSFld or Il2Native.IL.Ir.Opc.StElem or Il2Native.IL.Ir.Opc.StInd or Il2Native.IL.Ir.Opc.CpBlk or Il2Native.IL.Ir.Opc.VarSt) ok = false;
                     }
                 r = any && ok;
@@ -442,9 +442,9 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>The static readonly field a value is read from (LdSFld, or a cast of one), or null.</summary>
-    static FieldDesc? StaticReadOnlyLoad(Il2Native.IL.Ir.Node n)
+    static FieldDesc? StaticReadOnlyLoad<T>(T n) where T : IIrNode<T>
     {
-        if (IsForward(n)) n = n.A[0];
+        if (IsForward(n)) n = n.Arg(0);
         return n.Op == Il2Native.IL.Ir.Opc.LdSFld && n.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic ? f : null;
     }
 
@@ -552,18 +552,12 @@ public sealed partial class ProgramSolution
         try
         {
             if (RawBody(writer) is not { } body) return false;
-            var looping = new HashSet<Il2Native.IL.Ir.Block>();
-            foreach (var b in body.Blocks)
-            {
-                var seen = new HashSet<Il2Native.IL.Ir.Block>();
-                var work = new Stack<Il2Native.IL.Ir.Block>(b.Succs);
-                while (work.Count > 0) { var x = work.Pop(); if (x == b) { looping.Add(b); break; } if (seen.Add(x)) foreach (var t in x.Succs) work.Push(t); }
-            }
+            var looping = body.OnCycle();
             foreach (var b in body.Blocks)
                 foreach (var n in b.Code)
                 {
                     if (n.Op == Il2Native.IL.Ir.Opc.LdSFldA && n.X is FieldDesc af && af.GetTypicalFieldDefinition() == f) return false;
-                    if (n.Op == Il2Native.IL.Ir.Opc.StSFld && n.X is FieldDesc sf && sf.GetTypicalFieldDefinition() == f && looping.Contains(b)) return false;
+                    if (n.Op == Il2Native.IL.Ir.Opc.StSFld && n.X is FieldDesc sf && sf.GetTypicalFieldDefinition() == f && looping[b.Ix]) return false;
                 }
         }
         catch (Exception) { return false; }
@@ -630,8 +624,8 @@ public sealed partial class ProgramSolution
         return r;
     }
 
-    static bool IsForward(Il2Native.IL.Ir.Node n) => n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst
-        || n.Op == Il2Native.IL.Ir.Opc.Call && n.A.Length == 1 && n.X is MethodDesc m && m.GetName() == "As" && m.OwningType is MetadataType t && t.GetName() == "Unsafe";
+    static bool IsForward<T>(T n) where T : IIrNode<T> => n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst
+        || n.Op == Il2Native.IL.Ir.Opc.Call && n.ArgCount == 1 && n.X is MethodDesc m && m.GetName() == "As" && m.OwningType is MetadataType t && t.GetName() == "Unsafe";
 
     internal static TypeDesc[] ReleasedTypes(Il2Native.IL.Ir.Body body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<Il2Native.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
     {

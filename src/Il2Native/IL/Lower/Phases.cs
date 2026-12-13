@@ -32,8 +32,8 @@ public sealed partial class IlCompiler : IReachHost
     }
 
     KeptBody? Il2Native.IL.Reach.Dataflow.IDataflowHost.Kept(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport);
-    Body? IReachHost.RawBody(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport).Nodes;
-    /// <summary>The kept raw body in the flat form (the constant propagation's, PureCalls), or null.</summary>
+    FBody? IReachHost.RawBody(MethodDesc m) => RawFlat(m);
+    /// <summary>The kept raw body, flat and frozen (the constant propagation's, PureCalls, the solve's readers), or null.</summary>
     FBody? RawFlat(MethodDesc m) => NoIl(m) ? null : Kept.Get(m, RawImport).Flat;
 
     /// <summary>A method's raw import (ProgramFacts.ImportRaw: no fact read), with its IL or why there is none; a failure is kept for
@@ -66,7 +66,7 @@ public sealed partial class IlCompiler : IReachHost
         if (Facts.Substitutions.Method(m) is not null) { k.Substituted = true; return k; }
         // (the node hashes from the method's own seed: the body is the same whichever thread makes it first, HashSeq.Seed)
         int seq = Il2Native.IL.Ir.HashSeq.Seed(m.GetHashCode());
-        // (the flat body the scan and the specialisation read; its Node form (temporary, stages 3-4) is made only if the solve or a plan asks, KeptBody.Nodes)
+        // (the flat body the scan, the specialisation and the solve read)
         try { k.Flat = Facts.ImportRaw(m, k.Il); }
         catch (System.Exception e) when (k.Throws == null && ThrowingBodies.Applies(e))
         {

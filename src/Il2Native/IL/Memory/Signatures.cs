@@ -242,7 +242,7 @@ public static class Signatures
 
     /// <summary>The parameter (this = 0) a call operand is passed to: the operand index for a call, one more for a
     /// constructor (its this is the new object), -1 for no parameter (a function pointer's).</summary>
-    public static int ParamOf(Node call, int operand) => call.Op switch
+    public static int ParamOf<T>(T call, int operand) where T : IIrNode<T> => call.Op switch
     {
         Opc.NewObj => operand + 1,
         Opc.Call => operand,

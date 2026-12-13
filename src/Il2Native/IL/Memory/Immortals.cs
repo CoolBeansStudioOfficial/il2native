@@ -41,14 +41,14 @@ public sealed partial class ProgramSolution
             try
             {
                 if (ImportBody(entry) is not { } body) return r;
-                var loops = BlocksInLoops(body);
-                var sites = new Dictionary<TypeDesc, (int Count, bool InLoop, Node? Node, Block? Block)>();
+                var loops = body.OnCycle();
+                var sites = new Dictionary<TypeDesc, (int Count, bool InLoop, FNode Node, FBlock Block)>();
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                         if (n.Op == Opc.NewObj && n.X is MethodDesc ctor && ctor.OwningType is DefType { IsValueType: false, IsInterface: false } t && !t.IsString && !t.IsDelegate && !t.IsObject)
                         {
                             var (c, l, _, _) = sites.GetValueOrDefault(t);
-                            sites[t] = (c + 1, l | loops.Contains(b), n, b);
+                            sites[t] = (c + 1, l | loops[b.Ix], n, b);
                         }
                 // (the types constructed by any method but the entry, and by which)
                 var elsewhere = new Dictionary<TypeDesc, MethodDesc>();
@@ -59,7 +59,7 @@ public sealed partial class ProgramSolution
                 foreach (var (t, (count, inLoop, node, block)) in sites)
                 {
                     string why = count != 1 ? "made " + count + " times" : inLoop ? "in a loop" : elsewhere.TryGetValue(t, out var em) ? "also made in " + em : t.GetFinalizer() != null ? "has a finalizer"
-                        : HeldToEnd(body, block!, node!) is { } broken ? "not live to the end of the entry: " + broken : "";
+                        : HeldToEnd(body, block, node) is { } broken ? "not live to the end of the entry: " + broken : "";
                     if (trace) Console.Error.WriteLine("immortals: site " + t + (why == "" ? " is a root" : ": " + why));
                     if (why == "") { r.Add(t); roots.Add(t); }
                 }
@@ -74,14 +74,14 @@ public sealed partial class ProgramSolution
                         if (ctor.Signature.IsStatic || !_summaries.ContainsKey(ctor)) continue;
                         var cb = ImportBody(ctor);
                         if (cb == null) continue;
-                        var cloops = BlocksInLoops(cb);
-                        var csites = new Dictionary<TypeDesc, (int Count, bool InLoop, Node? Node)>();
+                        var cloops = cb.OnCycle();
+                        var csites = new Dictionary<TypeDesc, (int Count, bool InLoop, FNode Node)>();
                         foreach (var b in cb.Blocks)
                             foreach (var n in b.Code)
                                 if (n.Op == Opc.NewObj && n.X is MethodDesc c2 && c2.OwningType is DefType { IsValueType: false, IsInterface: false } u && !u.IsString && !u.IsDelegate && !u.IsObject)
                                 {
                                     var (cc, cl, _) = csites.GetValueOrDefault(u);
-                                    csites[u] = (cc + 1, cl | cloops.Contains(b), n);
+                                    csites[u] = (cc + 1, cl | cloops[b.Ix], n);
                                 }
                         foreach (var (u, (cnt, inl, node)) in csites)
                         {
@@ -90,10 +90,10 @@ public sealed partial class ProgramSolution
                             int stores = 0; bool okStore = false;
                             foreach (var b in cb.Blocks)
                                 foreach (var n in b.Code)
-                                    if (n.Op == Opc.StFld && n.A.Length > 1 && n.A[1] == node)
+                                    if (n.Op == Opc.StFld && n.ArgCount > 1 && n.Arg(1) == node)
                                     {
                                         stores++;
-                                        okStore = n.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly && n.A[0].Op == Opc.Arg && n.A[0].I == 0;
+                                        okStore = n.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly && n.Arg(0).Op == Opc.Arg && n.Arg(0).I == 0;
                                     }
                             if (stores != 1 || !okStore) continue;
                             if (trace) Console.Error.WriteLine("immortals: " + u + " is held by an init-only field of " + holder);
@@ -115,7 +115,7 @@ public sealed partial class ProgramSolution
     static bool IsReflectionThunk(MethodDesc m) => m.ToString()!.StartsWith("reflect ", StringComparison.Ordinal);
 
     /// <summary>The method's kept raw body (read only: IReachHost.RawBody).</summary>
-    Body? ImportBody(MethodDesc m) => RawBody(m);
+    FBody? ImportBody(MethodDesc m) => RawBody(m);
 
     /// <summary>Whether a method other than `except` constructs the type (the summaries' constructed types).</summary>
     bool ConstructedOutside(TypeDesc u, MethodDesc except)
@@ -130,18 +130,19 @@ public sealed partial class ProgramSolution
     /// it in an init-only field set from a constructor argument, is used by that statement or on every path from it up to a use. So the last
     /// uses are the final statements before each return: .NET cannot free it before them either, and not freeing it differs only after the
     /// program's last statement that touches it. Null when so, else what breaks it.</summary>
-    string? HeldToEnd(Body body, Block alloc, Node n)
+    string? HeldToEnd(FBody body, FBlock alloc, FNode n)
     {
-        var nodes = new HashSet<Node> { n };
+        var nodes = new bool[body.NodeCount];
+        nodes[n.Ix] = true;
         var slots = new HashSet<int>();
         // (the variables the holders are stored in: stored once, address not taken)
         void Slots()
         {
             foreach (var b in body.Blocks)
                 foreach (var x in b.Code)
-                    if (x.Op == Opc.VarSt && x.A.Length > 0 && nodes.Contains(x.A[0])) slots.Add((int)x.I);
+                    if (x.Op == Opc.VarSt && x.ArgCount > 0 && nodes[x.Arg(0).Ix]) slots.Add((int)x.I);
         }
-        bool Holds(Node a) => nodes.Contains(a) || a.Op == Opc.VarLd && slots.Contains((int)a.I);
+        bool Holds(FNode a) => nodes[a.Ix] || a.Op == Opc.VarLd && slots.Contains((int)a.I);
         // (an object made in the entry with a holder as a constructor argument that the constructor stores in an init-only field of this)
         for (bool grew = true; grew;)
         {
@@ -149,48 +150,58 @@ public sealed partial class ProgramSolution
             Slots();
             foreach (var b in body.Blocks)
                 foreach (var x in b.Code)
-                    if (x.Op == Opc.NewObj && !nodes.Contains(x) && x.X is MethodDesc c && _summaries.ContainsKey(c))
-                        for (int i = 0; i < x.A.Length; i++)
-                            if (Holds(x.A[i]) && CtorKeepsInInitOnly(c, i + 1)) { nodes.Add(x); grew = true; break; }
+                    if (x.Op == Opc.NewObj && !nodes[x.Ix] && x.X is MethodDesc c && _summaries.ContainsKey(c))
+                        for (int i = 0, na = x.ArgCount; i < na; i++)
+                            if (Holds(x.Arg(i)) && CtorKeepsInInitOnly(c, i + 1)) { nodes[x.Ix] = true; grew = true; break; }
         }
         foreach (var b in body.Blocks)
-        {
-            var stores = new Dictionary<int, int>();
             foreach (var x in b.Code)
-            {
-                if (x.Op == Opc.VarSt) stores[(int)x.I] = stores.GetValueOrDefault((int)x.I) + 1;
                 if (x.Op == Opc.LocA && slots.Contains((int)x.I)) return "the address of a holder's variable is taken";
-            }
-        }
         foreach (int sl in slots)
-            if (body.Blocks.Sum(b => b.Code.Count(x => x.Op == Opc.VarSt && (int)x.I == sl)) != 1) return "a holder's variable is stored more than once";
-        static bool Trivial(Node x) => x.Op is not (Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitObj);
-        bool Uses(Node x) { foreach (var a in x.A) if (Holds(a)) return true; return false; }
-        // (the blocks reachable from the call)
-        var reach = new HashSet<Block> { alloc };
-        var st = new Stack<Block>();
+        {
+            int stores = 0;
+            foreach (var b in body.Blocks) foreach (var x in b.Code) if (x.Op == Opc.VarSt && (int)x.I == sl) stores++;
+            if (stores != 1) return "a holder's variable is stored more than once";
+        }
+        static bool Trivial(FNode x) => x.Op is not (Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitObj);
+        bool Uses(FNode x) { foreach (var a in x.A) if (Holds(a)) return true; return false; }
+        static bool Returns(FBlock b) { foreach (var x in b.Code) if (x.Op == Opc.Ret) return true; return false; }
+        // (the blocks reachable from the call, in the order found)
+        var inReach = new bool[body.BlockCount];
+        var reach = new List<FBlock> { alloc };
+        inReach[alloc.Ix] = true;
+        var st = new Stack<FBlock>();
         st.Push(alloc);
-        while (st.Count > 0) { var b = st.Pop(); foreach (var s in b.Succs) if (reach.Add(s)) st.Push(s); }
+        while (st.Count > 0) { var b = st.Pop(); foreach (var s in b.Succs) if (!inReach[s.Ix]) { inReach[s.Ix] = true; reach.Add(s); st.Push(s); } }
         // (all paths from the start of a block to a use of a holder before any return: greatest fixed point)
-        var mustIn = reach.ToDictionary(b => b, b => true);
+        var mustIn = new bool[body.BlockCount];
+        foreach (var b in reach) mustIn[b.Ix] = true;
+        bool After(FBlock b)
+        {
+            if (b.Succs.Count == 0 || Returns(b)) return false;
+            foreach (var s in b.Succs) if (inReach[s.Ix] && !mustIn[s.Ix]) return false;
+            return true;
+        }
         bool changed = true;
         while (changed)
         {
             changed = false;
             foreach (var b in reach)
             {
-                bool m = b.Succs.Count > 0 && !b.Code.Any(x => x.Op == Opc.Ret) && b.Succs.Where(reach.Contains).All(s => mustIn[s]);
-                for (int i = b.Code.Count - 1; i >= 0; i--) if (Uses(b.Code[i])) m = true;
-                if (mustIn[b] != m) { mustIn[b] = m; changed = true; }
+                bool m = After(b);
+                var code = b.Code;
+                for (int i = code.Count - 1; i >= 0; i--) if (Uses(code[i])) m = true;
+                if (mustIn[b.Ix] != m) { mustIn[b.Ix] = m; changed = true; }
             }
         }
         foreach (var b in reach)
         {
-            bool after = b.Succs.Count > 0 && !b.Code.Any(x => x.Op == Opc.Ret) && b.Succs.Where(reach.Contains).All(s => mustIn[s]);
-            int stop = b == alloc ? b.Code.IndexOf(n) : -1;
-            for (int i = b.Code.Count - 1; i > stop; i--)
+            bool after = After(b);
+            var code = b.Code;
+            int stop = b == alloc ? code.IndexOf(n) : -1;
+            for (int i = code.Count - 1; i > stop; i--)
             {
-                var x = b.Code[i];
+                var x = code[i];
                 bool uses = Uses(x);
                 if (!Trivial(x) && !uses && !after) return "a statement after the last use of it: " + x.Op + " " + x.X + " in " + body.Method;
                 if (uses) after = true;
@@ -206,27 +217,7 @@ public sealed partial class ProgramSolution
         if (cb == null) return false;
         foreach (var b in cb.Blocks)
             foreach (var x in b.Code)
-                if (x.Op == Opc.StFld && x.A.Length > 1 && x.A[0].Op == Opc.Arg && x.A[0].I == 0 && x.A[1].Op == Opc.Arg && x.A[1].I == param && x.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly) return true;
+                if (x.Op == Opc.StFld && x.ArgCount > 1 && x.Arg(0).Op == Opc.Arg && x.Arg(0).I == 0 && x.Arg(1).Op == Opc.Arg && x.Arg(1).I == param && x.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly) return true;
         return false;
-    }
-
-    /// <summary>The blocks that lie on a cycle of the body's flow.</summary>
-    static HashSet<Block> BlocksInLoops(Body body)
-    {
-        var r = new HashSet<Block>();
-        foreach (var b in body.Blocks)
-        {
-            var seen = new HashSet<Block>();
-            var st = new Stack<Block>();
-            foreach (var s in b.Succs) st.Push(s);
-            while (st.Count > 0)
-            {
-                var x = st.Pop();
-                if (x == b) { r.Add(b); break; }
-                if (!seen.Add(x)) continue;
-                foreach (var s in x.Succs) st.Push(s);
-            }
-        }
-        return r;
     }
 }

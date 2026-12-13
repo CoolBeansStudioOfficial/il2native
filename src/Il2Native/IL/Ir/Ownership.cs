@@ -66,22 +66,23 @@ public static class Ownership
 
     /// <summary>The frame variable of a byref-like struct (a Span) that operand a addresses, through field addresses
     /// inside it (`ldloca s`, `ldloca s; ldflda _reference`), or -1.</summary>
-    internal static int ByRefLikeLocal(Body body, Node a)
+    internal static int ByRefLikeLocal<TB, T>(TB body, T a) where TB : IIrVars where T : IIrNode<T>
     {
-        for (int guard = 0; guard < 8 && a.Op == Opc.LdFldA && a.A.Length == 1; guard++) a = a.A[0];
-        return a.Op == Opc.LocA && (int)a.I < body.Vars.Count && body.Vars[(int)a.I].Type is Internal.TypeSystem.DefType { IsByRefLike: true } ? (int)a.I : -1;
+        for (int guard = 0; guard < 8 && a.Op == Opc.LdFldA && a.ArgCount == 1; guard++) a = a.Arg(0);
+        return a.Op == Opc.LocA && (int)a.I < body.VarCount && body.VarType((int)a.I) is Internal.TypeSystem.DefType { IsByRefLike: true } ? (int)a.I : -1;
     }
 
     /// <summary>The variables a node writes through an address of a byref-like local, and what it writes there: a
     /// constructor or any call on the local's address (`new ReadOnlySpan&lt;byte&gt;(a, off, n)` into a local is
     /// `Call ..ctor(LocA, a, off, n)`), or a store through it, keeps every reference operand and the bases of every
     /// address operand, for all of the local's reads, as a span stored into it does.</summary>
-    internal static IEnumerable<(int Slot, Node Operand)> ByRefLikeLocalWrites(Body body, Node n)
+    internal static IEnumerable<(int Slot, T Operand)> ByRefLikeLocalWrites<TB, T>(TB body, T n) where TB : IIrVars where T : IIrNode<T>
     {
-        if (n.Op is Opc.VarSt or Opc.VarLd or Opc.LocA || n.A.Length < 2) yield break;
-        for (int k = 0; k < n.A.Length; k++)
+        int na = n.ArgCount;
+        if (n.Op is Opc.VarSt or Opc.VarLd or Opc.LocA || na < 2) yield break;
+        for (int k = 0; k < na; k++)
         {
-            int slot = ByRefLikeLocal(body, n.A[k]);
+            int slot = ByRefLikeLocal(body, n.Arg(k));
             if (slot < 0) continue;
             // (the receiver of a method that cannot write it: `span.CopyTo(dest)`, `span.Slice(i)`. The span's own
             // address is how such a method reads it, and what the other operands are is not put in it. Taken as a
@@ -89,13 +90,13 @@ public static class Ownership
             // and in a loop the array stayed live across the phi that took it: it was let go before the phi's copy
             // and LINQ read a freed source (test f586; the self-hosted Groups.cs BuildGraph))
             if (k == 0 && ReceiverReadOnly(n)) continue;
-            for (int j = 0; j < n.A.Length; j++) if (j != k) yield return (slot, n.A[j]);
+            for (int j = 0; j < na; j++) if (j != k) yield return (slot, n.Arg(j));
         }
     }
 
     /// <summary>An instance call (not a constructor) whose receiver it cannot write: a method of a readonly struct
     /// (Span, ReadOnlySpan) or a readonly member ([IsReadOnly] on the method).</summary>
-    internal static bool ReceiverReadOnly(Node n)
+    internal static bool ReceiverReadOnly<T>(T n) where T : IIrNode<T>
     {
         if (n.Op != Opc.Call || n.X is not Internal.TypeSystem.MethodDesc m || m.Signature.IsStatic || m.IsConstructor) return false;
         var def = m.GetTypicalMethodDefinition();
