@@ -134,6 +134,14 @@ public static class Signatures
         long pL = clock.ElapsedMilliseconds;
         // the demand: KeepsRunning is local (given Long); Stores grows over the call graph
         var demand = new Dictionary<MethodDesc, OwnershipSignature>();
+        // (a parameter type's finalizable cone, asked once per type: a walk of the type's cone, the same answer for every parameter of the
+        // type (f449: half of Compute))
+        var finalizable = new Dictionary<TypeDesc, bool>();
+        bool MayBeFinalizable(TypeDesc t)
+        {
+            if (!finalizable.TryGetValue(t, out bool r)) finalizable[t] = r = solution.MayBeFinalizable(t);
+            return r;
+        }
         for (int id = 0; id < n; id++)
         {
             var m = solution.Methods[id];
@@ -149,7 +157,7 @@ public static class Signatures
                 // (KeepsRunning never hands over a value that can be an object with a finalizer, `this` above all: the
                 // callee's release at its last use would run the finalizer inline while the callee still runs, inside a
                 // lock it holds, before its own updates of the object are done; the caller releases it after the call)
-                if (((l.DeadLoop & bit) != 0 || l.DeadCalls[i].Any(c => c == null || !NotFurther(solution, st, c))) && !solution.MayBeFinalizable(ParamType(m, i))) r |= HandOverReason.KeepsRunning;
+                if (((l.DeadLoop & bit) != 0 || l.DeadCalls[i].Any(c => c == null || !NotFurther(solution, st, c))) && !MayBeFinalizable(ParamType(m, i))) r |= HandOverReason.KeepsRunning;
                 if (r != 0) { sig.Params[i] = ParamConv.HandOver; sig.Reasons[i] = r; }
             }
         }
