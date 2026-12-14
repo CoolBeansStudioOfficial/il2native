@@ -648,6 +648,7 @@ public sealed partial class OwnerFacts
         // (the take keys that may not be taken: the outer iteration of 2.4. A taken value is detached only while its key
         // is Unique, which the stores of such values decide; the Shared set only grows from one pass to the next. A later
         // pass makes again only the bodies with such a take and the callers of a summary that changed)
+        Il2Native.IL.Lower.PhaseLog.Mark("      o: setup");
         var takesShared = new HashSet<int>();
         int iterations = 0, flowsMade = 0;
         HashSet<int>? dirty = null;
@@ -754,8 +755,11 @@ public sealed partial class OwnerFacts
                 cappedNow.Clear();
                 } finally { long d = System.Diagnostics.Stopwatch.GetTimestamp() - pt0; pTicks[ci] += d; pAll += d; }
             }
+            Il2Native.IL.Lower.PhaseLog.Mark("      o: components");
             SolveParamProv(methods);
+            Il2Native.IL.Lower.PhaseLog.Mark("      o: param prov");
             var shared = SolveShared(methods, bodies);
+            Il2Native.IL.Lower.PhaseLog.Mark("      o: shared");
             _sharedWhy = shared;
             // (a take of a key now Shared is no take: again with it Key(k), until no take key changes; from the fourth pass
             // every take key is taken as a copy)
@@ -767,6 +771,7 @@ public sealed partial class OwnerFacts
             if (iterations > 5) break;
         }
         FinalTakesShared = takesShared;
+        Il2Native.IL.Lower.PhaseLog.Mark("      o: takes");
         if (Il2Native.IL.Lower.PhaseLog.On)
         {
             int maxL = 0; foreach (int l in pLevel) maxL = Math.Max(maxL, l);
@@ -792,6 +797,7 @@ public sealed partial class OwnerFacts
             storeCount, System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20);
         // (a held body no run made a flow of still gets its local part, for the queries after the solve)
         foreach (var (m, b) in bodies) LocalOf(m, b);
+        Il2Native.IL.Lower.PhaseLog.Mark("      o: end");
         _flows.Clear();
         _flows.TrimExcess();
         if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores, {cappedCount} capped runs; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");

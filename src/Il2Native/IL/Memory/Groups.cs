@@ -3012,23 +3012,29 @@ public sealed partial class ProgramSolution
         {
             var facts = new GroupFacts(S);
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            Il2Native.IL.Lower.PhaseLog.Mark("      g: start");
             PseudoNodes();
             BuildGraph();
             AddDependents();
             FillPseudoNodes();
+            Il2Native.IL.Lower.PhaseLog.Mark("      g: graph");
             // (measurement only, unsound: IL2NATIVE_GROUPS_CUT="hubname;hubname": the edges out of the hubs whose names contain these are dropped)
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_CUT") is { Length: > 0 } cut)
                 foreach (var h in _hubs) if (cut.Split(';').Any(c => h.Name.Contains(c, StringComparison.Ordinal))) { _edges -= _adj[h.Node].Count; _adj[h.Node].Clear(); }
             long graphMs = clock.ElapsedMilliseconds;
             ScanBodies();
+            Il2Native.IL.Lower.PhaseLog.Mark("      g: scan bodies");
             CloseFromSites();
             SealOwnedArrays();
+            Il2Native.IL.Lower.PhaseLog.Mark("      g: sites, sealed");
             long scanMs = clock.ElapsedMilliseconds - graphMs;
             Components();
+            Il2Native.IL.Lower.PhaseLog.Mark("      g: components");
             UnsealCapable();
             UnshortcutCapable();
             DetectParts();
             DetectPartLists();
+            Il2Native.IL.Lower.PhaseLog.Mark("      g: unseal, parts");
             if (Groups.Trace != null) MeasureUp();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
@@ -3082,6 +3088,7 @@ public sealed partial class ProgramSolution
             foreach (var (m, c) in _nodeCounts) facts.NodeCounts[m] = c;
             if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs) + $"groups: {PartUp.Count} part pairs ({string.Join(", ", PartUp.Select(kv => StableKey.Of(kv.Key) + " <- " + StableKey.Of(kv.Value)))})\n";
             // (hook D: the split check, a no-op unless IL2NATIVE_GROUPS_SPLIT is set)
+            Il2Native.IL.Lower.PhaseLog.Mark("      g: kinds, facts");
             GroupSplit.Check(S, facts);
             return facts;
         }
