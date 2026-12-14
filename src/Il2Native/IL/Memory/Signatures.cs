@@ -111,6 +111,7 @@ public static class Signatures
             if (solution.FlatBody(m) is not { } body) continue;
             st.Locals[m] = Analyze(solution, st, m, body);
         }
+        long pA = clock.ElapsedMilliseconds;
         // (both fixed points below read only callees: bottom-up over the shared call graph's components, CallGraph.Propagate, each
         // component to its own fixed point reading its callees' finished answers; a read the graph does not have runs its reader's
         // component again. Their least fixed points, as the round-robin over every method gave them)
@@ -130,6 +131,7 @@ public static class Signatures
             return false;
         }
         graph.Propagate(n, LongStep, i => (IEnumerable<int>?)callersOf[i] ?? []);
+        long pL = clock.ElapsedMilliseconds;
         // the demand: KeepsRunning is local (given Long); Stores grows over the call graph
         var demand = new Dictionary<MethodDesc, OwnershipSignature>();
         for (int id = 0; id < n; id++)
@@ -151,6 +153,7 @@ public static class Signatures
                 if (r != 0) { sig.Params[i] = ParamConv.HandOver; sig.Reasons[i] = r; }
             }
         }
+        long pD = clock.ElapsedMilliseconds;
         // (the demand flows from a callee's parameter to the caller's that is passed to it at its last use: a caller reads its callees'
         // finished signatures, bottom-up; one pass when every pass is a call edge of the graph)
         var passersTo = new List<int>?[n];
@@ -175,6 +178,7 @@ public static class Signatures
             return changed;
         }
         graph.Propagate(n, DemandStep, i => (IEnumerable<int>?)passersTo[i] ?? []);
+        long pP = clock.ElapsedMilliseconds;
         // (IL2NATIVE_HANDOVER_ONLY=lo-hi, a bisect aid: only a method with a HandOver parameter whose name hashes into [lo, hi)
         // of 65536 keeps its demand; IL2NATIVE_HANDOVER_LIST=1 lists them)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_HANDOVER_ONLY") is { Length: > 0 } only)
@@ -202,6 +206,7 @@ public static class Signatures
             f.Signature = sig;
             if (s_dump != null && m.ToString()!.Contains(s_dump)) Console.Error.WriteLine($"sig: {m} {sig} reasons({string.Join(",", sig.Reasons)}) size {(st.Locals.TryGetValue(m, out var dl) ? dl.Size : -1)} variants [{string.Join(",", VariantsOf(solution, m).Select(v => v.Suffix))}]");
         }
+        Console.Error.WriteLine($"probe signatures: analyze {pA} ms, long {pL - pA} ms, demand {pD - pL} ms, propagate {pP - pD} ms, write {clock.ElapsedMilliseconds - pP} ms");
         if (s_stats) Report(solution, st, rounds, clock.ElapsedMilliseconds);
         Observed?.Invoke(solution);
     }

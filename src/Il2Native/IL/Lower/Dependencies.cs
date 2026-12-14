@@ -767,7 +767,10 @@ public sealed partial class IlCompiler
         var roots = new List<(DepNode, string)>();
         var seen = new HashSet<DepNode>();
         void Add(DepNode n, string why) { if (!r.IsMarked(n) && seen.Add(n)) roots.Add((n, why)); }
+        var pfc = System.Diagnostics.Stopwatch.StartNew(); var pft = new System.Text.StringBuilder("probe fixed point:");
+        void PF(string w) { pft.Append($" {w} {pfc.ElapsedMilliseconds}"); pfc.Restart(); }
         var live = new List<DepNode>(r.LiveNodes);
+        PF("live");
         // ---- the final view
         // (the marked instance methods no receiver reached, which the engine did not import but lowering lowers (their facts' Top read as
         // Bottom): their receiver unknown, so the engine reaches what their bodies call)
@@ -792,6 +795,7 @@ public sealed partial class IlCompiler
                     && r.Value(new Cell('x', site)).State == Val.S.Top && (ta < 0 || !FinalView.ReadsAsBottom(r, new Cell('a', tm, ta))))
                     Add(MethodSource.SlotUse(ts), "at the fixed point: a dispatch on a receiver the engine has none of");
         }
+        PF("final view");
         // ---- the records' flow
         var summaries = new List<Il2Native.IL.Memory.MethodSummary>();
         foreach (var n in live) if (n is MethodNode { Method: var lm } && r.Summary(lm) is { } ls) summaries.Add(ls);
@@ -816,7 +820,9 @@ public sealed partial class IlCompiler
             foreach (var t in constructed)
                 if (t == st || t is not ParameterizedType && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
         }
+        PF("flow setup");
         var scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
+        PF("resolve");
         // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
         foreach (var q in scanQueries.Distinct())
         {
@@ -855,6 +861,7 @@ public sealed partial class IlCompiler
         // (the members a library that needs unreferenced code finds by a name it or the program holds as a string literal, on the framework
         // types the program constructs or names (MemberRecords.cs MembersOf: LiteralQuery and LiteralMemberNames over LiteralNames, a scope of
         // the resolution's unnamed sinks): each such name is reflected, so the engine marks its bodies and thunks as any named query's)
+        PF("queries, canon, open generics");
         if (LiteralNames(scanFlow.UnknownUnnamedSinks) is { } scanLiteral)
         {
             // (the definitions of the framework instances the program has, whose records lowering lists for the runtime binder (MemberRecords.cs
@@ -889,6 +896,7 @@ public sealed partial class IlCompiler
                     var (kind, scope, arity, _) = ReflectionSource.Decode(rn.Members);
                     if (kind != QKind.Array) unnamed.Add((kind, scope, arity, rn.Members & ~ReflectionSource.AnyType));
                 }
+            PF("literal: defs, reaching");
             if (unnamed.Count > 0)
             {
                 var targets = new HashSet<TypeDesc>(constructed);
@@ -905,6 +913,7 @@ public sealed partial class IlCompiler
                 }
             }
         }
+        PF("literal names"); Console.Error.WriteLine(pft.ToString());
         return roots;
     }
 

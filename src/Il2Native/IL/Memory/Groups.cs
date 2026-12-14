@@ -3020,10 +3020,13 @@ public sealed partial class ProgramSolution
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_CUT") is { Length: > 0 } cut)
                 foreach (var h in _hubs) if (cut.Split(';').Any(c => h.Name.Contains(c, StringComparison.Ordinal))) { _edges -= _adj[h.Node].Count; _adj[h.Node].Clear(); }
             long graphMs = clock.ElapsedMilliseconds;
+            ProbeR43.OwnersSolve = ProbeR43.BodyFacts = 0;
             ScanBodies();
+            long scan1 = clock.ElapsedMilliseconds - graphMs;
             CloseFromSites();
             SealOwnedArrays();
             long scanMs = clock.ElapsedMilliseconds - graphMs;
+            Console.Error.WriteLine($"probe groups: graph {graphMs} ms, scan bodies {scan1} ms (owners solve {ProbeR43.Ms(ProbeR43.OwnersSolve):F0}, body facts {ProbeR43.Ms(ProbeR43.BodyFacts):F0}), close+seal {scanMs - scan1} ms");
             Components();
             UnsealCapable();
             UnshortcutCapable();
@@ -3031,6 +3034,7 @@ public sealed partial class ProgramSolution
             DetectPartLists();
             if (Groups.Trace != null) MeasureUp();
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
+            Console.Error.WriteLine($"probe groups: components..parts {sccMs} ms");
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
             var capableComps = UnionByType(Enumerable.Range(0, _members.Count).Where(c => _capable[c])
                 .Select(c => (c, types: _members[c].Select(m => m < N ? m : _pseudoType.GetValueOrDefault(m, -1)).Where(m => m >= 0).Distinct().OrderBy(m => m).ToList())).Where(x => x.types.Count > 0)
@@ -3083,6 +3087,7 @@ public sealed partial class ProgramSolution
             if (Groups.Trace != null) facts.Report = Report(capableComps, graphMs, scanMs, sccMs) + $"groups: {PartUp.Count} part pairs ({string.Join(", ", PartUp.Select(kv => StableKey.Of(kv.Key) + " <- " + StableKey.Of(kv.Value)))})\n";
             // (hook D: the split check, a no-op unless IL2NATIVE_GROUPS_SPLIT is set)
             GroupSplit.Check(S, facts);
+            Console.Error.WriteLine($"probe groups: run total {clock.ElapsedMilliseconds} ms");
             return facts;
         }
 

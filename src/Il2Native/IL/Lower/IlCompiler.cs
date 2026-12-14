@@ -267,8 +267,10 @@ public sealed partial class IlCompiler
         Solution = _solver!.Solve();
         PhaseLog.Mark("r1 solve");
         Solution.Entry = _entryMethod;
+        var pcl = System.Diagnostics.Stopwatch.StartNew();
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
+        Console.Error.WriteLine($"probe signatures: threads+generations seen {pcl.ElapsedMilliseconds} ms");
         PhaseLog.Track("s" + _round, Solution);
         // (IL2NATIVE_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
         if (Il2Native.IL.Memory.Pipeline.Planned || Il2Native.IL.Memory.Borrows.Stats) { Il2Native.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }

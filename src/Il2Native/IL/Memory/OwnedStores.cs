@@ -87,7 +87,15 @@ public sealed partial class ProgramSolution
         {
             BodyOwners? _bodyOwners;
 
-            BodyOwners BodyFacts() => _bodyOwners ??= G.Owners.Body(new PlanContext(M, B, G.S, Variant.Entry));
+            BodyOwners BodyFacts()
+            {
+                if (_bodyOwners != null) return _bodyOwners;
+                var o = G.Owners; _ = o.IsTop;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                _bodyOwners = o.Body(new PlanContext(M, B, G.S, Variant.Entry));
+                ProbeR43.BodyFacts += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                return _bodyOwners;
+            }
 
             /// <summary>The detached cases (Container, Construction, Parameter, Isolated): the old Fresh, Construction,
             /// FreshParameter and Iso, from the body's fresh flow.</summary>

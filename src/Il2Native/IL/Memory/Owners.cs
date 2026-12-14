@@ -27,6 +27,13 @@ namespace Il2Native.IL.Memory;
 // IL2NATIVE_OWNERS_TRACE=1 (sizes, time and memory of the solve). With DUMP or TRACE the solve runs in the solve phase
 // (Solver.Solve), otherwise when a consumer first asks.
 
+/// <summary>PROBE (ME-R4.3): accumulated ticks.</summary>
+public static class ProbeR43
+{
+    public static long OwnersSolve, BodyFacts, ScanBodies;
+    public static double Ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+}
+
 /// <summary>A may-set of the places an object may be held by a heap slot: <c>Key(k)</c> atoms, <c>Arg(i)</c> atoms
 /// (bit i: whatever the caller passed for parameter i) and Unknown. Empty: detached (fresh, or taken out of its slot).</summary>
 public readonly record struct Prov(IdSet Keys, uint Args, bool Unknown)
@@ -187,7 +194,9 @@ public sealed partial class OwnerFacts
         lock (this)
         {
             if (_solved) return;
+            long pq0 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (_sol.TypeSetsSolved) { Solve(); _top = false; }
+            ProbeR43.OwnersSolve += System.Diagnostics.Stopwatch.GetTimestamp() - pq0;
             _solved = true;
             if (!_top && !string.IsNullOrEmpty(s_dump)) System.IO.File.WriteAllText(s_dump, Dump());
         }
@@ -600,10 +609,12 @@ public sealed partial class OwnerFacts
             var lvl = new int[comps.Length]; int maxL = 0;
             for (int ci = 0; ci < comps.Length; ci++) { int l = 0; foreach (int i in comps[ci]) foreach (int c in graph.Callees(i)) if (compOf[c] != ci) l = Math.Max(l, lvl[compOf[c]] + 1); lvl[ci] = l; maxL = Math.Max(maxL, l); }
             var width = new int[maxL + 1]; foreach (int l in lvl) width[l]++;
+            _pLvl = lvl; _pMaxL = maxL;
             int big = 0; foreach (var c in comps) big = Math.Max(big, c.Length);
             Console.Error.WriteLine($"probe owners: {n} methods, {comps.Length} components (largest {big}), {maxL + 1} levels; widths {string.Join(",", width.Take(40))}");
         }
         var levelClock = System.Diagnostics.Stopwatch.StartNew();
+        _pCompTicks = new long[comps.Length];
         for (; ; )
         {
             iterations++;
@@ -611,6 +622,8 @@ public sealed partial class OwnerFacts
             {
                 var comp = comps[ci];
                 if (dirty != null && !AnyDirty(comp, dirty)) continue;
+                long pt0 = System.Diagnostics.Stopwatch.GetTimestamp(); int pk0 = S.Keys.Count;
+                try {
                 foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; }
                 RankCallees(comp, graph, inComp, ci + 1, rank);
                 // (a component's members to their fixed point, a worklist: a member runs again only when the summary of a
@@ -641,7 +654,9 @@ public sealed partial class OwnerFacts
                     if (graph.SelfLoop(i) && runs[i] <= 24 && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
                     foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && runs[c] <= 24 && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
                 }
+                } finally { _pCompTicks[ci] = System.Diagnostics.Stopwatch.GetTimestamp() - pt0; if (S.Keys.Count > pk0) _pCompKeys++; }
             }
+            ProbeLevels(comps, iterations);
             Console.Error.WriteLine($"probe owners: pass {iterations} comps {levelClock.ElapsedMilliseconds} ms, keys {keys0} -> {S.Keys.Count}, field keys {fk0} -> {_fieldKeys.Count}, unions {un0} -> {Unions.Count}");
             levelClock.Restart();
             SolveParamProv(methods);
@@ -672,6 +687,19 @@ public sealed partial class OwnerFacts
         _flows.Clear();
         _flows.TrimExcess();
         if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
+    }
+
+    // PROBE (ME-R4.3): per component time; per level sum and max: the critical path a by-level pool run would have
+    int[] _pLvl = []; int _pMaxL; long[] _pCompTicks = []; int _pCompKeys;
+    void ProbeLevels(int[][] comps, int pass)
+    {
+        double f = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        var sum = new long[_pMaxL + 1]; var max = new long[_pMaxL + 1]; long all = 0; int big = -1;
+        for (int ci = 0; ci < comps.Length; ci++) { long t = _pCompTicks[ci]; int l = _pLvl[ci]; sum[l] += t; if (t > max[l]) max[l] = t; all += t; if (big < 0 || t > _pCompTicks[big]) big = ci; }
+        long crit = 0; foreach (long x in max) crit += x;
+        var top = Enumerable.Range(0, _pMaxL + 1).OrderByDescending(l => max[l]).Take(8).Select(l => $"L{l}:max {max[l] * f:F0}/sum {sum[l] * f:F0}");
+        Console.Error.WriteLine($"probe owners: pass {pass} components sum {all * f:F0} ms, critical path {crit * f:F0} ms, largest comp {(big >= 0 ? _pCompTicks[big] * f : 0):F0} ms ({(big >= 0 ? comps[big].Length : 0)} members, level {(big >= 0 ? _pLvl[big] : -1)}), comps interning keys {_pCompKeys}; {string.Join(" ", top)}");
+        Array.Clear(_pCompTicks); _pCompKeys = 0;
     }
 
     /// <summary>The members of a component in the order a depth-first walk over its calls finishes them (callees before their
