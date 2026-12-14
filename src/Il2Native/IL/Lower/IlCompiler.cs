@@ -1605,18 +1605,31 @@ public sealed partial class IlCompiler
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_TYPE_IDS") is { Length: > 0 } idsFile)
             System.IO.File.WriteAllLines(idsFile, _types.Select((t, i) => $"{_finalIds[i]}\t{t}").OrderBy(l => int.Parse(l.AsSpan(0, l.IndexOf('\t')))));
 
-        // dispatch stubs: a switch on the receiver's type id over the constructed types
-        foreach (var (slot, f) in _stubs)
+        // (what the stubs, the guards' last cases and the type tests read of the final constructed list: each one's types and
+        // implementations, on every core (the dispatch index complete, read only; Implementation's memo is concurrent), in the
+        // list's order as RelatedConstructed gives them; the functions are then written here, one after the other, as before)
+        int constructedFinal = _constructedOrder.Count;
+        var stubList = _stubs.ToList();
+        var stubCandidates = new List<(TypeDesc type, MethodDesc impl)>[stubList.Count];
+        Late(stubList.Count, k =>
         {
+            var slot = stubList[k].Key;
+            var l = new List<(TypeDesc type, MethodDesc impl)>();
+            foreach (var x in ConstructedCasting(slot.OwningType))
+                if (Implementation(x, slot) is { } ximpl) l.Add((x, ximpl));
+            stubCandidates[k] = l;
+        });
+        // dispatch stubs: a switch on the receiver's type id over the constructed types
+        for (int sk = 0; sk < stubList.Count; sk++)
+        {
+            var (slot, f) = stubList[sk];
             var e = new LowBuilder(f);
             int tid = e.AddLocal(VK.I32);
             e.Get(0); e.Call(Rt.NonNull); e.Load(LOp.I32Load, 4); e.Set(tid);
             // (one case per implementation, in the implementations' order: a br_table on the id when the chain would be long, IdSwitch.cs;
             // the DispatchCasesHook may give the cases instead: identical implementations merged, universal adapters)
-            var candidates = new List<(TypeDesc type, MethodDesc impl)>();
             // (loops, the LINQ budget: LinqChecks)
-            foreach (var x in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count))
-                if (Implementation(x, slot) is { } ximpl) candidates.Add((x, ximpl));
+            var candidates = stubCandidates[sk];
             foreach (var p in TemplateDispatch(slot))
                 if (p.MethodArgs == null && Implementation(p.Template, p.Slot) is { } timpl) candidates.Add((p.Template, timpl));
             IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>? hooked = null;
@@ -1692,12 +1705,19 @@ public sealed partial class IlCompiler
             e.Unreachable();
         }
         // the guarded devirtualizations' last cases (GuardFallback)
-        foreach (var (f, slot, tested) in _guardFallbacks.Values)
+        var guardList = _guardFallbacks.Values.ToList();
+        var guardReachable = new bool[guardList.Count];
+        Late(guardList.Count, k =>
         {
+            var (_, slot, tested) = guardList[k];
+            foreach (var x in ConstructedCasting(slot.OwningType))
+                if (!tested.Contains(x) && Implementation(x, slot) != null) { guardReachable[k] = true; break; }
+        });
+        for (int gk = 0; gk < guardList.Count; gk++)
+        {
+            var (f, slot, tested) = guardList[gk];
             var e = new LowBuilder(f);
-            bool reachable = false;
-            foreach (var x in RelatedConstructed(slot.OwningType, 0, _constructedOrder.Count))
-                if (!tested.Contains(x) && Implementation(x, slot) != null) { reachable = true; break; }
+            bool reachable = guardReachable[gk];
             if (reachable) { for (int i = 0; i < f.Sig.Params.Length; i++) e.Get(i); e.Call(DispatchFor(slot)); }
             else { e.Get(0); e.Call(Rt.NonNull); e.Drop(); e.Unreachable(); }
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Sig.Params)}] results [{string.Join(",", f.Sig.Results)}] body {f.Body?.ValueCount} reachable {reachable}");
@@ -1719,12 +1739,20 @@ public sealed partial class IlCompiler
         var typeTests = new List<(TypeDesc, LowFunction, bool)>();
         foreach (var p in _isinst) typeTests.Add((p.Key, p.Value, false));
         foreach (var p in _unboxTest) typeTests.Add((p.Key, p.Value, true));
-        foreach (var (t, f, unbox) in typeTests)
+        var testIds = new List<int>[typeTests.Count];
+        Late(typeTests.Count, k =>
         {
-            var e = new LowBuilder(f);
+            var (t, _, unbox) = typeTests[k];
             var ids = new List<int>();
             if (unbox) { foreach (var x in _constructedOrder) if (x.IsValueType && UnboxableKind(x) == UnboxableKind(t)) ids.Add(Final(x)); }
-            else foreach (var x in RelatedConstructed(t, 0, _constructedOrder.Count)) if (x.CanCastTo(t)) ids.Add(Final(x));
+            else foreach (var x in ConstructedCasting(t)) if (x.CanCastTo(t)) ids.Add(Final(x));
+            testIds[k] = ids;
+        });
+        for (int tk = 0; tk < typeTests.Count; tk++)
+        {
+            var (t, f, unbox) = typeTests[tk];
+            var e = new LowBuilder(f);
+            var ids = testIds[tk];
             e.Get(0); e.Op(LOp.I32Eqz); e.If(); e.I32(0); e.Return(); e.End();
             // (the objects of a canonical template are the instance they hold the id of: the test is DynTypes.IsInstance's, the template's own test aside)
             if (!unbox && (CanonTemplates.Count > 0 || _canonArrayType != null))
@@ -1761,6 +1789,8 @@ public sealed partial class IlCompiler
             EmitIdTest(e, tid, ids);
             e.If(VK.I32); e.Get(0); e.Else(); e.I32(0); e.End();
         }
+        // (the lists read above on every core were final: no stub, guard or test made a type)
+        if (_constructedOrder.Count != constructedFinal) throw new InvalidOperationException($"late generation: {_constructedOrder.Count - constructedFinal} types constructed while the stubs and type tests were written");
         EmitDynamicCasts(Final);
         EmitDynamicStoreCheck(Final);
         // destroy: each constructed type's references released, then its memory freed, inside the depth queue's
@@ -1905,6 +1935,23 @@ public sealed partial class IlCompiler
     }
 
     string?[] _typeNamesByFinal = [];
+
+    /// <summary>GenerateLate's reads of the final constructed list, item(0..count-1) on every core (each item writes only its own
+    /// slot of a result array). The dispatch trace (IL2NATIVE_IL_DISPATCH) keeps one thread, so that its lines stay in order.</summary>
+    void Late(int count, Action<int> item)
+    {
+        _dispatchIndex ??= new DispatchIndex(_dispatchDefs);
+        _dispatchIndex.Complete(_constructedOrder);
+        if (s_dispatchTrace) { for (int i = 0; i < count; i++) item(i); return; }
+        Work.Each(count, item, per: 4);
+    }
+
+    /// <summary>RelatedConstructed(owner, 0, the whole list) once the list is final and indexed in full (Late): the same types in the
+    /// same order (DispatchIndex.CastsAmong), read without writing the index, so that any number of threads may ask.</summary>
+    IEnumerable<TypeDesc> ConstructedCasting(TypeDesc owner)
+    {
+        foreach (int i in _dispatchIndex!.CastsAmong(_constructedOrder, owner)) yield return _constructedOrder[i];
+    }
 
     /// <summary>tid is one of the ids: ranges of consecutive ids, each one unsigned comparison.</summary>
     static void EmitIdTest(LowBuilder e, int tid, IEnumerable<int> idsIn)
