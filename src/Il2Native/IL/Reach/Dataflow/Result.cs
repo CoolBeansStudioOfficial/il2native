@@ -66,7 +66,8 @@ public sealed class Result : IFactView
     /// <summary>A node's id (its first-mark order), or -1.</summary>
     public int IdOf(DepNode n) => _e.IdOf(n);
 
-    /// <summary>The reads the node's last processing made, in order, with their answers.</summary>
+    /// <summary>The reads the node's last processing made, in order, with their answers (none when the engine kept no reads:
+    /// EngineOptions.KeepReads off and no check).</summary>
     public IReadOnlyList<FactRead> Reads(DepNode n) => _e.ReadsOf(n);
 
     /// <summary>The summary the last import of the method made, or null: not imported.</summary>

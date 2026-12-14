@@ -681,7 +681,8 @@ public sealed partial class IlCompiler
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
         var src = new MethodSource(h, roots);
-        var o = new EngineOptions { Check = DataflowCheck is "1" or "log" or "trap" };
+        // (the nodes' reads are kept only for IL2NATIVE_DATAFLOW_READS, which prints them after lowering: EngineOptions.KeepReads)
+        var o = new EngineOptions { Check = DataflowCheck is "1" or "log" or "trap", KeepReads = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_READS") is { Length: > 0 } };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
         if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
         src.Facets.Add(new ShapeFacet(x));

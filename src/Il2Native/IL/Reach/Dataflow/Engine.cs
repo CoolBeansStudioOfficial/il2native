@@ -49,6 +49,11 @@ public sealed class EngineOptions
     /// <summary>(tests) Each batch's nodes run their sources in reverse order: what an executor's order may be. The result
     /// must not change (the sink calls are replayed in id order whatever the order they were made in).</summary>
     public bool ReverseOrder;
+    /// <summary>Each node's reads of its last processing are kept, in order (Result.Reads, IL2NATIVE_DATAFLOW_READS); the check keeps them
+    /// whatever this says. Off (the compile's engine, Lower/Dependencies.cs): no read outlives the batch's merge, and a processing's
+    /// read that repeats one it made before (the same cell, question and answer: Ctx.AddRead) is not logged again, since its
+    /// registration would add nothing (ME-R4.8).</summary>
+    public bool KeepReads = true;
     /// <summary>Called with each node as it is marked; it may throw to stop the run (Lower/Threads.cs: the single-threaded build
     /// stops at Threads.SpawnCore).</summary>
     public Action<DepNode>? OnMarked;
@@ -86,6 +91,8 @@ public sealed class Engine
 {
     readonly IReadOnlyList<IDependencySource> _sources;
     readonly EngineOptions _o;
+    /// <summary>The nodes' reads are kept past the merge (EngineOptions.KeepReads, or the check, which reads them).</summary>
+    readonly bool _keepReads;
 
     // the graph: interned nodes with ids in first-mark order, the edges with their reasons
     readonly Dictionary<DepNode, int> _ids = new();
@@ -149,6 +156,7 @@ public sealed class Engine
         _sources = sources;
         _o = options ?? new EngineOptions();
         if (_o.Check) { _depsOf = new(); _contribOf = new(); }
+        _keepReads = _o.KeepReads || _o.Check;
         // (shards only with workers: the merge's shards run on them; one thread keeps one table)
         _shards = WorkerCount > 1 ? 32 : 1;
         _shift = _shards == 1 ? 32 : 32 - System.Numerics.BitOperations.Log2((uint)_shards);
@@ -388,6 +396,7 @@ public sealed class Engine
     void RegisterNode(int id, Ctx ctx)
     {
         _readCells[id] = (ctx.Cells!, ctx.CellShards);
+        if (!_keepReads) return;
         if (_depsOf != null && _readsOf.TryGetValue(id, out var before)) _prevReadsOf[id] = before;
         _readsOf[id] = ctx.ReadArray();
     }
@@ -980,7 +989,18 @@ public sealed class Engine
         public int RN, ON, VN;
         public int Batch = -1;
         public bool Busy;
+        /// <summary>The reads of the processing logging now, for Ctx.AddRead's repeats (KeepReads off): an open-addressed table of
+        /// indices into R, an entry live when its stamp is the processing's (Gen), so a new processing starts with none and nothing
+        /// is cleared.</summary>
+        public int[] DIdx = [], DGen = [];
+        public int Gen, DCount;
         public Log(int reads, int ops, int vals) { R = new Read[reads]; O = new Op[ops]; V = new Val[vals]; }
+        /// <summary>A processing starts logging: no read of its own yet.</summary>
+        public void StartProcessing()
+        {
+            if (Gen == int.MaxValue) { Array.Clear(DGen); Gen = 0; }
+            Gen++; DCount = 0;
+        }
         /// <summary>A new batch: the used part cleared (nothing from the batch before stays reachable) and the log empty.</summary>
         public void Reset(int batch)
         {
@@ -1032,6 +1052,7 @@ public sealed class Engine
             }
             else _log = new Log(16, 8, 4);
             _r0 = _log.RN; _o0 = _log.ON; _v0 = _log.VN;
+            _log.StartProcessing();
         }
 
         /// <summary>The processing is over: its sink calls and values kept as ranges of the log, its reads as an exact copy (kept past
@@ -1040,8 +1061,10 @@ public sealed class Engine
         {
             var log = _log!;
             _readLen = log.RN - _r0; _opLen = log.ON - _o0;
-            // (a node's reads outlive the run: the result's Reads, the check's ReadChanged and Folded)
-            _reads = log.R.AsSpan(_r0, _readLen).ToArray(); _readOff = 0;
+            // (kept, a node's reads outlive the run: the result's Reads, the check's ReadChanged and Folded; else they are read in place
+            // as a range of the log until the merge registers them, as the operations are)
+            if (e._keepReads) { _reads = log.R.AsSpan(_r0, _readLen).ToArray(); _readOff = 0; }
+            else { _reads = log.R; _readOff = _r0; }
             _ops = log.O; _opOff = _o0;
             _vals = log.V; _valOff = _v0;
             if (_shared) log.Busy = false;
@@ -1054,8 +1077,56 @@ public sealed class Engine
         void AddRead(in Read r)
         {
             var l = _log!;
+            if (!e._keepReads && Repeat(l, r)) return;
             if (l.RN == l.R.Length) Array.Resize(ref l.R, l.R.Length * 2);
             l.R[l.RN++] = r;
+        }
+
+        /// <summary>KeepReads off: the read repeats one this processing logged (the same cell and kind and answer; an Ask's same hint, and
+        /// its same question unless the hint names a key), so registering it would add nothing: a plain read puts the node in the cell's
+        /// reader set again (a set); a question's answer that the set's growth cannot change registers nothing either time; a no to
+        /// Contains(key) puts the node under (cell, key) again, which wakes it once, and Changed takes the key's list whole; another
+        /// question puts (question, answer) in the node's list for the cell again, and the copy, the same function of the same set,
+        /// differs from its answer exactly when the first does. The read's first logging stays where it was, so the node's cells keep
+        /// their order. Otherwise it is noted here, and the caller logs it at R[RN].</summary>
+        bool Repeat(Log l, in Read r)
+        {
+            if (l.DCount * 2 >= l.DIdx.Length) Grow(l);
+            int mask = l.DIdx.Length - 1;
+            int i = Hash(r) & mask;
+            for (; l.DGen[i] == l.Gen; i = (i + 1) & mask)
+                if (Same(l.R[l.DIdx[i]], r)) return true;
+            l.DGen[i] = l.Gen; l.DIdx[i] = l.RN; l.DCount++;
+            return false;
+        }
+
+        static int Hash(in Read r) => r.Cell.GetHashCode() * 31 + (int)r.Kind;
+
+        static void Grow(Log l)
+        {
+            var oldIdx = l.DIdx; var oldGen = l.DGen;
+            int n = Math.Max(64, oldIdx.Length * 2);
+            l.DIdx = new int[n]; l.DGen = new int[n];
+            int mask = n - 1;
+            for (int j = 0; j < oldIdx.Length; j++)
+            {
+                if (oldGen[j] != l.Gen) continue;
+                int i = Hash(l.R[oldIdx[j]]) & mask;
+                while (l.DGen[i] == l.Gen) i = (i + 1) & mask;
+                l.DGen[i] = l.Gen; l.DIdx[i] = oldIdx[j];
+            }
+        }
+
+        static bool Same(in Read a, in Read b)
+        {
+            if (a.Kind != b.Kind || !a.Cell.Equals(b.Cell)) return false;
+            return a.Kind switch
+            {
+                ReadKind.Value => a.Value.Equals(b.Value),
+                ReadKind.Set => a.Count == b.Count,
+                ReadKind.Ask => Equals(a.Hint, b.Hint) && (a.Hint?.Key != null || ReferenceEquals(a.Question, b.Question)) && Equals(a.Boxed, b.Boxed),
+                _ => Equals(a.Boxed, b.Boxed),
+            };
         }
         void AddOp(in Op o)
         {
