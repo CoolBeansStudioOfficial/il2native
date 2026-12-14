@@ -417,6 +417,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         SlotImpls(slot, st.Impls, facts, sink, use);
     }
 
+    /// <summary>A slot implementation's reason, "implementation on " and the type, made once per type.</summary>
+    readonly ConcurrentDictionary<TypeDesc, string> _implOn = new();
+    static readonly Func<TypeDesc, string> s_implOn = static t => "implementation on " + t;
     static readonly bool s_noNarrowSlots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_NARROW_SLOTS") == "1";
 
     void SlotImpls(MethodDesc slot, List<(TypeDesc Type, MethodDesc Impl)> impls, IFactView facts, IDepSink sink, bool use)
@@ -425,7 +428,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         {
             // (a slot set: the implementations as facts only, nothing calls them through it)
             if (!use) { sink.Add(new Cell('i', slot), impl); continue; }
-            sink.Static(new MethodNode(impl), "implementation on " + t);
+            sink.Static(new MethodNode(impl), _implOn.GetOrAdd(t, s_implOn));
             sink.Add(new Cell('i', slot), impl);
             // (the calls' arguments while every dispatch of the slot is a call the imports saw: DispatchFacts, values')
             if (DispatchFacts.Arguments(slot, impl, t, facts, sink)) sink.Contribute(new Cell('u', impl), Val.Bottom);

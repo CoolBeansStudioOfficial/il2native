@@ -281,16 +281,32 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         return r;
     }
 
-    /// <summary>The types by name, a stable sort: equal names keep the set's order, as OrderBy keeps them.</summary>
-    static List<TypeDesc> ByName(IEnumerable<TypeDesc> types)
+    /// <summary>The types by name, a stable sort: equal names keep the set's order, as OrderBy keeps them. A type's name is made once
+    /// (_names; ToString of a type is a function of the type), the sort's keys in the thread's array (cleared after).</summary>
+    List<TypeDesc> ByName(ICollection<TypeDesc> types)
     {
-        var keyed = new List<(string Name, int Pos, TypeDesc T)>();
-        foreach (var t in types) keyed.Add((t.ToString()!, keyed.Count, t));
-        keyed.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name) is var c && c != 0 ? c : a.Pos.CompareTo(b.Pos));
-        var l = new List<TypeDesc>(keyed.Count);
-        foreach (var k in keyed) l.Add(k.T);
+        int n = types.Count;
+        if (n == 0) return [];
+        if (n == 1) { foreach (var t in types) return [t]; }
+        var keyed = t_keyed is { } kk && kk.Length >= n ? kk : new (string Name, int Pos, TypeDesc T)[Math.Max(n, 64)];
+        t_keyed = null;
+        int i = 0;
+        foreach (var t in types) { keyed[i] = (_names.GetOrAdd(t, s_typeName), i, t); i++; }
+        Array.Sort(keyed, 0, i, s_byName);
+        var l = new List<TypeDesc>(i);
+        for (int k = 0; k < i; k++) l.Add(keyed[k].T);
+        Array.Clear(keyed, 0, i);
+        t_keyed = keyed;
         return l;
     }
+    readonly ConcurrentDictionary<TypeDesc, string> _names = new();
+    /// <summary>An annotated place's reason, "annotated " and its owner, made once per owner.</summary>
+    readonly ConcurrentDictionary<object, string> _annotated = new();
+    static readonly Func<object, string> s_annotated = static o => "annotated " + o;
+    static readonly Func<TypeDesc, string> s_typeName = static t => t.ToString()!;
+    [ThreadStatic] static (string Name, int Pos, TypeDesc T)[]? t_keyed;
+    static readonly IComparer<(string Name, int Pos, TypeDesc T)> s_byName = Comparer<(string Name, int Pos, TypeDesc T)>.Create(
+        static (a, b) => string.CompareOrdinal(a.Name, b.Name) is var c && c != 0 ? c : a.Pos.CompareTo(b.Pos));
 
     /// <summary>The trace's text of a make's arguments.</summary>
     string ArgsText(FlowExpr[] args, IFactView f)
@@ -315,7 +331,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
         return null;
     }
 
-    static IEnumerable<TypeDesc[]> Combos(List<TypeValue> args)
+    IEnumerable<TypeDesc[]> Combos(List<TypeValue> args)
     {
         var sets = new List<TypeDesc[]>(args.Count);
         foreach (var a in args)
@@ -376,8 +392,9 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
                 if (mask == 0) continue;
                 // (an annotated place: the types it can hold keep what it says; an argument that cannot be followed into it, the
                 // members of the types the program constructs, as the rounds do)
+                var annotated = _annotated.GetOrAdd(dst.Owner, s_annotated);
                 foreach (var x in f.Set(cell))
-                    if (x is TypeDesc t) Dam(t, mask, "annotated " + dst.Owner, sink);
+                    if (x is TypeDesc t) Dam(t, mask, annotated, sink);
                 if (v.Unknown && !(caller.OwningType is MetadataType cm && cm.Module == cm.Context.SystemModule))
                 {
                     Warn($"{caller}: an argument for {dst.Owner} cannot be followed, and it is annotated for reflection; the members of the types the program constructs are kept");

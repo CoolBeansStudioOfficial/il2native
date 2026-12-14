@@ -799,7 +799,16 @@ public sealed partial class IlCompiler
 
     /// <summary>The implementation of a slot on objects of this exact type (also the static constructor interpreter's
     /// virtual calls, Preinit/Interp.cs: it must not hold a round's compiler).</summary>
+    /// <summary>A function of the type and the slot over the type system (memoized per context: the engine asks again on every
+    /// processing of a slot use).</summary>
     internal static MethodDesc? ImplementationOn(IlContext _ctx, TypeDesc x, MethodDesc slot)
+    {
+        var memo = _ctx.Implementations;
+        if (memo.TryGetValue((x, slot), out var r)) return r;
+        return memo.GetOrAdd((x, slot), ImplementationOnCore(_ctx, x, slot));
+    }
+
+    static MethodDesc? ImplementationOnCore(IlContext _ctx, TypeDesc x, MethodDesc slot)
     {
         if (slot.HasInstantiation && !slot.IsGenericMethodDefinition)
         {

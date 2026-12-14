@@ -33,6 +33,9 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// not depend on a round's facts, so every round reads them.</summary>
     public object? PreinitState;
 
+    /// <summary>IlCompiler.ImplementationOn's answers, by (type, slot).</summary>
+    internal readonly System.Collections.Concurrent.ConcurrentDictionary<(TypeDesc, MethodDesc), MethodDesc?> Implementations = new();
+
     /// <summary>A context for the compiler's default back end's target (IlCompiler.DefaultBackEnd): the middle end names no
     /// target of its own (SPEC 2).</summary>
     public IlContext() : this(Il2Native.IL.Lower.IlCompiler.DefaultBackEnd ?? throw new InvalidOperationException("no back end: set IlCompiler.DefaultBackEnd, or give the context the target's")) { }
