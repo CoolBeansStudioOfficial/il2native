@@ -429,6 +429,105 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    GB, peak 2,776 -> 2,568 MB, GCs 60/28/13 -> 58/28/13, pauses 1,077 -> 1,021 ms; the engine's marks 14.0 -> 12.3 s CPU,
    2.50 -> 1.85 GB; f179 1,129 -> 1,136 (allocated 1.64 -> 1.63 GB); hello 191 -> 190. f449 at 1 / 4 / 8 / 16 workers
    (medians of 3): 23,823 -> 23,089, 11,692 -> 11,459, 10,310 -> 9,650, 9,875 -> 9,332.
+
+   **Built (ME-R4.9): the walks of a body counted, and the low passes' repeated walks cut.** Measured with a probe on a local
+   branch (never landed): every enumeration of a body's block list (the low `Body.Blocks` and the flat `FBody.Blocks`) counted as
+   a walk, exclusive thread time and allocation per nested scope (each pass, each helper: dominators, loops, use counts, remove
+   dead, simplify, call scan; every method of the module passes), JIT CLI, f449, 16 workers. Thread times there include GC pauses
+   and the probe's own cost, so the table ranks by walks and calls; CPU is from the timings below.
+
+   *Inventory, before (732947f8).* Plan + lowering, on the flat IR, 17,991 jobs: Plan.Build runs 37,843 times (each job's
+   build, 6,783 canonical re-runs after an inline step, 1,319 replans, and 11,750 plans outside the jobs for the inliner's
+   planned callees), about 36 walks each: borrows 7 (260,918), slot takes 6 (221,734), kinds 5 (202,458), ownership 5 (192,848),
+   result 3 (117,699), init stores 2, liveness 2, moves 2, then one each for find bases, arm counts, conventions, immortal
+   instances, insert, insert takes, insert reloads, strip, variants; the inline steps 90,713, redundant loads 19,180, guarded
+   devirtualization 2 and if conversion 2 per job; lowering 8 per job (gc regions + unwind free 3.8, rd lookups 2, bounds facts,
+   the constructor). In all about 1.91 M walks, 106 per job (1.43 M inside the jobs, 0.48 M in the outside plans). Low passes
+   (19,801-20,563 live functions): 2,266,076 walks, 110 per live function, by step: forwarders + merge 459,433 (of them
+   ResolveForwards 283,749: every body with a body, dead ones too, six times; BodyKey 185,217 over 61,739 keys; call scans
+   72,510), share constants 258,272 (key 87,566 over 43,783 keys, loop calls' loops 38,515, the plans' node order 31,967), the
+   checks group 265,255 (null checks twice 52,186, init checks twice 41,122, const branches' const locals, fold and remove dead
+   about 80,000, small blocks 20,561), inline again 149,960, count pairs 132,031 and again 136,267 (each: borrows 2 walks,
+   pairs, transfers, zero releases, use counts, remove dead), inline 123,131, frame slots 116,816 and again 81,409, fresh 112,133
+   (LocalOf 3.7 walks a call), no return 76,118, null checks expanded 63,680, dead functions 45,536, the rest under 42,000 each.
+   The helpers, all steps: dominators 114,985 computations (5.6 per live function; Loops makes its own each time), loops 98,246,
+   use counts 127,390, remove dead 27,046 calls (120,226 walks: its rounds), call scans 134,182 (6.5 per function: TouchAll after
+   every per-function group let every scan go), simplify 45,419, const locals 30,383. Back end, 17,026 functions translated:
+   verification 7 walks + dominators each (on always: IlCompiler sets ValidateAlways), the structuring 7.8 walks each, then five
+   per-function passes over the WASM instruction lists (peephole, locals, cold exits, final tidy, locals final) and the encoding;
+   by thread time the structuring and the locals lead (about 3.9 and 1.5 s).
+
+   *What was cut (all byte-identical: 156 closed modules equal to bytes-r41, also under IL2NATIVE_VALIDATE).* (1) The scan of a
+   body (LowCallScan, let go by Graph.Touch whenever a pass changes the body in place; already what MayThrow, CallCounts, frame
+   slots and no return relied on) is used as the body's mark of being unchanged: facts made of the body while its scan is the
+   function's are kept on the scan and die with it (Graph.Current, ScanOf). ResolveForwards walks only bodies whose scan names a
+   forwarder (283,749 -> 6,936); Graph.LoopCalls keeps its answer on the scan and needs no walk for a body that calls nothing;
+   MergeIdenticalBodies keeps each body's key hash and numbers on the scan with one table of symbols per module, so the second
+   merge rehashes only what changed (the merge again step 117,784 -> 12,137). The argument for sameness: each kept fact is a
+   function of the body alone (and of inputs that are part of its validity check: the frame flag and name, the table), and is
+   read only while the body is unchanged. (2) The per-function groups touch only the bodies their passes say they changed (they
+   returned it already) instead of TouchAll, so scans and kept facts live through them (call scans 134,182 -> 94,736); and a
+   pass is not run again on a body it last ran on to no effect: init checks again when init checks and null checks changed
+   nothing, null checks again when null checks, init checks again and small blocks changed nothing, count pairs again when loop
+   loads and static loads changed nothing in a body count pairs left alone with no Touch since (LowFunction.Edits, bumped by
+   Touch). Count pairs runs 41,122 -> 22,872 times, null checks 41,122 -> 23,234, init checks 41,122 -> 21,606. Each pass is a
+   function of its body and of state the group does not change, so it would make no change again. NullChecks.ExpandAll and
+   FloatStores now let go the scans of what they change: a later TouchAll had covered them, and with it gone the validation below
+   found the stale scans at once (rt.elem_addr, DynLayout.Make: a call the expansion added). (3) The inliner keeps a callee's
+   size, leaf test and cleaned measures on its scan (Size 49,410 -> 33,854 walks) and looks for call sites only in bodies whose
+   scan names a callee of the round (inline again 149,960 -> 56,082). Staleness cannot pass silently: under IL2NATIVE_VALIDATE
+   (an existing switch) every step checks each kept scan and fact against its body (Graph.CheckKept: the scan, loop calls, merge
+   key and numbers, inliner measures), a skipped pass is run anyway and a change is a problem, and a group's body its passes
+   said they left alone must print the same; the closed set and f10, f179, f449, f501 and hello compile with no problem so.
+
+   *After (34b16151, same probe):* low passes 2,266,076 -> 1,615,499 walks (110 -> 79 per live function): forwarders + merge
+   459,433 -> 266,245, inline again 149,960 -> 56,082, merge again 117,784 -> 12,137, share constants 258,272 -> 241,167, frame
+   slots again 81,409 -> 48,060, loop loads + count pairs again 136,267 -> 35,792, the checks group 265,255 -> 223,968, null checks
+   expanded 63,680 -> 40,517, no return 76,118 -> 50,088; dominators 114,985 -> 95,775, loops 98,246 -> 79,036, use counts
+   127,390 -> 105,519. Plan + lowering and the back end are unchanged (not cut in this slice). Timings (34b16151 vs 732947f8,
+   AOT CLI, alternating, medians of 10): f449 9,523 -> 9,343 ms wall, CPU 50.9 -> 49.4 s, allocated 12.29 -> 12.08 GB, peak
+   2,564 -> 2,571 MB, GCs 58/28/13 -> 57/27/13, pauses 1,011 -> 1,007 ms; the low passes' CPU 11.98 -> 9.54 s (by the phase
+   tool, medians of 5: wall 1,973 -> 1,783 ms, CPU 12.5 -> 10.0 s of which on the GC's threads 3.2 -> 2.6 s, allocated 2,294 ->
+   2,088 MB; the whole compile's GC-thread CPU 14.0 -> 14.2 s, mutator CPU 37.2 -> 34.6 s); f179 1,115 -> 1,139 (within its
+   noise; low passes' CPU 1,173 -> 689 ms, allocated 1.62 -> 1.59 GB); hello 190 -> 192. f449 at 1 / 4 / 8 / 16 workers (medians
+   of 3): 24,066 -> 22,461, 11,808 -> 11,672, 10,060 -> 9,701, 9,469 -> 9,307.
+
+   *Design: the low passes at about ten walks a body, in order (the cost of each item measured above).*
+   1. A flat low IR like FBody (node and block arrays, ids dense) whose mutation API bumps a shape version and a value version
+      itself. Today's mark of being unchanged is a contract (every pass must Touch what it changed); the validation found two
+      places that broke it as soon as a later TouchAll stopped hiding them. With the versions bumped by the edits themselves
+      every kept fact below is exact by construction, and the validation becomes a debug assertion.
+   2. Analyses cached per version on the body: dominators (95,775 computations now), loops (79,036), use counts (105,519),
+      the scan (94,736). Loops reuses the body's dominators; RemoveDead's rounds count uses once and decrement (120,226 walks
+      in 25,368 calls today). Expected: these five go from about 22 walks a body to about 3.
+   3. One body key per version, written once and read by both merges and both share-constants runs: the share key is the merge
+      key with the i32 constants and callees as marked holes, so both are one canonical numbering (today 147,075 + 87,566 walks
+      and 1.1-2.9 s of thread time for the share key's per-value delegate calls).
+   4. Fuse the checks group into two walks in dominator order: one forward "available facts" walk carrying null facts, init
+      checks and same base loads (each a must-analysis over dominating paths; their mutual order today is init, null, init,
+      small blocks, null, so the fused result must be shown equal or better by the numbers gate: it may change bytes), and one
+      local peephole walk (const fold, count constants, if conversion, small blocks). Today 224,000 + 21,000 + 41,000 walks.
+   5. Count pairs as one walk plus its dataflow: pairs, transfers and borrows are block-local scans that can share one walk
+      (each sees the previous one's result, so the fused order gives the same result only if each rewrite stays within its block
+      and reads nothing the later ones of another block change: to be shown per rewrite, not assumed), zero releases is the one
+      dataflow. Today 5-6 walks per run.
+   6. Inliner rounds: the decisions already read kept measures; the rewrite needs the call graph only (kept scans). Fold the
+      ConstLocals/fold/tidy after a round into the rewrite of the bodies that changed. Frame slots' ScanFrame and Fresh's LocalOf
+      kept per version (Fresh walks 3.7 times a call today).
+   7. What stays separate and why: the whole-module steps that read other bodies as left by the step (frame slots by levels,
+      the inliner by levels, no return's rounds) keep their schedule; each is one walk of a body per round on top of the kept
+      analyses. Merge and share constants stay whole-module (they decide over all keys). Target: dead functions 0 (scan kept),
+      forwarders + merge 1, inline rounds 2-3, share 1, frame slots 1-2, fresh 1, count pairs 2, checks 2, the rest 1 each:
+      about 12-14, then about 10 once the flat low IR lets the back end's structuring read the passes' last analyses.
+   Plan + lowering, next: Plan.Build's 36 walks are a fixed sequence of analyses over one body; ownership, kinds, borrows and
+   slot takes each walk 5-7 times because each re-derives the value-to-variable maps and the block order. Kept per version on
+   the FBody (it has the versions already), and the canonical re-run after an inline step (6,783 builds, a third of the plan's
+   borrows) planning only the blocks the inline step touched, the plan would be about 15 walks a build.
+   Byte-changing wins noted earlier and skipped for identity, now worth doing under the owner's rule (no regression, size not
+   larger, deterministic): late generation by structural key (destroy switch, stubs, about 0.85 s serial), the owners' solve on
+   the pool by call-graph level with the cap's order made level-local (0.59 s serial), frame slots' recursion run as groups on the
+   pool (0.27-0.34 s serial), type sets with variable ids in a fixed order (0.5 s serial), and item 4 above.
+   Not done in this slice (time box): items 1-7; any change to plan + lowering or the back end; no byte-changing change was made.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
