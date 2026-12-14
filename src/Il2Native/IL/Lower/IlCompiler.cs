@@ -1652,7 +1652,9 @@ public sealed partial class IlCompiler
             stubsAll.Add((slot, candidates));
         }
         var hookedAll = new IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>?[stubList.Count];
+        long q0 = System.Diagnostics.Stopwatch.GetTimestamp();
         DispatchCasesAllHook(stubsAll, hookedAll);
+        s_pq[0] += System.Diagnostics.Stopwatch.GetTimestamp() - q0;
         // dispatch stubs: a switch on the receiver's type id over the constructed types
         for (int sk = 0; sk < stubList.Count; sk++)
         {
@@ -1706,7 +1708,9 @@ public sealed partial class IlCompiler
                     e.Return();
                 }));
             }
+            q0 = System.Diagnostics.Stopwatch.GetTimestamp();
             EmitIdSwitch(e, tid, cases, s_idSwitchTrace ? "dispatch " + slot : null);
+            s_pq[1] += System.Diagnostics.Stopwatch.GetTimestamp() - q0;
             // (a generic virtual method on a template's object: the canonical instantiation, told the arguments by the context record before the call)
             foreach (var (tmpl, cslot, margs) in TemplateDispatch(slot))
             {
@@ -1737,7 +1741,7 @@ public sealed partial class IlCompiler
             e.Unreachable();
         }
         PhaseLog.Mark("late: dispatch stubs");
-        Il2Native.IL.Ir.GcProbe.T("late stubs");
+        Il2Native.IL.Ir.GcProbe.T("late stubs hook " + s_pq[0] * 1000 / System.Diagnostics.Stopwatch.Frequency + " idswitch " + s_pq[1] * 1000 / System.Diagnostics.Stopwatch.Frequency + " n " + stubList.Count);
         // the guarded devirtualizations' last cases (GuardFallback)
         var guardList = _guardFallbacks.Values.ToList();
         var guardReachable = new bool[guardList.Count];
@@ -1992,6 +1996,7 @@ public sealed partial class IlCompiler
     }
 
     string?[] _typeNamesByFinal = [];
+    static long[] s_pq = new long[4];
 
     /// <summary>GenerateLate's reads of the final constructed list, item(0..count-1) on every core (each item writes only its own
     /// slot of a result array). The dispatch trace (IL2NATIVE_IL_DISPATCH) keeps one thread, so that its lines stay in order.</summary>
