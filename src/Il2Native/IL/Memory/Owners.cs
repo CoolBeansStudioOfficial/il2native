@@ -593,6 +593,17 @@ public sealed partial class OwnerFacts
         var queued = new bool[n];
         var work = new PriorityQueue<int, int>();
         var rank = new int[n];
+        // PROBE (ME-R4.2): keys interned and the components' levels
+        int keys0 = S.Keys.Count, fk0 = _fieldKeys.Count, un0 = Unions.Count;
+        {
+            var compOf = new int[n]; for (int ci = 0; ci < comps.Length; ci++) foreach (int i in comps[ci]) compOf[i] = ci;
+            var lvl = new int[comps.Length]; int maxL = 0;
+            for (int ci = 0; ci < comps.Length; ci++) { int l = 0; foreach (int i in comps[ci]) foreach (int c in graph.Callees(i)) if (compOf[c] != ci) l = Math.Max(l, lvl[compOf[c]] + 1); lvl[ci] = l; maxL = Math.Max(maxL, l); }
+            var width = new int[maxL + 1]; foreach (int l in lvl) width[l]++;
+            int big = 0; foreach (var c in comps) big = Math.Max(big, c.Length);
+            Console.Error.WriteLine($"probe owners: {n} methods, {comps.Length} components (largest {big}), {maxL + 1} levels; widths {string.Join(",", width.Take(40))}");
+        }
+        var levelClock = System.Diagnostics.Stopwatch.StartNew();
         for (; ; )
         {
             iterations++;
@@ -631,8 +642,12 @@ public sealed partial class OwnerFacts
                     foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && runs[c] <= 24 && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
                 }
             }
+            Console.Error.WriteLine($"probe owners: pass {iterations} comps {levelClock.ElapsedMilliseconds} ms, keys {keys0} -> {S.Keys.Count}, field keys {fk0} -> {_fieldKeys.Count}, unions {un0} -> {Unions.Count}");
+            levelClock.Restart();
             SolveParamProv(methods);
+            Console.Error.WriteLine($"probe owners: param prov {levelClock.ElapsedMilliseconds} ms"); levelClock.Restart();
             var shared = SolveShared(methods, bodies);
+            Console.Error.WriteLine($"probe owners: shared {levelClock.ElapsedMilliseconds} ms"); levelClock.Restart();
             _sharedWhy = shared;
             // (a take of a key now Shared is no take: again with it Key(k), until no take key changes; from the fourth pass
             // every take key is taken as a copy)
