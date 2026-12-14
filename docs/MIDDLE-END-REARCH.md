@@ -329,6 +329,43 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    stubs 0.17 s (DispatchCasesHook 0.11 s); the request loop 0.26 s (MembersOf 0.12 s); share constants 0.35 s and merge
    0.17 s (wall, partly on the pool); the engine's marks and shard step 0.30 s; inline protos 0.17 s; layout 0.15 s; join
    0.12 s; EmitGroupsLate's per-type functions 0.08 s.
+
+   **Built (ME-R4.6): the compile's total work, its allocation first.** Measured with dotnet-trace on the JIT CLI (f449, 8
+   workers, TieredCompilation off, server GC; GCAllocationTick for allocation by type and allocating site, the sample
+   profiler for CPU, waits left out), before 4384f11a and after. Sampled allocation 22,091 -> 16,067 MB (-27%); CPU samples
+   28,826 -> 26,394 (-8%). The top allocating sites before (MB): Locals.Analyze 1,065; the engine's Ctx.Add 982, Buffered
+   710, Ctx.Value 599, Ctx.Contribute 515, Ctx.Static 427 (the read and operation logs, 3.2 GB together); AllocateLocals
+   600 (+172 in its Edge); Stackify 522; ProgramBorrows.Aliases 399; CountPairs.ZeroReleases 358; NullChecks' Facts.Copy
+   333; UseCounts.Of 320; LowVerifier.CheckOrThrow 272; FList's enumerator 257; FindUnwindFree 248; BodyKey.Walk 247;
+   ShareConstants.Key 236; PureCalls.Evaluate 209. CPU, exclusive: Array.Copy 28%, BulkMoveWithWriteBarrier 12%,
+   MemberwiseClone 4.4%, Array.Resize 2.8% (copies, most of them the engine's logs growing and its 100-byte reads copied
+   with write barriers); inclusive: the engine's batches 22%, the lowering jobs 20%, Plan.Build 14%, MethodSource's
+   dependencies 14%, Sccp 9%, ProgramFacts.Call 8%, LowStructure 7%, FunctionLowering 6%, inline protos 6%, the solver 6%,
+   borrows 5%. By phase (AOT CLI, 16 workers, CPU s / allocated GB, medians of 5 at 37ff069f): the engine 19.7 / 6.0, the
+   lowering jobs 14.9 / 5.7, the low passes 13.9 / 4.1, the back end 7.3 / 4.1, groups 1.9 / 0.6; of the 64.5 s, 20.7 s on
+   the GC's threads. The cuts, largest first: (1) the engine: a processing's reads, operations and values go into lists
+   the thread keeps (a stack of them, so a nested processing gets its own; cleared before reuse, dropped past 2^20), copied
+   once into exact arrays when the processing ends, the lists then let go so nothing later writes through them; an
+   operation is a compact struct (kind, cell, two references, reason) with a contributed value kept in a values array
+   beside it, so the operations array holds fewer references; the marks' table presized (logs 3.2 GB -> 1.1 GB; Op[]
+   1,971 -> 467, Read[] 1,235 -> 556). (2) The back end's liveness (Locals): successors, handlers and live sets in flat
+   arrays and bit rows the thread keeps (1,065 -> under 68); AllocateLocals' liveness and interference in bit rows when
+   blocks x words is at most 2^18, the sets as before above that (600 -> under 68, its Edge 172 -> 167); Stackify's tables
+   made once per function and cleared, no lambda per search (522 -> 270); the verifier's sets per thread, cleared (272 ->
+   79). (3) Borrows: an alias set's part per key (its id and the slot keys it may alias) made once per key with a shared id
+   (a function of the key and the slots, both fixed once made; a key a job interned itself is made again each time) (399
+   -> under 68). (4) Count pairs' and null checks' and FindUnwindFree's working sets reused (358 -> 74, 333 -> 216, 248 ->
+   207); dead blocks pruned with one sweep per region instead of a Remove per block (Prune's CPU 376 -> 280 samples). (5)
+   Small ones: no iterator for a call with no byref-like local argument, the purity check's delegates cached and one
+   lookup, no closure per implementation read in ProgramFacts.Call, id sets sorted and deduplicated in place. Each used
+   table is read for membership only, or in an order fixed before (no HashSet order reaches output); all 157 closed
+   modules byte-identical to bytes-r41 after each step. After: (06238883 vs 4384f11a, AOT CLI, alternating, medians of 10) f449 10,974 -> 9,852 ms wall, CPU 65.0 -> 56.8 s, allocated 22.19 -> 16.09 GB, peak 3,684 -> 2,715 MB, GCs (gen0/1/2, medians of 5) 77/36/18 -> 65/32/14 and their pauses 1,326 -> 1,110 ms; f179 1,235 -> 1,187 (allocated 2.44 -> 1.98 GB); hello 192 -> 191. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 28,613 -> 25,910, 13,763 -> 12,373, 11,405 -> 10,352, 11,157 -> 9,613. By phase (CPU s / allocated GB, 16 workers): the engine 19.9 / 6.0 -> 15.2 / 3.5, the lowering jobs 14.0 / 5.7 -> 13.0 / 4.8, the low passes 14.9 / 4.1 -> 13.9 / 3.5, the back end 7.7 / 4.1 -> 4.6 / 2.0; on the GC's threads 21.7 -> 16.0 s. What dominates now: the engine's read log
+   (Ctx.Value's copies are still 5.5% of CPU, 4.5% from RoundFacts.ReturnCore's reads: a read is about 104 bytes with six
+   references; dropping repeated reads of one cell within a processing would halve it but changes the import cache's key
+   text, not attempted), Array.Copy (27% of CPU, spread over list growth in many passes), the GC's own threads, then
+   UseCounts.Of (328 MB), Stackify (270), FList's boxed enumerator (250: its callers are spread), BodyKey.Walk (248) and
+   ShareConstants.Key (233), LiveSets.Solve (220), ReflectionSource's ByName / Flow / Eval (565 together), NullChecks' facts
+   (538 together), Planner.Insert's list copies (1.2% of CPU) and Dominance.Of's arrays (1.3%).
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
