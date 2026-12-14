@@ -37,8 +37,9 @@ public static class LowVerifier
         if (body.Stage != Stage.Low) Fail("the body is not in the low stage");
         if (body.Function != f) Fail("the body's function is another");
         if (body.Blocks.Count == 0) Fail("no blocks");
-        var inBody = new HashSet<Block>(body.Blocks);
-        var nodes = new HashSet<Node>();
+        // (the sets are the thread's, cleared here and used again by its next function: one grown past the usual is let go)
+        var inBody = Scratch(ref t_inBody); foreach (var b in body.Blocks) inBody.Add(b);
+        var nodes = Scratch(ref t_nodes);
         foreach (var v in body.Vars) if (!LOps.IsLowKind(v.Kind) || v.Kind == VK.Void) Fail($"a variable of kind {v.Kind}");
         if (body.Args.Length != f.Sig.Params.Length) Fail($"{body.Args.Length} argument nodes for {f.Sig.Params.Length} parameters");
         for (int i = 0; i < body.Args.Length; i++)
@@ -52,8 +53,8 @@ public static class LowVerifier
         }
         // (the blocks in their region's list: each region's list read once, where a search of it per block was quadratic in
         // a large function's root region)
-        var inRegion = new HashSet<Block>();
-        var regionsRead = new HashSet<Region>();
+        var inRegion = Scratch(ref t_inRegion);
+        var regionsRead = Scratch(ref t_regionsRead);
         foreach (var b in body.Blocks)
             if (regionsRead.Add(b.Region))
                 foreach (var x in b.Region.Blocks) if (x.Region == b.Region) inRegion.Add(x);
@@ -100,7 +101,8 @@ public static class LowVerifier
 
         // SSA: a definition dominates its uses
         var idom = Dominators(body);
-        var order = new Dictionary<Node, int>();
+        var order = t_order ??= new Dictionary<Node, int>();
+        if (order.EnsureCapacity(0) > 1 << 14) order = t_order = new Dictionary<Node, int>(); else order.Clear();
         foreach (var b in body.Blocks) for (int i = 0; i < b.Code.Count; i++) order[b.Code[i]] = i;
         bool Dominates(Block a, Block x) => idom.Dominates(a, x);
         foreach (var b in body.Blocks)
@@ -122,6 +124,19 @@ public static class LowVerifier
                     else if (!Dominates(d.Block, b)) Fail($"{d} does not dominate its use", n);
                 }
         }
+    }
+
+    [ThreadStatic] static HashSet<Block>? t_inBody, t_inRegion;
+    [ThreadStatic] static HashSet<Node>? t_nodes;
+    [ThreadStatic] static HashSet<Region>? t_regionsRead;
+    [ThreadStatic] static Dictionary<Node, int>? t_order;
+
+    static HashSet<T> Scratch<T>(ref HashSet<T>? slot)
+    {
+        var s = slot;
+        if (s == null || s.EnsureCapacity(0) > 1 << 14) return slot = new HashSet<T>();
+        s.Clear();
+        return s;
     }
 
     static void Want(Node n, int i, VK k)

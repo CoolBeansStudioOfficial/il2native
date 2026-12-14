@@ -55,6 +55,23 @@ internal sealed partial class LowStructure
         foreach (var r in B.Regions) if (r.Kind == RegionKind.Catch && r.Entry != null) handlerOf[r.Entry] = r;
         foreach (var b in B.Blocks) events[b] = Accesses(b, handlerOf.ContainsKey(b));
 
+        // (a function of modest size: the same liveness and interference over bit rows, one per block (DenseInterference))
+        var inter = new HashSet<int>?[ns];
+        void Edge(int a, int c)
+        {
+            if (a == c) return;
+            (inter[a] ??= []).Add(c);
+            (inter[c] ??= []).Add(a);
+        }
+        int words = (ns + 63) >> 6;
+        if ((long)B.Blocks.Count * words <= 1 << 18) DenseInterference(ns, words, events, handlerOf, Edge);
+        else SparseInterference(events, handlerOf, Edge);
+        Greedy(ns, inter);
+    }
+
+    /// <summary>The liveness and interference of the slots, over sets per block.</summary>
+    void SparseInterference(Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge)
+    {
         // liveness, slot by slot from the blocks that read it first
         var liveIn = new Dictionary<Block, HashSet<int>>();
         var liveOut = new Dictionary<Block, HashSet<int>>();
@@ -96,16 +113,12 @@ internal sealed partial class LowStructure
         }
 
         // interference: a slot set where another is live
-        var inter = new HashSet<int>?[ns];
-        void Edge(int a, int c)
-        {
-            if (a == c) return;
-            (inter[a] ??= []).Add(c);
-            (inter[c] ??= []).Add(a);
-        }
+        // (one live set, refilled per block: only its members are read)
+        var live = new HashSet<int>();
         foreach (var b in B.Blocks)
         {
-            var live = new HashSet<int>(liveOut.GetValueOrDefault(b) ?? []);
+            live.Clear();
+            if (liveOut.TryGetValue(b, out var lo)) live.UnionWith(lo);
             var through = throughout.GetValueOrDefault(b);
             var pass = passOut.GetValueOrDefault(b);
             if (through != null) live.UnionWith(through);
@@ -123,6 +136,82 @@ internal sealed partial class LowStructure
         // (the slots live into the entry hold their zero from there: each is set there)
         var atEntry = liveIn.GetValueOrDefault(B.Blocks[0]);
         if (atEntry != null) foreach (var a in atEntry) foreach (var c in atEntry) Edge(a, c);
+    }
+
+    /// <summary>SparseInterference's liveness and interference over bit rows (a row of words per block, indexed by the block's place
+    /// in the body): the same sets, so the same edges (only the edges' set matters).</summary>
+    void DenseInterference(int ns, int w, Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge)
+    {
+        int nb = B.Blocks.Count;
+        var bix = new Dictionary<Block, int>(nb);
+        for (int i = 0; i < nb; i++) bix[B.Blocks[i]] = i;
+        var liveIn = new ulong[nb * w]; var liveOut = new ulong[nb * w]; var throughout = new ulong[nb * w];
+        var defs = new ulong[nb * w]; var passOut = new ulong[nb * w];
+        static bool Has(ulong[] a, int row, int w, int x) => (a[row * w + (x >> 6)] & (1UL << (x & 63))) != 0;
+        static bool Add(ulong[] a, int row, int w, int x) { ref ulong v = ref a[row * w + (x >> 6)]; ulong bit = 1UL << (x & 63); if ((v & bit) != 0) return false; v |= bit; return true; }
+        var work = new Stack<(Block b, int slot)>();
+        var phiOf = new Dictionary<int, Block>();
+        foreach (var b in B.Blocks) foreach (var p in b.Phis) if (SlotOf(p) is int ps and >= 0) phiOf[ps] = b;
+        for (int i = 0; i < nb; i++)
+        {
+            var b = B.Blocks[i];
+            foreach (var (slot, a) in events[b])
+            {
+                if (a == Access.Def) Add(defs, i, w, slot);
+                else if (a == Access.Use && !Has(defs, i, w, slot) && Add(liveIn, i, w, slot)) work.Push((b, slot));
+            }
+        }
+        while (work.Count > 0)
+        {
+            var (b, slot) = work.Pop();
+            bool phi = phiOf.TryGetValue(slot, out var pb) && pb == b;
+            foreach (var p in b.Preds)
+            {
+                int pi = bix[p];
+                Add(liveOut, pi, w, slot);
+                if (phi) continue;
+                Add(passOut, pi, w, slot);
+                if (!Has(defs, pi, w, slot) && Add(liveIn, pi, w, slot)) work.Push((p, slot));
+            }
+            if (handlerOf.TryGetValue(b, out var h))
+                foreach (var x in _inside.GetValueOrDefault(h.Try!) ?? [])
+                {
+                    int xi = bix[x];
+                    Add(liveOut, xi, w, slot);
+                    Add(throughout, xi, w, slot);
+                    if (Add(liveIn, xi, w, slot)) work.Push((x, slot));
+                }
+        }
+        var live = new ulong[w];
+        for (int i = 0; i < nb; i++)
+        {
+            var b = B.Blocks[i];
+            for (int k = 0; k < w; k++) live[k] = liveOut[i * w + k] | throughout[i * w + k];
+            var ev = events[b];
+            for (int e = ev.Count - 1; e >= 0; e--)
+            {
+                var (slot, a) = ev[e];
+                if (a == Access.Use) { live[slot >> 6] |= 1UL << (slot & 63); continue; }
+                for (int k = 0; k < w; k++)
+                    for (ulong bits = live[k]; bits != 0; bits &= bits - 1)
+                        Edge(slot, k * 64 + System.Numerics.BitOperations.TrailingZeroCount(bits));
+                if (Has(throughout, i, w, slot) || a == Access.EdgeDef && Has(passOut, i, w, slot)) continue;
+                live[slot >> 6] &= ~(1UL << (slot & 63));
+            }
+        }
+        // (the slots live into the entry hold their zero from there: each is set there)
+        for (int k = 0; k < w; k++)
+            for (ulong bits = liveIn[k]; bits != 0; bits &= bits - 1)
+            {
+                int a = k * 64 + System.Numerics.BitOperations.TrailingZeroCount(bits);
+                for (int k2 = 0; k2 < w; k2++)
+                    for (ulong b2 = liveIn[k2]; b2 != 0; b2 &= b2 - 1) Edge(a, k2 * 64 + System.Numerics.BitOperations.TrailingZeroCount(b2));
+            }
+    }
+
+    /// <summary>The slots' locals from their interference and copies.</summary>
+    void Greedy(int ns, HashSet<int>?[] inter)
+    {
 
         // copies: a slot takes the local of one it is copied from or to, when it can
         var affinity = new Dictionary<int, List<int>>();

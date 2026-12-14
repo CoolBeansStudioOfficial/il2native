@@ -42,7 +42,7 @@ static partial class Locals
         int w = fl.Words;
         var inter = new ulong[nl][];
         for (int i = 0; i < nl; i++) inter[i] = new ulong[w];
-        void Edge(int x, ulong[] live)
+        void Edge(int x, ReadOnlySpan<ulong> live)
         {
             for (int k = 0; k < w; k++)
             {
@@ -57,8 +57,8 @@ static partial class Locals
             }
         }
         for (int i = 0; i < b.Count; i++)
-            if (b[i].Op is Op.LocalSet or Op.LocalTee && b[i].Imm < nl) Edge((int)b[i].Imm, fl.LiveOut[i]);
-        var entry = fl.LiveIn[0];
+            if (b[i].Op is Op.LocalSet or Op.LocalTee && b[i].Imm < nl) Edge((int)b[i].Imm, fl.LiveOut(i));
+        var entry = fl.LiveIn(0);
         for (int x = 0; x < nl; x++) if (Has(entry, x)) Edge(x, entry);
         // (a parameter is written at the entry, with its argument: against every local live there)
         for (int x = 0; x < np; x++) Edge(x, entry);
@@ -89,15 +89,28 @@ static partial class Locals
                 b[i] = b[i] with { Imm = rep[b[i].Imm] };
     }
 
+    /// <summary>The flow of one function's instructions: arrays owned by the thread and used again by its next function (Analyze's
+    /// result is read only until the next Analyze on the thread).</summary>
     sealed class Flow
     {
         public int N, Words;
         public int[] Match = [];            // block/loop/if/try_table -> its end; else -> its end
         public int[] ElseOf = [];           // if -> its else (or -1)
-        public List<int>[] Succ = [];       // normal successors (N = exit)
-        public List<int>[] Exc = [];        // where an exception thrown here goes
-        public ulong[][] LiveIn = [], LiveOut = [];
+        public int[] SuccAt = [], SuccTo = [];  // normal successors of i: SuccTo[SuccAt[i]..SuccAt[i + 1]] (N = exit)
+        public int[] ExcAt = [], ExcTo = [];    // where an exception thrown at i goes, likewise
+        public ulong[] In = [], Out = [];   // live sets, Words each: before instruction i (and N: the exit), after instruction i
+        public ReadOnlySpan<int> Succ(int i) => SuccTo.AsSpan(SuccAt[i], SuccAt[i + 1] - SuccAt[i]);
+        public ReadOnlySpan<int> Exc(int i) => ExcTo.AsSpan(ExcAt[i], ExcAt[i + 1] - ExcAt[i]);
+        public Span<ulong> LiveIn(int i) => In.AsSpan(i * Words, Words);
+        public Span<ulong> LiveOut(int i) => Out.AsSpan(i * Words, Words);
     }
+    [ThreadStatic] static Flow? t_flow;
+    [ThreadStatic] static Stack<int>? t_st;
+    [ThreadStatic] static List<int>? t_ctl;
+
+    static void Fit(ref int[] a, int n) { if (a.Length < n) a = new int[Math.Max(n, a.Length * 2)]; }
+    static void Fit(ref ulong[] a, int n) { if (a.Length < n) a = new ulong[Math.Max(n, a.Length * 2)]; }
+    static void Put(ref int[] a, ref int at, int v) { if (at == a.Length) Array.Resize(ref a, Math.Max(16, a.Length * 2)); a[at++] = v; }
 
     /// <summary>The functions an exception can come out of (WasmModule.Encode sets it before this pass); null: any call.</summary>
     [ThreadStatic] public static HashSet<WasmFunction>? MayThrow;
@@ -112,10 +125,13 @@ static partial class Locals
     {
         var b = f.Body;
         int n = b.Count;
-        var fl = new Flow { N = n, Match = new int[n], ElseOf = new int[n], Succ = new List<int>[n], Exc = new List<int>[n] };
-        Array.Fill(fl.Match, -1); Array.Fill(fl.ElseOf, -1);
+        var fl = t_flow ??= new Flow();
+        fl.N = n;
+        Fit(ref fl.Match, n); Fit(ref fl.ElseOf, n); Fit(ref fl.SuccAt, n + 1); Fit(ref fl.ExcAt, n + 1);
+        Array.Fill(fl.Match, -1, 0, n); Array.Fill(fl.ElseOf, -1, 0, n);
         // structure
-        var st = new Stack<int>();
+        var st = t_st ??= new Stack<int>();
+        st.Clear();
         for (int i = 0; i < n; i++)
         {
             switch (b[i].Op)
@@ -131,7 +147,8 @@ static partial class Locals
             }
         }
         // successors (label targets resolved with the control stack at each instruction)
-        var ctl = new List<int>();
+        var ctl = t_ctl ??= new List<int>();
+        ctl.Clear();
         int Target(int depth, int below)
         {
             // depth counts from the innermost construct of ctl[0..below)
@@ -140,68 +157,70 @@ static partial class Locals
             int c = ctl[k];
             return b[c].Op == Op.Loop ? c : fl.Match[c];
         }
+        int ns = 0, ne = 0;
         for (int i = 0; i < n; i++)
         {
             var ins = b[i];
-            var s = new List<int>();
-            var exc = new List<int>();
+            fl.SuccAt[i] = ns; fl.ExcAt[i] = ne;
             switch (ins.Op)
             {
-                case Op.Br: s.Add(Target((int)ins.Imm, ctl.Count)); break;
-                case Op.BrIf: s.Add(i + 1); s.Add(Target((int)ins.Imm, ctl.Count)); break;
+                case Op.Br: Put(ref fl.SuccTo, ref ns, Target((int)ins.Imm, ctl.Count)); break;
+                case Op.BrIf: Put(ref fl.SuccTo, ref ns, i + 1); Put(ref fl.SuccTo, ref ns, Target((int)ins.Imm, ctl.Count)); break;
                 case Op.BrTable:
-                    foreach (var d in (int[])ins.Ref!) s.Add(Target(d, ctl.Count));
-                    s.Add(Target((int)ins.Imm, ctl.Count));
+                    foreach (var d in (int[])ins.Ref!) Put(ref fl.SuccTo, ref ns, Target(d, ctl.Count));
+                    Put(ref fl.SuccTo, ref ns, Target((int)ins.Imm, ctl.Count));
                     break;
                 case Op.Return: case Op.Unreachable: case Op.Throw: case Op.ThrowRef: break;
                 case Op.If:
-                    s.Add(i + 1);
-                    s.Add(fl.ElseOf[i] >= 0 ? fl.ElseOf[i] + 1 : fl.Match[i]);
+                    Put(ref fl.SuccTo, ref ns, i + 1);
+                    Put(ref fl.SuccTo, ref ns, fl.ElseOf[i] >= 0 ? fl.ElseOf[i] + 1 : fl.Match[i]);
                     break;
-                case Op.Else: s.Add(fl.Match[i]); break;
-                default: s.Add(i + 1); break;
+                case Op.Else: Put(ref fl.SuccTo, ref ns, fl.Match[i]); break;
+                default: Put(ref fl.SuccTo, ref ns, i + 1); break;
             }
             if (IsThrowing(ins))
                 for (int k = ctl.Count - 1; k >= 0; k--)
                     if (b[ctl[k]].Op == Op.TryTable)
-                        foreach (var c in ((TryTableInfo)b[ctl[k]].Ref!).Catches) exc.Add(Target(c.Label, k));
-            fl.Succ[i] = s;
-            fl.Exc[i] = exc;
+                        foreach (var c in ((TryTableInfo)b[ctl[k]].Ref!).Catches) Put(ref fl.ExcTo, ref ne, Target(c.Label, k));
             if (ins.Op is Op.Block or Op.Loop or Op.If or Op.TryTable) ctl.Add(i);
             else if (ins.Op == Op.End && ctl.Count > 0) ctl.RemoveAt(ctl.Count - 1);
         }
+        fl.SuccAt[n] = ns; fl.ExcAt[n] = ne;
         // liveness
         int nl = f.Type.Params.Length + f.Locals.Count;
         int w = (nl + 63) / 64;
         fl.Words = w;
-        fl.LiveIn = new ulong[n + 1][]; fl.LiveOut = new ulong[n][];
-        for (int i = 0; i <= n; i++) fl.LiveIn[i] = new ulong[w];
-        for (int i = 0; i < n; i++) fl.LiveOut[i] = new ulong[w];
+        Fit(ref fl.In, (n + 1) * w); Fit(ref fl.Out, n * w);
+        // (every instruction's live-out is written before it is read; the live-ins start empty)
+        Array.Clear(fl.In, 0, (n + 1) * w);
         bool changed = true;
-        var tmp = new ulong[w];
+        Span<ulong> tmp = w <= 64 ? stackalloc ulong[w] : new ulong[w];
         while (changed)
         {
             changed = false;
             for (int i = n - 1; i >= 0; i--)
             {
-                Array.Clear(tmp);
-                foreach (var s in fl.Succ[i]) Or(tmp, fl.LiveIn[Math.Min(s, n)]);
-                foreach (var s in fl.Exc[i]) Or(tmp, fl.LiveIn[Math.Min(s, n)]);
-                tmp.CopyTo(fl.LiveOut[i], 0);
+                tmp.Clear();
+                foreach (var s in fl.Succ(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
+                foreach (var s in fl.Exc(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
+                tmp.CopyTo(fl.LiveOut(i));
                 var ins = b[i];
                 if (ins.Op is Op.LocalSet or Op.LocalTee) Clear(tmp, (int)ins.Imm);
                 if (ins.Op == Op.LocalGet) Set(tmp, (int)ins.Imm);
                 // (an exception leaves before the instruction's own store: what the catch reads is live before it too)
-                foreach (var s in fl.Exc[i]) Or(tmp, fl.LiveIn[Math.Min(s, n)]);
-                if (!tmp.AsSpan().SequenceEqual(fl.LiveIn[i])) { tmp.CopyTo(fl.LiveIn[i], 0); changed = true; }
+                foreach (var s in fl.Exc(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
+                var into = fl.LiveIn(i);
+                if (!tmp.SequenceEqual(into)) { tmp.CopyTo(into); changed = true; }
             }
         }
         return fl;
     }
 
-    static void Or(ulong[] a, ulong[] b) { for (int i = 0; i < a.Length; i++) a[i] |= b[i]; }
+    static void Or(Span<ulong> a, ReadOnlySpan<ulong> b) { for (int i = 0; i < a.Length; i++) a[i] |= b[i]; }
+    static void Set(Span<ulong> a, int x) => a[x >> 6] |= 1UL << (x & 63);
+    static void Clear(Span<ulong> a, int x) => a[x >> 6] &= ~(1UL << (x & 63));
+    static bool Has(ReadOnlySpan<ulong> a, int x) => (a[x >> 6] & (1UL << (x & 63))) != 0;
     static void Set(ulong[] a, int x) => a[x >> 6] |= 1UL << (x & 63);
-    static void Clear(ulong[] a, int x) => a[x >> 6] &= ~(1UL << (x & 63));
     static bool Has(ulong[] a, int x) => (a[x >> 6] & (1UL << (x & 63))) != 0;
 
     internal static (int pop, int push)? PlainEffect(in Instr ins) => Effect(ins);
@@ -263,7 +282,7 @@ static partial class Locals
         var nop = new Instr { Op = Op.Nop, Pos = -1 };
         bool ExcReads(int k, int x)
         {
-            foreach (var s in fl.Exc[k]) if (Has(fl.LiveIn[Math.Min(s, n)], x)) return true;
+            foreach (var s in fl.Exc(k)) if (Has(fl.LiveIn(Math.Min(s, n)), x)) return true;
             return false;
         }
         for (int i = 0; i < n; i++)
@@ -271,7 +290,7 @@ static partial class Locals
             var ins = b[i];
             if (ins.Op is not (Op.LocalSet or Op.LocalTee)) continue;
             int x = (int)ins.Imm;
-            if (!Has(fl.LiveOut[i], x))
+            if (!Has(fl.LiveOut(i), x))
             {
                 // nobody reads it
                 b[i] = ins.Op == Op.LocalSet ? ins with { Op = Op.Drop } : ins with { Op = Op.Nop };
@@ -287,7 +306,7 @@ static partial class Locals
                 var y = b[j];
                 if (y.Op is Op.LocalGet or Op.LocalSet or Op.LocalTee && (int)y.Imm == x)
                 {
-                    if (y.Op == Op.LocalGet && h == 0 && !Has(fl.LiveOut[j], x))
+                    if (y.Op == Op.LocalGet && h == 0 && !Has(fl.LiveOut(j), x))
                     {
                         // value flows straight to its one use
                         b[i] = nop with { Pos = ins.Pos };
@@ -343,7 +362,7 @@ static partial class Locals
             if (IsThrowing(y) && excReads(s, x)) excRead = true;
         }
         // (a write to a stops the reads that could be replaced; x's later reads then still need the store)
-        bool deadAfter = s >= n ? true : killed || !Has(fl.LiveIn[s], x);
+        bool deadAfter = s >= n ? true : killed || !Has(fl.LiveIn(s), x);
         if (!deadAfter || excRead)
             return replaced;
         // the value is read nowhere else: no store

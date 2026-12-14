@@ -356,12 +356,18 @@ internal sealed partial class LowStructure
     /// operands it found on the stack are put in locals and every operand is pushed just before it.</summary>
     void Stackify()
     {
+        // (each node's index in its block, for every block at once (a block reads only its own nodes'); the per-block and per-node
+        // lists made once for the function, cleared where they were made new)
+        var pos = new Dictionary<Node, int>();
+        foreach (var b in B.Blocks) for (int i = 0; i < b.Code.Count; i++) pos[b.Code[i]] = i;
+        var pending = new List<(Node node, Node start)>();
+        var demoted = new HashSet<Node>();
+        var matched = new List<int>();
+        var inserts = new List<(Node at, Node value)>();
         foreach (var b in B.Blocks)
         {
-            var pos = new Dictionary<Node, int>();
-            for (int i = 0; i < b.Code.Count; i++) pos[b.Code[i]] = i;
-            var pending = new List<(Node node, Node start)>();
-            var demoted = new HashSet<Node>();
+            pending.Clear();
+            demoted.Clear();
             foreach (var n in b.Code)
             {
                 if (_skip.Contains(n)) continue;
@@ -374,8 +380,8 @@ internal sealed partial class LowStructure
                 Node start = n;
                 while (true)
                 {
-                    var matched = new List<int>();
-                    var inserts = new List<(Node at, Node value)>();
+                    matched.Clear();
+                    inserts.Clear();
                     int p = pending.Count - 1;
                     Node at = n;
                     bool ok = true;
@@ -390,7 +396,7 @@ internal sealed partial class LowStructure
                             continue;
                         }
                         // (pushed from its local before the code of the operand above it)
-                        int pi = pending.FindIndex(e => e.node == x);
+                        int pi = IndexOf(pending, x);
                         if (pi >= 0) { pending.RemoveAt(pi); if (pi <= p) p--; }
                         if (Gettable(x, b, pos, at)) { inserts.Add((at, x)); continue; }
                         ok = false;
@@ -421,8 +427,14 @@ internal sealed partial class LowStructure
 
     static void Demote(List<(Node node, Node start)> pending, Node x)
     {
-        int i = pending.FindIndex(e => e.node == x);
+        int i = IndexOf(pending, x);
         if (i >= 0) pending.RemoveAt(i);
+    }
+
+    static int IndexOf(List<(Node node, Node start)> pending, Node x)
+    {
+        for (int i = 0; i < pending.Count; i++) if (pending[i].node == x) return i;
+        return -1;
     }
 
     /// <summary>Whether a value can be pushed just before the code of a node: a constant, a parameter, a phi or a caught
