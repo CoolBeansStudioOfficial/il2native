@@ -225,6 +225,30 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    13,852 -> 13,880 ms and total CPU 66.1 -> 66.8 s are within run-to-run noise. At 1/4/8/16 workers lowering CPU
    falls 5-14% at each.
 5. **Back end reads the flat low form**; remaining serial stretches (3.5).
+   **Built (ME-R4.2): the wall-clock timeline, and the first serial stretches put on the pool.** Measured at 12637684
+   with temporary phase marks (none landed), AOT CLI, f449, medians of 5 at 16 workers / 3 at 1 worker: wall 14,552 /
+   31,194 ms, CPU 66.4 / 48.6 s, peak working set 3,695 / 3,238 MB, about 22.2 GB allocated. The homelab is 8 cores with
+   SMT (16 logical): "16 workers" is about 8 cores' worth, and mutator CPU rises from 30 s at 1 worker to 45 s at 16.
+   Wall by stretch at 16 workers (ms wall / parallelism): groups 2,488 / 1.3 (the owners' solve: OwnerFacts.Solve under
+   BodyScan.OwnedSteps, 2.0 s of it, serial over 18,064 call-graph components in 70 levels); low passes 2,173 / 6.6
+   (share constants 560, frame slots 344 serial by levels, forwarders + merge 233); the scan's engine batches
+   1,486 + 992 + 646 / 5.3-6.6, of which their serial register and replay about 1.6 s; back end 1,224 / 6.0; jobs: run
+   899 / 13.9; type sets 475 serial; emit: finish bodies 409 serial; lower parts' request loop 387 serial; signatures
+   297; late generation about 860 serial (destroy switch 228, eh and type ids 180, dispatch stubs 165); fixed point steps
+   4 x about 90; inline protos 168; layout 148; released 139; jobs: join 120. GC at 16 workers: 83 / 42 / 24 collections
+   (gen0/1/2), about 1.3 s pause (9% of wall), GC threads about 20.7 s CPU (server 13.7 s, background 7.0 s);
+   about 10.7k contended locks, nearly all in the engine batches. GC settings tried (f449 wall / peak MB, f179 wall,
+   hello wall): default 14,781 / 3,700, 1,321, 245; concurrent off 14,815 / 3,470, 1,387, 250; DATAS off 14,213 / 5,024,
+   1,331, 244; concurrent and DATAS off 14,031 / 5,084, 1,364, 247; that + gen0size 64 MB 14,737 / 5,052; + 256 MB
+   14,923 / 4,820; + 8 heaps 14,680 / 4,504; + no affinity 14,466 / 5,071; workstation 21,942 / 3,417, 1,941; + gen0
+   budget 1 GB 14,888 / 8,208. None lowers wall on all three programs, and the f449 gains (at most 0.75 s) cost 1.3-1.4 GB
+   of peak: the GC configuration is unchanged. Put on the pool, byte-identical: the engine's reads array and distinct
+   cells made on each processing's worker (the three engine stretches 3,124 -> 2,932 ms), Module.FinishBodies' prunes
+   (409 -> 158 ms). After (0d8cbbad vs 12637684, AOT CLI, alternating, medians of 10): f449 13,999 -> 13,495 ms wall,
+   CPU unchanged (67.4 s), peak 3,642 -> 3,609 MB; f179 1,273 -> 1,268; hello 203 -> 198. f449 at 1 / 4 / 8 / 16 workers
+   (medians of 3): 30,418 -> 31,022, 16,283 -> 16,061, 14,946 -> 14,007, 15,478 -> 14,146. Left, by wall: the owners' solve (about 2 s; by call-graph level it needs its key interning, set pool
+   and unions made order-independent first), the engine's remaining register and replay, type sets, late generation,
+   frame slots' serial levels, lower parts' request loop, signatures, the fixed point steps.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
