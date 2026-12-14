@@ -203,8 +203,12 @@ public sealed partial class IlCompiler
 
     /// <summary>The member records the program's reflection can reach, for each type; true when anything new was made. A
     /// type's record is made again when its queries change.</summary>
+    internal static long[] s_mr = new long[12];
+    static long s_mrT;
+    static void MR(int i) { long t = System.Diagnostics.Stopwatch.GetTimestamp(); s_mr[i] += t - s_mrT; s_mrT = t; }
     bool RequestMemberRecords()
     {
+        s_mrT = System.Diagnostics.Stopwatch.GetTimestamp();
         // (a type Type.GetType("name") finds is a Type object the program gets, as typeof's are)
         bool made = false;
         foreach (var nt in Facts.NamedTypes.ToList()) if (!_typeOfs.Contains(nt)) { Reflectable(nt); NoteTypeOf(nt); made = true; }
@@ -213,13 +217,16 @@ public sealed partial class IlCompiler
         // (Enum.GetValues's array of the enum type is no member record: made with or without the records' metadata)
         if (!hasMeta && _instances == null)
             return Facts.Flow.HasEnumArraySinks ? EnumArrays(ResolveMemberQueries(), _constructedOrder.Concat(Facts.TypeObjects)) | made : made;
+        MR(0);
         var queries = ResolveMemberQueries();
+        MR(1);
         // (MakeGenericType and MakeGenericMethod over what the flow follows: the instances exist and can be found by their Type objects)
         _extraMethods.Clear();
         var open = OpenGenericInstances();
         foreach (var gt in Facts.Flow.MadeTypes.Concat(open).Distinct().ToList())
             if (!_typeOfs.Contains(gt)) { Reflectable(gt); NoteTypeOf(gt); made = true; }
         _madeMethods = Facts.Flow.MadeMethods.Concat(OpenGenericMethodInstances()).Concat(QueryableCounterparts()).Distinct().ToList();
+        MR(2);
         if (!hasMeta) return EnumArrays(queries, _constructedOrder.Concat(Facts.TypeObjects).Concat(open)) | made;
         foreach (var mm in _madeMethods)
         {
@@ -239,7 +246,9 @@ public sealed partial class IlCompiler
             foreach (var kt in _types.ToList())
                 if (kt is MetadataType { HasInstantiation: true, IsGenericDefinition: false } ki && _keptDefs.Contains(ki.GetTypeDefinition()) && !ki.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))
                 { Reflectable(ki); NoteTypeOf(ki); queries.Add(new MemberQuery(ki, QKind.Member, null, QInstance | QStatic | QPublic | QNonPublic)); }
+        MR(3);
         var literalNames = LiteralNames();
+        MR(4);
         // (the data of the attributes the program reads (Lower/AttributeData.cs): the attribute types' constructors and named members, which
         // CustomAttributeData.Constructor and NamedArguments find by name)
         if (_attributeData != null)
@@ -265,6 +274,7 @@ public sealed partial class IlCompiler
             foreach (var gi in anyTarget.ToList())
                 if (gi is MetadataType { HasInstantiation: true, IsGenericDefinition: false } gm && IsFrameworkModule(gm) && gm.GetTypeDefinition() is MetadataType gd && defsAdded.Add(gd))
                 { anyTarget.Add(gd); if (!candidates.Contains(gd)) candidates.Add(gd); if (!_typeOfs.Contains(gd)) { Reflectable(gd); NoteTypeOf(gd); made = true; } }
+        MR(5);
         made |= EnumArrays(queries, anyTarget);
         queries = queries.Where(q => q.Kind != QKind.Array).ToList();
         any = made;
@@ -291,7 +301,9 @@ public sealed partial class IlCompiler
             _liveOnly = liveOnly;
             if (_typeMembersKey.TryGetValue(t, out var old) && old == key) continue;
             _typeMembersKey[t] = key;
+            MR(6);
             var members = MembersOf(t, list);
+            MR(7);
             _liveOnly = null;
             // (nested types: the table of a type lists those a query can find; they get names and Type objects)
             if (NestedOf(t, list) is { Count: > 0 } nested) { _nested[t] = nested; any = true; } else _nested.Remove(t);
@@ -301,6 +313,7 @@ public sealed partial class IlCompiler
             any = true;
             if (s_traceMembers) Console.Error.WriteLine($"members of {t}: {members.Fields.Count} fields, {members.Props.Count} properties, {members.Methods.Count} methods, {members.Ctors.Count} constructors");
         }
+        MR(6);
         return any;
     }
 

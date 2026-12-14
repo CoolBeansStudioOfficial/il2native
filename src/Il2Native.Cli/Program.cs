@@ -114,6 +114,7 @@ static int Run(string[] args)
         if (assembly == null) return 1;
         // (the project's Il2NativeKeepMetadata, and --keep-metadata)
         keepMetadata.AddRange(ProjectBuild.KeepMetadata(input, configuration!, properties));
+        Il2Native.IL.Lower.PhaseLog.Mark("cli: before compile");
         var result = Il2Native.IL.Il2NativeCompiler.Compile(new Il2Native.IL.CompileOptions
         {
             MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
@@ -131,6 +132,7 @@ static int Run(string[] args)
             if (!string.Equals(Path.GetFullPath(f), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
         }
         foreach (var (name, content) in result.GeneratedFiles) File.WriteAllBytes(Path.Combine(outDir, name), content);
+        Il2Native.IL.Lower.PhaseLog.Mark("cli: write"); Il2Native.IL.Lower.PhaseLog.Summary();
         return 0;
     }
     catch (Exception e)
