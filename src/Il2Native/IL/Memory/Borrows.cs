@@ -265,6 +265,7 @@ sealed class Analyzer
 
     public void Run()
     {
+        var _pr0 = WalkProbe.Enter("borrows.pre");
         foreach (var n in AllNodes())
         {
             if (n.Op == Opc.LocA) _addressTakenVars.Add((int)n.I);
@@ -272,8 +273,10 @@ sealed class Analyzer
         foreach (var r in _body.Regions)
             if (r.Kind == RegionKind.Filter)
                 foreach (var b in Ownership.BlocksWithin(r)) foreach (var n in b.Code) if (n.Op == Opc.VarSt) _filterWrittenVars.Add((int)n.I);
-        foreach (var n in AllNodes()) if (n.Kind == VK.Ref) Info(n);
+        _pr0.Dispose();
+        using (WalkProbe.Enter("borrows.info")) foreach (var n in AllNodes()) if (n.Kind == VK.Ref) Info(n);
         if (!_decide) return;
+        var _pr1 = WalkProbe.Enter("borrows.stats");
         Borrows.Count(Borrows.Stat.Methods);
         foreach (var n in AllNodes())
         {
@@ -284,8 +287,9 @@ sealed class Analyzer
             Borrows.Count(Borrows.Stat.Loads); Borrows.Count(st);
             if (_memo.GetValueOrDefault(n)?.Kind != PK.Member) Borrows.Count(Borrows.Stat.Generic);
         }
+        _pr1.Dispose();
         var groups = _groups.Select(g => g.Find()).Distinct().OrderBy(g => g.Order).ToList();
-        foreach (var g in groups) Decide(g);
+        using (WalkProbe.Enter("borrows.decide")) foreach (var g in groups) Decide(g);
         foreach (var g in groups)
             foreach (var m in g.Members)
             {
@@ -687,7 +691,7 @@ sealed class Analyzer
         var live = _info!;
         // the interval: per block, the hull of the members' live ranges
         var interval = new Dictionary<FBlock, (int From, int To)>();
-        foreach (var m in g.Members)
+        using (WalkProbe.Enter("borrows.liverange")) foreach (var m in g.Members)
             foreach (var (b, r) in LiveRange(m, live))
                 interval[b] = interval.TryGetValue(b, out var o) ? (Math.Min(o.From, r.From), Math.Max(o.To, r.To)) : r;
         var keys = g.Keys.Where(k => !_pb.InitOnly(k) && !CctorOnlyStatic(k)).ToList();
@@ -707,7 +711,7 @@ sealed class Analyzer
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);
         int varSlot = g.Path.Root == RootKind.Var ? g.Path.Index : -1;
-        bool planned = HasCounts(_body);
+        bool planned; using (WalkProbe.Enter("borrows.hascounts")) planned = HasCounts(_body);
         // FilterMods: a filter (here or in any frame up the stack) runs before a handler that uses the group
         if (keys.Count > 0 && _body.Regions.Any(r => r.IsHandler && interval.TryGetValue(r.Entry, out var hr) && hr.From == 0 && live.LiveIn[r.Entry].Overlaps(members)))
         {

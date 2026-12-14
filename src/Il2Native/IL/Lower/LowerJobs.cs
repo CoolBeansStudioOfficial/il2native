@@ -830,10 +830,13 @@ public sealed partial class IlCompiler
             // (the specialised body is frozen and kept for the whole compile, every other job's reads (FlatBody, the memos over another
             // method's body): the job plans a copy of it (FBody.Thaw), the held body's for the owners' flow (HeldFrom). A variant's is a plain
             // copy: not the held body's for that flow (its entry is not the one the solve saw))
-            var flat = u.Flat!.Thaw(held: !isVariant);
+            using var _pj = WalkProbe.Enter("job");
+            FBody flat; using (WalkProbe.Enter("job.thaw")) flat = u.Flat!.Thaw(held: !isVariant);
             long ts = PhaseLog.Start();
+            var _pg = WalkProbe.Enter("job.guardeddevirt");
             var tested = GuardedDevirt.Run(flat, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
-            IfConversion.Run(flat); // (a branch around a few number operations is a select; after the plugins read the branches)
+            _pg.Dispose();
+            using (WalkProbe.Enter("job.ifconversion")) IfConversion.Run(flat); // (a branch around a few number operations is a select; after the plugins read the branches)
             PhaseLog.End(PhaseLog.T.LowerShape, ts);
             long tp = PhaseLog.Start();
             var plan = PlanMethod(m, flat, variant);
@@ -841,7 +844,7 @@ public sealed partial class IlCompiler
             // (lowering reads the planned body and the plan's tables by node; the copy goes back after)
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{flat.Dump()}");
             long tl = PhaseLog.Start();
-            try { new FunctionLowering(this, flat, plan, tested, f).Run(); }
+            try { using (WalkProbe.Enter("job.functionlowering")) new FunctionLowering(this, flat, plan, tested, f).Run(); }
             finally { flat.Release(); }
             PhaseLog.End(PhaseLog.T.LowerCode, tl);
         }

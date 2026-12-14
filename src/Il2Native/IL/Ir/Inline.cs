@@ -432,7 +432,7 @@ public static class Inline
         lock (cache) cache[m] = null;
         bool outer = !ProtoClock.IsRunning;
         if (outer) ProtoClock.Start();
-        try { p = MakeProto(sol, m, callee); }
+        try { using (WalkProbe.Enter("proto.make")) p = MakeProto(sol, m, callee); }
         catch { lock (cache) cache.Remove(m); throw; } // (a failed make leaves no answer: the next request makes it again)
         finally { if (outer) ProtoClock.Stop(); }
         lock (cache) cache[m] = p;
@@ -460,7 +460,7 @@ public static class Inline
         {
             if (!Shaped(held) || Size(held) > limit) return null;
             body = Clone(held);
-            plan = Memory.Plan.Build(new PlanContext(m, body, sol, Variant.Entry));
+            using (WalkProbe.Enter("build:proto")) plan = Memory.Plan.Build(new PlanContext(m, body, sol, Variant.Entry));
         }
         else
         {
