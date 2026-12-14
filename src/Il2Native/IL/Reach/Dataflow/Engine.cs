@@ -254,6 +254,7 @@ public sealed class Engine
         // context: nothing is written to the graph or the cells until the merge below, so a processing is a function of (node, the facts at
         // the batch's start) and the workers' number and timing cannot change a context. Below s_parallelFrom nodes, on this thread.)
         _o.BatchPhase?.Invoke(true);
+        long tpar = PL.Start(); long cont0 = Monitor.LockContentionCount;
         try
         {
             int count = ids.Length;
@@ -262,7 +263,7 @@ public sealed class Engine
             // (ranges are on in a processing, as on the engine's thread: Val.EngineThread, set on the pool's worker for the item)
             else Il2Native.IL.Ir.Work.Each(count, j => { bool was = Val.EngineThread; Val.EngineThread = true; try { One(j); } finally { Val.EngineThread = was; } }, per: 1);
         }
-        finally { _o.BatchPhase?.Invoke(false); }
+        finally { _o.BatchPhase?.Invoke(false); PL.End(PL.T.EnginePar, tpar); Interlocked.Add(ref PL.EngineParContended, Monitor.LockContentionCount - cont0); }
         // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
         long t0 = PL.Start();
         for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k] ?? throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}"));
