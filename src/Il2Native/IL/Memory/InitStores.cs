@@ -68,7 +68,13 @@ public static class InitStores
 
     /// <summary>A memo to ask through, and whether it must be locked: the solution's own until it is frozen, then one of the
     /// caller's own over it.</summary>
-    static Memo Asking(ProgramSolution sol) { var m = MemoOf(sol); return m.Frozen ? new Memo { Shared = m, CtorCallers = m.CtorCallers } : m; }
+    static Memo Asking(ProgramSolution sol)
+    {
+        var m = MemoOf(sol);
+        if (m.Frozen) return new Memo { Shared = m, CtorCallers = m.CtorCallers };
+        JobLayer.AssertShared("the constructors' effects before their freeze (InitStores.FreezeForJobs)");
+        return m;
+    }
 
     /// <summary>The freeze stage (ProgramSolution.FreezeForJobs): every class constructor's effect and entry state decided
     /// now, in the solution's method order, so that a lowering job only reads them.</summary>

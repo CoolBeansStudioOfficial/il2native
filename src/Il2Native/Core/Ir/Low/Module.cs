@@ -340,15 +340,15 @@ public sealed class LowModule
     /// build checks it (the job's functions, slots and scopes are made at the join).</summary>
     [ThreadStatic] public static bool JobThread;
 
-    [System.Diagnostics.Conditional("DEBUG")]
-    static void AssertNotInJob(string what)
+    /// <summary>The check, in every build: the module is not written in a lowering job.</summary>
+    static void AssertNotInJob(string what, string? detail = null)
     {
-        if (JobThread) throw new InvalidOperationException($"the module written in a lowering job ({what}): it is written at the join");
+        if (JobThread) throw new InvalidOperationException($"the module written in a lowering job ({what}{detail}): it is written at the join");
     }
 
     public LowFunction AddFunction(string name, LowSig sig)
     {
-        AssertNotInJob("function " + name);
+        AssertNotInJob("function ", name);
         var f = new LowFunction(name, sig) { Order = Functions.Count };
         Functions.Add(f);
         return f;
@@ -363,7 +363,7 @@ public sealed class LowModule
 
     public int TableSlot(LowFunction f)
     {
-        if (!f.InTable) AssertNotInJob("table slot of " + f.Name);
+        if (!f.InTable) AssertNotInJob("table slot of ", f.Name);
         if (!f.InTable) { f.InTable = true; f.TableIndex = Table.Count; Table.Add(f); }
         return f.TableIndex;
     }

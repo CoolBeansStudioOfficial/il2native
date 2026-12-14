@@ -53,8 +53,8 @@ public static class JobLayer
     /// <summary>The memo's entry is known (shared, or the job's own).</summary>
     public static bool Has<K, V>(this Dictionary<K, V> shared, K key) where K : notnull => shared.TryGet(key, out _);
 
-    /// <summary>The debug build's check: a shared memo is not written in a job.</summary>
-    [System.Diagnostics.Conditional("DEBUG")]
+    /// <summary>The check, in every build: a shared memo is not written in a job (a write there would be a race whose outcome depends
+    /// on the workers; checked always, it is a deterministic error instead).</summary>
     public static void AssertShared(string what)
     {
         if (t_own != null) throw new InvalidOperationException($"a shared memo of the solution written in a lowering job ({what}): it belongs in the freeze stage (Memory/JobLayer.cs)");
@@ -71,6 +71,8 @@ public sealed partial class ProgramSolution
     internal void FreezeForJobs()
     {
         if (!Pipeline.Planned) return;
+        // (the method facts and the return-path Mods: solved on first use, a job's first ask would write the solution's table)
+        if (ReleasedSet) { SolveFacts(); SolveReturnMods(); }
         // (in every round: every plan asks the owners (Borrows), and solved on first use inside a job the solve's keys would be that job's)
         OwnerFacts.Of(this).FreezeForJobs();
         // (the type sets' fixed keys: interned here, not by the first job that asks)

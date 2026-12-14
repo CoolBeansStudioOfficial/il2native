@@ -1051,7 +1051,7 @@ public sealed partial class IlCompiler
         if (_named.TryGetValue(name, out var a)) return a;
         // (in a job: made at the join; the layout orders the blocks by key, _staticBlockKeys)
         if (InJob) return StandAddr(("named", name), () => NamedStatic(name, size, align));
-        AssertNotInJob("static block " + name);
+        AssertNotInJob("static block ", name);
         int i = _staticBlocks.Count;
         _staticBlocks.Add((null!, false, size, align));
         _staticBlockKeys.Add("named " + name);

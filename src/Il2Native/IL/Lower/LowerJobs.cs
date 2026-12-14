@@ -162,7 +162,7 @@ namespace Il2Native.IL.Lower;
 //   ElementsHoldExactSet; FieldHolds ...)                                                               job no lock, its caches (cones, exact,
 //                                                                                                       Real, alias ids) in the job's layer
 //   SiteTokens _fresh/_usersOf/            method,        held bodies                        solve      not on a job's path (the token solve's
-//   _paramNoEscape, CloneTokens _shapes/   (method, k)                                                  registration, flow and audit): a debug
+//   _paramNoEscape, CloneTokens _shapes/   (method, k)                                                  registration, flow and audit): an
 //   _paramReadOnly/_nodeById, TypeSets                                                                  assertion at the write (AssertShared)
 //   _paramStores/_passThrough
 //   the owners' Gate, Unions               -              -                                  all        a job takes no Gate (OwnerFacts.Lock: its
@@ -183,7 +183,7 @@ namespace Il2Native.IL.Lower;
 // The jobs run on the pool (LowerJobs: Work.Each; fewer than SerialJobs on the compile's thread, in list order), each with its context
 // set on its thread (RunJob: t_job, LowModule.JobThread, RoundFacts.Current, the job layer; the set pool is the worker's by its index),
 // then the join (Join, one thread, the jobs in list order), so the module does not depend on the workers or on when a job ran. A worker's
-// scratch is reused from job to job (Work.PerWorker: the builder's block sets and work list). A debug build asserts that
+// scratch is reused from job to job (Work.PerWorker: the builder's block sets and work list). Every build checks that
 // the module (AddFunction, TableSlot, InlineScope) and the converted tables are not written in a job (AssertNotInJob), nor the shared
 // memos of the solution (JobLayer.AssertShared). Unreferenced
 // functions (a method inlined at every call, a variant no plan chose, a stub or test no code calls) are not emitted: the back end's live
@@ -313,11 +313,10 @@ public sealed partial class IlCompiler
     /// <summary>A job's stand-in address: the real one's, set at the join.</summary>
     sealed class JobAddr : IAddress { public IAddress? Real; public int Address => (Real ?? throw new InvalidOperationException("a job's address read before its join")).Address; }
 
-    /// <summary>The debug build's check: the compilation's shared state is not written in a job (it is written at the join).</summary>
-    [System.Diagnostics.Conditional("DEBUG")]
-    internal static void AssertNotInJob(string what)
+    /// <summary>The check, in every build: the compilation's shared state is not written in a job (it is written at the join).</summary>
+    internal static void AssertNotInJob(string what, string? detail = null)
     {
-        if (t_job != null) throw new InvalidOperationException($"shared state written in a lowering job ({what}): it is written at the join (LowerJobs.cs)");
+        if (t_job != null) throw new InvalidOperationException($"shared state written in a lowering job ({what}{detail}): it is written at the join (LowerJobs.cs)");
     }
 
     /// <summary>The jobs: each method and the function it is lowered into (a method's own function, or a variant's), fixed by PreCreate.</summary>

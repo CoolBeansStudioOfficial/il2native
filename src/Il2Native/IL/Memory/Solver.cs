@@ -1012,6 +1012,7 @@ public sealed partial class ProgramSolution
     void SolveFacts()
     {
         if (_facts != null) return;
+        JobLayer.AssertShared("the method facts (made in the freeze stage)");
         if (!_frozen) throw new InvalidOperationException("the solution is asked for facts before the reach phase ended");
         if (!ReleasedSet) throw new InvalidOperationException("the solution is asked for facts before its released types are set");
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -1159,6 +1160,7 @@ public sealed partial class ProgramSolution
     void SolveReturnMods()
     {
         if (_returnMods != null) return;
+        JobLayer.AssertShared("the return-path Mods (made in the freeze stage)");
         SolveFacts();
         int n = Methods.Count;
         var facts = _facts!;
