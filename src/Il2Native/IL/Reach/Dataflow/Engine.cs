@@ -17,7 +17,10 @@ using PL = Il2Native.IL.Lower.PhaseLog;
 // with a buffering context: its reads are answered from the cells as they stand at the batch's start and logged, its sink
 // calls recorded, not applied. Then, serially, every batch node's reads are registered (ascending id) and every node's sink
 // calls replayed (ascending id). Node ids are interned only in the replay. So the result, including where widening falls,
-// is the same with one worker or many (ME-B.4: every node of a batch, of every kind, is processed on the run's workers; what a source
+// is the same with one worker or many. (ME-R4.4: with workers, the cells' tables are in shards by the cell's hash; each shard registers
+// its cells' reads and replays its cells' contributions and additions, every node in id order, on the pool: what a cell sees is the
+// same sequence as one thread's. The marks (node ids, conditionals) are replayed after, on the engine's thread in id order, and what the
+// shards woke is put in the queue then: the queue is a set, so the woken nodes and their order are the same) (ME-B.4: every node of a batch, of every kind, is processed on the run's workers; what a source
 // keeps across processings is either the node's own (one worker at a time: a node is in a batch once), a memo of a pure function, or
 // given to the merge through IMergeSink).
 namespace Il2Native.IL.Reach.Dataflow;
@@ -91,19 +94,22 @@ public sealed class Engine
     readonly List<DepNode> _nodes = [];
     readonly Dictionary<DepNode, List<(DepNode Target, int From, string Reason)>> _pending = new();
 
-    // the facts: cells, who read each (plainly, or by a coarse question with the answer it got)
-    readonly Dictionary<Cell, Val> _values = new();
-    readonly Dictionary<Cell, TypeSet> _types = new();
-    readonly Dictionary<Cell, HashSet<object>> _sets = new();
-    readonly Dictionary<Cell, List<object>> _setOrder = new();
-    readonly Dictionary<Cell, int> _descents = new();
-    readonly Dictionary<Cell, HashSet<int>> _readers = new();
-    readonly Dictionary<Cell, Dictionary<int, List<Asked>>> _askers = new();
-    /// <summary>The askers of Contains(key) answered no, by cell and key (AskHint), and each asker's (cell, key)s.</summary>
-    readonly Dictionary<Cell, Dictionary<object, List<int>>> _keyed = new();
-    readonly Dictionary<int, List<(Cell, object)>> _keyedOf = new();
+    // the facts: cells, who read each (plainly, or by a coarse question with the answer it got); each table in shards by the cell
+    // (Shard: one with one worker), a cell's entries all in its shard
+    readonly int _shards, _shift;
+    readonly Dictionary<Cell, Val>[] _values;
+    readonly Dictionary<Cell, TypeSet>[] _types;
+    readonly Dictionary<Cell, HashSet<object>>[] _sets;
+    readonly Dictionary<Cell, List<object>>[] _setOrder;
+    readonly Dictionary<Cell, int>[] _descents;
+    readonly Dictionary<Cell, HashSet<int>>[] _readers;
+    readonly Dictionary<Cell, Dictionary<int, List<Asked>>>[] _askers;
+    /// <summary>The askers of Contains(key) answered no, by cell and key (AskHint), and each asker's (cell, key)s (per shard).</summary>
+    readonly Dictionary<Cell, Dictionary<object, List<int>>>[] _keyed;
+    readonly Dictionary<int, List<(Cell, object)>>[] _keyedOf;
     internal static readonly bool s_noAskHints = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ASK_HINTS") == "1";
-    readonly Dictionary<int, List<Cell>> _readCells = new();
+    // (each node's distinct read cells, with each one's shard when there are shards)
+    readonly Dictionary<int, (List<Cell> Cells, byte[]? Shards)> _readCells = new();
     readonly Dictionary<int, Read[]> _readsOf = new();
     // (with the check: each node's reads in the processing before its last, and the targets its last processing declared
     // as replacements)
@@ -145,7 +151,23 @@ public sealed class Engine
         _sources = sources;
         _o = options ?? new EngineOptions();
         if (_o.Check) { _depsOf = new(); _contribOf = new(); }
+        // (shards only with workers: the merge's shards run on them; one thread keeps one table)
+        _shards = WorkerCount > 1 ? 32 : 1;
+        _shift = _shards == 1 ? 32 : 32 - System.Numerics.BitOperations.Log2((uint)_shards);
+        _values = Shards<Cell, Val>(); _types = Shards<Cell, TypeSet>(); _sets = Shards<Cell, HashSet<object>>(); _setOrder = Shards<Cell, List<object>>();
+        _descents = Shards<Cell, int>(); _readers = Shards<Cell, HashSet<int>>(); _askers = Shards<Cell, Dictionary<int, List<Asked>>>();
+        _keyed = Shards<Cell, Dictionary<object, List<int>>>(); _keyedOf = Shards<int, List<(Cell, object)>>();
     }
+
+    Dictionary<K, V>[] Shards<K, V>() where K : notnull
+    {
+        var a = new Dictionary<K, V>[_shards];
+        for (int i = 0; i < a.Length; i++) a[i] = new();
+        return a;
+    }
+
+    /// <summary>The shard of a cell's entries (0 with one shard).</summary>
+    int Shard(Cell c) => _shards == 1 ? 0 : (int)(((uint)c.GetHashCode() * 0x9E3779B9u) >> _shift);
 
     public EngineOptions Options => _o;
     public int NodeCount => _nodes.Count;
@@ -169,7 +191,8 @@ public sealed class Engine
             _queue.Add(id);
             // (a node marked makes the conditional dependencies waiting on it real; and is a fact: IsMarked readers run again)
             if (_pending.Remove(n, out var waiting)) foreach (var (t, f, r) in waiting) Mark(t, f, r);
-            Changed(new Cell('m', n));
+            var mc = new Cell('m', n);
+            Changed(mc, Shard(mc), null);
             if (s_why != null)
             {
                 _whyFrom.Add((from, reason));
@@ -263,13 +286,18 @@ public sealed class Engine
             else Il2Native.IL.Ir.Work.Each(count, j => { bool was = Val.EngineThread; Val.EngineThread = true; try { One(j); } finally { Val.EngineThread = was; } }, per: 1);
         }
         finally { _o.BatchPhase?.Invoke(false); }
-        // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
-        long t0 = PL.Start();
-        for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k] ?? throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}"));
-        PL.End(PL.T.EngineRegister, t0);
-        t0 = PL.Start();
-        for (int k = 0; k < ids.Length; k++) Replay(ids[k], ctxs[k]);
-        PL.End(PL.T.EngineReplay, t0);
+        for (int k = 0; k < ids.Length; k++) if (ctxs[k] == null) throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}");
+        if (_shards > 1 && _depsOf == null && s_evaluations == null) MergeSharded(ids, ctxs);
+        else
+        {
+            // (then, serially and in id order: every node's reads registered, then every node's sink calls replayed)
+            long t0 = PL.Start();
+            for (int k = 0; k < ids.Length; k++) Register(ids[k], ctxs[k]);
+            PL.End(PL.T.EngineRegister, t0);
+            t0 = PL.Start();
+            for (int k = 0; k < ids.Length; k++) Replay(ids[k], ctxs[k]);
+            PL.End(PL.T.EngineReplay, t0);
+        }
         // (the contexts' lists back to the pool: registered and replayed, nothing reads them again)
         if (!s_noCtxPool) foreach (var c in ctxs) c.Recycle(_ctxLists);
         _importsDone += methods;
@@ -292,7 +320,8 @@ public sealed class Engine
         var seen = t_seen ??= new HashSet<Cell>();
         seen.Clear();
         var cells = new List<Cell>(ctx.Reads.Count);
-        foreach (var r in ctx.Reads) if (seen.Add(r.Cell)) cells.Add(r.Cell);
+        if (_shards == 1) foreach (var r in ctx.Reads) { if (seen.Add(r.Cell)) cells.Add(r.Cell); }
+        else Bucket(ctx, seen, cells);
         ctx.Cells = cells;
         PL.End(n is MethodNode ? PL.T.EngineMethod : PL.T.EngineOther, t0);
         return ctx;
@@ -300,21 +329,36 @@ public sealed class Engine
 
     void Register(int id, Ctx ctx)
     {
-        // (the reads of the processing before go: a node is processed again for what it reads now)
-        if (_readCells.Remove(id, out var old))
-            foreach (var c in old)
+        _readCells.TryGetValue(id, out var old);
+        for (int s = 0; s < _shards; s++) RegisterShard(s, id, ctx, old);
+        RegisterNode(id, ctx);
+    }
+
+    /// <summary>A node's reads registered in one shard: the reads of its processing before in that shard go (a node is processed again
+    /// for what it reads now), then its reads now of the shard's cells, in read order.</summary>
+    void RegisterShard(int s, int id, Ctx ctx, (List<Cell> Cells, byte[]? Shards) old)
+    {
+        var readers = _readers[s]; var askers = _askers[s]; var keyed = _keyed[s]; var keyedOf = _keyedOf[s];
+        if (old.Cells != null)
+            for (int j = 0; j < old.Cells.Count; j++)
             {
-                if (_readers.TryGetValue(c, out var rs)) rs.Remove(id);
-                if (_askers.TryGetValue(c, out var a)) a.Remove(id);
+                if (old.Shards != null && old.Shards[j] != s) continue;
+                var c = old.Cells[j];
+                if (readers.TryGetValue(c, out var rs)) rs.Remove(id);
+                if (askers.TryGetValue(c, out var a)) a.Remove(id);
             }
-        if (_keyedOf.Remove(id, out var keyedOld))
+        if (keyedOf.Remove(id, out var keyedOld))
             foreach (var (c, key) in keyedOld)
-                if (_keyed.TryGetValue(c, out var byKey) && byKey.TryGetValue(key, out var ids)) ids.Remove(id);
-        foreach (var r in ctx.Reads)
+                if (keyed.TryGetValue(c, out var byKey) && byKey.TryGetValue(key, out var ids)) ids.Remove(id);
+        var all = ctx.ReadArray!;
+        int from = 0, to = all.Length;
+        if (ctx.ReadStart != null) { from = ctx.ReadStart[s]; to = ctx.ReadStart[s + 1]; }
+        for (int x = from; x < to; x++)
         {
+            ref readonly var r = ref all[ctx.ReadStart != null ? ctx.ReadIdx![x] : x];
             if (r.Question == null)
             {
-                if (!_readers.TryGetValue(r.Cell, out var rs)) _readers[r.Cell] = rs = [];
+                if (!readers.TryGetValue(r.Cell, out var rs)) readers[r.Cell] = rs = [];
                 rs.Add(id);
             }
             else if (r.Hint is { } h && (h.Final?.Invoke(r.Answer) == true || h.Key != null && r.Answer is Coarse.YesNo { Value: true }))
@@ -324,22 +368,119 @@ public sealed class Engine
             else if (r.Hint is { Key: { } key })
             {
                 // (no to Contains(key): only the addition of key can change it)
-                if (!_keyed.TryGetValue(r.Cell, out var byKey)) _keyed[r.Cell] = byKey = new();
+                if (!keyed.TryGetValue(r.Cell, out var byKey)) keyed[r.Cell] = byKey = new();
                 if (!byKey.TryGetValue(key, out var ids)) byKey[key] = ids = [];
                 ids.Add(id);
-                if (!_keyedOf.TryGetValue(id, out var ko)) _keyedOf[id] = ko = [];
+                if (!keyedOf.TryGetValue(id, out var ko)) keyedOf[id] = ko = [];
                 ko.Add((r.Cell, key));
             }
             else
             {
-                if (!_askers.TryGetValue(r.Cell, out var a)) _askers[r.Cell] = a = new();
+                if (!askers.TryGetValue(r.Cell, out var a)) askers[r.Cell] = a = new();
                 if (!a.TryGetValue(id, out var l)) a[id] = l = [];
-                l.Add(new Asked(r.Question, r.Answer));
+                l.Add(new Asked(r.Question!, r.Answer));
             }
         }
-        _readCells[id] = ctx.Cells!;
+    }
+
+    /// <summary>A node's own entries after its reads are registered: its read cells and reads.</summary>
+    void RegisterNode(int id, Ctx ctx)
+    {
+        _readCells[id] = (ctx.Cells!, ctx.CellShards);
         if (_depsOf != null && _readsOf.TryGetValue(id, out var before)) _prevReadsOf[id] = before;
         _readsOf[id] = ctx.ReadArray!;
+    }
+
+    /// <summary>A processing's reads and contributions put in shard order (each shard's in their order), and its distinct cells with
+    /// their shards: made on the processing's worker, a function of the context alone.</summary>
+    void Bucket(Ctx ctx, HashSet<Cell> seen, List<Cell> cells)
+    {
+        var reads = ctx.ReadArray!;
+        var start = new int[_shards + 1];
+        var sh = t_shard is { } b && b.Length >= reads.Length ? b : t_shard = new byte[Math.Max(reads.Length, 256)];
+        var cellShards = new List<byte>(reads.Length);
+        for (int i = 0; i < reads.Length; i++)
+        {
+            int s = Shard(reads[i].Cell);
+            sh[i] = (byte)s; start[s + 1]++;
+            if (seen.Add(reads[i].Cell)) { cells.Add(reads[i].Cell); cellShards.Add((byte)s); }
+        }
+        for (int s = 0; s < _shards; s++) start[s + 1] += start[s];
+        var idx = new int[reads.Length];
+        var pos = t_pos ??= new int[_shards];
+        Array.Copy(start, pos, _shards);
+        for (int i = 0; i < reads.Length; i++) idx[pos[sh[i]]++] = i;
+        ctx.ReadStart = start; ctx.ReadIdx = idx; ctx.CellShards = cellShards.ToArray();
+        // (the contributions and additions; the marks are replayed on the engine's thread)
+        var ops = ctx.Ops;
+        int n = 0;
+        foreach (var op in ops) if (op.Kind is OpKind.Contribute or OpKind.ContributeTypes or OpKind.Add) n++;
+        var ostart = new int[_shards + 1];
+        if (n == 0) { ctx.OpStart = ostart; ctx.OpIdx = []; return; }
+        var osh = t_opShard is { } ob && ob.Length >= ops.Count ? ob : t_opShard = new byte[Math.Max(ops.Count, 256)];
+        for (int i = 0; i < ops.Count; i++)
+            if (ops[i].Kind is OpKind.Contribute or OpKind.ContributeTypes or OpKind.Add) { int s = Shard(ops[i].Cell); osh[i] = (byte)s; ostart[s + 1]++; }
+        for (int s = 0; s < _shards; s++) ostart[s + 1] += ostart[s];
+        var oidx = new int[n];
+        Array.Copy(ostart, pos, _shards);
+        for (int i = 0; i < ops.Count; i++)
+            if (ops[i].Kind is OpKind.Contribute or OpKind.ContributeTypes or OpKind.Add) oidx[pos[osh[i]]++] = i;
+        ctx.OpStart = ostart; ctx.OpIdx = oidx;
+    }
+    [ThreadStatic] static byte[]? t_shard, t_opShard;
+    [ThreadStatic] static int[]? t_pos;
+
+    /// <summary>What a shard's replay woke: put in the queue after the shards are done (the queue is a set: the same nodes, in id
+    /// order, as waking them one at a time).</summary>
+    sealed class Woken { public readonly HashSet<int> Set = []; public readonly List<int> List = []; }
+
+    /// <summary>The merge with shards: on the pool, each shard registers every node's reads of its cells, then replays every node's
+    /// contributions and additions to its cells, nodes in id order; then, on this thread, every node's marks in id order (node ids
+    /// interned in the order one thread gives them), the memos (IMergeSink) and what the shards woke.</summary>
+    void MergeSharded(int[] ids, Ctx[] ctxs)
+    {
+        long t0 = PL.Start();
+        var olds = new (List<Cell> Cells, byte[]? Shards)[ids.Length];
+        for (int k = 0; k < ids.Length; k++) _readCells.TryGetValue(ids[k], out olds[k]);
+        var woken = new Woken[_shards];
+        void One(int s)
+        {
+            var w = woken[s] = new Woken();
+            for (int k = 0; k < ids.Length; k++) RegisterShard(s, ids[k], ctxs[k], olds[k]);
+            for (int k = 0; k < ids.Length; k++)
+            {
+                var ctx = ctxs[k];
+                var ops = ctx.Ops;
+                for (int x = ctx.OpStart![s], end = ctx.OpStart[s + 1]; x < end; x++)
+                {
+                    var op = ops[ctx.OpIdx![x]];
+                    switch (op.Kind)
+                    {
+                        case OpKind.Contribute: MeetValue(op.Cell, op.Value, s, w); break;
+                        case OpKind.ContributeTypes: MeetTypes(op.Cell, op.Types, s, w); break;
+                        case OpKind.Add: AddTo(op.Cell, op.Member!, s, w); break;
+                    }
+                }
+            }
+        }
+        // (ranges are on in the meets, as on the engine's thread: Val.EngineThread, set on the pool's worker for the shard)
+        if (!_parallel || ids.Length < s_parallelFrom) for (int s = 0; s < _shards; s++) One(s);
+        else Il2Native.IL.Ir.Work.Each(_shards, s => { bool was = Val.EngineThread; Val.EngineThread = true; try { One(s); } finally { Val.EngineThread = was; } }, per: 1);
+        for (int k = 0; k < ids.Length; k++) RegisterNode(ids[k], ctxs[k]);
+        PL.End(PL.T.EngineRegister, t0);
+        t0 = PL.Start();
+        for (int k = 0; k < ids.Length; k++)
+        {
+            int id = ids[k];
+            var ctx = ctxs[k];
+            if (_lastDeps.TryGetValue(id, out var last)) last.Clear();
+            else _lastDeps[id] = last = [];
+            foreach (var op in ctx.Ops)
+                if (op.Kind is OpKind.Static or OpKind.Replacement or OpKind.Conditional) ReplayMark(id, op, last, null, null);
+            if (ctx.AtMerge is { } am) { foreach (var a in am) a(); am.Clear(); }
+        }
+        foreach (var w in woken) foreach (int r in w.List) if (_queue.Add(r)) Redone++;
+        PL.End(PL.T.EngineReplay, t0);
     }
 
     void Replay(int id, Ctx ctx)
@@ -353,38 +494,46 @@ public sealed class Engine
         foreach (var op in ctx.Ops)
             switch (op.Kind)
             {
-                case OpKind.Static or OpKind.Replacement:
-                    deps?.Add(op.Target!);
-                    if (op.Kind == OpKind.Replacement && deps != null) (replaced ??= []).Add(op.Target!);
-                    last.Add((op.Target!, null, op.Reason!));
-                    Mark(op.Target!, id, op.Reason!);
-                    break;
-                case OpKind.Conditional:
-                    deps?.Add(("if", op.Condition!, op.Target!));
-                    last.Add((op.Target!, op.Condition!, op.Reason!));
-                    if (_ids.ContainsKey(op.Condition!)) Mark(op.Target!, id, op.Reason!);
-                    else
-                    {
-                        if (!_pending.TryGetValue(op.Condition!, out var l)) _pending[op.Condition!] = l = [];
-                        l.Add((op.Target!, id, op.Reason!));
-                    }
+                case OpKind.Static or OpKind.Replacement or OpKind.Conditional:
+                    ReplayMark(id, op, last, deps, deps != null && op.Kind == OpKind.Replacement ? replaced ??= [] : null);
                     break;
                 case OpKind.Contribute:
                     if (contribs != null) contribs[op.Cell] = contribs.TryGetValue(op.Cell, out var p) ? Val.Meet((Val)p, op.Value) : op.Value;
-                    MeetValue(op.Cell, op.Value);
+                    MeetValue(op.Cell, op.Value, Shard(op.Cell), null);
                     break;
                 case OpKind.ContributeTypes:
                     if (contribs != null) contribs[op.Cell] = contribs.TryGetValue(op.Cell, out var pt) ? ((TypeSet)pt).Meet(op.Types) : op.Types;
-                    MeetTypes(op.Cell, op.Types);
+                    MeetTypes(op.Cell, op.Types, Shard(op.Cell), null);
                     break;
                 case OpKind.Add:
                     deps?.Add(("in", op.Cell, op.Member!));
-                    AddTo(op.Cell, op.Member!);
+                    AddTo(op.Cell, op.Member!, Shard(op.Cell), null);
                     break;
             }
         // (what a processing keeps for later processings outside the cells (IMergeSink: a memo whose first writer wins), applied here, in node order)
         if (ctx.AtMerge is { } am) { foreach (var a in am) a(); am.Clear(); }
         if (deps != null) CheckMonotone(id, deps, contribs!, replaced);
+    }
+
+    /// <summary>A static, replacement or conditional dependency replayed: the target marked (or waiting on its condition).</summary>
+    void ReplayMark(int id, in Op op, List<(DepNode Target, DepNode? Condition, string Reason)> last, HashSet<object>? deps, HashSet<DepNode>? replaced)
+    {
+        if (op.Kind is OpKind.Static or OpKind.Replacement)
+        {
+            deps?.Add(op.Target!);
+            replaced?.Add(op.Target!);
+            last.Add((op.Target!, null, op.Reason!));
+            Mark(op.Target!, id, op.Reason!);
+            return;
+        }
+        deps?.Add(("if", op.Condition!, op.Target!));
+        last.Add((op.Target!, op.Condition!, op.Reason!));
+        if (_ids.ContainsKey(op.Condition!)) Mark(op.Target!, id, op.Reason!);
+        else
+        {
+            if (!_pending.TryGetValue(op.Condition!, out var l)) _pending[op.Condition!] = l = [];
+            l.Add((op.Target!, id, op.Reason!));
+        }
     }
 
     void CheckMonotone(int id, HashSet<object> deps, Dictionary<Cell, object> contribs, HashSet<DepNode>? replaced)
@@ -500,25 +649,34 @@ public sealed class Engine
 
     // (the nodes processed at least once: EngineOptions.FreshFirst)
     readonly HashSet<int> _done = new();
-    void Changed(Cell c)
+    /// <summary>A cell changed: its readers queued, and the askers whose answer it changed. With w (a shard's replay, on the pool) they
+    /// are noted in w and queued after the shards; the queue is read, not written, then.</summary>
+    void Changed(Cell c, int s, Woken? w)
     {
-        if (_readers.TryGetValue(c, out var rs))
-            foreach (var r in rs) if (_queue.Add(r)) { Redone++; Cause(r, c); }
+        if (_readers[s].TryGetValue(c, out var rs))
+            foreach (var r in rs) Wake(r, c, w);
         // (the askers of Contains(x) for the member just added: AddTo calls this after each addition)
-        if (_keyed.TryGetValue(c, out var byKey) && _setOrder.TryGetValue(c, out var order) && order.Count > 0 && byKey.Remove(order[^1], out var woken))
-            foreach (var r in woken) if (_queue.Add(r)) { Redone++; Cause(r, c); }
-        if (_askers.TryGetValue(c, out var a) && a.Count > 0)
+        if (_keyed[s].TryGetValue(c, out var byKey) && _setOrder[s].TryGetValue(c, out var order) && order.Count > 0 && byKey.Remove(order[^1], out var woken))
+            foreach (var r in woken) Wake(r, c, w);
+        if (_askers[s].TryGetValue(c, out var a) && a.Count > 0)
         {
             var set = SetOf(c);
             foreach (var (r, asked) in a)
             {
-                if (_queue.Contains(r)) continue;
+                if (_queue.Contains(r) || w != null && w.Set.Contains(r)) continue;
                 bool differs = false;
                 foreach (var q in asked) if (!Equals(q.Question(set), q.Answer)) { differs = true; break; }
-                if (differs) { _queue.Add(r); Redone++; Cause(r, c); }
-                else Cutoffs++;
+                if (differs) Wake(r, c, w);
+                else if (w == null) Cutoffs++;
+                else Interlocked.Increment(ref Cutoffs);
             }
         }
+    }
+
+    void Wake(int r, Cell c, Woken? w)
+    {
+        if (w == null) { if (_queue.Add(r)) { Redone++; Cause(r, c); } }
+        else if (!_queue.Contains(r) && w.Set.Add(r)) w.List.Add(r);
     }
 
     // ---- ME-P, the profile. IL2NATIVE_EVALUATIONS=file: after each run, how often each node was processed and which cell's change
@@ -608,9 +766,9 @@ public sealed class Engine
         System.IO.File.WriteAllText(s_evaluations!, sb.ToString());
     }
 
-    internal Val ValueOf(Cell c) => _values.TryGetValue(c, out var v) ? v : Val.Top;
-    internal TypeSet TypesOf(Cell c) => _types.TryGetValue(c, out var v) ? v : TypeSet.Top;
-    internal IReadOnlyCollection<object> SetOf(Cell c) => _setOrder.TryGetValue(c, out var l) ? l : Array.Empty<object>();
+    internal Val ValueOf(Cell c) => _values[Shard(c)].TryGetValue(c, out var v) ? v : Val.Top;
+    internal TypeSet TypesOf(Cell c) => _types[Shard(c)].TryGetValue(c, out var v) ? v : TypeSet.Top;
+    internal IReadOnlyCollection<object> SetOf(Cell c) => _setOrder[Shard(c)].TryGetValue(c, out var l) ? l : Array.Empty<object>();
     internal bool Marked(DepNode n) => _ids.ContainsKey(n);
     internal IReadOnlyList<DepNode> MarkedNodes => _nodes;
     /// <summary>The nodes the roots reach through each node's last dependencies (a conditional one once its condition is live
@@ -691,36 +849,40 @@ public sealed class Engine
         _ => r.Answer?.ToString() ?? "-",
     };
 
-    void MeetValue(Cell c, Val v)
+    void MeetValue(Cell c, Val v, int sh, Woken? w)
     {
-        var old = ValueOf(c);
+        var values = _values[sh];
+        var old = values.TryGetValue(c, out var o) ? o : Val.Top;
         var m = Val.Meet(old, v);
         if (m.Equals(old)) return;
         if (m.State == Val.S.Range)
         {
-            int d = _descents[c] = _descents.GetValueOrDefault(c) + 1;
+            var descents = _descents[sh];
+            int d = descents[c] = descents.GetValueOrDefault(c) + 1;
             if (d > _o.RangeWidening) m = Val.Bottom;
             if (m.Equals(old)) return;
         }
-        _values[c] = m;
-        Changed(c);
+        values[c] = m;
+        Changed(c, sh, w);
     }
 
-    void MeetTypes(Cell c, TypeSet t)
+    void MeetTypes(Cell c, TypeSet t, int sh, Woken? w)
     {
-        var old = TypesOf(c);
+        var types = _types[sh];
+        var old = types.TryGetValue(c, out var o) ? o : TypeSet.Top;
         var m = old.Meet(t);
         if (m.Equals(old)) return;
-        _types[c] = m;
-        Changed(c);
+        types[c] = m;
+        Changed(c, sh, w);
     }
 
-    void AddTo(Cell c, object member)
+    void AddTo(Cell c, object member, int sh, Woken? w)
     {
-        if (!_sets.TryGetValue(c, out var s)) { _sets[c] = s = []; _setOrder[c] = s_noSetIndex ? [] : new MemberList(s); }
+        var sets = _sets[sh];
+        if (!sets.TryGetValue(c, out var s)) { sets[c] = s = []; _setOrder[sh][c] = s_noSetIndex ? [] : new MemberList(s); }
         if (!s.Add(member)) return;
-        _setOrder[c].Add(member);
-        Changed(c);
+        _setOrder[sh][c].Add(member);
+        Changed(c, sh, w);
     }
 
     /// <summary>A set cell's members in the order they came, with the cell's own hash set for membership: Coarse.Contains
@@ -764,6 +926,10 @@ public sealed class Engine
         /// <summary>The reads as an array, and their distinct cells in read order: made on the processing's worker (Buffered).</summary>
         public Read[]? ReadArray;
         public List<Cell>? Cells;
+        /// <summary>With shards (Bucket): the reads' indices in shard order and each shard's start; the contributions' and additions'
+        /// likewise; each distinct cell's shard.</summary>
+        public int[]? ReadStart, ReadIdx, OpStart, OpIdx;
+        public byte[]? CellShards;
         public int Id => id;
 
         public Ctx(Engine e, int id, System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> pool)
