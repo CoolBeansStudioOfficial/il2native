@@ -714,7 +714,9 @@ public sealed partial class IlCompiler
     byte[] FlowEmit(IlCompiler c, Result r, MethodDesc? entry, bool trace, Action<string> report)
     {
                 c.WriteLinkSites();
+                PhaseLog.Mark("emit: link sites");
                 var bytes = c.Emit(c._main);
+                PhaseLog.Mark("emit: back end out");
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_MISSES") is { Length: > 0 } softFile)
                     AppendShared(softFile, c.SoftMisses.Select(x => $"{Program(entry)}	0	Soft	False	{x.What}	{x.By}	{x.Node}".Replace('\n', ' ')));
                 ReportMisses(c, entry);
@@ -737,6 +739,7 @@ public sealed partial class IlCompiler
                             Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
                         }
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_GRAPH") is { Length: > 0 } g) { using var w = new System.IO.StreamWriter(g); r.WriteGraph(w); }
+                PhaseLog.Mark("emit: reports");
                 return bytes;
     }
 

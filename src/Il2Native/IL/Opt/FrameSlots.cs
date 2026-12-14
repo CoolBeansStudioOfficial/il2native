@@ -49,6 +49,7 @@ public static class FrameSlots
     {
         var changed = new HashSet<LowFunction>();
         if (m.StackPointer == null) return changed;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         // (a function inlines callees given its frame's address, and what they call in turn, as this pass leaves them: by
         // levels of the call graph, callees first, each level on every core (Inliner.ByLevels); a recursion's functions
         // one after the other in list order)
@@ -64,13 +65,17 @@ public static class FrameSlots
             foreach (var g in fs[i].CallScan!.Calls) if (at.TryGetValue(g, out int k) && !l.Contains(k)) l.Add(k);
             deps[i] = l;
         }
-        var did = Inliner.ByLevels(m, fs.Count, i => fs[i], Graph.Levels(fs.Count, i => deps[i]), i =>
+        long t1 = sw.ElapsedMilliseconds;
+        var lv = Graph.Levels(fs.Count, i => deps[i]);
+        long t2 = sw.ElapsedMilliseconds;
+        var did = Inliner.ByLevels(m, fs.Count, i => fs[i], lv, i =>
         {
             var f = fs[i];
             try { return Promote(m, f, mayThrow); }
             catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"frame slots of {f.Name}: {e.Message}", e); }
         });
         for (int i = 0; i < fs.Count; i++) if (did[i]) changed.Add(fs[i]);
+        if (Il2Native.IL.Lower.PhaseLog.On) Console.Error.WriteLine($"probe frame slots: {fs.Count} fns, prep {t1} levels {t2 - t1} bylevels {sw.ElapsedMilliseconds - t2} ms, {lv.Count} levels");
         return changed;
     }
 
