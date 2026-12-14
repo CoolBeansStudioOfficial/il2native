@@ -200,6 +200,9 @@ public sealed partial class IlCompiler
     /// <summary>The dispatch cases (Lower/DispatchCases.cs implements it: identical implementations merged, universal
     /// adapters added); not implemented, cases stays null and the writer groups by implementation.</summary>
     partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>? cases);
+    /// <summary>The same for every stub at once (each stub's slot and candidates; its cases into cases[k]): the functions asked in the stubs'
+    /// order, the classes found on every core. Not implemented, cases stays all null and each stub asks DispatchCasesHook.</summary>
+    partial void DispatchCasesAllHook(List<(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates)> stubs, IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>?[] cases);
 
     // The universal templates (Lower/Universal*.cs implement them; not implemented, each compiles away and every
     // answer stays false)
@@ -1617,6 +1620,18 @@ public sealed partial class IlCompiler
                 if (Implementation(x, slot) is { } ximpl) l.Add((x, ximpl));
             stubCandidates[k] = l;
         });
+        // (each stub's candidates complete (its templates' implementations added), then the cases of every stub at once: DispatchCasesAllHook)
+        var stubsAll = new List<(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates)>(stubList.Count);
+        for (int sk = 0; sk < stubList.Count; sk++)
+        {
+            var slot = stubList[sk].Key;
+            var candidates = stubCandidates[sk];
+            foreach (var p in TemplateDispatch(slot))
+                if (p.MethodArgs == null && Implementation(p.Template, p.Slot) is { } timpl) candidates.Add((p.Template, timpl));
+            stubsAll.Add((slot, candidates));
+        }
+        var hookedAll = new IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>?[stubList.Count];
+        DispatchCasesAllHook(stubsAll, hookedAll);
         // dispatch stubs: a switch on the receiver's type id over the constructed types
         for (int sk = 0; sk < stubList.Count; sk++)
         {
@@ -1628,10 +1643,8 @@ public sealed partial class IlCompiler
             // the DispatchCasesHook may give the cases instead: identical implementations merged, universal adapters)
             // (loops, the LINQ budget: LinqChecks)
             var candidates = stubCandidates[sk];
-            foreach (var p in TemplateDispatch(slot))
-                if (p.MethodArgs == null && Implementation(p.Template, p.Slot) is { } timpl) candidates.Add((p.Template, timpl));
-            IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>? hooked = null;
-            DispatchCasesHook(slot, candidates, ref hooked);
+            var hooked = hookedAll[sk];
+            if (hooked == null) DispatchCasesHook(slot, candidates, ref hooked);
             var cases = new List<(IReadOnlyCollection<int> Ids, Action Body)>();
             if (hooked != null)
                 foreach (var (ids, fn, box) in hooked)
@@ -1746,47 +1759,59 @@ public sealed partial class IlCompiler
             else foreach (var x in ConstructedCasting(t)) if (x.CanCastTo(t)) ids.Add(Final(x));
             testIds[k] = ids;
         });
-        for (int tk = 0; tk < typeTests.Count; tk++)
+        // (the template ids and the dynamic types' ids, the same for every test, made once; then each test's body on every core: a body
+        // is its own function's, made of ids read here and functions made before (DynTypes.IsInstance's, the dynamic helper), and its
+        // nodes' hashes are seeded by the test's place in the list, so they do not depend on the thread that made it)
+        List<int>? tmplIdsAll = null;
+        HashSet<int>? tmplIdSet = null;
+        if (CanonTemplates.Count > 0 || _canonArrayType != null)
+        {
+            tmplIdsAll = [];
+            foreach (var x in CanonTemplates) if (_typeIds.ContainsKey(x)) tmplIdsAll.Add(Final(x));
+            foreach (var (cat, _) in CanonArrayTemplates()) tmplIdsAll.Add(Final(cat));
+            tmplIdSet = [.. tmplIdsAll];
+        }
+        List<int>? dynIdsAll = null;
+        if (_dynamicCasts) { dynIdsAll = []; foreach (var dt in DynamicTypes()) dynIdsAll.Add(Final(dt)); }
+        void TypeTest(int tk)
         {
             var (t, f, unbox) = typeTests[tk];
             var e = new LowBuilder(f);
             var ids = testIds[tk];
             e.Get(0); e.Op(LOp.I32Eqz); e.If(); e.I32(0); e.Return(); e.End();
             // (the objects of a canonical template are the instance they hold the id of: the test is DynTypes.IsInstance's, the template's own test aside)
-            if (!unbox && (CanonTemplates.Count > 0 || _canonArrayType != null))
+            if (!unbox && tmplIdsAll != null)
             {
-                var tmplIds = new List<int>();
-                foreach (var x in CanonTemplates) if (_typeIds.ContainsKey(x)) tmplIds.Add(Final(x));
-                foreach (var (cat, _) in CanonArrayTemplates()) tmplIds.Add(Final(cat));
                 int th = e.AddLocal(VK.I32);
                 e.Get(0); e.Load(LOp.I32Load, 4); e.Set(th);
                 bool univ = false;
                 IsUniversalTemplateHook(t, ref univ);
                 if (!IlContext.IsCanonTemplate(t) && !univ)
                 {
-                    ids.RemoveAll(x => tmplIds.Contains(x));
-                    EmitIdTest(e, th, tmplIds); e.If();
+                    ids.RemoveAll(tmplIdSet!.Contains);
+                    EmitIdTest(e, th, tmplIdsAll); e.If();
                     e.Get(0); e.I32(Final(t)); e.Call(_dynIsInst!); e.If(VK.I32); e.Get(0); e.Else(); e.I32(0); e.End(); e.Return();
                     e.End();
                 }
             }
             // (an interface, with objects that implement IDynamicInterfaceCastable about: DynamicCasts.cs)
             bool dynamic = !unbox && _dynamicCasts && t.IsInterface;
-            if (ids.Count == 0 && !dynamic) { e.I32(0); continue; }
+            if (ids.Count == 0 && !dynamic) { e.I32(0); return; }
             int tid = e.AddLocal(VK.I32);
             e.Get(0); e.Load(LOp.I32Load, 4); e.Set(tid);
             if (dynamic)
             {
                 if (ids.Count > 0) { EmitIdTest(e, tid, ids); e.If(); e.Get(0); e.Return(); e.End(); }
-                var dynIds = new List<int>();
-                foreach (var dt in DynamicTypes()) dynIds.Add(Final(dt));
-                EmitIdTest(e, tid, dynIds);
+                EmitIdTest(e, tid, dynIdsAll!);
                 e.If(VK.I32); e.Get(0); e.I32(Final(t)); e.I32(0); e.Call(_dynamicHelper!); e.If(VK.I32); e.Get(0); e.Else(); e.I32(0); e.End(); e.Else(); e.I32(0); e.End();
-                continue;
+                return;
             }
             EmitIdTest(e, tid, ids);
             e.If(VK.I32); e.Get(0); e.Else(); e.I32(0); e.End();
         }
+        // (IL2NATIVE_COUNT_RC's notes of calls are one table: one after the other then)
+        if (CountRc.On || CountRc.Sites != null) for (int tk = 0; tk < typeTests.Count; tk++) TypeTest(tk);
+        else Work.Each(typeTests.Count, tk => { int old = HashSeq.Seed(tk << 12); try { TypeTest(tk); } finally { HashSeq.Restore(old); } }, per: 8);
         // (the lists read above on every core were final: no stub, guard or test made a type)
         if (_constructedOrder.Count != constructedFinal) throw new InvalidOperationException($"late generation: {_constructedOrder.Count - constructedFinal} types constructed while the stubs and type tests were written");
         EmitDynamicCasts(Final);

@@ -15,6 +15,8 @@ namespace Il2Native.IL.Lower;
 interface IDispatchCases
 {
     IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates);
+    /// <summary>Cases of every stub at once (DispatchCases.CasesAll).</summary>
+    void CasesAll(List<(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates)> stubs, IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>?[] into);
 }
 
 /// <summary>The cases: one case per class of identical implementations. Candidates whose
@@ -34,17 +36,61 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Lo
 
     public IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)> Cases(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates)
     {
+        var fns = new LowFunction[candidates.Count];
+        for (int i = 0; i < fns.Length; i++) fns[i] = fnOf(candidates[i].impl);
+        return Classes(slot, candidates, fns, finished: false);
+    }
+
+    /// <summary>Every stub's cases (stubs[k]'s into cases[k]), the same as Cases asked stub by stub: the functions asked in the stubs' order
+    /// and each stub's candidates' order, as Cases asks them (fnOf notes each ask); the bodies Same compares closed in the order they are
+    /// first met here, on this thread (closing makes a node), and pruned each alone on the pool, as Same's Finish would have; then each
+    /// stub's classes on every core. A class reads the stub's own candidates and finished bodies only (Same compares, writes nothing).
+    /// The bodies Same compares are those of a stub's functions of one receiver kind when the stub has two or more distinct ones of it
+    /// (the first is compared when the second comes, every later one when it comes): the same bodies Cases would have finished, so a body
+    /// left open for later code stays open.</summary>
+    public void CasesAll(List<(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates)> stubs, IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>?[] into)
+    {
+        var fns = new LowFunction[stubs.Count][];
+        var close = new List<LowFunction>();
+        var closing = new HashSet<LowFunction>();
+        var kind = new List<LowFunction>[2];
+        var seen = new HashSet<LowFunction>();
+        for (int s = 0; s < stubs.Count; s++)
+        {
+            var c = stubs[s].candidates;
+            var a = fns[s] = new LowFunction[c.Count];
+            kind[0]?.Clear(); kind[1]?.Clear(); seen.Clear();
+            for (int i = 0; i < c.Count; i++)
+            {
+                a[i] = fnOf(c[i].impl);
+                if (seen.Add(a[i])) (kind[c[i].impl.OwningType.IsValueType ? 1 : 0] ??= []).Add(a[i]);
+            }
+            foreach (var l in kind)
+                if (l is { Count: > 1 })
+                    foreach (var f in l) if (closing.Add(f)) close.Add(f);
+        }
+        var made = new List<Body>();
+        foreach (var f in close) if (f.Builder is { } b && b.FinishCode()) made.Add(b.Body);
+        Work.Each(made.Count, i => LowBuilder.Prune(made[i]));
+        Work.Each(stubs.Count, s => into[s] = Classes(stubs[s].slot, stubs[s].candidates, fns[s], finished: true));
+    }
+
+    /// <summary>The cases of one stub from its candidates' functions. <paramref name="finished"/>: every body compared is already closed
+    /// (CasesAll), and a comparison may run on any thread.</summary>
+    List<(int[], LowFunction, bool)> Classes(MethodDesc slot, IReadOnlyList<(TypeDesc type, MethodDesc impl)> candidates, LowFunction[] fns, bool finished)
+    {
         var cases = new List<(List<int> ids, LowFunction fn, bool valueThis)>();
         var byFn = new Dictionary<LowFunction, int>();
-        foreach (var (type, impl) in candidates)
+        for (int i = 0; i < candidates.Count; i++)
         {
-            var fn = fnOf(impl);
+            var (type, impl) = candidates[i];
+            var fn = fns[i];
             bool valueThis = impl.OwningType.IsValueType; // (box: the writer passes a box's value; cases must agree)
             if (!byFn.TryGetValue(fn, out int k))
             {
                 k = -1;
                 for (int j = 0; j < cases.Count && k < 0; j++)
-                    if (cases[j].valueThis == valueThis && Same(cases[j].fn, fn)) k = j;
+                    if (cases[j].valueThis == valueThis && (finished ? SameClosed(cases[j].fn, fn) : Same(cases[j].fn, fn))) k = j;
                 if (k < 0) { k = cases.Count; cases.Add(([], fn, valueThis)); }
                 byFn[fn] = k;
             }
@@ -71,6 +117,13 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Lo
     internal static bool Same(LowFunction a, LowFunction b)
     {
         a.Builder?.Finish(); b.Builder?.Finish();
+        return SameClosed(a, b);
+    }
+
+    /// <summary>Same of two functions whose bodies are closed (no builder open: CasesAll closed them).</summary>
+    static bool SameClosed(LowFunction a, LowFunction b)
+    {
+        if (a.Builder != null || b.Builder != null) throw new InvalidOperationException($"dispatch cases: {(a.Builder != null ? a : b).Name} compared with its body still open");
         if (a.IsImport || b.IsImport || a.Body == null || b.Body == null) return false;
         if (a.FrameName != b.FrameName || a.ProgramCode != b.ProgramCode || !a.Sig.Equals(b.Sig)) return false;
         return LowCompare.Same(a.Body, b.Body);

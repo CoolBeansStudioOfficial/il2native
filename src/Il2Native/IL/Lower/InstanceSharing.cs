@@ -58,4 +58,8 @@ public sealed partial class IlCompiler
     /// identical implementations, then universal adapters).</summary>
     partial void DispatchCasesHook(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates, ref IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>? cases)
         => cases = (_dispatchCases ??= new DispatchCases(t => _finalIds[_typeIds[t]], FunctionFor, this)).Cases(slot, candidates);
+
+    /// <summary>DispatchCasesAllHook: every stub's cases (DispatchCases.CasesAll).</summary>
+    partial void DispatchCasesAllHook(List<(MethodDesc slot, List<(TypeDesc type, MethodDesc impl)> candidates)> stubs, IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>?[] cases)
+        => (_dispatchCases ??= new DispatchCases(t => _finalIds[_typeIds[t]], FunctionFor, this)).CasesAll(stubs, cases);
 }
