@@ -1588,17 +1588,23 @@ public sealed partial class IlCompiler
     void GenerateLate()
     {
         // il-runtime: the first pass's functions (before the type tests: they make some)
+        Il2Native.IL.Ir.GcProbe.T0();
         EmitEhSupport();
+        Il2Native.IL.Ir.GcProbe.T("late eh");
         // (the executed-count table and its dump: Lower/RcStats.cs)
         // (an object of a cycle-capable type gets the arena prefix, Lower/Groups.cs: before the counters RcStats puts at
         // Rt.AllocObject's start, which count it as any)
         if (_groups is { Any: true }) PrefixAlloc();
         AllocClasses();
         RcStats?.EmitLate();
+        Il2Native.IL.Ir.GcProbe.T("late alloc");
         // type ids: 1 is string's (CoreLib's contract); the others in a preorder of the class hierarchy from 2
         CloseTypeIds();
+        Il2Native.IL.Ir.GcProbe.T("late close ids");
         CheckBoxesFromIds();
+        Il2Native.IL.Ir.GcProbe.T("late check boxes");
         foreach (var t in _types.ToList()) if (IsReflectable(t)) StringLiteral(TypeName(t));
+        Il2Native.IL.Ir.GcProbe.T("late names");
         var order = new List<TypeDesc>();
         var children = new Dictionary<TypeDesc, List<TypeDesc>>();
         var roots = new List<TypeDesc>();
@@ -1731,6 +1737,7 @@ public sealed partial class IlCompiler
             e.Unreachable();
         }
         PhaseLog.Mark("late: dispatch stubs");
+        Il2Native.IL.Ir.GcProbe.T("late stubs");
         // the guarded devirtualizations' last cases (GuardFallback)
         var guardList = _guardFallbacks.Values.ToList();
         var guardReachable = new bool[guardList.Count];
@@ -1749,6 +1756,7 @@ public sealed partial class IlCompiler
             else { e.Get(0); e.Call(Rt.NonNull); e.Drop(); e.Unreachable(); }
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GUARDED_DEVIRT_TRACE") == "1") Console.Error.WriteLine($"guard fallback emitted: {f.Name} params [{string.Join(",", f.Sig.Params)}] results [{string.Join(",", f.Sig.Results)}] body {f.Body?.ValueCount} reachable {reachable}");
         }
+        Il2Native.IL.Ir.GcProbe.T("late guard fallbacks");
         // overridden slots: the constructed types that implement one of the slots by another method
         foreach (var (_, (f, slots)) in _overridden)
         {
@@ -1762,6 +1770,7 @@ public sealed partial class IlCompiler
             e.Get(0); e.Call(Rt.NonNull); e.Load(LOp.I32Load, 4); e.Set(tid);
             EmitIdTest(e, tid, ids);
         }
+        Il2Native.IL.Ir.GcProbe.T("late overridden");
         // type tests: the constructed types that cast to the target (an unbox test: the boxes of the same element type)
         var typeTests = new List<(TypeDesc, LowFunction, bool)>();
         foreach (var p in _isinst) typeTests.Add((p.Key, p.Value, false));
@@ -1829,10 +1838,12 @@ public sealed partial class IlCompiler
         if (CountRc.On || CountRc.Sites != null) for (int tk = 0; tk < typeTests.Count; tk++) TypeTest(tk);
         else Work.Each(typeTests.Count, tk => { int old = HashSeq.Seed(tk << 12); try { TypeTest(tk); } finally { HashSeq.Restore(old); } }, per: 8);
         PhaseLog.Mark("late: fallbacks, overridden, type tests");
+        Il2Native.IL.Ir.GcProbe.T("late type tests");
         // (the lists read above on every core were final: no stub, guard or test made a type)
         if (_constructedOrder.Count != constructedFinal) throw new InvalidOperationException($"late generation: {_constructedOrder.Count - constructedFinal} types constructed while the stubs and type tests were written");
         EmitDynamicCasts(Final);
         EmitDynamicStoreCheck(Final);
+        Il2Native.IL.Ir.GcProbe.T("late dyn casts");
         // destroy: each constructed type's references released, then its memory freed, inside the depth queue's
         // prologue and epilogue (DestroyDepth.cs)
         {
@@ -1889,9 +1900,11 @@ public sealed partial class IlCompiler
             bool UniversalDestroy(TypeDesc x) { bool d = false; UniversalDestroyHook(e, x, ref d); return d; }
             var destroyCases = new List<(int, bool, Action)>(_constructedOrder.Count);
             foreach (var x in _constructedOrder) destroyCases.Add((Final(x), IsLeafDestroy(x), () => Case(x)));
+            Il2Native.IL.Ir.GcProbe.T("late destroy pre");
             EmitDestroySwitch(e, tid, destroyCases, _types.Count + 2);
             e.Call(_destroyDone!); // (no case: as one)
         }
+        Il2Native.IL.Ir.GcProbe.T("late destroy");
         PhaseLog.Mark("late: destroy switch");
         // retain_contents: each constructed type's references counted (an object copied whole: MemberwiseClone)
         if (Rt.RetainContentsIfMade is { } rcf)
@@ -1950,31 +1963,32 @@ public sealed partial class IlCompiler
             EmitIdCases(e, tid, cases);
         }
         PhaseLog.Mark("late: retain contents");
+        Il2Native.IL.Ir.GcProbe.T("late retain contents");
         // the type name table, in final id order
         _typeNamesByFinal = new string[_types.Count + 2];
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
-        FillCanonInfo(Final, _types.Count + 2);
+        FillCanonInfo(Final, _types.Count + 2); Il2Native.IL.Ir.GcProbe.T("late FillCanonInfo(Final,");
         FillUnivInfoHook(Final);
-        EmitExactTid(Final);
-        EmitCanonStoreCheck(Final);
-        EmitStaticsSupport(Final);
-        EmitTypeTables(Final, _types.Count + 2, byFinal);
-        EmitFieldPlans(Final);
-        EmitArrayFns(Final);
-        EmitUnivArrayStubs();
+        EmitExactTid(Final); Il2Native.IL.Ir.GcProbe.T("late EmitExactTid(Final);");
+        EmitCanonStoreCheck(Final); Il2Native.IL.Ir.GcProbe.T("late EmitCanonStoreCheck(");
+        EmitStaticsSupport(Final); Il2Native.IL.Ir.GcProbe.T("late EmitStaticsSupport(F");
+        EmitTypeTables(Final, _types.Count + 2, byFinal); Il2Native.IL.Ir.GcProbe.T("late EmitTypeTables(Final");
+        EmitFieldPlans(Final); Il2Native.IL.Ir.GcProbe.T("late EmitFieldPlans(Final");
+        EmitArrayFns(Final); Il2Native.IL.Ir.GcProbe.T("late EmitArrayFns(Final);");
+        EmitUnivArrayStubs(); Il2Native.IL.Ir.GcProbe.T("late EmitUnivArrayStubs()");
         PhaseLog.Mark("late: type tables, field plans, arrays");
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
-        EmitGroupsLate(Final, _types.Count + 2);
-        EmitPartsLate(Final, _types.Count + 2);
-        EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
-        EmitDelegateSupport();
-        EmitDelegateMethods();
-        EmitMethodPointers(); // (MethodHandle.GetFunctionPointer: MethodPointers.cs)
-        EmitFrameTables();
-        EmitCreateInstance(Final);
-        EmitAssemblyTables(Final);
-        EmitInternTable(); // (string.Intern's literal table, when the runtime asks for it: InternTable.cs)
-        EmitFinSwapLate(); // (the finalizer thread's statics, once every block of thread statics is known: Finalizers.cs)
+        EmitGroupsLate(Final, _types.Count + 2); Il2Native.IL.Ir.GcProbe.T("late EmitGroupsLate(Final");
+        EmitPartsLate(Final, _types.Count + 2); Il2Native.IL.Ir.GcProbe.T("late EmitPartsLate(Final,");
+        EmitThreadsLate(); Il2Native.IL.Ir.GcProbe.T("late EmitThreadsLate();"); // (the threaded build: atomic counts, Threads.cs)
+        EmitDelegateSupport(); Il2Native.IL.Ir.GcProbe.T("late EmitDelegateSupport(");
+        EmitDelegateMethods(); Il2Native.IL.Ir.GcProbe.T("late EmitDelegateMethods(");
+        EmitMethodPointers(); Il2Native.IL.Ir.GcProbe.T("late EmitMethodPointers()"); // (MethodHandle.GetFunctionPointer: MethodPointers.cs)
+        EmitFrameTables(); Il2Native.IL.Ir.GcProbe.T("late EmitFrameTables();");
+        EmitCreateInstance(Final); Il2Native.IL.Ir.GcProbe.T("late EmitCreateInstance(F");
+        EmitAssemblyTables(Final); Il2Native.IL.Ir.GcProbe.T("late EmitAssemblyTables(F");
+        EmitInternTable(); Il2Native.IL.Ir.GcProbe.T("late EmitInternTable();"); // (string.Intern's literal table, when the runtime asks for it: InternTable.cs)
+        EmitFinSwapLate(); Il2Native.IL.Ir.GcProbe.T("late EmitFinSwapLate();"); // (the finalizer thread's statics, once every block of thread statics is known: Finalizers.cs)
     }
 
     string?[] _typeNamesByFinal = [];

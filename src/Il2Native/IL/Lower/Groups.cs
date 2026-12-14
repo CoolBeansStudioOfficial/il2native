@@ -212,8 +212,10 @@ public sealed partial class IlCompiler
         if (_weakAnyFn != null) { var e = new LowBuilder(_weakAnyFn); if (_marks) e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ObjectMarks", "Any"))); else e.I32(0); }
         if (_weakDyingFn != null && _marks) { var e = new LowBuilder(_weakDyingFn); e.Get(0); e.Call(FunctionFor(CoreMethod("Il2Native.Runtime", "ObjectMarks", "WeakDying"))); }
         if (_groups is not { Any: true } g) return;
+        Il2Native.IL.Ir.GcProbe.T0();
         var cycle = _constructedOrder.Where(x => g.SccOf(x) != 0).ToList();
         RewriteCounts();
+        Il2Native.IL.Ir.GcProbe.T("grp rewrite counts " + cycle.Count);
         var clear = new Dictionary<TypeDesc, LowFunction>();
         var free = new Dictionary<TypeDesc, LowFunction>();
         var visit = new Dictionary<TypeDesc, LowFunction>();
@@ -269,11 +271,13 @@ public sealed partial class IlCompiler
             EmitIdSwitch(e, tid, cases, fn.Name);
             if (withOffset) e.I32(0);
         }
+        Il2Native.IL.Ir.GcProbe.T("grp per type");
         Dispatch(_clearDisp, clear);
         Dispatch(_freeDisp, free);
         Dispatch(_visitDisp, visit);
         Dispatch(_finDisp, fin);
         Dispatch(_isSlotDisp, isSlot, withOffset: true);
+        Il2Native.IL.Ir.GcProbe.T("grp dispatch");
         IdTable(_sccOfFn, idCount, final, cycle, x => g.SccOf(x));
         if (_localTypeFn != null) { var localOf = LocalGroupComponents(g, cycle); IdTable(_localTypeFn, idCount, final, cycle, x => localOf.Contains(g.SccOf(x)) ? 1 : 0); }
         IdTable(_finTypeFn, idCount, final, cycle, x => fin.ContainsKey(x) ? 1 : 0);
