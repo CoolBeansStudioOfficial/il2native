@@ -366,6 +366,45 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    UseCounts.Of (328 MB), Stackify (270), FList's boxed enumerator (250: its callers are spread), BodyKey.Walk (248) and
    ShareConstants.Key (233), LiveSets.Solve (220), ReflectionSource's ByName / Flow / Eval (565 together), NullChecks' facts
    (538 together), Planner.Insert's list copies (1.2% of CPU) and Dominance.Of's arrays (1.3%).
+
+   **Built (ME-R4.7): the copies attributed, and a second round of allocation cut.** The copies first. By the sample
+   profiler (f449, JIT CLI, 8 workers, at 19942615) Array.Copy 27.5% of CPU, BulkMoveWithWriteBarrier 13.1%, Array.Resize
+   3.0%, MemberwiseClone 2.7%; by caller: struct copies in our own code 12.8% (the engine's Ctx.Value 5.6%, 4.5% of it
+   under RoundFacts.ReturnCore; Ctx.Conditional 1.8% under SlotNeeds; Static, Add, Ask), Dictionary resizes about 10%,
+   List growth 5.0%, HashSet resizes about 4%, Stack growth about 2%, List.ToArray 1.6%, Planner.Insert's AddRange 1.4%,
+   HashSet's copy constructor (MemberwiseClone) 1.5%. But the sample profiler suspends the runtime to sample, so its samples
+   land at safepoints, and a copy loop is one. A kernel sampler with the true instruction pointers (ETW, the same compile,
+   DOTNET_ReadyToRun=0) puts copies under our frames at 1.7% of CPU, not 45%: coreclr is 39% of the samples, almost all of
+   it the server GC (background_mark_simple1 4.2%, relocate_address 3.3%, mark_object_simple1 2.8%, plan_phase 2.7%,
+   compaction's memcopy 2.6%, background_sweep 2.0%, find_first_object 2.0%, the card marks 2.4%), the GC's threads about
+   34% of all samples. What costs is the allocation and what survives it, not the copying. The GC's settings were measured
+   and not landed (f449 AOT, 3 runs each, identical output): gcConcurrent=0 9.9-10.5 s against 9.6-9.9; GCgen0size 128 MB
+   less CPU (50-54 s against 56) but slower (10.3-10.7 s) and a peak of 3.1 GB; both 47-49 s CPU and 10.8-11.4 s;
+   ConserveMemory=0 with DynamicAdaptationMode=0 9.4-9.8 s at a 4.2 GB peak. The cuts (sampled allocation 16,064 -> 12,997
+   MB, -19%): (1) the engine's log: a processing writes into an arena the thread keeps for the engine (cleared when a new
+   batch starts, the used ranges only; a nested or busy processing gets a log of its own), its operations and values read
+   in place as ranges of it until the merge, its reads copied once to an exact array (the result's Reads, the check's
+   ReadChanged and Folded keep them); Ctx.Finish 1,000 -> 546 MB. (2) NullChecks: no Facts.Copy; a block's facts come from
+   the thread's pool, cleared when given back, the transfer reuses its input; the per-block tables made only for a block
+   that reads or stores a variable (Facts.Copy and In 538 -> 168). (3) RemoveDead's use counts in id-indexed arrays the
+   thread keeps, cleared after (UseCounts.Of 217 -> gone from the top). (4) BodyKey.Walk and ShareConstants.Key: id-indexed
+   places (231 -> gone). (5) FindUnwindFree: a block's held set made when something first flows into it, the must
+   analysis' working sets reused, no Distinct or Concat (205 -> 71). (6) Stackify's positions by id; CountUses presized;
+   no closure per node (271 -> 99). (7) AllocateLocals' interference sets from the thread's pool. (8) Planner.Insert: no
+   Distinct().Count() (Ownership.OneSuccessor) and the sets refilled by HashSet.AddAll, not UnionWith, which copies
+   another set's arrays whole into an empty one (141 -> gone). (9) Body.Nodes and FBody.Nodes struct enumerators (the
+   boxed iterator 250 -> gone from the top). (10) ReflectionSource's ByName over a keyed array sorted by (name, position)
+   and its names and reasons made once (212 + 200 -> 149); ImplementationOn memoized per context (116 -> gone). (11) Owners:
+   a recycled flow's key set given to the next. Each pooled set or array is cleared before reuse and never part of a
+   result; every reused table is read for membership or in the order its adds were made. Read-log deduplication was not
+   attempted. All 157 closed modules byte-identical to bytes-r41; workers PASS. After (5c84202f vs 06238883, AOT CLI,
+   alternating, medians of 10): f449 9,725 -> 9,588 ms wall, CPU 55.6 -> 53.5 s, allocated 16.09 -> 12.94 GB, peak 2,713 ->
+   2,698 MB, GCs (gen0/1/2, medians of 5) 67/32/15 -> 59/28/13, pauses 1,101 -> 1,063 ms; f179 1,185 -> 1,111 (allocated
+   1.98 -> 1.64 GB); hello 191 -> 192. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 25,561 -> 24,116, 12,497 -> 12,110,
+   10,350 -> 10,108, 9,743 -> 9,619. What dominates now: the GC (by true IPs 39% coreclr, the server GC's mark, plan and
+   relocate), so the survivors: the engine's kept reads (546 MB, about 104 bytes each), Ctx.AddRead's growth (164),
+   CalleeWrites' key sets (169), NullChecks (168), ReflectionSource.Eval (149), LiveSets' result sets (217 with ToSet); by
+   CPU inclusive the engine's batches 20%, MethodSource's dependencies 15%, Plan.Build 13%, Sccp 9%, ProgramFacts.Call 7%.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
