@@ -71,6 +71,7 @@ public static class ShareConstants
         // (each body walked once, on every core: the hash of its key with every call of a member written as the mark alone,
         // and the members it calls in the key's order; a round's hash is that hash with the callees' groups added, so the
         // rounds read no body. Equal keys give equal hashes, as before; the members of a group are compared key by key below)
+        Il2Native.IL.Ir.GcProbe.T("scg live");
         var fixedHash = new (ulong, ulong)[live.Count];
         var callees = new LowFunction[live.Count][];
         var zero = cls;
@@ -80,6 +81,7 @@ public static class ShareConstants
             fixedHash[i] = Hash(live[i], zero, mayThrow, m.PosShown, lend, symbols, g => (cs ??= []).Add(g));
             callees[i] = cs == null ? [] : [.. cs];
         });
+        Il2Native.IL.Ir.GcProbe.T("scg fixed hash");
         int count = 1;
         for (int round = 0; round < 12; round++)
         {
@@ -105,6 +107,7 @@ public static class ShareConstants
             if (keys.Count == count) break;
             count = keys.Count;
         }
+        Il2Native.IL.Ir.GcProbe.T("scg rounds");
         var byCls = new Dictionary<int, List<LowFunction>>();
         foreach (var f in live) { if (!byCls.TryGetValue(cls[f], out var l)) byCls[cls[f]] = l = []; l.Add(f); }
         // (a group's members have the same key, not only the same hash of it: a member whose key differs from the
@@ -118,6 +121,7 @@ public static class ShareConstants
             var first = Stream(l[0], cls, mayThrow, m.PosShown, lend, symbols);
             kept[c] = l.Where((f, i) => i == 0 || Stream(f, cls, mayThrow, m.PosShown, lend, symbols).SequenceEqual(first)).ToList();
         });
+        Il2Native.IL.Ir.GcProbe.T("scg kept");
         var groups = new List<List<LowFunction>>();
         foreach (var g in kept) if (g.Count > 1) groups.Add(g);
         return groups;
@@ -239,9 +243,12 @@ public static class ShareConstants
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         s_order.Clear();
+        Il2Native.IL.Ir.GcProbe.T0();
         var loopCalled = LoopCalled(m);
+        Il2Native.IL.Ir.GcProbe.T("sc loopCalled");
         var symbols = new BodyKey.Symbols();
         var groups = Groups(m, mayThrow, lend, symbols);
+        Il2Native.IL.Ir.GcProbe.T("sc groups");
         long tGroups = sw.ElapsedMilliseconds;
         var plans = new Dictionary<LowFunction, Plan>();
         foreach (var g in groups)
@@ -254,6 +261,7 @@ public static class ShareConstants
         }
         var all = plans.Values.Distinct().ToList();
         var calls = Graph.CallCounts(m);
+        Il2Native.IL.Ir.GcProbe.T("sc plans, callcounts " + all.Count);
         // (a family's group that called a group given up calls it through the table instead: the slots again, until
         // no group is given up)
         for (int outer = 0; outer < 8; outer++)
@@ -292,6 +300,7 @@ public static class ShareConstants
             }
         }
         long tSlots = sw.ElapsedMilliseconds;
+        Il2Native.IL.Ir.GcProbe.T("sc slots");
         // (the callees called through the table: now in it)
         foreach (var pl in all)
         {
@@ -311,7 +320,9 @@ public static class ShareConstants
             pl.Shared = m.AddFunction("shared " + r.Name, new LowSig([.. r.Sig.Params, .. Enumerable.Repeat(VK.I32, pl.Columns.Count)], r.Sig.Results));
         }
         // the shared bodies
+        Il2Native.IL.Ir.GcProbe.T("sc place, add");
         foreach (var pl in all) if (!pl.Dead) SharedBody(pl, plans);
+        Il2Native.IL.Ir.GcProbe.T("sc shared bodies");
         // every other direct call of a member: its values and the shared body
         var stubsOf = new HashSet<LowFunction>(all.Where(p => !p.Dead).SelectMany(p => p.Members));
         var sharedNow = new HashSet<LowFunction>(all.Where(p => !p.Dead).Select(p => p.Shared!));
@@ -335,6 +346,7 @@ public static class ShareConstants
                 }
         });
         for (int k = 0; k < callers.Count; k++) if (rewrote[k]) Graph.Touch(callers[k]);
+        Il2Native.IL.Ir.GcProbe.T("sc rewrite callers");
         // the members: stubs that pass their own values (their identity stays, for the table and the exports), no frame
         int stubs = 0;
         foreach (var pl in all)
@@ -348,6 +360,7 @@ public static class ShareConstants
                 stubs++;
             }
         }
+        Il2Native.IL.Ir.GcProbe.T("sc stubs");
         if (StatsOn) Console.Error.WriteLine($"share: groups {tGroups} ms, slots {tSlots - tGroups} ms, the rest {sw.ElapsedMilliseconds - tSlots} ms");
         s_order.Clear();
         return stubs;
