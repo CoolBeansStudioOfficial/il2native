@@ -65,7 +65,13 @@ public sealed class AccessPath : IEquatable<AccessPath>
     {
         if (steps.Length > MaxSteps) { steps = steps[^MaxSteps..]; root = PathRoot.Any; index = 0; }
         Root = root; Index = root == PathRoot.Any ? 0 : index; Steps = steps;
+        var h = new HashCode(); h.Add(Root); h.Add(Index);
+        foreach (var s in Steps) h.Add(s);
+        _hash = h.ToHashCode();
     }
+
+    // (made with the path: a path is hashed and compared in every write set of every flow)
+    readonly int _hash;
 
     public static readonly AccessPath AnyRoot = new(PathRoot.Any, 0, []);
 
@@ -85,14 +91,9 @@ public sealed class AccessPath : IEquatable<AccessPath>
 
     static AccessPath AnyWith(PathStep[] steps) => steps.Length == 0 ? AnyRoot : new(PathRoot.Any, 0, steps);
 
-    public bool Equals(AccessPath? o) => o != null && Root == o.Root && Index == o.Index && Steps.AsSpan().SequenceEqual(o.Steps);
+    public bool Equals(AccessPath? o) => o != null && (ReferenceEquals(this, o) || _hash == o._hash && Root == o.Root && Index == o.Index && Steps.AsSpan().SequenceEqual(o.Steps));
     public override bool Equals(object? o) => Equals(o as AccessPath);
-    public override int GetHashCode()
-    {
-        var h = new HashCode(); h.Add(Root); h.Add(Index);
-        foreach (var s in Steps) h.Add(s);
-        return h.ToHashCode();
-    }
+    public override int GetHashCode() => _hash;
     public override string ToString() => (Root == PathRoot.Any ? "*" : Root + "(" + Index + ")") + string.Concat(Steps.Select(s => (s.Elem ? "[" : ".") + s.Key + (s.Elem ? "]" : "")));
 }
 
@@ -1239,7 +1240,7 @@ internal sealed class BodyFlow
     readonly Dictionary<FNode, FNode> _takes;
     readonly List<FNode> _rets;
     // (the body's writes: slots, until past Writes' cap of 64 they fall to their keys, each a wild-container entry)
-    readonly HashSet<SlotRef> _writes = [];
+    readonly HashSet<SlotRef> _writes;
     HashSet<int>? _writeKeys;
 
     void AddWrite(AccessPath container, int key)
@@ -1252,14 +1253,14 @@ internal sealed class BodyFlow
             _writes.Clear();
         }
     }
-    public readonly List<StoreEv> Stores = [];
-    public readonly List<PassEv> Passes = [];
-    public readonly List<(int Key, FNode Site)> DoubleStores = [];
-    public readonly List<(int Key, FNode Site)> Copies = [];
+    public readonly List<StoreEv> Stores;
+    public readonly List<PassEv> Passes;
+    public readonly List<(int Key, FNode Site)> DoubleStores;
+    public readonly List<(int Key, FNode Site)> Copies;
     /// <summary>The keys of the body's takes (the local part's).</summary>
     public List<int> TakeKeys => L.TakeKeys;
     /// <summary>Per class root: the store events of its values (a heap store, or a pass to a parameter the callee may store).</summary>
-    readonly Dictionary<int, List<(FNode Site, IdSet Keys, bool Unknown)>> _events = new();
+    readonly Dictionary<int, List<(FNode Site, IdSet Keys, bool Unknown)>> _events;
     readonly Dictionary<FBlock, HashSet<FBlock>> _reach;
 
     static readonly HashSet<int> s_none = [];
@@ -1279,8 +1280,15 @@ internal sealed class BodyFlow
             // (the replaced flow's arrays, cleared: the solve's iteration makes a flow per run of a method, R4)
             _prov = recycle._prov; _path = recycle._path; _done = recycle._done; _uf = recycle._uf; _pathBase = recycle._pathBase;
             Array.Clear(_prov); Array.Clear(_path); Array.Clear(_done); Array.Clear(_pathBase);
+            // (and its lists and tables, cleared: their capacity kept, R4.3)
+            _writes = recycle._writes; Stores = recycle.Stores; Passes = recycle.Passes; DoubleStores = recycle.DoubleStores; Copies = recycle.Copies; _events = recycle._events;
+            _writes.Clear(); Stores.Clear(); Passes.Clear(); DoubleStores.Clear(); Copies.Clear(); _events.Clear();
         }
-        else { _prov = new Prov[n]; _path = new AccessPath?[n]; _done = new bool[n]; _uf = new int[n]; _pathBase = new AccessPath?[n]; }
+        else
+        {
+            _prov = new Prov[n]; _path = new AccessPath?[n]; _done = new bool[n]; _uf = new int[n]; _pathBase = new AccessPath?[n];
+            _writes = []; Stores = []; Passes = []; DoubleStores = []; Copies = []; _events = new();
+        }
         for (int i = 0; i < n; i++) _uf[i] = i;
         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         Fix();
@@ -1866,11 +1874,16 @@ internal sealed class BodyFlow
     {
         foreach (var t in callees)
             if (Callee(t) is { } mo && !JoinedWild(mo))
-                foreach (var w in mo.Writes)
+            {
+                // (by index, not the list's boxed enumerator)
+                var ws = mo.Writes;
+                for (int i = 0; i < ws.Count; i++)
                 {
+                    var w = ws[i];
                     if (_writeKeys != null) { _writeKeys.Add(w.Key); continue; }
                     AddWrite(w.Container.Root == PathRoot.Any && w.Container.Steps.Length == 0 ? AccessPath.AnyRoot : w.Container.Substitute(argPath).InSummaryRoots(), w.Key);
                 }
+            }
     }
 
     void Call(FNode n, MethodDesc cm)
