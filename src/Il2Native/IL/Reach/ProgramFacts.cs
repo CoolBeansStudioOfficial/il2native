@@ -243,7 +243,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// <summary>The types Type.GetType("name") with a constant name finds: Type objects the program can get (like typeof's).</summary>
     public readonly HashSet<TypeDesc> NamedTypes = [];
     /// <summary>A method reached other than by the calls the propagation saw (its parameters' values are not known).</summary>
-    public bool IsIndirect(MethodDesc m) { lock (_indirect) return _indirect.Contains(m); }
+    public bool IsIndirect(MethodDesc m) { using (Il2Native.IL.Ir.GcProbe.L(_indirect, 5)) return _indirect.Contains(m); }
     readonly Dictionary<FieldDesc, Val> _fields = new();
 
     public Val InstanceField(FNode load) => Previous != null && load.X is FieldDesc f ? Previous.Field(f) : Val.Bottom;
@@ -330,7 +330,7 @@ public sealed class ProgramFacts : ISccpOracle
     public bool IsDirectCallee(MethodDesc caller, MethodDesc m) => _directCallees.TryGetValue(caller, out var d) && d.Contains(m);
 
     // (locked: the engine's processings mark on all cores (ME-B.4, TryCoreMethod); the set is a union, read at the fixed point and after)
-    public void MarkIndirect(MethodDesc m) { bool added; lock (_indirect) added = _indirect.Add(m); if (added) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); } }
+    public void MarkIndirect(MethodDesc m) { bool added; using (Il2Native.IL.Ir.GcProbe.L(_indirect, 5)) added = _indirect.Add(m); if (added) { if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"indirect {m}: {Environment.StackTrace}"); } }
 
     /// <summary>The IR inliner put a callee's body into the caller: the callee's own direct calls are the caller's now
     /// (their argument meets are in the callee's summary, merged too), so lowering them in the caller does not make

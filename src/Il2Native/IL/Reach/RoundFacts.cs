@@ -72,7 +72,7 @@ public sealed class RoundFacts
 
     EngineImplsMemo EngineImpls(MethodDesc slot, IReadOnlyCollection<object> set)
     {
-        lock (_engineImpls)
+        using (Il2Native.IL.Ir.GcProbe.L(_engineImpls, 0))
         {
             if (!_engineImpls.TryGetValue(slot, out var c)) _engineImpls[slot] = c = new EngineImplsMemo();
             if (ReferenceEquals(c.List, set) && c.N == set.Count) return c;
@@ -89,7 +89,7 @@ public sealed class RoundFacts
     string EngineImplsText(MethodDesc slot)
     {
         var c = EngineImpls(slot, View.Set(new Cell('i', slot)));
-        lock (_engineImpls)
+        using (Il2Native.IL.Ir.GcProbe.L(_engineImpls, 0))
         {
             if (c.Text != null && c.TextN == c.N) return c.Text;
             var sb = new System.Text.StringBuilder(c.Text ?? "");

@@ -389,7 +389,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         if (st.UpTo < n)
         {
             List<int> candidates;
-            lock (_constructed)
+            using (Il2Native.IL.Ir.GcProbe.L(_constructed, 9))
             {
                 if (_constructed.Count < n)
                 {

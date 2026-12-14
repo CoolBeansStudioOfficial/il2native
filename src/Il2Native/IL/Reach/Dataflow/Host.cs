@@ -23,10 +23,10 @@ public sealed partial class IlCompiler : IDataflowHost
         // (under the manager's lock: the walk reads the statics a scan of another type, on another worker, may be writing; ME-B.4)
         PreinitStatics? now;
         if (PreinitOff) now = null;
-        else lock (PreMgr.Gate) now = PreinitNow(mt);
+        else using (Il2Native.IL.Ir.GcProbe.L(PreMgr.Gate, 2)) now = PreinitNow(mt);
         // (the manager is the compile's: lowering between the engine's runs may refuse a type it ran (Lower/Preinit/Emit.cs).
         // The engine keeps its first answer, marked refused, so that a resumed run declares no less: monotone)
-        lock (_preinitSeen)
+        using (Il2Native.IL.Ir.GcProbe.L(_preinitSeen, 3))
         {
             if (_preinitSeen.TryGetValue(mt, out var seen)) return now ?? (seen is { } s ? s with { Refused = true } : null);
             _preinitSeen[mt] = now;
@@ -92,7 +92,7 @@ public sealed partial class IlCompiler : IDataflowHost
     IReadOnlyCollection<TypeDesc>? Il2Native.IL.Memory.IReachHost.PreinitHolds(Il2Native.IL.Memory.MemKey k)
     {
         Dictionary<Il2Native.IL.Memory.MemKey, HashSet<TypeDesc>?> map;
-        lock (_preinitSeen)
+        using (Il2Native.IL.Ir.GcProbe.L(_preinitSeen, 3))
         {
             if (PreinitOff) return System.Array.Empty<TypeDesc>();
             int at = PreMgr.ResultCount;

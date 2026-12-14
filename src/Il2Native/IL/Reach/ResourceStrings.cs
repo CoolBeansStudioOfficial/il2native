@@ -39,7 +39,7 @@ public static class ResourceStrings
         if (!IsGetResourceString(m)) return null;
         var t = (EcmaType)m.OwningType;
         var module = (EcmaModule)t.Module;
-        lock (s_lock)
+        using (Il2Native.IL.Ir.GcProbe.L(s_lock, 11))
         {
             if (!s_tables.TryGetValue(module, out var table)) s_tables[module] = table = Load(module, t);
             return table != null && table.TryGetValue(key, out var v) ? v : null;
@@ -51,7 +51,7 @@ public static class ResourceStrings
     /// never take their keys-only paths.</summary>
     public static bool KeysOff(EcmaType sr)
     {
-        lock (s_lock)
+        using (Il2Native.IL.Ir.GcProbe.L(s_lock, 11))
         {
             if (s_keysOff.TryGetValue(sr.Module, out bool v)) return v;
             var urk = sr.GetMethods().FirstOrDefault(x => x.GetName() == "UsingResourceKeys" && x.Signature.IsStatic && x.Signature.Length == 0);

@@ -94,7 +94,7 @@ public static class PhaseLog
     /// They nest: an import made by lowering is in Il, Sccp, ... and in LowerMethod too.</summary>
     public enum T
     {
-        Il, Idioms, ToNodes, Sccp, Summary, ImportCache, ExecCalls, Facets, EngineMethod, EngineOther, EngineRegister, EngineReplay, EngineRun,
+        Il, Idioms, ToNodes, Sccp, Summary, ImportCache, ExecCalls, Facets, EngineMethod, EngineOther, EngineRegister, EngineReplay, EngineRun, EnginePar,
         LowerMethod, LowerMerge, LowerShape, LowerPlan, LowerCode, LowerJobs, LowerJoin, Count
     }
     static readonly long[] s_ticks = new long[(int)T.Count], s_counts = new long[(int)T.Count], s_ticksLast = new long[(int)T.Count], s_countsLast = new long[(int)T.Count];
@@ -171,6 +171,7 @@ public static class PhaseLog
 
     // (the phase's allocations and collector pauses: the bytes are exact whatever else runs on the machine)
     static long s_allocLast;
+    public static long EngineParContended; static long s_parContLast;
     static TimeSpan s_pauseLast;
 
     static string? s_pause = Environment.GetEnvironmentVariable("IL2NATIVE_IL_PHASES_PAUSE") is { Length: > 0 } p ? p : null;

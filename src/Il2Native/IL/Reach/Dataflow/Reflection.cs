@@ -657,7 +657,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// <summary>RuntimeFieldInfo's GetValueInternal and SetValueInternal (MemberRecords.InvokerReached's for a field's thunk).</summary>
     List<MethodNode> FieldInvokers()
     {
-        lock (_invokersLock)
+        using (Il2Native.IL.Ir.GcProbe.L(_invokersLock, 7))
         {
             if (_fieldInvokers != null) return _fieldInvokers;
             var l = new List<MethodNode>();
@@ -672,7 +672,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     /// <summary>CoreLib's RuntimeMethodHandle.GetFunctionPointer and GetNativeCode (the static ones that read a handle).</summary>
     List<MethodNode> PointerGetters()
     {
-        lock (_invokersLock)
+        using (Il2Native.IL.Ir.GcProbe.L(_invokersLock, 7))
         {
             if (_pointerGetters != null) return _pointerGetters;
             var l = new List<MethodNode>();
@@ -689,7 +689,7 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     MethodNode? InvokerOf(bool ctor)
     {
         if (s_noInvokerGate) return null;
-        lock (_invokersLock)
+        using (Il2Native.IL.Ir.GcProbe.L(_invokersLock, 7))
         {
             if (!_invokersFound)
             {

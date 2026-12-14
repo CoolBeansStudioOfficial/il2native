@@ -44,7 +44,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// <paramref name="coreLib"/> is the system module.</summary>
     public void AddAssemblies(IEnumerable<string> paths)
     {
-        lock (_loadLock)
+        using (Il2Native.IL.Ir.GcProbe.L(_loadLock, 10))
             foreach (var p in paths)
             {
                 var name = Path.GetFileNameWithoutExtension(p);
@@ -55,7 +55,7 @@ public sealed class IlContext : MetadataTypeSystemContext
 
     public EcmaModule Load(string simpleName, bool throwIfNotFound = true)
     {
-        lock (_loadLock)
+        using (Il2Native.IL.Ir.GcProbe.L(_loadLock, 10))
         {
             if (_modules.TryGetValue(simpleName, out var m)) return m;
             if (!_paths.TryGetValue(simpleName, out var path))
@@ -71,15 +71,15 @@ public sealed class IlContext : MetadataTypeSystemContext
     }
 
     /// <summary>The files of every assembly made loadable (the plugins' generated sources compile against them).</summary>
-    public IEnumerable<string> AssemblyPaths { get { lock (_loadLock) return new List<string>(_paths.Values); } }
+    public IEnumerable<string> AssemblyPaths { get { using (Il2Native.IL.Ir.GcProbe.L(_loadLock, 10)) return new List<string>(_paths.Values); } }
 
     /// <summary>The engine's batch phase (EngineOptions.BatchPhase): while a batch's nodes are processed, Modules is the list as it stood at
     /// the batch's start; an assembly loaded meanwhile is seen from the next batch on (Load still loads it and returns it).</summary>
     public void FreezeModules(bool frozen)
     {
-        if (!frozen) { lock (_loadLock) _frozenModules = null; return; }
+        if (!frozen) { using (Il2Native.IL.Ir.GcProbe.L(_loadLock, 10)) _frozenModules = null; return; }
         var now = (List<EcmaModule>)Modules;
-        lock (_loadLock) _frozenModules = now;
+        using (Il2Native.IL.Ir.GcProbe.L(_loadLock, 10)) _frozenModules = now;
     }
     List<EcmaModule>? _frozenModules;
 
@@ -88,7 +88,7 @@ public sealed class IlContext : MetadataTypeSystemContext
     {
         get
         {
-            lock (_loadLock)
+            using (Il2Native.IL.Ir.GcProbe.L(_loadLock, 10))
             {
                 if (_frozenModules != null) return _frozenModules;
                 // (by load order, then by name: the names are distinct, so the order is total)
@@ -102,7 +102,7 @@ public sealed class IlContext : MetadataTypeSystemContext
         }
     }
     /// <summary>The file an assembly was loaded from (by its simple name), or null.</summary>
-    public string? PathOf(string simpleName) { lock (_loadLock) return _paths.TryGetValue(simpleName, out var p) ? p : null; }
+    public string? PathOf(string simpleName) { using (Il2Native.IL.Ir.GcProbe.L(_loadLock, 10)) return _paths.TryGetValue(simpleName, out var p) ? p : null; }
 
     public void SetCoreLib(string simpleName = "System.Private.CoreLib") => SetSystemModule(Load(simpleName));
 
