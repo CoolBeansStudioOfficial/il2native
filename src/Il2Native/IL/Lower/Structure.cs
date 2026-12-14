@@ -80,7 +80,7 @@ sealed class Level
             foreach (var h in c.Handlers) { if (h.Filter != null) parts.Add(h.Filter); parts.Add(h); }
             foreach (var part in parts)
             {
-                var inside = Ownership.BlocksWithin(part).ToHashSet();
+                var inside = NodeFlow.BlocksWithin(part).ToHashSet();
                 foreach (var b in inside.OrderBy(b => b.Id))
                     foreach (var s in b.Succs)
                         if (!inside.Contains(s) && !tn.Exits.Contains(s)) tn.Exits.Add(s);

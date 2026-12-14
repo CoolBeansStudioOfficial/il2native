@@ -48,29 +48,29 @@ public static class Verify
     {
         readonly PlanContext _ctx;
         readonly MethodPlan _plan;
-        readonly Body _body;
-        readonly Dictionary<Node, int> _index = new();
-        readonly List<Node> _owned = [];
-        readonly Dictionary<int, Node> _byId = new();
-        readonly HashSet<Node> _keeps;
-        readonly HashSet<Node> _naiveArgs = [];
+        readonly FBody _body;
+        readonly Dictionary<FNode, int> _index = new();
+        readonly List<FNode> _owned = [];
+        readonly Dictionary<int, FNode> _byId = new();
+        readonly HashSet<FNode> _keeps;
+        readonly HashSet<FNode> _naiveArgs = [];
         int _words;
 
         public Checker(PlanContext ctx, MethodPlan plan)
         {
             _ctx = ctx; _plan = plan; _body = plan.Body;
-            _keeps = Plan.KnownKeeps.TryGetValue(_body, out var k) ? k : [];
+            _keeps = _body.Side<Plan.KnownKeeps>() is { } k ? k : [];
         }
 
-        PlanVerifyException Fail(string what, Node? v = null, Block? at = null) =>
-            new($"plan verifier: {_ctx.Method}: {what}" + (v != null ? $" (value {Body.Format(v)})" : "") + (at != null ? $" in {at}" : "")
+        PlanVerifyException Fail(string what, FNode? v = null, FBlock? at = null) =>
+            new($"plan verifier: {_ctx.Method}: {what}" + (v is { } fv ? $" (value {FBody.Format(fv)})" : "") + (at != null ? $" in {at}" : "")
                + (s_dump ? Environment.NewLine + _body.Dump() + "borrows:" + string.Concat(_body.Blocks.SelectMany(x => x.Phis.Concat(x.Code)).Where(x => _plan.Own[x].Kind == OwnKind.Guaranteed).Select(x => " " + x + "=" + _plan.Own[x].Path)) : ""));
 
         /// <summary>IL2NATIVE_VERIFY_DUMP=1: a failure prints the planned body.</summary>
         static readonly bool s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_VERIFY_DUMP") == "1";
 
-        OwnKind Kind(Node n) => _plan.Own[n].Kind;
-        bool Owned(Node n) => Plan.IsRef(n) && Kind(n) == OwnKind.Owned && !Plan.IsTrivial(n);
+        OwnKind Kind(FNode n) => _plan.Own[n].Kind;
+        bool Owned(FNode n) => Plan.IsRef(n) && Kind(n) == OwnKind.Owned && !Plan.IsTrivial(n);
 
         public void Run()
         {
@@ -129,7 +129,7 @@ public static class Verify
                     if (v != Variant.Entry && !Plan.DirectSite(n)) throw Fail("a variant at a site that is not direct (check 8)", n, b);
                     // (a constructor's this at a NewObj is the caller's new object, passed by no operand: nothing hands it over)
                     if (n.Op == Opc.NewObj && Plan.Owns(v, 0)) throw Fail("a NewObj calls a variant that owns this, the caller's new object (check 8)", n, b);
-                    for (int j = 0; j < n.A.Length; j++)
+                    for (int j = 0; j < n.ArgCount; j++)
                     {
                         bool moved = (n.Moves >> j & 1) != 0;
                         var a = n.A[j];
@@ -140,7 +140,7 @@ public static class Verify
                         {
                             if (np.Index != n.Id || a.Block != b) throw Fail("a Next borrow used by another operation than its next (check 3)", a, b);
                             for (int q = b.Code.IndexOf(a) + 1; q < i; q++)
-                                if (b.Code[q].Op is Opc.Release or Opc.Call or Opc.CallI or Opc.NewObj) throw Fail($"a Next borrow with {Body.Format(b.Code[q])} before its use (check 3)", a, b);
+                                if (b.Code[q].Op is Opc.Release or Opc.Call or Opc.CallI or Opc.NewObj) throw Fail($"a Next borrow with {FBody.Format(b.Code[q])} before its use (check 3)", a, b);
                         }
                         if (call)
                         {
@@ -174,13 +174,12 @@ public static class Verify
 
         /// <summary>Check 10: the take's load is Owned and its first overwrite later in the block is planned InitAfterTake,
         /// with Moves.Window's rule between them.</summary>
-        readonly HashSet<Node> _overwrites = [];
+        readonly HashSet<FNode> _overwrites = [];
 
-        void CheckTake(Node l, Block b)
+        void CheckTake(FNode l, FBlock b)
         {
             if (!Owned(l)) throw Fail("a take's load is not Owned (check 10)", l, b);
-            var s2 = Moves.OverwriteOf(l, stopAtRead: false);
-            if (s2 == null || _plan.Stores[s2] != StoreKind.InitAfterTake) throw Fail("a take's slot is not overwritten on its straight line by an InitAfterTake store (check 10)", l, b);
+            if (Moves.OverwriteOf(l, stopAtRead: false) is not { } s2 || _plan.Stores[s2] != StoreKind.InitAfterTake) throw Fail("a take's slot is not overwritten on its straight line by an InitAfterTake store (check 10)", l, b);
             if (Moves.Window(l, s2, x => _plan.Stores[x] == StoreKind.Init) is { } why) throw Fail($"a take's window: {why} (check 10)", l, b);
         }
 
@@ -214,13 +213,13 @@ public static class Verify
 
         void Flow()
         {
-            var ins = new Dictionary<Block, State>();
+            var ins = new Dictionary<FBlock, State>();
             // (the entry: nothing held; a block not reached yet is the top, which every join narrows)
-            var work = new Queue<Block>();
-            var queued = new HashSet<Block>();
+            var work = new Queue<FBlock>();
+            var queued = new HashSet<FBlock>();
             ins[_body.Blocks[0]] = new State(_words, false);
             work.Enqueue(_body.Blocks[0]); queued.Add(_body.Blocks[0]);
-            void Flow(Block to, State s)
+            void Flow(FBlock to, State s)
             {
                 if (!ins.TryGetValue(to, out var cur)) { ins[to] = s.Copy(); if (queued.Add(to)) work.Enqueue(to); return; }
                 if (cur.Join(s) && queued.Add(to)) work.Enqueue(to);
@@ -250,7 +249,7 @@ public static class Verify
         }
 
         /// <summary>The phi copies on the edge b to t: a moved input gives its count to the phi; the phis hold theirs.</summary>
-        State Edge(Block b, Block t, State s, bool check)
+        State Edge(FBlock b, FBlock t, State s, bool check)
         {
             if (t.Phis.Count == 0) return s;
             var o = s.Copy();
@@ -270,7 +269,7 @@ public static class Verify
             return o;
         }
 
-        void Run(Block b, State s, Action<State>? exceptional, bool check)
+        void Run(FBlock b, State s, Action<State>? exceptional, bool check)
         {
             exceptional?.Invoke(s);
             foreach (var n in b.Code)
@@ -289,7 +288,7 @@ public static class Verify
                         break;
                     default:
                         if (check) foreach (var a in n.A) Use(a, s, b, n);
-                        for (int j = 0; j < n.A.Length; j++)
+                        for (int j = 0; j < n.ArgCount; j++)
                             if ((n.Moves >> j & 1) != 0 && _index.TryGetValue(n.A[j], out int m)) s.Set(m, false);
                         if (_index.TryGetValue(n, out int d) && !(n.Op == Opc.Arg && _naiveArgs.Contains(n)))
                         {
@@ -305,21 +304,21 @@ public static class Verify
             }
         }
 
-        readonly Dictionary<Node, List<Node>> _direct = new();
+        readonly Dictionary<FNode, List<FNode>> _direct = new();
 
         /// <summary>The bases an address has by its own derivation (an operand reference, an operand address's bases, a
         /// phi's inputs', a keeper taken after the call), without the plan's variable bases (everything ever stored in a
         /// variable, for every read of it: more than a path holds, by design).</summary>
-        List<Node> DirectBases(Node x)
+        List<FNode> DirectBases(FNode x)
         {
             if (_direct.TryGetValue(x, out var l)) return l;
             _direct[x] = l = [];
-            var r = new List<Node>();
+            var r = new List<FNode>();
             if (Plan.IsRef(x)) r.Add(x);
             else if (x.Op == Opc.Phi) foreach (var a in x.A) r.AddRange(DirectBases(a));
             else if (Ownership.Derives(x) && !Plan.IsInserted(x))
                 foreach (var a in x.A) { if (Plan.IsRef(a)) { if (!Plan.IsTrivial(a)) r.Add(a); } else r.AddRange(DirectBases(a)); }
-            if (_plan.Bases.TryGetValue(x, out var bs)) foreach (var t in bs) if (Plan.IsInserted(t) && t.A.Length == 1 && (t.A[0] == x || t.A[0].A.Length == 1 && t.A[0].A[0] == x)) r.Add(t);
+            if (_plan.Bases.TryGetValue(x, out var bs)) foreach (var t in bs) if (Plan.IsInserted(t) && t.ArgCount == 1 && (t.A[0] == x || t.A[0].ArgCount == 1 && t.A[0].A[0] == x)) r.Add(t);
             l.AddRange(r.Distinct());
             return l;
         }
@@ -327,7 +326,7 @@ public static class Verify
         /// <summary>A use of a: a itself (Owned) and a borrow's root must hold their counts on every path; an address's
         /// bases on some path (the bases of a variable are everything ever stored in it, wherever it is read: a read on
         /// a path before the store keeps nothing there, and a release of a value that holds no count is a no-op).</summary>
-        void Use(Node a, State s, Block b, Node user)
+        void Use(FNode a, State s, FBlock b, FNode user)
         {
             foreach (var (v, viaBase) in Held(a))
             {
@@ -339,14 +338,14 @@ public static class Verify
                 if (user.IsTerminator && v != a && !(Plan.IsRef(a) && user.Op is Opc.Ret or Opc.Throw && _plan.Own[a].Kind == OwnKind.Guaranteed)) continue;
                 if (v == user || Plan.IsInserted(user) && Plan.IsInserted(v)) continue;
                 if (viaBase ? !s.MayHold(i) : !s.MustHold(i))
-                    throw Fail($"used by {Body.Format(user)} where it {(viaBase ? "holds no count on any path" : "may not hold its count")} (checks 2, 3, 5)", v, b);
+                    throw Fail($"used by {FBody.Format(user)} where it {(viaBase ? "holds no count on any path" : "may not hold its count")} (checks 2, 3, 5)", v, b);
             }
         }
 
-        IEnumerable<(Node, bool)> Held(Node a)
+        IEnumerable<(FNode, bool)> Held(FNode a)
         {
-            var seen = new HashSet<Node>();
-            var stack = new Stack<(Node, bool)>();
+            var seen = new HashSet<FNode>();
+            var stack = new Stack<(FNode, bool)>();
             stack.Push((a, false));
             while (stack.Count > 0)
             {

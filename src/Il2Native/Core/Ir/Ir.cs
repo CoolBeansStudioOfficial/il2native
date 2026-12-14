@@ -251,7 +251,7 @@ public sealed class Body : IIrVars
     public bool FiltersOnePass;
     int _nextId;
     public int NextId() => _nextId++;
-    /// <summary>(BodyCopy) the next id a copy gives, its source's.</summary>
+    /// <summary>(FlatToNodes) the next id the Node form gives, its flat source's.</summary>
     internal void SetNextId(int next) => _nextId = next;
     public int ValueCount => _nextId;
     int _version;
@@ -260,7 +260,7 @@ public sealed class Body : IIrVars
     /// for (Memory/Owners.cs FlowLocal.Current: lowering's plan reuses the solve's local part of an unchanged body).</summary>
     public int Version => _version;
     public void Edited() => _version++;
-    /// <summary>(BodyCopy) a copy's edit count, its source's.</summary>
+    /// <summary>(FlatToNodes) the Node form's edit count, its flat source's.</summary>
     internal void SetVersion(int version) => _version = version;
 
     /// <summary>Every node of the blocks, each block's phis then its code.</summary>

@@ -91,20 +91,20 @@ public sealed partial class ProgramSolution
 
             /// <summary>The detached cases (Container, Construction, Parameter, Isolated): the old Fresh, Construction,
             /// FreshParameter and Iso, from the body's fresh flow.</summary>
-            OwnedBy OwnedDetached(Site s, Node? bo, Node? v, Node? self, Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite)
+            OwnedBy OwnedDetached(Site s, FNode? bo, FNode? v, FNode? self, Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? atSite)
             {
-                OwnedBy Of(Node c) => c == self ? OwnedBy.Construction : c.Op == Opc.Arg ? OwnedBy.Parameter : OwnedBy.Container;
-                if (bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var cf) && cf.Fresh && v != bo) return Of(bo);
-                if (v != null && v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && vf.Empty)
+                OwnedBy Of(FNode c) => c == self ? OwnedBy.Construction : c.Op == Opc.Arg ? OwnedBy.Parameter : OwnedBy.Container;
+                if (bo is { } b && atSite != null && atSite.TryGetValue((s.N, b), out var cf) && cf.Fresh && v != bo) return Of(b);
+                if (v is { } vv && v != bo && atSite != null && atSite.TryGetValue((s.N, vv), out var vf) && vf.Fresh && vf.Empty)
                     return OwnedBy.Isolated;
                 return OwnedBy.None;
             }
 
             /// <summary>The cases that read the ownership facts (Tree, Root, Depth), for a direct field or element store not
             /// proven otherwise.</summary>
-            OwnedBy OwnedSteps(Site s, Node? bo, Node? v, Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite)
+            OwnedBy OwnedSteps(Site s, FNode? bo, FNode? v, Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? atSite)
             {
-                if (s.Shape != Shape.Direct || bo == null || v == null || v == bo || v.Kind != VK.Ref || bo.Kind != VK.Ref) return OwnedBy.None;
+                if (s.Shape != Shape.Direct || bo is not { } b || v is not { } vv || vv == b || vv.Kind != VK.Ref || b.Kind != VK.Ref) return OwnedBy.None;
                 if (s.N.Op is not (Opc.StFld or Opc.StElem)) return OwnedBy.None;
                 // (the ownership facts' cases shape the encoded module only: its round alone solves them, as Moves' takes are
                 // made in it alone. An earlier round's groups prove its stores by the other cases; the owners' whole-program
@@ -117,16 +117,16 @@ public sealed partial class ProgramSolution
                 int k = StoreKey(s.N);
                 if (k < 0 || o.Edge(k) == KeyEdge.Back) return OwnedBy.None;
                 var bf = BodyFacts();
-                if (TreeValue(s.N, v, o)) return OwnedBy.Tree;
-                if (G.BackBelow(v.Type)) return OwnedBy.None;
-                bool detached = bf.DetachedAt(v, s.N) || atSite != null && atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh;
-                if (detached && DetachedRoot(s.N, bo, v, o, bf, atSite)) return OwnedBy.Root;
-                if (DepthStore(s.N, bo, v, o, bf)) return OwnedBy.Depth;
+                if (TreeValue(s.N, vv, o)) return OwnedBy.Tree;
+                if (G.BackBelow(vv.Type)) return OwnedBy.None;
+                bool detached = bf.DetachedAt(vv, s.N) || atSite != null && atSite.TryGetValue((s.N, vv), out var vf) && vf.Fresh;
+                if (detached && DetachedRoot(s.N, b, vv, o, bf, atSite)) return OwnedBy.Root;
+                if (DepthStore(s.N, b, vv, o, bf)) return OwnedBy.Depth;
                 return OwnedBy.None;
             }
 
             /// <summary>The key a field or element store writes (-1: none the facts name).</summary>
-            int StoreKey(Node st) => st.Op switch
+            int StoreKey(FNode st) => st.Op switch
             {
                 Opc.StFld when st.X is FieldDesc f && !f.IsStatic => G.S.Keys.Intern(MemKey.Field(f)),
                 Opc.StElem when st.X is TypeDesc et => G.S.Keys.Intern(MemKey.Elem(et)),
@@ -134,7 +134,7 @@ public sealed partial class ProgramSolution
             };
 
             /// <summary>Tree: v is a call's result, every target's result detached and isolated, and the store is v's only use.</summary>
-            bool TreeValue(Node st, Node v, OwnerFacts o)
+            bool TreeValue(FNode st, FNode v, OwnerFacts o)
             {
                 if (v.Op != Opc.Call || v.X is not MethodDesc cm) return false;
                 var targets = v.Sub == (byte)CallKind.Direct ? [cm] : G.S.CallTargetsOf(M, v.Id) ?? G.S.CallTargets(v);
@@ -153,7 +153,7 @@ public sealed partial class ProgramSolution
 
             /// <summary>Root: c's path is a root and Unique, owning steps, read in the store's window, and the root is not v
             /// and not below it.</summary>
-            bool DetachedRoot(Node st, Node c, Node v, OwnerFacts o, BodyOwners bf, Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite)
+            bool DetachedRoot(FNode st, FNode c, FNode v, OwnerFacts o, BodyOwners bf, Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? atSite)
             {
                 if (bf.Path(c) is not { } pc || !OwningSteps(pc, o)) return false;
                 var pv = bf.Path(v) ?? new AccessPath(PathRoot.Val, v.Id, []);
@@ -178,13 +178,13 @@ public sealed partial class ProgramSolution
                         // before the store, `_keys = new KeyCollection(this)`, holds it, so it is below v)
                         var pp = o.Method(M).ParamProv;
                         if (pc.Index < 0 || pc.Index >= pp.Length || !pp[pc.Index].IsDetached || o.MayAlias(rootPath, pv, bf)) return false;
-                        if (B.Args.FirstOrDefault(a => a != null && a.I == pc.Index) is not { } argNode || !bf.DetachedAt(argNode, st)) return false;
+                        if (B.Args.FirstOrNull(a => !a.IsNull && a.I == pc.Index) is not { } argNode || !bf.DetachedAt(argNode, st)) return false;
                         // (ParamProv says the object is in no heap slot, not that the other parameters are other objects: a
                         // caller may pass it twice, `Link(a, a)`, and a store of the other parameter into v's structure
                         // puts the root below v. Every other reference parameter that may be the same object is still
                         // detached at the store too)
                         foreach (var other in B.Args)
-                            if (other != null && other != argNode && other.Kind == VK.Ref && MayBeSameObject(argNode.Type, other.Type) && !bf.DetachedAt(other, st))
+                            if (!other.IsNull && other != argNode && other.Kind == VK.Ref && MayBeSameObject(argNode.Type, other.Type) && !bf.DetachedAt(other, st))
                                 return false;
                         break;
                     }
@@ -194,7 +194,7 @@ public sealed partial class ProgramSolution
             }
 
             /// <summary>Depth: v and c have paths from one root by Unique, owning steps, c's shorter, read in the store's window.</summary>
-            bool DepthStore(Node st, Node c, Node v, OwnerFacts o, BodyOwners bf)
+            bool DepthStore(FNode st, FNode c, FNode v, OwnerFacts o, BodyOwners bf)
             {
                 if (bf.Path(c) is not { } pc || bf.Path(v) is not { } pv) return false;
                 if (pc.Root != pv.Root || pc.Index != pv.Index || pc.Root is not (PathRoot.Arg or PathRoot.Val or PathRoot.Static)) return false;
@@ -215,9 +215,9 @@ public sealed partial class ProgramSolution
                 return true;
             }
 
-            Dictionary<int, Node>? _byId;
+            Dictionary<int, FNode>? _byId;
 
-            Node? NodeById(int id)
+            FNode? NodeById(int id)
             {
                 if (_byId == null)
                 {
@@ -225,13 +225,13 @@ public sealed partial class ProgramSolution
                     foreach (var a in B.Args) _byId[a.Id] = a;
                     foreach (var bl in B.Blocks) { foreach (var n in bl.Phis) _byId[n.Id] = n; foreach (var n in bl.Code) _byId[n.Id] = n; }
                 }
-                return _byId.GetValueOrDefault(id);
+                return _byId.GetOrNull(id);
             }
 
             /// <summary>The loads that give each value (field, element and static reads, through casts) are in the store's
             /// block, and between the first of them and the store nothing writes the heap or calls: the paths are the
             /// heap's at the store. A phi, an argument or any other definition ends a chain (its object does not change).</summary>
-            bool Window(Node st, Node[] values)
+            bool Window(FNode st, FNode[] values)
             {
                 var blk = st.Block;
                 int first = blk.Code.IndexOf(st);
@@ -246,7 +246,7 @@ public sealed partial class ProgramSolution
                         if (i < 0 || i > end) return false;
                         first = Math.Min(first, i);
                         if (x.Op == Opc.LdSFld) break;
-                        if (x.A.Length == 0 || x.A[0].Kind != VK.Ref) return false;
+                        if (x.ArgCount == 0 || x.A[0].Kind != VK.Ref) return false;
                         x = x.A[0];
                     }
                 for (int i = first; i < end; i++)

@@ -40,7 +40,7 @@ public interface IGroupFacts
     /// structs (true exactly for the cycle-capable arrays); for a boxed struct type, every reference inside the box.</summary>
     bool IsInsideElements(TypeDesc arrayType);
     /// <summary>The lowering of a store site (StFld, StElem, StInd, StSFld, or a struct store) of method m.</summary>
-    StoreKind KindOf(MethodDesc m, Node store);
+    StoreKind KindOf<T>(MethodDesc m, T store) where T : IIrNode<T>;
     /// <summary>A store through an address of a value of this type (a ref, a span, Interlocked, a struct's reference
     /// leaf) can land in an Inside slot: LinkAt.</summary>
     bool AddressStoreMayLink(TypeDesc valueType);
@@ -82,11 +82,11 @@ public static class StoreKinds
 
     /// <summary>A store of a reference value at this node (the value stored, and the slot's type); null when the node is
     /// no such store.</summary>
-    public static (Node Value, TypeDesc SlotType)? RefStore(Node n) => n.Op switch
+    public static (T Value, TypeDesc SlotType)? RefStore<T>(T n) where T : IIrNode<T> => n.Op switch
     {
-        Opc.StFld when n.A[1].Kind == VK.Ref => (n.A[1], ((FieldDesc)n.X!).FieldType),
-        Opc.StElem when n.A[2].Kind == VK.Ref => (n.A[2], (TypeDesc)n.X!),
-        Opc.StInd when n.A[1].Kind == VK.Ref => (n.A[1], n.Type!),
+        Opc.StFld when n.Arg(1).Kind == VK.Ref => (n.Arg(1), ((FieldDesc)n.X!).FieldType),
+        Opc.StElem when n.Arg(2).Kind == VK.Ref => (n.Arg(2), (TypeDesc)n.X!),
+        Opc.StInd when n.Arg(1).Kind == VK.Ref => (n.Arg(1), n.Type!),
         _ => null,
     };
 }
@@ -101,7 +101,7 @@ sealed class NoGroups : IGroupFacts
     public int SccOf(TypeDesc t) => 0;
     public bool IsInsideField(FieldDesc f) => false;
     public bool IsInsideElements(TypeDesc arrayType) => false;
-    public StoreKind KindOf(MethodDesc m, Node store) => StoreKind.Plain;
+    public StoreKind KindOf<T>(MethodDesc m, T store) where T : IIrNode<T> => StoreKind.Plain;
     public bool AddressStoreMayLink(TypeDesc valueType) => false;
     public bool VisitsDependents(TypeDesc t) => false;
     public bool AnyParts => false;
@@ -148,25 +148,25 @@ sealed partial class SimpleGroups : IGroupFacts
     public bool IsInsideElements(TypeDesc arrayType) => (arrayType is ArrayType || arrayType.IsValueType) && _scc.ContainsKey(arrayType);
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_TRACE") == "1";
 
-    public StoreKind KindOf(MethodDesc m, Node n)
+    public StoreKind KindOf<T>(MethodDesc m, T n) where T : IIrNode<T>
     {
         if (!Any) return StoreKind.Plain;
         switch (n.Op)
         {
-            case Opc.StFld when n.A[1].Kind == VK.Ref:
+            case Opc.StFld when n.Arg(1).Kind == VK.Ref:
                 // (through an object: the field's own answer. Through an address it is a struct's field, wherever the
                 // struct is: no reference inside a struct is an edge here, so it is a plain counted reference)
-                if (n.A[0].Kind == VK.Ref) return IsInsideField((FieldDesc)n.X!) ? StoreKind.Link : StoreKind.Plain;
+                if (n.Arg(0).Kind == VK.Ref) return IsInsideField((FieldDesc)n.X!) ? StoreKind.Link : StoreKind.Plain;
                 // (through an address: a struct's field, wherever the struct is, which may be an Inside slot's leaf)
                 return AddressStoreMayLink(((FieldDesc)n.X!).FieldType) ? StoreKind.LinkAt : StoreKind.Plain;
-            case Opc.StElem when n.A[2].Kind == VK.Ref:
+            case Opc.StElem when n.Arg(2).Kind == VK.Ref:
             {
                 // (the array's static type, or any cycle-capable array a covariant reference can be)
-                var at = n.A[0].Type;
+                var at = n.Arg(0).Type;
                 if (at == null) return AnyArray ? StoreKind.Link : StoreKind.Plain;
                 return _cycleTypes.Any(c => c is ArrayType && c.CanCastTo(at)) ? StoreKind.Link : StoreKind.Plain;
             }
-            case Opc.StInd when n.A[1].Kind == VK.Ref:
+            case Opc.StInd when n.Arg(1).Kind == VK.Ref:
                 return AddressStoreMayLink(n.Type!) ? StoreKind.LinkAt : StoreKind.Plain;
         }
         return StoreKind.Plain;

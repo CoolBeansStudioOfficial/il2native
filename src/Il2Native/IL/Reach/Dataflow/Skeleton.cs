@@ -13,7 +13,7 @@ using RK = Il2Native.IL.Memory.MethodSummary.ReachKind;
 
 // The kept raw body, its skeleton and the engine's evaluation of a method (docs/MIDDLE-END-PLAN.md ME-B.1, ME-B.2):
 // - KeptBodies: each method imported once per compile with no facts (ProgramFacts.ImportRaw), kept for the whole compile and never
-//   written after; every reader of a raw body takes it here (one that writes takes a BodyCopy);
+//   written after; every reader of a raw body takes it here (one that writes takes a copy, FBody.Thaw);
 // - Skeleton: what a body's shape gives, made once from the raw body: each node's reach edges with its block (MethodSummary.ReachOf,
 //   the function the summary of the specialised body calls too), and the full summary's reach lists for an evaluation that keeps all;
 // - Evaluation: one constant propagation over the raw body under the engine's facts, and the skeleton filtered by the blocks it found

@@ -23,7 +23,10 @@ public static class FlatToNodes
 
     /// <summary>The Node form of a flat body. <paramref name="advance"/>: the thread's hash sequence is left where the Node import would
     /// have left it (the import's own thread, in its seeded window).</summary>
-    public static Body ToBody(FBody f, bool advance = false)
+    public static Body ToBody(FBody f, bool advance = false) => ToBody(f, out _, advance);
+
+    /// <summary>The Node form of a flat body, and each flat node's Node by index (<paramref name="map"/>; null: a node no list reaches).</summary>
+    public static Body ToBody(FBody f, out Node?[] map, bool advance = false)
     {
         var body = new Body { Method = f.Method, UsesLocAlloc = f.UsesLocAlloc, FiltersOnePass = f.FiltersOnePass };
         body.SetNextId(f.ValueCount);
@@ -56,6 +59,7 @@ public static class FlatToNodes
             {
                 Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Small = n.Small,
                 Ovf = n.Ovf, Unsigned = n.Unsigned, Volatile = n.Volatile, NonNullThis = n.NonNullThis, Id = n.Id, ILOffset = n.ILOffset, Inl = n.Inl,
+                Moves = n.Moves,
             };
         }
         var listed = new bool[f.BlockCount];
@@ -131,6 +135,7 @@ public static class FlatToNodes
             body.Vars.Add(new Var { Kind = v.Kind, Type = v.Type, InFrame = v.InFrame, ArgIndex = v.ArgIndex, Offset = v.Offset });
         }
         if (advance) HashSeq.Restore(hb + f.Births);
+        map = nodes;
         return body;
     }
 }

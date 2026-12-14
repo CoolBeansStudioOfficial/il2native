@@ -22,16 +22,16 @@ public static class SlotPromotion
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_SLOT_PROMOTION_TRACE") == "1";
     public static int Total;
 
-    public static int Run(Body body)
+    public static int Run(FBody body)
     {
         // (a filter is a function of its own that reads and writes the method's variables in the frame: FilterSlots.cs)
         foreach (var r in body.Regions) if (r.Kind == RegionKind.Filter) return 0;
         // (the frame variables that may go: numbers and pointers, not an argument's caller copy)
-        var cand = new bool[body.Vars.Count];
+        var cand = new bool[body.VarCount];
         bool any = false;
-        for (int i = 0; i < body.Vars.Count; i++)
+        for (int i = 0; i < body.VarCount; i++)
         {
-            var v = body.Vars[i];
+            var v = body.Var(i);
             if (v.InFrame && v.ArgIndex < 0 && v.Kind is VK.I32 or VK.I64 or VK.F32 or VK.F64 or VK.Ptr) { cand[i] = true; any = true; }
         }
         if (!any) return 0;
@@ -41,22 +41,22 @@ public static class SlotPromotion
             foreach (var n in b.Phis) Uses(n, ok: false);
             foreach (var n in b.Code)
             {
-                bool okAt0 = n.Op == Opc.LdInd && n.A.Length == 1 || n.Op == Opc.StInd && n.A.Length == 2;
+                bool okAt0 = n.Op == Opc.LdInd && n.ArgCount == 1 || n.Op == Opc.StInd && n.ArgCount == 2;
                 Uses(n, okAt0);
             }
         }
-        void Uses(Node n, bool ok)
+        void Uses(FNode n, bool ok)
         {
-            for (int k = 0; k < n.A.Length; k++)
+            for (int k = 0; k < n.ArgCount; k++)
             {
                 var a = n.A[k];
                 if (a.Op != Opc.LocA || (int)a.I is not (>= 0 and var s) || s >= cand.Length || !cand[s]) continue;
-                var vt = body.Vars[s].Type;
+                var vt = body.Var(s).Type;
                 if (!ok || k != 0 || n.Type != vt || n.Ovf) cand[s] = false;
             }
         }
         int promoted = 0;
-        for (int i = 0; i < cand.Length; i++) if (cand[i]) { body.Vars[i].InFrame = false; body.Vars[i].Offset = 0; promoted++; }
+        for (int i = 0; i < cand.Length; i++) if (cand[i]) { var v = body.Var(i); v.InFrame = false; v.Offset = 0; promoted++; }
         if (promoted == 0) return 0;
         foreach (var b in body.Blocks)
         {
@@ -64,8 +64,8 @@ public static class SlotPromotion
             {
                 var n = b.Code[j];
                 if (n.Op is not (Opc.LdInd or Opc.StInd) || n.A[0] is not { Op: Opc.LocA } la || !cand[(int)la.I]) continue;
-                if (n.Op == Opc.LdInd) { n.Op = Opc.VarLd; n.I = la.I; n.A = []; }
-                else { n.Op = Opc.VarSt; n.I = la.I; n.A = [n.A[1]]; n.Kind = VK.Void; n.Moves = 0; }
+                if (n.Op == Opc.LdInd) { n.Op = Opc.VarLd; n.I = la.I; n.A.Clear(); }
+                else { n.Op = Opc.VarSt; n.I = la.I; n.SetArgs(n.A[1]); n.Kind = VK.Void; n.Moves = 0; }
             }
             // (the addresses themselves are used no more)
             b.Code.RemoveAll(x => x.Op == Opc.LocA && (int)x.I is >= 0 and var s && s < cand.Length && cand[s]);

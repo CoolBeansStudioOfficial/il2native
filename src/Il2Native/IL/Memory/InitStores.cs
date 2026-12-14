@@ -97,9 +97,9 @@ public static class InitStores
         && !t.IsString && !t.IsDelegate && m.OwningType is not ArrayType;
 
     /// <summary>The stores of the body whose old value is known null.</summary>
-    public static HashSet<Node> Find(PlanContext ctx)
+    public static HashSet<FNode> Find(PlanContext ctx)
     {
-        var r = new HashSet<Node>();
+        var r = new HashSet<FNode>();
         var body = ctx.Body;
         var memo = Asking(ctx.Solution);
         if (memo.Shared != null) Analyze(ctx, body, memo, r);
@@ -109,19 +109,19 @@ public static class InitStores
     }
 
     /// <summary>The forward analysis: per block, each tracked object and the fields written on it so far.</summary>
-    static void Analyze(PlanContext ctx, Body body, Memo memo, HashSet<Node> result)
+    static void Analyze(PlanContext ctx, FBody body, Memo memo, HashSet<FNode> result)
     {
         // (the objects to track: fresh newobjs, and this in a class's constructor; not those that flow into a phi)
-        var inPhi = new HashSet<Node>();
+        var inPhi = new HashSet<FNode>();
         foreach (var b in body.Blocks) foreach (var p in b.Phis) foreach (var a in p.A) inPhi.Add(a);
         // (only objects some store is into: the others need no state)
-        var stored = new HashSet<Node>();
+        var stored = new HashSet<FNode>();
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
                 if (n.Op == Opc.StFld && n.A[0].Op is Opc.NewObj or Opc.Arg && !inPhi.Contains(n.A[0])) stored.Add(n.A[0]);
-        Node? self = null;
+        FNode? self = null;
         HashSet<FieldDesc>? selfBefore = null;
-        if (IsClassCtor(ctx.Method) && body.Args.FirstOrDefault(a => a.I == 0) is { } a0 && stored.Contains(a0)
+        if (IsClassCtor(ctx.Method) && body.Args.FirstOrNull(a => a.I == 0) is { } a0 && stored.Contains(a0)
             && Before(ctx.Solution, ctx.Method, memo) is { } before)
         { self = a0; selfBefore = before; }
         stored.RemoveWhere(n => n.Op == Opc.Arg);
@@ -130,26 +130,26 @@ public static class InitStores
         if ((long)body.Blocks.Count * (stored.Count + (self != null ? 1 : 0)) > Budget) { System.Threading.Interlocked.Increment(ref Skipped); return; }
 
         var ends = Ownership.FinallyEnds(body);
-        var succs = new Dictionary<Block, List<Block>>();
-        var preds = body.Blocks.ToDictionary(b => b, _ => new List<Block>());
+        var succs = new Dictionary<FBlock, List<FBlock>>();
+        var preds = body.Blocks.ToDictionary(b => b, _ => new List<FBlock>());
         foreach (var b in body.Blocks)
         {
             var s = b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Distinct().ToList();
             succs[b] = s;
             foreach (var t in s) preds[t].Add(b);
         }
-        var outs = new Dictionary<Block, Dictionary<Node, HashSet<FieldDesc>>>();
+        var outs = new Dictionary<FBlock, Dictionary<FNode, HashSet<FieldDesc>>>();
         var entry = body.Blocks[0];
         // (reverse post-order from the entry, then the blocks no edge reaches (handlers) the same way: a pass sees a
         // block's forward predecessors first, so the passes are about the loops' depth, not the body's length)
-        var order = new List<Block>();
-        var seenB = new HashSet<Block>();
-        void Visit(Block x)
+        var order = new List<FBlock>();
+        var seenB = new HashSet<FBlock>();
+        void Visit(FBlock x)
         {
-            var stack = new Stack<(Block, int)>();
+            var stack = new Stack<(FBlock, int)>();
             if (!seenB.Add(x)) return;
             stack.Push((x, 0));
-            var post = new List<Block>();
+            var post = new List<FBlock>();
             while (stack.Count > 0)
             {
                 var (y, i) = stack.Pop();
@@ -187,13 +187,13 @@ public static class InitStores
         }
     }
 
-    static Dictionary<Node, HashSet<FieldDesc>> In(Block b, Block entry, List<Block> preds, Dictionary<Block, Dictionary<Node, HashSet<FieldDesc>>> outs, Node? self, HashSet<FieldDesc>? selfBefore)
+    static Dictionary<FNode, HashSet<FieldDesc>> In(FBlock b, FBlock entry, List<FBlock> preds, Dictionary<FBlock, Dictionary<FNode, HashSet<FieldDesc>>> outs, FNode? self, HashSet<FieldDesc>? selfBefore)
     {
-        var st = new Dictionary<Node, HashSet<FieldDesc>>();
+        var st = new Dictionary<FNode, HashSet<FieldDesc>>();
         if (b == entry)
         {
             // (the entry has no predecessors: SSA's entry block is not a loop header)
-            if (self != null && preds.Count == 0) st[self] = new HashSet<FieldDesc>(selfBefore!);
+            if (self is { } sf && preds.Count == 0) st[sf] = new HashSet<FieldDesc>(selfBefore!);
             return st;
         }
         // (a block no edge reaches, a handler's or a filter's entry: nothing known)
@@ -211,18 +211,18 @@ public static class InitStores
         return st;
     }
 
-    static bool Same(Dictionary<Node, HashSet<FieldDesc>> a, Dictionary<Node, HashSet<FieldDesc>> b)
+    static bool Same(Dictionary<FNode, HashSet<FieldDesc>> a, Dictionary<FNode, HashSet<FieldDesc>> b)
     {
         if (a.Count != b.Count) return false;
         foreach (var (k, v) in a) if (!b.TryGetValue(k, out var w) || !v.SetEquals(w)) return false;
         return true;
     }
 
-    static void Transfer(PlanContext ctx, Block b, Dictionary<Node, HashSet<FieldDesc>> st, Memo memo, HashSet<Node> stored, HashSet<Node>? result)
+    static void Transfer(PlanContext ctx, FBlock b, Dictionary<FNode, HashSet<FieldDesc>> st, Memo memo, HashSet<FNode> stored, HashSet<FNode>? result)
     {
         foreach (var n in b.Code)
         {
-            for (int j = 0; j < n.A.Length; j++)
+            for (int j = 0; j < n.ArgCount; j++)
             {
                 var o = n.A[j];
                 if (!st.TryGetValue(o, out var w)) continue;

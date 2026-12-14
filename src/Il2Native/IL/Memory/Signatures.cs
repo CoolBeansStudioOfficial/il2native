@@ -556,7 +556,7 @@ public static class Signatures
 
     /// <summary>The join of the demand over a call site's reachable targets only (4.5: receiver types, not every
     /// override of the slot); a target in the group that lends where the join hands over adds reason Group.</summary>
-    public static OwnershipSignature GroupDemand(ProgramSolution solution, Node call)
+    public static OwnershipSignature GroupDemand(ProgramSolution solution, FNode call)
     {
         var m = (MethodDesc)call.X!;
         var g = OwnershipSignature.Bottom(m);
@@ -574,7 +574,7 @@ public static class Signatures
     /// site that can call an owned variant; else Lend. The final convention is decided by the variant ChooseVariant
     /// picks: operand k is owned by the call iff <c>Owns(v, ParamOf(call, k))</c> (HandOver at a last use, KeepAlive
     /// otherwise), else Lend.</summary>
-    public static ArgConv CallRule(PlanContext ctx, Node call, int arg, bool lastUse, bool owned)
+    public static ArgConv CallRule(PlanContext ctx, FNode call, int arg, bool lastUse, bool owned)
     {
         if (DirectSite(call) is not { } callee || !ctx.Solution.Covers(callee)) return ArgConv.Lend;
         int p = ParamOf(call, arg);
@@ -593,7 +593,7 @@ public static class Signatures
     /// in the callee, 2 operations the Entry does not do), and each handed-over parameter the callee stores saves 2
     /// (the store's retain and the caller's release; one that only keeps running saves none, but frees early). Only
     /// direct sites.</summary>
-    public static Variant ChooseVariant(PlanContext ctx, Node call, uint handedOverMask)
+    public static Variant ChooseVariant(PlanContext ctx, FNode call, uint handedOverMask)
     {
         if (DirectSite(call) is not { } callee || !ctx.Solution.Covers(callee)) return Variant.Entry;
         var vs = VariantsOf(ctx.Solution, callee);
@@ -623,7 +623,7 @@ public static class Signatures
     /// never one owning a constructor's new object; the borrowed-return one; the Entry is always possible and not listed. The site may
     /// be one GuardedDevirt makes of a dispatch (<paramref name="callee"/> its target, the call's operands the same). Lower/JobReach.cs:
     /// the variants a lowering job can ask for.</summary>
-    public static void PossibleVariants(ProgramSolution sol, Node call, MethodDesc callee, Action<Variant> add)
+    public static void PossibleVariants(ProgramSolution sol, FNode call, MethodDesc callee, Action<Variant> add)
     {
         if (!sol.Covers(callee)) return;
         var vs = VariantsOf(sol, callee);
@@ -631,7 +631,7 @@ public static class Signatures
         uint all = HandOverMask(Demand(sol, callee));
         uint cand = 0;
         // (Plan's Call: only a counted operand (its kind, which no rewrite changes) is handed over)
-        for (int k = 0; k < call.A.Length; k++) { int p = ParamOf(call, k); if (p is >= 0 and < MaxParams && Ownership.IsRef(call.A[k])) cand |= 1u << p; }
+        for (int k = 0; k < call.ArgCount; k++) { int p = ParamOf(call, k); if (p is >= 0 and < MaxParams && Ownership.IsRef(call.A[k])) cand |= 1u << p; }
         cand &= all;
         bool thisFree = call.Op == Opc.NewObj;
         // (the borrowed-return entry stays only at a call whose counted result is used borrowed: never at a constructor)
@@ -647,11 +647,11 @@ public static class Signatures
     /// <summary>An owned variant for <paramref name="owns"/> at a site that hands over <paramref name="handed"/>: the
     /// operations it saves (2 per handed-over parameter the callee stores) at least those it adds (2 per KeepAlive:
     /// an owned parameter whose operand is counted and not handed over).</summary>
-    static bool Pays(PlanContext ctx, Node call, uint owns, uint handed)
+    static bool Pays(PlanContext ctx, FNode call, uint owns, uint handed)
     {
         var d = Demand(ctx.Solution, (MethodDesc)call.X!);
         int saves = 0, adds = 0;
-        for (int k = 0; k < call.A.Length; k++)
+        for (int k = 0; k < call.ArgCount; k++)
         {
             var a = call.A[k];
             int p = ParamOf(call, k);

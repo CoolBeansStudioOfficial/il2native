@@ -191,8 +191,8 @@ sealed partial class FunctionLowering
         var thrown = new HashSet<Node>();
         var heldIn = new Dictionary<Block, HashSet<Node>>(_body.Blocks.Count);
         foreach (var b in _body.Blocks) heldIn[b] = new HashSet<Node>();
-        var ends = Ownership.FinallyEnds(_body);
-        var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b).ToList());
+        var ends = NodeFlow.FinallyEnds(_body);
+        var exc = _body.Blocks.ToDictionary(b => b, b => NodeFlow.ExceptionSuccs(b).ToList());
         for (bool changed = true; changed;)
         {
             changed = false;
@@ -299,7 +299,7 @@ sealed partial class FunctionLowering
             or Opc.Ret or Opc.Unreachable => false,
         Opc.Bin => n.Ovf || (BinOp)n.Sub is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && n.Kind is VK.I32 or VK.I64,
         Opc.Conv => n.Ovf,
-        Opc.VarSt => n.A.Length > 0 && Ownership.IsRef(n.A[0]),
+        Opc.VarSt => n.A.Length > 0 && NodeFlow.IsRef(n.A[0]),
         _ => true,
     };
 

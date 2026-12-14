@@ -48,7 +48,7 @@ public sealed partial class IlCompiler
             Work.Each(live.Count, i =>
             {
                 var m = live[i];
-                if (solver.Peek(m)?.Body is not { } body) return;
+                if (solver.Peek(m)?.Flat is not { } body) return;
                 var had = Il2Native.IL.Reach.RoundFacts.Current;
                 Il2Native.IL.Reach.RoundFacts.Current = view;
                 JobLayer.Enter();
@@ -65,7 +65,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The variants a plan may choose at the sites of <paramref name="m"/>'s specialised body: its direct calls and constructors,
     /// and the direct calls GuardedDevirt makes of a dispatch site (each target the guard may test).</summary>
-    static List<(MethodDesc, Variant)>? SiteVariants(ProgramSolution sol, MethodDesc m, Body body)
+    static List<(MethodDesc, Variant)>? SiteVariants(ProgramSolution sol, MethodDesc m, FBody body)
     {
         List<(MethodDesc, Variant)>? vs = null;
         foreach (var b in body.Blocks)
@@ -74,7 +74,7 @@ public sealed partial class IlCompiler
                 if (n.Op is not (Opc.Call or Opc.NewObj) || n.X is not MethodDesc c) continue;
                 if (n.Op == Opc.NewObj || (CallKind)n.Sub == CallKind.Direct)
                     Signatures.PossibleVariants(sol, n, c, v => (vs ??= []).Add((c, v)));
-                else if (n.A.Length > 0 && sol.GuardTargets(m, n, GuardedDevirt.MaxTargets) is { Count: > 0 } targets)
+                else if (n.ArgCount > 0 && sol.GuardTargets(m, n, GuardedDevirt.MaxTargets) is { Count: > 0 } targets)
                     foreach (var (_, impl) in targets)
                         Signatures.PossibleVariants(sol, n, impl, v => (vs ??= []).Add((impl, v)));
             }

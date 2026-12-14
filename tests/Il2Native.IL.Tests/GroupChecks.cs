@@ -133,7 +133,7 @@ static class GroupChecks
         List<StoreKind> Stores(string method, string field)
         {
             var m = p.GetMethods().Single(x => x.GetName() == method);
-            var body = sol!.HeldBody(m) ?? sol.BodyOf(m) ?? throw new Exception(method + ": no body");
+            var body = sol!.FlatBody(m) ?? throw new Exception(method + ": no body");
             return body.Blocks.SelectMany(b => b.Code).Where(n => n.Op == Opc.StFld && n.X is FieldDesc f && f.GetName() == field).Select(n => g.KindOf(m, n)).ToList();
         }
         bool Acyclic(string type) => g.SccOf(T(type)) == 0;
@@ -159,9 +159,9 @@ static class GroupChecks
             var lf = new GroupFactsAdapter(g);
             bool contract = true;
             foreach (var m in sol!.Methods.Items)
-                if (sol.HeldBody(m) is { } body)
+                if (sol.FlatBody(m) is { } body)
                     foreach (var n in body.Blocks.SelectMany(b => b.Code))
-                        if (n.Op == Opc.StFld && n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.A[1].Kind == VK.Ref && n.X is FieldDesc f)
+                        if (n.Op == Opc.StFld && n.ArgCount > 1 && n.A[0].Kind == VK.Ref && n.A[1].Kind == VK.Ref && n.X is FieldDesc f)
                             contract &= lf.IsInsideField(f) ? lf.KindOf(m, n) is StoreKind.Link or StoreKind.Fresh : lf.KindOf(m, n) == StoreKind.Plain;
             foreach (var t in sol.Constructed.Where(t => t is ArrayType))
                 contract &= lf.IsInsideElements(t) == lf.CycleTypes.Contains(t);

@@ -45,7 +45,7 @@ public static class Groups
 
     /// <summary>A store site's kind: Plain where the analysis shows no group is involved; null when no analysis ran
     /// (lowering's conservative default applies).</summary>
-    public static StoreKind? KindOf(ProgramSolution sol, MethodDesc m, Node store) => sol.GroupFacts?.KindOf(m, store);
+    public static StoreKind? KindOf(ProgramSolution sol, MethodDesc m, FNode store) => sol.GroupFacts?.KindOf(m, store);
 }
 
 /// <summary>Why a store site has the kind it has (the coverage of 5.2 and section 9, per site).</summary>
@@ -147,18 +147,18 @@ public sealed class GroupFacts
     public bool Covers(MethodDesc m) => Analyzed.Contains(m);
 
     /// <summary>The node is one of the body the analysis saw (not one an inlining or Canon added since).</summary>
-    public bool Knows(MethodDesc m, Node n) => NodeCounts.TryGetValue(m, out int c) && n.Id < c;
+    public bool Knows<T>(MethodDesc m, T n) where T : IIrNode<T> => NodeCounts.TryGetValue(m, out int c) && n.Id < c;
 
     /// <summary>The kind of a store node (StFld, StElem, StInd, InitObj, a reference-slot API call, a counted block
     /// move). Plain for anything that is not a counted heap store or is one no group is involved in.</summary>
-    public StoreKind KindOf(MethodDesc m, Node n)
+    public StoreKind KindOf<T>(MethodDesc m, T n) where T : IIrNode<T>
     {
         if (Kinds.TryGetValue(m, out var ks) && ks.TryGetValue(n.Id, out var k) && k.Op == n.Op && Knows(m, n)) return k.Kind;
         if (Knows(m, n)) return StoreKind.Plain;
         // (a method the analysis did not see: a store into a slot that may be a group's links)
         if (!AnyCycles) return StoreKind.Plain;
         System.Threading.Interlocked.Increment(ref Late);
-        return n.Op is Opc.StFld && n.A.Length > 0 && n.A[0].Kind == VK.Ref || n.Op == Opc.StElem ? StoreKind.Link
+        return n.Op is Opc.StFld && n.ArgCount > 0 && n.Arg(0).Kind == VK.Ref || n.Op == Opc.StElem ? StoreKind.Link
             : n.Op == Opc.Call ? StoreKind.Move : StoreKind.LinkAt;
     }
 }
@@ -614,16 +614,16 @@ public sealed partial class ProgramSolution
                 if (Groups.Trace != null) Console.Error.WriteLine($"groups: delegate lists as before: {what} in {m}");
                 return null;
             }
-            var stores = new List<(MethodDesc M, Node N)>();
+            var stores = new List<(MethodDesc M, FNode N)>();
             foreach (var m in S.Methods.Items)
             {
-                if (S.HeldBody(m) is not { } body) continue;
+                if (S.FlatBody(m) is not { } body) continue;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
                         if (n.Op is Opc.StFld or Opc.LdFldA && n.X is FieldDesc nf && nf == list)
                         {
-                            if (n.Op == Opc.StFld && IsWithList(m) && n.A.Length > 0) { stores.Add((m, n)); continue; }
+                            if (n.Op == Opc.StFld && IsWithList(m) && n.ArgCount > 0) { stores.Add((m, n)); continue; }
                             return Unknown(m, n.Op + " " + n.X);
                         }
                         if (n.Op is Opc.LdFtn or Opc.LdVirtFtn && n.X is MethodDesc fm && IsWithList(fm)) return Unknown(m, n.Op + " " + n.X);
@@ -652,9 +652,9 @@ public sealed partial class ProgramSolution
         /// <summary>An object made from a type id, `Rt.Take&lt;T&gt;(Rt.AllocObject(size, Rt.TypeId(x)))` (WithList's clone): an
         /// object of x's exact type, so x's solved exact types. Null for any other shape, or when x's set is unknown. (The
         /// solve itself does not type a value made from a type id yet.)</summary>
-        IEnumerable<TypeDesc>? MadeFromTypeId(MethodDesc m, Node obj)
+        IEnumerable<TypeDesc>? MadeFromTypeId(MethodDesc m, FNode obj)
         {
-            static bool RtCall(Node n, string name, int args) => n.Op == Opc.Call && n.X is MethodDesc c && c.GetName() == name && c.OwningType is MetadataType { } o && o.GetName() == "Rt" && n.A.Length == args;
+            static bool RtCall(FNode n, string name, int args) => n.Op == Opc.Call && n.X is MethodDesc c && c.GetName() == name && c.OwningType is MetadataType { } o && o.GetName() == "Rt" && n.ArgCount == args;
             if (!RtCall(obj, "Take", 1) || !RtCall(obj.A[0], "AllocObject", 2) || !RtCall(obj.A[0].A[1], "TypeId", 1)) return null;
             return S.ExactTypes(m, obj.A[0].A[1].A[0]);
         }
@@ -676,7 +676,7 @@ public sealed partial class ProgramSolution
         sealed class Site
         {
             public MethodDesc M = null!;
-            public Node N = null!;
+            public FNode N;
             public Shape Shape;
             public Hub[] Hubs = [];
             /// <summary>Through an address nothing places: every escaped slot that may hold the type.</summary>
@@ -688,7 +688,7 @@ public sealed partial class ProgramSolution
             public StoreKind Kind = StoreKind.Plain;
             /// <summary>The container object and the value (SSA), and whether the value was fresh at the store: what the
             /// part and up-reference proofs pair.</summary>
-            public Node? Base, Value;
+            public FNode? Base, Value;
             public bool ValueFresh;
             /// <summary>The container (the object whose field is stored) was fresh at the store.</summary>
             public bool BaseFresh;
@@ -727,7 +727,7 @@ public sealed partial class ProgramSolution
         /// <summary>The per-delegate-type hubs of Delegate._target and _list: a store into the field is a store into the hub of each delegate
         /// type the container can be (the whole list when its static type says none).</summary>
         readonly Dictionary<FieldDesc, List<Hub>> _delegateFieldHubs = new();
-        Hub[] FieldHubs(FieldDesc f, TypeDesc? container, MethodDesc? m = null, Node? receiver = null)
+        Hub[] FieldHubs(FieldDesc f, TypeDesc? container, MethodDesc? m = null, FNode? receiver = null)
         {
             if (FieldHub(f) is { } h) return [h];
             if (!_delegateFieldHubs.TryGetValue(f, out var l)) return [];
@@ -737,7 +737,7 @@ public sealed partial class ProgramSolution
             // of the receiver names them where the static type names every subclass: a setter on a base class stored for one
             // subclass no longer closes the other's hub, and no longer makes the site a store of the other's group. An unknown
             // or empty set (not solved, Top, or a body the solve did not reach) keeps the static answer.
-            if (m == null || receiver == null || r.Length < 2 || S.ExactTypes(m, receiver) is not { } exact) return r;
+            if (m == null || receiver is not { } rcv || r.Length < 2 || S.ExactTypes(m, rcv) is not { } exact) return r;
             var ex = exact.ToHashSet();
             if (ex.Count == 0) return r;
             var narrowed = r.Where(x => x.DelegateType == null || ex.Contains(x.DelegateType)).ToArray();
@@ -780,7 +780,7 @@ public sealed partial class ProgramSolution
 
         (FieldDesc F, int P)[]? ComputeSetterStores(MethodDesc m)
         {
-            if (m.Signature.IsStatic || m.IsVirtual || m.OwningType.IsValueType || !S.ParamStoresAtCalls(m) || S.HeldBody(m) is not { } body) return null;
+            if (m.Signature.IsStatic || m.IsVirtual || m.OwningType.IsValueType || !S.ParamStoresAtCalls(m) || S.FlatBody(m) is not { } body) return null;
             var stores = S.ParamStoresOf(m);
             if (stores.Length == 0) return null;
             foreach (var b in body.Blocks)
@@ -791,11 +791,11 @@ public sealed partial class ProgramSolution
                     switch (n.Op)
                     {
                         case Opc.Arg: continue;
-                        case Opc.Ret when n.A.Length == 0: continue;
-                        case Opc.Br when n.A.Length == 0: continue;
-                        case Opc.StFld when n.X is FieldDesc f && n.A.Length == 2 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[1].Op == Opc.Arg && n.A[1].I > 0
+                        case Opc.Ret when n.ArgCount == 0: continue;
+                        case Opc.Br when n.ArgCount == 0: continue;
+                        case Opc.StFld when n.X is FieldDesc f && n.ArgCount == 2 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[1].Op == Opc.Arg && n.A[1].I > 0
                             && stores.Contains((f, (int)n.A[1].I)): continue;
-                        case Opc.Call when m.IsConstructor && n.X is MethodDesc oc && oc.IsConstructor && oc.OwningType.IsObject && n.A.Length == 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0: continue;
+                        case Opc.Call when m.IsConstructor && n.X is MethodDesc oc && oc.IsConstructor && oc.OwningType.IsObject && n.ArgCount == 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0: continue;
                         default:
                             if (Groups.Trace == "3") Console.Error.WriteLine($"groups: setter sites: {StableKey.Of(m)} is no plain setter: {n.Op}");
                             return null;
@@ -812,7 +812,7 @@ public sealed partial class ProgramSolution
 
         /// <summary>Where an address points: a heap slot (its hubs, and the object it is in when one node names it), a
         /// frame variable (no heap store), or nothing the analysis can place.</summary>
-        readonly record struct Origin(int Kind, Hub[] Hubs, Node? Base, TypeDesc[]? Containers = null)
+        readonly record struct Origin(int Kind, Hub[] Hubs, FNode? Base, TypeDesc[]? Containers = null)
         {
             public const int Heap = 0, Frame = 1, Unknown = 2;
             public static readonly Origin None = new(Unknown, [], null);
@@ -821,7 +821,7 @@ public sealed partial class ProgramSolution
         /// <summary>The origin of an address in method <paramref name="m"/>: the kind is ProgramSolution.ClassifyAddress's, the
         /// switch the type sets' address sites read too (one answer); a placed parameter (Memory/AddressSites.cs) takes its
         /// callers' heap slots, with no base (each call has its own).</summary>
-        Origin OriginOf(Node a, MethodDesc? m = null)
+        Origin OriginOf(FNode a, MethodDesc? m = null)
         {
             var (kind, at) = ProgramSolution.ClassifyAddress(a, out bool moved);
             switch (kind)
@@ -860,7 +860,7 @@ public sealed partial class ProgramSolution
 
         /// <summary>The limit: the value may be one of a solve-placed store's containers (its exact types, or, unknown, its static
         /// type's cone: a type related to a container either way, an interface or object).</summary>
-        internal bool MayBeContainer(MethodDesc m, Node v, TypeDesc[] containers)
+        internal bool MayBeContainer(MethodDesc m, FNode v, TypeDesc[] containers)
         {
             if (S.ExactTypes(m, v) is { } exact)
             {
@@ -875,7 +875,7 @@ public sealed partial class ProgramSolution
         }
 
         /// <summary>(trace) A store through a parameter's address: placed on a frame, on its callers' heap slots, or why not.</summary>
-        void CountAddressSite(MethodDesc m, Node addr)
+        void CountAddressSite(MethodDesc m, FNode addr)
         {
             if (ProgramSolution.ClassifyAddress(addr) is not { Kind: AddrKind.Param, At: { } at }) return;
             var site = S.AddressSiteOf(m, (int)at.I);
@@ -887,7 +887,7 @@ public sealed partial class ProgramSolution
         int _addrRefSlotBodies;
 
         /// <summary>A heap address's hubs (the node ClassifyAddress names), and the object it is in when one node names it.</summary>
-        Origin HeapOrigin(Node at) => HeapHubs(at) is { } hs ? new Origin(Origin.Heap, hs, at.A[0]) : Origin.None;
+        Origin HeapOrigin(FNode at) => HeapHubs(at) is { } hs ? new Origin(Origin.Heap, hs, at.A[0]) : Origin.None;
 
         /// <summary>A heap address's hubs (HeapOrigin's), in either form: null when the node names no heap slot.</summary>
         Hub[]? HeapHubs<T>(T at) where T : IIrNode<T>
@@ -933,7 +933,7 @@ public sealed partial class ProgramSolution
             var ctorCalls = CtorCallers();
             foreach (var m in S.Methods.Items)
             {
-                if (S.HeldBody(m) is not { } body) continue;
+                if (S.FlatBody(m) is not { } body) continue;
                 _bodies++;
                 S_Analyzed.Add(m);
                 _nodeCounts[m] = body.ValueCount;
@@ -1088,12 +1088,12 @@ public sealed partial class ProgramSolution
 
         /// <summary>Per class constructor, the calls that run it: (caller, the call) for each `call C` in the bodies (a
         /// newobj is a fresh object and needs no entry).</summary>
-        Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> CtorCallers()
+        Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> CtorCallers()
         {
-            var r = new Dictionary<MethodDesc, List<(MethodDesc, Node)>>();
+            var r = new Dictionary<MethodDesc, List<(MethodDesc, FNode)>>();
             foreach (var m in S.Methods.Items)
             {
-                if (S.HeldBody(m) is not { } body) continue;
+                if (S.FlatBody(m) is not { } body) continue;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                         if ((n.Op == Opc.Call || n.Op == Opc.LdFtn || n.Op == Opc.LdVirtFtn) && n.X is MethodDesc c)
@@ -1111,23 +1111,23 @@ public sealed partial class ProgramSolution
         /// changes no body, so each is made once per body.</summary>
         internal sealed class BodyIndex
         {
-            public readonly Body B;
-            public readonly List<(Node User, int Index)>[] Users;
-            public Dictionary<Block, List<Block>>? Preds;
-            public List<Block>? Order;
+            public readonly FBody B;
+            public readonly List<(FNode User, int Index)>[] Users;
+            public Dictionary<FBlock, List<FBlock>>? Preds;
+            public List<FBlock>? Order;
 
-            public BodyIndex(Body b)
+            public BodyIndex(FBody b)
             {
                 B = b;
-                Users = new List<(Node, int)>[b.ValueCount];
+                Users = new List<(FNode, int)>[b.ValueCount];
                 foreach (var bl in b.Blocks)
                 {
-                    foreach (var n in bl.Phis) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
-                    foreach (var n in bl.Code) for (int j = 0; j < n.A.Length; j++) Use(n.A[j], n, j);
+                    foreach (var n in bl.Phis) for (int j = 0; j < n.ArgCount; j++) Use(n.A[j], n, j);
+                    foreach (var n in bl.Code) for (int j = 0; j < n.ArgCount; j++) Use(n.A[j], n, j);
                 }
             }
 
-            void Use(Node a, Node user, int j)
+            void Use(FNode a, FNode user, int j)
             {
                 if (a.Id >= Users.Length) return;
                 (Users[a.Id] ??= []).Add((user, j));
@@ -1136,7 +1136,7 @@ public sealed partial class ProgramSolution
 
         readonly Dictionary<MethodDesc, BodyIndex> _bodyIndex = new();
 
-        BodyIndex IndexOf(MethodDesc m, Body b)
+        BodyIndex IndexOf(MethodDesc m, FBody b)
         {
             if (_bodyIndex.TryGetValue(m, out var x) && x.B == b) return x;
             return _bodyIndex[m] = new BodyIndex(b);
@@ -1149,7 +1149,7 @@ public sealed partial class ProgramSolution
         /// (the caller's own flow at the call, the caller entered fresh in turn). The construction-only edge of 5.1
         /// (Arenas.ImmutableEdge and KeepsThis), as a fact of the constructor rather than of a readonly field: a field
         /// its constructors store into their own new object before letting it out closes no cycle.</summary>
-        internal bool EntryFresh(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        internal bool EntryFresh(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> calls)
         {
             if (_entryFresh.TryGetValue(c, out bool r)) return r;
             _entryFresh[c] = false;
@@ -1157,17 +1157,17 @@ public sealed partial class ProgramSolution
             if (r)
                 foreach (var (caller, call) in calls.GetValueOrDefault(c) ?? [])
                 {
-                    if (call.Op != Opc.Call || !caller.IsConstructor || caller.Signature.IsStatic || S.HeldBody(caller) is not { } cb
-                        || call.A.Length == 0 || cb.Args.FirstOrDefault(a => a.I == 0) is not { } self || call.A[0] != self
+                    if (call.Op != Opc.Call || !caller.IsConstructor || caller.Signature.IsStatic || S.FlatBody(caller) is not { } cb
+                        || call.ArgCount == 0 || cb.Args.FirstOrNull(a => a.I == 0) is not { } self || call.A[0] != self
                         || call.A.Count(x => x == self) != 1 || !SelfFreshAt(caller, cb, call, self, calls)) { r = false; break; }
                 }
             return _entryFresh[c] = r;
         }
 
-        readonly Dictionary<MethodDesc, Dictionary<(Node, Node), (bool Fresh, bool Empty)>?> _selfFlows = new();
+        readonly Dictionary<MethodDesc, Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>?> _selfFlows = new();
 
         /// <summary>The constructor's <c>this</c> is fresh at the call (its own flow, tracking only <c>this</c>).</summary>
-        bool SelfFreshAt(MethodDesc d, Body body, Node call, Node self, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        bool SelfFreshAt(MethodDesc d, FBody body, FNode call, FNode self, Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> calls)
         {
             if (!_selfFlows.TryGetValue(d, out var facts))
             {
@@ -1179,9 +1179,9 @@ public sealed partial class ProgramSolution
         }
 
         readonly Dictionary<MethodDesc, bool> _freshReturn = new();
-        readonly Dictionary<MethodDesc, Dictionary<(Node, Node), (bool Fresh, bool Empty)>?> _fullFlows = new();
+        readonly Dictionary<MethodDesc, Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>?> _fullFlows = new();
 
-        Dictionary<(Node, Node), (bool Fresh, bool Empty)>? FullFlowOf(MethodDesc m, Body body, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? FullFlowOf(MethodDesc m, FBody body, Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> calls)
         {
             if (_fullFlows.TryGetValue(m, out var f)) return f;
             _fullFlows[m] = null;
@@ -1191,17 +1191,17 @@ public sealed partial class ProgramSolution
 
         /// <summary>Every return of the method gives an object nothing else refers to (FreshReturn): one it made, or
         /// one a fresh-returning call gave it, still fresh at the return; or null.</summary>
-        internal bool FreshReturn(MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        internal bool FreshReturn(MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> calls)
         {
             if (_freshReturn.TryGetValue(m, out bool r)) return r;
             _freshReturn[m] = false;
             r = false;
-            if (S.HeldBody(m) is { } body && !m.Signature.ReturnType.IsValueType && FullFlowOf(m, body, calls) is { } facts)
+            if (S.FlatBody(m) is { } body && !m.Signature.ReturnType.IsValueType && FullFlowOf(m, body, calls) is { } facts)
             {
                 r = true;
                 bool any = false;
                 foreach (var b in body.Blocks)
-                    if (b.Term is { Op: Opc.Ret } ret && ret.A.Length == 1)
+                    if (b.TermOrNull is { Op: Opc.Ret } ret && ret.ArgCount == 1)
                     {
                         var v = ret.A[0];
                         if (v.Op == Opc.LdNull) continue;
@@ -1218,7 +1218,7 @@ public sealed partial class ProgramSolution
         /// <summary>Every call of the method passes, for parameter i, an object nothing else refers to at the call (the
         /// caller's own flow): the method is called only directly from the IR (not an external root, not address-taken,
         /// not virtual), so its callers are all known.</summary>
-        internal bool ArgFresh(MethodDesc m, int i, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        internal bool ArgFresh(MethodDesc m, int i, Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> calls)
         {
             if (_argFresh.TryGetValue((m, i), out bool r)) return r;
             _argFresh[(m, i)] = false;
@@ -1230,7 +1230,7 @@ public sealed partial class ProgramSolution
                 foreach (var (caller, call) in sites)
                 {
                     int k = i - (m.IsConstructor ? 1 : 0);
-                    if (call.Op != Opc.Call || call.Sub != (byte)CallKind.Direct || k < 0 || k >= call.A.Length || S.HeldBody(caller) is not { } cb) { r = false; break; }
+                    if (call.Op != Opc.Call || call.Sub != (byte)CallKind.Direct || k < 0 || k >= call.ArgCount || S.FlatBody(caller) is not { } cb) { r = false; break; }
                     var a = call.A[k];
                     if (a.Op == Opc.LdNull) continue;
                     // (passed once: two parameters naming one object would be two names of it in the callee)
@@ -1244,18 +1244,18 @@ public sealed partial class ProgramSolution
 
         /// <summary>A class constructor that keeps <c>this</c> in: per parameter (this excluded), what of it the new
         /// object keeps (ChainStores' CtorHolds). Null: unknown.</summary>
-        internal byte[]? CtorHolds(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        internal byte[]? CtorHolds(MethodDesc c, Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> calls)
         {
             if (_ctorHolds.TryGetValue(c, out var r)) return r;
             _ctorHolds[c] = null;
             r = null;
-            if (c.IsConstructor && !c.Signature.IsStatic && c.OwningType is DefType { IsValueType: false } && InitStores.KeepsThis(S, c) && S.HeldBody(c) is { } body)
+            if (c.IsConstructor && !c.Signature.IsStatic && c.OwningType is DefType { IsValueType: false } && InitStores.KeepsThis(S, c) && S.FlatBody(c) is { } body)
                 r = new BodyScan(this, c, body, calls).HoldsOf(ctor: true);
             return _ctorHolds[c] = r;
         }
 
         /// <summary>A fresh-returning call's holds over its arguments (all its targets', joined).</summary>
-        internal byte[]? CallHolds(MethodDesc caller, Node call, MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>> calls)
+        internal byte[]? CallHolds(MethodDesc caller, FNode call, MethodDesc m, Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>> calls)
         {
             var targets = call.Sub == (byte)CallKind.Direct ? [m] : S.CallTargetsOf(caller, call.Id) ?? S.CallTargets(call);
             byte[]? acc = null;
@@ -1265,7 +1265,7 @@ public sealed partial class ProgramSolution
                 if (!_returnHolds.TryGetValue(t, out var h))
                 {
                     _returnHolds[t] = null;
-                    h = S.HeldBody(t) is { } tb ? new BodyScan(this, t, tb, calls).HoldsOf(ctor: false) : null;
+                    h = S.FlatBody(t) is { } tb ? new BodyScan(this, t, tb, calls).HoldsOf(ctor: false) : null;
                     _returnHolds[t] = h;
                 }
                 if (h == null) return null;
@@ -1286,7 +1286,7 @@ public sealed partial class ProgramSolution
             if (_keepsArg0.TryGetValue(m, out bool r)) return r;
             _keepsArg0[m] = false;
             r = false;
-            if ((m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic || m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) && S.HeldBody(m) is { } body && body.Args.FirstOrDefault(a => a.I == 0) is { } self)
+            if ((m.OwningType is DefType { IsValueType: false } && !m.Signature.IsStatic || m.Signature.IsStatic && m.Signature.Length > 0 && m.Signature[0] is DefType { IsValueType: false }) && S.FlatBody(m) is { } body && body.Args.FirstOrNull(a => a.I == 0) is { } self)
             {
                 r = true;
                 foreach (var b in body.Blocks)
@@ -1295,7 +1295,7 @@ public sealed partial class ProgramSolution
                     foreach (var n in b.Code)
                     {
                         if (!r) break;
-                        for (int j = 0; j < n.A.Length && r; j++)
+                        for (int j = 0; j < n.ArgCount && r; j++)
                         {
                             if (n.A[j] != self) continue;
                             r = n.Op switch
@@ -1320,12 +1320,12 @@ public sealed partial class ProgramSolution
         {
             readonly GroupBuilder G;
             readonly MethodDesc M;
-            readonly Body B;
-            readonly Dictionary<MethodDesc, List<(MethodDesc, Node)>> _calls;
-            readonly List<(Node User, int Index)>[] _users;
-            readonly List<(Site Site, Node? Base, Node? Value)> _local = [];
+            readonly FBody B;
+            readonly Dictionary<MethodDesc, List<(MethodDesc, FNode)>> _calls;
+            readonly List<(FNode User, int Index)>[] _users;
+            readonly List<(Site Site, FNode? Base, FNode? Value)> _local = [];
 
-            public BodyScan(GroupBuilder g, MethodDesc m, Body b, Dictionary<MethodDesc, List<(MethodDesc, Node)>> calls)
+            public BodyScan(GroupBuilder g, MethodDesc m, FBody b, Dictionary<MethodDesc, List<(MethodDesc, FNode)>> calls)
             {
                 G = g; M = m; B = b; _calls = calls;
                 _index = g.IndexOf(m, b);
@@ -1334,9 +1334,9 @@ public sealed partial class ProgramSolution
 
             readonly BodyIndex _index;
 
-            List<(Node User, int Index)> UsersOf(Node n) => n.Id < _users.Length && _users[n.Id] is { } l ? l : [];
+            List<(FNode User, int Index)> UsersOf(FNode n) => n.Id < _users.Length && _users[n.Id] is { } l ? l : [];
 
-            Site Add(Node n, Shape shape, Hub[] hubs, Node? baseObj, Node? value, TypeDesc? vt, bool unknown = false)
+            Site Add(FNode n, Shape shape, Hub[] hubs, FNode? baseObj, FNode? value, TypeDesc? vt, bool unknown = false)
             {
                 var s = new Site { M = M, N = n, Shape = shape, Hubs = hubs, Unknown = unknown, ValueType = vt };
                 G._sites.Add(s);
@@ -1351,21 +1351,21 @@ public sealed partial class ProgramSolution
                     {
                         switch (n.Op)
                         {
-                            case Opc.StFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && Counted(f.FieldType):
+                            case Opc.StFld when n.X is FieldDesc f && !f.IsStatic && n.ArgCount > 1 && Counted(f.FieldType):
                                 if (n.A[0].Kind == VK.Ref) { var fs = Add(n, Shape.Direct, G.FieldHubs(f, n.A[0].Type, M, n.A[0]), n.A[0], n.A[1], f.FieldType); fs.Delegated = G.SetterStores(M) is { } own && SetterStore(n) is { } ps && own.Contains(ps); }
                                 else Through(n, n.A[0], n.A[1], f.FieldType, f.OwningType);
                                 break;
-                            case Opc.StElem when n.A.Length > 2 && n.X is TypeDesc et && Counted(et):
+                            case Opc.StElem when n.ArgCount > 2 && n.X is TypeDesc et && Counted(et):
                                 Add(n, Shape.Direct, G.ElemHubsOf(n.A[0].Type), n.A[0], n.A[2], et);
                                 break;
-                            case Opc.StInd when n.A.Length > 1 && n.Type is { } st0 && Counted(st0):
+                            case Opc.StInd when n.ArgCount > 1 && n.Type is { } st0 && Counted(st0):
                             {
                                 // (the slot's type is the address's, when it has one: stind.ref names none, object)
                                 var st = n.A[0].Type is ByRefType sbr && Counted(sbr.ParameterType) ? sbr.ParameterType : st0;
                                 Through(n, n.A[0], n.A[1], st, Il2Native.IL.Ir.Kinds.IsStruct(st) ? st : null);
                                 break;
                             }
-                            case Opc.InitObj when n.A.Length > 0 && n.X is TypeDesc it && Counted(it):
+                            case Opc.InitObj when n.ArgCount > 0 && n.X is TypeDesc it && Counted(it):
                                 Through(n, n.A[0], null, it, it);
                                 break;
                             case Opc.NewArr when n.Type is ArrayType nat:
@@ -1390,26 +1390,26 @@ public sealed partial class ProgramSolution
 
             /// <summary>(setter sites) A direct call or newobj of a plain setter: a site for each of its parameter stores, with
             /// this call's receiver (newobj: the new object) and argument, and the hubs of the holders the receiver can be.</summary>
-            void SetterCall(Node n, MethodDesc target, bool isNew)
+            void SetterCall(FNode n, MethodDesc target, bool isNew)
             {
                 if (G.SetterStores(target) is not { } stores) return;
-                var recv = isNew ? n : n.A.Length > 0 ? n.A[0] : null;
-                if (recv == null || recv.Kind != VK.Ref) return;
+                FNode? recvOrNull = isNew ? n : n.ArgCount > 0 ? n.A[0] : null;
+                if (recvOrNull is not { } recv || recv.Kind != VK.Ref) return;
                 foreach (var (f, p) in stores)
                 {
                     int ai = isNew ? p - 1 : p;
-                    if (ai < 0 || ai >= n.A.Length || n.A[ai].Kind != VK.Ref) continue;
+                    if (ai < 0 || ai >= n.ArgCount || n.A[ai].Kind != VK.Ref) continue;
                     var s = Add(n, Shape.Direct, G.FieldHubs(f, isNew ? target.OwningType : recv.Type, M, recv), recv, n.A[ai], f.FieldType);
                     s.Call = true;
                     System.Threading.Interlocked.Increment(ref G._setterCallSites);
                 }
             }
 
-            static (FieldDesc F, int P)? SetterStore(Node n) =>
-                n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[0].Kind == VK.Ref
+            static (FieldDesc F, int P)? SetterStore(FNode n) =>
+                n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.ArgCount > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[0].Kind == VK.Ref
                 && n.A[1].Op == Opc.Arg && n.A[1].Kind == VK.Ref && n.A[1].I > 0 ? (f, (int)n.A[1].I) : null;
 
-            Dictionary<(Node, Node), (bool Fresh, bool Empty)>? _atSite;
+            Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? _atSite;
 
             /// <summary>Owned arrays (OwnedArrays.cs): the evidence against an array field being sealed, from this
             /// body. A store into the field must be of null, of an array this body made, filled while it was fresh and let
@@ -1420,21 +1420,21 @@ public sealed partial class ProgramSolution
             {
                 foreach (var (s, bo, v) in _local)
                 {
-                    if (s.Shape != Shape.Direct || s.N.Op != Opc.StFld || s.N.X is not FieldDesc f || !G.IsOwnedCandidate(f) || v == null) continue;
-                    if (v.Op == Opc.LdNull) continue;
-                    if (v.Op == Opc.LdFld && v.A.Length > 0 && v.A[0].Kind == VK.Ref && v.X is FieldDesc g && G.IsOwnedCandidate(g)) { G.OwnedDepends(f, g); continue; }
-                    if (v.Op == Opc.NewArr && _atSite != null && _atSite.TryGetValue((s.N, v), out var vf) && vf.Fresh && OnlyFilledThenStored(v, s.N)) continue;
+                    if (s.Shape != Shape.Direct || s.N.Op != Opc.StFld || s.N.X is not FieldDesc f || !G.IsOwnedCandidate(f) || v is not { } vv) continue;
+                    if (vv.Op == Opc.LdNull) continue;
+                    if (vv.Op == Opc.LdFld && vv.ArgCount > 0 && vv.A[0].Kind == VK.Ref && vv.X is FieldDesc g && G.IsOwnedCandidate(g)) { G.OwnedDepends(f, g); continue; }
+                    if (vv.Op == Opc.NewArr && _atSite != null && _atSite.TryGetValue((s.N, vv), out var vf) && vf.Fresh && OnlyFilledThenStored(vv, s.N)) continue;
                     G.OwnedBad(f, "a store of something else in " + StableKey.Of(M));
                 }
                 foreach (var bl in B.Blocks)
                     foreach (var n in bl.Code)
-                        if (n.Op == Opc.LdFld && n.X is FieldDesc f && G.IsOwnedCandidate(f) && n.A.Length > 0 && n.A[0].Kind == VK.Ref && !OnlyRead(f, n, 0))
+                        if (n.Op == Opc.LdFld && n.X is FieldDesc f && G.IsOwnedCandidate(f) && n.ArgCount > 0 && n.A[0].Kind == VK.Ref && !OnlyRead(f, n, 0))
                             G.OwnedBad(f, "a read used otherwise in " + StableKey.Of(M));
             }
 
             /// <summary>The new array's uses are element stores while it is fresh, reads, a copy into it while fresh, and
             /// the one store into the field.</summary>
-            bool OnlyFilledThenStored(Node arr, Node store)
+            bool OnlyFilledThenStored(FNode arr, FNode store)
             {
                 foreach (var (u, j) in UsersOf(arr))
                 {
@@ -1457,7 +1457,7 @@ public sealed partial class ProgramSolution
             }
 
             /// <summary>A read of the field (or a cast of it) is only read, or stored into another candidate.</summary>
-            bool OnlyRead(FieldDesc f, Node r, int depth)
+            bool OnlyRead(FieldDesc f, FNode r, int depth)
             {
                 if (depth > 6) return false;
                 foreach (var (u, j) in UsersOf(r))
@@ -1477,7 +1477,7 @@ public sealed partial class ProgramSolution
 
             /// <summary>An address's uses go beyond reads and writes the analysis places (a call's argument, a stored
             /// address, a span over it): every slot it may name has stores through addresses.</summary>
-            bool Escapes(Node addr, int depth)
+            bool Escapes(FNode addr, int depth)
             {
                 if (depth > 8) return true;
                 foreach (var (u, j) in UsersOf(addr))
@@ -1499,7 +1499,7 @@ public sealed partial class ProgramSolution
             }
 
             /// <summary>A store through an address: of a reference, of a struct, or a clear (value null).</summary>
-            void Through(Node n, Node addr, Node? value, TypeDesc vt, TypeDesc? structType)
+            void Through(FNode n, FNode addr, FNode? value, TypeDesc vt, TypeDesc? structType)
             {
                 // (R1, address sites: a reference-slot writer's own store through its parameter is each call's store, which
                 // the callers place, Call below)
@@ -1514,7 +1514,7 @@ public sealed partial class ProgramSolution
                 Add(n, Shape.Address, [], null, value, vt, unknown: true);
             }
 
-            void Call(Node n, MethodDesc cm)
+            void Call(FNode n, MethodDesc cm)
             {
                 if (cm.OwningType is not MetadataType ot) return;
                 // (the calls the part lists' proofs read: to a List<T>'s methods, and through the collection interfaces)
@@ -1526,7 +1526,7 @@ public sealed partial class ProgramSolution
                 string ns = ot.GetNamespace(), name = ot.GetName(), mn = cm.GetName();
                 // (the reference-slot APIs: a store of a reference through the address)
                 if (ns == "System.Threading" && (name == "Interlocked" && mn is "Exchange" or "CompareExchange" || name == "Volatile" && mn == "Write")
-                    && cm.Signature.Length > 1 && cm.Signature[0] is ByRefType br && Counted(br.ParameterType) && n.A.Length > 1)
+                    && cm.Signature.Length > 1 && cm.Signature[0] is ByRefType br && Counted(br.ParameterType) && n.ArgCount > 1)
                 {
                     Through(n, n.A[0], n.A[1], br.ParameterType, Il2Native.IL.Ir.Kinds.IsStruct(br.ParameterType) ? br.ParameterType : null);
                     return;
@@ -1535,7 +1535,7 @@ public sealed partial class ProgramSolution
                 // copies come down to it)
                 bool memmove = ns == "System" && name == "Buffer" && mn == "Memmove" && cm.HasInstantiation && Counted(cm.Instantiation[0]);
                 bool moveRefs = ns == "Il2Native.Runtime" && name == "Rt" && mn == "MoveRefs";
-                if (memmove && n.A.Length > 0 && IsRef(n.A[0]))
+                if (memmove && n.ArgCount > 0 && IsRef(n.A[0]))
                 {
                     var t = cm.Instantiation[0];
                     var o = G.OriginOf(n.A[0], M);
@@ -1547,7 +1547,7 @@ public sealed partial class ProgramSolution
                 // (a method whose raw store is "modeled", Il2NativeArrays.SetBoxed (Array.SetValue): a store of a struct whose references may
                 // close a cycle into an element of each array type of such structs the array can be, the run time's AssignElement, linked by
                 // CopyAssignFn when its elements are Inside. An array of references is stored through an address in SetBoxed's body, a site there)
-                if (n.A.Length == 3 && G.S.OwnersRawStores(cm) == "modeled")
+                if (n.ArgCount == 3 && G.S.OwnersRawStores(cm) == "modeled")
                 {
                     HashSet<TypeDesc>? exact = null;
                     if (G.S.ExactTypes(M, n.A[0]) is { } ex) { exact = []; foreach (var t in ex) exact.Add(t); }
@@ -1571,21 +1571,21 @@ public sealed partial class ProgramSolution
             void Prove()
             {
                 if (_local.Count == 0) return;
-                var tracked = new HashSet<Node>();
+                var tracked = new HashSet<FNode>();
                 // (a phi's input is let out on its edge, at the end of the predecessor: Transfer; not this of a
                 // constructor, which a phi would name again)
-                var inPhi = new HashSet<Node>();
+                var inPhi = new HashSet<FNode>();
                 foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
-                Node? self = null;
-                if (G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                FNode? self = null;
+                if (G.EntryFresh(M, _calls) && B.Args.FirstOrNull(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
                 var entry = EntrySet(inPhi, self);
                 foreach (var (_, bo, v) in _local)
                 {
-                    if (bo != null && Trackable(bo) && !inPhi.Contains(bo)) tracked.Add(bo);
-                    if (v != null && Trackable(v) && !inPhi.Contains(v)) tracked.Add(v);
+                    if (bo is { } b0 && Trackable(b0) && !inPhi.Contains(b0)) tracked.Add(b0);
+                    if (v is { } v0 && Trackable(v0) && !inPhi.Contains(v0)) tracked.Add(v0);
                 }
                 tracked.UnionWith(entry);
-                Dictionary<(Node, Node), (bool Fresh, bool Empty)>? atSite = null;
+                Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? atSite = null;
                 if (tracked.Count > 0)
                 {
                     if ((long)B.Blocks.Count * tracked.Count > 20_000) G._skippedBodies++;
@@ -1595,11 +1595,11 @@ public sealed partial class ProgramSolution
                 foreach (var (s, bo, v) in _local)
                 {
                     s.Base = bo; s.Value = v;
-                    s.ValueFresh = v != null && atSite != null && atSite.TryGetValue((s.N, v), out var vff) && vff.Fresh;
-                    s.BaseFresh = bo != null && atSite != null && atSite.TryGetValue((s.N, bo), out var bff) && bff.Fresh;
+                    s.ValueFresh = v is { } v1 && atSite != null && atSite.TryGetValue((s.N, v1), out var vff) && vff.Fresh;
+                    s.BaseFresh = bo is { } b1 && atSite != null && atSite.TryGetValue((s.N, b1), out var bff) && bff.Fresh;
                     s.Reason = StoreReason.Fallback;
                     s.Owned = OwnedBy.None;
-                    if (s.Shape != Shape.Move && (v == null || v.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
+                    if (s.Shape != Shape.Move && (v is not { } vn || vn.Op == Opc.LdNull)) { s.Reason = StoreReason.Null; continue; }
                     if (s.Unknown) continue;
                     // (setter sites: a plain setter constructor's store into the object its newobj makes, before anything else
                     // can see that object (the body does nothing else but object's constructor): the construction's own store, an Owned
@@ -1609,19 +1609,19 @@ public sealed partial class ProgramSolution
                     // field or element through the ref (x.f = x) is a self-cycle nothing excludes: the Owned proofs (detached, and the
                     // steps below) count only when the value can't be one of the containers. Null and Persistent stay; FreshBelow, Down
                     // and Reversal need a base, which these stores don't have)
-                    bool ownedOk = s.SolvedContainers is not { } sc || v == null || !G.MayBeContainer(M, v, sc);
+                    bool ownedOk = s.SolvedContainers is not { } sc || v is not { } vc || !G.MayBeContainer(M, vc, sc);
                     // (the Owned store's detached cases, Memory/OwnedStores.cs: the container, then an isolated value)
                     if (ownedOk && OwnedDetached(s, bo, v, self, atSite) is var by and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by; continue; }
-                    if (v == null) continue;
-                    if (PersistentValue(v, 0)) { s.Reason = StoreReason.Persistent; continue; }
-                    if (bo != null && s.N.Op == Opc.StFld && v.Kind == VK.Ref && IsReversal(s, bo, v)) { s.Reason = StoreReason.Reversal; continue; }
-                    if (bo != null && v.Kind == VK.Ref)
+                    if (v is not { } vv) continue;
+                    if (PersistentValue(vv, 0)) { s.Reason = StoreReason.Persistent; continue; }
+                    if (bo is { } br && s.N.Op == Opc.StFld && vv.Kind == VK.Ref && IsReversal(s, br, vv)) { s.Reason = StoreReason.Reversal; continue; }
+                    if (bo is { } bd && vv.Kind == VK.Ref)
                     {
                         int budget = 64;
-                        int d = Steps(v, bo, new HashSet<Node>(), ref budget);
+                        int d = Steps(vv, bd, new HashSet<FNode>(), ref budget);
                         if (d >= 1 && d < Inf) { s.Reason = StoreReason.Down; continue; }
                         // (a fresh value that holds only what was read out of the container: it goes just below it)
-                        if (v != bo && atSite != null && atSite.TryGetValue((s.N, v), out var bf) && bf.Fresh && HoldsOnlyBelow(v, bo)) { s.Reason = StoreReason.FreshBelow; continue; }
+                        if (vv != bd && atSite != null && atSite.TryGetValue((s.N, vv), out var bf) && bf.Fresh && HoldsOnlyBelow(vv, bd)) { s.Reason = StoreReason.FreshBelow; continue; }
                     }
                     // (the Owned store's cases that read the ownership facts, Memory/OwnedStores.cs: a builder's isolated result,
                     // the detached root, the depth)
@@ -1636,17 +1636,17 @@ public sealed partial class ProgramSolution
             /// block that is the header's only successor besides the exit and goes back to it, with nothing else in the loop that
             /// writes the heap or calls, and no other slot of the program holds objects of the field's type.</summary>
             bool Why(int i) { if (Groups.Trace == "2") Console.Error.WriteLine($"groups: reversal check of a store in {StableKey.Of(M)} fails at {i}"); return false; }
-            bool IsReversal(Site s, Node n, Node prev)
+            bool IsReversal(Site s, FNode n, FNode prev)
             {
                 var st = s.N;
                 if (st.X is not FieldDesc f || s.Hubs.Length != 1 || n.Op != Opc.Phi || prev.Op != Opc.Phi || n.Block != prev.Block) return Why(1);
                 var h = n.Block; var blk = st.Block;
-                if (h.Preds.Count != 2 || n.A.Length != 2 || prev.A.Length != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return Why(2);
+                if (h.Preds.Count != 2 || n.ArgCount != 2 || prev.ArgCount != 2 || h.Phis.Count != 2 && h.Phis.Any(p => p != n && p != prev && p.Kind == VK.Ref)) return Why(2);
                 if (blk == h || blk.Preds.Count != 1 || blk.Preds[0] != h || blk.Succs.Count != 1 || blk.Succs[0] != h) return Why(3);
                 int kb = h.Preds.IndexOf(blk), ke = 1 - kb;
                 if (kb < 0) return Why(4);
                 var nx = n.A[kb];
-                if (nx.Op != Opc.LdFld || nx.X is not FieldDesc lf || lf != f || nx.A.Length == 0 || nx.A[0] != n || nx.Block != blk) return Why(5);
+                if (nx.Op != Opc.LdFld || nx.X is not FieldDesc lf || lf != f || nx.ArgCount == 0 || nx.A[0] != n || nx.Block != blk) return Why(5);
                 if (blk.Code.IndexOf(nx) > blk.Code.IndexOf(st)) return Why(6);
                 if (prev.A[kb] != n || prev.A[ke].Op != Opc.LdNull) return Why(7);
                 foreach (var b in new[] { h, blk })
@@ -1666,10 +1666,10 @@ public sealed partial class ProgramSolution
 
             /// <summary>The values fresh at the body's entry: <c>this</c> of a constructor entered fresh, and the parameters
             /// every caller passes a fresh object for (GroupBuilder.ArgFresh).</summary>
-            HashSet<Node> EntrySet(HashSet<Node> inPhi, Node? self)
+            HashSet<FNode> EntrySet(HashSet<FNode> inPhi, FNode? self)
             {
-                var r = new HashSet<Node>();
-                if (self != null) r.Add(self);
+                var r = new HashSet<FNode>();
+                if (self is { } sf) r.Add(sf);
                 foreach (var a in B.Args)
                     if (a.Kind == VK.Ref && a != self && !inPhi.Contains(a) && !(a.I == 0 && M.IsConstructor) && G.ArgFresh(M, (int)a.I, _calls)) r.Add(a);
                 return r;
@@ -1677,20 +1677,20 @@ public sealed partial class ProgramSolution
 
             /// <summary>The flow with every object this body makes, gets from a fresh-returning call or is given fresh
             /// (the callers' side of ArgFresh, the returns of FreshReturn). Memoised per body.</summary>
-            public Dictionary<(Node, Node), (bool Fresh, bool Empty)>? FullFlow()
+            public Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? FullFlow()
             {
-                var inPhi = new HashSet<Node>();
+                var inPhi = new HashSet<FNode>();
                 foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
-                Node? self = null;
-                if (G.EntryFresh(M, _calls) && B.Args.FirstOrDefault(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
+                FNode? self = null;
+                if (G.EntryFresh(M, _calls) && B.Args.FirstOrNull(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
                 var entry = EntrySet(inPhi, self);
-                var tracked = new HashSet<Node>(entry);
+                var tracked = new HashSet<FNode>(entry);
                 foreach (var bl in B.Blocks) foreach (var n in bl.Code) if (Trackable(n)) tracked.Add(n);
                 if (tracked.Count == 0 || (long)B.Blocks.Count * tracked.Count > 20_000) return null;
                 return Flow(tracked, entry);
             }
 
-            bool Trackable(Node n) => n.Op switch
+            bool Trackable(FNode n) => n.Op switch
             {
                 Opc.Call => n.Kind == VK.Ref && n.X is MethodDesc fc && (n.Sub == (byte)CallKind.Direct ? G.FreshReturn(fc, _calls) : (G.S.CallTargetsOf(M, n.Id) ?? G.S.CallTargets(n)) is { Count: > 0 } ts && ts.All(t => G.FreshReturn(t, _calls))),
                 Opc.NewObj => n.Kind == VK.Ref && n.X is MethodDesc c && n.Type is not ArrayType && c.OwningType is DefType { IsValueType: false } dt && !dt.IsDelegate && !dt.IsString && InitStores.KeepsThis(G.S, c),
@@ -1700,7 +1700,7 @@ public sealed partial class ProgramSolution
                 _ => false,
             };
 
-            bool Empty(Node n) => n.Op switch
+            bool Empty(FNode n) => n.Op switch
             {
                 Opc.NewArr => true,
                 Opc.NewObj => n.X is MethodDesc c && InitStores.MakesEmpty(G.S, c),
@@ -1710,14 +1710,14 @@ public sealed partial class ProgramSolution
 
             /// <summary>Runs the flow to its fixed point, then once more recording each site's facts. Null: no fixed
             /// point within the passes (no proofs for the body).</summary>
-            Dictionary<(Node, Node), (bool Fresh, bool Empty)>? Flow(HashSet<Node> tracked, HashSet<Node> self)
+            Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? Flow(HashSet<FNode> tracked, HashSet<FNode> self)
             {
                 // (the body's flow graph, made once per body for every flow of it: BodyIndex)
                 if (_index.Order == null)
                 {
                     var ends = Ownership.FinallyEnds(B);
-                    var succs = new Dictionary<Block, List<Block>>();
-                    var preds0 = B.Blocks.ToDictionary(b => b, _ => new List<Block>());
+                    var succs = new Dictionary<FBlock, List<FBlock>>();
+                    var preds0 = B.Blocks.ToDictionary(b => b, _ => new List<FBlock>());
                     foreach (var b in B.Blocks)
                     {
                         var s = b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Distinct().ToList();
@@ -1729,7 +1729,7 @@ public sealed partial class ProgramSolution
                 }
                 var preds = _index.Preds!;
                 var order = _index.Order;
-                var outs = new Dictionary<Block, Dictionary<Node, bool>>();
+                var outs = new Dictionary<FBlock, Dictionary<FNode, bool>>();
                 var entry = B.Blocks[0];
                 int passes = 0;
                 for (bool changed = true; changed;)
@@ -1743,7 +1743,7 @@ public sealed partial class ProgramSolution
                         if (!outs.TryGetValue(b, out var old) || !Same(old, st)) { outs[b] = st; changed = true; }
                     }
                 }
-                var facts = new Dictionary<(Node, Node), (bool, bool)>();
+                var facts = new Dictionary<(FNode, FNode), (bool, bool)>();
                 foreach (var b in order)
                 {
                     var st = In(b, entry, preds[b], outs, self);
@@ -1752,16 +1752,16 @@ public sealed partial class ProgramSolution
                 return facts;
             }
 
-            List<Block> ReversePostOrder(Dictionary<Block, List<Block>> succs)
+            List<FBlock> ReversePostOrder(Dictionary<FBlock, List<FBlock>> succs)
             {
-                var order = new List<Block>();
-                var seen = new HashSet<Block>();
-                void Visit(Block x)
+                var order = new List<FBlock>();
+                var seen = new HashSet<FBlock>();
+                void Visit(FBlock x)
                 {
                     if (!seen.Add(x)) return;
-                    var stack = new Stack<(Block, int)>();
+                    var stack = new Stack<(FBlock, int)>();
                     stack.Push((x, 0));
-                    var post = new List<Block>();
+                    var post = new List<FBlock>();
                     while (stack.Count > 0)
                     {
                         var (y, i) = stack.Pop();
@@ -1782,9 +1782,9 @@ public sealed partial class ProgramSolution
             }
 
             // (a state: the fresh objects, each with whether it is still empty)
-            static Dictionary<Node, bool> In(Block b, Block entry, List<Block> preds, Dictionary<Block, Dictionary<Node, bool>> outs, HashSet<Node> self)
+            static Dictionary<FNode, bool> In(FBlock b, FBlock entry, List<FBlock> preds, Dictionary<FBlock, Dictionary<FNode, bool>> outs, HashSet<FNode> self)
             {
-                var st = new Dictionary<Node, bool>();
+                var st = new Dictionary<FNode, bool>();
                 if (b == entry)
                 {
                     if (preds.Count == 0) foreach (var x in self) st[x] = false;
@@ -1804,14 +1804,14 @@ public sealed partial class ProgramSolution
                 return st;
             }
 
-            static bool Same(Dictionary<Node, bool> a, Dictionary<Node, bool> b)
+            static bool Same(Dictionary<FNode, bool> a, Dictionary<FNode, bool> b)
             {
                 if (a.Count != b.Count) return false;
                 foreach (var (k, v) in a) if (!b.TryGetValue(k, out var w) || v != w) return false;
                 return true;
             }
 
-            void Transfer(Block b, Dictionary<Node, bool> st, HashSet<Node> tracked, Dictionary<(Node, Node), (bool, bool)>? facts)
+            void Transfer(FBlock b, Dictionary<FNode, bool> st, HashSet<FNode> tracked, Dictionary<(FNode, FNode), (bool, bool)>? facts)
             {
                 foreach (var n in b.Code)
                 {
@@ -1819,14 +1819,14 @@ public sealed partial class ProgramSolution
                     if (facts != null && IsSiteNode(n))
                         foreach (var a in n.A)
                             if (tracked.Contains(a)) facts[(n, a)] = st.TryGetValue(a, out var e) ? (true, e) : (false, false);
-                    for (int j = 0; j < n.A.Length; j++)
+                    for (int j = 0; j < n.ArgCount; j++)
                     {
                         var o = n.A[j];
                         if (!st.ContainsKey(o)) continue;
                         switch (n.Op)
                         {
-                            case Opc.StFld when j == 0 && n.A.Length > 1:
-                            case Opc.StElem when j == 0 && n.A.Length > 2:
+                            case Opc.StFld when j == 0 && n.ArgCount > 1:
+                            case Opc.StElem when j == 0 && n.ArgCount > 2:
                             {
                                 var v = n.Op == Opc.StFld ? n.A[1] : n.A[2];
                                 if (v.Op != Opc.LdNull && (v.Kind is VK.Ref or VK.Struct)) st[o] = false;
@@ -1860,7 +1860,7 @@ public sealed partial class ProgramSolution
                     foreach (var succ in b.Succs)
                     {
                         for (int k = 0; k < succ.Preds.Count; k++)
-                            if (succ.Preds[k] == b) foreach (var ph in succ.Phis) if (k < ph.A.Length) st.Remove(ph.A[k]);
+                            if (succ.Preds[k] == b) foreach (var ph in succ.Phis) if (k < ph.ArgCount) st.Remove(ph.A[k]);
                     }
             }
 
@@ -1868,18 +1868,18 @@ public sealed partial class ProgramSolution
             /// constructor stores it, once; nothing takes its address): it lives as long as the program, under .NET too, so
             /// a cycle through it frees nothing that .NET would free (5.1's Persistent objects). Through casts and
             /// phis of such values.</summary>
-            bool PersistentValue(Node v, int depth)
+            bool PersistentValue(FNode v, int depth)
             {
                 if (depth > 6) return false;
                 switch (v.Op)
                 {
                     case Opc.LdSFld when v.X is FieldDesc f && f.IsStatic && f.IsInitOnly && !f.IsThreadStatic:
                         return G.S.Persistent(f);
-                    case Opc.CastClass or Opc.IsInst when v.A.Length > 0:
+                    case Opc.CastClass or Opc.IsInst when v.ArgCount > 0:
                         return PersistentValue(v.A[0], depth + 1);
                     case Opc.Phi:
                         foreach (var a in v.A) if (a.Op != Opc.LdNull && !PersistentValue(a, depth + 1)) return false;
-                        return v.A.Length > 0;
+                        return v.ArgCount > 0;
                     default: return false;
                 }
             }
@@ -1902,15 +1902,15 @@ public sealed partial class ProgramSolution
 
             /// <summary>The call's result (GrowInto's: true when it moved the items and stored the new array) is only a
             /// branch's condition, and the way it takes on true is a block that only returns, with no value.</summary>
-            bool GrowIntoReturns(Node call)
+            bool GrowIntoReturns(FNode call)
             {
-                Node? cond = null; bool onTrue = true;
+                FNode? cond = null; bool onTrue = true;
                 foreach (var (u, j) in UsersOf(call))
                 {
                     if (u.Op is Opc.Retain or Opc.Release) continue;
                     if (cond != null) return false;
                     if (u.Op == Opc.BrIf) { cond = u; continue; }
-                    if (u.Op == Opc.Cmp && u.A.Length == 2 && u.A[1 - j].Op == Opc.Const && u.A[1 - j].I == 0 && (CmpOp)u.Sub is CmpOp.Eq or CmpOp.Ne)
+                    if (u.Op == Opc.Cmp && u.ArgCount == 2 && u.A[1 - j].Op == Opc.Const && u.A[1 - j].I == 0 && (CmpOp)u.Sub is CmpOp.Eq or CmpOp.Ne)
                     {
                         var us = UsersOf(u).Where(x => x.Item1.Op is not (Opc.Retain or Opc.Release)).ToList();
                         if (us.Count != 1 || us[0].Item1.Op != Opc.BrIf) return false;
@@ -1920,9 +1920,9 @@ public sealed partial class ProgramSolution
                     }
                     return false;
                 }
-                if (cond == null || cond.Block.Succs.Count != 2 || cond.Block.Term != cond) return false;
-                var to = cond.Block.Succs[onTrue ? 0 : 1];
-                return to.Phis.Count == 0 && to.Code.Count == 1 && to.Code[0] is { Op: Opc.Ret, A.Length: 0 } && to.Preds.Count == 1;
+                if (cond is not { } cd || cd.Block.Succs.Count != 2 || cd.Block.TermOrNull != cd) return false;
+                var to = cd.Block.Succs[onTrue ? 0 : 1];
+                return to.Phis.Count == 0 && to.Code.Count == 1 && to.Code[0] is { Op: Opc.Ret, ArgCount: 0 } && to.Preds.Count == 1;
             }
 
             /// <summary>Array.Copy and Array.ConstrainedCopy: 1 for the source array argument, 2 for the destination, 0 else.</summary>
@@ -1936,13 +1936,13 @@ public sealed partial class ProgramSolution
             }
 
             /// <summary>The flow of a constructor's <c>this</c> alone (EntryFresh's callers).</summary>
-            public Dictionary<(Node, Node), (bool Fresh, bool Empty)>? SelfFlow(Node self)
+            public Dictionary<(FNode, FNode), (bool Fresh, bool Empty)>? SelfFlow(FNode self)
             {
                 if ((long)B.Blocks.Count > 20_000) return null;
                 return Flow([self], [self]);
             }
 
-            static bool IsSiteNode(Node n) => n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Call or Opc.Ret;
+            static bool IsSiteNode(FNode n) => n.Op is Opc.StFld or Opc.StElem or Opc.StInd or Opc.InitObj or Opc.Call or Opc.Ret;
 
             const int Inf = int.MaxValue - 1, No = int.MaxValue;
 
@@ -1953,7 +1953,7 @@ public sealed partial class ProgramSolution
             /// read out of x (or is x itself where the value only holds what it read out of it). What it holds: what its
             /// constructor, or the fresh-returning call that made it, keeps of its arguments (GroupBuilder.Holds), and what
             /// this body stores into it, anywhere (flow-insensitive: a superset).</summary>
-            bool HoldsOnlyBelow(Node v, Node x)
+            bool HoldsOnlyBelow(FNode v, FNode x)
             {
                 byte[]? holds = v.Op switch
                 {
@@ -1963,11 +1963,11 @@ public sealed partial class ProgramSolution
                     _ => null,
                 };
                 if (holds == null) return false;
-                for (int k = 0; k < holds.Length && k < v.A.Length; k++)
+                for (int k = 0; k < holds.Length && k < v.ArgCount; k++)
                 {
                     if (holds[k] == 0) continue;
                     int budget = 64;
-                    int d = Steps(v.A[k], x, new HashSet<Node>(), ref budget);
+                    int d = Steps(v.A[k], x, new HashSet<FNode>(), ref budget);
                     if (d >= Inf || d < (holds[k] == 2 ? 1 : 0)) return false;
                 }
                 foreach (var (u, j) in UsersOf(v))
@@ -1982,15 +1982,15 @@ public sealed partial class ProgramSolution
                         if (mr == 2)
                         {
                             int sb2 = 64;
-                            if (u.A.Length <= 1 || Steps(u.A[IsGrowInto(uc) ? 1 : 0], x, new HashSet<Node>(), ref sb2) >= Inf) return false;
+                            if (u.ArgCount <= 1 || Steps(u.A[IsGrowInto(uc) ? 1 : 0], x, new HashSet<FNode>(), ref sb2) >= Inf) return false;
                             continue;
                         }
                         if (ArrayCopyRole(uc, j) == 2)
                         {
                             int si = uc.Signature.Length == 3 || uc.Signature.Length == 5 ? 0 : -1;
-                            if (si < 0 || u.A.Length <= si) return false;
+                            if (si < 0 || u.ArgCount <= si) return false;
                             int sb = 64;
-                            if (Steps(u.A[si], x, new HashSet<Node>(), ref sb) >= Inf) return false;
+                            if (Steps(u.A[si], x, new HashSet<FNode>(), ref sb) >= Inf) return false;
                             continue;
                         }
                         if (j == 0 && u.Sub == (byte)CallKind.Direct && G.KeepsArg0(uc)) return false;
@@ -2000,7 +2000,7 @@ public sealed partial class ProgramSolution
                     if (w.Op == Opc.LdNull || w.Kind is not (VK.Ref or VK.Struct)) continue;
                     if (w.Kind == VK.Struct) return false;
                     int budget = 64;
-                    int d = Steps(w, x, new HashSet<Node>(), ref budget);
+                    int d = Steps(w, x, new HashSet<FNode>(), ref budget);
                     if (d < 1 || d >= Inf) return false;
                 }
                 return true;
@@ -2010,12 +2010,12 @@ public sealed partial class ProgramSolution
             /// was read out of it, 2 the argument itself), from its stores into its own fresh object. Null: something else.</summary>
             internal byte[]? HoldsOf(bool ctor)
             {
-                var self = ctor ? B.Args.FirstOrDefault(a => a.I == 0) : null;
+                var self = ctor ? B.Args.FirstOrNull(a => a.I == 0) : null;
                 if (ctor && self == null) return null;
                 var args = B.Args.Where(a => !(ctor && a.I == 0)).OrderBy(a => a.I).ToList();
                 int n = M.Signature.Length + (ctor || M.Signature.IsStatic ? 0 : 1);
                 var held = new byte[n];
-                byte? Classify(Node w)
+                byte? Classify(FNode w)
                 {
                     if (w.Op == Opc.LdNull || w.Kind is not (VK.Ref or VK.Struct)) return 0;
                     if (w.Kind == VK.Struct) return null;
@@ -2023,7 +2023,7 @@ public sealed partial class ProgramSolution
                     {
                         if (ctor && a == self) continue;
                         int budget = 64;
-                        int d = Steps(w, a, new HashSet<Node>(), ref budget);
+                        int d = Steps(w, a, new HashSet<FNode>(), ref budget);
                         if (d >= Inf) continue;
                         int idx = (int)a.I - (ctor ? 1 : 0);
                         if (idx < 0 || idx >= n) return null;
@@ -2038,19 +2038,19 @@ public sealed partial class ProgramSolution
                     foreach (var b in B.Blocks)
                         foreach (var nd in b.Code)
                         {
-                            if (nd.Op == Opc.StFld && nd.A.Length > 1 && nd.A[0] == self) { if (Classify(nd.A[1]) == null) return null; continue; }
-                            if (nd.Op == Opc.Call && nd.A.Length > 0 && nd.A[0] == self && nd.X is MethodDesc bc && bc.IsConstructor)
+                            if (nd.Op == Opc.StFld && nd.ArgCount > 1 && nd.A[0] == self) { if (Classify(nd.A[1]) == null) return null; continue; }
+                            if (nd.Op == Opc.Call && nd.ArgCount > 0 && nd.A[0] == self && nd.X is MethodDesc bc && bc.IsConstructor)
                             {
                                 if (bc.OwningType.IsObject) continue;
                                 if (G.CtorHolds(bc, _calls) is not { } bh) return null;
-                                for (int k = 0; k < bh.Length; k++) if (bh[k] != 0) { if (k + 1 >= nd.A.Length || Classify(nd.A[k + 1]) == null) return null; }
+                                for (int k = 0; k < bh.Length; k++) if (bh[k] != 0) { if (k + 1 >= nd.ArgCount || Classify(nd.A[k + 1]) == null) return null; }
                             }
                         }
                     return held;
                 }
                 // (a method: each return is null, or a fresh object made here whose holds are its arguments')
                 foreach (var b in B.Blocks)
-                    if (b.Term is { Op: Opc.Ret } ret && ret.A.Length == 1)
+                    if (b.TermOrNull is { Op: Opc.Ret } ret && ret.ArgCount == 1)
                     {
                         var v = ret.A[0];
                         if (v.Op == Opc.LdNull) continue;
@@ -2061,30 +2061,30 @@ public sealed partial class ProgramSolution
                             _ => null,
                         };
                         if (h == null) return null;
-                        for (int k = 0; k < h.Length; k++) if (h[k] != 0) { if (k >= v.A.Length || Classify(v.A[k]) == null) return null; }
+                        for (int k = 0; k < h.Length; k++) if (h[k] != 0) { if (k >= v.ArgCount || Classify(v.A[k]) == null) return null; }
                         foreach (var (u, j) in UsersOf(v))
                             if (j == 0 && u.Op is Opc.StFld or Opc.StElem && Classify(u.Op == Opc.StFld ? u.A[1] : u.A[2]) == null) return null;
                     }
                 return held;
             }
 
-            static int Steps(Node v, Node x, HashSet<Node> onPath, ref int budget)
+            static int Steps(FNode v, FNode x, HashSet<FNode> onPath, ref int budget)
             {
                 if (v == x) return 0;
                 if (--budget <= 0) return No;
                 switch (v.Op)
                 {
-                    case Opc.LdFld when v.A.Length > 0:
+                    case Opc.LdFld when v.ArgCount > 0:
                     {
                         int s = v.A[0].Kind == VK.Ref ? Steps(v.A[0], x, onPath, ref budget) : AddrSteps(v.A[0], x, onPath, ref budget);
                         return s >= Inf ? s : s + 1;
                     }
-                    case Opc.LdElem when v.A.Length > 0:
+                    case Opc.LdElem when v.ArgCount > 0:
                     {
                         int s = Steps(v.A[0], x, onPath, ref budget);
                         return s >= Inf ? s : s + 1;
                     }
-                    case Opc.CastClass or Opc.IsInst when v.A.Length > 0:
+                    case Opc.CastClass or Opc.IsInst when v.ArgCount > 0:
                         return Steps(v.A[0], x, onPath, ref budget);
                     case Opc.Phi:
                     {
@@ -2104,25 +2104,25 @@ public sealed partial class ProgramSolution
             }
 
             /// <summary>The reads from x to the struct an address names inside an object (x.S.T's address: x and one read).</summary>
-            static int AddrSteps(Node a, Node x, HashSet<Node> onPath, ref int budget)
+            static int AddrSteps(FNode a, FNode x, HashSet<FNode> onPath, ref int budget)
             {
                 if (--budget <= 0) return No;
                 switch (a.Op)
                 {
-                    case Opc.LdFldA when a.A.Length > 0:
+                    case Opc.LdFldA when a.ArgCount > 0:
                         return a.A[0].Kind == VK.Ref ? Steps(a.A[0], x, onPath, ref budget) : AddrSteps(a.A[0], x, onPath, ref budget);
-                    case Opc.LdElemA when a.A.Length > 0:
+                    case Opc.LdElemA when a.ArgCount > 0:
                         return Steps(a.A[0], x, onPath, ref budget);
                     default: return No;
                 }
             }
         }
 
-        static bool IsRef(Node n) => n.Kind == VK.Ptr && n.Type is ByRefType;
+        static bool IsRef(FNode n) => n.Kind == VK.Ptr && n.Type is ByRefType;
 
         // ---- init-only delegate fields
-        Dictionary<FieldDesc, List<(MethodDesc M, Node V)>>? _delegateFieldStores;
-        Dictionary<MethodDesc, List<(MethodDesc Caller, Node Call)>>? _delegateCallers;
+        Dictionary<FieldDesc, List<(MethodDesc M, FNode V)>>? _delegateFieldStores;
+        Dictionary<MethodDesc, List<(MethodDesc Caller, FNode Call)>>? _delegateCallers;
         Dictionary<TypeDesc, int>? _allIds;
 
         void EnsureDelegateFieldIndex()
@@ -2134,11 +2134,11 @@ public sealed partial class ProgramSolution
             for (int i = 0; i < _all.Length; i++) _allIds.TryAdd(_all[i], i);
             foreach (var m in S.Methods.Items)
             {
-                if (S.HeldBody(m) is not { } body) continue;
+                if (S.FlatBody(m) is not { } body) continue;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
-                        if (n.Op == Opc.StFld && n.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly && fd.FieldType.IsDelegate && n.A.Length > 1)
+                        if (n.Op == Opc.StFld && n.X is FieldDesc fd && !fd.IsStatic && fd.IsInitOnly && fd.FieldType.IsDelegate && n.ArgCount > 1)
                             (_delegateFieldStores.TryGetValue(fd, out var l) ? l : _delegateFieldStores[fd] = []).Add((m, n.A[1]));
                         else if (n.Op is Opc.Call or Opc.NewObj && n.X is MethodDesc cm && !cm.IsVirtual && cm.Signature.Length > 0 && Enumerable.Range(0, cm.Signature.Length).Any(i => cm.Signature[i].IsDelegate))
                             (_delegateCallers.TryGetValue(cm, out var cl) ? cl : _delegateCallers[cm] = []).Add((m, n));
@@ -2166,11 +2166,11 @@ public sealed partial class ProgramSolution
             return acc;
         }
 
-        IdSet? ResolveDelegateTargets(MethodDesc m, Node v, int hops)
+        IdSet? ResolveDelegateTargets(MethodDesc m, FNode v, int hops)
         {
             switch (v.Op)
             {
-                case Opc.NewObj when v.X is MethodDesc c && c.OwningType.IsDelegate && v.A.Length == 2 && v.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn:
+                case Opc.NewObj when v.X is MethodDesc c && c.OwningType.IsDelegate && v.ArgCount == 2 && v.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn:
                     if (v.A[0].Op == Opc.LdNull) return IdSet.Empty;
                     if (S.ExactTypes(m, v.A[0]) is not { } ex) return null;
                     return S.Pool.Of(ex.Select(t => _allIds!.TryGetValue(t, out int i) ? i : -1).Where(i => i >= 0));
@@ -2186,7 +2186,7 @@ public sealed partial class ProgramSolution
                     }
                     return acc;
                 }
-                case Opc.CastClass when v.A.Length > 0:
+                case Opc.CastClass when v.ArgCount > 0:
                     return ResolveDelegateTargets(m, v.A[0], hops);
                 case Opc.Arg when hops < 3 && !m.IsVirtual && _delegateCallers!.TryGetValue(m, out var callers) && callers.Count > 0:
                 {
@@ -2195,7 +2195,7 @@ public sealed partial class ProgramSolution
                     foreach (var (cm, call) in callers)
                     {
                         int idx = call.Op == Opc.NewObj ? k - 1 : k;
-                        if (idx < 0 || idx >= call.A.Length) return null;
+                        if (idx < 0 || idx >= call.ArgCount) return null;
                         var r = ResolveDelegateTargets(cm, call.A[idx], hops + 1);
                         if (r == null) return null;
                         acc = S.Pool.Join(acc, r.Value);
@@ -2227,7 +2227,7 @@ public sealed partial class ProgramSolution
             IdSet? targets = IdSet.Empty;
             foreach (var m in S.Methods.Items)
             {
-                if (S.HeldBody(m) is not { } body) continue;
+                if (S.FlatBody(m) is not { } body) continue;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
@@ -2244,15 +2244,15 @@ public sealed partial class ProgramSolution
                         if (arg == 0 && m.IsConstructor && m.OwningType is MetadataType { } dhc && dhc.GetName() == "DependentHandle")
                         {
                             IdSet? tv = null;
-                            if (n.A.Length > 1 && AddressOfArg(n.A[1]) is { } tobj && S.ExactTypes(m, tobj) is { } tex)
+                            if (n.ArgCount > 1 && AddressOfArg(n.A[1]) is { } tobj && S.ExactTypes(m, tobj) is { } tex)
                                 tv = S.Pool.Of(tex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
                             targets = targets is { } ta && tv is { } tc ? S.Pool.Join(ta, tc) : null;
                             if (tv == null && Groups.Trace != null) Console.Error.WriteLine($"groups: dependent target unknown at {m}");
                         }
                         IdSet? v = null;
-                        if (n.A.Length > arg && AddressOfArg(n.A[arg]) is { } obj && S.ExactTypes(m, obj) is { } ex)
+                        if (n.ArgCount > arg && AddressOfArg(n.A[arg]) is { } obj && S.ExactTypes(m, obj) is { } ex)
                             v = S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
-                        if (v == null && Groups.Trace != null) Console.Error.WriteLine($"groups: dependent value unknown at {m}: {n.Op} {cm} arg {(n.A.Length > arg ? n.A[arg].Op + " " + n.A[arg].Type : "-")}");
+                        if (v == null && Groups.Trace != null) Console.Error.WriteLine($"groups: dependent value unknown at {m}: {n.Op} {cm} arg {(n.ArgCount > arg ? n.A[arg].Op + " " + n.A[arg].Type : "-")}");
                         values = values is { } a && v is { } c ? S.Pool.Join(a, c) : null;
                     }
             }
@@ -2275,14 +2275,14 @@ public sealed partial class ProgramSolution
         {
             static bool IsHandle(TypeDesc t) => t is MetadataType { } h && h.GetName() == "DependentHandle" && h.GetNamespace() == "System.Runtime";
             var groups = new Dictionary<TypeDesc, (IdSet? Keys, IdSet? Values)>();
-            IdSet? Of(MethodDesc m, Node a)
+            IdSet? Of(MethodDesc m, FNode a)
             {
                 if (S.ExactTypes(m, a) is not { } ex) return null;
                 return S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0));
             }
             foreach (var m in S.Methods.Items)
             {
-                if (S.HeldBody(m) is not { } body) continue;
+                if (S.FlatBody(m) is not { } body) continue;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
@@ -2297,7 +2297,7 @@ public sealed partial class ProgramSolution
                         if (owner is not MetadataType { Name: var _ } om || om.GetName() != "Container" || om.ContainingType is not MetadataType { } cwt || cwt.GetName() != "ConditionalWeakTable`2" || owner.IsCanonicalSubtype(CanonicalFormKind.Any)) return false;
                         var (k, v) = groups.TryGetValue(owner, out var g) ? g : (IdSet.Empty, IdSet.Empty);
                         int ai = create ? 1 : 1;
-                        if (n.A.Length <= ai) return false;
+                        if (n.ArgCount <= ai) return false;
                         var vals = Of(m, n.A[ai]);
                         v = v is { } v0 && vals is { } v1 ? S.Pool.Join(v0, v1) : null;
                         if (create)
@@ -2348,7 +2348,7 @@ public sealed partial class ProgramSolution
         // (the calls in held bodies whose callee's or caller's type is nested in a definition, by its outermost type, in body order:
         // InsertionPairs looks at no other call, and scanning every body once per table instantiation was most of its time on the
         // self-compile)
-        Dictionary<TypeDesc, List<(MethodDesc, Node)>>? _callsNear;
+        Dictionary<TypeDesc, List<(MethodDesc, FNode)>>? _callsNear;
 
         static TypeDesc? OuterDef(TypeDesc t)
         {
@@ -2357,12 +2357,12 @@ public sealed partial class ProgramSolution
             return d;
         }
 
-        IEnumerable<(MethodDesc, Node)> CallsNear(TypeDesc def)
+        IEnumerable<(MethodDesc, FNode)> CallsNear(TypeDesc def)
         {
             if (_callsNear == null)
             {
-                var near = new Dictionary<TypeDesc, List<(MethodDesc, Node)>>();
-                void Add(TypeDesc? d, MethodDesc m, Node n)
+                var near = new Dictionary<TypeDesc, List<(MethodDesc, FNode)>>();
+                void Add(TypeDesc? d, MethodDesc m, FNode n)
                 {
                     if (d == null) return;
                     if (!near.TryGetValue(d, out var l)) near[d] = l = [];
@@ -2370,7 +2370,7 @@ public sealed partial class ProgramSolution
                 }
                 foreach (var m in S.Methods.Items)
                 {
-                    if (S.HeldBody(m) is not { } body) continue;
+                    if (S.FlatBody(m) is not { } body) continue;
                     var dm = OuterDef(m.OwningType);
                     foreach (var b in body.Blocks)
                         foreach (var n in b.Code)
@@ -2390,7 +2390,7 @@ public sealed partial class ProgramSolution
         {
             List<(IdSet? Keys, IdSet? Values)>? No(string why) { if (Groups.Trace != null) Console.Error.WriteLine($"groups: {StableKey.Of(cwt)}: one dependent hub: {why}"); return null; }
             if (cwt.IsCanonicalSubtype(CanonicalFormKind.Any)) return No("canonical");
-            IdSet? Of(MethodDesc m, Node a) => S.ExactTypes(m, a) is { } ex ? S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0)) : null;
+            IdSet? Of(MethodDesc m, FNode a) => S.ExactTypes(m, a) is { } ex ? S.Pool.Of(ex.Select(t => Array.IndexOf(_all, t)).Where(i => i >= 0)) : null;
             IdSet? Join(IdSet? a, IdSet? b) => a is { } x && b is { } y ? S.Pool.Join(x, y) : null;
             static bool InstEq(Instantiation a, Instantiation b) { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
             // (a type nested in the table, at any depth, shares its instantiation; ContainingType is the definition)
@@ -2440,12 +2440,12 @@ public sealed partial class ProgramSolution
                         // (and the table's own delegate types made: CreateValueCallback's constructor)
                         if (k == 0 && cm.OwningType.IsDelegate && cm.IsConstructor) continue;
                         if (k == 0) { if (cm.OwningType != cwt || !(cm.GetName() is ".ctor" or "TryGetValue" or "Remove" or "Clear" || cm.GetName().EndsWith("GetEnumerator", StringComparison.Ordinal))) return No("called from outside: " + cm + " in " + m); continue; }
-                        if (n.A.Length < 2) return No("arguments");
+                        if (n.ArgCount < 2) return No("arguments");
                         var key = Of(m, n.A[1]);
                         keysBy[cm] = keysBy.TryGetValue(cm, out var ok) ? Join(ok, key) : key;
                         if (k == 1)
                         {
-                            if (n.A.Length < 3) return No("arguments");
+                            if (n.ArgCount < 3) return No("arguments");
                             var val = Of(m, n.A[2]);
                             valuesBy[cm] = valuesBy.TryGetValue(cm, out var ov) ? Join(ov, val) : val;
                             sites.Add((key, val, false));
@@ -2457,7 +2457,7 @@ public sealed partial class ProgramSolution
             // (an unseen caller: an insertion method's own key or value parameter holds a type no seen site gives)
             foreach (var (cm, ks) in keysBy)
             {
-                if (S.HeldBody(cm) is not { } cb) return No("no body for " + cm);
+                if (S.FlatBody(cm) is not { } cb) return No("no body for " + cm);
                 foreach (var bl in cb.Blocks)
                     foreach (var a in bl.Code)
                     {
@@ -2502,14 +2502,14 @@ public sealed partial class ProgramSolution
 
 
         /// <summary>The object of Rt.AddressOf(o), through a phi of it and a constant (dependent is null ? 0 : ...).</summary>
-        static Node? AddressOfArg(Node a)
+        static FNode? AddressOfArg(FNode a)
         {
-            if (a.Op == Opc.Call && a.X is MethodDesc am && am.GetName() == "AddressOf" && a.A.Length == 1) return a.A[0];
+            if (a.Op == Opc.Call && a.X is MethodDesc am && am.GetName() == "AddressOf" && a.ArgCount == 1) return a.A[0];
             // (Rt.LinkDependent returns its first argument: the address it was given)
-            if (a.Op == Opc.Call && a.X is MethodDesc lm && lm.GetName() == "LinkDependent" && lm.OwningType is MetadataType lt && lt.GetName() == "Rt" && a.A.Length > 0) return AddressOfArg(a.A[0]);
+            if (a.Op == Opc.Call && a.X is MethodDesc lm && lm.GetName() == "LinkDependent" && lm.OwningType is MetadataType lt && lt.GetName() == "Rt" && a.ArgCount > 0) return AddressOfArg(a.A[0]);
             if (a.Op == Opc.Phi)
             {
-                Node? r = null;
+                FNode? r = null;
                 foreach (var x in a.A)
                 {
                     if (x.Op == Opc.Const) continue;
@@ -2752,7 +2752,7 @@ public sealed partial class ProgramSolution
         // The run time takes care of the rest: a list held from outside when its owner dies (an enumerator) keeps the owner.
         internal static HashSet<string> WrappedListMethods => PartListNames.Wrapped;
         static readonly HashSet<string> UnwrappedListMutators = ["RemoveAll", "RemoveRange", "InsertRange", "AddRange"];
-        internal readonly List<(MethodDesc M, Node N, MethodDesc Callee)> _listCalls = [];
+        internal readonly List<(MethodDesc M, FNode N, MethodDesc Callee)> _listCalls = [];
         internal readonly List<(MethodDesc M, ArrayType Type)> _newArrays = [];
         internal readonly HashSet<TypeDesc> _ifaceListElems = new();
         internal readonly Dictionary<FieldDesc, (FieldDesc Up, TypeDesc ListType)> PartLists = new();
@@ -2793,7 +2793,7 @@ public sealed partial class ProgramSolution
                 // every wrapped call has the owner's load of the slot for its receiver
                 bool callsOk = true;
                 foreach (var (cmM, n, cm) in _listCalls)
-                    if (cm.OwningType == listType && cmM.OwningType != listType && WrappedListMethods.Contains(cm.GetName()) && !(n.A.Length > 0 && n.A[0].Op == Opc.LdFld && n.A[0].X == slot)) { callsOk = false; Why("a wrapped call whose receiver is not the load of the slot: " + cm.GetName() + " in " + StableKey.Of(cmM) + ", receiver " + (n.A.Length > 0 ? n.A[0].Op.ToString() : "none")); break; }
+                    if (cm.OwningType == listType && cmM.OwningType != listType && WrappedListMethods.Contains(cm.GetName()) && !(n.ArgCount > 0 && n.A[0].Op == Opc.LdFld && n.A[0].X == slot)) { callsOk = false; Why("a wrapped call whose receiver is not the load of the slot: " + cm.GetName() + " in " + StableKey.Of(cmM) + ", receiver " + (n.ArgCount > 0 ? n.A[0].Op.ToString() : "none")); break; }
                 if (!callsOk) continue;
                 // the proofs of the exclusive part: every element that enters the list has the owner for its Up field, and
                 // the Up field is stored only so (the run time attaches a part whose Up field is the owner and counts the slot's
@@ -2805,7 +2805,7 @@ public sealed partial class ProgramSolution
                     if (cm.OwningType != listType || m.OwningType == listType || !WrappedListMethods.Contains(cm.GetName())) continue;
                     var el = ElementArg(n, cm.GetName(), out bool adds);
                     if (!adds) continue;
-                    if (el == null || !EntersWithOwner(m, n, el, slot, upField)) { addsOk = false; Why("an element added whose Up field is not shown to be the owner in " + StableKey.Of(m)); break; }
+                    if (el is not { } ev || !EntersWithOwner(m, n, ev, slot, upField)) { addsOk = false; Why("an element added whose Up field is not shown to be the owner in " + StableKey.Of(m)); break; }
                 }
                 if (!addsOk) continue;
                 bool storesOk = true;
@@ -2855,15 +2855,15 @@ public sealed partial class ProgramSolution
         static void Why(string why) { if (Groups.Trace == "2") Console.Error.WriteLine("groups: part list rejected: " + why); }
 
         /// <summary>The element a call adds to the list (Add: the argument; Insert and set_Item: the last), and whether the call adds one.</summary>
-        static Node? ElementArg(Node call, string name, out bool adds)
+        static FNode? ElementArg(FNode call, string name, out bool adds)
         {
             adds = name is "Add" or "Insert" or "set_Item";
             if (!adds) return null;
             int i = name == "Add" ? 1 : 2;
-            return call.A.Length > i ? call.A[i] : null;
+            return call.ArgCount > i ? call.A[i] : null;
         }
 
-        static bool CleanBetween(Block blk, Node from, Node to)
+        static bool CleanBetween(FBlock blk, FNode from, FNode to)
         {
             var code = blk.Code;
             int i = code.IndexOf(from), j = code.IndexOf(to);
@@ -2876,10 +2876,10 @@ public sealed partial class ProgramSolution
         /// <summary>The element added by `call` has the owner (the base of the load that is the call's receiver) for its Up field: its
         /// Up field was stored the owner just before, in the same block (the part moved to a new owner), or it is the result of a
         /// builder that stores the owner passed as its argument into the new part it returns (Frames' `Build(e, ...)`).</summary>
-        bool EntersWithOwner(MethodDesc m, Node call, Node el, FieldDesc slot, FieldDesc up)
+        bool EntersWithOwner(MethodDesc m, FNode call, FNode el, FieldDesc slot, FieldDesc up)
         {
             var recv = call.A[0];
-            if (recv.Op != Opc.LdFld || recv.X != slot || recv.A.Length == 0) return false;
+            if (recv.Op != Opc.LdFld || recv.X != slot || recv.ArgCount == 0) return false;
             var owner = recv.A[0];
             // (the Up field stored just before)
             foreach (var s in _sites)
@@ -2888,32 +2888,32 @@ public sealed partial class ProgramSolution
             if (el.Op == Opc.Call && el.X is MethodDesc b && (CallKind)el.Sub == CallKind.Direct && el.Block == call.Block)
             {
                 int i = BuilderParam(b, up, (TypeDesc)up.OwningType);
-                if (i >= 0 && i < el.A.Length && el.A[i] == owner && CleanBetween(call.Block, el, call)) return true;
+                if (i >= 0 && i < el.ArgCount && el.A[i] == owner && CleanBetween(call.Block, el, call)) return true;
             }
             return false;
         }
 
-        readonly Dictionary<(MethodDesc, FieldDesc), (int Param, Node? Store)> _builders = new();
+        readonly Dictionary<(MethodDesc, FieldDesc), (int Param, FNode? Store)> _builders = new();
 
         /// <summary>A method whose one return is a new part, whose Up field the one store of that field in the method sets from the
         /// method's parameter i (the owner given at the call); i, or -1.</summary>
         int BuilderParam(MethodDesc b, FieldDesc up, TypeDesc part)
         {
             if (_builders.TryGetValue((b, up), out var r)) return r.Param;
-            int param = -1; Node? store = null;
-            if (S.HeldBody(b) is { } body)
+            int param = -1; FNode? store = null;
+            if (S.FlatBody(b) is { } body)
             {
                 var rets = body.Blocks.SelectMany(x => x.Code).Where(n => n.Op == Opc.Ret).ToList();
                 var ups = body.Blocks.SelectMany(x => x.Code).Where(n => n.Op == Opc.StFld && n.X == up).ToList();
-                if (rets.Count == 1 && rets[0].A.Length == 1 && rets[0].A[0] is { Op: Opc.NewObj } nr && nr.Type is { } nt && nt.CanCastTo(part) && ups.Count == 1
-                    && ups[0].A[0] == nr && ups[0].A[1].Op == Opc.Arg && ups[0].A[1].I is long ai && ai >= 0 && ai < body.Args.Length)
+                if (rets.Count == 1 && rets[0].ArgCount == 1 && rets[0].A[0] is { Op: Opc.NewObj } nr && nr.Type is { } nt && nt.CanCastTo(part) && ups.Count == 1
+                    && ups[0].A[0] == nr && ups[0].A[1].Op == Opc.Arg && ups[0].A[1].I is long ai && ai >= 0 && ai < body.Args.Count)
                 { param = (int)ai; store = ups[0]; }
             }
             _builders[(b, up)] = (param, store);
             return param;
         }
 
-        bool IsBuilderStore(MethodDesc b, Node n, FieldDesc up) => _builders.TryGetValue((b, up), out var r) && r.Store == n;
+        bool IsBuilderStore(MethodDesc b, FNode n, FieldDesc up) => _builders.TryGetValue((b, up), out var r) && r.Store == n;
 
         /// <summary>The store of an Up field (container the part p, value the owner q) is followed in its block by the Add of p to
         /// q's list: the call with the load of the slot from q for its receiver and p for its argument, with no call or heap
@@ -2923,8 +2923,8 @@ public sealed partial class ProgramSolution
             if (s.Base == null || s.Value == null) return false;
             foreach (var (m, n, cm) in _listCalls)
             {
-                if (m != s.M || n.Block != s.N.Block || cm.OwningType != listType || cm.GetName() != "Add" || n.A.Length < 2) continue;
-                if (n.A[0].Op != Opc.LdFld || n.A[0].X != slot || n.A[0].A.Length == 0 || n.A[0].A[0] != s.Value || n.A[1] != s.Base) continue;
+                if (m != s.M || n.Block != s.N.Block || cm.OwningType != listType || cm.GetName() != "Add" || n.ArgCount < 2) continue;
+                if (n.A[0].Op != Opc.LdFld || n.A[0].X != slot || n.A[0].ArgCount == 0 || n.A[0].A[0] != s.Value || n.A[1] != s.Base) continue;
                 var code = s.N.Block.Code;
                 int i = code.IndexOf(s.N), j = code.IndexOf(n);
                 if (i < 0 || j <= i) continue;
@@ -2998,7 +2998,7 @@ public sealed partial class ProgramSolution
             UpReport += $"groups: up proof (measured, not applied): {parts.Count} part slots, {ups.Count} up slots ({string.Join(", ", ups.Take(6).Select(u => u.Name))}); removing them: cycle-capable types {typesBefore} -> {typesAfter}, sites in capable components {sitesBefore} -> {sitesAfter}\n";
         }
 
-        static bool NoCallBetween(Node a, Node b)
+        static bool NoCallBetween(FNode a, FNode b)
         {
             var code = a.Block.Code;
             int i = code.IndexOf(a), j = code.IndexOf(b);
@@ -3215,7 +3215,7 @@ public sealed partial class ProgramSolution
             {
                 var bad = _sites.Where(x => x.Reason == StoreReason.Fallback && x.Hubs.Contains(ch!)).ToList();
                 sb.Append($"mincut: unproven stores of {ch!.Name}: {bad.Count}\n");
-                foreach (var x in bad.Take(8)) sb.Append($"    in {StableKey.Of(x.M)}: {x.N.Op} {x.N.X} of {(x.Value != null ? x.Value.Op + " " + x.Value.X + " : " + x.Value.Type : "?")}{(x.BaseFresh ? " [container fresh]" : "")}{(x.ValueFresh ? " [value fresh]" : "")}\n");
+                foreach (var x in bad.Take(8)) sb.Append($"    in {StableKey.Of(x.M)}: {x.N.Op} {x.N.X} of {(x.Value is { } xv ? xv.Op + " " + xv.X + " : " + xv.Type : "?")}{(x.BaseFresh ? " [container fresh]" : "")}{(x.ValueFresh ? " [value fresh]" : "")}\n");
             }
             sb.Append("mincut: by hub: " + string.Join("; ", byHub.Take(60)) + "\n");
             return sb.ToString();
@@ -3237,9 +3237,9 @@ public sealed partial class ProgramSolution
             bool No(string why) { _siteNo[why] = _siteNo.GetValueOrDefault(why) + 1; if (Environment.GetEnvironmentVariable("IL2NATIVE_SITE_GROUPS_TRACE") == "1" && s.M.ToString()!.Contains("c2")) Console.Error.WriteLine("site: " + why + " in " + s.M + " " + s.N.Op); return false; }
             if (s.Base == null || s.Value == null) return No("no base or value");
             if (s.Shape != Shape.Direct) return No("not direct");
-            if (!S.TryTokensOfNode(s.M, s.Base.Id, out var cs)) return No("no tokens of the container");
+            if (!S.TryTokensOfNode(s.M, s.Base.Value.Id, out var cs)) return No("no tokens of the container");
             if (cs is not { } c || c.IsEmpty) return No("container unknown");
-            if (!S.TryTokensOfNode(s.M, s.Value.Id, out var vs)) return No("no tokens of the value");
+            if (!S.TryTokensOfNode(s.M, s.Value.Value.Id, out var vs)) return No("no tokens of the value");
             if (vs is not { } v || v.IsEmpty) return No("value unknown");
             EnsureTokenComponents();
             if (_tokComp == null) return No("no components");
@@ -3332,7 +3332,7 @@ public sealed partial class ProgramSolution
             List<int> SuccOf(int n) => succCache.TryGetValue(n, out var l) ? l : succCache[n] = n < nTok ? Succ(n) : keyAdj[n - nTok];
             int counter = 0, comps = 0;
             var stack = new Stack<int>();
-            var work = new Stack<(int Node, int Next)>();
+            var work = new Stack<(int FNode, int Next)>();
             for (int root = 0; root < nTok; root++)
             {
                 Grow(nTok + keyAdj.Count + 1);
@@ -3564,7 +3564,7 @@ public sealed partial class ProgramSolution
             sb.Append($"groups: closing hubs of capable components by why: {string.Join(", ", why)}\n");
             // (what the unproven stores on capable components store, by the value's source; the stores through addresses
             // nothing places, by the address's source; the methods with the most of either)
-            static string Src(Node? x) => x == null ? "none" : x.Op switch
+            static string Src(FNode? xn) => xn is not { } x ? "none" : x.Op switch
             {
                 Opc.Arg => x.I == 0 ? "this" : "argument",
                 Opc.Call or Opc.CallI => "call result",
@@ -3578,7 +3578,7 @@ public sealed partial class ProgramSolution
                 $"by container: {Counts(unp, s => Src(s.Base), false, int.MaxValue)}\n");
             sb.Append($"groups: unproven stores on capable hubs, top methods: {Counts(unp, s => StableKey.Of(s.M), true, 15)}\n");
             var unk = _sites.Where(s => s.Unknown && s.Shape == Shape.Address).ToList();
-            static string AddrSrc(Node n) => n.A.Length == 0 ? "none" : n.A[0].Op is Opc.Call or Opc.CallI && n.A[0].X is MethodDesc am ? "ref return of " + StableKey.Of(am) : Src(n.A[0]);
+            static string AddrSrc(FNode n) => n.ArgCount == 0 ? "none" : n.A[0].Op is Opc.Call or Opc.CallI && n.A[0].X is MethodDesc am ? "ref return of " + StableKey.Of(am) : Src(n.A[0]);
             sb.Append($"groups: stores through addresses nothing places: {unk.Count}; by address: {Counts(unk, s => AddrSrc(s.N), true, 15)}; " +
                 $"top methods: {Counts(unk, s => StableKey.Of(s.M), true, 15)}\n");
             sb.Append($"groups: site hubs per holder: {_siteHolderNarrowed} store sites narrowed to their receivers' holders; setter sites: {_setters} plain setters proven at {_setterCallSites} calls\n");
@@ -3663,22 +3663,22 @@ public sealed class GroupFactsAdapter : IGroupFacts
     public bool IsInsideField(FieldDesc f) => Any && Il2Native.IL.Ir.Kinds.Counted(f.FieldType) && !f.OwningType.IsValueType && _g.CyclicField(f);
     public bool IsInsideElements(TypeDesc arrayType) => (arrayType is ArrayType || arrayType.IsValueType) && IsMemberType(arrayType) && _g.SccOf(arrayType) > 0;
 
-    public StoreKind KindOf(MethodDesc m, Node n)
+    public StoreKind KindOf<T>(MethodDesc m, T n) where T : IIrNode<T>
     {
         if (!Any) return StoreKind.Plain;
         var k = _g.KindOf(m, n);
         switch (n.Op)
         {
-            case Opc.StFld when n.A.Length > 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc f:
+            case Opc.StFld when n.ArgCount > 1 && n.Arg(0).Kind == VK.Ref && n.X is FieldDesc f:
                 return IsInsideField(f) ? Linked(m, n, k) : StoreKind.Plain;
-            case Opc.StElem when n.A.Length > 2:
+            case Opc.StElem when n.ArgCount > 2:
                 // (an array the static type admits whose elements are Inside: the same answer as the analysis's, and one
                 // that holds for an inlined copy too)
-                return n.X is TypeDesc et && Il2Native.IL.Ir.Kinds.Of(et) == VK.Ref && ArrayMayLink(n.A[0].Type) ? Linked(m, n, k) : StoreKind.Plain;
+                return n.X is TypeDesc et && Il2Native.IL.Ir.Kinds.Of(et) == VK.Ref && ArrayMayLink(n.Arg(0).Type) ? Linked(m, n, k) : StoreKind.Plain;
         }
         // (a node the analysis did not see: by the value's type alone, as the default does)
         if (!_g.Knows(m, n))
-            return StoreKinds.RefStore(n) is { } rs && AddressStoreMayLink(n.Op == Opc.StInd && n.A[0].Type is ByRefType b ? b.ParameterType : rs.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
+            return StoreKinds.RefStore(n) is { } rs && AddressStoreMayLink(n.Op == Opc.StInd && n.Arg(0).Type is ByRefType b ? b.ParameterType : rs.SlotType) ? StoreKind.LinkAt : StoreKind.Plain;
         if (k is StoreKind.LinkAt or StoreKind.Link or StoreKind.Fresh or StoreKind.Iso) return StoreKind.LinkAt;
         // (a store through an address the analysis calls plain, of a value a member's slot can hold: the slot may be a
         // struct's reference inside an Inside slot (c201), so the run time asks, Rt.SlotOwner)
@@ -3688,7 +3688,7 @@ public sealed class GroupFactsAdapter : IGroupFacts
     /// <summary>A store into an Inside slot through its object: Fresh where the analysis proved the container fresh
     /// there (Rt.ArenaLinkFresh, a plain store while the container is plain), else Link (an isolated value's store
     /// too: the general link at a cyclic site).</summary>
-    StoreKind Linked(MethodDesc m, Node n, StoreKind k) => k == StoreKind.Fresh && _g.Knows(m, n) ? StoreKind.Fresh : StoreKind.Link;
+    StoreKind Linked<T>(MethodDesc m, T n, StoreKind k) where T : IIrNode<T> => k == StoreKind.Fresh && _g.Knows(m, n) ? StoreKind.Fresh : StoreKind.Link;
 
     readonly ConcurrentDictionary<TypeDesc, bool> _arrays = new();
 

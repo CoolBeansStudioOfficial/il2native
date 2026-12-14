@@ -111,16 +111,6 @@ public sealed class ProgramFacts : ISccpOracle
         b.Edited();
     }
 
-    /// <summary>(temporary, stages 3-4) A flat body made here in the Node form its readers take (FlatToNodes), timed apart (ME-R1.2): the
-    /// specialised body for the memory part of its summary and lowering (the flat body released).</summary>
-    static Body ToNodes(FBody b)
-    {
-        long t0 = PL.Start();
-        var body = FlatToNodes.Take(b);
-        PL.End(PL.T.ToNodes, t0);
-        return body;
-    }
-
     /// <summary>A method's kept raw body (Reach/Dataflow/Skeleton.cs KeptBodies): the import with no facts, the plugins' hooks, and the
     /// idioms that read no fact (TypeNameIdiom), frozen. It reads no fact, so it is made once per compile; nothing writes it after.</summary>
     public FBody ImportRaw(MethodDesc m, MethodIL il)
@@ -136,7 +126,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// the one import directed by them, with the idioms: the body lowering lowers. Its summary: the propagation's constant facts of the
     /// raw body and the reach edges and memory facts of the specialised one (as the first and the final import gave them before). A pure
     /// function of the method and the final facts: the solver's load makes them on all cores.</summary>
-    public Body Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts, out FBody kept)
+    public void Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts, out FBody kept)
     {
         using var view = Specialising();
         Sccp s;
@@ -153,22 +143,12 @@ public sealed class ProgramFacts : ISccpOracle
         try { summary.AddReach(flat, host); summary.AddMemory(flat, host); }
         catch { flat.Release(); throw; }
         PL.End(PL.T.Summary, tu);
-        // (the flat body kept, frozen, for the solve's readers that read it; its Node form (temporary, stages 3-4) for the rest)
+        // (the flat body kept, frozen, for the whole compile: the solve, the plans, the inliner and each lowering job's copy read it)
         flat.Freeze();
-        long t0 = PL.Start();
-        var body = FlatToNodes.ToBody(flat, advance: true);
-        PL.End(PL.T.ToNodes, t0);
         kept = flat;
-        return body;
     }
 
-    /// <summary>The specialised body from the method's IL and the decisions its specialisation took (<see cref="Specialise"/>'s import, the
-    /// plugins' hooks and the idioms): the import is deterministic, so this is the body Specialise made, made again for a reader that
-    /// needs it after lowering took the kept one (ImportedMethod.TakeBody, ProgramSolution.BodyOf). Its node hashes start from the
-    /// specialised seed (<see cref="SpecialisedSeed"/>), as Specialise's caller sets it.</summary>
-    public Body Directed(MethodDesc m, MethodIL il, ImportFacts? facts) => ToNodes(DirectedFlat(m, il, facts));
-
-    /// <summary>The specialised import, hooks and idioms, flat (<see cref="Directed"/> before its Node form).</summary>
+    /// <summary>The specialised import, hooks and idioms, flat.</summary>
     FBody DirectedFlat(MethodDesc m, MethodIL il, ImportFacts? facts)
     {
         using var view = Specialising();
@@ -181,19 +161,6 @@ public sealed class ProgramFacts : ISccpOracle
     /// the raw body's.</summary>
     public static int SpecialisedSeed(MethodDesc m) => unchecked(m.GetHashCode() * 31 + 17);
 
-    int _remade;
-    /// <summary>The specialised bodies made again (<see cref="Respecialise"/>: a reader's after the join let its unit's body go), counted
-    /// apart from the specialised imports (the dataflow line).</summary>
-    public int Remade => System.Threading.Volatile.Read(ref _remade);
-
-    /// <summary>The specialised body made again (<see cref="Directed"/> under the specialised seed).</summary>
-    public Body Respecialise(MethodDesc m, MethodIL il, ImportFacts? facts)
-    {
-        System.Threading.Interlocked.Increment(ref _remade);
-        int seq = HashSeq.Seed(SpecialisedSeed(m));
-        try { return Directed(m, il, facts); }
-        finally { HashSeq.Restore(seq); }
-    }
 
     /// <summary>This round's facts from one method's summary: what each import recorded before the phase split, in the
     /// same order (each kind of fact in node order).</summary>

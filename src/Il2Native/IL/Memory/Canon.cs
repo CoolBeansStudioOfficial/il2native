@@ -65,7 +65,7 @@ public static class Canon
     }
 
     /// <summary>A table entry copied; a table both plans left unset stays unset (it lowers as today).</summary>
-    static void Copy<T>(NodeTable<T> from, NodeTable<T> to, Node n)
+    static void Copy<T>(NodeTable<T> from, NodeTable<T> to, FNode n)
     {
         if (from.IsEmpty && to.IsEmpty) return;
         to[n] = from[n];

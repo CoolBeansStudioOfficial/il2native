@@ -219,8 +219,8 @@ public sealed partial class OwnerFacts
     {
         var methods = _sol.Methods.Items;
         int n = methods.Count;
-        var bodies = new Body?[n];
-        for (int i = 0; i < n; i++) if (!_locals.ContainsKey(methods[i])) bodies[i] = _sol.HeldBody(methods[i]);
+        var bodies = new FBody?[n];
+        for (int i = 0; i < n; i++) if (!_locals.ContainsKey(methods[i])) bodies[i] = _sol.FlatBody(methods[i]);
         var made = new FlowLocal?[n];
         // (the solve's stage 1, on the compile's pool: Work.Each, ME-C.1)
         if (n < 64)
@@ -235,7 +235,7 @@ public sealed partial class OwnerFacts
     }
 
     /// <summary>The held body's local part, made on first use (once per body).</summary>
-    FlowLocal? LocalOf(MethodDesc m, Body? held)
+    FlowLocal? LocalOf(MethodDesc m, FBody? held)
     {
         if (_locals.TryGet(m, out var l)) return l;
         if (held == null) return null;
@@ -248,7 +248,7 @@ public sealed partial class OwnerFacts
         using (Lock())
         {
             if (_askedFlows.TryGet(m, out f)) return f;
-            // (in a job: the held body is the solve's (a job lowers a copy, JobCopy), and the flow the job's own, made from a local part of
+            // (in a job: the held body is the solve's (a job plans a copy, FBody.Thaw), and the flow the job's own, made from a local part of
             // its own over it: a shared local part fills itself on first use (its nodes' paths, address keys), which would hold the
             // job's keys (ME-C.1 part five))
             if (JobLayer.InJob) return _locals.TryGetValue(m, out var jl) ? _askedFlows.Put(m, new BodyFlow(new FlowLocal(this, m, jl.B, held: true), solving: false)) : null;
@@ -285,21 +285,11 @@ public sealed partial class OwnerFacts
         bool held = _locals.TryGetValue(c.Method, out var hl) && hl.B == c.Body;
         // (the held body's shared query flow: never in a job, which plans a copy of the held body or a body of its own (no lock there))
         if (held && (!_sol.Frozen || hl!.Current)) { JobLayer.AssertShared("OwnerFacts.QueryFlow"); return QueryFlow(hl!, take: _sol.Frozen); }
-        // (a job's copy of the held body (JobCopy) is the held body's for the node-id facts (CallTargetsOf, ExactTypes, AddrParamKeys: a
-        // copy keeps the ids); its flow is its own, made from a local part of its own)
-        if (!held && hl != null && s_jobCopies.TryGetValue(c.Body, out var of) && of == hl.B) held = true;
+        // (a job's copy of the held body (FBody.Thaw, HeldFrom) is the held body's for the node-id facts (CallTargetsOf, ExactTypes,
+        // AddrParamKeys: a copy keeps the ids); its flow is its own, made from a local part of its own)
+        if (!held && hl != null && c.Body.HeldFrom == hl.B) held = true;
         return new BodyFlow(new FlowLocal(this, c.Method, c.Body, held: held), solving: false);
     }
-
-    /// <summary>A lowering job's body: a copy of the held one, which stays as the solve saw it for every other job's reads (HeldBody,
-    /// the lazy memos over another method's body; ME-C.1 part five); the copy is the held body's for the node-id facts (PlanFlow).</summary>
-    public static Body JobCopy(Body held)
-    {
-        var b = Il2Native.IL.Ir.BodyCopy.Of(held);
-        s_jobCopies.AddOrUpdate(b, held);
-        return b;
-    }
-    static readonly ConditionalWeakTable<Body, Body> s_jobCopies = new();
 
     /// <summary>The freeze stage (ProgramSolution.FreezeForJobs): solved, and the shared shape index complete over the keys so far.</summary>
     internal void FreezeForJobs()
@@ -344,7 +334,6 @@ public sealed partial class OwnerFacts
         return _methods.TryGetValue(m, out var o) ? o : MethodOwners.Top;
     }
 
-    static readonly ConditionalWeakTable<PlanContext, BodyOwners> s_bodies = new();
 
     /// <summary>After the solve, one lock for everything that makes or asks a body flow (Body, BodyOwners' queries,
     /// HeldFlow, MayAlias, Conflicts) outside the lowering jobs: a flow interns keys and joins sets in the solution's pools, which
@@ -373,24 +362,26 @@ public sealed partial class OwnerFacts
         // (the held body's query flow when the body is the held one and still the solve's (asked inside the solve: the groups' owned
         // stores; or a plan of a body no pass changed since, Body.Version); lowering takes the held body and changes it in place (inlined,
         // devirtualized), so a plan of a changed body makes a local part of its own, once per plan; held as before: the same object)
-        using (Lock()) return s_bodies.GetValue(ctx, c => new BodyOwners(this, PlanFlow(c)));
+        // (the memo is the plan's own (PlanContext.Owners): no table shared between jobs)
+        if (ctx.Owners is BodyOwners o) return o;
+        using (Lock()) return (BodyOwners)(ctx.Owners ??= new BodyOwners(this, PlanFlow(ctx)));
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
     /// <summary>The take shape for any key, shared or not, from the whole-program solve without a plan (IOwnershipFacts.TakeAt forwards here): the same answer as BodyOwners.TakeOverwrite, for a node of the
     /// method's held body (null for any other node).</summary>
-    public Node? TakeOverwrite(MethodDesc m, Node load)
+    public FNode? TakeOverwrite(MethodDesc m, FNode load)
     {
         EnsureSolved();
         if (_top) return null;
         using (Lock()) return HeldFlow(m) is { } f && f.Holds(load) ? f.TakeOverwrite(load) : null;
     }
 
-    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(MethodDesc m, Node load)
+    public IEnumerable<(FNode Call, SlotRef Slot)> CallTakes(MethodDesc m, FNode load)
     {
         EnsureSolved();
         if (_top) return [];
-        using (Lock()) return HeldFlow(m) is { } f && f.Holds(load) ? new List<(Node Call, SlotRef Slot)>(f.CallTakes(load)) : [];
+        using (Lock()) return HeldFlow(m) is { } f && f.Holds(load) ? new List<(FNode Call, SlotRef Slot)>(f.CallTakes(load)) : [];
     }
 
     internal BodyOwners? HeldBody(MethodDesc m) { using (Lock()) return HeldFlow(m) is { } f ? new BodyOwners(this, f) : null; }
@@ -581,8 +572,8 @@ public sealed partial class OwnerFacts
         var S = _sol;
         var methods = S.Methods.Items;
         foreach (var m in methods) if (S.OwnersExternal(m)) _external.Add(m);
-        var bodies = new Dictionary<MethodDesc, Body>();
-        foreach (var m in methods) if (S.HeldBody(m) is { } b) bodies[m] = b;
+        var bodies = new Dictionary<MethodDesc, FBody>();
+        foreach (var m in methods) if (S.FlatBody(m) is { } b) bodies[m] = b;
 
         // the call graph over the held bodies, callees first: the solution's shared one (CallGraph: the summaries' calls and the
         // virtual calls' targets, its components by one Tarjan), for the results' fixed point
@@ -674,7 +665,7 @@ public sealed partial class OwnerFacts
     {
         int next = 0;
         var seen = new HashSet<int>();
-        var stack = new Stack<(int Node, int Edge)>();
+        var stack = new Stack<(int FNode, int Edge)>();
         foreach (int r in comp)
         {
             if (!seen.Add(r)) continue;
@@ -782,7 +773,7 @@ public sealed partial class OwnerFacts
     }
 
     /// <summary>2.3: the keys that may hold an object some other heap slot holds too, each with the first site found.</summary>
-    string?[] SolveShared(IReadOnlyList<MethodDesc> methods, Dictionary<MethodDesc, Body> bodies)
+    string?[] SolveShared(IReadOnlyList<MethodDesc> methods, Dictionary<MethodDesc, FBody> bodies)
     {
         var S = _sol;
         var why = new List<Why?>();
@@ -867,9 +858,9 @@ public sealed partial class OwnerFacts
     }
 
     /// <summary>Why a key is Shared, made into text only for the keys that are.</summary>
-    sealed record Why(string Text, MethodDesc? M = null, Node? Site = null)
+    sealed record Why(string Text, MethodDesc? M = null, FNode? Site = null)
     {
-        public override string ToString() => M == null ? Text : Text + StableKey.Of(M) + (Site == null ? "" : " v" + Site.Id + " " + Site.Op);
+        public override string ToString() => M == null ? Text : Text + StableKey.Of(M) + (Site is not { } st ? "" : " v" + st.Id + " " + st.Op);
     }
 
     /// <summary>Writes: the method's own stores and its callees' writes in its roots, capped at 64 entries (past the
@@ -1042,22 +1033,22 @@ public sealed class BodyOwners
     internal BodyOwners(OwnerFacts? facts, BodyFlow? flow) { _facts = facts; Flow = flow; }
 
     /// <summary>The value's provenance at its definition, Arg atoms symbolic. Top for a value the flow does not track.</summary>
-    public Prov Prov(Node v) { if (Flow == null) return Memory.Prov.Top; using (_facts!.Lock()) return Flow.ProvOf(v); }
-    public AccessPath? Path(Node v) { if (Flow == null) return null; using (_facts!.Lock()) return Flow.PathOf(v); }
+    public Prov Prov(FNode v) { if (Flow == null) return Memory.Prov.Top; using (_facts!.Lock()) return Flow.ProvOf(v); }
+    public AccessPath? Path(FNode v) { if (Flow == null) return null; using (_facts!.Lock()) return Flow.PathOf(v); }
 
     /// <summary>The value's object is in no heap slot at <paramref name="use"/>: detached at its definition (its Arg
     /// atoms through ParamProv), and no store of it, or of a value it is joined with, may come before the use.</summary>
-    public bool DetachedAt(Node v, Node use) { if (Flow == null || _facts == null) return false; using (_facts.Lock()) return Flow.DetachedAt(v, use); }
+    public bool DetachedAt(FNode v, FNode use) { if (Flow == null || _facts == null) return false; using (_facts.Lock()) return Flow.DetachedAt(v, use); }
 
     /// <summary>The store that makes <paramref name="load"/> a take, or null: the same slot (same container value, same
     /// index value, or the same static) overwritten after the load in its block with nothing between that may throw, call,
     /// read or write a slot of an aliasing key. The slot's thread sharing is not asked here (R3: the consumer asks).</summary>
-    public Node? TakeOverwrite(Node load) { if (Flow == null) return null; using (_facts!.Lock()) return Flow.TakeOverwrite(load); }
+    public FNode? TakeOverwrite(FNode load) { if (Flow == null) return null; using (_facts!.Lock()) return Flow.TakeOverwrite(load); }
 
     /// <summary>The calls after <paramref name="load"/> in its block, with nothing between that may throw or touch the slot,
     /// whose callee's Takes (in the call's argument paths) clear the slot the load read (a field or a static slot: an
     /// element's index is no path).</summary>
-    public IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load) { if (Flow == null) return []; using (_facts!.Lock()) return new List<(Node Call, SlotRef Slot)>(Flow.CallTakes(load)); }
+    public IEnumerable<(FNode Call, SlotRef Slot)> CallTakes(FNode load) { if (Flow == null) return []; using (_facts!.Lock()) return new List<(FNode Call, SlotRef Slot)>(Flow.CallTakes(load)); }
 }
 
 public sealed partial class ProgramSolution
@@ -1083,10 +1074,10 @@ public sealed partial class ProgramSolution
 
 /// <summary>A heap store the flow saw: the keys written (a struct's inner keys for a struct value), the container in
 /// the body's paths, and the value stored (null: a write of no tracked value) with its provenance.</summary>
-internal readonly record struct StoreEv(Node Site, int[] Keys, AccessPath? Container, Node? Value, Prov Prov);
+internal readonly record struct StoreEv(FNode Site, int[] Keys, AccessPath? Container, FNode? Value, Prov Prov);
 
 /// <summary>A tracked argument passed to a parameter of the call's targets (empty: not known, an unknown store).</summary>
-internal sealed record PassEv(Node Call, MethodDesc[] Callees, int Param, Node Arg, Prov Prov);
+internal sealed record PassEv(FNode Call, MethodDesc[] Callees, int Param, FNode Arg, Prov Prov);
 
 /// <summary>One body's values: provenance and access path per tracked value (a reference, or a struct holding
 /// references), the classes of values that may be one object (phis, casts, frame variables, a call's result that is an
@@ -1099,10 +1090,10 @@ internal sealed class BodyFlow
     /// <summary>The body's local part (FlowLocal), shared by every flow of the body.</summary>
     internal readonly FlowLocal L;
     public readonly MethodDesc M;
-    public readonly Body B;
+    public readonly FBody B;
     readonly bool _held, _solving, _wide;
     readonly HashSet<int> _takesShared;
-    readonly Node?[] _byId;
+    readonly FNode?[] _byId;
     readonly Prov[] _prov;
     readonly AccessPath?[] _path;
     readonly bool[] _done;
@@ -1114,10 +1105,10 @@ internal sealed class BodyFlow
     readonly MethodDesc[]?[] _targets;
     readonly bool[] _targetsDone;
     readonly int[] _pos;
-    readonly Dictionary<int, List<Node>> _varStores;
+    readonly Dictionary<int, List<FNode>> _varStores;
     readonly HashSet<int> _addressedVars;
-    readonly Dictionary<Node, Node> _takes;
-    readonly List<Node> _rets;
+    readonly Dictionary<FNode, FNode> _takes;
+    readonly List<FNode> _rets;
     // (the body's writes: slots, until past Writes' cap of 64 they fall to their keys, each a wild-container entry)
     readonly HashSet<SlotRef> _writes = [];
     HashSet<int>? _writeKeys;
@@ -1134,13 +1125,13 @@ internal sealed class BodyFlow
     }
     public readonly List<StoreEv> Stores = [];
     public readonly List<PassEv> Passes = [];
-    public readonly List<(int Key, Node Site)> DoubleStores = [];
-    public readonly List<(int Key, Node Site)> Copies = [];
+    public readonly List<(int Key, FNode Site)> DoubleStores = [];
+    public readonly List<(int Key, FNode Site)> Copies = [];
     /// <summary>The keys of the body's takes (the local part's).</summary>
     public List<int> TakeKeys => L.TakeKeys;
     /// <summary>Per class root: the store events of its values (a heap store, or a pass to a parameter the callee may store).</summary>
-    readonly Dictionary<int, List<(Node Site, IdSet Keys, bool Unknown)>> _events = new();
-    readonly Dictionary<Block, HashSet<Block>> _reach;
+    readonly Dictionary<int, List<(FNode Site, IdSet Keys, bool Unknown)>> _events = new();
+    readonly Dictionary<FBlock, HashSet<FBlock>> _reach;
 
     static readonly HashSet<int> s_none = [];
 
@@ -1168,9 +1159,9 @@ internal sealed class BodyFlow
     }
 
     /// <summary>Unsafe.As&lt;T&gt;(object): the same object, viewed as another class.</summary>
-    static bool IsReinterpretValue(MethodDesc m, Node n) => n.Kind == VK.Ref && n.A.Length > 0 && n.A[0].Kind == VK.Ref && m.GetName() == "As" && MethodSummary.IsReinterpret(m);
+    static bool IsReinterpretValue(MethodDesc m, FNode n) => n.Kind == VK.Ref && n.ArgCount > 0 && n.A[0].Kind == VK.Ref && m.GetName() == "As" && MethodSummary.IsReinterpret(m);
 
-    public static bool Tracked(Node n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && OwnerFacts.Counted(n.Type);
+    public static bool Tracked(FNode n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && OwnerFacts.Counted(n.Type);
 
     // ---------------------------------------------------------------------------------------------- provenance and paths
 
@@ -1189,7 +1180,7 @@ internal sealed class BodyFlow
         }
     }
 
-    bool Step(Node x, bool wide)
+    bool Step(FNode x, bool wide)
     {
         bool tracked = x.HasValue && Tracked(x), addr = x.Op is Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA or Opc.LocA;
         if (!tracked && !addr) return false;
@@ -1207,7 +1198,7 @@ internal sealed class BodyFlow
         return changed;
     }
 
-    Prov P(Node n) => n.Id < _prov.Length && _done[n.Id] ? _prov[n.Id] : Tracked(n) ? Prov.Detached : Prov.Top;
+    Prov P(FNode n) => n.Id < _prov.Length && _done[n.Id] ? _prov[n.Id] : Tracked(n) ? Prov.Detached : Prov.Top;
 
     /// <summary>A value read out of a slot of the key: held there, or for a struct (its type as read, <paramref name="actual"/>:
     /// a field key's own type may be open) held by the slots of its inner keys.</summary>
@@ -1226,7 +1217,7 @@ internal sealed class BodyFlow
     int FieldKey(FieldDesc f) => F.FieldKey(f);
     int ElemKey(TypeDesc e) => F.ElemKey(e);
 
-    Prov Eval(Node n)
+    Prov Eval(FNode n)
     {
         switch (n.Op)
         {
@@ -1246,16 +1237,16 @@ internal sealed class BodyFlow
             case Opc.LdSFld when n.X is FieldDesc sf:
                 if (_takes.ContainsKey(n) && !_takesShared.Contains(FieldKey(sf))) return Prov.Detached;
                 return KeyProv(FieldKey(sf), sf.FieldType);
-            case Opc.LdElem when n.A.Length > 0 && n.A[0].Type is ArrayType at:
+            case Opc.LdElem when n.ArgCount > 0 && n.A[0].Type is ArrayType at:
             {
                 int k = ElemKey(at.ElementType);
                 if (_takes.ContainsKey(n) && !_takesShared.Contains(k)) return Prov.Detached;
                 return KeyProv(k, at.ElementType);
             }
-            case Opc.LdInd or Opc.LdObj when n.A.Length > 0:
+            case Opc.LdInd or Opc.LdObj when n.ArgCount > 0:
                 return AddrKeys(n.A[0]) is { } ks && !ks.Frame ? KeysProv(ks.Keys, n.Type) : Prov.Top;
-            case Opc.CastClass or Opc.IsInst when n.A.Length > 0 && Tracked(n.A[0]): return P(n.A[0]);
-            case Opc.UnboxAny when n.Kind == VK.Ref && n.A.Length > 0 && Tracked(n.A[0]): return P(n.A[0]);
+            case Opc.CastClass or Opc.IsInst when n.ArgCount > 0 && Tracked(n.A[0]): return P(n.A[0]);
+            case Opc.UnboxAny when n.Kind == VK.Ref && n.ArgCount > 0 && Tracked(n.A[0]): return P(n.A[0]);
             case Opc.Phi: case Opc.Select:
             {
                 var r = Prov.Detached;
@@ -1274,7 +1265,7 @@ internal sealed class BodyFlow
             case Opc.Call when n.X is MethodDesc cm:
             {
                 if (IsReinterpretValue(cm, n)) return P(n.A[0]);
-                if (RefSlotApi(cm) is "exchange" && n.A.Length > 0) return AddrKeys(n.A[0]) is { Frame: false } xk ? KeysProv(xk.Keys, n.Type) : Prov.Top;
+                if (RefSlotApi(cm) is "exchange" && n.ArgCount > 0) return AddrKeys(n.A[0]) is { Frame: false } xk ? KeysProv(xk.Keys, n.Type) : Prov.Top;
                 if (MethodSummary.NewByName(cm, n) != null) return Prov.Detached;
                 var targets = Targets(n);
                 if (targets == null) return Prov.Top;
@@ -1286,7 +1277,7 @@ internal sealed class BodyFlow
                     var rp = mo.ResultProv;
                     r = r.Join(new Prov(rp.Keys, 0, rp.Unknown), S.Pool);
                     for (int i = 0; i < 32; i++)
-                        if ((rp.Args & (1u << i)) != 0) r = r.Join(i < n.A.Length && Tracked(n.A[i]) ? P(n.A[i]) : Prov.Top, S.Pool);
+                        if ((rp.Args & (1u << i)) != 0) r = r.Join(i < n.ArgCount && Tracked(n.A[i]) ? P(n.A[i]) : Prov.Top, S.Pool);
                 }
                 return r;
             }
@@ -1305,7 +1296,7 @@ internal sealed class BodyFlow
 
     /// <summary>The methods a call may run, every one in the solution, or null: an intrinsic, calli, a delegate, a target
     /// outside the solution (Unknown).</summary>
-    MethodDesc[]? Targets(Node n)
+    MethodDesc[]? Targets(FNode n)
     {
         if (n.Id < _targetsDone.Length)
         {
@@ -1316,7 +1307,7 @@ internal sealed class BodyFlow
         return Targets0(n);
     }
 
-    MethodDesc[]? Targets0(Node n)
+    MethodDesc[]? Targets0(FNode n)
     {
         if (n.Op == Opc.CallI || n.X is not MethodDesc m) return null;
         if (n.Op == Opc.NewObj)
@@ -1347,24 +1338,24 @@ internal sealed class BodyFlow
             ? ot.GetName() == "Interlocked" && m.GetName() is "Exchange" or "CompareExchange" ? "exchange" : ot.GetName() == "Volatile" && m.GetName() == "Write" ? "write" : null
             : null;
 
-    AccessPath Base(Node x) => x.Id < _path.Length && _path[x.Id] is { } p ? p : Own(x);
+    AccessPath Base(FNode x) => x.Id < _path.Length && _path[x.Id] is { } p ? p : Own(x);
 
-    AccessPath? EvalPath(Node n, bool wide)
+    AccessPath? EvalPath(FNode n, bool wide)
     {
         switch (n.Op)
         {
             case Opc.Arg: return n.Kind == VK.Ptr || n.Type is ByRefType ? null : Root(n, PathRoot.Arg, (int)n.I);
             case Opc.LdSFld when n.X is FieldDesc sf: return Root(n, PathRoot.Static, FieldKey(sf));
             case Opc.LdSFldA when n.X is FieldDesc af: return Root(n, PathRoot.Static, FieldKey(af));
-            case Opc.LdFld or Opc.LdFldA when n.X is FieldDesc f && n.A.Length > 0:
+            case Opc.LdFld or Opc.LdFldA when n.X is FieldDesc f && n.ArgCount > 0:
                 return f.IsStatic ? Root(n, PathRoot.Static, FieldKey(f)) : StepPath(n, Base(n.A[0]), new PathStep(FieldKey(f), false));
-            case Opc.LdElem or Opc.LdElemA when n.A.Length > 0 && n.A[0].Type is ArrayType at:
+            case Opc.LdElem or Opc.LdElemA when n.ArgCount > 0 && n.A[0].Type is ArrayType at:
                 return StepPath(n, Base(n.A[0]), new PathStep(ElemKey(at.ElementType), true));
             case Opc.LocA: return Root(n, PathRoot.Var, (int)n.I);
             case Opc.VarLd: return Root(n, PathRoot.Var, (int)n.I);
-            case Opc.LdInd or Opc.LdObj when n.A.Length > 0: return AddrPath(n.A[0]) ?? Own(n);
-            case Opc.CastClass or Opc.IsInst when n.A.Length > 0: return Base(n.A[0]);
-            case Opc.UnboxAny when n.Kind == VK.Ref && n.A.Length > 0: return Base(n.A[0]);
+            case Opc.LdInd or Opc.LdObj when n.ArgCount > 0: return AddrPath(n.A[0]) ?? Own(n);
+            case Opc.CastClass or Opc.IsInst when n.ArgCount > 0: return Base(n.A[0]);
+            case Opc.UnboxAny when n.Kind == VK.Ref && n.ArgCount > 0: return Base(n.A[0]);
             case Opc.Phi: case Opc.Select:
             {
                 if (wide) return Own(n);
@@ -1390,7 +1381,7 @@ internal sealed class BodyFlow
                     var mo = Callee(t);
                     if (mo == null) continue;
                     if (mo.ResultPath is not { } rp) return Own(n);
-                    var sp = rp.Substitute(i => i < n.A.Length && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
+                    var sp = rp.Substitute(i => i < n.ArgCount && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
                     if (one == null) one = sp; else if (!one.Equals(sp)) return Own(n);
                 }
                 return one == null ? Own(n) : n.Id < _path.Length && one.Equals(_path[n.Id]) ? _path[n.Id] : one;
@@ -1399,13 +1390,13 @@ internal sealed class BodyFlow
         return n.HasValue && Tracked(n) ? Own(n) : null;
     }
 
-    AccessPath Own(Node n) => n.Id < _own.Length ? _own[n.Id] ??= new(PathRoot.Val, n.Id, []) : new(PathRoot.Val, n.Id, []);
+    AccessPath Own(FNode n) => n.Id < _own.Length ? _own[n.Id] ??= new(PathRoot.Val, n.Id, []) : new(PathRoot.Val, n.Id, []);
 
     /// <summary>A root path, the one already there when it is the same.</summary>
-    AccessPath Root(Node n, PathRoot r, int index) => n.Id < _path.Length && _path[n.Id] is { Steps.Length: 0 } p && p.Root == r && p.Index == index ? p : new(r, index, []);
+    AccessPath Root(FNode n, PathRoot r, int index) => n.Id < _path.Length && _path[n.Id] is { Steps.Length: 0 } p && p.Root == r && p.Index == index ? p : new(r, index, []);
 
     /// <summary>The base's path one step further, the one already there when made from the same base.</summary>
-    AccessPath StepPath(Node n, AccessPath bp, PathStep s)
+    AccessPath StepPath(FNode n, AccessPath bp, PathStep s)
     {
         if (n.Id < _path.Length && ReferenceEquals(_pathBase[n.Id], bp) && _path[n.Id] is { } old) return old;
         var r = bp.Append(s);
@@ -1414,25 +1405,25 @@ internal sealed class BodyFlow
     }
 
     /// <summary>The path of the object an address points into the slot of (the address's own path), or null.</summary>
-    AccessPath? AddrPath(Node a)
+    AccessPath? AddrPath(FNode a)
     {
         if (a.Op is Opc.LdFldA or Opc.LdSFldA or Opc.LdElemA or Opc.LocA) return a.Id < _path.Length ? _path[a.Id] : null;
-        if (a.Op == Opc.Call && a.X is MethodDesc m && m.GetName() == "As" && MethodSummary.IsReinterpret(m) && a.A.Length > 0) return AddrPath(a.A[0]);
+        if (a.Op == Opc.Call && a.X is MethodDesc m && m.GetName() == "As" && MethodSummary.IsReinterpret(m) && a.ArgCount > 0) return AddrPath(a.A[0]);
         return null;
     }
 
     /// <summary>The keys an address may name, or null when not known (a raw pointer, an address the type sets cannot
     /// place). Frame: it names the method's own frame or a caller's (no heap slot).</summary>
-    (IdSet Keys, bool Frame)? AddrKeys(Node a, int depth = 0)
+    (IdSet Keys, bool Frame)? AddrKeys(FNode a, int depth = 0)
     {
         if (depth > 8) return null;
         switch (a.Op)
         {
             case Opc.LdFldA when a.X is FieldDesc f:
-                if (!f.IsStatic && a.A.Length > 0 && a.A[0].Kind != VK.Ref && AddrKeys(a.A[0], depth + 1) is { Frame: true }) return (IdSet.Empty, true);
+                if (!f.IsStatic && a.ArgCount > 0 && a.A[0].Kind != VK.Ref && AddrKeys(a.A[0], depth + 1) is { Frame: true }) return (IdSet.Empty, true);
                 return (S.Pool.Of(FieldKey(f)), false);
             case Opc.LdSFldA when a.X is FieldDesc sf: return (S.Pool.Of(FieldKey(sf)), false);
-            case Opc.LdElemA when a.A.Length > 0 && a.A[0].Type is ArrayType at: return (S.Pool.Of(ElemKey(at.ElementType)), false);
+            case Opc.LdElemA when a.ArgCount > 0 && a.A[0].Type is ArrayType at: return (S.Pool.Of(ElemKey(at.ElementType)), false);
             case Opc.LocA: return (IdSet.Empty, true);
             case Opc.Arg when a.Type is ByRefType:
             {
@@ -1452,7 +1443,7 @@ internal sealed class BodyFlow
             // (Unsafe.Add and its kin moved on from an address: the same frame, or the same arrays' elements (a field's address
             // moved on could be another field's); the compiler's InlineArrayElementRef, FirstElementRef: an [InlineArray]
             // struct's element, the struct's one field, or the frame it lives in)
-            case Opc.Call when a.X is MethodDesc m && a.A.Length > 0 && a.A[0].Type is ByRefType && ElementStep(m) is { } inline:
+            case Opc.Call when a.X is MethodDesc m && a.ArgCount > 0 && a.A[0].Type is ByRefType && ElementStep(m) is { } inline:
             {
                 if (AddrKeys(a.A[0], depth + 1) is not { } inner) return null;
                 if (inner.Frame) return inner;
@@ -1470,7 +1461,7 @@ internal sealed class BodyFlow
                 return (S.Pool.Of(ids), false);
             }
             // (Unsafe.As, AsRef: the same place seen as another type)
-            case Opc.Call when a.X is MethodDesc m && MethodSummary.IsReinterpret(m) && a.A.Length > 0:
+            case Opc.Call when a.X is MethodDesc m && MethodSummary.IsReinterpret(m) && a.ArgCount > 0:
                 return AddrKeys(a.A[0], depth + 1);
             case Opc.Call when a.X is MethodDesc rm && a.Type is ByRefType && S.Covers(rm) && (CallKind)a.Sub == CallKind.Direct:
             {
@@ -1501,8 +1492,8 @@ internal sealed class BodyFlow
     // ---------------------------------------------------------------------------------------------- classes
 
     int Find(int x) { while (_uf[x] != x) { _uf[x] = _uf[_uf[x]]; x = _uf[x]; } return x; }
-    void Union(Node a, Node b) { int x = Find(a.Id), y = Find(b.Id); if (x != y) { if (x < y) _uf[y] = x; else _uf[x] = y; } }
-    internal int ClassOf(Node n) => n.Id < _uf.Length ? Find(n.Id) : -1;
+    void Union(FNode a, FNode b) { int x = Find(a.Id), y = Find(b.Id); if (x != y) { if (x < y) _uf[y] = x; else _uf[x] = y; } }
+    internal int ClassOf(FNode n) => n.Id < _uf.Length ? Find(n.Id) : -1;
 
     void Classes()
     {
@@ -1514,7 +1505,7 @@ internal sealed class BodyFlow
                 switch (n.Op)
                 {
                     case Opc.Phi: case Opc.Select: foreach (var a in n.A) if (Tracked(a)) Union(n, a); break;
-                    case Opc.CastClass or Opc.IsInst or Opc.UnboxAny when n.A.Length > 0 && Tracked(n.A[0]): Union(n, n.A[0]); break;
+                    case Opc.CastClass or Opc.IsInst or Opc.UnboxAny when n.ArgCount > 0 && Tracked(n.A[0]): Union(n, n.A[0]); break;
                     case Opc.VarLd: if (_varStores.TryGetValue((int)n.I, out var l)) foreach (var a in l) if (Tracked(a)) Union(n, a); break;
                     case Opc.NewObj when n.X is MethodDesc ctor && ctor.OwningType.IsValueType: foreach (var a in n.A) if (Tracked(a)) Union(n, a); break;
                     case Opc.Call when n.X is MethodDesc cm:
@@ -1523,7 +1514,7 @@ internal sealed class BodyFlow
                         if (Targets(n) is not { } ts) break;
                         foreach (var t in ts)
                             if (Callee(t) is { } mo)
-                                for (int i = 0; i < 32 && i < n.A.Length; i++)
+                                for (int i = 0; i < 32 && i < n.ArgCount; i++)
                                     if ((mo.ResultProv.Args & (1u << i)) != 0 && Tracked(n.A[i])) Union(n, n.A[i]);
                         break;
                     }
@@ -1533,11 +1524,11 @@ internal sealed class BodyFlow
 
     /// <summary>The value at a class's definition points that make a new object (not a phi, a cast or a frame variable's
     /// read, which carry one along): the blocks a store must loop back through to see another object.</summary>
-    static bool Carries(Node n) => n.Op is Opc.Phi or Opc.Select or Opc.CastClass or Opc.IsInst or Opc.VarLd || n.Op == Opc.UnboxAny && n.Kind == VK.Ref;
+    static bool Carries(FNode n) => n.Op is Opc.Phi or Opc.Select or Opc.CastClass or Opc.IsInst or Opc.VarLd || n.Op == Opc.UnboxAny && n.Kind == VK.Ref;
 
     // ---------------------------------------------------------------------------------------------- stores and passes
 
-    void Event(Node value, Node site, IdSet keys, bool unknown)
+    void Event(FNode value, FNode site, IdSet keys, bool unknown)
     {
         int c = ClassOf(value);
         if (c < 0) return;
@@ -1545,20 +1536,20 @@ internal sealed class BodyFlow
         l.Add((site, keys, unknown));
     }
 
-    void Store(Node site, int[] keys, AccessPath? container, Node? value)
+    void Store(FNode site, int[] keys, AccessPath? container, FNode? value)
     {
-        if (value != null && (!Tracked(value) || value.Op == Opc.LdNull || Frozen(value, 0))) value = null;
-        Stores.Add(new StoreEv(site, keys, container, value, value != null ? P(value) : Prov.Detached));
-        if (value != null) Event(value, site, S.Pool.Of(keys), false);
+        if (value is { } v0 && (!Tracked(v0) || v0.Op == Opc.LdNull || Frozen(v0, 0))) value = null;
+        Stores.Add(new StoreEv(site, keys, container, value, value is { } v1 ? P(v1) : Prov.Detached));
+        if (value is { } v2) Event(v2, site, S.Pool.Of(keys), false);
     }
 
     /// <summary>2.3's frozen values: a literal, or a Persistent static's value (seen through casts), is never freed and holds
     /// nothing the program frees: storing it is no copy (its provenance stays what it is for every other question).</summary>
-    bool Frozen(Node v, int depth) => v.Op switch
+    bool Frozen(FNode v, int depth) => v.Op switch
     {
         Opc.LdStr => true,
         Opc.LdSFld when v.X is FieldDesc sf => S.Persistent(sf),
-        Opc.CastClass or Opc.IsInst when v.A.Length > 0 && depth < 8 => Frozen(v.A[0], depth + 1),
+        Opc.CastClass or Opc.IsInst when v.ArgCount > 0 && depth < 8 => Frozen(v.A[0], depth + 1),
         _ => false,
     };
 
@@ -1574,7 +1565,7 @@ internal sealed class BodyFlow
             {
                 switch (n.Op)
                 {
-                    case Opc.StFld when n.X is FieldDesc f && n.A.Length > 1:
+                    case Opc.StFld when n.X is FieldDesc f && n.ArgCount > 1:
                     {
                         int k = FieldKey(f);
                         if (f.IsStatic) { var sc = new AccessPath(PathRoot.Static, k, []); Write(sc, k); Store(n, Stored(k, f.FieldType), sc, n.A[1]); break; }
@@ -1584,13 +1575,13 @@ internal sealed class BodyFlow
                         Store(n, Stored(k, f.FieldType), container, n.A[1]);
                         break;
                     }
-                    case Opc.StSFld when n.X is FieldDesc sf && n.A.Length > 0:
+                    case Opc.StSFld when n.X is FieldDesc sf && n.ArgCount > 0:
                     {
                         int k = FieldKey(sf); var sc = new AccessPath(PathRoot.Static, k, []);
                         Write(sc, k); Store(n, Stored(k, sf.FieldType), sc, n.A[0]);
                         break;
                     }
-                    case Opc.StElem when n.A.Length > 2:
+                    case Opc.StElem when n.ArgCount > 2:
                     {
                         if (n.A[0].Type is ArrayType at)
                         {
@@ -1604,8 +1595,8 @@ internal sealed class BodyFlow
                         }
                         break;
                     }
-                    case Opc.StInd when n.A.Length > 1: AddressStore(n, n.A[0], n.A[1], MethodSummary.StoredType(n)); break;
-                    case Opc.InitObj when n.A.Length > 0: AddressStore(n, n.A[0], null, n.X as TypeDesc); break;
+                    case Opc.StInd when n.ArgCount > 1: AddressStore(n, n.A[0], n.A[1], MethodSummary.StoredType(n)); break;
+                    case Opc.InitObj when n.ArgCount > 0: AddressStore(n, n.A[0], null, n.X as TypeDesc); break;
                     case Opc.CpBlk: case Opc.InitBlk: AddWrite(AccessPath.AnyRoot, -1); break;
                     // (the returned values are the local part's, FlowLocal.Rets)
                     case Opc.NewObj when n.X is MethodDesc ctor: NewObj(n, ctor); break;
@@ -1616,7 +1607,7 @@ internal sealed class BodyFlow
         DoubleStoresOf();
     }
 
-    void AddressStore(Node site, Node addr, Node? value, TypeDesc? type)
+    void AddressStore(FNode site, FNode addr, FNode? value, TypeDesc? type)
     {
         var ks = AddrKeys(addr);
         if (ks is { Frame: true }) return;
@@ -1636,7 +1627,7 @@ internal sealed class BodyFlow
             foreach (var w in MethodSummary.SameWidth(type)) { var pt = type.Context.GetWellKnownType(w); Write(null, S.Keys.Intern(MemKey.Slot(pt))); Write(null, ElemKey(pt)); }
             return;
         }
-        if (type == null || addr.Kind == VK.Ptr && !(addr.Type is ByRefType)) { AddWrite(AccessPath.AnyRoot, -1); if (value != null && Tracked(value)) Store(site, [], null, value); return; }
+        if (type == null || addr.Kind == VK.Ptr && !(addr.Type is ByRefType)) { AddWrite(AccessPath.AnyRoot, -1); if (value is { } tv && Tracked(tv)) Store(site, [], null, tv); return; }
         // (a method's [RawStores] contract, as the type sets read it: "frame" and "modeled" land in no
         // heap slot the store names (a modeled method's callers are the stores), "elements" in an array's elements)
         // (the body of a reference-slot API: its callers' calls are the stores, rule 4)
@@ -1658,22 +1649,22 @@ internal sealed class BodyFlow
     }
 
     /// <summary>The container of the slot an address names, in the body's paths (null: unknown).</summary>
-    AccessPath? AddrContainer(Node a) => a.Op switch
+    AccessPath? AddrContainer(FNode a) => a.Op switch
     {
-        Opc.LdFldA when a.X is FieldDesc f => f.IsStatic ? new AccessPath(PathRoot.Static, FieldKey(f), []) : a.A.Length > 0 ? (a.A[0].Kind == VK.Ref ? Base(a.A[0]) : AddrPath(a.A[0])) : null,
+        Opc.LdFldA when a.X is FieldDesc f => f.IsStatic ? new AccessPath(PathRoot.Static, FieldKey(f), []) : a.ArgCount > 0 ? (a.A[0].Kind == VK.Ref ? Base(a.A[0]) : AddrPath(a.A[0])) : null,
         Opc.LdSFldA when a.X is FieldDesc sf => new AccessPath(PathRoot.Static, FieldKey(sf), []),
-        Opc.LdElemA when a.A.Length > 0 => Base(a.A[0]),
-        Opc.Call when a.X is MethodDesc m && m.GetName() == "As" && MethodSummary.IsReinterpret(m) && a.A.Length > 0 => AddrContainer(a.A[0]),
+        Opc.LdElemA when a.ArgCount > 0 => Base(a.A[0]),
+        Opc.Call when a.X is MethodDesc m && m.GetName() == "As" && MethodSummary.IsReinterpret(m) && a.ArgCount > 0 => AddrContainer(a.A[0]),
         _ => null,
     };
 
-    void NewObj(Node n, MethodDesc ctor)
+    void NewObj(FNode n, MethodDesc ctor)
     {
         var t = ctor.OwningType;
         if (t.IsDelegate)
         {
             // (lowering writes the delegate's fields: its target is stored in the delegate)
-            if (n.A.Length > 0 && Tracked(n.A[0]))
+            if (n.ArgCount > 0 && Tracked(n.A[0]))
             {
                 var keys = DelegateKeys(t);
                 foreach (int k in keys) Write(Own(n), k);
@@ -1683,9 +1674,9 @@ internal sealed class BodyFlow
         }
         if (Targets(n) is not { } ts) { foreach (var a in n.A) if (Tracked(a)) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); } return; }
         // (parameter 0 is the new object, a reference type's; a struct's is the address of its temporary)
-        for (int i = 0; i < n.A.Length; i++) Pass(n, ts, i + 1, n.A[i]);
+        for (int i = 0; i < n.ArgCount; i++) Pass(n, ts, i + 1, n.A[i]);
         if (!t.IsValueType) Pass(n, ts, 0, n);
-        CalleeWrites(n, ts, i => i == 0 ? (t.IsValueType ? null : Own(n)) : i - 1 < n.A.Length && n.A[i - 1].Kind == VK.Ref ? Base(n.A[i - 1]) : null);
+        CalleeWrites(n, ts, i => i == 0 ? (t.IsValueType ? null : Own(n)) : i - 1 < n.ArgCount && n.A[i - 1].Kind == VK.Ref ? Base(n.A[i - 1]) : null);
     }
 
     int[] DelegateKeys(TypeDesc t)
@@ -1698,7 +1689,7 @@ internal sealed class BodyFlow
         return [.. l.Distinct().OrderBy(x => x)];
     }
 
-    void Pass(Node call, MethodDesc[] callees, int param, Node arg)
+    void Pass(FNode call, MethodDesc[] callees, int param, FNode arg)
     {
         if (!Tracked(arg) || arg.Op == Opc.LdNull) return;
         Passes.Add(new PassEv(call, callees, param, arg, P(arg)));
@@ -1732,7 +1723,7 @@ internal sealed class BodyFlow
         return true;
     }
 
-    void CalleeWrites(Node call, MethodDesc[] callees, Func<int, AccessPath?> argPath)
+    void CalleeWrites(FNode call, MethodDesc[] callees, Func<int, AccessPath?> argPath)
     {
         foreach (var t in callees)
             if (Callee(t) is { } mo && !JoinedWild(mo))
@@ -1743,13 +1734,13 @@ internal sealed class BodyFlow
                 }
     }
 
-    void Call(Node n, MethodDesc cm)
+    void Call(FNode n, MethodDesc cm)
     {
         if (cm.OwningType is MetadataType ot)
         {
             string ns = ot.GetNamespace(), name = ot.GetName(), mn = cm.GetName();
             // (the reference-slot APIs: a store of a reference through the address, 2.3 rule 4)
-            if (RefSlotApi(cm) != null && n.A.Length > 1)
+            if (RefSlotApi(cm) != null && n.ArgCount > 1)
             {
                 AddressStore(n, n.A[0], n.A[1], ((ByRefType)cm.Signature[0]).ParameterType);
                 return;
@@ -1763,7 +1754,7 @@ internal sealed class BodyFlow
             }
             else if (ns == "System" && name == "Buffer" && mn == "Memmove" && cm.HasInstantiation && OwnerFacts.Counted(cm.Instantiation[0]) && !InsideMemmove())
             {
-                for (int ai = 0; ai < n.A.Length && ai < 2; ai++)
+                for (int ai = 0; ai < n.ArgCount && ai < 2; ai++)
                 {
                     var a = n.A[ai];
                     if (AddrKeys(a) is { } ks) { if (!ks.Frame) foreach (int k in ks.Keys.Items) foreach (int sk in Stored(k, cm.Instantiation[0])) Copies.Add((sk, n)); }
@@ -1774,7 +1765,7 @@ internal sealed class BodyFlow
         }
         // (a call of a method whose raw store is "modeled" (Il2NativeArrays.SetBoxed: Array.SetValue): a store of its value into
         // an element of the array, of each array type the type sets say it can be; any element when they do not know)
-        if (n.A.Length == 3 && S.OwnersRawStores(cm) == "modeled" && Tracked(n.A[2]))
+        if (n.ArgCount == 3 && S.OwnersRawStores(cm) == "modeled" && Tracked(n.A[2]))
         {
             var keys = new List<int>();
             var exact = _held ? S.ExactTypes(M, n.A[0]) : null;
@@ -1791,8 +1782,8 @@ internal sealed class BodyFlow
             if (keeps) foreach (var a in n.A) if (Tracked(a) && a.Op != Opc.LdNull) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); }
             return;
         }
-        for (int i = 0; i < n.A.Length; i++) Pass(n, ts, i, n.A[i]);
-        CalleeWrites(n, ts, i => i < n.A.Length && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
+        for (int i = 0; i < n.ArgCount; i++) Pass(n, ts, i, n.A[i]);
+        CalleeWrites(n, ts, i => i < n.ArgCount && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
     }
 
     bool InsideMemmove() => M.GetName() == "Memmove" && M.OwningType is MetadataType mo && mo.GetName() == "Buffer" && mo.GetNamespace() == "System";
@@ -1812,9 +1803,9 @@ internal sealed class BodyFlow
         }
     }
 
-    Dictionary<int, List<Node>>? _origins;
+    Dictionary<int, List<FNode>>? _origins;
 
-    bool MayRepeat(int cls, Node site)
+    bool MayRepeat(int cls, FNode site)
     {
         if (_origins == null)
         {
@@ -1829,7 +1820,7 @@ internal sealed class BodyFlow
                     l.Add(x);
                 }
         }
-        var defs = new HashSet<Block>();
+        var defs = new HashSet<FBlock>();
         bool before = false;
         if (_origins.TryGetValue(cls, out var os))
             foreach (var x in os)
@@ -1838,8 +1829,8 @@ internal sealed class BodyFlow
                 if (x.Block == site.Block && _pos[x.Id] < _pos[site.Id]) before = true;
             }
         if (defs.Contains(site.Block) && before) return false;
-        var seen = new HashSet<Block>();
-        var work = new Stack<Block>();
+        var seen = new HashSet<FBlock>();
+        var work = new Stack<FBlock>();
         foreach (var s in Succs(site.Block)) work.Push(s);
         while (work.Count > 0)
         {
@@ -1851,14 +1842,14 @@ internal sealed class BodyFlow
         return false;
     }
 
-    static IEnumerable<Block> Succs(Block b) => b.Succs.Concat(Ownership.ExceptionSuccs(b));
+    static IEnumerable<FBlock> Succs(FBlock b) => b.Succs.Concat(Ownership.ExceptionSuccs(b));
 
-    bool Reaches(Block from, Block to)
+    bool Reaches(FBlock from, FBlock to)
     {
         if (!_reach.TryGetValue(from, out var set))
         {
             set = [];
-            var work = new Stack<Block>();
+            var work = new Stack<FBlock>();
             foreach (var s in Succs(from)) work.Push(s);
             while (work.Count > 0) { var b = work.Pop(); if (set.Add(b)) foreach (var s in Succs(b)) work.Push(s); }
             _reach[from] = set;
@@ -1869,7 +1860,7 @@ internal sealed class BodyFlow
     // ---------------------------------------------------------------------------------------------- takes
 
     /// <summary>The body's takes (FlowLocal's, once per body): each slot load with its overwrite.</summary>
-    internal static void FindTakes(OwnerFacts F, Body body, Dictionary<Node, Node> takes, List<int> takeKeys)
+    internal static void FindTakes(OwnerFacts F, FBody body, Dictionary<FNode, FNode> takes, List<int> takeKeys)
     {
         foreach (var b in body.Blocks)
             foreach (var l in b.Code)
@@ -1879,36 +1870,36 @@ internal sealed class BodyFlow
             }
     }
 
-    int LoadKey(Node l) => LoadKey(F, l);
-    static int LoadKey(OwnerFacts F, Node l) => l.Op == Opc.LdElem ? F.ElemKey(((ArrayType)l.A[0].Type!).ElementType) : F.FieldKey((FieldDesc)l.X!);
+    int LoadKey(FNode l) => LoadKey(F, l);
+    static int LoadKey(OwnerFacts F, FNode l) => l.Op == Opc.LdElem ? F.ElemKey(((ArrayType)l.A[0].Type!).ElementType) : F.FieldKey((FieldDesc)l.X!);
 
     /// <summary>A counted load of a slot: a static (no literal, no RVA data), a field of an object, an element of a reference array.</summary>
-    static bool IsSlotLoad(Node n) => n.Kind == VK.Ref && n.Op switch
+    static bool IsSlotLoad(FNode n) => n.Kind == VK.Ref && n.Op switch
     {
         Opc.LdSFld => n.X is FieldDesc f && !f.IsLiteral && !f.HasRva,
-        Opc.LdFld => n.A.Length == 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc,
-        Opc.LdElem => n.A.Length == 2 && n.A[0].Type is ArrayType,
+        Opc.LdFld => n.ArgCount == 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc,
+        Opc.LdElem => n.ArgCount == 2 && n.A[0].Type is ArrayType,
         _ => false,
     };
 
     /// <summary>The store writes the slot the load read: the same static, the same field of the same container value, the
     /// same element (array value and index value).</summary>
-    static bool SameSlot(Node load, Node store) => load.Op switch
+    static bool SameSlot(FNode load, FNode store) => load.Op switch
     {
-        Opc.LdSFld => store.Op == Opc.StSFld && store.X == load.X && store.A.Length == 1,
-        Opc.LdFld => store.Op == Opc.StFld && store.X == load.X && store.A.Length == 2 && store.A[0] == load.A[0],
-        Opc.LdElem => store.Op == Opc.StElem && store.A.Length == 3 && store.A[0] == load.A[0] && SameValue(store.A[1], load.A[1]) && store.A[2].Kind == VK.Ref,
+        Opc.LdSFld => store.Op == Opc.StSFld && store.X == load.X && store.ArgCount == 1,
+        Opc.LdFld => store.Op == Opc.StFld && store.X == load.X && store.ArgCount == 2 && store.A[0] == load.A[0],
+        Opc.LdElem => store.Op == Opc.StElem && store.ArgCount == 3 && store.A[0] == load.A[0] && SameValue(store.A[1], load.A[1]) && store.A[2].Kind == VK.Ref,
         _ => false,
     };
 
     /// <summary>Two index values are equal: the same node, equal constants, or a field read that gives what the last store of
     /// that field of the same object in its block put there (`_items[--_size]` then `_items[_size] = null`).</summary>
-    static bool SameValue(Node a, Node b) =>
+    static bool SameValue(FNode a, FNode b) =>
         a == b || a.Op == Opc.Const && b.Op == Opc.Const && a.Kind == b.Kind && a.I == b.I || Forwarded(b) == a || Forwarded(a) == b;
 
-    static Node? Forwarded(Node b)
+    static FNode? Forwarded(FNode b)
     {
-        if (b.Op != Opc.LdFld || b.Kind == VK.Ref || b.Kind == VK.Struct || b.Volatile || b.A.Length != 1 || b.Block == null) return null;
+        if (b.Op != Opc.LdFld || b.Kind == VK.Ref || b.Kind == VK.Struct || b.Volatile || b.ArgCount != 1 || b.Block.IsNull) return null;
         var code = b.Block.Code;
         for (int k = code.IndexOf(b) - 1; k >= 0; k--)
         {
@@ -1921,7 +1912,7 @@ internal sealed class BodyFlow
 
     /// <summary>The value stored is null: a null, or a variable's read whose last write before it in the window is an InitObj
     /// of the variable's address (`default(T)` of a reference T).</summary>
-    static bool KnownNull(Node v, List<Node> before)
+    static bool KnownNull(FNode v, List<FNode> before)
     {
         if (v.Op == Opc.LdNull || v.Op == Opc.Const && v.Kind == VK.Ref && v.I == 0) return true;
         if (v.Op != Opc.VarLd) return false;
@@ -1936,7 +1927,7 @@ internal sealed class BodyFlow
 
     /// <summary>The operations after the load in program order along its straight line: the rest of its block, then, while the
     /// block ends in an unconditional branch to a block it alone enters (same try region, no phi), that block.</summary>
-    static IEnumerable<Node> After(Node load)
+    static IEnumerable<FNode> After(FNode load)
     {
         var b = load.Block;
         int k = b.Code.IndexOf(load) + 1;
@@ -1951,7 +1942,7 @@ internal sealed class BodyFlow
     }
 
     /// <summary>The operation may read the slot's key (a load or an address of the same static, field, or a reference element).</summary>
-    static bool ReadsKey(Node load, Node n) => load.Op switch
+    static bool ReadsKey(FNode load, FNode n) => load.Op switch
     {
         Opc.LdSFld => n.Op is Opc.LdSFld or Opc.LdSFldA && n.X == load.X,
         Opc.LdFld => n.Op is Opc.LdFld or Opc.LdFldA && n.X == load.X,
@@ -1961,25 +1952,25 @@ internal sealed class BodyFlow
 
     /// <summary>The operation may write the slot's key directly (a store of the same static or field, any reference element
     /// store for an element key, any store through an address).</summary>
-    static bool WritesKey(Node load, Node n) => n.Op switch
+    static bool WritesKey(FNode load, FNode n) => n.Op switch
     {
         Opc.StSFld => load.Op == Opc.LdSFld && n.X == load.X,
         Opc.StFld => load.Op == Opc.LdFld && n.X == load.X,
-        Opc.StElem => load.Op == Opc.LdElem && n.A.Length == 3 && n.A[2].Kind is VK.Ref or VK.Struct,
-        Opc.InitObj => n.A.Length == 0 || n.A[0].Op != Opc.LocA,
+        Opc.StElem => load.Op == Opc.LdElem && n.ArgCount == 3 && n.A[2].Kind is VK.Ref or VK.Struct,
+        Opc.InitObj => n.ArgCount == 0 || n.A[0].Op != Opc.LocA,
         Opc.StInd or Opc.CpBlk or Opc.InitBlk => true,
         _ => false,
     };
 
     /// <summary>The operation cannot raise an exception and runs no code of the program's.</summary>
-    static bool CannotThrow(Node n) => n.Op switch
+    static bool CannotThrow(FNode n) => n.Op switch
     {
         Opc.Const or Opc.Arg or Opc.Phi or Opc.Select or Opc.Cmp or Opc.Un or Opc.LdNull or Opc.LdStr or Opc.LdToken or Opc.VarLd
             or Opc.LocA or Opc.SizeOf or Opc.Retain or Opc.LdFtn or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Unreachable => true,
-        Opc.InitObj => n.A.Length == 1 && n.A[0].Op == Opc.LocA,
+        Opc.InitObj => n.ArgCount == 1 && n.A[0].Op == Opc.LocA,
         Opc.Bin => !(n.Ovf || (BinOp)n.Sub is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && n.Kind is VK.I32 or VK.I64),
         Opc.Conv => !n.Ovf,
-        Opc.VarSt => n.A.Length > 0 && n.A[0].Kind != VK.Ref,
+        Opc.VarSt => n.ArgCount > 0 && n.A[0].Kind != VK.Ref,
         _ => false,
     };
 
@@ -1988,13 +1979,13 @@ internal sealed class BodyFlow
     /// made in this body, or a read of a field of an object already dereferenced), none reads or writes the slot's key, the
     /// loaded value is not counted or released there, and the overwrite cannot throw (an element overwrite stores null).
     /// Null: no take.</summary>
-    static Node? Window(OwnerFacts F, Node load)
+    static FNode? Window(OwnerFacts F, FNode load)
     {
-        var before = new List<Node>();
-        var deref = new HashSet<Node>();
+        var before = new List<FNode>();
+        var deref = new HashSet<FNode>();
         foreach (var n in load.Block.Code)
         {
-            if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && n.A.Length > 0) deref.Add(n.A[0]);
+            if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && n.ArgCount > 0) deref.Add(n.A[0]);
             if (n == load) break;
         }
         foreach (var n in After(load))
@@ -2011,29 +2002,29 @@ internal sealed class BodyFlow
         return null;
     }
 
-    static bool WindowOp(OwnerFacts F, Node load, Node n, HashSet<Node> deref)
+    static bool WindowOp(OwnerFacts F, FNode load, FNode n, HashSet<FNode> deref)
     {
-        if (n.Op is Opc.Retain or Opc.Release) return n.Op == Opc.Retain && !(n.A.Length > 0 && n.A[0] == load);
+        if (n.Op is Opc.Retain or Opc.Release) return n.Op == Opc.Retain && !(n.ArgCount > 0 && n.A[0] == load);
         if (ReadsKey(load, n) || WritesKey(load, n)) return false;
-        if (CannotThrow(n) && Array.IndexOf(n.A, load) < 0) return true;
+        if (CannotThrow(n) && n.A.IndexOf(load) < 0) return true;
         // (a store of the load into an object made here, at a field that is not the slot's key)
-        if (n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == load && n.A[0].Op == Opc.NewObj && n.X is FieldDesc f && !f.IsStatic && !F.KeysMayAlias(F.FieldKey(f), LoadKey(F, load))) return true;
+        if (n.Op == Opc.StFld && n.ArgCount == 2 && n.A[1] == load && n.A[0].Op == Opc.NewObj && n.X is FieldDesc f && !f.IsStatic && !F.KeysMayAlias(F.FieldKey(f), LoadKey(F, load))) return true;
         // (a field read of the loaded value: its null check fails only when the take moved no object)
-        if (n.Op == Opc.LdFld && n.A.Length == 1 && n.A[0] == load && n.Kind != VK.Struct) { deref.Add(load); return true; }
+        if (n.Op == Opc.LdFld && n.ArgCount == 1 && n.A[0] == load && n.Kind != VK.Struct) { deref.Add(load); return true; }
         // (a number read from a field of an object already dereferenced: no check can fail, no count is taken)
-        if (n.Op == Opc.LdFld && n.Kind is not (VK.Ref or VK.Struct) && n.A.Length == 1 && n.A[0] != load && (deref.Contains(n.A[0]) || n.A[0].Op == Opc.NewObj)) return true;
+        if (n.Op == Opc.LdFld && n.Kind is not (VK.Ref or VK.Struct) && n.ArgCount == 1 && n.A[0] != load && (deref.Contains(n.A[0]) || n.A[0].Op == Opc.NewObj)) return true;
         return false;
     }
 
-    internal Node? TakeOverwrite(Node load) => _takes.GetValueOrDefault(load);
+    internal FNode? TakeOverwrite(FNode load) => _takes.GetOrNull(load);
 
     /// <summary>The node is one of this body's (the flow saw it).</summary>
-    internal bool Holds(Node n) => n.Id < _byId.Length && _byId[n.Id] == n;
+    internal bool Holds(FNode n) => n.Id < _byId.Length && _byId[n.Id] == n;
 
     /// <summary>A node's index in its block's code (-1 for a phi); a node the flow did not see (made later): searched.</summary>
-    int Pos(Node n) => n.Id < _pos.Length && _byId[n.Id] == n ? _pos[n.Id] : n.Block.Code.IndexOf(n);
+    int Pos(FNode n) => n.Id < _pos.Length && _byId[n.Id] == n ? _pos[n.Id] : n.Block.Code.IndexOf(n);
 
-    internal IEnumerable<(Node Call, SlotRef Slot)> CallTakes(Node load)
+    internal IEnumerable<(FNode Call, SlotRef Slot)> CallTakes(FNode load)
     {
         if (load.Op is not (Opc.LdFld or Opc.LdSFld) || load.Kind != VK.Ref) yield break;
         var b = load.Block;
@@ -2042,15 +2033,15 @@ internal sealed class BodyFlow
         int key = LoadKey(load);
         var mine = load.Op == Opc.LdSFld ? new AccessPath(PathRoot.Static, key, []) : load.A[0].Kind == VK.Ref ? Base(load.A[0]) : AddrPath(load.A[0]);
         if (mine == null) yield break;
-        var deref = new HashSet<Node>();
-        for (int j = 0; j <= i; j++) if (b.Code[j].Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && b.Code[j].A.Length > 0) deref.Add(b.Code[j].A[0]);
+        var deref = new HashSet<FNode>();
+        for (int j = 0; j <= i; j++) if (b.Code[j].Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && b.Code[j].ArgCount > 0) deref.Add(b.Code[j].A[0]);
         for (int j = i + 1; j < b.Code.Count; j++)
         {
             var s = b.Code[j];
             if (s.Op == Opc.Call && (CallKind)s.Sub == CallKind.Direct && s.X is MethodDesc m && F.Solved(m) is { } mo)
             {
                 foreach (var t in mo.Takes)
-                    if (t.Key == key && t.Container.Substitute(x => x < s.A.Length && s.A[x].Kind == VK.Ref ? Base(s.A[x]) : null).Equals(mine))
+                    if (t.Key == key && t.Container.Substitute(x => x < s.ArgCount && s.A[x].Kind == VK.Ref ? Base(s.A[x]) : null).Equals(mine))
                         yield return (s, new SlotRef(mine, key));
                 yield break;
             }
@@ -2060,12 +2051,12 @@ internal sealed class BodyFlow
 
     // ---------------------------------------------------------------------------------------------- queries
 
-    internal Prov ProvOf(Node v) => v.Id < _prov.Length && _done[v.Id] && Tracked(v) ? _prov[v.Id] : Prov.Top;
-    internal AccessPath? PathOf(Node v) => v.Id < _path.Length && _done[v.Id] ? _path[v.Id] : null;
+    internal Prov ProvOf(FNode v) => v.Id < _prov.Length && _done[v.Id] && Tracked(v) ? _prov[v.Id] : Prov.Top;
+    internal AccessPath? PathOf(FNode v) => v.Id < _path.Length && _done[v.Id] ? _path[v.Id] : null;
 
     Prov[]? ParamProv => F.Solved(M)?.ParamProv;
 
-    internal bool DetachedAt(Node v, Node use)
+    internal bool DetachedAt(FNode v, FNode use)
     {
         if (v.Id >= _prov.Length || !_done[v.Id] || !Tracked(v)) return false;
         if (!F.Resolve(_prov[v.Id], ParamProv).IsDetached) return false;
@@ -2078,18 +2069,18 @@ internal sealed class BodyFlow
         return true;
     }
 
-    Node? RootNode(PathRoot r, int index) => r switch
+    FNode? RootNode(PathRoot r, int index) => r switch
     {
         PathRoot.Val => index < _byId.Length ? _byId[index] : null,
-        PathRoot.Arg => B.Args.FirstOrDefault(a => a != null && a.I == index),
-        PathRoot.Var => _varStores.TryGetValue(index, out var l) ? l.FirstOrDefault(Tracked) : null,
+        PathRoot.Arg => B.Args.FirstOrNull(a => !a.IsNull && a.I == index),
+        PathRoot.Var => _varStores.TryGetValue(index, out var l) ? l.FirstOrNull(Tracked) : null,
         _ => null,
     };
 
     internal bool SameClass(PathRoot ra, int ia, PathRoot rb, int ib)
     {
         var a = RootNode(ra, ia); var b = RootNode(rb, ib);
-        return a != null && b != null && ClassOf(a) == ClassOf(b);
+        return a is { } x && b is { } y && ClassOf(x) == ClassOf(y);
     }
 
     /// <summary>A root's provenance with what the body stores it under: its resolved Prov, the keys of its class's stores,
@@ -2098,7 +2089,7 @@ internal sealed class BodyFlow
     {
         if (r == PathRoot.Var && _addressedVars.Contains(index)) return Prov.Top;
         Prov p;
-        Node? n;
+        FNode? n;
         if (r == PathRoot.Var)
         {
             p = Prov.Detached; n = null;
@@ -2106,9 +2097,9 @@ internal sealed class BodyFlow
             return p;
         }
         n = RootNode(r, index);
-        if (n == null) return r == PathRoot.Arg && ParamProv is { } pp && index < pp.Length ? pp[index] : Prov.Top;
-        p = F.Resolve(ProvOf(n), ParamProv);
-        if (_events.TryGetValue(ClassOf(n), out var evs))
+        if (n is not { } rn) return r == PathRoot.Arg && ParamProv is { } pp && index < pp.Length ? pp[index] : Prov.Top;
+        p = F.Resolve(ProvOf(rn), ParamProv);
+        if (_events.TryGetValue(ClassOf(rn), out var evs))
             foreach (var (_, keys, unknown) in evs) p = p.Join(new Prov(keys, 0, unknown), S.Pool);
         return p;
     }
@@ -2117,7 +2108,7 @@ internal sealed class BodyFlow
 
     /// <summary>A returned value is fresh and its slots hold only fresh or frozen values (5.7's IsFreshResult): an array or a box
     /// made here, or the result of a direct call whose result is isolated, that nothing in this body stores into or passes on.</summary>
-    bool Isolated(Node r)
+    bool Isolated(FNode r)
     {
         if (r.Op == Opc.LdNull) return true;
         bool fresh = r.Op is Opc.NewArr or Opc.Box
@@ -2220,7 +2211,7 @@ internal sealed class BodyFlow
         // the stored parameters: a parameter's class with a store event
         foreach (var a in B.Args)
         {
-            if (a == null || a.I is < 0 or >= 32 || a.I >= np || !Tracked(a)) continue;
+            if (a.IsNull || a.I is < 0 or >= 32 || a.I >= np || !Tracked(a)) continue;
             int i = (int)a.I;
             if (!_events.TryGetValue(ClassOf(a), out var evs)) continue;
             mo.StoredParams |= 1u << i;
@@ -2278,35 +2269,35 @@ internal sealed class FlowLocal
 {
     internal readonly OwnerFacts F;
     public readonly MethodDesc M;
-    public readonly Body B;
+    public readonly FBody B;
     /// <summary>The body is the one the solve holds (the type sets' per-site facts are its node ids').</summary>
     public readonly bool Held;
     public readonly int N;
-    public readonly Node?[] ById;
+    public readonly FNode?[] ById;
     public readonly int[] Pos;
     public readonly AccessPath?[] Own;
     public readonly MethodDesc[]?[] Targets;
     public readonly bool[] TargetsDone;
-    public readonly Dictionary<int, List<Node>> VarStores = new();
+    public readonly Dictionary<int, List<FNode>> VarStores = new();
     public readonly HashSet<int> AddressedVars = new();
-    public readonly Dictionary<Node, Node> Takes = new();
+    public readonly Dictionary<FNode, FNode> Takes = new();
     public readonly List<int> TakeKeys = [];
-    public readonly List<Node> Rets = [];
-    public readonly Dictionary<Block, HashSet<Block>> Reach = new();
+    public readonly List<FNode> Rets = [];
+    public readonly Dictionary<FBlock, HashSet<FBlock>> Reach = new();
     /// <summary>Per node: the keys a by-ref parameter or a direct call's by-ref result names (the type sets' answer, interned), filled on
     /// first use.</summary>
     public readonly Dictionary<int, (IdSet Keys, bool Frame)?> AddrKeys = new();
 
     /// <summary>The local part;<paramref name="takes"/> false: all but the takes (they intern keys, in the solution's tables, which are
     /// not thread-safe), which <see cref="FindTakes"/> adds after: the part that reads the body alone is made on all cores.</summary>
-    public FlowLocal(OwnerFacts f, MethodDesc m, Body body, bool held, bool takes = true)
+    public FlowLocal(OwnerFacts f, MethodDesc m, FBody body, bool held, bool takes = true)
     {
         F = f; M = m; B = body; Held = held;
         _version = body.Version; _values = body.ValueCount; _blocks = body.Blocks.Count;
         int n = body.ValueCount;
         foreach (var b in body.Blocks) { foreach (var x in b.Phis) n = Math.Max(n, x.Id + 1); foreach (var x in b.Code) n = Math.Max(n, x.Id + 1); }
         N = n;
-        ById = new Node?[n]; Pos = new int[n]; Own = new AccessPath?[n]; Targets = new MethodDesc[]?[n]; TargetsDone = new bool[n];
+        ById = new FNode?[n]; Pos = new int[n]; Own = new AccessPath?[n]; Targets = new MethodDesc[]?[n]; TargetsDone = new bool[n];
         foreach (var b in body.Blocks)
         {
             foreach (var x in b.Phis) { ById[x.Id] = x; Pos[x.Id] = -1; }
@@ -2314,9 +2305,9 @@ internal sealed class FlowLocal
             {
                 var x = b.Code[i];
                 ById[x.Id] = x; Pos[x.Id] = i;
-                if (x.Op == Opc.VarSt && x.A.Length > 0) { if (!VarStores.TryGetValue((int)x.I, out var l)) VarStores[(int)x.I] = l = []; l.Add(x.A[0]); }
+                if (x.Op == Opc.VarSt && x.ArgCount > 0) { if (!VarStores.TryGetValue((int)x.I, out var l)) VarStores[(int)x.I] = l = []; l.Add(x.A[0]); }
                 else if (x.Op == Opc.LocA) AddressedVars.Add((int)x.I);
-                else if (x.Op == Opc.Ret && x.A.Length > 0 && BodyFlow.Tracked(x.A[0])) Rets.Add(x.A[0]);
+                else if (x.Op == Opc.Ret && x.ArgCount > 0 && BodyFlow.Tracked(x.A[0])) Rets.Add(x.A[0]);
             }
         }
         if (takes) FindTakes();

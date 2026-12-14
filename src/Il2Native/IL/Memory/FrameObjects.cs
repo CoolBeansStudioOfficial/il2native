@@ -20,12 +20,12 @@ public static class FrameObjects
     /// <summary>Frame objects found (all plans of the process), for IL2NATIVE_PLAN_STATS.</summary>
     public static int Found;
 
-    public static List<Node> Find(PlanContext ctx)
+    public static List<FNode> Find(PlanContext ctx)
     {
-        var r = new List<Node>();
+        var r = new List<FNode>();
         if (!HasFrameRuntime(ctx.Method.Context)) return r;
         var body = ctx.Body;
-        Dictionary<Node, bool>? ok = null;
+        Dictionary<FNode, bool>? ok = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
                 if (n.Op == Opc.NewObj && n.I == 0 && n.Kind == VK.Ref && n.X is MethodDesc ctor && Candidate(ctx.Solution, ctor))
@@ -35,7 +35,7 @@ public static class FrameObjects
         {
             foreach (var p in b.Phis) foreach (var a in p.A) if (ok.ContainsKey(a)) ok[a] = false;
             foreach (var n in b.Code)
-                for (int j = 0; j < n.A.Length; j++)
+                for (int j = 0; j < n.ArgCount; j++)
                 {
                     var o = n.A[j];
                     if (!ok.ContainsKey(o)) continue;

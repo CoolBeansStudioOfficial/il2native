@@ -1,3 +1,4 @@
+using Il2Native.IL.Ir;
 using Il2Native.IL.Lower;
 using Il2Native.IL.Memory;
 using Il2Native.IL.Types;
@@ -228,8 +229,8 @@ static class SolverChecks
             // cannot place (a span's element, Slot(A)): the virtual call on what it read targets C.F
             var sol = Solved(dir, "typesets_span", SpanRead);
             var read = sol.Methods.Items.First(m => m.GetName() == "Read" && m.OwningType.ToString()!.EndsWith("P"));
-            var call = sol.BodyOf(read)?.Blocks.SelectMany(b => b.Code).FirstOrDefault(n => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is Internal.TypeSystem.MethodDesc f && f.GetName() == "F");
-            var targets = call == null ? null : sol.CallTargetsOf(read, call.Id);
+            var call = sol.FlatBody(read)?.Blocks.SelectMany(b => b.Code).FirstOrNull(n => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is Internal.TypeSystem.MethodDesc f && f.GetName() == "F");
+            var targets = call is not { } cn ? null : sol.CallTargetsOf(read, cn.Id);
             c.True("type sets: an element store reaches a read through a span (the call's targets: " + (targets == null ? "unsolved" : string.Join(", ", targets)) + ")",
                 sol.TypeSetsSolved && call != null && (targets == null || targets.Any(t => t.OwningType.ToString()!.EndsWith("C"))));
         }
@@ -255,8 +256,8 @@ static class SolverChecks
             List<string>? ReadOf(string method, string field)
             {
                 var m = sol.Methods.Items.First(x => x.GetName() == method && x.OwningType.ToString()!.EndsWith("P"));
-                var ld = sol.BodyOf(m)?.Blocks.SelectMany(b => b.Code).FirstOrDefault(n => n.Op == Il2Native.IL.Ir.Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc f && f.GetName() == field);
-                return ld == null ? ["(no load)"] : sol.ExactTypes(m, ld)?.Select(t => t.ToString()!).ToList();
+                var ld = sol.FlatBody(m)?.Blocks.SelectMany(b => b.Code).FirstOrNull(n => n.Op == Il2Native.IL.Ir.Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc f && f.GetName() == field);
+                return ld is not { } l ? ["(no load)"] : sol.ExactTypes(m, l)?.Select(t => t.ToString()!).ToList();
             }
             string Show(List<string>? l) => l == null ? "unknown" : "{" + string.Join(", ", l) + "}";
             var f = ReadOf("ReadF", "F"); var g = ReadOf("ReadG", "G");
@@ -272,8 +273,8 @@ static class SolverChecks
             List<string>? ReadOf(string method, string field)
             {
                 var m = sol.Methods.Items.First(x => x.GetName() == method && x.OwningType.ToString()!.EndsWith("P"));
-                var ld = sol.BodyOf(m)?.Blocks.SelectMany(b => b.Code).FirstOrDefault(n => n.Op == Il2Native.IL.Ir.Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc f && f.GetName() == field);
-                return ld == null ? ["(no load)"] : sol.ExactTypes(m, ld)?.Select(t => t.ToString()!).ToList();
+                var ld = sol.FlatBody(m)?.Blocks.SelectMany(b => b.Code).FirstOrNull(n => n.Op == Il2Native.IL.Ir.Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc f && f.GetName() == field);
+                return ld is not { } l ? ["(no load)"] : sol.ExactTypes(m, l)?.Select(t => t.ToString()!).ToList();
             }
             string Show(List<string>? l) => l == null ? "unknown" : "{" + string.Join(", ", l) + "}";
             bool Has(List<string>? l, string t) => l == null || l.Any(x => x.EndsWith("]" + t));
@@ -295,13 +296,13 @@ static class SolverChecks
             // (Borrows.CallEffects; IL2NATIVE_NO_EMPTY_TARGETS=1: Wild, and b.S flips)
             var sol = Solved(dir, "borrows_null_receiver", NullReceiver);
             var fm = sol.Methods.Items.First(m => m.GetName() == "F" && m.OwningType.ToString()!.EndsWith("P"));
-            var body = sol.BodyOf(fm);
+            var body = sol.FlatBody(fm)?.Thaw();
             string kind = "no body";
             if (body != null)
             {
                 var facts = Borrows.Analyze(new PlanContext(fm, body, sol, Variant.Entry), Il2Native.IL.Ir.Ownership.Run(body));
-                var ld = body.Blocks.SelectMany(b => b.Code).FirstOrDefault(n => n.Op == Il2Native.IL.Ir.Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc f && f.GetName() == "S");
-                kind = ld == null ? "no load" : facts.Own[ld].Kind.ToString();
+                var ld = body.Blocks.SelectMany(b => b.Code).FirstOrNull(n => n.Op == Il2Native.IL.Ir.Opc.LdFld && n.X is Internal.TypeSystem.FieldDesc f && f.GetName() == "S");
+                kind = ld is not { } l ? "no load" : facts.Own[l].Kind.ToString();
             }
             c.Eq("borrows: a load held across a call on a receiver that can only be null", kind, "Guaranteed");
         }

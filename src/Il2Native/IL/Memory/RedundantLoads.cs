@@ -34,7 +34,7 @@ public static class RedundantLoads
     public static int Total; static int s_taken;
     static readonly int s_limit = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_REDUNDANT_LOADS_LIMIT"), out var lim) ? lim : -1;
 
-    readonly record struct LKey(Opc Op, object X, Node? Base);
+    readonly record struct LKey(Opc Op, object X, FNode? Base);
 
     public static int Run(PlanContext ctx, MethodPlan plan)
     {
@@ -47,10 +47,10 @@ public static class RedundantLoads
         // (the intrinsics of the methods inlined into the body too: their summaries are not this method's)
         foreach (var c in Inline.InlinedInto(plan)) if (sol.Summary(c) is { } cs) intrinsics.UnionWith(cs.Intrinsics);
         var order = ReversePostOrder(body);
-        var rank = new Dictionary<Block, int>();
+        var rank = new Dictionary<FBlock, int>();
         for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
-        var outs = new Dictionary<Block, Dictionary<LKey, Node>>();
-        var repl = new Dictionary<Node, Node>();
+        var outs = new Dictionary<FBlock, Dictionary<LKey, FNode>>();
+        var repl = new Dictionary<FNode, FNode>();
         var aliasOf = new Dictionary<MemKey, AliasSet>();
         AliasSet Alias(MemKey k) => aliasOf.TryGetValue(k, out var a) ? a : aliasOf[k] = pb.Aliases([k]);
         MemKey KeyOf(LKey k) => k.Op == Opc.LdSFld ? MemKey.Static((FieldDesc)k.X) : MemKey.Field((FieldDesc)k.X);
@@ -62,7 +62,7 @@ public static class RedundantLoads
 
         foreach (var b in order)
         {
-            Dictionary<LKey, Node> avail;
+            Dictionary<LKey, FNode> avail;
             if (b == order[0] || b.Preds.Count == 0) avail = [];
             else
             {
@@ -71,7 +71,7 @@ public static class RedundantLoads
                 foreach (var p in b.Preds)
                 {
                     if (!outs.TryGetValue(p, out var po) || p.Region != b.Region || !rank.TryGetValue(p, out int rp) || rp >= rank[b]) { none = true; break; }
-                    if (first) { avail = new Dictionary<LKey, Node>(po); first = false; }
+                    if (first) { avail = new Dictionary<LKey, FNode>(po); first = false; }
                     else foreach (var k in avail.Keys.ToList()) if (!po.TryGetValue(k, out var v) || v != avail[k]) avail.Remove(k);
                 }
                 if (none) avail = [];
@@ -84,7 +84,7 @@ public static class RedundantLoads
             for (int i = 0; i < b.Code.Count; i++)
             {
                 var n = b.Code[i];
-                for (int j = 0; j < n.A.Length; j++) while (repl.TryGetValue(n.A[j], out var r)) n.A[j] = r;
+                for (int j = 0; j < n.ArgCount; j++) while (repl.TryGetValue(n.A[j], out var r)) n.A.Set(j, r);
                 // (what the node may start: a static constructor)
                 if (n.Op is Opc.LdSFld or Opc.LdSFldA or Opc.StSFld or Opc.Call or Opc.NewObj)
                     KillSet(pb.CctorEffects(ctx.Method, n));
@@ -97,7 +97,7 @@ public static class RedundantLoads
                         // (a load the plan put in, a keeper's reload (Plan.InsertReloads): the plan made again after this pass takes
                         // it out and puts in a new one, so a load that stood for it would name a node no block holds (f981))
                         && !Plan.IsInserted(n)
-                        && (n.Op == Opc.LdSFld ? f.IsStatic && !IsRuntimeState(f) : !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref):
+                        && (n.Op == Opc.LdSFld ? f.IsStatic && !IsRuntimeState(f) : !f.IsStatic && n.ArgCount > 0 && n.A[0].Kind == VK.Ref):
                     {
                         var key = new LKey(n.Op, f, n.Op == Opc.LdFld ? n.A[0] : null);
                         if (avail.TryGetValue(key, out var earlier) && earlier.Kind == n.Kind && (s_limit < 0 || System.Threading.Interlocked.Increment(ref s_taken) <= s_limit))
@@ -116,10 +116,10 @@ public static class RedundantLoads
                     case Opc.StFld when n.X is FieldDesc sf: Kill(MemKey.Field(sf)); break;
                     case Opc.StSFld when n.X is FieldDesc ss: Kill(MemKey.Static(ss)); break;
                     case Opc.StElem:
-                        Kill(n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A.Length > 2 && n.A[2].Type is { } et ? et : ctx.Method.Context.GetWellKnownType(WellKnownType.Object)));
+                        Kill(n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.ArgCount > 2 && n.A[2].Type is { } et ? et : ctx.Method.Context.GetWellKnownType(WellKnownType.Object)));
                         break;
                     case Opc.Call or Opc.NewObj or Opc.CallI:
-                        if (n.Op == Opc.Call && n.X is MethodDesc bm && IntrinsicSignatures.IsRawBlockWrite(bm) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
+                        if (n.Op == Opc.Call && n.X is MethodDesc bm && IntrinsicSignatures.IsRawBlockWrite(bm) && n.ArgCount > 0 && MethodSummary.WritesNoReferences(n.A[0]))
                         { foreach (var pk in MethodSummary.WrittenKeys(n.A[0])) Kill(pk); break; }
                         if (n.Op == Opc.Call && n.X is MethodDesc cm && (intrinsics.Contains(cm) || IntrinsicSignatures.Known(cm))) { KillAll(); break; }
                         KillSet(pb.CallEffects(n, true, ctx.Method));
@@ -137,8 +137,8 @@ public static class RedundantLoads
         Inline.Rewired(body, repl);
         foreach (var b in body.Blocks)
         {
-            foreach (var n in b.Phis) for (int j = 0; j < n.A.Length; j++) while (repl.TryGetValue(n.A[j], out var r)) n.A[j] = r;
-            foreach (var n in b.Code) for (int j = 0; j < n.A.Length; j++) while (repl.TryGetValue(n.A[j], out var r)) n.A[j] = r;
+            foreach (var n in b.Phis) for (int j = 0; j < n.ArgCount; j++) while (repl.TryGetValue(n.A[j], out var r)) n.A.Set(j, r);
+            foreach (var n in b.Code) for (int j = 0; j < n.ArgCount; j++) while (repl.TryGetValue(n.A[j], out var r)) n.A.Set(j, r);
         }
         System.Threading.Interlocked.Add(ref Total, removed);
         return removed;
@@ -155,11 +155,11 @@ public static class RedundantLoads
         return t.GetName() == "Rt" && t.GetNamespace() == "Il2Native.Runtime";
     }
 
-    static List<Block> ReversePostOrder(Body body)
+    static List<FBlock> ReversePostOrder(FBody body)
     {
-        var seen = new HashSet<Block>();
-        var post = new List<Block>();
-        var stack = new Stack<(Block b, int i)>();
+        var seen = new HashSet<FBlock>();
+        var post = new List<FBlock>();
+        var stack = new Stack<(FBlock b, int i)>();
         var entry = body.Blocks[0];
         seen.Add(entry);
         stack.Push((entry, 0));

@@ -51,6 +51,13 @@ static class ImporterChecks
             return FlatToNodes.Take(Importer.Import(md, EcmaMethodIL.Create(md)));
         }
         IEnumerable<Node> All(Body b) => b.Blocks.SelectMany(x => x.Phis.Concat(x.Code));
+        // (the plan's form: Ownership.Run reads and edits the flat body)
+        FBody ImportFlat(string name)
+        {
+            var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);
+            return Importer.Import(md, EcmaMethodIL.Create(md));
+        }
+        IEnumerable<FNode> AllF(FBody b) => b.Blocks.SelectMany(x => x.Phis.Concat(x.Code));
 
         c.Section("importer: SSA");
         var loop = Import("Loop");
@@ -80,16 +87,16 @@ static class ImporterChecks
         c.True("int32 + int64 is widened first (conv.i8), the add is 64-bit", All(wide).Any(n => n.Op == Opc.Conv && n.Kind == VK.I64) && All(wide).Any(n => n.Op == Opc.Bin && n.Kind == VK.I64));
 
         c.Section("ownership: naive counting");
-        var cat = Import("Concat");
+        var cat = ImportFlat("Concat");
         Ownership.Run(cat);
-        c.True("an argument is counted on entry and released after its last use", All(cat).Count(n => n.Op == Opc.Retain) == 1 && All(cat).Count(n => n.Op == Opc.Release && n.A[0].Op == Opc.Arg) == 1);
-        c.True("the call's result is returned with its count (a move)", All(cat).Any(n => n.Op == Opc.Ret && (n.Moves & 1) != 0));
-        var fld = Import("Field");
+        c.True("an argument is counted on entry and released after its last use", AllF(cat).Count(n => n.Op == Opc.Retain) == 1 && AllF(cat).Count(n => n.Op == Opc.Release && n.A[0].Op == Opc.Arg) == 1);
+        c.True("the call's result is returned with its count (a move)", AllF(cat).Any(n => n.Op == Opc.Ret && (n.Moves & 1) != 0));
+        var fld = ImportFlat("Field");
         Ownership.Run(fld);
-        c.True("a field's value returned: the load counts it, the return takes the count", All(fld).Any(n => n.Op == Opc.Ret && (n.Moves & 1) != 0));
-        var st = Import("Store");
+        c.True("a field's value returned: the load counts it, the return takes the count", AllF(fld).Any(n => n.Op == Opc.Ret && (n.Moves & 1) != 0));
+        var st = ImportFlat("Store");
         Ownership.Run(st);
-        c.True("a stored argument: its entry count moves into the field", All(st).Any(n => n.Op == Opc.StFld && (n.Moves & 2) != 0));
+        c.True("a stored argument: its entry count moves into the field", AllF(st).Any(n => n.Op == Opc.StFld && (n.Moves & 2) != 0));
 
         HugeMethods(c, lib);
     }
@@ -118,7 +125,7 @@ static class ImporterChecks
         {
             var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var body = FlatToNodes.Take(Importer.Import(md, EcmaMethodIL.Create(md)));
+            var body = Importer.Import(md, EcmaMethodIL.Create(md));
             IfConversion.Run(body);
             sw.Stop();
             int selects = 0;

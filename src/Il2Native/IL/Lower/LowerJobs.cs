@@ -98,8 +98,8 @@ namespace Il2Native.IL.Lower;
 //   queries                                                                              pure functions of the frozen solution
 //   facts merged (LowerMerge)              Facts.Merge (the method's summary)            3: every job's summary merged before the jobs; an inlined
 //                                                                                        callee's merge and direct callees in PlanMethod: Later
-//   the solver's units (_units, _taken)    Solver.Peek, Take (MethodDesc)                2: a job reads its own unit (Peek) and lowers its body (the
-//                                                                                        held object, JobBody); Take and the body's release at the join
+//   the solver's units (_units, _taken)    Solver.Peek, Take (MethodDesc)                2: a job reads its own unit (Peek) and plans a copy of its
+//                                                                                        frozen body (ImportedMethod.Flat); Take at the join
 //   the inliner's prototypes               Inline.ProtoOf (MethodDesc)                   1: MakeProtos before the jobs (callees first over the call
 //                                                                                        graph's components; none inlines a callee of its own
 //                                                                                        component), read only in the jobs
@@ -107,7 +107,7 @@ namespace Il2Native.IL.Lower;
 //                                                                                        equal by content
 //   the plan's memos in the solution      PlanMethod -> the solution (part five, below)   3 or the job's own: frozen in the freeze stage, or filled in
 //                                                                                        the job's layer (JobLayer); each row below
-//   the held bodies                        Solver's units (HeldBody, BodyOf)             3: a job lowers a copy (OwnerFacts.JobCopy); the held body
+//   the held bodies                        Solver's units (FlatBody)                     3: frozen; a job plans a copy (FBody.Thaw); the held body
 //                                                                                        stays as the solve saw it for every other job's reads (the
 //                                                                                        escape's empty-array statics and a held body's flow on a
 //                                                                                        miss of the frozen entries, the keepers' lend on a miss)
@@ -132,7 +132,7 @@ namespace Il2Native.IL.Lower;
 //   the shape index)                                                                                    (IndexKeys; answers made before let go);
 //                                                                                                       a job's keys in its own index, a job with
 //                                                                                                       keys of its own asks afresh
-//   owners' plan flow (PlanFlow, s_bodies) PlanContext    the job's body (a copy)            own        the job's own (a local part of its own;
+//   owners' plan flow (PlanFlow, PlanContext.Owners) the job's body (a copy)            own        the job's own (a local part of its own;
 //                                                                                                       the held body's query flow is never
 //                                                                                                       taken in a job)
 //   owners' HeldFlow (_askedFlows,         method         the held body (unchanged)          other      in a job made from the held body, the
@@ -633,8 +633,8 @@ public sealed partial class IlCompiler
         // (a job takes only its own unit: read here (Peek), released at the join (Solver.Take, and its body let go), so the solver's tables and
         // the held body another job's reads see do not change while the jobs run)
         var u = _solver?.Peek(m);
-        if (isVariant && u?.Body == null) u = ImportMethod(m);
-        if (!isVariant && u != null) { var solver = _solver!; Later(() => { solver.Take(m); u.Body = null; }); }
+        if (isVariant && u?.Flat == null) u = ImportMethod(m);
+        if (!isVariant && u != null) { var solver = _solver!; Later(() => solver.Take(m)); }
         // (a live method the load holds no unit of: one without IL (IReachHost.Import's NoIl: a runtime-implemented member, string's
         // constructors), whose function lowering makes all the same: its own import here, a function of the method and the frozen facts)
         if (u == null && _flow != null && _flow.IsLive(new Il2Native.IL.Reach.Dataflow.MethodNode(m))) u = ImportMethod(m);
@@ -695,20 +695,27 @@ public sealed partial class IlCompiler
                 Warn(DiagnosticIds.ThrowingBody, $"{m} is IL .NET refuses ({u.Throws}): it throws .NET's exception for it when called", m);
                 LoweringPos = lp;
             }
-            // (the held body stays as the solve saw it, for every other job's reads (HeldBody, the memos over another method's body): the
-            // job lowers a copy of it (OwnerFacts.JobCopy); a body let go is made again, the job's own. A variant's is a plain copy: not the held
-            // body's for the owners' flow (its entry is not the one the solve saw), as its own import was)
-            var body = u.Body is { } held ? isVariant ? Il2Native.IL.Ir.BodyCopy.Of(held) : Il2Native.IL.Memory.OwnerFacts.JobCopy(held) : u.JobBody()!;
+            // (the specialised body is frozen and kept for the whole compile, every other job's reads (FlatBody, the memos over another
+            // method's body): the job plans a copy of it (FBody.Thaw), the held body's for the owners' flow (HeldFrom). A variant's is a plain
+            // copy: not the held body's for that flow (its entry is not the one the solve saw))
+            var flat = u.Flat!.Thaw(held: !isVariant);
             long ts = PhaseLog.Start();
-            GuardedDevirt.Run(body, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
-            IfConversion.Run(body); // (a branch around a few number operations is a select; after the plugins read the branches)
+            var tested = GuardedDevirt.Run(flat, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
+            IfConversion.Run(flat); // (a branch around a few number operations is a select; after the plugins read the branches)
             PhaseLog.End(PhaseLog.T.LowerShape, ts);
             long tp = PhaseLog.Start();
-            var plan = PlanMethod(m, body, variant);
+            var plan = PlanMethod(m, flat, variant);
             PhaseLog.End(PhaseLog.T.LowerPlan, tp);
+            // (temporary, stage 4: lowering's Node form. The one adapter: the planned flat body in the Node form (the same ids, the same
+            // order), and what lowering reads of the plan handed over by node (MethodPlan.ForNodes); the flat copy goes back)
+            long tn = PhaseLog.Start();
+            var body = FlatToNodes.ToBody(flat, out var nodes);
+            var lowPlan = plan.ForNodes(nodes, tested);
+            flat.Release();
+            PhaseLog.End(PhaseLog.T.LowerShape, tn);
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
             long tl = PhaseLog.Start();
-            new FunctionLowering(this, body, plan, f).Run();
+            new FunctionLowering(this, body, lowPlan, f).Run();
             PhaseLog.End(PhaseLog.T.LowerCode, tl);
         }
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)

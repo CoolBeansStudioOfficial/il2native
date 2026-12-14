@@ -18,9 +18,8 @@ public sealed class ImportedMethod
 {
     public readonly MethodDesc Method;
     public MethodIL? Il;
-    public Body? Body;
-    /// <summary>The specialised body in the flat form, frozen: kept for the whole compile (never taken by lowering), read by the solve's
-    /// readers that read the flat form (the immortal-instance proof).</summary>
+    /// <summary>The specialised body in the flat form, frozen: kept for the whole compile (never taken by lowering: a lowering job thaws a
+    /// copy of it, FBody.Thaw), the body the solve, the plans and the inliner read.</summary>
     public FBody? Flat;
     public MethodSummary? Summary;
     /// <summary>An ILLink substitution's constant (or a void stub): lowering emits it, nothing is imported.</summary>
@@ -35,25 +34,7 @@ public sealed class ImportedMethod
     /// IL they give the same body again (import is deterministic), so the reach phase can let a body go and lowering
     /// import it again (IL2NATIVE_MEM_REIMPORT=1).</summary>
     public Il2Native.IL.Ir.ImportFacts? Facts;
-    /// <summary>The facts that specialised the body (Lower/Phases.cs ImportMethod): a body let go is made again by them alone
-    /// (ProgramFacts.Respecialise: the same import, hooks and idioms), so every body of a method in a compile is its raw one or this.</summary>
-    public ProgramFacts? Specialiser;
     public ImportedMethod(MethodDesc m) { Method = m; }
-
-    /// <summary>The specialised body made again from the IL and the decisions (null: none to make).</summary>
-    public Body? Respecialised() => Il != null && Error == null && !Substituted && Specialiser != null ? Specialiser.Respecialise(Method, Il, Facts) : null;
-
-    /// <summary>The body for a lowering job: the one kept (the same object: the owners' held flow is of it, OwnerFacts.PlanFlow), or the same
-    /// one made again; the unit keeps it until the join releases it (Solver.Take), so no table another job reads changes in a job.</summary>
-    public Body? JobBody() => Body ?? Respecialised();
-
-    /// <summary>The body for lowering: the one kept, or the same one made again (Respecialised).</summary>
-    public Body? TakeBody()
-    {
-        var b = Body ?? Respecialised();
-        Body = null;
-        return b;
-    }
 }
 
 /// <summary>What the reach phase asks of the compiler: whether lowering expands a call inline (an intrinsic: its IL

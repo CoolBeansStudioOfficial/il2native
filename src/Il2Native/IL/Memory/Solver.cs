@@ -129,9 +129,6 @@ public sealed partial class Solver
     public ProgramSolution Solve()
     {
         var sol = new ProgramSolution(_host) { Entry = Entry, FinalRound = _host.FinalRound };
-        // (Signatures.Compute reads covered bodies, read-only, before lowering takes them)
-        // (a body let go is made again by the facts that specialised it, ImportedMethod.Respecialised: never a bare import)
-        sol.BodyOf = m => _units.TryGetValue(m, out var u) && u != null ? u.Body ?? u.Respecialised() : null;
         // (ObjectMarks' [ReleasesDependents] contract: dependents exist only once WeakSlots.LinkDependent or
         // ExchangeDependent can run. The load has every method lowering lowers (nothing is imported late: Lower/LowerJobs.cs), so the
         // rule holds from the first solve)
@@ -152,8 +149,7 @@ public sealed partial class Solver
         foreach (var slot in _slots) sol.AddSlot(slot);
         sol.EndReach();
         Il2Native.IL.Lower.PhaseLog.Mark("   summaries");
-        sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
-        // (the same methods' as HeldBodies: Specialise's out parameter can be written before it throws)
+        // (Specialise's out parameter can be written before it throws: a unit with an error has none)
         sol.FlatBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Flat : null;
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
         sol.PrepareAddressSites();
@@ -236,17 +232,10 @@ public sealed partial class ProgramSolution
     public bool LoweredInline(MethodDesc m) => _host.LoweredInline(m);
     /// <summary>The method a constructor call becomes (string's static Ctor), or the constructor itself.</summary>
     internal MethodDesc ConstructorTarget(MethodDesc ctor) => _host.ConstructorTarget(ctor);
-    /// <summary>A covered method's body before lowering takes it (Signatures.Compute reads it; null once taken or when there is none).
-    /// Use BodyOf when you need a body (it imports again when the held one is gone); HeldBody when you would rather skip the method than pay for an import.</summary>
-    public Func<MethodDesc, Il2Native.IL.Ir.Body?> BodyOf { get; internal set; } = _ => null;
-    internal Func<MethodDesc, Body?>? HeldBodies;
-    /// <summary>The body the reach phase imported for a method, while lowering has not taken it (null otherwise, and
-    /// with IL2NATIVE_MEM_REIMPORT=1). Read only: the IR inliner (Ir/Inline.cs) copies it instead of importing the
-    /// method again. Use HeldBody when you would rather skip the method than pay for an import; BodyOf when you need a body.</summary>
-    public Body? HeldBody(MethodDesc m) => HeldBodies?.Invoke(m);
     internal Func<MethodDesc, FBody?>? FlatBodies;
-    /// <summary>A covered method's specialised body, flat and frozen (ImportedMethod.Flat): the same nodes, by id, as its held body; kept
-    /// for the whole compile. Null: none (no IL, a substitution, a failed specialisation).</summary>
+    /// <summary>A covered method's specialised body, flat and frozen (ImportedMethod.Flat), kept for the whole compile: what the solve, the
+    /// plans and the inliner read (read only: a lowering job and a prototype thaw a copy). Null: none (no IL, a substitution, a failed
+    /// specialisation).</summary>
     public FBody? FlatBody(MethodDesc m) => FlatBodies?.Invoke(m);
     readonly IdTable<MethodDesc> _methods = new();
     readonly IdTable<TypeDesc> _types = new();
@@ -938,11 +927,11 @@ public sealed partial class ProgramSolution
     /// (Ir/GuardedDevirt.cs): from the receiver's solved types where they are known, else the constructed types its static type admits;
     /// null when there are more than <paramref name="max"/>, the set saturated, or a type has no implementation. A guess only: types
     /// constructed later are the caller's fallback.</summary>
-    public IReadOnlyList<(TypeDesc Type, MethodDesc Impl)>? GuardTargets(MethodDesc caller, Node call, int max)
+    public IReadOnlyList<(TypeDesc Type, MethodDesc Impl)>? GuardTargets<T>(MethodDesc caller, T call, int max) where T : IIrNode<T>
     {
-        if (call.Op != Il2Native.IL.Ir.Opc.Call || call.X is not MethodDesc m || (CallKind)call.Sub == CallKind.Direct || call.A.Length == 0) return null;
+        if (call.Op != Il2Native.IL.Ir.Opc.Call || call.X is not MethodDesc m || (CallKind)call.Sub == CallKind.Direct || call.ArgCount == 0) return null;
         List<TypeDesc> types;
-        if (ExactTypes(caller, call.A[0]) is { } exact) types = exact.ToList();
+        if (ExactTypes(caller, call.Arg(0)) is { } exact) types = exact.ToList();
         else
         {
             var rt = ReceiverTypes(call);

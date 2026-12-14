@@ -119,7 +119,7 @@ static class BorrowChecks
         List<(OwnFact Own, bool Flipped)> Loads(string name)
         {
             var m = type.GetMethods().Single(x => x.GetName() == name);
-            var body = (solver.Take(m) ?? throw new Exception(name + " not reached")).Body!;
+            var body = (solver.Take(m) ?? throw new Exception(name + " not reached")).Flat!.Thaw();
             var info = Ownership.Run(body);
             // (the planner's view: no counts in the body, releases implied by last uses; the naive plan's own count of the
             // argument around the load would be a release of a Node)
@@ -151,14 +151,14 @@ static class BorrowChecks
         {
             c.Section("borrows (" + (planned ? "naive plan's counts in the body" : "no counts in the body: implied releases") + ")");
             // the loads of a method (field, element, static, variable reads of references), with their facts
-            var analysed = new Dictionary<string, (Body, BorrowFacts)>();
-            List<(Node Load, OwnFact Own, bool Flipped)> Loads(string name, Opc? phi = null)
+            var analysed = new Dictionary<string, (FBody, BorrowFacts)>();
+            List<(FNode Load, OwnFact Own, bool Flipped)> Loads(string name, Opc? phi = null)
             {
                 if (!analysed.TryGetValue(name, out var bf))
                 {
                     var m = type.GetMethods().Single(x => x.GetName() == name);
                     var u = solver.Take(m) ?? throw new Exception(name + " not reached");
-                    var b0 = u.Body!;
+                    var b0 = u.Flat!.Thaw();
                     var info = Ownership.Run(b0);
                     if (!planned)
                         foreach (var b in b0.Blocks) { b.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release); foreach (var n in b.Code) n.Moves = 0; }

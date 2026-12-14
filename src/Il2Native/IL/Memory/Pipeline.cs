@@ -27,11 +27,11 @@ public static class Pipeline
 public sealed class PlanContext
 {
     public readonly MethodDesc Method;
-    public readonly Body Body;
+    public readonly FBody Body;
     public readonly ProgramSolution Solution;
     public readonly Variant Entry;
 
-    public PlanContext(MethodDesc method, Body body, ProgramSolution solution, Variant entry)
+    public PlanContext(MethodDesc method, FBody body, ProgramSolution solution, Variant entry)
     {
         Method = method; Body = body; Solution = solution; Entry = entry;
     }
@@ -47,8 +47,10 @@ public sealed class PlanContext
     /// planner's own tables) may run only here: earlier rounds lower the naive plan. A pass that feeds the round
     /// facts must not be gated.</summary>
     public bool FinalRound { get; init; } = true;
+    /// <summary>The plan's values (OwnerFacts.Body), made on first ask: the plan's own, not a table shared between jobs.</summary>
+    internal object? Owners;
 }
 
 /// <summary>One inlining step's result (Ir/Inline.cs): the call that was replaced and the blocks the callee's body
 /// became in the caller, for Canon's local re-canonicalization.</summary>
-public sealed record InlineSite(Node Call, MethodDesc Callee, Block First, Block Last);
+public sealed record InlineSite(FNode Call, MethodDesc Callee, FBlock First, FBlock Last);

@@ -64,30 +64,10 @@ public static class Borrows
         if (Stats && !ReferenceEquals(Interlocked.Exchange(ref s_statsSolution, ctx.Solution), ctx.Solution)) Array.Clear(Counts);
         var a = new Analyzer(ctx, liveness, decide: true);
         a.Run();
-        // (not kept per body: the body outlives the plan (a held body lives through lowering), and the analyzer holds the plan's
-        // context and with it the body's ownership flow: every planned method's flow stayed live to the end of the self-compile's
-        // lowering, most of what it ran out of memory with. IL2NATIVE_KEEP_BORROW_ANALYZERS=1: kept)
-        if (s_keepAnalyzers) s_last.AddOrUpdate(ctx.Body, a);
         return a.Facts;
     }
 
-    static readonly ConditionalWeakTable<Body, Analyzer> s_last = new();
-    static readonly bool s_keepAnalyzers = Environment.GetEnvironmentVariable("IL2NATIVE_KEEP_BORROW_ANALYZERS") == "1";
     static ProgramSolution? s_statsSolution;
-
-    /// <summary>A value's borrow path: the root and up to three field or element steps, or null (generic). For a
-    /// loop phi's group it is the external input's path (the group's representative: its evidence holds the keys of
-    /// the loop's steps too). From the last Analyze of the body, else computed from the body alone.</summary>
-    public static BorrowPath? PathOf(PlanContext ctx, Node value)
-    {
-        if (!s_last.TryGetValue(ctx.Body, out var a))
-        {
-            a = new Analyzer(ctx, null, decide: false);
-            a.Run();
-            s_last.AddOrUpdate(ctx.Body, a);
-        }
-        return a.PathOf(value);
-    }
 
     // ------------------------------------------------------------------ statistics
 
@@ -149,9 +129,9 @@ sealed class PInfo
     public BorrowPath? Path;
     public Group? G;
     /// <summary>Self: the in-progress phi it was read out of, the keys of the steps from it, and the chain's nodes.</summary>
-    public Node? Phi;
+    public FNode? Phi;
     public List<MemKey>? SelfKeys;
-    public List<Node>? Chain;
+    public List<FNode>? Chain;
     public static readonly PInfo None = new() { Kind = PK.None };
     public static readonly PInfo Trivial = new() { Kind = PK.Trivial };
 }
@@ -162,20 +142,20 @@ sealed class Group
 {
     public Group? Merged;
     public Group Find() { var g = this; while (g.Merged != null) g = g.Merged; return g; }
-    public readonly List<Node> Members = [];
+    public readonly List<FNode> Members = [];
     public BorrowPath Path = null!;
     /// <summary>Every key a write to which breaks the group (the path's steps, the static root, the loop's steps).</summary>
     public readonly List<MemKey> Keys = [];
     public readonly List<Group> Parents = [];
     /// <summary>The group's single origin load (LdFld/LdElem) and its base, for re-rooting when the parent flips.</summary>
-    public Node? Origin;
+    public FNode? Origin;
     /// <summary>The origin's base object (the load's operand; for a load through an address, the address's object).</summary>
-    public Node? OriginBase;
+    public FNode? OriginBase;
     /// <summary>How many of the path's last steps the origin reads (a getter's result: its whole borrowed path).</summary>
     public int OriginSteps = 1;
     public bool Rerootable = true;
     /// <summary>Val root: the node; Arg root: the Arg node.</summary>
-    public Node? RootNode;
+    public FNode? RootNode;
     public bool Loop;
     /// <summary>A reference read out of a field of a struct that a ref argument names (`this` of an enumerator's MoveNext): the slot may be written through
     /// aliases the keys do not see (the whole struct assigned, an array of them cleared), so the borrow holds only where nothing can write at all between its
@@ -226,7 +206,7 @@ sealed class Analyzer
         {
             var n = member;
             bool any = false;
-            for (int depth = 0; n.Op is Opc.LdFld or Opc.LdElem or Opc.LdFldA or Opc.LdElemA && n.A.Length > 0; depth++)
+            for (int depth = 0; n.Op is Opc.LdFld or Opc.LdElem or Opc.LdFldA or Opc.LdElemA && n.ArgCount > 0; depth++)
             {
                 if (depth > 16) return false;
                 var c = n.A[0];
@@ -239,7 +219,7 @@ sealed class Analyzer
         }
         return true;
     }
-    readonly Body _body;
+    readonly FBody _body;
     readonly Ownership.Info? _info;
     readonly bool _decide;
     readonly ProgramBorrows _pb;
@@ -247,8 +227,8 @@ sealed class Analyzer
     readonly OwnerFacts _owners;
     readonly bool _paths;
     BodyOwners? _bo;
-    readonly Dictionary<Node, PInfo> _memo = new();
-    readonly HashSet<Node> _inProgress = [];
+    readonly Dictionary<FNode, PInfo> _memo = new();
+    readonly HashSet<FNode> _inProgress = [];
     readonly List<Group> _groups = [];
     public readonly BorrowFacts Facts = new();
     readonly HashSet<int> _addressTakenVars = [], _filterWrittenVars = [];
@@ -268,13 +248,13 @@ sealed class Analyzer
         _intrinsics = ctx.Summary is { } s ? [.. s.Intrinsics] : [];
     }
 
-    public BorrowPath? PathOf(Node n)
+    public BorrowPath? PathOf(FNode n)
     {
         var i = Info(n);
         return i.Kind switch { PK.Member => i.G!.Find().Path, PK.Root => i.Path, _ => null };
     }
 
-    IEnumerable<Node> AllNodes() => _body.Blocks.SelectMany(b => b.Phis.Concat(b.Code));
+    IEnumerable<FNode> AllNodes() => _body.Blocks.SelectMany(b => b.Phis.Concat(b.Code));
 
     public void Run()
     {
@@ -328,7 +308,7 @@ sealed class Analyzer
                 foreach (var n in b.Code)
                 {
                     if (n.Kind != VK.Ref) continue;
-                    string? role = n.Op switch { Opc.LdFld => "field", Opc.LdElem => "element", Opc.LdSFld => "static", Opc.VarLd => _body.Vars[(int)n.I].InFrame ? "local-frame" : "local", _ => null };
+                    string? role = n.Op switch { Opc.LdFld => "field", Opc.LdElem => "element", Opc.LdSFld => "static", Opc.VarLd => _body.Var((int)n.I).InFrame ? "local-frame" : "local", _ => null };
                     if (role == null) continue;
                     string d = Facts.Own[n].Kind == OwnKind.Guaranteed ? "borrowed" : Facts.Flipped[n] ? "flip:" + groups.First(g => g.Members.Contains(n)).Reason.ToString()[4..] : "generic";
                     lines.Add(fn + "\t" + role + "\t" + d);
@@ -346,13 +326,13 @@ sealed class Analyzer
         return i < _sig.Params.Length && _sig.Params[i] == ParamConv.HandOver;
     }
 
-    static bool IsCast(Node n) => n.Op is Opc.CastClass or Opc.IsInst
-        || n.Op == Opc.Call && n.A.Length == 1 && n.A[0].Kind == VK.Ref && n.X is MethodDesc m && m.GetName() == "As"
+    static bool IsCast(FNode n) => n.Op is Opc.CastClass or Opc.IsInst
+        || n.Op == Opc.Call && n.ArgCount == 1 && n.A[0].Kind == VK.Ref && n.X is MethodDesc m && m.GetName() == "As"
            && m.OwningType is MetadataType ut && ut.GetName() == "Unsafe";
 
-    PInfo RootOf(Node n) => new() { Kind = PK.Root, Path = new BorrowPath(RootKind.Val, n.Id) };
+    PInfo RootOf(FNode n) => new() { Kind = PK.Root, Path = new BorrowPath(RootKind.Val, n.Id) };
 
-    PInfo Info(Node n)
+    PInfo Info(FNode n)
     {
         if (_memo.TryGetValue(n, out var known)) return known;
         if (n.Op == Opc.Phi && _inProgress.Contains(n)) return new PInfo { Kind = PK.Self, Phi = n, SelfKeys = [], Chain = [] };
@@ -367,7 +347,7 @@ sealed class Analyzer
         return r;
     }
 
-    Group NewGroup(Node member, BorrowPath path, IEnumerable<MemKey> keys, Group? parent)
+    Group NewGroup(FNode member, BorrowPath path, IEnumerable<MemKey> keys, Group? parent)
     {
         var g = new Group { Path = path, Order = _order++ };
         g.Members.Add(member);
@@ -379,7 +359,7 @@ sealed class Analyzer
 
     PInfo Member(Group g) => new() { Kind = PK.Member, G = g };
 
-    PInfo Compute(Node n)
+    PInfo Compute(FNode n)
     {
         if (n.Kind != VK.Ref) return PInfo.None;
         if (n.Op is Opc.LdNull or Opc.LdStr) return PInfo.Trivial;
@@ -405,12 +385,12 @@ sealed class Analyzer
                 if (_addressTakenVars.Contains(slot) || _filterWrittenVars.Contains(slot)) return RootOf(n);
                 return Member(NewGroup(n, new BorrowPath(RootKind.Var, slot), [MemKey.Var(slot)], null));
             }
-            case Opc.LdFld when n.X is FieldDesc sf2 && !sf2.IsStatic && n.A.Length > 0 && n.A[0].Op == Opc.LocA:
+            case Opc.LdFld when n.X is FieldDesc sf2 && !sf2.IsStatic && n.ArgCount > 0 && n.A[0].Op == Opc.LocA:
             {
                 // (a field of a struct variable in the frame: the variable holds the count, and the borrow lasts until the
                 // variable or the field is written; a call that takes the variable's address writes the field's key)
                 int slot = (int)n.A[0].I;
-                if (_filterWrittenVars.Contains(slot) || slot >= _body.Vars.Count || _body.Vars[slot].ArgIndex >= 0) return RootOf(n);
+                if (_filterWrittenVars.Contains(slot) || slot >= _body.VarCount || _body.Var(slot).ArgIndex >= 0) return RootOf(n);
                 if (!IsolatedVar(slot)) return RootOf(n);
                 var key = MemKey.Field(sf2);
                 var path = new BorrowPath(RootKind.Var, slot, [new PathStep(_pb.Id(key), false)]);
@@ -418,7 +398,7 @@ sealed class Analyzer
                 fg.FieldVar = slot;
                 return Member(fg);
             }
-            case Opc.LdFld when n.X is FieldDesc pf && !pf.IsStatic && n.A.Length > 0 && n.A[0] is { Op: Opc.Arg, Kind: VK.Ptr, Type: ByRefType { ParameterType.IsValueType: true } } pa
+            case Opc.LdFld when n.X is FieldDesc pf && !pf.IsStatic && n.ArgCount > 0 && n.A[0] is { Op: Opc.Arg, Kind: VK.Ptr, Type: ByRefType { ParameterType.IsValueType: true } } pa
                 && !_ctx.Threaded:
             {
                 var pkey = MemKey.Field(pf);
@@ -427,17 +407,17 @@ sealed class Analyzer
                 sg.Strict = true; sg.StrictKey = pkey; sg.Origin = n; sg.OriginBase = n.A[0];
                 return Member(sg);
             }
-            case Opc.LdFld when n.X is FieldDesc f && !f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref:
+            case Opc.LdFld when n.X is FieldDesc f && !f.IsStatic && n.ArgCount > 0 && n.A[0].Kind == VK.Ref:
                 return Step(n, n.A[0], MemKey.Field(f), false);
-            case Opc.LdElem when n.A.Length > 0 && n.A[0].Kind == VK.Ref && n.A[0].Type is ArrayType { IsSzArray: true } at:
+            case Opc.LdElem when n.ArgCount > 0 && n.A[0].Kind == VK.Ref && n.A[0].Type is ArrayType { IsSzArray: true } at:
                 return Step(n, n.A[0], MemKey.Elem(at.ElementType), true);
             // (a load through the address of a field or an element, a `ref` local: `ref Entry e = ref entries[i]; ... e.key`: the slot a
             // field or element load reads: ref-local forwarding)
-            case Opc.LdInd when n.A.Length == 1 && n.A[0] is { Op: Opc.LdFldA, X: FieldDesc { IsStatic: false } af } fa
-                && fa.A.Length == 1 && fa.A[0].Kind == VK.Ref && !af.FieldType.IsValueType && !af.FieldType.IsPointer && !af.FieldType.IsByRef:
+            case Opc.LdInd when n.ArgCount == 1 && n.A[0] is { Op: Opc.LdFldA, X: FieldDesc { IsStatic: false } af } fa
+                && fa.ArgCount == 1 && fa.A[0].Kind == VK.Ref && !af.FieldType.IsValueType && !af.FieldType.IsPointer && !af.FieldType.IsByRef:
                 Borrows.Count(Borrows.Stat.RefLocal);
                 return Steps(n, fa.A[0], [(MemKey.Field(af), false)]);
-            case Opc.LdInd when n.A.Length == 1 && n.A[0] is { Op: Opc.LdElemA } ea && ea.A.Length >= 1 && ea.A[0].Kind == VK.Ref
+            case Opc.LdInd when n.ArgCount == 1 && n.A[0] is { Op: Opc.LdElemA } ea && ea.ArgCount >= 1 && ea.A[0].Kind == VK.Ref
                 && ea.A[0].Type is ArrayType { IsSzArray: true } eat && !eat.ElementType.IsValueType && !eat.ElementType.IsPointer:
                 Borrows.Count(Borrows.Stat.RefLocal);
                 return Steps(n, ea.A[0], [(MemKey.Elem(eat.ElementType), true)]);
@@ -465,28 +445,28 @@ sealed class Analyzer
     bool IsolatedVar(int slot)
     {
         if (_isolated.TryGetValue(slot, out var known)) return known;
-        bool ok = _body.Vars[slot].Type is { IsValueType: true } vt && !vt.IsByRefLike;
+        bool ok = _body.Var(slot).Type is { IsValueType: true } vt && !vt.IsByRefLike;
         foreach (var node in AllNodes())
         {
             if (!ok) break;
-            for (int i = 0; i < node.A.Length && ok; i++)
+            for (int i = 0; i < node.ArgCount && ok; i++)
             {
                 var a = node.A[i];
                 if (a.Op != Opc.LocA || (int)a.I != slot) continue;
                 ok = i == 0 && (node.Op is Opc.LdFld or Opc.StFld
-                    || node.Op is Opc.Call && node.X is MethodDesc m && !m.Signature.IsStatic && m.OwningType == _body.Vars[slot].Type
+                    || node.Op is Opc.Call && node.X is MethodDesc m && !m.Signature.IsStatic && m.OwningType == _body.Var(slot).Type
                        && node.Kind is not (VK.Ptr or VK.Struct) && !(node.Type?.IsByRef ?? false));
             }
         }
         return _isolated[slot] = ok;
     }
 
-    PInfo Step(Node n, Node baseNode, MemKey key, bool elem) => Steps(n, baseNode, [(key, elem)]);
+    PInfo Step(FNode n, FNode baseNode, MemKey key, bool elem) => Steps(n, baseNode, [(key, elem)]);
 
     /// <summary>A value read out of <paramref name="baseNode"/> through one or more field or element steps: a load (one step), a load
     /// through a field's or an element's address, or a getter's borrowed result (its callee's path with the argument's path in front:
     /// ResultPath forwarding).</summary>
-    PInfo Steps(Node n, Node baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps)
+    PInfo Steps(FNode n, FNode baseNode, IReadOnlyList<(MemKey Key, bool Elem)> steps)
     {
         var b = Info(baseNode);
         BorrowPath? Extend(BorrowPath? p)
@@ -538,7 +518,7 @@ sealed class Analyzer
     /// (Signatures' ReturnBorrow: <c>get_Current => _current</c>, <c>list[i]</c>): its result is read out of the argument through
     /// those steps, as a load chain would be (the plan keeps it borrowed only where it calls that entry, Plan.Call). A path from a
     /// whole parameter or a persistent static is the plan's own (Plan.Kinds).</summary>
-    PInfo? CallResult(Node n)
+    PInfo? CallResult(FNode n)
     {
         if (n.Op != Opc.Call || (CallKind)n.Sub != CallKind.Direct || n.X is not MethodDesc m || n.Kind != VK.Ref) return null;
         var sol = _ctx.Solution;
@@ -546,7 +526,7 @@ sealed class Analyzer
         if (Signatures.Demand(sol, m).ReturnBorrow is not { Root: RootKind.Arg, Steps.Length: > 0 } rb) return null;
         if (!Signatures.VariantsOf(sol, m).Contains(new Variant(VariantKind.BorrowReturn))) return null;
         int k = -1;
-        for (int j = 0; j < n.A.Length; j++) if (Plan.ParamOf(n, j) == rb.Index) { k = j; break; }
+        for (int j = 0; j < n.ArgCount; j++) if (Plan.ParamOf(n, j) == rb.Index) { k = j; break; }
         if (k < 0 || n.A[k].Kind != VK.Ref) return null;
         var steps = new List<(MemKey, bool)>(rb.Steps.Length);
         foreach (var s in rb.Steps)
@@ -568,16 +548,16 @@ sealed class Analyzer
 
     /// <summary>LocalBorrows on SSA: a phi whose inputs are null, one path (the external input), or values read out of
     /// the phi itself through at most three steps.</summary>
-    PInfo Phi(Node p)
+    PInfo Phi(FNode p)
     {
         _inProgress.Add(p);
         var infos = p.A.Select(Info).ToList();
         _inProgress.Remove(p);
         Group? ext = null;
         BorrowPath? rootPath = null;
-        Node? rootNode = null;
+        FNode? rootNode = null;
         var selfKeys = new List<MemKey>();
-        var chain = new List<Node>();
+        var chain = new List<FNode>();
         bool ok = true, anySelf = false;
         for (int i = 0; i < infos.Count && ok; i++)
         {
@@ -634,10 +614,10 @@ sealed class Analyzer
     }
 
     /// <summary>Block <paramref name="to"/> is reachable from <paramref name="from"/> (itself included).</summary>
-    static bool Reaches(Block from, Block to)
+    static bool Reaches(FBlock from, FBlock to)
     {
-        var seen = new HashSet<Block>();
-        var work = new Stack<Block>();
+        var seen = new HashSet<FBlock>();
+        var work = new Stack<FBlock>();
         work.Push(from);
         while (work.Count > 0)
         {
@@ -688,7 +668,7 @@ sealed class Analyzer
                 var last = g.Path.Steps[^ns..];
                 List<MemKey> rkeys = g.Strict ? [g.StrictKey!.Value] : g.Keys.GetRange(g.Keys.Count - ns, ns);
                 g.Strict = false;
-                g.Path = new BorrowPath(RootKind.Val, g.OriginBase.Id, last);
+                g.Path = new BorrowPath(RootKind.Val, g.OriginBase!.Value.Id, last);
                 g.Keys.Clear(); g.Keys.AddRange(rkeys);
                 g.RootNode = g.OriginBase;
                 g.Parents.Clear();
@@ -699,7 +679,7 @@ sealed class Analyzer
         }
         var live = _info!;
         // the interval: per block, the hull of the members' live ranges
-        var interval = new Dictionary<Block, (int From, int To)>();
+        var interval = new Dictionary<FBlock, (int From, int To)>();
         foreach (var m in g.Members)
             foreach (var (b, r) in LiveRange(m, live))
                 interval[b] = interval.TryGetValue(b, out var o) ? (Math.Min(o.From, r.From), Math.Max(o.To, r.To)) : r;
@@ -715,7 +695,7 @@ sealed class Analyzer
         if (g.Path.Root == RootKind.Val)
         {
             var rootNode = g.RootNode;
-            if (rootNode == null || (ListSlotPath(g) || g.Loop || rootNode.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rootNode.Block.Region)) && !Covers(LiveRange(rootNode, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
+            if (rootNode is not { } rn || (ListSlotPath(g) || g.Loop || rn.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rn.Block.Region)) && !Covers(LiveRange(rn, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);
@@ -747,7 +727,7 @@ sealed class Analyzer
         foreach (var b in _body.Blocks)
         {
             if (!interval.TryGetValue(b, out var r) || r.To < r.From) continue;
-            Dictionary<Node, int>? lastUse = planned ? null : LastUses(b, live);
+            Dictionary<FNode, int>? lastUse = planned ? null : LastUses(b, live);
             // (the block's entry releases what a predecessor holds that is dead here)
             if (!planned && r.From == 0)
                 foreach (var pr in b.Preds)
@@ -760,11 +740,11 @@ sealed class Analyzer
                 if (!planned)
                 {
                     // the releases this node implies: its counted operands' last uses that do not move, an unused result
-                    for (int k = 0; k < n.A.Length; k++)
+                    for (int k = 0; k < n.ArgCount; k++)
                     {
                         var a = n.A[k];
                         if (!Counted(a) || members.Contains(a) || lastUse!.GetValueOrDefault(a, -1) != i || Ownership.Consumes(n, k)) continue;
-                        if (Array.IndexOf(n.A, a) != k) continue;
+                        if (n.A.IndexOf(a) != k) continue;
                         if (ReleaseOf(g, alias, a)) return;
                     }
                     if (Counted(n) && !members.Contains(n) && !live.LiveOut[b].Contains(n) && !lastUse!.ContainsKey(n) && !n.IsTerminator && ReleaseOf(g, alias, n)) return;
@@ -776,11 +756,11 @@ sealed class Analyzer
     }
 
     // (a type object is immortal too: its release frees nothing)
-    static bool Counted(Node v) => v.Op is not (Opc.LdNull or Opc.LdStr or Opc.TypeOf) && (v.Kind == VK.Ref || v.Kind == VK.Struct && v.Type != null && Kinds.Counted(v.Type));
+    static bool Counted(FNode v) => v.Op is not (Opc.LdNull or Opc.LdStr or Opc.TypeOf) && (v.Kind == VK.Ref || v.Kind == VK.Struct && v.Type != null && Kinds.Counted(v.Type));
 
     /// <summary>A release of a value: of its exact types when the type sets know them (ProgramSolution.ExactTypes),
     /// else of its static type.</summary>
-    bool ReleaseOf(Group g, AliasSet alias, Node v)
+    bool ReleaseOf(Group g, AliasSet alias, FNode v)
     {
         if (_ctx.Solution.ExactTypes(_ctx.Method, v) is { } ts)
         {
@@ -809,9 +789,9 @@ sealed class Analyzer
     }
 
     /// <summary>The node's own effect on the group's keys; true when it breaks the group (and the group failed).</summary>
-    bool Effect(Group g, Node n, HashSet<Node> members, AliasSet alias, int varSlot)
+    bool Effect(Group g, FNode n, HashSet<FNode> members, AliasSet alias, int varSlot)
     {
-        MemKey? stored = null; Node? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null, typed = null; Node? container = null;
+        MemKey? stored = null; FNode? value = null; bool wild = false; TypeDesc? oldType = null; List<MemKey>? extra = null, typed = null; FNode? container = null;
         if (g.FieldVar >= 0 && (n.Op is Opc.Call or Opc.NewObj or Opc.CallI or Opc.StFld) && n.A.Any(a => a.Op == Opc.LocA && (int)a.I == g.FieldVar))
         {
             Fail(g, Borrows.Stat.FlipVarWrite, new BorrowEvidence(KeySet.Empty, false, false));
@@ -820,11 +800,11 @@ sealed class Analyzer
         switch (n.Op)
         {
             case Opc.StFld when n.X is FieldDesc f:
-                stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrDefault(1); oldType = f.FieldType;
-                if (!f.IsStatic && n.A.Length > 0 && n.A[0].Kind == VK.Ref) container = n.A[0];
-                if (n.A.Length > 0 && n.A[0].Kind != VK.Ref) extra = MethodSummary.Provenance(n.A[0]).ToList();
+                stored = f.IsStatic ? MemKey.Static(f) : MemKey.Field(f); value = n.A.ElementAtOrNull(1); oldType = f.FieldType;
+                if (!f.IsStatic && n.ArgCount > 0 && n.A[0].Kind == VK.Ref) container = n.A[0];
+                if (n.ArgCount > 0 && n.A[0].Kind != VK.Ref) extra = MethodSummary.Provenance(n.A[0]).ToList();
                 break;
-            case Opc.StSFld when n.X is FieldDesc sf: stored = MemKey.Static(sf); value = n.A.ElementAtOrDefault(0); oldType = sf.FieldType; break;
+            case Opc.StSFld when n.X is FieldDesc sf: stored = MemKey.Static(sf); value = n.A.ElementAtOrNull(0); oldType = sf.FieldType; break;
             case Opc.StElem:
                 stored = n.A[0].Type is ArrayType sat ? MemKey.Elem(sat.ElementType) : MemKey.Slot(n.A[2].Type ?? _body.Method.Context.GetWellKnownType(WellKnownType.Object));
                 value = n.A[2]; oldType = n.A[2].Type;
@@ -835,15 +815,15 @@ sealed class Analyzer
                 var addr = n.A[0];
                 var t = MethodSummary.StoredType(n);
                 extra = MethodSummary.Provenance(addr).ToList();
-                value = n.Op == Opc.StInd ? n.A.ElementAtOrDefault(1) : null; oldType = t;
+                value = n.Op == Opc.StInd ? n.A.ElementAtOrNull(1) : null; oldType = t;
                 switch (addr.Op)
                 {
                     case Opc.LdFldA when addr.X is FieldDesc af:
                         stored = af.IsStatic ? MemKey.Static(af) : MemKey.Field(af);
-                        if (!af.IsStatic && addr.A.Length == 1 && addr.A[0].Kind == VK.Ref) container = addr.A[0];
+                        if (!af.IsStatic && addr.ArgCount == 1 && addr.A[0].Kind == VK.Ref) container = addr.A[0];
                         break;
                     case Opc.LdSFldA when addr.X is FieldDesc asf: stored = MemKey.Static(asf); break;
-                    case Opc.LdElemA when addr.A.Length > 0 && addr.A[0].Type is ArrayType aat:
+                    case Opc.LdElemA when addr.ArgCount > 0 && addr.A[0].Type is ArrayType aat:
                         stored = MemKey.Elem(aat.ElementType);
                         if (aat.IsSzArray && addr.A[0].Kind == VK.Ref) container = addr.A[0];
                         break;
@@ -860,10 +840,10 @@ sealed class Analyzer
                 }
                 break;
             }
-            case Opc.VarSt: stored = MemKey.Var((int)n.I); value = n.A.ElementAtOrDefault(0); oldType = _body.Vars[(int)n.I].Type; break;
+            case Opc.VarSt: stored = MemKey.Var((int)n.I); value = n.A.ElementAtOrNull(0); oldType = _body.Var((int)n.I).Type; break;
             case Opc.CpBlk: case Opc.InitBlk:
-                if (n.A.Length > 0 && MethodSummary.RawTargetOf(n.A[0]) is { Proven: true } bt) { if (bt.Place == MethodSummary.RawPlace.Elements) stored = MemKey.Elem(bt.Element!); }
-                else if (n.A.Length > 0 && MethodSummary.TypedBlockKeys(n.A[0], _body.Method) is { } tk) typed = tk;
+                if (n.ArgCount > 0 && MethodSummary.RawTargetOf(n.A[0]) is { Proven: true } bt) { if (bt.Place == MethodSummary.RawPlace.Elements) stored = MemKey.Elem(bt.Element!); }
+                else if (n.ArgCount > 0 && MethodSummary.TypedBlockKeys(n.A[0], _body.Method) is { } tk) typed = tk;
                 else wild = true;
                 break;
             case Opc.Call when members.Contains(n) && IsCast(n): break; // (Unsafe.As of the group's own value: a forward)
@@ -871,14 +851,14 @@ sealed class Analyzer
             {
                 // (an argument whose count the call takes, at its last use: the callee may free it, and a callee's
                 // release effects leave out its parameters, Solver.ReleasedTypes: it is this call's release)
-                for (int mk = 0; mk < n.A.Length; mk++)
+                for (int mk = 0; mk < n.ArgCount; mk++)
                     if ((n.Moves & (1u << mk)) != 0 && Counted(n.A[mk]) && !members.Contains(n.A[mk]) && ReleaseOf(g, alias, n.A[mk])) return true;
                 var (e, intrinsic) = CallEffect(n, members);
                 if (alias.Hits(e) && CallClears(g, n, alias, intrinsic)) { Borrows.Count(Borrows.Stat.PathAliasSaved); e = KeySet.Empty; }
                 if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString() + (e.Wild && !intrinsic && ProgramBorrows.WildWhyOn && n.X is MethodDesc wm ? " [wild: " + _pb.WildWhyCall(n, _body.Method, wm) + "]" : "") + (!e.Wild && ProgramBorrows.WildWhyOn ? " [keys: " + HitKeys(e, alias) + "]" : ""); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
                 break;
             }
-            case Opc.Release when n.A.Length > 0 && !members.Contains(n.A[0]) && Counted(n.A[0]):
+            case Opc.Release when n.ArgCount > 0 && !members.Contains(n.A[0]) && Counted(n.A[0]):
                 if (ReleaseOf(g, alias, n.A[0])) return true;
                 break;
         }
@@ -895,10 +875,10 @@ sealed class Analyzer
             foreach (var ek in extra)
                 if (ek.Kind != KeyKind.Var && alias.Hits(ek)) { Fail(g, Borrows.Stat.FlipStore, new BorrowEvidence(new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ek)), false), false, false)); return true; }
         if (stored is not { } k) return false;
-        bool self = value != null && members.Contains(value) && StoresOwnSlot(n, value, members);
+        bool self = value is { } sv && members.Contains(sv) && StoresOwnSlot(n, sv, members);
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
         // (another object's slot of the same key: the suffix test of the container's path against the borrow's)
-        if (hit && !self && k.Kind != KeyKind.Var && container != null && StoreClears(g, container, k)) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
+        if (hit && !self && k.Kind != KeyKind.Var && container is { } cn && StoreClears(g, cn, k)) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
         if (hit)
         {
             if (self) Borrows.Count(Borrows.Stat.SelfStore);
@@ -921,15 +901,15 @@ sealed class Analyzer
     /// phi that may carry a read (`for (n = h; n != null;) { next = n.Next; n.Next = prev; ... }`: `prev` is a phi of `n`, the walk's
     /// `next` and `n` are reads of Next), may be the very old value the store displaces and releases: its count was that slot's, so the
     /// borrow is gone. Not a self-store, a write to the path.</summary>
-    static bool StoresOwnSlot(Node st, Node value, HashSet<Node> members)
+    static bool StoresOwnSlot(FNode st, FNode value, HashSet<FNode> members)
     {
-        while (IsCast(value) && value.A.Length > 0) value = value.A[0];
+        while (IsCast(value) && value.ArgCount > 0) value = value.A[0];
         if (value.Op is not (Opc.LdFld or Opc.LdSFld or Opc.LdElem)) return false;
         if (st.Op is not (Opc.StFld or Opc.StSFld or Opc.StElem)) return false;
         foreach (var x in members)
         {
             if (x == value) continue;
-            if (IsCast(x) && x.A.Length > 0 && x.A[0] == value) continue;
+            if (IsCast(x) && x.ArgCount > 0 && x.A[0] == value) continue;
             if (x.Op == Opc.Phi) return false;
             if (x.Op == value.Op && (x.Op == Opc.LdElem || x.X == value.X)) return false;
         }
@@ -958,7 +938,7 @@ sealed class Analyzer
     /// <summary>Where an object operand of a store or call is, as an access path of this body: the path of a group that is decided and
     /// holds (it holds over the operand's whole live range, so at this use too), a parameter, else the value itself as a root (OwnerFacts
     /// relates value roots by their provenance). Null for an operand that is not an object reference (the callee's root becomes Any).</summary>
-    AccessPath? Where(Node v)
+    AccessPath? Where(FNode v)
     {
         if (v.Kind != VK.Ref) return null;
         var i = Info(v);
@@ -967,7 +947,7 @@ sealed class Analyzer
         return new AccessPath(PathRoot.Val, v.Id, []);
     }
 
-    bool StoreClears(Group g, Node container, MemKey k)
+    bool StoreClears(Group g, FNode container, MemKey k)
     {
         if (!AskPaths(g)) return false;
         if (Where(container) is not { } c) return false;
@@ -979,7 +959,7 @@ sealed class Analyzer
     /// the targets' parameters, conflicts with the path, or their release effects hit its keys (finalizers: writes with root Any).
     /// Writes are closed over the callees and the static constructors they may start, as Mods is. An intrinsic,
     /// an indirect call, a target outside the solution: the type test's answer.</summary>
-    bool CallClears(Group g, Node n, AliasSet alias, bool intrinsic)
+    bool CallClears(Group g, FNode n, AliasSet alias, bool intrinsic)
     {
         if (!AskPaths(g) || intrinsic || n.Op == Opc.CallI || n.X is not MethodDesc) return false;
         var typed = n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct ? _ctx.Solution.CallTargetsOf(_ctx.Method, n.Id) : null;
@@ -990,7 +970,7 @@ sealed class Analyzer
         AccessPath? ArgPath(int p)
         {
             if (n.Op == Opc.NewObj && p == 0) return new AccessPath(PathRoot.Val, n.Id, []);
-            for (int k = 0; k < n.A.Length; k++) if (Plan.ParamOf(n, k) == p) return Where(n.A[k]);
+            for (int k = 0; k < n.ArgCount; k++) if (Plan.ParamOf(n, k) == p) return Where(n.A[k]);
             return null;
         }
         foreach (var t in targets)
@@ -1011,22 +991,22 @@ sealed class Analyzer
     /// exception can reach (the callee may write on its way out, and the handler uses the borrow), else only what the
     /// callees may write on the runs that return (ProgramSolution.ReturnMods: a throw helper's work is then none of
     /// the group's business, since the group is dead if it throws).</summary>
-    (KeySet Effects, bool Intrinsic) CallEffect(Node n, HashSet<Node> members)
+    (KeySet Effects, bool Intrinsic) CallEffect(FNode n, HashSet<FNode> members)
     {
         if (n.Op == Opc.CallI || n.X is not MethodDesc m) return (KeySet.All, false);
         if (n.Op == Opc.Call && _intrinsics.Contains(m))
         {
             // (Interlocked.Exchange(ref this._f, v) and the like: the key of the address, as Summary records it)
-            if (IntrinsicSignatures.WritesThroughFirstRef(m) && n.A.Length > 0 && MethodSummary.AddressKey(n.A[0]) is { } ak)
+            if (IntrinsicSignatures.WritesThroughFirstRef(m) && n.ArgCount > 0 && MethodSummary.AddressKey(n.A[0]) is { } ak)
                 return (new KeySet(_ctx.Solution.Pool.Of(_pb.Id(ak)), false), true);
             // (a block move of memory that holds no reference: what its ref names, and no reference)
-            if (IntrinsicSignatures.IsRawBlockWrite(m) && n.A.Length > 0 && MethodSummary.WritesNoReferences(n.A[0]))
+            if (IntrinsicSignatures.IsRawBlockWrite(m) && n.ArgCount > 0 && MethodSummary.WritesNoReferences(n.A[0]))
                 return (new KeySet(_ctx.Solution.Pool.Of(MethodSummary.WrittenKeys(n.A[0]).Select(pk => _pb.Id(pk)).Distinct().ToList()), false), true);
             // (a block copy or fill into the body's stackalloc buffer (nothing) or an array's elements: MethodSummary.RawTargetOf)
-            if ((IntrinsicSignatures.IsBlockWrite(m) || IntrinsicSignatures.IsRawBlockWrite(m)) && n.A.Length > 0 && MethodSummary.RawTargetOf(n.A[0]) is { Proven: true } bt)
+            if ((IntrinsicSignatures.IsBlockWrite(m) || IntrinsicSignatures.IsRawBlockWrite(m)) && n.ArgCount > 0 && MethodSummary.RawTargetOf(n.A[0]) is { Proven: true } bt)
                 return (bt.Place == MethodSummary.RawPlace.Elements ? new KeySet(_ctx.Solution.Pool.Of(_pb.Id(MemKey.Elem(bt.Element!))), false) : KeySet.Empty, true);
             // (through a typed raw pointer: MethodSummary.TypedBlockKeys)
-            if ((IntrinsicSignatures.IsBlockWrite(m) || IntrinsicSignatures.IsRawBlockWrite(m)) && n.A.Length > 0 && MethodSummary.TypedBlockKeys(n.A[0], _ctx.Method) is { } tk)
+            if ((IntrinsicSignatures.IsBlockWrite(m) || IntrinsicSignatures.IsRawBlockWrite(m)) && n.ArgCount > 0 && MethodSummary.TypedBlockKeys(n.A[0], _ctx.Method) is { } tk)
                 return (new KeySet(_ctx.Solution.Pool.Of(tk.Select(k => _pb.Id(k)).Distinct().ToList()), false), true);
             return (ProgramSolution.IntrinsicEffects(_ctx.Solution, _ctx.Method, m), true);
         }
@@ -1036,9 +1016,9 @@ sealed class Analyzer
 
     /// <summary>Per block, where the value is live: from after its definition (or the block's start) to its last use
     /// (or the block's end when live out); exceptional and phi successors are in the liveness already.</summary>
-    Dictionary<Block, (int From, int To)> LiveRange(Node v, Ownership.Info live)
+    Dictionary<FBlock, (int From, int To)> LiveRange(FNode v, Ownership.Info live)
     {
-        var r = new Dictionary<Block, (int, int)>();
+        var r = new Dictionary<FBlock, (int, int)>();
         foreach (var b in _body.Blocks)
         {
             int from;
@@ -1062,7 +1042,7 @@ sealed class Analyzer
         return r;
     }
 
-    static bool Uses(Node n, Node v, Ownership.Info live)
+    static bool Uses(FNode n, FNode v, Ownership.Info live)
     {
         foreach (var a in n.A)
             if (a == v || live.Bases.TryGetValue(a, out var bs) && bs.Contains(v)) return true;
@@ -1070,7 +1050,7 @@ sealed class Analyzer
     }
 
     /// <summary>The root's live range covers the interval at every point.</summary>
-    static bool Covers(Dictionary<Block, (int From, int To)> root, Dictionary<Block, (int From, int To)> interval)
+    static bool Covers(Dictionary<FBlock, (int From, int To)> root, Dictionary<FBlock, (int From, int To)> interval)
     {
         foreach (var (b, r) in interval)
         {
@@ -1081,9 +1061,9 @@ sealed class Analyzer
     }
 
     /// <summary>The last use, in the block, of each counted value not live out of it.</summary>
-    static Dictionary<Node, int> LastUses(Block b, Ownership.Info live)
+    static Dictionary<FNode, int> LastUses(FBlock b, Ownership.Info live)
     {
-        var d = new Dictionary<Node, int>();
+        var d = new Dictionary<FNode, int>();
         var lo = live.LiveOut[b];
         for (int i = 0; i < b.Code.Count; i++)
             foreach (var a in b.Code[i].A)
@@ -1343,7 +1323,7 @@ sealed class ProgramBorrows
 
     /// <summary>Mods ∪ ReleaseEffects of every target (<paramref name="full"/>), or only what they may write on the runs
     /// that return: their ReturnMods ∪ ReleaseEffects, and nothing for a target that never returns.</summary>
-    public KeySet CallEffects(Node call, bool full = true, MethodDesc? caller = null)
+    public KeySet CallEffects(FNode call, bool full = true, MethodDesc? caller = null)
     {
         // (a clear of arrays whose elements hold no count: their elements only, ProgramSolution.ElementsClearedAt)
         if (!full && caller != null && (CallKind)call.Sub == CallKind.Direct && _s.ElementsClearedAt(caller, call) is { } cleared) return cleared;
@@ -1365,7 +1345,7 @@ sealed class ProgramBorrows
     internal static readonly bool WildWhyOn = Environment.GetEnvironmentVariable("IL2NATIVE_BORROW_WILD_WHY") == "1";
 
     /// <summary>WildWhy of a call: of each target it may reach that is wild (a virtual call's, over the type sets).</summary>
-    internal string WildWhyCall(Node call, MethodDesc caller, MethodDesc m)
+    internal string WildWhyCall(FNode call, MethodDesc caller, MethodDesc m)
     {
         var typed = call.Op == Opc.Call && (CallKind)call.Sub != CallKind.Direct ? _s.CallTargetsOf(caller, call.Id) : null;
         var targets = typed ?? _s.CallTargets(call);
@@ -1424,7 +1404,7 @@ sealed class ProgramBorrows
 
     /// <summary>What a node of the method may start itself (Summary's Initializes rules): a static of another type, a
     /// static method, constructor or value type method of a type that is not beforefieldinit, a constructor.</summary>
-    public KeySet CctorEffects(MethodDesc method, Node n)
+    public KeySet CctorEffects(MethodDesc method, FNode n)
     {
         TypeDesc? t = null;
         switch (n.Op)

@@ -23,7 +23,12 @@ namespace Il2Native.IL.Ir;
 public struct FSeg { public int Start, Count, Cap; }
 
 [Flags]
-public enum FFlags : byte { None = 0, Ovf = 1, Unsigned = 2, Volatile = 4, NonNullThis = 8 }
+public enum FFlags : byte
+{
+    None = 0, Ovf = 1, Unsigned = 2, Volatile = 4, NonNullThis = 8,
+    /// <summary>A node a plan inserted besides its Retain and Release (the keeper calls: Memory/Plan.cs), taken out when the body is planned again.</summary>
+    Inserted = 16,
+}
 
 /// <summary>A node's row: as <see cref="Node"/>'s fields, the members by operand-table index (0: none), the operands a segment.</summary>
 public struct FNodeRow
@@ -37,6 +42,8 @@ public struct FNodeRow
     public long I;
     public double D;
     public int Args, Block, Id, ILOffset, Birth;
+    /// <summary>Ownership: operand i's count moves into this operation (bit i) (Node.Moves; no part of the versions).</summary>
+    public uint Moves;
 }
 
 public struct FBlockRow
@@ -250,6 +257,21 @@ public sealed class FBody : IIrVars
         return new FRegion(this, ix);
     }
 
+    /// <summary>A node of a block (not put in its lists), its id the body's next, as the Node form's passes made one with an initializer:
+    /// the operation, its kind, its operands, its block, its IL offset and inlined frame.</summary>
+    public FNode Make(Opc op, VK kind, FBlock block, ReadOnlySpan<FNode> args = default, int ilOffset = -1, InlineFrame? inl = null,
+        StackType st = StackType.None, TypeDesc? type = null, object? x = null)
+    {
+        var n = NewNode(op, kind, st, type, x, args.Length);
+        var a = n.A;
+        foreach (var v in args) a.Add(v);
+        if (!block.IsNull) n.Block = block;
+        n.Id = NextId();
+        if (ilOffset != -1) n.ILOffset = ilOffset;
+        if (inl != null) n.Inl = inl;
+        return n;
+    }
+
     public FVar NewVar(VK kind, TypeDesc type)
     {
         Value();
@@ -304,6 +326,117 @@ public sealed class FBody : IIrVars
     }
 
     // ---- life
+
+    /// <summary>The frozen body this one is an editable copy of (<see cref="Thaw"/> with held: a lowering job's copy of the solve's body, the
+    /// same nodes by index and id), or null.</summary>
+    public FBody? HeldFrom { get; private set; }
+
+    FBody(FBody src, bool held)
+    {
+        Method = src.Method;
+        HashBase = src.HashBase;
+        UsesLocAlloc = src.UsesLocAlloc; FiltersOnePass = src.FiltersOnePass;
+        var a = _arena = FArena.Rent();
+        _nodes = Fit(a.Nodes, src._nodeCount); Array.Copy(src._nodes, _nodes, src._nodeCount);
+        _blocks = Fit(a.Blocks, src._blockCount); Array.Copy(src._blocks, _blocks, src._blockCount);
+        _regions = Fit(a.Regions, src._regionCount); Array.Copy(src._regions, _regions, src._regionCount);
+        _vars = Fit(a.Vars, src._varCount); Array.Copy(src._vars, _vars, src._varCount);
+        _segs = Fit(a.Segs, src._segCount); Array.Copy(src._segs, _segs, src._segCount);
+        _pool = Fit(a.Pool, src._poolLen); Array.Copy(src._pool, _pool, src._poolLen);
+        _ops = Fit(a.Ops, src._opCount); Array.Copy(src._ops, _ops, src._opCount);
+        _opHash = a.OpHash;
+        int need = (int)BitOperations.RoundUpToPowerOf2((uint)(src._opCount * 2 + 2));
+        if (_opHash.Length < need) _opHash = new int[need]; else Array.Clear(_opHash);
+        int mask = _opHash.Length - 1;
+        for (int k = 1; k < src._opCount; k++)
+        {
+            int h = RuntimeHelpers.GetHashCode(_ops[k]!) & mask;
+            while (_opHash[h] != 0) h = (h + 1) & mask;
+            _opHash[h] = k;
+        }
+        _nodeCount = src._nodeCount; _blockCount = src._blockCount; _regionCount = src._regionCount; _varCount = src._varCount;
+        _segCount = src._segCount; _poolLen = src._poolLen; _opCount = src._opCount;
+        _blockList = src._blockList; _regionList = src._regionList; _argList = src._argList;
+        _root = src._root; _nextId = src._nextId; _edits = src._edits; _births = src._births;
+        if (held) HeldFrom = src;
+    }
+
+    static T[] Fit<T>(T[] a, int n) => a.Length >= n ? a : new T[Math.Max(n, a.Length * 2)];
+
+    // ---- text (Body.Dump and Body.Format's)
+
+    public string Dump()
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var b in Blocks)
+        {
+            sb.Append($"{b} [{b.Region}] preds({string.Join(",", b.Preds)}) succs({string.Join(",", b.Succs)})").Append('\n');
+            foreach (var n in b.Phis) sb.Append("  ").Append(Format(n)).Append('\n');
+            foreach (var n in b.Code) sb.Append("  ").Append(Format(n)).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    public static string Format(FNode n)
+    {
+        var sb = new System.Text.StringBuilder();
+        if (n.HasValue) sb.Append($"v{n.Id}:{n.Kind} = ");
+        sb.Append(n.Op);
+        switch (n.Op)
+        {
+            case Opc.Bin: sb.Append('.').Append((BinOp)n.Sub); break;
+            case Opc.Cmp: sb.Append('.').Append((CmpOp)n.Sub); break;
+            case Opc.Un: sb.Append('.').Append((UnOp)n.Sub); break;
+            case Opc.Conv: sb.Append('.').Append((VK)n.Sub); break;
+            case Opc.Call: sb.Append('.').Append((CallKind)n.Sub); break;
+        }
+        if (n.Ovf) sb.Append(".ovf");
+        if (n.Unsigned) sb.Append(".un");
+        if (n.Op == Opc.Const) sb.Append(' ').Append(n.Kind is VK.F32 or VK.F64 ? n.D.ToString(System.Globalization.CultureInfo.InvariantCulture) : n.I.ToString());
+        if (n.Op is Opc.Arg or Opc.VarLd or Opc.VarSt) sb.Append(' ').Append(n.I);
+        if (n.X != null) sb.Append(" <").Append(n.X).Append('>');
+        foreach (var a in n.A) sb.Append(' ').Append(a);
+        if (n.Moves != 0) sb.Append(" moves=").Append(n.Moves);
+        return sb.ToString();
+    }
+
+    // ---- the passes' tables of this body (one per type: the plan's keeps, the extra bases, the inliner's source facts, ...): the body's
+    // own, made and read by the one job that edits it, so no table keyed by bodies (and no lock) is shared between jobs. A copy has none.
+    (Type Key, object Value)[]? _side;
+
+    /// <summary>This body's table of type T (null: none made).</summary>
+    public T? Side<T>() where T : class
+    {
+        if (_side != null) foreach (var (k, v) in _side) if (k == typeof(T)) return (T)v;
+        return null;
+    }
+
+    /// <summary>This body's table of type T, made when it has none. Refused on a frozen body (it is read by every job).</summary>
+    public T SideOrNew<T>() where T : class, new()
+    {
+        if (Side<T>() is { } t) return t;
+        SetSide(new T());
+        return Side<T>()!;
+    }
+
+    /// <summary>Sets (null: removes) this body's table of type T. Refused on a frozen body.</summary>
+    public void SetSide<T>(T? value) where T : class
+    {
+        if (_frozen) throw new InvalidOperationException("a frozen body has no tables of its own");
+        var l = _side == null ? new List<(Type, object)>() : new List<(Type, object)>(_side);
+        l.RemoveAll(e => e.Item1 == typeof(T));
+        if (value != null) l.Add((typeof(T), value));
+        _side = l.Count == 0 ? null : l.ToArray();
+    }
+
+    /// <summary>An editable copy of a frozen body in an arena of this thread's (the same rows at the same indices: every node, block, region
+    /// and variable keeps its index and id): a lowering job's or a prototype's body, released (Release) when its Node form is made.
+    /// <paramref name="held"/>: the copy is the frozen body's for the facts by node id (HeldFrom).</summary>
+    public FBody Thaw(bool held = true)
+    {
+        if (!_frozen) throw new InvalidOperationException("only a frozen flat body is thawed");
+        return new FBody(this, held);
+    }
 
     /// <summary>The body kept: its rows and lists copied once into exact arrays (each list compacted to its length, in the pool's order
     /// of the lists), the arena handed back; edits are refused from here on.</summary>
@@ -499,6 +632,11 @@ public readonly struct FNode : IFHandle<FNode>, IEquatable<FNode>, IIrNode<FNode
     public bool Unsigned { get => (R.Flags & FFlags.Unsigned) != 0; set => Flag(FFlags.Unsigned, value); }
     public bool Volatile { get => (R.Flags & FFlags.Volatile) != 0; set => Flag(FFlags.Volatile, value); }
     public bool NonNullThis { get => (R.Flags & FFlags.NonNullThis) != 0; set => Flag(FFlags.NonNullThis, value); }
+    /// <summary>A node a plan inserted besides its Retain and Release (Memory/Plan.cs MarkInserted).</summary>
+    public bool Inserted { get => (R.Flags & FFlags.Inserted) != 0; set => Flag(FFlags.Inserted, value); }
+    /// <summary>Ownership: operand i's count moves into this operation (bit i). No part of the versions: no analysis reads it (a plan's
+    /// strip clears it, Memory/Owners.cs FlowLocal), so setting it moves neither version.</summary>
+    public uint Moves { get => R.Moves; set { if (Body.Frozen) throw new InvalidOperationException("a frozen flat body is edited"); R.Moves = value; } }
     void Flag(FFlags f, bool on) { Body.Value(); ref var r = ref R; r.Flags = on ? r.Flags | f : r.Flags & ~f; }
     public int Id { get => R.Id; set { Body.Value(); R.Id = value; } }
     public int ILOffset { get => R.ILOffset; set { Body.Value(); R.ILOffset = value; } }
@@ -551,6 +689,8 @@ public readonly struct FBlock : IFHandle<FBlock>, IEquatable<FBlock>
     public FList<FBlock> Preds => new(Body, R.Preds, true);
     /// <summary>The last node of the code when it is a terminator (default: none).</summary>
     public FNode Term { get { var c = Code; return c.Count > 0 && c[^1].IsTerminator ? c[^1] : default; } }
+    /// <summary>Term as Node.Term gives it: null when the code ends in no terminator.</summary>
+    public FNode? TermOrNull { get { var t = Term; return t.IsNull ? null : t; } }
 
     public bool Equals(FBlock o) => Ix == o.Ix && ReferenceEquals(Body, o.Body);
     public override bool Equals(object? o) => o is FBlock n && Equals(n);
@@ -607,7 +747,7 @@ public readonly struct FVar
 
 /// <summary>A list of a flat body (operands, phis, code, edges, a region's lists, the body's): a view over its segment, read again
 /// at each access (a list that grows moves). An edit of a successor or predecessor list, or of the body's block list, is a shape edit.</summary>
-public readonly struct FList<T> where T : struct, IFHandle<T>
+public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
 {
     readonly FBody _body;
     readonly int _seg;
@@ -635,6 +775,9 @@ public readonly struct FList<T> where T : struct, IFHandle<T>
             _body.PoolArray[g.Start + i] = value.Ix;
         }
     }
+
+    /// <summary>this[i] = x, callable on the list a property gives (x.A.Set(i, v) where x.A[i] = v is no variable).</summary>
+    public void Set(int i, T x) => this[i] = x;
 
     /// <summary>The raw indices (-1: a null element), valid until the list or another list of the body grows.</summary>
     public ReadOnlySpan<int> Ixs { get { var g = _body.Seg(_seg); return new ReadOnlySpan<int>(_body.PoolArray, g.Start, g.Count); } }
@@ -750,8 +893,11 @@ public readonly struct FList<T> where T : struct, IFHandle<T>
     public void Clear() { if (Count == 0) return; Edit(); _body.Seg(_seg).Count = 0; }
 
     public T[] ToArray() { var r = new T[Count]; for (int i = 0; i < r.Length; i++) r[i] = this[i]; return r; }
+    public List<T> GetRange(int at, int count) { var r = new List<T>(count); for (int i = 0; i < count; i++) r.Add(this[at + i]); return r; }
 
     public Enumerator GetEnumerator() => new(this);
+    IEnumerator<T> IEnumerable<T>.GetEnumerator() { for (int i = 0; i < Count; i++) yield return this[i]; }
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ((IEnumerable<T>)this).GetEnumerator();
 
     /// <summary>Walks the list as it is at each step (as List's index loop: an element added during the walk is reached).</summary>
     public struct Enumerator
@@ -867,4 +1013,16 @@ public sealed class FDominators
             x = d;
         }
     }
+}
+
+/// <summary>The Node form's LINQ idioms over flat nodes that gave null for none (a handle's default is not null: FirstOrDefault of FNodes
+/// gives a node whatever the list holds).</summary>
+public static class FNodeSeq
+{
+    public static FNode? FirstOrNull(this IEnumerable<FNode> xs, Func<FNode, bool> f) { foreach (var x in xs) if (f(x)) return x; return null; }
+    public static FNode? FirstOrNull(this IEnumerable<FNode> xs) { foreach (var x in xs) return x; return null; }
+    public static FNode? LastOrNull(this IEnumerable<FNode> xs, Func<FNode, bool> f) { FNode? r = null; foreach (var x in xs) if (f(x)) r = x; return r; }
+    public static FNode? ElementAtOrNull(this FList<FNode> xs, int i) => i >= 0 && i < xs.Count ? xs[i] : null;
+    /// <summary>GetValueOrDefault of a table of nodes, null for none (the default handle is no null).</summary>
+    public static FNode? GetOrNull<K>(this IReadOnlyDictionary<K, FNode> d, K k) => d.TryGetValue(k, out var n) ? n : null;
 }

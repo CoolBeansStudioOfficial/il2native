@@ -86,7 +86,7 @@ public sealed partial class IlCompiler : IReachHost
     ImportedMethod ImportMethod(MethodDesc m)
     {
         var k = Kept.Get(m, RawImport);
-        var u = new ImportedMethod(m) { Il = k.Il, Throws = k.Throws, Error = k.Error, ErrorBeforeImport = k.ErrorBeforeImport, Substituted = k.Substituted, Specialiser = Facts };
+        var u = new ImportedMethod(m) { Il = k.Il, Throws = k.Throws, Error = k.Error, ErrorBeforeImport = k.ErrorBeforeImport, Substituted = k.Substituted };
         if (k.Flat is not { } raw || k.Il is not { } il) return u;
         Kept.CountSpecialised();
         // (the specialised body's node hashes from the method's own seed: the same body on any worker, HashSeq.Seed; a different seed from
@@ -94,7 +94,7 @@ public sealed partial class IlCompiler : IReachHost
         int seq = Il2Native.IL.Ir.HashSeq.Seed(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(m));
         try
         {
-            u.Body = Facts.Specialise(m, il, raw, this, out var summary, out u.Facts, out u.Flat);
+            Facts.Specialise(m, il, raw, this, out var summary, out u.Facts, out u.Flat);
             u.Summary = summary;
         }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); }
@@ -147,7 +147,7 @@ public sealed partial class IlCompiler : IReachHost
     /// <summary>A method's plan, between the solve and lowering (section 1.2's per-method phase). The naive plan
     /// (Ir/Ownership.cs) only with IL2NATIVE_MEM_NAIVE=1; the planner is the default; IL2NATIVE_MEM_NAIVE=1 always means the naive
     /// plan (the baseline the removal share is measured against).</summary>
-    MethodPlan PlanMethod(MethodDesc m, Body body, Variant entry = default)
+    MethodPlan PlanMethod(MethodDesc m, FBody body, Variant entry = default)
     {
         // (a variant's plan is for its own entry: IlCompiler.VariantFor)
         if (!Pipeline.Planned || Solution == null)
@@ -201,18 +201,19 @@ public sealed partial class IlCompiler : IReachHost
         finally { Inline.PreinitedType = null; }
     }
 
-    /// <summary>A callee's planned body for the IR inliner (Ir/Inline.cs): imported afresh (import is deterministic)
-    /// and planned for the convention the call site uses; null when it is not to be inlined (no IL, a substitution, a
-    /// failure).</summary>
-    (Body Body, MethodPlan Plan)? CalleeForInline(MethodDesc callee, Variant variant)
+    /// <summary>A callee's planned body for the IR inliner (Ir/Inline.cs) when the solution keeps none: imported (import is
+    /// deterministic), a copy of its specialised body planned for the convention the call site uses; null when it is not to be inlined
+    /// (no IL, a substitution, a failure).</summary>
+    (FBody Body, MethodPlan Plan)? CalleeForInline(MethodDesc callee, Variant variant)
     {
         if (Solution == null || !Solution.Covers(callee)) return null;
         // (a method of a class no object is made of is a trap, not inlined: Dependencies.cs NeverMade)
         if (NeverMade(callee)) return null;
         var u = ImportMethod(callee);
-        if (u.Body == null || u.Error != null) return null;
-        var ctx = new PlanContext(callee, u.Body, Solution, variant) { FinalRound = FinalRound };
-        return (u.Body, Plan.Build(ctx));
+        if (u.Flat == null || u.Error != null) return null;
+        var body = u.Flat.Thaw(held: false);
+        var ctx = new PlanContext(callee, body, Solution, variant) { FinalRound = FinalRound };
+        return (body, Plan.Build(ctx));
     }
 
     /// <summary>The [UnmanagedCallersOnly(EntryPoint = ...)] methods of the module, with their export names.</summary>

@@ -30,13 +30,9 @@ namespace Il2Native.IL.Memory;
 /// earlier plan are taken out first. The result depends only on the body and the solution (sorted ids, list order).</summary>
 public static class Plan
 {
-    /// <summary>The nodes a plan inserted besides Retain/Release (the keeper calls), taken out when a body is planned
-    /// again.</summary>
-    static readonly ConditionalWeakTable<Node, object> s_inserted = new();
-
-    /// <summary>Per body: the values the plan leaves holding a count at a return on purpose (the naive keep where the
+    /// <summary>Per body (its table, FBody.Side): the values the plan leaves holding a count at a return on purpose (the naive keep where the
     /// keeper protocol does not reach), for the verifier.</summary>
-    internal static readonly ConditionalWeakTable<Body, HashSet<Node>> KnownKeeps = new();
+    internal sealed class KnownKeeps : HashSet<FNode> { public KnownKeeps() { } public KnownKeeps(IEnumerable<FNode> xs) : base(xs) { } }
 
     /// <summary>Counters for the report (all plans of the process).</summary>
     public static int Keepers, MovedKeepers, MissedKeepers, Takes, Flips, ArmFlips, Plans;
@@ -90,37 +86,38 @@ public static class Plan
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_PLAN_DUMP") is { Length: > 0 } d ? d : null;
 
     /// <summary>Takes an earlier plan out of a body: its Retain and Release nodes, its keeper calls, its Moves bits.</summary>
-    static void Strip(Body body)
+    static void Strip(FBody body)
     {
         foreach (var b in body.Blocks)
         {
             // (the Moves bits are no part of a body's version: no analysis over a body's version reads them, Memory/Owners.cs FlowLocal)
-            if (b.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release || s_inserted.TryGetValue(n, out _)) > 0) body.Edited();
+            if (b.Code.RemoveAll(n => n.Op is Opc.Retain or Opc.Release || n.Inserted) > 0) body.Edited();
             foreach (var n in b.Phis) n.Moves = 0;
             foreach (var n in b.Code) n.Moves = 0;
         }
     }
 
-    internal static void MarkInserted(Node n) => s_inserted.AddOrUpdate(n, true);
-    internal static bool IsInserted(Node n) => s_inserted.TryGetValue(n, out _);
+    /// <summary>The nodes a plan inserted besides Retain/Release (the keeper calls), taken out when a body is planned again.</summary>
+    internal static void MarkInserted(FNode n) => n.Inserted = true;
+    internal static bool IsInserted(FNode n) => n.Inserted;
 
     // ------------------------------------------------------------------ shared with Verify
 
     /// <summary>A value that holds counts: a reference, or a struct with references in it.</summary>
-    internal static bool IsRef(Node n) => Ownership.IsRef(n);
+    internal static bool IsRef(FNode n) => Ownership.IsRef(n);
 
     /// <summary>Null, a literal string, a constant: holds no count and needs none (strings are immortal literals).</summary>
-    internal static bool IsTrivial(Node n) => n.Op is Opc.LdNull or Opc.LdStr || n.Op == Opc.Const && n.Kind == VK.Ref;
+    internal static bool IsTrivial(FNode n) => n.Op is Opc.LdNull or Opc.LdStr || n.Op == Opc.Const && n.Kind == VK.Ref;
 
     /// <summary>The operations whose result lowering can leave uncounted (a Guaranteed borrow): the counted loads, a
     /// phi, a call's result in its borrowed-return entry, and a parameter.</summary>
-    internal static bool CanBorrow(Node n) => n.Op is Opc.LdFld or Opc.LdElem or Opc.LdSFld or Opc.LdInd or Opc.VarLd or Opc.Phi or Opc.Arg or Opc.Call;
+    internal static bool CanBorrow(FNode n) => n.Op is Opc.LdFld or Opc.LdElem or Opc.LdSFld or Opc.LdInd or Opc.VarLd or Opc.Phi or Opc.Arg or Opc.Call;
 
     /// <summary>The parameter a call operand is passed to (this is 0; a constructor's operand k is parameter k+1).</summary>
-    internal static int ParamOf(Node call, int k) => Signatures.ParamOf(call, k);
+    internal static int ParamOf(FNode call, int k) => Signatures.ParamOf(call, k);
 
     /// <summary>A call site where a variant other than the entry may be chosen (direct calls and constructors).</summary>
-    internal static bool DirectSite(Node n) => n.X is MethodDesc m && (n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct || n.Op == Opc.NewObj && m.OwningType is not ArrayType);
+    internal static bool DirectSite(FNode n) => n.X is MethodDesc m && (n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct || n.Op == Opc.NewObj && m.OwningType is not ArrayType);
 
     /// <summary>The variant takes parameter p owned (HandOver at the caller).</summary>
     internal static bool Owns(Variant v, int p) => Signatures.Owns(v, p);
@@ -198,19 +195,43 @@ public static class Plan
         if (!ReturnsAddress(m) || sol.Summary(m) is null) return false;
         // (a function that holds its out parameters' addresses holds its returned ones too: the caller's takes then match its holds one for one)
         if (OutKeeps(sol, m).Length > 0) return true;
-        var memo = KeeperLock(sol);
-        lock (memo)
+        var k = KeepersOf(sol);
+        if (k.Frozen)
         {
-            if (!MayKeep(sol, m, memo)) return false;
+            if (!k.MayKeep.TryGetValue(m, out bool mk)) throw NotFrozen("MayKeep", m);
+            if (!mk) return false;
             if (v.Kind == VariantKind.Owned || !Signatures.VariantsOf(sol, m).Any(x => x.Kind == VariantKind.Owned)) return true;
-            var lend = s_mayKeepLend.GetValue(memo, _ => new Dictionary<MethodDesc, bool>());
-            if (lend.TryGetValue(m, out bool r)) return r;
-            r = sol.BodyOf(m) is not { } body || BodyMayKeep(sol, body, memo);
-            return lend[m] = r;
+            return k.Lend.TryGetValue(m, out bool lr) ? lr : throw NotFrozen("MayKeep (lent)", m);
+        }
+        lock (k)
+        {
+            if (!MayKeep(sol, m, k.MayKeep)) return false;
+            if (v.Kind == VariantKind.Owned || !Signatures.VariantsOf(sol, m).Any(x => x.Kind == VariantKind.Owned)) return true;
+            if (k.Lend.TryGetValue(m, out bool r)) return r;
+            r = sol.FlatBody(m) is not { } body || BodyMayKeep(sol, body, k.MayKeep);
+            return k.Lend[m] = r;
         }
     }
 
-    static readonly ConditionalWeakTable<ProgramSolution, Dictionary<MethodDesc, bool>> s_mayKeep = new();
+    /// <summary>A solution's keeper analyses (MayKeep with its lend entries, OutKeeps, ReloadPath), which call each other: one lock of
+    /// them all while they are made (a lock of each, taken in either order, could deadlock two planner threads). The freeze stage
+    /// (FreezeForJobs) makes them for every method of the solution; from there they are read with no lock (a job's path), and an ask
+    /// the freeze did not answer is an error.</summary>
+    sealed class KeeperFacts
+    {
+        public readonly Dictionary<MethodDesc, bool> MayKeep = new(), Lend = new();
+        public readonly Dictionary<MethodDesc, int[]> OutKeeps = new();
+        public readonly Dictionary<MethodDesc, (int, FieldDesc[], MethodDesc[])?> Reload = new();
+        public HashSet<MethodDesc>? Indirect;
+        public volatile bool Frozen;
+    }
+
+    static readonly ConditionalWeakTable<ProgramSolution, KeeperFacts> s_keepers = new();
+
+    static KeeperFacts KeepersOf(ProgramSolution sol) => s_keepers.TryGetValue(sol, out var k) ? k : s_keepers.GetValue(sol, _ => new KeeperFacts());
+
+    static InvalidOperationException NotFrozen(string what, MethodDesc m) =>
+        new($"the keeper analyses: {what} of {m} asked after the freeze stage, which made none (Plan.FreezeForJobs)");
 
     /// <summary>The freeze stage (ProgramSolution.FreezeForJobs, ME-C.1 part five): the keeper analyses (MayKeep with its lend entries,
     /// OutKeeps, ReloadPath) of every method of the solution, in method-id order, over the bodies as the solve left them. They are
@@ -223,19 +244,12 @@ public static class Plan
         {
             if (sol.Summary(m) is not { } s) continue;
             if (s.OutWrites != null) OutKeeps(sol, m);
-            if (!ReturnsAddress(m)) continue;
+            if (!ReturnsAddress(m)) { if (s.ReturnReadPath != null) ReloadPath(sol, m); continue; }
             ReloadPath(sol, m);
             MayKeep(sol, m, Variant.Entry); // (the entry's answer and, for a method with owned variants, its lent one)
         }
+        KeepersOf(sol).Frozen = true;
     }
-
-    /// <summary>The one lock of a solution's keeper analyses (MayKeep, OutKeeps, ReloadPath), which call each other:
-    /// a lock of each, taken in either order, could deadlock two planner threads.</summary>
-    static Dictionary<MethodDesc, bool> KeeperLock(ProgramSolution sol)
-    {
-        lock (s_mayKeep) { if (!s_mayKeep.TryGetValue(sol, out var memo)) s_mayKeep.Add(sol, memo = new()); return memo; }
-    }
-    static readonly ConditionalWeakTable<Dictionary<MethodDesc, bool>, Dictionary<MethodDesc, bool>> s_mayKeepLend = new();
 
     static bool MayKeep(ProgramSolution sol, MethodDesc m, Dictionary<MethodDesc, bool> memo)
     {
@@ -251,7 +265,7 @@ public static class Plan
         // (and its body: some return's address may point into an object only it holds. Without it every caller takes
         // after every call of a function returning a span: 5,648 takes ran in a BigInteger and string program, and
         // none found a hold. An owned variant's parameters are the function's own: the clause above keeps those)
-        if (r && !Signatures.VariantsOf(sol, m).Any(v => v.Kind == VariantKind.Owned) && sol.BodyOf(m) is { } body)
+        if (r && !Signatures.VariantsOf(sol, m).Any(v => v.Kind == VariantKind.Owned) && sol.FlatBody(m) is { } body)
             r = BodyMayKeep(sol, body, memo);
         return memo[m] = r;
     }
@@ -262,13 +276,13 @@ public static class Plan
     /// a field or element load is followed to the object it is read from (its borrow's root may be that object);
     /// anything made or returned by a call may be the function's alone; a variable's address, a pointer phi and an
     /// address a call returns (with its keeper, when its target may keep) are followed.</summary>
-    static bool BodyMayKeep(ProgramSolution sol, Body body, Dictionary<MethodDesc, bool> memo)
+    static bool BodyMayKeep(ProgramSolution sol, FBody body, Dictionary<MethodDesc, bool> memo)
     {
-        var seen = new HashSet<Node>();
+        var seen = new HashSet<FNode>();
         bool reload = ReloadPath(sol, body.Method) != null;
-        bool Replaceable(ProgramSolution sol, Node x) => !reload && Plan.Replaceable(sol, x);
-        Dictionary<long, List<Node>>? varStores = null;
-        bool Keeps(Node x)
+        bool Replaceable(ProgramSolution sol, FNode x) => !reload && Plan.Replaceable(sol, x);
+        Dictionary<long, List<FNode>>? varStores = null;
+        bool Keeps(FNode x)
         {
             if (!seen.Add(x)) return false;
             if (x.Kind == VK.Ref || x.Kind == VK.Struct && IsRef(x) && !Ownership.ByRefLike(x))
@@ -278,10 +292,10 @@ public static class Plan
                 {
                     case Opc.Arg or Opc.VarLd: return false;
                     case Opc.LdSFld: return Replaceable(sol, x);
-                    case Opc.LdFld or Opc.LdElem or Opc.LdInd: return Replaceable(sol, x) || x.A.Length > 0 && Keeps(x.A[0]);
-                    case Opc.CastClass or Opc.IsInst: return x.A.Length > 0 && Keeps(x.A[0]);
+                    case Opc.LdFld or Opc.LdElem or Opc.LdInd: return Replaceable(sol, x) || x.ArgCount > 0 && Keeps(x.A[0]);
+                    case Opc.CastClass or Opc.IsInst: return x.ArgCount > 0 && Keeps(x.A[0]);
                     case Opc.Phi: return x.A.Any(Keeps);
-                    case Opc.Call when IsForwardingAs(x) || x.X is MethodDesc um && um.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && x.A.Length == 1:
+                    case Opc.Call when IsForwardingAs(x) || x.X is MethodDesc um && um.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && x.ArgCount == 1:
                         return Keeps(x.A[0]);
                     default: return true;
                 }
@@ -295,7 +309,7 @@ public static class Plan
                     foreach (var b in body.Blocks)
                         foreach (var n in b.Code)
                         {
-                            if (n.Op == Opc.VarSt && n.A.Length > 0)
+                            if (n.Op == Opc.VarSt && n.ArgCount > 0)
                             {
                                 if (!varStores.TryGetValue(n.I, out var l)) varStores[n.I] = l = [];
                                 l.Add(n.A[0]);
@@ -328,7 +342,7 @@ public static class Plan
         }
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.Ret && n.A.Length == 1 && n.A[0].Kind is VK.Ptr or VK.Struct && Keeps(n.A[0])) return true;
+                if (n.Op == Opc.Ret && n.ArgCount == 1 && n.A[0].Kind is VK.Ptr or VK.Struct && Keeps(n.A[0])) return true;
         return false;
     }
 
@@ -337,17 +351,17 @@ public static class Plan
     /// into such an object, returned, outlives the holder's hold on it: `CollectionsMarshal.AsSpan(list)` points into
     /// `list._items`, which the list's growth replaces and lets go while the span is still used. Under .NET the span
     /// keeps the old array; here the returning function holds a keeper of it, as for an object only it holds.</summary>
-    internal static bool Replaceable(ProgramSolution sol, Node x, int depth = 0)
+    internal static bool Replaceable(ProgramSolution sol, FNode x, int depth = 0)
     {
         if (depth > 8 || IsTrivial(x)) return false;
         switch (x.Op)
         {
             case Opc.LdFld when x.X is FieldDesc f:
                 if (!ProgramBorrows.Of(sol).InitOnly(MemKey.Field(f))) return true;
-                return x.A.Length > 0 && x.A[0].Kind == VK.Ref && Replaceable(sol, x.A[0], depth + 1);
+                return x.ArgCount > 0 && x.A[0].Kind == VK.Ref && Replaceable(sol, x.A[0], depth + 1);
             case Opc.LdSFld when x.X is FieldDesc sf: return !sol.Persistent(sf);
             case Opc.LdElem or Opc.LdInd: return true;
-            case Opc.CastClass or Opc.IsInst: return x.A.Length > 0 && Replaceable(sol, x.A[0], depth + 1);
+            case Opc.CastClass or Opc.IsInst: return x.ArgCount > 0 && Replaceable(sol, x.A[0], depth + 1);
             case Opc.Call when IsForwardingAs(x): return Replaceable(sol, x.A[0], depth + 1);
             default: return false;
         }
@@ -510,8 +524,6 @@ public static class Plan
         return false;
     }
 
-    static readonly ConditionalWeakTable<ProgramSolution, Dictionary<MethodDesc, int[]>> s_outKeeps = new();
-
     /// <summary>The out parameters (OutParam) whose pointee's addresses m holds a keeper of at each return, ascending: a
     /// write there of a replaceable read, of a call's address whose target may keep, or the parameter passed on to such
     /// a parameter. A least fixed point (a recursion in progress counts as none), memoized per solution; callee and
@@ -519,10 +531,11 @@ public static class Plan
     internal static int[] OutKeeps(ProgramSolution sol, MethodDesc m)
     {
         if (!Pipeline.Planned || sol.Summary(m) is not { OutWrites: { } ws }) return [];
-        Dictionary<MethodDesc, int[]> memo;
-        lock (s_outKeeps) { if (!s_outKeeps.TryGetValue(sol, out memo!)) s_outKeeps.Add(sol, memo = new()); }
-        lock (KeeperLock(sol))
+        var k = KeepersOf(sol);
+        if (k.Frozen) return k.OutKeeps.TryGetValue(m, out var fr) ? fr : throw NotFrozen("OutKeeps", m);
+        lock (k)
         {
+            var memo = k.OutKeeps;
             if (memo.TryGetValue(m, out var r)) return r;
             memo[m] = [];
             var set = new SortedSet<int>();
@@ -621,8 +634,6 @@ public static class Plan
         return fail || path == null ? null : (path.Value.Item1, path.Value.Item2, via.ToArray());
     }
 
-    static readonly ConditionalWeakTable<ProgramSolution, Dictionary<MethodDesc, (int, FieldDesc[], MethodDesc[])?>> s_reload = new();
-    static readonly ConditionalWeakTable<ProgramSolution, HashSet<MethodDesc>> s_indirect = new();
     /// <summary>IL2NATIVE_RELOAD_TRACE=1: each ReloadPath decision, on stderr.</summary>
     static readonly bool s_reloadTrace = Environment.GetEnvironmentVariable("IL2NATIVE_RELOAD_TRACE") == "1";
 
@@ -635,22 +646,21 @@ public static class Plan
     internal static (int Arg, FieldDesc[] Steps, MethodDesc[] Via)? ReloadPath(ProgramSolution sol, MethodDesc m)
     {
         if (sol.Summary(m) is not { ReturnReadPath: { } path }) return null;
-        Dictionary<MethodDesc, (int, FieldDesc[], MethodDesc[])?> memo;
-        lock (s_reload) { if (!s_reload.TryGetValue(sol, out memo!)) s_reload.Add(sol, memo = new()); }
-        lock (KeeperLock(sol))
+        var k = KeepersOf(sol);
+        if (k.Frozen) return k.Reload.TryGetValue(m, out var fr) ? fr : throw NotFrozen("ReloadPath", m);
+        lock (k)
         {
+            var memo = k.Reload;
             if (memo.TryGetValue(m, out var r)) return r;
             // (a recursion in progress: no reload)
             memo[m] = r = null;
-            HashSet<MethodDesc> indirect;
-            lock (s_indirect)
-                if (!s_indirect.TryGetValue(sol, out indirect!))
-                {
-                    indirect = [];
-                    foreach (var x in sol.Methods.Items)
-                        if (sol.Summary(x) is { } xs) { foreach (var f in xs.FunctionPointers) indirect.Add(f); foreach (var d in xs.Delegates) indirect.Add(d.Target); }
-                    s_indirect.Add(sol, indirect);
-                }
+            var indirect = k.Indirect;
+            if (indirect == null)
+            {
+                k.Indirect = indirect = [];
+                foreach (var x in sol.Methods.Items)
+                    if (sol.Summary(x) is { } xs) { foreach (var f in xs.FunctionPointers) indirect.Add(f); foreach (var d in xs.Delegates) indirect.Add(d.Target); }
+            }
             // (a call the address came through gives one only into its operands: it holds nothing, leaves nothing to reload,
             // and reads no replaceable object itself)
             // (a target outside the summaries, an intrinsic such as Unsafe.BitCast, keeps nothing: MayKeep's own rule)
@@ -687,7 +697,7 @@ public static class Plan
     /// <summary>A call after which the caller takes a keeper: its result is an address and some target may keep (a
     /// target not known here, as through calli or a delegate, is taken after too: a take matches nothing when
     /// nothing was held).</summary>
-    internal static bool NeedsTake(PlanContext ctx, Node n, Variant callee = default)
+    internal static bool NeedsTake(PlanContext ctx, FNode n, Variant callee = default)
     {
         if (n.Op is not (Opc.Call or Opc.CallI) || IsInserted(n)) return false;
         if (n.Kind != VK.Ptr && !(n.Kind == VK.Struct && n.Type is DefType { IsByRefLike: true })) return false;
@@ -710,7 +720,7 @@ public static class Plan
     /// byref-like structs inside it (a ref struct of two spans has two). Null when there is no address field, or more
     /// than the ring holds. The callee holds them in this order; the caller takes them in the reverse order (a take
     /// matches only the newest hold).</summary>
-    internal static List<FieldDesc[]>? TakeFields(Node n) => n.Kind == VK.Ptr ? [] : TakeFields(n.Type);
+    internal static List<FieldDesc[]>? TakeFields(FNode n) => n.Kind == VK.Ptr ? [] : TakeFields(n.Type);
 
     /// <summary>TakeFields of a byref-like struct type.</summary>
     internal static List<FieldDesc[]>? TakeFields(TypeDesc? type)
@@ -731,16 +741,16 @@ public static class Plan
     }
 
     /// <summary>The loads of one address of a keeper (TakeFields), each one inserted: the last one is the address.</summary>
-    static List<Node> AddressLoads(Body body, Node n, FieldDesc[] path, Block b)
+    static List<FNode> AddressLoads(FBody body, FNode n, FieldDesc[] path, FBlock b)
     {
-        var r = new List<Node>();
-        Node cur = n;
+        var r = new List<FNode>();
+        FNode cur = n;
         foreach (var f in path)
         {
             bool last = f == path[^1];
             var x = last
-                ? new Node { Op = Opc.LdFld, Kind = VK.Ptr, SType = StackType.ByRef, Type = f.FieldType, X = f, A = [cur], Block = b, Id = body.NextId() }
-                : new Node { Op = Opc.LdFld, Kind = VK.Struct, SType = StackType.ValueType, Type = f.FieldType, X = f, A = [cur], Block = b, Id = body.NextId() };
+                ? body.Make(Opc.LdFld, VK.Ptr, b, [cur], st: StackType.ByRef, type: f.FieldType, x: f)
+                : body.Make(Opc.LdFld, VK.Struct, b, [cur], st: StackType.ValueType, type: f.FieldType, x: f);
             MarkInserted(x);
             r.Add(x);
             cur = x;
@@ -752,7 +762,7 @@ public static class Plan
     internal static bool IsForwardingAs<T>(T n) where T : IIrNode<T> => n.Op == Opc.Call && n.Sub == (byte)CallKind.Direct && n.Kind == VK.Ref && n.ArgCount == 1 && n.Arg(0).Kind == VK.Ref
         && n.X is MethodDesc m && m.GetName() == "As" && m.OwningType is MetadataType t && t.GetName() == "Unsafe" && t.GetNamespace() == "System.Runtime.CompilerServices";
 
-    internal static bool IsGcKeepAlive(Node n) => n.Op == Opc.Call && n.X is MethodDesc m && m.GetName() == "KeepAlive"
+    internal static bool IsGcKeepAlive(FNode n) => n.Op == Opc.Call && n.X is MethodDesc m && m.GetName() == "KeepAlive"
         && m.OwningType is MetadataType t && t.GetName() == "GC" && t.GetNamespace() == "System";
 
     // ------------------------------------------------------------------ the planner
@@ -760,22 +770,22 @@ public static class Plan
     sealed class Planner
     {
         readonly PlanContext _ctx;
-        readonly Body _body;
-        readonly Dictionary<Node, OwnKind> _kind = new();
-        readonly Dictionary<Node, BorrowPath> _path = new();
-        readonly Dictionary<int, Node> _byId = new();
-        readonly Dictionary<Node, List<Node>> _bases = new();
-        readonly Dictionary<Block, HashSet<Node>> _liveIn = new(), _liveOut = new();
-        readonly HashSet<(Node, int)> _phiMoves = [];
-        readonly Dictionary<Node, Variant> _variant = new();
-        readonly Dictionary<Node, ArgConv[]> _args = new();
-        readonly Dictionary<Node, RcCategory> _cat = new();
-        readonly HashSet<Node> _keeps = [];
+        readonly FBody _body;
+        readonly Dictionary<FNode, OwnKind> _kind = new();
+        readonly Dictionary<FNode, BorrowPath> _path = new();
+        readonly Dictionary<int, FNode> _byId = new();
+        readonly Dictionary<FNode, List<FNode>> _bases = new();
+        readonly Dictionary<FBlock, HashSet<FNode>> _liveIn = new(), _liveOut = new();
+        readonly HashSet<(FNode, int)> _phiMoves = [];
+        readonly Dictionary<FNode, Variant> _variant = new();
+        readonly Dictionary<FNode, ArgConv[]> _args = new();
+        readonly Dictionary<FNode, RcCategory> _cat = new();
+        readonly HashSet<FNode> _keeps = [];
         ParamConv[]? _conv;
         (MethodDesc Hold, MethodDesc Take)? _keeper;
         bool _mayKeep;
         int[] _outKeeps = [];
-        HashSet<Node> _init = [];
+        HashSet<FNode> _init = [];
 
         public Planner(PlanContext ctx) { _ctx = ctx; _body = ctx.Body; }
 
@@ -806,8 +816,8 @@ public static class Plan
             return Result();
         }
 
-        OwnKind KindOf(Node n) => _kind.TryGetValue(n, out var k) ? k : IsTrivial(n) ? OwnKind.Trivial : OwnKind.Owned;
-        bool Owned(Node n) => IsRef(n) && KindOf(n) == OwnKind.Owned;
+        OwnKind KindOf(FNode n) => _kind.TryGetValue(n, out var k) ? k : IsTrivial(n) ? OwnKind.Trivial : OwnKind.Owned;
+        bool Owned(FNode n) => IsRef(n) && KindOf(n) == OwnKind.Owned;
 
         // ---- kinds
 
@@ -875,7 +885,7 @@ public static class Plan
                 foreach (var v in b.Code)
                 {
                     // (and a cast, castclass or isinst: the same object or null, 2.1's forwarding operations)
-                    if (!(IsForwardingAs(v) || v.Op is Opc.CastClass or Opc.IsInst && v.Kind == VK.Ref && v.A.Length == 1 && v.A[0].Kind == VK.Ref) || !_kind.ContainsKey(v)) continue;
+                    if (!(IsForwardingAs(v) || v.Op is Opc.CastClass or Opc.IsInst && v.Kind == VK.Ref && v.ArgCount == 1 && v.A[0].Kind == VK.Ref) || !_kind.ContainsKey(v)) continue;
                     if (v.Op is Opc.CastClass or Opc.IsInst && KindOf(v) == OwnKind.Guaranteed) continue;
                     // (not a cast of a handler's value, `catch (Exception) when (...)`: the exception in flight's count
                     // is the runtime's, and a filter that throws re-enters the dispatch while the borrow is out (r04's
@@ -897,7 +907,7 @@ public static class Plan
                     if (Signatures.Demand(_ctx.Solution, rm).ReturnBorrow is not { Root: RootKind.Arg, Steps.Length: 0 } rp) continue;
                     if (!Signatures.VariantsOf(_ctx.Solution, rm).Contains(new Variant(VariantKind.BorrowReturn))) continue;
                     int k = -1;
-                    for (int j = 0; j < v.A.Length; j++) if (ParamOf(v, j) == rp.Index) { k = j; break; }
+                    for (int j = 0; j < v.ArgCount; j++) if (ParamOf(v, j) == rp.Index) { k = j; break; }
                     if (k < 0 || !IsRef(v.A[k])) continue;
                     var a = v.A[k];
                     var ak = KindOf(a);
@@ -922,17 +932,17 @@ public static class Plan
             Validate();
         }
 
-        Dictionary<Node, int>? _useCounts;
+        Dictionary<FNode, int>? _useCounts;
 
         /// <summary>v is a one-operation borrow of u (Kinds): v's lowering retains an address into its result, v is
         /// used once, as an operand of u, and u, right after it, is an intrinsic call with no result (so nothing it gives
         /// back can be v's object), which no entry or variant owns.</summary>
-        bool OneOpBorrow(Node v, Node u) => KindOf(v) == OwnKind.Owned && OneOpShape(v, u);
+        bool OneOpBorrow(FNode v, FNode u) => KindOf(v) == OwnKind.Owned && OneOpShape(v, u);
 
         /// <summary>The shape a Next borrow needs (Kinds makes it, Validate holds it): u is the operation right after v in
         /// its block, not a phi, an intrinsic call with no result (it neither returns nor stores v: an intrinsic lends its
         /// operands), and v's one use.</summary>
-        bool OneOpShape(Node v, Node u)
+        bool OneOpShape(FNode v, FNode u)
         {
             if (v.Op != Opc.Call || !IsRef(v) || v.X is not MethodDesc bm || !Il2Native.IL.Lower.IlCompiler.IntrinsicRetainsResult(bm)) return false;
             if (u.IsPhi || u.Op != Opc.Call || u.HasValue || u.X is not MethodDesc um || !Il2Native.IL.Lower.IlCompiler.IsIntrinsic(um)) return false;
@@ -941,7 +951,7 @@ public static class Plan
             return u.A.Count(a => a == v) == 1 && UseCount(v) == 1;
         }
 
-        int UseCount(Node v)
+        int UseCount(FNode v)
         {
             if (_useCounts == null)
             {
@@ -953,7 +963,7 @@ public static class Plan
             return _useCounts.GetValueOrDefault(v);
         }
 
-        void Flip(Node v) { _kind[v] = OwnKind.Owned; _path.Remove(v); Flips++; }
+        void Flip(FNode v) { _kind[v] = OwnKind.Owned; _path.Remove(v); Flips++; }
 
         /// <summary>Arm counts (a move counted as a copy): a borrowed phi with a null or literal
         /// input whose one use is a store that takes a count, `Label = c ? s_words[i] : null`, is Owned instead: its other
@@ -961,7 +971,7 @@ public static class Plan
         /// phi's only use is the store, so no borrow is rooted in it.</summary>
         void ArmCounts()
         {
-            Dictionary<Node, int>? uses = null;
+            Dictionary<FNode, int>? uses = null;
             foreach (var b in _body.Blocks)
                 foreach (var v in b.Phis)
                 {
@@ -980,11 +990,11 @@ public static class Plan
                     ArmFlips++;
                 }
 
-            bool StoreOf(Node v)
+            bool StoreOf(FNode v)
             {
                 foreach (var b in _body.Blocks)
                     foreach (var n in b.Code)
-                        if (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem && n.A.Length > 0 && n.A[^1] == v && Consumes(n, n.A.Length - 1)) return true;
+                        if (n.Op is Opc.StFld or Opc.StSFld or Opc.StElem && n.ArgCount > 0 && n.A[^1] == v && Consumes(n, n.ArgCount - 1)) return true;
                 return false;
             }
         }
@@ -992,7 +1002,7 @@ public static class Plan
         // ---- takes (Moves.cs)
 
         /// <summary>The planned takes: load to overwrite.</summary>
-        Dictionary<Node, Node> _slotTakes = [];
+        Dictionary<FNode, FNode> _slotTakes = [];
 
         /// <summary>A take's load holds the slot's count from its definition: Owned, with no retain (lowering reads
         /// Loads[load] = Take), whatever Borrows made it.</summary>
@@ -1007,44 +1017,44 @@ public static class Plan
         /// finalizer, which must not find the slot pointing at an object whose count the load holds (Moves.Window).</summary>
         void TakeWindows()
         {
-            var loads = new List<Node>(_slotTakes.Keys);
+            var loads = new List<FNode>(_slotTakes.Keys);
             loads.Sort((a, b) => a.Id.CompareTo(b.Id));
             foreach (var l in loads)
             {
                 var s2 = _slotTakes[l];
-                var moved = new List<Node>();
+                var moved = new List<FNode>();
                 foreach (var n in Moves.After(l)) { if (n == s2) break; if (n.Op == Opc.Release) moved.Add(n); }
                 foreach (var r in moved) r.Block.Code.Remove(r);
                 var code = s2.Block.Code;
-                code.InsertRange(code.IndexOf(s2) + 1, moved);
+                code.InsertRange(code.IndexOf(s2) + 1, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(moved));
                 foreach (var r in moved) r.Block = s2.Block;
             }
         }
 
         /// <summary>The phis made borrows of persistent statics (their inputs are such loads, getters or phis).</summary>
-        readonly HashSet<Node> _persistentPhis = [];
+        readonly HashSet<FNode> _persistentPhis = [];
         /// <summary>The phis ArmCounts made Owned.</summary>
-        readonly HashSet<Node> _armPhis = [];
+        readonly HashSet<FNode> _armPhis = [];
 
         /// <summary>A borrow whose object a persistent static holds: a load of one, a getter's borrowed return of one, or a
         /// phi over them (the persistent rule above).</summary>
-        bool PersistentRoot(Node x) => _persistentPhis.Contains(x)
+        bool PersistentRoot(FNode x) => _persistentPhis.Contains(x)
             || x.Op == Opc.LdSFld && x.X is FieldDesc sf && !sf.IsThreadStatic && _ctx.Solution.Persistent(sf)
             || x.Op == Opc.Call && x.X is MethodDesc gm && _ctx.Solution.Covers(gm) && Signatures.Demand(_ctx.Solution, gm).ReturnBorrow is { Root: RootKind.Static, Steps.Length: 0 };
 
         /// <summary>An Owned input a Guaranteed phi may take: its path's root itself.</summary>
-        bool PhiRootInput(BorrowPath p, Node x) =>
+        bool PhiRootInput(BorrowPath p, FNode x) =>
             KindOf(x) == OwnKind.Owned && p.Root == RootKind.Val && p.Index == x.Id;
 
         /// <summary>Guaranteed values whose root cannot hold them flip to Owned, to a fixed point (flips only make more
         /// values Owned, which only makes more roots valid): a Val root must be an Owned value of this body; a phi is
         /// Guaranteed only over Guaranteed or Trivial inputs.</summary>
-        HashSet<Node>? _terminal;
-        HashSet<Node> Terminal()
+        HashSet<FNode>? _terminal;
+        HashSet<FNode> Terminal()
         {
             if (_terminal != null) return _terminal;
             _terminal = [];
-            foreach (var b in _body.Blocks) if (b.Term is { Op: Opc.Ret or Opc.Throw } t) foreach (var x in t.A) _terminal.Add(x);
+            foreach (var b in _body.Blocks) if (b.TermOrNull is { Op: Opc.Ret or Opc.Throw } t) foreach (var x in t.A) _terminal.Add(x);
             return _terminal;
         }
 
@@ -1079,7 +1089,7 @@ public static class Plan
 
         /// <summary>The Owned values a use of x keeps alive: x itself if Owned; a Guaranteed value's root; an address's
         /// bases (and theirs).</summary>
-        IEnumerable<Node> Keep(Node x)
+        IEnumerable<FNode> Keep(FNode x)
         {
             // (the common answers without the walk's sets: x itself, or nothing)
             if (IsRef(x))
@@ -1089,13 +1099,13 @@ public static class Plan
                 if (k != OwnKind.Guaranteed || !_path.ContainsKey(x)) return [];
             }
             else if (!_bases.ContainsKey(x)) return [];
-            var seen = new HashSet<Node>();
-            var r = new List<Node>();
+            var seen = new HashSet<FNode>();
+            var r = new List<FNode>();
             KeepInto(x, r, seen);
             return r;
         }
 
-        void KeepInto(Node x, List<Node> r, HashSet<Node> seen)
+        void KeepInto(FNode x, List<FNode> r, HashSet<FNode> seen)
         {
             if (!seen.Add(x)) return;
             if (IsRef(x))
@@ -1109,11 +1119,11 @@ public static class Plan
             if (_bases.TryGetValue(x, out var bs)) foreach (var b in bs) KeepInto(b, r, seen);
         }
 
-        Node? RootNode(BorrowPath p) => p.Root switch
+        FNode? RootNode(BorrowPath p) => p.Root switch
         {
-            RootKind.Val => _byId.GetValueOrDefault(p.Index),
+            RootKind.Val => _byId.GetOrNull(p.Index),
             // (a parameter this entry owns is a root like a value; a lent one is the caller's)
-            RootKind.Arg => _body.Args.FirstOrDefault(a => a.I == p.Index && Owned(a)),
+            RootKind.Arg => _body.Args.FirstOrNull(a => a.I == p.Index && Owned(a)),
             // (a Next borrow keeps no value alive: the code holds its object across the one operation)
             RootKind.Next => null,
             _ => null,
@@ -1127,7 +1137,7 @@ public static class Plan
             {
                 // (the naive last uses: a superset of the planned ones' order, enough for the mask; a value that turns
                 // out to live on after the call is kept alive instead of handed over)
-                var live = new HashSet<Node>(info.LiveOut[b]);
+                var live = new HashSet<FNode>(info.LiveOut[b]);
                 if (b.Succs.Distinct().Count() == 1 && b.Succs[0].Phis.Count > 0)
                 {
                     int pi = b.Succs[0].Preds.IndexOf(b);
@@ -1143,7 +1153,7 @@ public static class Plan
             }
         }
 
-        void Call(Node n, HashSet<Node> liveAfter)
+        void Call(FNode n, HashSet<FNode> liveAfter)
         {
             var v = Variant.Entry;
             // (a callee with no variants is called at its entry: the call rule is not asked, as it reads the solved facts)
@@ -1151,10 +1161,10 @@ public static class Plan
             {
                 uint mask = 0;
                 // (the Owned values another operand keeps, through a borrow or an address: not handed over here)
-                var through = new HashSet<Node>();
+                var through = new HashSet<FNode>();
                 foreach (var a in n.A) foreach (var kv in Keep(a)) if (kv != a) through.Add(kv);
-                var seen = new HashSet<Node>();
-                for (int k = 0; k < n.A.Length; k++)
+                var seen = new HashSet<FNode>();
+                for (int k = 0; k < n.ArgCount; k++)
                 {
                     var a = n.A[k];
                     if (!IsRef(a)) continue;
@@ -1197,23 +1207,23 @@ public static class Plan
                     var n = b.Code[i];
                     if (n.Op != Opc.Call || n.Sub != (byte)CallKind.Direct || n.X is not MethodDesc c || !ReturnsAddress(c)) continue;
                     if (n.Kind != VK.Ptr && !Ownership.ByRefLike(n)) continue;
-                    if (ReloadPath(_ctx.Solution, c) is not { } path || path.Arg >= n.A.Length) { Ownership.ExtraBases.Remove(n); continue; }
-                    Node cur = n.A[path.Arg];
+                    if (ReloadPath(_ctx.Solution, c) is not { } path || path.Arg >= n.ArgCount) { Ownership.ExtraBases(_body).Remove(n.Ix); continue; }
+                    FNode cur = n.A[path.Arg];
                     if (cur.Kind is not (VK.Ref or VK.Ptr)) continue;
                     foreach (var f in path.Steps)
                     {
-                        var x = new Node { Op = Opc.LdFld, Kind = VK.Ref, SType = StackType.ObjRef, Type = f.FieldType, X = f, A = [cur], Block = b, Id = _body.NextId(), ILOffset = n.ILOffset };
+                        var x = _body.Make(Opc.LdFld, VK.Ref, b, [cur], n.ILOffset, st: StackType.ObjRef, type: f.FieldType, x: f);
                         MarkInserted(x);
                         b.Code.Insert(++i, x);
                         _body.Edited();
                         cur = x;
                     }
-                    Ownership.ExtraBases.AddOrUpdate(n, [cur]);
+                    Ownership.ExtraBases(_body)[n.Ix] = [cur];
                     (_reloads ??= new())[n] = cur;
                 }
         }
 
-        Dictionary<Node, Node>? _reloads;
+        Dictionary<FNode, FNode>? _reloads;
 
         void InsertTakes()
         {
@@ -1230,10 +1240,10 @@ public static class Plan
                     if (outs != null)
                         foreach (var (k, q, opaths) in outs)
                         {
-                            Node holder = q ?? n;
+                            FNode holder = q ?? n;
                             foreach (var path in Enumerable.Reverse(opaths))
                             {
-                                Node addr = holder;
+                                FNode addr = holder;
                                 // (inserted after the result's takes, which go right after the call below)
                                 var loads = AddressLoads(_body, holder, path, b);
                                 foreach (var x in loads) { _byId[x.Id] = x; addr = x; }
@@ -1241,7 +1251,7 @@ public static class Plan
                                 (_pendingOut ??= []).AddRange(loads);
                                 _pendingOut.Add(t);
                                 if (q == null) { _takes ??= new(); if (!_takes.TryGetValue(n, out var tl0)) _takes[n] = tl0 = []; tl0.Add(t); }
-                                else if (Ownership.ByRefLikeLocal(_body, q) is var slot && slot >= 0) (_outTakes ??= []).Add((t, slot));
+                                else if (Ownership.ByRefLikeLocal(_body, q.Value) is var slot && slot >= 0) (_outTakes ??= []).Add((t, slot));
                                 Takes++;
                                 if (s_takeDump) lock (s_takeCallees) { var key = "(out " + k + ") " + (n.X?.ToString() ?? n.Op.ToString()) + (_ctx.FinalRound ? "" : " (not final)"); s_takeCallees[key] = s_takeCallees.GetValueOrDefault(key) + 1; }
                             }
@@ -1251,7 +1261,7 @@ public static class Plan
                     var each = paths.Count == 0 ? [null] : Enumerable.Reverse(paths).ToList();
                     foreach (var path in each)
                     {
-                        Node addr = n;
+                        FNode addr = n;
                         if (path != null)
                             foreach (var x in AddressLoads(_body, n, path, b)) { b.Code.Insert(++i, x); _byId[x.Id] = x; addr = x; }
                         var t = TakeNode(kc, addr, b);
@@ -1266,22 +1276,19 @@ public static class Plan
                 }
         }
 
-        Dictionary<Node, List<Node>>? _takes;
+        Dictionary<FNode, List<FNode>>? _takes;
         /// <summary>The out parameters' takes of a byref-like local's address (the local's bases from there on), and the
         /// nodes of the call being handled still to insert.</summary>
-        List<(Node Take, int Slot)>? _outTakes;
-        List<Node>? _pendingOut;
+        List<(FNode Take, int Slot)>? _outTakes;
+        List<FNode>? _pendingOut;
 
-        HashSet<Node>? _outTakeSet;
-        bool IsOutTake(Node x) => _outTakes != null && (_outTakeSet ??= _outTakes.Select(t => t.Take).ToHashSet()).Contains(x);
+        HashSet<FNode>? _outTakeSet;
+        bool IsOutTake(FNode x) => _outTakes != null && (_outTakeSet ??= _outTakes.Select(t => t.Take).ToHashSet()).Contains(x);
 
-        Node TakeNode((MethodDesc Hold, MethodDesc Take) kc, Node addr, Block b)
+        FNode TakeNode((MethodDesc Hold, MethodDesc Take) kc, FNode addr, FBlock b)
         {
-            var t = new Node
-            {
-                Op = Opc.Call, Sub = (byte)CallKind.Direct, Kind = VK.Ref, SType = StackType.ObjRef, Type = _ctx.Method.Context.GetWellKnownType(WellKnownType.Object),
-                X = kc.Take, A = [addr], Block = b, Id = _body.NextId(),
-            };
+            var t = _body.Make(Opc.Call, VK.Ref, b, [addr], st: StackType.ObjRef, type: _ctx.Method.Context.GetWellKnownType(WellKnownType.Object), x: kc.Take);
+            t.Sub = (byte)CallKind.Direct;
             MarkInserted(t);
             _byId[t.Id] = t;
             _kind[t] = OwnKind.Owned;
@@ -1296,7 +1303,7 @@ public static class Plan
             return k >= 0 && k < ms.Length ? ms[k] : null;
         }
 
-        void InsertPendingOut(Block b, ref int i)
+        void InsertPendingOut(FBlock b, ref int i)
         {
             if (_pendingOut == null) return;
             foreach (var x in _pendingOut) b.Code.Insert(++i, x);
@@ -1306,7 +1313,7 @@ public static class Plan
         /// <summary>The out parameters a call's callee may hold keepers of (OutKeeps), descending: the operand's index, the
         /// pointer (null: a constructor's new value, the call's own result) and its addresses. A target not known here
         /// (calli, a delegate) may hold every out parameter of its signature.</summary>
-        List<(int K, Node? Q, List<FieldDesc[]> Paths)>? OutTakes(Node n)
+        List<(int K, FNode? Q, List<FieldDesc[]> Paths)>? OutTakes(FNode n)
         {
             if (n.Op is not (Opc.Call or Opc.CallI or Opc.NewObj) || IsInserted(n)) return null;
             var sol = _ctx.Solution;
@@ -1316,7 +1323,7 @@ public static class Plan
             {
                 if (n.X is not MethodDesc && n.X is not MethodSignature) return null;
                 var all = new List<int>();
-                for (int k = 0; k < n.A.Length; k++)
+                for (int k = 0; k < n.ArgCount; k++)
                 {
                     TypeDesc? pt = n.X is MethodSignature ms ? SigParam(ms, k) : ParamType(sig!, Signatures.ParamOf(n, k));
                     if (OutParam(pt)) all.Add(n.Op == Opc.NewObj ? k + 1 : k);
@@ -1326,22 +1333,22 @@ public static class Plan
             else if (sig == null) return null;
             else if (n.Op == Opc.NewObj || n.Sub == (byte)CallKind.Direct) ps = OutKeeps(sol, sig);
             else ps = CalleeOutKeeps(sol, sig);
-            List<(int, Node?, List<FieldDesc[]>)>? r = null;
+            List<(int, FNode?, List<FieldDesc[]>)>? r = null;
             foreach (int p in ps.Distinct().OrderByDescending(x => x))
             {
-                Node? q; TypeDesc? pointee;
+                FNode? q; TypeDesc? pointee;
                 if (n.Op == Opc.NewObj)
                 {
                     if (p == 0) { if (!Ownership.ByRefLike(n)) continue; q = null; pointee = n.Type; }
-                    else { if (p - 1 >= n.A.Length) continue; q = n.A[p - 1]; pointee = sig != null && ParamType(sig, p) is ByRefType bt ? bt.ParameterType : null; }
+                    else { if (p - 1 >= n.ArgCount) continue; q = n.A[p - 1]; pointee = sig != null && ParamType(sig, p) is ByRefType bt ? bt.ParameterType : null; }
                 }
                 else
                 {
-                    if (p >= n.A.Length) continue;
+                    if (p >= n.ArgCount) continue;
                     q = n.A[p];
                     pointee = n.X is MethodSignature ms2 ? (SigParam(ms2, p) as ByRefType)?.ParameterType : ParamType(sig!, p) is ByRefType bt2 ? bt2.ParameterType : null;
                 }
-                if (q != null && q.Kind != VK.Ptr) continue;
+                if (q is { } qv && qv.Kind != VK.Ptr) continue;
                 if (TakeFields(pointee) is not { Count: > 0 } paths) continue;
                 (r ??= []).Add((p, q, paths));
             }
@@ -1350,13 +1357,13 @@ public static class Plan
 
         /// <summary>A keeper's take is a base of its call's result, but not at the take itself or at the read of the
         /// result's address it takes with (those come before it is made); nor is any value at its own definition.</summary>
-        bool Skip(Node k, Node user) => k == user || IsInserted(user) && IsInserted(k) && k.X == _keeper?.Take;
+        bool Skip(FNode k, FNode user) => k == user || IsInserted(user) && IsInserted(k) && k.X == _keeper?.Take;
 
         // ---- bases (Ownership.FindBases, with phis followed and keepers added)
 
         void FindBases()
         {
-            var varBases = new Dictionary<int, HashSet<Node>>();
+            var varBases = new Dictionary<int, HashSet<FNode>>();
             // (an out parameter's take after a call given a local's address: a base of the local from there on)
             if (_outTakes != null)
                 foreach (var (t, slot) in _outTakes) { if (!varBases.TryGetValue(slot, out var set)) varBases[slot] = set = []; set.Add(t); }
@@ -1369,24 +1376,24 @@ public static class Plan
                     foreach (var phi in b.Phis)
                     {
                         if (IsRef(phi)) continue;
-                        List<Node>? l = null;
+                        List<FNode>? l = null;
                         foreach (var a in phi.A) if (_bases.TryGetValue(a, out var ab)) (l ??= []).AddRange(ab);
                         if (l != null) changed |= SetBases(phi, l);
                     }
                     foreach (var n in b.Code)
                     {
-                        List<Node>? l = null;
+                        List<FNode>? l = null;
                         foreach (var (slot, x) in Ownership.ByRefLikeLocalWrites(_body, n))
                         {
                             if (IsInserted(n)) break;
-                            IEnumerable<Node> kept = IsRef(x) ? (IsTrivial(x) ? [] : [x]) : _bases.TryGetValue(x, out var xb) ? xb : [];
+                            IEnumerable<FNode> kept = IsRef(x) ? (IsTrivial(x) ? [] : [x]) : _bases.TryGetValue(x, out var xb) ? xb : [];
                             foreach (var y in kept)
                             {
                                 if (!varBases.TryGetValue(slot, out var set)) varBases[slot] = set = [];
                                 changed |= set.Add(y);
                             }
                         }
-                        if (n.Op == Opc.VarSt && n.A.Length > 0 && _bases.TryGetValue(n.A[0], out var sb))
+                        if (n.Op == Opc.VarSt && n.ArgCount > 0 && _bases.TryGetValue(n.A[0], out var sb))
                         {
                             if (!varBases.TryGetValue((int)n.I, out var set)) varBases[(int)n.I] = set = [];
                             foreach (var x in sb) changed |= set.Add(x);
@@ -1396,7 +1403,7 @@ public static class Plan
                         // not in it, and a release of it here would release a value never made, BigInteger's span ctor)
                         // (an out parameter's take is not a base of a read before it in its own block: the call's own
                         // operand, the address it is taken with)
-                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = vb.Where(x => (x.Block == null || Reaches(x.Block, b)) && !(x.Block == b && IsOutTake(x) && b.Code.IndexOf(x) > b.Code.IndexOf(n))).OrderBy(x => x.Id).ToList(); }
+                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = vb.Where(x => (x.Block.IsNull || Reaches(x.Block, b)) && !(x.Block == b && IsOutTake(x) && b.Code.IndexOf(x) > b.Code.IndexOf(n))).OrderBy(x => x.Id).ToList(); }
                         else if (Ownership.Derives(n) && !IsInserted(n))
                             foreach (var a in n.A)
                             {
@@ -1416,9 +1423,9 @@ public static class Plan
 
         // the blocks from which a block can be reached (control flow, a finally's end to its leave targets, a try's
         // blocks to its handlers)
-        Dictionary<Block, HashSet<Block>>? _reachedFrom;
-        Dictionary<Block, List<Block>>? _flowPreds;
-        bool Reaches(Block from, Block to)
+        Dictionary<FBlock, HashSet<FBlock>>? _reachedFrom;
+        Dictionary<FBlock, List<FBlock>>? _flowPreds;
+        bool Reaches(FBlock from, FBlock to)
         {
             if (from == to) return true;
             _reachedFrom ??= [];
@@ -1426,21 +1433,21 @@ public static class Plan
             {
                 if (_flowPreds == null)
                 {
-                    _flowPreds = _body.Blocks.ToDictionary(x => x, _ => new List<Block>());
+                    _flowPreds = _body.Blocks.ToDictionary(x => x, _ => new List<FBlock>());
                     var ends = Ownership.FinallyEnds(_body);
                     foreach (var x in _body.Blocks)
                         foreach (var s in x.Succs.Concat(ends.GetValueOrDefault(x) ?? []).Concat(Ownership.ExceptionSuccs(x)))
                             if (_flowPreds.TryGetValue(s, out var ps)) ps.Add(x);
                 }
                 set = [];
-                var work = new Stack<Block>(); work.Push(to);
+                var work = new Stack<FBlock>(); work.Push(to);
                 while (work.Count > 0) foreach (var p in _flowPreds.GetValueOrDefault(work.Pop()) ?? []) if (set.Add(p)) work.Push(p);
                 _reachedFrom[to] = set;
             }
             return set.Contains(from);
         }
 
-        bool SetBases(Node n, List<Node> l)
+        bool SetBases(FNode n, List<FNode> l)
         {
             var d = l.Distinct().ToList();
             if (_bases.TryGetValue(n, out var old) && old.Count == d.Count && old.ToHashSet().SetEquals(d)) return false;
@@ -1455,22 +1462,22 @@ public static class Plan
         {
             var ends = Ownership.FinallyEnds(_body);
             var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b).ToList());
-            var keepOf = new Dictionary<Node, List<Node>>();
-            List<Node> K(Node a) => keepOf.TryGetValue(a, out var l) ? l : keepOf[a] = Keep(a).ToList();
+            var keepOf = new Dictionary<FNode, List<FNode>>();
+            List<FNode> K(FNode a) => keepOf.TryGetValue(a, out var l) ? l : keepOf[a] = Keep(a).ToList();
             LiveSets.Solve(_body, ends, exc, K, Skip, _liveIn, _liveOut);
         }
 
         // ---- insertion (Ownership.Insert, by kind)
 
-        Node Count(Opc op, Node v, Block b, RcCategory c)
+        FNode Count(Opc op, FNode v, FBlock b, RcCategory c)
         {
-            var n = new Node { Op = op, Kind = VK.Void, A = [v], Block = b, Id = _body.NextId(), ILOffset = -1 };
+            var n = _body.Make(op, VK.Void, b, [v]);
             _cat[n] = c;
             return n;
         }
 
         /// <summary>Operand j of n takes a count (a store of it); a return in a borrowed-return entry takes none.</summary>
-        bool Consumes(Node n, int j) => Ownership.Consumes(n, j) && !(n.Op == Opc.Ret && _ctx.Entry.Kind == VariantKind.BorrowReturn);
+        bool Consumes(FNode n, int j) => Ownership.Consumes(n, j) && !(n.Op == Opc.Ret && _ctx.Entry.Kind == VariantKind.BorrowReturn);
 
         /// <summary>Insert's working sets and lists, per thread, cleared and not made again for each block and node (R4: Insert's lists,
         /// sets and dictionaries were among the plan's hottest allocations). None is iterated in an order its contents do not fix
@@ -1478,18 +1485,18 @@ public static class Plan
         sealed class InsertScratch
         {
             public bool Busy;
-            public readonly HashSet<Node> Live = [], LiveOn = [], Through = [], Seen = [], Dead = [];
-            public readonly Dictionary<Node, int> At = new();
-            public readonly List<Node> Output = [], InOrder = [];
-            public readonly List<List<Node>> Lists = [];
+            public readonly HashSet<FNode> Live = [], LiveOn = [], Through = [], Seen = [], Dead = [];
+            public readonly Dictionary<FNode, int> At = new();
+            public readonly List<FNode> Output = [], InOrder = [];
+            public readonly List<List<FNode>> Lists = [];
             public int[] Settle = [];
             public List<int>?[] Users = [];
-            public List<Node>[] Afters = [], Befores = [];
-            public List<Node>?[] Waiting = [];
+            public List<FNode>[] Afters = [], Befores = [];
+            public List<FNode>?[] Waiting = [];
             int _next;
 
             /// <summary>An empty list from the pool (the block's lists are all given back when the next block starts).</summary>
-            public List<Node> NewList()
+            public List<FNode> NewList()
             {
                 if (_next == Lists.Count) Lists.Add([]);
                 var l = Lists[_next++];
@@ -1504,7 +1511,7 @@ public static class Plan
                 if (Settle.Length < n)
                 {
                     int c = Math.Max(n, 2 * Settle.Length);
-                    Settle = new int[c]; Users = new List<int>?[c]; Afters = new List<Node>[c]; Befores = new List<Node>[c]; Waiting = new List<Node>?[c];
+                    Settle = new int[c]; Users = new List<int>?[c]; Afters = new List<FNode>[c]; Befores = new List<FNode>[c]; Waiting = new List<FNode>?[c];
                 }
                 else { Array.Clear(Users, 0, n); Array.Clear(Waiting, 0, n); }
             }
@@ -1512,7 +1519,7 @@ public static class Plan
 
         [ThreadStatic] static InsertScratch? t_insert;
 
-        void Insert(Block b)
+        void Insert(FBlock b)
         {
             var sc = t_insert ??= new InsertScratch();
             if (sc.Busy) sc = new InsertScratch();
@@ -1521,7 +1528,7 @@ public static class Plan
             finally { sc.Busy = false; }
         }
 
-        void Insert(Block b, InsertScratch sc)
+        void Insert(FBlock b, InsertScratch sc)
         {
             sc.Start(b.Code.Count);
             var live = sc.Live;
@@ -1583,15 +1590,15 @@ public static class Plan
                 live.Remove(n);
                 bool call = n.Op is Opc.Call or Opc.NewObj or Opc.CallI && !IsInserted(n);
                 var variant = _variant.GetValueOrDefault(n);
-                ArgConv[]? conv = call ? new ArgConv[n.A.Length] : null;
+                ArgConv[]? conv = call ? new ArgConv[n.ArgCount] : null;
                 // (the Owned values the operands keep through a borrow or an address: not moved at this operation)
                 var through = sc.Through;
                 through.Clear();
                 foreach (var a in n.A) foreach (var k in Keep(a)) if (k != a && !Skip(k, n)) through.Add(k);
-                List<Node>? kept = null;
+                List<FNode>? kept = null;
                 var seen = sc.Seen;
                 seen.Clear();
-                for (int k = 0; k < n.A.Length; k++)
+                for (int k = 0; k < n.ArgCount; k++)
                 {
                     var v = n.A[k];
                     if (!IsRef(v) || !seen.Add(v)) continue;
@@ -1599,14 +1606,14 @@ public static class Plan
                     if (kind == OwnKind.Trivial)
                     {
                         // (nothing to count: a store of a literal or null takes no retain)
-                        for (int j = k; j < n.A.Length; j++) if (n.A[j] == v && Consumes(n, j)) n.Moves |= 1u << j;
+                        for (int j = k; j < n.ArgCount; j++) if (n.A[j] == v && Consumes(n, j)) n.Moves |= 1u << j;
                         continue;
                     }
                     bool lastUse = kind == OwnKind.Owned && !live.Contains(v);
                     // (kept through another operand, a borrow or an address of it: released after, never moved in)
                     bool movable = lastUse && !through.Contains(v);
                     bool moved = false;
-                    for (int j = k; j < n.A.Length; j++)
+                    for (int j = k; j < n.ArgCount; j++)
                     {
                         if (n.A[j] != v) continue;
                         if (call && conv != null)
@@ -1630,7 +1637,7 @@ public static class Plan
                     if (kind == OwnKind.Owned) live.Add(v);
                 }
                 // (a borrow's root and an address's objects: their last use is this one too)
-                for (int k = 0; k < n.A.Length; k++)
+                for (int k = 0; k < n.ArgCount; k++)
                 {
                     var a = n.A[k];
                     foreach (var v in Keep(a))
@@ -1646,10 +1653,10 @@ public static class Plan
                     }
                 }
                 // (an address into an object read from a place its holder may write again: held for the caller too)
-                if (kept == null && n.Op == Opc.Ret && n.A.Length == 1 && !IsRef(n.A[0]) && _bases.TryGetValue(n.A[0], out var rb)
+                if (kept == null && n.Op == Opc.Ret && n.ArgCount == 1 && !IsRef(n.A[0]) && _bases.TryGetValue(n.A[0], out var rb)
                     && ReloadPath(_ctx.Solution, _ctx.Method) == null && rb.Any(x => x.Kind == VK.Ref && Replaceable(_ctx.Solution, x))) kept = [];
                 // (a function that holds its out parameters' addresses holds its returned ones on every return: the caller's takes match one for one)
-                if (kept == null && _outKeeps.Length > 0 && n.Op == Opc.Ret && n.A.Length == 1 && !IsRef(n.A[0])) kept = [];
+                if (kept == null && _outKeeps.Length > 0 && n.Op == Opc.Ret && n.ArgCount == 1 && !IsRef(n.A[0])) kept = [];
                 if (kept != null) Keeper(n, kept, b, before);
                 if (n.Op == Opc.Ret && _outKeeps.Length > 0) OutHolds(b, before);
                 if (conv != null) _args[n] = conv;
@@ -1693,7 +1700,7 @@ public static class Plan
                     if (r.Entry == b && r.IsHandler && r.Kind != RegionKind.Filter)
                     {
                         handler = true;
-                        foreach (var tb in Ownership.BlocksWithin(r.Try!).Concat(r.Filter != null && r.Filter != r ? Ownership.BlocksWithin(r.Filter) : []))
+                        foreach (var tb in Ownership.BlocksWithin(r.Try).Concat(!r.Filter.IsNull && r.Filter != r ? Ownership.BlocksWithin(r.Filter) : []))
                         {
                             foreach (var v in _liveIn[tb]) dead.Add(v);
                             foreach (var n in tb.Phis.Concat(tb.Code)) if (Owned(n)) dead.Add(n);
@@ -1710,12 +1717,12 @@ public static class Plan
             int cv = output.FindIndex(n => n.Op == Opc.CatchVal);
             if (cv > 0) { var c = output[cv]; output.RemoveAt(cv); output.Insert(0, c); }
             code.Clear();
-            code.AddRange(output);
+            code.AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(output));
         }
 
         /// <summary>A returned address's object that only this function holds (it made it, a call gave it, the caller
         /// handed it over): released here, the caller would get freed memory (Ownership.cs's keep).</summary>
-        bool KeepCase(Node v, Node addr)
+        bool KeepCase(FNode v, FNode addr)
         {
             if (addr.Kind == VK.Ptr && addr.Type is not ByRefType) return false;
             // (a parameter handed over is this function's alone; one counted on entry, the naive convention, its caller holds too)
@@ -1723,21 +1730,21 @@ public static class Plan
             // (a read along the chain callers reload: ReloadPath proved nothing this function does writes it, so the
             // field still holds the object at the return)
             if (OnReloadChain(v)) return false;
-            return !HeldElsewhere(v, new HashSet<Node>());
+            return !HeldElsewhere(v, new HashSet<FNode>());
         }
 
-        bool OnReloadChain(Node v)
+        bool OnReloadChain(FNode v)
         {
             if (ReloadPath(_ctx.Solution, _ctx.Method) is not { } path) return false;
             for (int i = path.Steps.Length - 1; i >= 0; i--)
             {
-                if (v.Op != Opc.LdFld || v.A.Length != 1 || !Equals(v.X, path.Steps[i])) return false;
+                if (v.Op != Opc.LdFld || v.ArgCount != 1 || !Equals(v.X, path.Steps[i])) return false;
                 v = v.A[0];
             }
             return v.Op == Opc.Arg && v.I == path.Arg;
         }
 
-        static bool HeldElsewhere(Node v, HashSet<Node> seen)
+        static bool HeldElsewhere(FNode v, HashSet<FNode> seen)
         {
             if (Ownership.HeldElsewhere(v)) return true;
             if (v.Op == Opc.Phi && seen.Add(v)) return v.A.All(a => !IsRef(a) || IsTrivial(a) || HeldElsewhere(a, seen));
@@ -1748,7 +1755,7 @@ public static class Plan
         /// counts it, found from the address itself, until the caller's ReturnKeepers.Take), then this function's own counts go
         /// as usual: one hold per return, whichever of the bases it turns out to be; where the protocol does not reach,
         /// the naive keep.</summary>
-        void Keeper(Node ret, List<Node> kept, Block b, List<Node> before)
+        void Keeper(FNode ret, List<FNode> kept, FBlock b, List<FNode> before)
         {
             var a = ret.A[0];
             var paths = TakeFields(a);
@@ -1759,7 +1766,7 @@ public static class Plan
                 return;
             }
             // (in the order they run, before the return: the hold, then the releases)
-            var hold = new List<Node>();
+            var hold = new List<FNode>();
             // (a byref-like struct with several addresses: one hold each, in field order)
             if (paths.Count > 1)
             {
@@ -1767,7 +1774,7 @@ public static class Plan
                 {
                     var loads = AddressLoads(_body, a, path, b);
                     hold.AddRange(loads);
-                    var hp = new Node { Op = Opc.Call, Sub = (byte)CallKind.Direct, Kind = VK.Void, X = kc.Hold, A = [loads[^1]], Block = b, Id = _body.NextId(), ILOffset = -1 };
+                    var hp = _body.Make(Opc.Call, VK.Void, b, [loads[^1]], x: kc.Hold); hp.Sub = (byte)CallKind.Direct;
                     MarkInserted(hp);
                     hold.Add(hp);
                 }
@@ -1776,7 +1783,7 @@ public static class Plan
                 Keepers++;
                 return;
             }
-            Node addr = a;
+            FNode addr = a;
             if (paths.Count == 1)
             {
                 var loads = AddressLoads(_body, a, paths[0], b);
@@ -1787,14 +1794,14 @@ public static class Plan
             // into it; no count is taken and none let go: HoldFrom)
             if (kept.Count == 1 && kept[0].Kind == VK.Ref && HoldFromCall(_ctx.Method.Context) is { } hf)
             {
-                var hm = new Node { Op = Opc.Call, Sub = (byte)CallKind.Direct, Kind = VK.Void, X = hf, A = [addr, kept[0]], Block = b, Id = _body.NextId(), ILOffset = -1, Moves = 1u << 1 };
+                var hm = _body.Make(Opc.Call, VK.Void, b, [addr, kept[0]], x: hf); hm.Sub = (byte)CallKind.Direct; hm.Moves = 1u << 1;
                 MarkInserted(hm);
                 hold.Add(hm);
                 before.InsertRange(0, hold);
                 Keepers++; MovedKeepers++;
                 return;
             }
-            var h = new Node { Op = Opc.Call, Sub = (byte)CallKind.Direct, Kind = VK.Void, X = kc.Hold, A = [addr], Block = b, Id = _body.NextId(), ILOffset = -1 };
+            var h = _body.Make(Opc.Call, VK.Void, b, [addr], x: kc.Hold); h.Sub = (byte)CallKind.Direct;
             MarkInserted(h);
             hold.Add(h);
             before.InsertRange(0, hold);
@@ -1804,19 +1811,19 @@ public static class Plan
 
         /// <summary>The out parameters' keepers (OutKeeps): before the return's own holds, each address in what an out
         /// parameter points to is held, parameters ascending, addresses in field order.</summary>
-        void OutHolds(Block b, List<Node> before)
+        void OutHolds(FBlock b, List<FNode> before)
         {
             if (_keeper is not { } kc) return;
-            var hold = new List<Node>();
+            var hold = new List<FNode>();
             foreach (int i in _outKeeps)
             {
-                var p = _body.Args.FirstOrDefault(a => a.I == i);
-                if (p == null || p.Type is not ByRefType bt || TakeFields(bt.ParameterType) is not { } paths) continue;
+                var p = _body.Args.FirstOrNull(a => a.I == i);
+                if (p is not { } pa || pa.Type is not ByRefType bt || TakeFields(bt.ParameterType) is not { } paths) continue;
                 foreach (var path in paths)
                 {
-                    var loads = AddressLoads(_body, p, path, b);
+                    var loads = AddressLoads(_body, pa, path, b);
                     hold.AddRange(loads);
-                    var h = new Node { Op = Opc.Call, Sub = (byte)CallKind.Direct, Kind = VK.Void, X = kc.Hold, A = [loads[^1]], Block = b, Id = _body.NextId(), ILOffset = -1 };
+                    var h = _body.Make(Opc.Call, VK.Void, b, [loads[^1]], x: kc.Hold); h.Sub = (byte)CallKind.Direct;
                     MarkInserted(h);
                     hold.Add(h);
                 }
@@ -1844,7 +1851,7 @@ public static class Plan
                 foreach (var n in b.Phis.Concat(b.Code))
                 {
                     if (n.Op is Opc.VarLd or Opc.LocA) read.Add((int)n.I);
-                    else if (n.Op == Opc.VarSt && n.A.Length > 0)
+                    else if (n.Op == Opc.VarSt && n.ArgCount > 0)
                     {
                         int slot = (int)n.I;
                         // (a lent parameter lives through the call: what the pinned address points into stays; a borrow of a
@@ -1855,12 +1862,12 @@ public static class Plan
                     }
                 }
             foreach (var (slot, borrowedOnly) in stored)
-                if (borrowedOnly && !read.Contains(slot) && slot < _body.Vars.Count && _body.Vars[slot].Kind == VK.Ref && _body.Vars[slot].ArgIndex < 0) dead.Add(slot);
+                if (borrowedOnly && !read.Contains(slot) && slot < _body.VarCount && _body.Var(slot).Kind == VK.Ref && _body.Var(slot).ArgIndex < 0) dead.Add(slot);
         }
 
         MethodPlan Result()
         {
-            var counted = new List<Node>();
+            var counted = new List<FNode>();
             foreach (var b in _body.Blocks)
             {
                 foreach (var n in b.Phis) if (IsRef(n) && KindOf(n) != OwnKind.Guaranteed) counted.Add(n);
@@ -1879,8 +1886,7 @@ public static class Plan
             foreach (var (l, s2) in _slotTakes) { plan.Loads[l] = LoadKind.Take; plan.Stores[s2] = StoreKind.InitAfterTake; }
             // (2.3's FrameOwned: an object nothing outside this frame can reach)
             foreach (var n in FrameObjects.Find(_ctx)) plan.Allocs[n] = AllocKind.FrameOwned;
-            if (_keeps.Count > 0) KnownKeeps.AddOrUpdate(_body, _keeps);
-            else KnownKeeps.Remove(_body);
+            _body.SetSide(_keeps.Count > 0 ? new KnownKeeps(_keeps) : null);
             return plan;
         }
     }

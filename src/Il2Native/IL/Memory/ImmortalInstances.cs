@@ -176,16 +176,16 @@ public static class ImmortalInstances
         if (sol.ImmortalInstanceTypes.Count == 0) return;
         var imm = sol.ImmortalInstanceTypes;
         bool Only(IEnumerable<TypeDesc>? set) { if (set == null) return false; bool any = false; foreach (var t in set) { if (!imm.Contains(t)) return false; any = true; } return any; }
-        bool Value(Node v) => v.Kind == VK.Ref && Only(sol.ExactTypes(ctx.Method, v));
+        bool Value(FNode v) => v.Kind == VK.Ref && Only(sol.ExactTypes(ctx.Method, v));
         int elided = 0;
         foreach (var b in ctx.Body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
             {
                 bool e = n.Op switch
                 {
-                    Opc.Retain or Opc.Release => n.A.Length > 0 && Value(n.A[0]),
+                    Opc.Retain or Opc.Release => n.ArgCount > 0 && Value(n.A[0]),
                     Opc.StFld or Opc.StSFld => n.X is FieldDesc f && Kinds.Of(f.FieldType) == VK.Ref && Only(sol.FieldHolds(f)),
-                    Opc.StElem => n.A.Length > 0 && n.A[0].Type is ArrayType { IsSzArray: true } at && Kinds.Of(at.ElementType) == VK.Ref && Only(sol.ElementsHold(at.ElementType)),
+                    Opc.StElem => n.ArgCount > 0 && n.A[0].Type is ArrayType { IsSzArray: true } at && Kinds.Of(at.ElementType) == VK.Ref && Only(sol.ElementsHold(at.ElementType)),
                     _ => n.Kind == VK.Ref && Value(n),
                 };
                 if (!e) continue;

@@ -560,20 +560,22 @@ public sealed class NodeTable<T>
     readonly T _default;
     public NodeTable(T bottom = default!) { _default = bottom; }
     public bool IsEmpty => _a == null;
-    public T this[Node n]
+    public T this[FNode n] { get => Get(n.Id); set => Set(n.Id, value); }
+    /// <summary>(temporary, stage 4) lowering's read of the planned body's node by its id (the Node form keeps the flat body's ids).</summary>
+    public T this[Node n] { get => Get(n.Id); set => Set(n.Id, value); }
+
+    T Get(int id) => _a != null && id < _a.Length ? _a[id] : _default;
+
+    void Set(int id, T value)
     {
-        get => _a != null && n.Id < _a.Length ? _a[n.Id] : _default;
-        set
+        if (_a == null) { _a = new T[Math.Max(16, id + 1)]; if (!EqualityComparer<T>.Default.Equals(_default, default!)) Array.Fill(_a, _default); }
+        else if (id >= _a.Length)
         {
-            if (_a == null) { _a = new T[Math.Max(16, n.Id + 1)]; if (!EqualityComparer<T>.Default.Equals(_default, default!)) Array.Fill(_a, _default); }
-            else if (n.Id >= _a.Length)
-            {
-                int old = _a.Length;
-                Array.Resize(ref _a, Math.Max(n.Id + 1, old * 2));
-                if (!EqualityComparer<T>.Default.Equals(_default, default!)) Array.Fill(_a, _default, old, _a.Length - old);
-            }
-            _a[n.Id] = value;
+            int old = _a.Length;
+            Array.Resize(ref _a, Math.Max(id + 1, old * 2));
+            if (!EqualityComparer<T>.Default.Equals(_default, default!)) Array.Fill(_a, _default, old, _a.Length - old);
         }
+        _a[id] = value;
     }
 }
 
@@ -583,14 +585,14 @@ public sealed class NodeTable<T>
 /// argument lent as today, every allocation Heap), so <see cref="Naive"/> lowers exactly as Ownership.Run did.</summary>
 public sealed class MethodPlan
 {
-    public readonly Body Body;
+    public readonly FBody Body;
     /// <summary>The values that hold a count at some point (each in a local of its own, zero when it holds none, and
     /// released when an exception leaves the function): Ownership.Info.RefValues.</summary>
-    public readonly List<Node> CountedValues;
+    public readonly List<FNode> CountedValues;
     /// <summary>Phi operands (phi, predecessor index) whose count moves into the phi; the others are counted again.</summary>
-    public readonly HashSet<(Node, int)> PhiMoves;
+    public readonly HashSet<(FNode, int)> PhiMoves;
     /// <summary>Each derived address's bases (Ownership.FindBases): they live to its last use.</summary>
-    public readonly Dictionary<Node, List<Node>> Bases;
+    public readonly Dictionary<FNode, List<FNode>> Bases;
     public readonly NodeTable<OwnFact> Own = new(OwnFact.Owned);
     /// <summary>Per Retain/Release node, and per load or store whose count lowering emits.</summary>
     public readonly NodeTable<CountKind> Counts = new(CountKind.Plain);
@@ -612,14 +614,61 @@ public sealed class MethodPlan
     /// `fixed (char* src = &amp;_firstChar)`, given `this`).</summary>
     public readonly HashSet<int> DeadVars = [];
 
-    public MethodPlan(Body body, List<Node> counted, HashSet<(Node, int)> phiMoves, Dictionary<Node, List<Node>> bases)
+    public MethodPlan(FBody body, List<FNode> counted, HashSet<(FNode, int)> phiMoves, Dictionary<FNode, List<FNode>> bases)
     {
         Body = body; CountedValues = counted; PhiMoves = phiMoves; Bases = bases;
     }
 
     /// <summary>The naive plan: Ownership.Run's result as it is (IL2NATIVE_MEM_NAIVE, and the default until Plan.cs is
     /// built).</summary>
-    public static MethodPlan Naive(Body body, Ownership.Info info) => new(body, info.RefValues, info.PhiMoves, info.Bases);
+    public static MethodPlan Naive(FBody body, Ownership.Info info) => new(body, info.RefValues, info.PhiMoves, info.Bases);
 
-    public bool PhiMove(Node phi, int pred) => PhiMoves.Contains((phi, pred));
+    public bool PhiMove(FNode phi, int pred) => PhiMoves.Contains((phi, pred));
+
+    /// <summary>The inliner's state for this plan (Ir/Inline.cs): the plan's own, made and read by its job.</summary>
+    internal object? InlineState;
+
+    /// <summary>(temporary, stage 4: lowering's Node form) The plan as lowering reads it of the Node form of its planned body
+    /// (<paramref name="nodes"/>: each flat node's Node by index, FlatToNodes): its node lists given as those Nodes, its tables by id as
+    /// they are (the Node form keeps the ids). Only the data crosses: no plan logic runs on the Node form.</summary>
+    public LoweringPlan ForNodes(Node?[] nodes, IReadOnlyDictionary<int, TypeDesc[]>? tested)
+    {
+        var counted = new List<Node>(CountedValues.Count);
+        foreach (var v in CountedValues) counted.Add(nodes[v.Ix]!);
+        var phiMoves = new HashSet<(Node, int)>(PhiMoves.Count);
+        foreach (var (phi, i) in PhiMoves) phiMoves.Add((nodes[phi.Ix]!, i));
+        return new LoweringPlan(this, counted, phiMoves, tested);
+    }
+}
+
+/// <summary>(temporary, stage 4) What lowering reads of a method's plan, over the Node form of the planned body (MethodPlan.ForNodes): the
+/// counted values and the phi moves as Nodes; the tables by node id, the dead variables and the entry the plan's own; the guarded calls'
+/// tested types by the call's id (Ir/GuardedDevirt.cs).</summary>
+public sealed class LoweringPlan
+{
+    public readonly List<Node> CountedValues;
+    public readonly HashSet<(Node, int)> PhiMoves;
+    public readonly NodeTable<OwnFact> Own;
+    public readonly NodeTable<CountKind> Counts;
+    public readonly NodeTable<StoreKind> Stores;
+    public readonly NodeTable<LoadKind> Loads;
+    public readonly NodeTable<AccessKind> Accesses;
+    public readonly NodeTable<AllocKind> Allocs;
+    public readonly NodeTable<ArgConv[]?> Args;
+    public readonly NodeTable<Variant> Callees;
+    public readonly NodeTable<RcCategory> Categories;
+    public readonly Variant Entry;
+    public readonly HashSet<int> DeadVars;
+    readonly IReadOnlyDictionary<int, TypeDesc[]>? _tested;
+
+    internal LoweringPlan(MethodPlan p, List<Node> counted, HashSet<(Node, int)> phiMoves, IReadOnlyDictionary<int, TypeDesc[]>? tested)
+    {
+        CountedValues = counted; PhiMoves = phiMoves;
+        Own = p.Own; Counts = p.Counts; Stores = p.Stores; Loads = p.Loads; Accesses = p.Accesses; Allocs = p.Allocs; Args = p.Args;
+        Callees = p.Callees; Categories = p.Categories; Entry = p.Entry; DeadVars = p.DeadVars;
+        _tested = tested;
+    }
+
+    /// <summary>The types a guarded call's arms test (GuardedDevirt), by the call node's id; null: not a guarded call.</summary>
+    public TypeDesc[]? TestedAt(Node call) => _tested != null && _tested.TryGetValue(call.Id, out var t) ? t : null;
 }

@@ -18,15 +18,15 @@ public static class Ownership
 {
     public sealed class Info
     {
-        public readonly Dictionary<Block, HashSet<Node>> LiveIn = new(), LiveOut = new();
+        public readonly Dictionary<FBlock, HashSet<FNode>> LiveIn = new(), LiveOut = new();
         /// <summary>Phi operands (phi, index) whose count moves into the phi; the others are counted again.</summary>
-        public readonly HashSet<(Node, int)> PhiMoves = [];
+        public readonly HashSet<(FNode, int)> PhiMoves = [];
         /// <summary>All reference values of the body (each one's local is released when an exception leaves).</summary>
-        public readonly List<Node> RefValues = [];
+        public readonly List<FNode> RefValues = [];
         /// <summary>An address into an object (a field's, an element's, a box's data) and the references it points
         /// into: each of those lives as long as the address is used (a GC's interior pointer: the object must not be
         /// freed under it).</summary>
-        public readonly Dictionary<Node, List<Node>> Bases = new();
+        public readonly Dictionary<FNode, List<FNode>> Bases = new();
     }
 
     /// <summary>The operations whose address result points into one of their operands (the operand's object, or the
@@ -109,15 +109,18 @@ public static class Ownership
     /// values (spans) are.</summary>
     /// <summary>Bases a call's result has besides its operands: the replaceable object its callee's address points into, read
     /// again after the call by the plan (Memory/Plan.cs's reloads).</summary>
-    internal static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Node, List<Node>> ExtraBases = new();
+    /// (the body's table, by the call's node index)
+    internal sealed class ExtraBaseTable : Dictionary<int, List<FNode>> { }
+    internal static Dictionary<int, List<FNode>> ExtraBases(FBody body) => body.SideOrNew<ExtraBaseTable>();
 
-    internal static void FindBases(Body body, Info info)
+    internal static void FindBases(FBody body, Info info)
     {
+        var extra = body.Side<ExtraBaseTable>();
         // (a variable of an address or a span (a local the IL stores a Span in, a ref local in the frame): everything
         // ever stored into it, for every read of it, wherever it is: a span local read in a loop keeps the array it
         // was made over. A read on a path before the store makes the base live there too: at worst a count kept
         // longer, never one let go early. Repeated until nothing changes: a read's bases feed what is made from it)
-        var varBases = new Dictionary<int, HashSet<Node>>();
+        var varBases = new Dictionary<int, HashSet<FNode>>();
         for (bool changed = true; changed;)
         {
             changed = false;
@@ -128,7 +131,7 @@ public static class Ownership
                 foreach (var phi in b.Phis)
                 {
                     if (!ByRefLike(phi)) continue;
-                    List<Node>? pl = null;
+                    List<FNode>? pl = null;
                     foreach (var x in phi.A) if (x != phi && info.Bases.TryGetValue(x, out var xb)) (pl ??= []).AddRange(xb);
                     if (pl == null) continue;
                     var pd = pl.Distinct().ToList();
@@ -136,17 +139,17 @@ public static class Ownership
                 }
                 foreach (var n in b.Code)
                 {
-                    List<Node>? l = null;
+                    List<FNode>? l = null;
                     foreach (var (slot, x) in ByRefLikeLocalWrites(body, n))
                     {
-                        IEnumerable<Node> kept = IsRef(x) ? (x.Op is Opc.LdNull or Opc.LdStr ? [] : [x]) : info.Bases.TryGetValue(x, out var xb) ? xb : [];
+                        IEnumerable<FNode> kept = IsRef(x) ? (x.Op is Opc.LdNull or Opc.LdStr ? [] : [x]) : info.Bases.TryGetValue(x, out var xb) ? xb : [];
                         foreach (var y in kept)
                         {
                             if (!varBases.TryGetValue(slot, out var set)) varBases[slot] = set = [];
                             changed |= set.Add(y);
                         }
                     }
-                    if (n.Op == Opc.VarSt && n.A.Length > 0 && info.Bases.TryGetValue(n.A[0], out var sb))
+                    if (n.Op == Opc.VarSt && n.ArgCount > 0 && info.Bases.TryGetValue(n.A[0], out var sb))
                     {
                         if (!varBases.TryGetValue((int)n.I, out var set)) varBases[(int)n.I] = set = [];
                         foreach (var x in sb) changed |= set.Add(x);
@@ -161,7 +164,7 @@ public static class Ownership
                             if (IsRef(a) && a.Op is not (Opc.LdNull or Opc.LdStr)) (l ??= []).Add(a);
                             else if (info.Bases.TryGetValue(a, out var ab)) (l ??= []).AddRange(ab);
                         }
-                    if (n.Op == Opc.Call && ExtraBases.TryGetValue(n, out var eb) && eb.All(x => x.Block == b && b.Code.Contains(x))) (l ??= []).AddRange(eb);
+                    if (n.Op == Opc.Call && extra != null && extra.TryGetValue(n.Ix, out var eb) && eb.All(x => x.Block == b && b.Code.Contains(x))) (l ??= []).AddRange(eb);
                     if (l == null) continue;
                     var d = l.Distinct().ToList();
                     if (!info.Bases.TryGetValue(n, out var old) || old.Count != d.Count) { info.Bases[n] = d; changed = true; }
@@ -172,13 +175,13 @@ public static class Ownership
 
     /// <summary>A reference that something besides this function holds: an argument (the caller's), one loaded from
     /// a field, element, static, variable or address, or a cast of one (castclass, isinst, Unsafe.As).</summary>
-    internal static bool HeldElsewhere(Node v) => v.Op is Opc.Arg or Opc.LdFld or Opc.LdElem or Opc.LdSFld or Opc.VarLd or Opc.LdInd
+    internal static bool HeldElsewhere(FNode v) => v.Op is Opc.Arg or Opc.LdFld or Opc.LdElem or Opc.LdSFld or Opc.VarLd or Opc.LdInd
         || v.Op is Opc.CastClass or Opc.IsInst && HeldElsewhere(v.A[0])
-        || v.Op == Opc.Call && v.A.Length == 1 && v.A[0].Kind == VK.Ref && v.X is Internal.TypeSystem.MethodDesc m && m.GetName() == "As"
+        || v.Op == Opc.Call && v.ArgCount == 1 && v.A[0].Kind == VK.Ref && v.X is Internal.TypeSystem.MethodDesc m && m.GetName() == "As"
             && m.OwningType is Internal.TypeSystem.MetadataType { Name: var _ } ut && ut.GetName() == "Unsafe" && HeldElsewhere(v.A[0]);
 
     /// <summary>A value that holds counts: a reference, or a struct with references in it.</summary>
-    internal static bool IsRef(Node n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && Kinds.Counted(n.Type);
+    internal static bool IsRef(FNode n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && Kinds.Counted(n.Type);
 
     /// <summary>Operand i of n takes a count (a store of it).</summary>
     public static bool Consumes<T>(T n, int i) where T : IIrNode<T> => n.Op switch
@@ -190,7 +193,7 @@ public static class Ownership
 
     /// <summary>The analysis without the insertion (Memory/Plan.cs builds on it): the edges split, the reference
     /// values, the bases and the naive liveness.</summary>
-    public static Info Analyze(Body body)
+    public static Info Analyze(FBody body)
     {
         SplitEdges(body);
         var info = new Info();
@@ -200,7 +203,7 @@ public static class Ownership
         return info;
     }
 
-    public static Info Run(Body body)
+    public static Info Run(FBody body)
     {
         var info = Analyze(body);
         foreach (var b in body.Blocks) Insert(body, b, info);
@@ -208,13 +211,13 @@ public static class Ownership
         // (each right after its argument: before the release of an argument nothing uses, which follows it)
         var entry = body.Blocks[0];
         foreach (var a in body.Args)
-            if (IsRef(a)) entry.Code.Insert(entry.Code.IndexOf(a) + 1, new Node { Op = Opc.Retain, Kind = VK.Void, A = [a], Block = entry, Id = body.NextId() });
+            if (IsRef(a)) entry.Code.Insert(entry.Code.IndexOf(a) + 1, body.Make(Opc.Retain, VK.Void, entry, [a]));
         return info;
     }
 
     /// <summary>An edge from a block with several successors into a block with phis gets a block of its own, where the
     /// phis' copies go.</summary>
-    internal static void SplitEdges(Body body)
+    internal static void SplitEdges(FBody body)
     {
         foreach (var p in body.Blocks.ToList())
         {
@@ -222,12 +225,12 @@ public static class Ownership
             foreach (var s in p.Succs.Distinct().ToList())
             {
                 if (s.Phis.Count == 0) continue;
-                var e = new Block { Id = body.Blocks.Count, ILStart = s.ILStart, Region = s.Region.Contains(p.Region) ? s.Region : p.Region };
+                var e = body.NewBlock(body.Blocks.Count, s.ILStart, s.Region.Contains(p.Region) ? s.Region : p.Region);
                 e.Region.Blocks.Add(e);
-                e.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = e, Id = body.NextId() });
+                e.Code.Add(body.Make(Opc.Br, VK.Void, e));
                 body.Blocks.Add(e);
-                for (int i = 0; i < p.Succs.Count; i++) if (p.Succs[i] == s) p.Succs[i] = e;
-                for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == p) s.Preds[i] = e;
+                for (int i = 0; i < p.Succs.Count; i++) if (p.Succs[i] == s) p.Succs.Set(i, e);
+                for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == p) s.Preds.Set(i, e);
                 e.Preds.Add(p); e.Succs.Add(s);
                 body.Edited();
             }
@@ -235,19 +238,6 @@ public static class Ownership
     }
 
     /// <summary>The handler entries an exception in this block can reach (every handler of every enclosing try).</summary>
-    public static IEnumerable<Block> ExceptionSuccs(Block b)
-    {
-        for (var r = b.Region; r != null; r = r.Parent)
-        {
-            if (r.Kind != RegionKind.Try) continue;
-            foreach (var h in r.Handlers) { if (h.Filter != null) yield return h.Filter.Entry; yield return h.Entry; }
-        }
-    }
-
-    /// <summary>The blocks of a region and of every region inside it.</summary>
-    public static IEnumerable<Block> BlocksWithin(Region r) => r.Blocks.Concat(r.Children.SelectMany(BlocksWithin));
-
-    /// <summary><see cref="ExceptionSuccs(Block)"/> of a flat block (the same order).</summary>
     public static List<FBlock> ExceptionSuccs(FBlock b)
     {
         var l = new List<FBlock>();
@@ -259,7 +249,7 @@ public static class Ownership
         return l;
     }
 
-    /// <summary><see cref="BlocksWithin(Region)"/> of a flat region (the same order).</summary>
+    /// <summary>The blocks of a region and of every region inside it.</summary>
     public static List<FBlock> BlocksWithin(FRegion r)
     {
         var l = new List<FBlock>();
@@ -269,39 +259,39 @@ public static class Ownership
     }
 
     /// <summary>A finally's end continues to its try's leave targets (the leaves run the finally first).</summary>
-    internal static Dictionary<Block, List<Block>> FinallyEnds(Body body)
+    internal static Dictionary<FBlock, List<FBlock>> FinallyEnds(FBody body)
     {
-        var d = new Dictionary<Block, List<Block>>();
+        var d = new Dictionary<FBlock, List<FBlock>>();
         foreach (var r in body.Regions)
         {
             if (r.Kind is not (RegionKind.Finally or RegionKind.Fault)) continue;
-            var inside = BlocksWithin(r.Try!).ToHashSet();
+            var inside = BlocksWithin(r.Try).ToHashSet();
             var targets = inside.SelectMany(b => b.Succs).Where(t => !inside.Contains(t)).Distinct().ToList();
-            foreach (var b in BlocksWithin(r)) if (b.Term?.Op == Opc.EndFinally) d[b] = targets;
+            foreach (var b in BlocksWithin(r)) if (b.TermOrNull?.Op == Opc.EndFinally) d[b] = targets;
         }
         return d;
     }
 
-    internal static void Liveness(Body body, Info info)
+    internal static void Liveness(FBody body, Info info)
     {
         var ends = FinallyEnds(body);
         var exc = body.Blocks.ToDictionary(b => b, b => ExceptionSuccs(b).ToList());
-        var none = System.Array.Empty<Node>();
-        var one = new Dictionary<Node, IReadOnlyList<Node>>();
+        var none = System.Array.Empty<FNode>();
+        var one = new Dictionary<FNode, IReadOnlyList<FNode>>();
         LiveSets.Solve(body, ends, exc, a => IsRef(a) ? (one.TryGetValue(a, out var l) ? l : one[a] = [a]) : info.Bases.TryGetValue(a, out var bs) ? bs : none, null, info.LiveIn, info.LiveOut);
     }
 
-    static Node Count(Opc op, Node v, Block b, Body body) => new() { Op = op, Kind = VK.Void, A = [v], Block = b, Id = body.NextId(), ILOffset = -1 };
+    static FNode Count(Opc op, FNode v, FBlock b, FBody body) => body.Make(op, VK.Void, b, [v]);
 
-    static void Insert(Body body, Block b, Info info)
+    static void Insert(FBody body, FBlock b, Info info)
     {
-        var live = new HashSet<Node>(info.LiveOut[b]);
+        var live = new HashSet<FNode>(info.LiveOut[b]);
         // the phi copies at the block's end (one successor, SplitEdges): a count moves unless the value lives on
         if (b.Succs.Distinct().Count() == 1 && b.Succs[0].Phis.Count > 0)
         {
             var s = b.Succs[0];
             int pi = s.Preds.IndexOf(b);
-            var liveOn = new HashSet<Node>(info.LiveIn[s]);
+            var liveOn = new HashSet<FNode>(info.LiveIn[s]);
             foreach (var phi in s.Phis)
             {
                 var v = phi.A[pi];
@@ -318,25 +308,25 @@ public static class Ownership
             foreach (var phi in s.Phis) if (!IsRef(phi.A[pi]) && info.Bases.TryGetValue(phi.A[pi], out var pb)) live.UnionWith(pb);
         }
         var code = b.Code;
-        var output = new List<Node>(code.Count * 2);
+        var output = new List<FNode>(code.Count * 2);
         // walking backwards, inserted nodes are collected in reverse
         for (int i = code.Count - 1; i >= 0; i--)
         {
             var n = code[i];
-            var after = new List<Node>();
-            var before = new List<Node>();
+            var after = new List<FNode>();
+            var before = new List<FNode>();
             if (IsRef(n) && !live.Contains(n) && !n.IsTerminator) after.Add(Count(Opc.Release, n, b, body));
             live.Remove(n);
             if (n.Op is not (Opc.Retain or Opc.Release))
             {
-                var seen = new HashSet<Node>();
-                for (int k = 0; k < n.A.Length; k++)
+                var seen = new HashSet<FNode>();
+                for (int k = 0; k < n.ArgCount; k++)
                 {
                     var v = n.A[k];
                     if (!IsRef(v) || !seen.Add(v)) continue;
                     bool lastUse = !live.Contains(v);
                     bool moved = false;
-                    for (int j = k; j < n.A.Length; j++)
+                    for (int j = k; j < n.ArgCount; j++)
                     {
                         if (n.A[j] != v || !Consumes(n, j)) continue;
                         // (otherwise the store counts the value itself: lowering retains an operand that does not
@@ -347,7 +337,7 @@ public static class Ownership
                     live.Add(v);
                 }
                 // (an address's last use is its objects' last use too)
-                for (int k = 0; k < n.A.Length; k++)
+                for (int k = 0; k < n.ArgCount; k++)
                 {
                     if (IsRef(n.A[k]) || !info.Bases.TryGetValue(n.A[k], out var bases)) continue;
                     foreach (var v in bases)
@@ -373,13 +363,13 @@ public static class Ownership
             output.AddRange(before);
         }
         // at the block's entry: what a predecessor (or, for a handler, its try) may hold that is dead here
-        var dead = new HashSet<Node>();
+        var dead = new HashSet<FNode>();
         foreach (var p in b.Preds) foreach (var v in info.LiveOut[p]) dead.Add(v);
         if (b.Preds.Count == 0 && b != body.Blocks[0])
             foreach (var r in body.Regions)
                 // (a filter's entry releases nothing of its try: see Plan.cs)
                 if (r.Entry == b && r.IsHandler && r.Kind != RegionKind.Filter)
-                    foreach (var tb in BlocksWithin(r.Try!).Concat(r.Filter != null && r.Filter != r ? BlocksWithin(r.Filter) : []))
+                    foreach (var tb in BlocksWithin(r.Try).Concat(!r.Filter.IsNull && r.Filter != r ? BlocksWithin(r.Filter) : []))
                     {
                         foreach (var v in info.LiveIn[tb]) dead.Add(v);
                         foreach (var n in tb.Phis.Concat(tb.Code)) if (IsRef(n)) dead.Add(n);
@@ -394,6 +384,41 @@ public static class Ownership
         int cv = output.FindIndex(n => n.Op == Opc.CatchVal);
         if (cv > 0) { var c = output[cv]; output.RemoveAt(cv); output.Insert(0, c); }
         code.Clear();
-        code.AddRange(output);
+        code.AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(output));
     }
+}
+
+/// <summary>(temporary, stage 4) The control-flow helpers lowering (Lower/FunctionLowering.Plan.cs, Structure.cs) reads of its Node body, as
+/// Ownership's flat ones give them for the plan's body; they go with lowering's Node form.</summary>
+public static class NodeFlow
+{
+    /// <summary>Ownership.ExceptionSuccs of a Node block.</summary>
+    public static IEnumerable<Block> ExceptionSuccs(Block b)
+    {
+        for (var r = b.Region; r != null; r = r.Parent)
+        {
+            if (r.Kind != RegionKind.Try) continue;
+            foreach (var h in r.Handlers) { if (h.Filter != null) yield return h.Filter.Entry; yield return h.Entry; }
+        }
+    }
+
+    /// <summary>Ownership.BlocksWithin of a Node region.</summary>
+    public static IEnumerable<Block> BlocksWithin(Region r) => r.Blocks.Concat(r.Children.SelectMany(BlocksWithin));
+
+    /// <summary>Ownership.FinallyEnds of a Node body.</summary>
+    internal static Dictionary<Block, List<Block>> FinallyEnds(Body body)
+    {
+        var d = new Dictionary<Block, List<Block>>();
+        foreach (var r in body.Regions)
+        {
+            if (r.Kind is not (RegionKind.Finally or RegionKind.Fault)) continue;
+            var inside = BlocksWithin(r.Try!).ToHashSet();
+            var targets = inside.SelectMany(b => b.Succs).Where(t => !inside.Contains(t)).Distinct().ToList();
+            foreach (var b in BlocksWithin(r)) if (b.Term?.Op == Opc.EndFinally) d[b] = targets;
+        }
+        return d;
+    }
+
+    /// <summary>Ownership.IsRef of a Node value.</summary>
+    internal static bool IsRef(Node n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && Kinds.Counted(n.Type);
 }

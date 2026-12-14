@@ -39,38 +39,38 @@ public static class Moves
     /// <summary>IL2NATIVE_TAKES_TRACE=1: each take found, and each load with an overwrite that is not one with the reason, on
     /// stderr (the final round's plans).</summary>
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_TAKES_TRACE") == "1";
-    static void Trace(PlanContext ctx, Node l, string what) { if (s_trace) Console.Error.WriteLine($"takes: {ctx.Method} {l.Op} #{l.Id} {l.X}: {what}"); }
+    static void Trace(PlanContext ctx, FNode l, string what) { if (s_trace) Console.Error.WriteLine($"takes: {ctx.Method} {l.Op} #{l.Id} {l.X}: {what}"); }
 
     // ------------------------------------------------------------------ slots
 
     /// <summary>A counted load of a heap slot a take can move out of.</summary>
-    internal static bool IsSlotLoad(Node n) => n.Kind == VK.Ref && n.Op switch
+    internal static bool IsSlotLoad(FNode n) => n.Kind == VK.Ref && n.Op switch
     {
         Opc.LdSFld => n.X is FieldDesc f && !f.IsLiteral && !f.HasRva,
-        Opc.LdFld => n.A.Length == 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc,
-        Opc.LdElem => n.A.Length == 2,
+        Opc.LdFld => n.ArgCount == 1 && n.A[0].Kind == VK.Ref && n.X is FieldDesc,
+        Opc.LdElem => n.ArgCount == 2,
         _ => false,
     };
 
     /// <summary>The store writes the slot the load read: the same static, the same field of the same container value, the
     /// same element (array value and index value) of a reference element type.</summary>
-    internal static bool SameSlot(Node load, Node store) => load.Op switch
+    internal static bool SameSlot(FNode load, FNode store) => load.Op switch
     {
-        Opc.LdSFld => store.Op == Opc.StSFld && store.X == load.X && store.A.Length == 1,
-        Opc.LdFld => store.Op == Opc.StFld && store.X == load.X && store.A.Length == 2 && store.A[0] == load.A[0],
-        Opc.LdElem => store.Op == Opc.StElem && store.A.Length == 3 && store.A[0] == load.A[0] && SameValue(store.A[1], load.A[1])
+        Opc.LdSFld => store.Op == Opc.StSFld && store.X == load.X && store.ArgCount == 1,
+        Opc.LdFld => store.Op == Opc.StFld && store.X == load.X && store.ArgCount == 2 && store.A[0] == load.A[0],
+        Opc.LdElem => store.Op == Opc.StElem && store.ArgCount == 3 && store.A[0] == load.A[0] && SameValue(store.A[1], load.A[1])
             && store.A[2].Kind == VK.Ref,
         _ => false,
     };
 
     /// <summary>Two index values are equal: the same node, equal constants, or a field read that gives what the last store of
     /// that field of the same object in its block put there (`_items[--_size]` then `_items[_size] = null`).</summary>
-    internal static bool SameValue(Node a, Node b) =>
+    internal static bool SameValue(FNode a, FNode b) =>
         a == b || a.Op == Opc.Const && b.Op == Opc.Const && a.Kind == b.Kind && a.I == b.I || Forwarded(b) == a || Forwarded(a) == b;
 
-    static Node? Forwarded(Node b)
+    static FNode? Forwarded(FNode b)
     {
-        if (b.Op != Opc.LdFld || b.Kind == VK.Ref || b.Kind == VK.Struct || b.Volatile || b.A.Length != 1 || b.Block == null) return null;
+        if (b.Op != Opc.LdFld || b.Kind == VK.Ref || b.Kind == VK.Struct || b.Volatile || b.ArgCount != 1 || b.Block.IsNull) return null;
         var code = b.Block.Code;
         for (int k = code.IndexOf(b) - 1; k >= 0; k--)
         {
@@ -83,7 +83,7 @@ public static class Moves
 
     /// <summary>The value stored is null: a null, or a variable's read whose last write before it in the window is an
     /// InitObj of the variable's address (`default(T)` of a reference T).</summary>
-    static bool KnownNull(Node v, List<Node> before)
+    static bool KnownNull(FNode v, List<FNode> before)
     {
         if (Plan.IsTrivial(v)) return v.Op == Opc.LdNull || v.Op == Opc.Const && v.I == 0;
         if (v.Op != Opc.VarLd) return false;
@@ -98,7 +98,7 @@ public static class Moves
 
     /// <summary>The operations after the load in program order along its straight line: the rest of its block, then, while
     /// the block ends in an unconditional branch to a block it alone enters (same try region, no phi), that block.</summary>
-    internal static IEnumerable<Node> After(Node load)
+    internal static IEnumerable<FNode> After(FNode load)
     {
         var b = load.Block;
         int k = b.Code.IndexOf(load) + 1;
@@ -113,7 +113,7 @@ public static class Moves
     }
 
     /// <summary>The operation may read the slot's key (a load or an address of the same static, field or element type).</summary>
-    static bool ReadsKey(Node load, Node n) => load.Op switch
+    static bool ReadsKey(FNode load, FNode n) => load.Op switch
     {
         Opc.LdSFld => n.Op is Opc.LdSFld or Opc.LdSFldA && n.X == load.X,
         Opc.LdFld => n.Op is Opc.LdFld or Opc.LdFldA && n.X == load.X,
@@ -123,26 +123,26 @@ public static class Moves
 
     /// <summary>The operation may write the slot's key directly (a store of the same static or field, any reference element
     /// store for an element key, any store through an address).</summary>
-    static bool WritesKey(Node load, Node n) => n.Op switch
+    static bool WritesKey(FNode load, FNode n) => n.Op switch
     {
         Opc.StSFld => load.Op == Opc.LdSFld && n.X == load.X,
         Opc.StFld => load.Op == Opc.LdFld && n.X == load.X,
-        Opc.StElem => load.Op == Opc.LdElem && n.A.Length == 3 && n.A[2].Kind is VK.Ref or VK.Struct,
-        Opc.InitObj => n.A.Length == 0 || n.A[0].Op != Opc.LocA,
+        Opc.StElem => load.Op == Opc.LdElem && n.ArgCount == 3 && n.A[2].Kind is VK.Ref or VK.Struct,
+        Opc.InitObj => n.ArgCount == 0 || n.A[0].Op != Opc.LocA,
         Opc.StInd or Opc.CpBlk or Opc.InitBlk => true,
         Opc.LdObj => false,
         _ => false,
     };
 
     /// <summary>The slot's memory key id (-1: never interned, no summary names it).</summary>
-    static int KeyOf(ProgramSolution sol, Node load) => load.Op switch
+    static int KeyOf(ProgramSolution sol, FNode load) => load.Op switch
     {
         Opc.LdSFld => sol.Keys.IdOf(MemKey.Static((FieldDesc)load.X!)),
         Opc.LdFld => sol.Keys.IdOf(MemKey.Field((FieldDesc)load.X!)),
         _ => load.X is TypeDesc et ? sol.Keys.IdOf(MemKey.Elem(et)) : -2,
     };
 
-    static MemKey MemKeyOf(Node load) => load.Op switch
+    static MemKey MemKeyOf(FNode load) => load.Op switch
     {
         Opc.LdSFld => MemKey.Static((FieldDesc)load.X!),
         Opc.LdFld => MemKey.Field((FieldDesc)load.X!),
@@ -150,7 +150,7 @@ public static class Moves
     };
 
     /// <summary>The slot may be reached by another thread (R3): no take there.</summary>
-    static bool Shared(PlanContext ctx, Node load)
+    static bool Shared(PlanContext ctx, FNode load)
     {
         if (!ctx.Threaded) return false;
         if (load.Op == Opc.LdElem && load.X is not TypeDesc) return true;
@@ -159,7 +159,7 @@ public static class Moves
 
     /// <summary>The store is lowered as a plain counted store: no group link, no part protocol (a take's InitAfterTake and
     /// a move into a fresh object are only defined for those).</summary>
-    static bool PlainStore(PlanContext ctx, Node st)
+    static bool PlainStore(PlanContext ctx, FNode st)
     {
         if (ctx.Solution.GroupFacts is not { } g) return true;
         var a = Adapter(g);
@@ -176,14 +176,14 @@ public static class Moves
     /// <summary>The operation cannot raise an exception (and runs no code of the program's): constants, arithmetic without a
     /// check, comparisons, a variable's or a parameter's read, an address of a variable, branches. A store, a load of a
     /// field or an element, a call, an allocation may.</summary>
-    internal static bool CannotThrow(Node n) => n.Op switch
+    internal static bool CannotThrow(FNode n) => n.Op switch
     {
         Opc.Const or Opc.Arg or Opc.Phi or Opc.Select or Opc.Cmp or Opc.Un or Opc.LdNull or Opc.LdStr or Opc.LdToken or Opc.VarLd
             or Opc.LocA or Opc.SizeOf or Opc.Retain or Opc.LdFtn or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Unreachable => true,
-        Opc.InitObj => n.A.Length == 1 && n.A[0].Op == Opc.LocA,
+        Opc.InitObj => n.ArgCount == 1 && n.A[0].Op == Opc.LocA,
         Opc.Bin => !(n.Ovf || (BinOp)n.Sub is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && n.Kind is VK.I32 or VK.I64),
         Opc.Conv => !n.Ovf,
-        Opc.VarSt => n.A.Length > 0 && !Ownership.IsRef(n.A[0]),
+        Opc.VarSt => n.ArgCount > 0 && !Ownership.IsRef(n.A[0]),
         _ => false,
     };
 
@@ -192,15 +192,15 @@ public static class Moves
     /// into an object made in this body at an initializing store (<paramref name="isInit"/>); nothing between reads the
     /// slot's key; the overwrite cannot throw. Releases between are of other values (the plan's), checked by the verifier's
     /// own flow.</summary>
-    internal static string? Window(Node load, Node store, Func<Node, bool> isInit)
+    internal static string? Window(FNode load, FNode store, Func<FNode, bool> isInit)
     {
         if (!IsSlotLoad(load)) return "not a counted load of a slot";
         if (!SameSlot(load, store)) return "the store writes another slot";
         if (store.A[^1] == load) return "the overwrite stores the loaded value itself";
-        var before = new List<Node>();
+        var before = new List<FNode>();
         // (objects already dereferenced on the way here, in program order: a field read of one cannot fail its null check)
-        var deref = new HashSet<Node>();
-        void Deref(Node n) { if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && n.A.Length > 0) deref.Add(n.A[0]); }
+        var deref = new HashSet<FNode>();
+        void Deref(FNode n) { if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdElem or Opc.StElem or Opc.LdLen && n.ArgCount > 0) deref.Add(n.A[0]); }
         foreach (var n in load.Block.Code) { if (n == load) break; Deref(n); }
         Deref(load);
         foreach (var n in After(load))
@@ -214,19 +214,19 @@ public static class Moves
             before.Add(n);
             if (n.Op is Opc.Retain or Opc.Release)
             {
-                if (n.A.Length > 0 && n.A[0] == load) return "the loaded value is counted in the window";
+                if (n.ArgCount > 0 && n.A[0] == load) return "the loaded value is counted in the window";
                 // (the plan's own releases of other values: a release may run a destroy or a finalizer that reads the slot)
                 if (n.Op == Opc.Release) return $"a release of {n.A[0]} in the window";
                 continue;
             }
             if (ReadsKey(load, n)) return $"{n.Op} #{n.Id} reads the slot's key in the window";
             if (WritesKey(load, n)) return $"{n.Op} #{n.Id} writes the slot's key in the window";
-            if (CannotThrow(n) && Array.IndexOf(n.A, load) < 0) continue;
-            if (n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == load && n.A[0].Op == Opc.NewObj && n.A[0] != load && isInit(n)) continue;
+            if (CannotThrow(n) && n.A.IndexOf(load) < 0) continue;
+            if (n.Op == Opc.StFld && n.ArgCount == 2 && n.A[1] == load && n.A[0].Op == Opc.NewObj && n.A[0] != load && isInit(n)) continue;
             // (a field read of the loaded value: its null check fails only when the take moved no object)
-            if (n.Op == Opc.LdFld && n.A.Length == 1 && n.A[0] == load && n.Kind != VK.Struct) { deref.Add(load); continue; }
+            if (n.Op == Opc.LdFld && n.ArgCount == 1 && n.A[0] == load && n.Kind != VK.Struct) { deref.Add(load); continue; }
             // (a number read from a field of an object already dereferenced: no check can fail, no count is taken)
-            if (n.Op == Opc.LdFld && n.Kind is not (VK.Ref or VK.Struct) && n.A.Length == 1 && n.A[0] != load && (deref.Contains(n.A[0]) || n.A[0].Op == Opc.NewObj)) continue;
+            if (n.Op == Opc.LdFld && n.Kind is not (VK.Ref or VK.Struct) && n.ArgCount == 1 && n.A[0] != load && (deref.Contains(n.A[0]) || n.A[0].Op == Opc.NewObj)) continue;
             return $"{n.Op} #{n.Id} may throw or uses the loaded value in the window";
         }
         return "the overwrite does not follow the load on its straight line";
@@ -234,7 +234,7 @@ public static class Moves
 
     /// <summary>The take's overwrite: the first store of the load's slot on its straight line (null: none before a read of
     /// the slot's key or the line's end).</summary>
-    internal static Node? OverwriteOf(Node load, bool stopAtRead = true)
+    internal static FNode? OverwriteOf(FNode load, bool stopAtRead = true)
     {
         foreach (var n in After(load))
         {
@@ -254,11 +254,11 @@ public static class Moves
         var body = ctx.Body;
         var uses = Uses(body);
         // (the candidates first: S1 `F.g = L` into an object made here, L a slot load used by S1 alone)
-        var cands = new List<Node>();
+        var cands = new List<FNode>();
         foreach (var b in body.Blocks)
             foreach (var s1 in b.Code)
-                if (s1.Op == Opc.StFld && s1.A.Length == 2 && s1.A[0].Op == Opc.NewObj && s1.A[0].Block != null && IsSlotLoad(s1.A[1])
-                    && s1.A[1].Op != Opc.LdElem && s1.A[1].Block != null && uses.GetValueOrDefault(s1.A[1]) == 1)
+                if (s1.Op == Opc.StFld && s1.ArgCount == 2 && s1.A[0].Op == Opc.NewObj && !s1.A[0].Block.IsNull && IsSlotLoad(s1.A[1])
+                    && s1.A[1].Op != Opc.LdElem && !s1.A[1].Block.IsNull && uses.GetValueOrDefault(s1.A[1]) == 1)
                     cands.Add(s1);
         foreach (var s1 in cands)
         {
@@ -269,17 +269,14 @@ public static class Moves
             // (already in place: L right before S1 right before S2)
             if (i2 >= 2 && code2[i2 - 1] == s1 && code2[i2 - 2] == l) continue;
             if (!PlainStore(ctx, s1) || !PlainStore(ctx, s2)) continue;
-            var l2 = new Node
-            {
-                Op = l.Op, Kind = l.Kind, SType = l.SType, Type = l.Type, A = [.. l.A], X = l.X, I = l.I, D = l.D, Sub = l.Sub,
-                Small = l.Small, Volatile = l.Volatile, Block = s2.Block, Id = body.NextId(), ILOffset = l.ILOffset, Inl = l.Inl,
-            };
+            var l2 = body.Make(l.Op, l.Kind, s2.Block, l.A.ToArray(), l.ILOffset, l.Inl, l.SType, l.Type, l.X);
+            l2.I = l.I; l2.D = l.D; l2.Sub = l.Sub; l2.Small = l.Small; l2.Volatile = l.Volatile;
             body.Edited();
             s1.Block.Code.Remove(s1);
             i2 = code2.IndexOf(s2);
             code2.Insert(i2, s1);
             code2.Insert(i2, l2);
-            s1.A[1] = l2;
+            s1.A.Set(1, l2);
             s1.Block = s2.Block;
             // (L, now unused, goes when it cannot throw nor run a class constructor: a static of a class without one, a
             // field of an object made here)
@@ -289,9 +286,9 @@ public static class Moves
         }
     }
 
-    static Dictionary<Node, int> Uses(Body body)
+    static Dictionary<FNode, int> Uses(FBody body)
     {
-        var u = new Dictionary<Node, int>();
+        var u = new Dictionary<FNode, int>();
         foreach (var b in body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
                 foreach (var a in n.A) u[a] = u.GetValueOrDefault(a) + 1;
@@ -300,7 +297,7 @@ public static class Moves
 
     /// <summary>The overwrite of L's slot every path from L reaches (normal flow, one try region), with nothing between that
     /// may write the slot's key, read F's field g, or let F escape (S1 aside); null when there is none.</summary>
-    static Node? FindOverwrite(PlanContext ctx, Node l, Node s1)
+    static FNode? FindOverwrite(PlanContext ctx, FNode l, FNode s1)
     {
         var f = s1.A[0];
         var g = s1.X;
@@ -308,21 +305,21 @@ public static class Moves
         var sol = ctx.Solution;
         // (condition: F is used by no handler of a try around the window, which would read F.g as null
         // while S1 waits at its new place; the window stays in L's region, so these are the tries around it)
-        for (var r = b1.Region; r != null; r = r.Parent)
+        for (var r = b1.Region; !r.IsNull; r = r.Parent)
             if (r.Kind == RegionKind.Try)
                 foreach (var h in r.Handlers)
                     foreach (var hb in ctx.Body.Blocks)
-                        if ((h.Contains(hb.Region) || h.Filter != null && h.Filter.Contains(hb.Region)) && hb.Phis.Concat(hb.Code).Any(n => Array.IndexOf(n.A, f) >= 0)) return null;
+                        if ((h.Contains(hb.Region) || !h.Filter.IsNull && h.Filter.Contains(hb.Region)) && hb.Phis.Concat(hb.Code).Any(n => n.A.IndexOf(f) >= 0)) return null;
         int key = KeyOf(sol, l);
         if (key == -2) return null;
         // (a release in the region (the plan's, made later) may run a destroy or a finalizer: the method's release effects)
         if (ctx.Facts.ReleaseEffects.Hits(key)) return null;
-        Node? s2 = null;
-        bool Ok(Node n)
+        FNode? s2 = null;
+        bool Ok(FNode n)
         {
             if (n == s1) return true;
-            if (n.Op == Opc.Phi && Array.IndexOf(n.A, f) >= 0) return false;
-            for (int k = 0; k < n.A.Length; k++)
+            if (n.Op == Opc.Phi && n.A.IndexOf(f) >= 0) return false;
+            for (int k = 0; k < n.ArgCount; k++)
             {
                 if (n.A[k] != f) continue;
                 // (F only as the container of its other fields' loads and stores)
@@ -339,7 +336,7 @@ public static class Moves
             return true;
         }
         // (the rest of S1's block, then the blocks after it until the overwrite, on every path)
-        bool Scan(Block b, int from, out bool found)
+        bool Scan(FBlock b, int from, out bool found)
         {
             found = false;
             for (int k = from; k < b.Code.Count; k++)
@@ -356,13 +353,13 @@ public static class Moves
         }
         if (!Scan(b1, b1.Code.IndexOf(l) + 1, out bool here)) return null;
         if (here) return s2;
-        var seen = new HashSet<Block> { b1 };
-        var work = new Stack<Block>();
-        void Push(Block from)
+        var seen = new HashSet<FBlock> { b1 };
+        var work = new Stack<FBlock>();
+        void Push(FBlock from)
         {
             foreach (var s in from.Succs) if (seen.Add(s)) work.Push(s);
         }
-        if (b1.Term() is not { Op: Opc.Br or Opc.BrIf or Opc.Switch } || b1.Succs.Count == 0) return null;
+        if (b1.TermOrNull is not { Op: Opc.Br or Opc.BrIf or Opc.Switch } || b1.Succs.Count == 0) return null;
         Push(b1);
         int budget = 64;
         while (work.Count > 0)
@@ -372,23 +369,21 @@ public static class Moves
             foreach (var phi in b.Phis) if (!Ok(phi)) return null;
             if (!Scan(b, 0, out bool found)) return null;
             if (found) continue;
-            if (b.Term() is not { Op: Opc.Br or Opc.BrIf or Opc.Switch } || b.Succs.Count == 0) return null;
+            if (b.TermOrNull is not { Op: Opc.Br or Opc.BrIf or Opc.Switch } || b.Succs.Count == 0) return null;
             Push(b);
         }
         // (every path ended at the overwrite, and the overwrite's block is entered only from the region)
-        return s2 != null && s2.Block.Preds.All(seen.Contains) ? s2 : null;
+        return s2 is { } sv && sv.Block.Preds.All(seen.Contains) ? sv : null;
     }
-
-    static Node? Term(this Block b) => b.Code.Count > 0 && b.Code[^1].IsTerminator ? b.Code[^1] : null;
 
     // ------------------------------------------------------------------ finding takes
 
     /// <summary>The takes of a planned body: load to overwrite. The core's shape when it is solved (TakeOverwrite), else
     /// the local detector: a load and the first store of its slot later in its block. Either way the window rule, the
     /// plain store kinds and the thread rule decide.</summary>
-    public static Dictionary<Node, Node> Find(PlanContext ctx, Func<Node, bool> isInit)
+    public static Dictionary<FNode, FNode> Find(PlanContext ctx, Func<FNode, bool> isInit)
     {
-        var r = new Dictionary<Node, Node>();
+        var r = new Dictionary<FNode, FNode>();
         if (!ctx.FinalRound || !Pipeline.Planned) return r;
         var owners = OwnerFacts.Of(ctx.Solution);
         BodyOwners? bo = owners.IsTop ? null : owners.Body(ctx);
@@ -397,14 +392,14 @@ public static class Moves
             {
                 var l = b.Code[i];
                 if (!IsSlotLoad(l) || Plan.IsInserted(l) || Shared(ctx, l)) continue;
-                var s2 = bo != null ? bo.TakeOverwrite(l) : OverwriteOf(l, stopAtRead: true);
-                if (s2 == null) { if (s_trace && OverwriteOf(l, false) is { } o) Trace(ctx, l, $"no take: the slot is read before its overwrite #{o.Id}, or the overwrite is off the straight line"); continue; }
+                var s2n = bo != null ? bo.TakeOverwrite(l) : OverwriteOf(l, stopAtRead: true);
+                if (s2n is not { } s2) { if (s_trace && OverwriteOf(l, false) is { } o) Trace(ctx, l, $"no take: the slot is read before its overwrite #{o.Id}, or the overwrite is off the straight line"); continue; }
                 if (!After(l).Contains(s2)) { Trace(ctx, l, $"no take: the overwrite #{s2.Id} is off the straight line"); continue; }
                 if (Window(l, s2, isInit) is { } why) { Trace(ctx, l, "no take: " + why); continue; }
                 if (!PlainStore(ctx, s2)) { Trace(ctx, l, "no take: the overwrite is a group or part store"); continue; }
                 // (a store of the loaded value in the window must be plain too)
                 bool partStore = false;
-                foreach (var n in After(l)) { if (n == s2) break; if (n.Op == Opc.StFld && n.A.Length == 2 && n.A[1] == l && !PlainStore(ctx, n)) { partStore = true; break; } }
+                foreach (var n in After(l)) { if (n == s2) break; if (n.Op == Opc.StFld && n.ArgCount == 2 && n.A[1] == l && !PlainStore(ctx, n)) { partStore = true; break; } }
                 if (partStore) { Trace(ctx, l, "no take: a group or part store of the value"); continue; }
                 Trace(ctx, l, $"take, overwrite #{s2.Id}");
                 // (one take per overwrite)

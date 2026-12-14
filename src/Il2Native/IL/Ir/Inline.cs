@@ -103,23 +103,24 @@ public static class Inline
     /// whatever the caller is.</summary>
     public sealed record SourceFact(OwnFact Own, AllocKind Alloc, LoadKind Load, StoreKind Store, Memory.AccessKind Access, ArgConv[]? Args, Variant Callee);
 
-    static readonly ConditionalWeakTable<Body, Dictionary<Node, SourceFact>> s_sourceFacts = new();
+    /// <summary>A body's source facts (its table, FBody.Side).</summary>
+    sealed class SourceFacts : Dictionary<FNode, SourceFact> { }
 
     /// <summary>The callee plan's facts for an inlined node of this body (null when none).</summary>
-    public static SourceFact? SourceFactOf(Body body, Node n) =>
-        s_sourceFacts.TryGetValue(body, out var d) && d.TryGetValue(n, out var f) ? f : null;
+    public static SourceFact? SourceFactOf(FBody body, FNode n) =>
+        body.Side<SourceFacts>() is { } d && d.TryGetValue(n, out var f) ? f : null;
 
     /// <summary>A pass after the splice rewrote the body's uses: each removed node's uses now go to its kept node
     /// (RedundantLoads: a second load of a field is the first). The callee plan's facts were proved for the callee's own
     /// uses of a node, so a kept node with more uses than its callee had has none of them any more (a load the callee
     /// borrowed for a test, now also the value a loop's phi carries on: c596), and neither has a fact rooted in a
     /// removed node. Plan.Build then decides those nodes from the caller's own analysis, as for a node of its own.</summary>
-    public static void Rewired(Body body, IReadOnlyDictionary<Node, Node> replaced)
+    public static void Rewired(FBody body, IReadOnlyDictionary<FNode, FNode> replaced)
     {
-        if (replaced.Count == 0 || !s_sourceFacts.TryGetValue(body, out var facts) || facts.Count == 0) return;
+        if (replaced.Count == 0 || body.Side<SourceFacts>() is not { Count: > 0 } facts) return;
         var gone = new HashSet<int>();
         foreach (var (removed, kept) in replaced) { facts.Remove(removed); facts.Remove(kept); gone.Add(removed.Id); }
-        var drop = new List<Node>();
+        var drop = new List<FNode>();
         foreach (var kv in facts) if (kv.Value.Own.Path is { Root: RootKind.Val } vp && gone.Contains(vp.Index)) drop.Add(kv.Key);
         foreach (var n in drop) facts.Remove(n);
     }
@@ -137,14 +138,12 @@ public static class Inline
     /// <summary>The methods inlined into this plan's body (each once, in the order first inlined). Their facts are
     /// the caller's now: lowering records each one's summary (ProgramFacts.Merge) as its own lowering would have, so
     /// the next round's facts still see their stores, calls and constants.</summary>
-    public static IReadOnlyList<MethodDesc> InlinedInto(MethodPlan plan) => s_state.TryGetValue(plan, out var st) ? st.Inlined : [];
-
-    static readonly ConditionalWeakTable<MethodPlan, State> s_state = new();
+    public static IReadOnlyList<MethodDesc> InlinedInto(MethodPlan plan) => plan.InlineState is State st ? st.Inlined : [];
 
     /// <summary>A callee as it is spliced: its body with the plan stripped (copied per site), and what decides a site.</summary>
     sealed class Proto
     {
-        public required Body Body;
+        public required FBody Body;
         public required MethodPlan Plan;
         public int Size;
         /// <summary>A trace never shows its frame.</summary>
@@ -157,7 +156,7 @@ public static class Inline
         /// <summary>It may throw or take a trace other than by dereferencing this.</summary>
         public bool MayThrow;
         /// <summary>The source facts of the nodes its own nested inlining brought (the others: its plan's).</summary>
-        public readonly Dictionary<Node, SourceFact> Facts = new();
+        public readonly Dictionary<FNode, SourceFact> Facts = new();
         /// <summary>The methods inlined into it, nested ones too.</summary>
         public readonly List<MethodDesc> Inlined = [];
     }
@@ -169,7 +168,7 @@ public static class Inline
     /// A callee's body is already closed under inlining (its own small callees are in it), so one step does the
     /// whole method: the next call returns null. Returns the first site, or null when nothing is inlined (the body is
     /// then unchanged). After a non-null result the body holds no plan: Canon.Run plans it again.</summary>
-    public static InlineSite? Step(PlanContext ctx, MethodPlan plan, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
+    public static InlineSite? Step(PlanContext ctx, MethodPlan plan, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee)
     {
         // (a late import is outside the solution: nothing is known of its calls)
         if (ctx.Summary is not { } own) return null;
@@ -178,7 +177,7 @@ public static class Inline
         finally { StepClock.Stop(); }
     }
 
-    static InlineSite? StepCore(PlanContext ctx, MethodPlan plan, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee, MethodSummary own)
+    static InlineSite? StepCore(PlanContext ctx, MethodPlan plan, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, MethodSummary own)
     {
         // (a type initializer runs once: nothing to gain, and TimerQueue..cctor with CreateTimerQueues inlined leaves the timer
         // queues' objects live at the end of c127_everything_is_freed (a group-runtime path the call does not take): IL2NATIVE_INLINE_CCTOR=1 inlines in them)
@@ -186,10 +185,10 @@ public static class Inline
         // (shared canonical code: a body whose lookups name `this` and the instance it runs for is not spliced into another; nor is another into it, where the lookups would read the wrong context)
         if ((ctx.Method.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method is Il2Native.IL.Lower.ReflectionThunk { Ctor: { } rtm } && rtm.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any))) return null;
         var body = ctx.Body;
-        var st = s_state.GetValue(plan, _ => new State());
+        var st = (State)(plan.InlineState ??= new State());
         if (st.Done) return null;
         st.Done = true;
-        var sites = new List<(Node Call, MethodDesc Target, Proto P)>();
+        var sites = new List<(FNode Call, MethodDesc Target, Proto P)>();
         int growth = 0, cap = Math.Max(MinGrowth, Size(body));
         foreach (var blk in body.Blocks)
         {
@@ -207,10 +206,10 @@ public static class Inline
         if (sites.Count == 0) return null;
         if (s_trace) Console.Error.WriteLine($"strip: {ctx.Method} counts {body.Blocks.Sum(x => x.Code.Count(n => n.Op is Opc.Retain or Opc.Release))}");
         Strip(body);
-        var facts = s_sourceFacts.GetValue(body, _ => new());
-        var touched = new List<Block>();
-        var replaced = new Dictionary<Node, Node>();
-        (Block Head, Node TailTerm)? first = null;
+        var facts = body.SideOrNew<SourceFacts>();
+        var touched = new List<FBlock>();
+        var replaced = new Dictionary<FNode, FNode>();
+        (FBlock Head, FNode TailTerm)? first = null;
         foreach (var (call, target, p) in sites)
         {
             var site = Splice(body, call, p, facts, touched, replaced);
@@ -227,14 +226,14 @@ public static class Inline
 
     /// <summary>A call node that may be inlined, with its target and the target's prototype (the site's own checks
     /// included; the size caps are the caller's).</summary>
-    static (MethodDesc Target, Proto P)? Candidate(ProgramSolution sol, MethodSummary origin, MethodDesc caller, Node n, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee, bool proto = false)
+    static (MethodDesc Target, Proto P)? Candidate(ProgramSolution sol, MethodSummary origin, MethodDesc caller, FNode n, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, bool proto = false)
     {
         if (n.Op != Opc.Call || n.X is not MethodDesc m) return null;
-        bool knownNonNull = n.A.Length > 0 && (IsKnownNonNull(n.A[0]) || n.NonNullThis);
+        bool knownNonNull = n.ArgCount > 0 && (IsKnownNonNull(n.A[0]) || n.NonNullThis);
         if ((CallKind)n.Sub != CallKind.Direct)
         {
             // (devirtualized: the receiver is made right here, its type exact)
-            if (n.A.Length == 0 || n.A[0].Op != Opc.NewObj) return null;
+            if (n.ArgCount == 0 || n.A[0].Op != Opc.NewObj) return null;
             var targets = sol.CallTargets(n);
             if (targets.Count != 1) return null;
             m = targets[0];
@@ -252,10 +251,10 @@ public static class Inline
 
     /// <summary>After the splices: the straight chains they made joined, the replaced calls' uses given their results,
     /// the blocks numbered again.</summary>
-    static void Finish(Body body, List<Block> touched, Dictionary<Node, Node> replaced)
+    static void Finish(FBody body, List<FBlock> touched, Dictionary<FNode, FNode> replaced)
     {
         // (a call's block with the callee's entry, a lone return's block with the rest of the call's block)
-        var gone = new HashSet<Block>();
+        var gone = new HashSet<FBlock>();
         foreach (var x in touched) if (!gone.Contains(x)) MergeChain(body, x, gone);
         if (gone.Count > 0) body.Blocks.RemoveAll(gone.Contains);
         if (replaced.Count > 0)
@@ -264,17 +263,17 @@ public static class Inline
                 foreach (var n in x.Phis) Resolve(n, replaced);
                 foreach (var n in x.Code) Resolve(n, replaced);
             }
-        for (int i = 0; i < body.Blocks.Count; i++) body.Blocks[i].Id = i;
+        for (int i = 0; i < body.Blocks.Count; i++) { var bi = body.Blocks[i]; bi.Id = i; }
     }
 
-    static void Resolve(Node n, Dictionary<Node, Node> replaced)
+    static void Resolve(FNode n, Dictionary<FNode, FNode> replaced)
     {
-        for (int k = 0; k < n.A.Length; k++)
-            while (replaced.TryGetValue(n.A[k], out var r)) n.A[k] = r;
+        for (int k = 0; k < n.ArgCount; k++)
+            while (replaced.TryGetValue(n.A[k], out var r)) n.A.Set(k, r);
     }
 
     /// <summary>Takes a plan out of a body: its Retain and Release nodes, the keepers it inserted, and the Moves bits.</summary>
-    internal static void Strip(Body body)
+    internal static void Strip(FBody body)
     {
         foreach (var blk in body.Blocks)
         {
@@ -286,7 +285,7 @@ public static class Inline
         }
     }
 
-    static int Size(Body body)
+    static int Size(FBody body)
     {
         int s = 0;
         foreach (var blk in body.Blocks)
@@ -297,17 +296,17 @@ public static class Inline
         return s;
     }
 
-    static bool InFilter(Region? r)
+    static bool InFilter(FRegion r)
     {
-        for (; r != null; r = r.Parent) if (r.Kind == RegionKind.Filter) return true;
+        for (; !r.IsNull; r = r.Parent) if (r.Kind == RegionKind.Filter) return true;
         return false;
     }
 
     /// <summary>A reference that cannot be null: an object made here (newobj, a box, a string literal).</summary>
-    static bool IsKnownNonNull(Node v) => v.Kind == VK.Ref && v.Op is Opc.NewObj or Opc.LdStr or Opc.Box
+    static bool IsKnownNonNull(FNode v) => v.Kind == VK.Ref && v.Op is Opc.NewObj or Opc.LdStr or Opc.Box
         && !(v.Op == Opc.Box && v.X is TypeDesc bt && (bt.IsNullable || bt == bt.Context.UniversalCanonType));
 
-    static bool SiteFits(Node call, Proto p, bool knownNonNull)
+    static bool SiteFits(FNode call, Proto p, bool knownNonNull)
     {
         // (struct values: only those with no references, whose arguments the callee only reads: Shaped)
         if (call.Kind == VK.Struct && Kinds.Counted(call.Type!)) return false;
@@ -317,14 +316,14 @@ public static class Inline
         // its address)
         if (call.Kind == VK.Ptr || IsAddressOf(p.Body.Method)) return false;
         var args = p.Body.Args;
-        if (args.Length != call.A.Length) return false;
-        for (int i = 0; i < args.Length; i++)
+        if (args.Count != call.ArgCount) return false;
+        for (int i = 0; i < args.Count; i++)
         {
             // (a struct argument is the address of a copy in the callee: its variable, which it only reads)
-            if (call.A[i].Kind == VK.Struct) { if (args[i].Kind != VK.Ptr || Kinds.Counted(call.A[i].Type!) || !p.Body.Vars.Any(v => v.ArgIndex == i)) return false; }
+            if (call.A[i].Kind == VK.Struct) { if (args[i].Kind != VK.Ptr || Kinds.Counted(call.A[i].Type!) || !HasArgVar(p.Body, i)) return false; }
             else if (call.A[i].Kind != args[i].Kind) return false;
         }
-        bool refThis = args.Length > 0 && !p.Body.Method.Signature.IsStatic && args[0].Kind == VK.Ref;
+        bool refThis = args.Count > 0 && !p.Body.Method.Signature.IsStatic && args[0].Kind == VK.Ref;
         if (refThis && call.Ovf && !knownNonNull && !p.FirstEffectDerefsThis) return false;
         if (p.Hidden) return true;
         // (a `call` of an instance method can pass null: the callee's dereference throws in its own frame, which the
@@ -332,6 +331,8 @@ public static class Inline
         if (p.DerefsThis && !(knownNonNull || call.Ovf)) return false;
         return true;
     }
+
+    static bool HasArgVar(FBody b, int i) { for (int k = 0; k < b.VarCount; k++) if (b.Var(k).ArgIndex == i) return true; return false; }
 
     /// <summary>Ownership.IsAddressOf's methods: an int result that keeps its object as an address does.</summary>
     static bool IsAddressOf(MethodDesc m) => m.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Native.Runtime"
@@ -354,7 +355,7 @@ public static class Inline
     /// call names is never a site's target), the components callees first, each component's members in id order. A prototype inlines no
     /// callee of its own component (Candidate), so each is made from those of lower components alone: the same prototypes in any order.
     /// The held bodies are copied here, before any job changes its own in place. Then the jobs only read them (ProtoOf).</summary>
-    public static void MakeProtos(ProgramSolution sol, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
+    public static void MakeProtos(ProgramSolution sol, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee)
     {
         if (s_protosMade.TryGetValue(sol, out _)) return;
         var g = sol.CallGraph;
@@ -413,13 +414,13 @@ public static class Inline
     [ThreadStatic] static bool t_levelOrder;
     [ThreadStatic] static MethodDesc? t_levelTop;
 
-    static Proto? ProtoOf(ProgramSolution sol, MethodDesc m, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
+    static Proto? ProtoOf(ProgramSolution sol, MethodDesc m, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee)
     {
         var cache = s_protos.GetValue(sol, _ => new());
         Proto? p;
+        // (after MakeProtos, read only, with no lock: one not made is none, whatever the order of the jobs)
+        if (s_protosMade.TryGetValue(sol, out _)) return cache.TryGetValue(m, out p) ? p : null;
         lock (cache) if (cache.TryGetValue(m, out p)) return p;
-        // (after MakeProtos, read only: one not made is none, whatever the order of the jobs)
-        if (s_protosMade.TryGetValue(sol, out _)) return null;
         // (MakeProtos' levels: a callee's prototype is of a lower level, made before; one that is not is not made here, on this thread's behalf)
         if (t_levelOrder && !ReferenceEquals(m, t_levelTop))
         {
@@ -438,7 +439,7 @@ public static class Inline
         return p;
     }
 
-    static Proto? MakeProto(ProgramSolution sol, MethodDesc m, Func<MethodDesc, Variant, (Body Body, MethodPlan Plan)?> callee)
+    static Proto? MakeProto(ProgramSolution sol, MethodDesc m, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee)
     {
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return null;
         if (em.IsNoInlining || em.IsSynchronized || em.IsPInvoke || em.IsInternalCall || em.IsRuntimeImplemented || em.IsAbstract) return null;
@@ -451,14 +452,14 @@ public static class Inline
         // instruction makes at most one node, and the shortest take one byte, but most take more; ILBytesPerNode
         // bytes a node leaves room for what the import's decided branches remove)
         if (Internal.IL.EcmaMethodIL.Create(em) is { } il && il.GetILBytes().Length > ILBytesPerNode * limit) return null;
-        // (the body the reach phase imported, while lowering has not taken it: copied and planned here; else imported
-        // again through the callback. Both are the import lowering would lower)
-        Body body;
+        // (the body the reach phase imported and keeps (frozen, ImportedMethod.Flat): copied and planned here; else through the callback.
+        // Both are the import lowering would lower)
+        FBody body;
         MethodPlan plan;
-        if (sol.HeldBody(m) is { } held)
+        if (sol.FlatBody(m) is { } held)
         {
             if (!Shaped(held) || Size(held) > limit) return null;
-            body = Clone(held).Item1;
+            body = Clone(held);
             plan = Memory.Plan.Build(new PlanContext(m, body, sol, Variant.Entry));
         }
         else
@@ -471,12 +472,12 @@ public static class Inline
         Strip(body);
         var entry = body.Blocks[0];
         if (entry.Preds.Count > 0 || entry.Phis.Count > 0) return null;
-        if (!body.Blocks.Any(x => x.Term?.Op == Opc.Ret)) return null;
+        if (!body.Blocks.Any(x => x.TermOrNull?.Op == Opc.Ret)) return null;
         var p = new Proto { Body = body, Plan = plan, Size = Size(body), Hidden = IsHiddenFrame(m) };
         if (p.Size > limit) return null;
         // its own callees, by the same rules, as long as it stays within its budget
-        var touched = new List<Block>();
-        var replaced = new Dictionary<Node, Node>();
+        var touched = new List<FBlock>();
+        var replaced = new Dictionary<FNode, FNode>();
         foreach (var blk in body.Blocks.ToList())
             foreach (var n in blk.Code.ToList())
             {
@@ -489,13 +490,13 @@ public static class Inline
             }
         Finish(body, touched, replaced);
         p.Size = Size(body);
-        var thisArg = !m.Signature.IsStatic && body.Args.Length > 0 && body.Args[0].Kind == VK.Ref ? body.Args[0] : null;
+        FNode? thisArg = !m.Signature.IsStatic && body.Args.Count > 0 && body.Args[0].Kind == VK.Ref ? body.Args[0] : null;
         foreach (var blk in body.Blocks)
             foreach (var n in blk.Phis.Concat(blk.Code))
             {
                 if (n.Op is Opc.CatchVal or Opc.Leave or Opc.EndFinally or Opc.EndFilter or Opc.LocAlloc or Opc.Rethrow) return null;
                 // (the returned value is the call's: of the return type's kind)
-                if (n.Op == Opc.Ret && (n.A.Length > 0 ? n.A[0].Kind != Kinds.Of(m.Signature.ReturnType) : !m.Signature.ReturnType.IsVoid)) return null;
+                if (n.Op == Opc.Ret && (n.ArgCount > 0 ? n.A[0].Kind != Kinds.Of(m.Signature.ReturnType) : !m.Signature.ReturnType.IsVoid)) return null;
                 switch (Throws(sol, n, thisArg))
                 {
                     case Effect.DerefThis: p.DerefsThis = true; break;
@@ -508,8 +509,10 @@ public static class Inline
         // taken values): a callee of those that may throw is not inlined, as before inline frames: Array.GetValue of a reflected
         // array, r52_reflected_arrays checked)
         if (p.MayThrow && m.OwningType is MetadataType rto && (rto.GetNamespace().StartsWith("Il2Native.Runtime") || rto.GetNamespace() == "System" && rto.GetName() == "Array")) return null;
-        if (thisArg != null) p.FirstEffectDerefsThis = FirstEffectDerefsThis(body, thisArg, sol);
+        if (thisArg is { } ta) p.FirstEffectDerefsThis = FirstEffectDerefsThis(body, ta, sol);
         System.Threading.Interlocked.Increment(ref s_kept);
+        // (read only from here, by every job's splices: the arena goes back)
+        body.Freeze();
         return p;
     }
 
@@ -517,7 +520,7 @@ public static class Inline
     /// arguments it only reads.</summary>
     /// <summary>A body that calls Assembly.GetExecutingAssembly(): lowering answers it with the assembly of the method
     /// it is lowered in (Lower/Runtime2.cs), so the body is not spliced into another method, perhaps of another assembly.</summary>
-    internal static bool CallsExecutingAssembly(Body b)
+    internal static bool CallsExecutingAssembly(FBody b)
     {
         foreach (var x in b.Blocks)
             foreach (var n in x.Code)
@@ -528,14 +531,14 @@ public static class Inline
     internal static bool IsExecutingAssembly(MethodDesc m) => m.GetName() == "GetExecutingAssembly" && m.Signature.Length == 0 && m.OwningType is MetadataType t
         && t.GetName() == "Assembly" && t.GetNamespace() == "System.Reflection" && t.Module == t.Context.SystemModule;
 
-    static bool Shaped(Body b)
+    static bool Shaped(FBody b)
     {
         if (b.Regions.Count > 1 || b.UsesLocAlloc || b.FiltersOnePass) return false;
         if (CallsExecutingAssembly(b)) return false;
-        if (b.Vars.Count == 0) return true;
-        for (int i = 0; i < b.Vars.Count; i++)
+        if (b.VarCount == 0) return true;
+        for (int i = 0; i < b.VarCount; i++)
         {
-            var v = b.Vars[i];
+            var v = b.Var(i);
             if (v.ArgIndex < 0 || v.Kind != VK.Struct || Kinds.Counted(v.Type)) return false;
         }
         // (each use of a variable: read whole, or its address the base of an ldfld and nothing else)
@@ -543,7 +546,7 @@ public static class Inline
             foreach (var n in x.Phis.Concat(x.Code))
             {
                 if (n.Op == Opc.VarSt) return false;
-                for (int k = 0; k < n.A.Length; k++)
+                for (int k = 0; k < n.ArgCount; k++)
                     if (n.A[k].Op == Opc.LocA && !(n.Op == Opc.LdFld && k == 0)) return false;
             }
         return true;
@@ -551,12 +554,12 @@ public static class Inline
 
     /// <summary>The struct arguments' variables read in the callee's copy: the caller's values (VarLd and LocA of
     /// argument i, the copy at an address, become the struct value the call passes).</summary>
-    static void StructArgs(Body cb, Node call, Dictionary<Node, Node> subst, HashSet<Node> gone)
+    static void StructArgs(FBody cb, List<FBlock> blocks, FNode call, Dictionary<FNode, FNode> subst, HashSet<FNode> gone)
     {
-        if (cb.Vars.Count == 0) return;
-        foreach (var x in cb.Blocks)
+        if (cb.VarCount == 0) return;
+        foreach (var x in blocks)
             foreach (var n in x.Code)
-                if (n.Op is Opc.VarLd or Opc.LocA && cb.Vars[(int)n.I].ArgIndex is int ai and >= 0)
+                if (n.Op is Opc.VarLd or Opc.LocA && cb.Var((int)n.I).ArgIndex is int ai and >= 0)
                 {
                     subst[n] = call.A[ai];
                     gone.Add(n);
@@ -592,7 +595,7 @@ public static class Inline
 
     /// <summary>Whether an operation can raise an exception or take a trace (lowering's checks: a reference's
     /// dereference checks null, an address's does not).</summary>
-    static Effect Throws(ProgramSolution sol, Node n, Node? thisArg)
+    static Effect Throws(ProgramSolution sol, FNode n, FNode? thisArg)
     {
         switch (n.Op)
         {
@@ -601,7 +604,7 @@ public static class Inline
             case Opc.IsInst: case Opc.Box: case Opc.SizeOf: case Opc.LdFtn: case Opc.LdInd: case Opc.StInd:
             case Opc.LdObj: case Opc.InitObj: case Opc.CpBlk: case Opc.InitBlk:
             case Opc.VarLd: case Opc.LocA: // (a struct argument's variable, read: Shaped)
-                return n.Op is Opc.LdObj or Opc.InitObj or Opc.LdInd or Opc.StInd && n.A.Length > 0 && n.A[0].Kind == VK.Ref ? Effect.MayThrow : Effect.None;
+                return n.Op is Opc.LdObj or Opc.InitObj or Opc.LdInd or Opc.StInd && n.ArgCount > 0 && n.A[0].Kind == VK.Ref ? Effect.MayThrow : Effect.None;
             case Opc.Bin:
                 if (n.Ovf) return Effect.MayThrow;
                 return (BinOp)n.Sub is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && n.Kind is VK.I32 or VK.I64 or VK.Ptr ? Effect.MayThrow : Effect.None;
@@ -619,7 +622,7 @@ public static class Inline
                 // (the local summary is enough: any call makes a summary MayThrow, so one that is not makes no calls, and its
                 // solved facts are its own; reading them here does not start the whole-program solve)
                 if (TriggersCctor(t) || sol.Summary(t) is not { MayThrow: false, ObservesLifetime: false }) return Effect.MayThrow;
-                if (n.Ovf && n.A.Length > 0 && n.A[0].Kind == VK.Ref) return n.A[0] == thisArg ? Effect.DerefThis : Effect.MayThrow;
+                if (n.Ovf && n.ArgCount > 0 && n.A[0].Kind == VK.Ref) return n.A[0] == thisArg ? Effect.DerefThis : Effect.MayThrow;
                 return Effect.None;
             default:
                 return Effect.MayThrow;
@@ -627,23 +630,23 @@ public static class Inline
     }
 
     /// <summary>The first operation with an effect, on the straight path from the entry, is a dereference of this.</summary>
-    static bool FirstEffectDerefsThis(Body body, Node thisArg, ProgramSolution sol)
+    static bool FirstEffectDerefsThis(FBody body, FNode thisArg, ProgramSolution sol)
     {
         var blk = body.Blocks[0];
-        var seen = new HashSet<Block>();
+        var seen = new HashSet<FBlock>();
         while (seen.Add(blk))
         {
             foreach (var n in blk.Code)
             {
                 if (n.Op is Opc.LdFld or Opc.StFld or Opc.LdFldA && n.A[0] == thisArg) return true;
-                if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.Ovf && n.A.Length > 0 && n.A[0] == thisArg) return true;
+                if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct && n.Ovf && n.ArgCount > 0 && n.A[0] == thisArg) return true;
                 if (n.Op == Opc.Br) break;
                 if (n.Op is Opc.Const or Opc.Arg or Opc.LdNull or Opc.LdStr or Opc.Cmp or Opc.Un) continue;
                 if (n.Op == Opc.Bin && Throws(sol, n, null) == Effect.None) continue;
                 if (n.Op == Opc.Conv && !n.Ovf) continue;
                 return false;
             }
-            if (blk.Term?.Op != Opc.Br || blk.Succs.Count != 1) return false;
+            if (blk.TermOrNull?.Op != Opc.Br || blk.Succs.Count != 1) return false;
             blk = blk.Succs[0];
         }
         return false;
@@ -654,9 +657,9 @@ public static class Inline
     /// <summary>Puts a copy of the prototype's body in place of the call (the call's uses are recorded in
     /// <paramref name="replaced"/>, and Finish gives them the result). Returns the call's block and the terminator of
     /// the rest of it.</summary>
-    static (Block, Node) Splice(Body body, Node call, Proto p, Dictionary<Node, SourceFact> facts, List<Block> touched, Dictionary<Node, Node> replaced)
+    static (FBlock, FNode) Splice(FBody body, FNode call, Proto p, Dictionary<FNode, SourceFact> facts, List<FBlock> touched, Dictionary<FNode, FNode> replaced)
     {
-        var (cb, map) = Clone(p.Body);
+        var (cblocks, cargs, map) = CopyInto(body, p.Body);
         foreach (var (src, copy) in map)
             facts[copy] = p.Facts.TryGetValue(src, out var sf) ? sf
                 : new SourceFact(p.Plan.Own[src], p.Plan.Allocs[src], p.Plan.Loads[src], p.Plan.Stores[src], p.Plan.Accesses[src], p.Plan.Args[src], p.Plan.Callees[src]);
@@ -665,21 +668,21 @@ public static class Inline
         var region = blk.Region;
         // the rest of the call's block
         var tail = NewBlock(body, region);
-        for (int i = at + 1; i < blk.Code.Count; i++) { blk.Code[i].Block = tail; tail.Code.Add(blk.Code[i]); }
+        for (int i = at + 1; i < blk.Code.Count; i++) { var ci = blk.Code[i]; ci.Block = tail; tail.Code.Add(ci); }
         blk.Code.RemoveRange(at, blk.Code.Count - at);
-        tail.Succs.AddRange(blk.Succs);
-        foreach (var s in blk.Succs.Distinct()) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == blk) s.Preds[i] = tail;
+        tail.Succs.AddRange(blk.Succs.ToArray());
+        foreach (var s in blk.Succs.Distinct()) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == blk) s.Preds.Set(i, tail);
         blk.Succs.Clear();
         // the callee's blocks, in the call's region; its arguments are the call's operands
-        var subst = new Dictionary<Node, Node>();
-        for (int i = 0; i < cb.Args.Length; i++) subst[cb.Args[i]] = call.A[i];
-        var gone = new HashSet<Node>();
-        StructArgs(cb, call, subst, gone);
-        var rets = new List<(Block, Node?)>();
+        var subst = new Dictionary<FNode, FNode>();
+        for (int i = 0; i < cargs.Count; i++) subst[cargs[i]] = call.A[i];
+        var gone = new HashSet<FNode>();
+        StructArgs(p.Body, cblocks, call, subst, gone);
+        var rets = new List<(FBlock, FNode?)>();
         // (the callee's frame, inside the call's own; the callee's nodes keep their IL offsets, in the callee)
         // (a callee that cannot throw by itself, whose only fault is a null this of a callvirt: .NET's JIT has inlined it, so a trace names the caller; it gets no frame)
         var frame = !p.MayThrow ? null : new InlineFrame(p.Body.Method, call.ILOffset, call.Inl);
-        foreach (var x in cb.Blocks)
+        foreach (var x in cblocks)
         {
             x.Id = body.Blocks.Count; x.ILStart = -1; x.Region = region;
             region.Blocks.Add(x); body.Blocks.Add(x);
@@ -689,19 +692,19 @@ public static class Inline
                 n.Id = body.NextId();
                 if (frame == null) { n.ILOffset = call.ILOffset; n.Inl = call.Inl; }
                 else if (n.ILOffset >= 0) n.Inl = InlineFrame.Rebase(n.Inl, frame);
-                for (int k = 0; k < n.A.Length; k++) if (subst.TryGetValue(n.A[k], out var r)) n.A[k] = r;
+                for (int k = 0; k < n.ArgCount; k++) if (subst.TryGetValue(n.A[k], out var r)) n.A.Set(k, r);
             }
-            if (x.Term is { Op: Opc.Ret } ret)
+            if (x.TermOrNull is { Op: Opc.Ret } ret)
             {
-                rets.Add((x, ret.A.Length > 0 ? ret.A[0] : null));
-                x.Code[^1] = new Node { Op = Opc.Br, Kind = VK.Void, Block = x, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl };
+                rets.Add((x, ret.ArgCount > 0 ? ret.A[0] : null));
+                x.Code.Set(x.Code.Count - 1, body.Make(Opc.Br, VK.Void, x, default, call.ILOffset, call.Inl));
                 x.Succs.Clear(); x.Succs.Add(tail); tail.Preds.Add(x);
             }
         }
         // (a callee fact whose borrow is rooted in a value (BorrowPath Val: a node's Id) names the callee's own node: its copy now has
         // another Id, and the old number would name some node of the caller's body, whose root the plan would then keep alive
         // and release as the borrow's: c082_parent_links with inline frames. The root's copy, or no borrow from the callee)
-        var copyOfId = new Dictionary<int, Node>();
+        var copyOfId = new Dictionary<int, FNode>();
         foreach (var (src, copy) in map) copyOfId[src.Id] = copy;
         foreach (var (src, copy) in map)
             if (facts.TryGetValue(copy, out var sf0) && sf0.Own.Path is { Root: RootKind.Val } vp)
@@ -714,19 +717,19 @@ public static class Inline
             else if (facts.TryGetValue(copy, out var sf1) && sf1.Own.Path is { Root: RootKind.Next })
                 facts[copy] = sf1 with { Own = new OwnFact(OwnKind.Owned, null) };
         // the call's block branches into the callee's entry
-        var entry = cb.Blocks[0];
-        blk.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = blk, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl });
+        var entry = cblocks[0];
+        blk.Code.Add(body.Make(Opc.Br, VK.Void, blk, default, call.ILOffset, call.Inl));
         blk.Succs.Add(entry); entry.Preds.Add(blk);
         touched.Add(blk);
         foreach (var (rb, _) in rets) touched.Add(rb);
         // the result: the one returned value, or a phi of them
         if (call.HasValue)
         {
-            Node result;
-            if (rets.Count == 1) result = rets[0].Item2!;
+            FNode result;
+            if (rets.Count == 1) result = rets[0].Item2!.Value;
             else
             {
-                result = new Node { Op = Opc.Phi, Kind = call.Kind, SType = call.SType, Type = call.Type, Block = tail, Id = body.NextId(), ILOffset = call.ILOffset, Inl = call.Inl, A = rets.Select(r => r.Item2!).ToArray() };
+                result = body.Make(Opc.Phi, call.Kind, tail, rets.Select(r => r.Item2!.Value).ToArray(), call.ILOffset, call.Inl, call.SType, call.Type);
                 tail.Phis.Add(result);
             }
             replaced[call] = result;
@@ -736,60 +739,84 @@ public static class Inline
 
     /// <summary>Joins a block and its successor while the block ends in a branch to a block that only it reaches, in
     /// the same region, with no phis and not a region's entry.</summary>
-    static void MergeChain(Body body, Block a, HashSet<Block> gone)
+    static void MergeChain(FBody body, FBlock a, HashSet<FBlock> gone)
     {
-        while (a.Term is { Op: Opc.Br } && a.Succs.Count == 1)
+        while (a.TermOrNull is { Op: Opc.Br } && a.Succs.Count == 1)
         {
             var b = a.Succs[0];
             if (b == a || b.Preds.Count != 1 || b.Phis.Count > 0 || b.Region != a.Region || b == body.Blocks[0]) return;
             foreach (var r in body.Regions) if (r.Entry == b) return;
             a.Code.RemoveAt(a.Code.Count - 1);
             foreach (var n in b.Code) { n.Block = a; a.Code.Add(n); }
-            a.Succs.Clear(); a.Succs.AddRange(b.Succs);
-            foreach (var s in b.Succs.Distinct()) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == b) s.Preds[i] = a;
+            a.Succs.Clear(); a.Succs.AddRange(b.Succs.ToArray());
+            foreach (var s in b.Succs.Distinct()) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == b) s.Preds.Set(i, a);
             gone.Add(b); b.Region.Blocks.Remove(b);
         }
     }
 
-    static Block NewBlock(Body body, Region region)
+    static FBlock NewBlock(FBody body, FRegion region)
     {
-        var x = new Block { Id = body.Blocks.Count, ILStart = -1, Region = region };
+        var x = body.NewBlock(body.Blocks.Count, -1, region);
         region.Blocks.Add(x);
         body.Blocks.Add(x);
         return x;
     }
 
-    /// <summary>A copy of a body with no regions or variables (blocks, nodes and arguments; the region is set by the
-    /// splice), and the map from each node to its copy.</summary>
-    static (Body, Dictionary<Node, Node>) Clone(Body src)
+    /// <summary>A body with no regions but its root (Shaped) copied into a new body of its own (a prototype's, from the held body): its root
+    /// region, its variables, its blocks, nodes and arguments; the nodes numbered again in block order. The fields a copy keeps are the
+    /// operation's (not NonNullThis, not a plan's Moves).</summary>
+    static FBody Clone(FBody src)
     {
+        var dst = new FBody(src.Method);
         // (a root region of its own: planning the copy adds blocks to its region)
-        var root = new Region { Kind = RegionKind.Root, Start = src.Root.Start, End = src.Root.End };
-        var dst = new Body { Method = src.Method, Root = root };
+        var root = dst.NewRegion(RegionKind.Root);
+        root.Start = src.Root.Start; root.End = src.Root.End;
+        dst.Root = root;
         dst.Regions.Add(root);
-        foreach (var v in src.Vars) dst.Vars.Add(new Var { Kind = v.Kind, Type = v.Type, InFrame = v.InFrame, ArgIndex = v.ArgIndex });
-        var bmap = new Dictionary<Block, Block>();
-        foreach (var x in src.Blocks) { var y = new Block { Id = x.Id, ILStart = x.ILStart, Region = root }; bmap[x] = y; root.Blocks.Add(y); }
-        root.Entry = bmap[src.Blocks[0]];
-        var nmap = new Dictionary<Node, Node>();
+        for (int i = 0; i < src.VarCount; i++) { var v = src.Var(i); var w = dst.NewVar(v.Kind, v.Type); w.InFrame = v.InFrame; w.ArgIndex = v.ArgIndex; }
+        var (blocks, args, _) = Copy(dst, src, root, ids: true);
+        foreach (var y in blocks) root.Blocks.Add(y);
+        root.Entry = blocks[0];
+        foreach (var y in blocks) dst.Blocks.Add(y);
+        foreach (var a in args) dst.Args.Add(a);
+        return dst;
+    }
+
+    /// <summary>A prototype's blocks, nodes and arguments copied into the caller's body for a splice (the blocks in no list yet), and the
+    /// map from each node to its copy. The copies are numbered as a body of their own (0 up, block order), as the splice then numbers
+    /// those it keeps in the caller.</summary>
+    static (List<FBlock> Blocks, List<FNode> Args, Dictionary<FNode, FNode> Map) CopyInto(FBody dst, FBody src)
+    {
+        var r = Copy(dst, src, default, ids: false);
+        return r;
+    }
+
+    static (List<FBlock> Blocks, List<FNode> Args, Dictionary<FNode, FNode> Map) Copy(FBody dst, FBody src, FRegion region, bool ids)
+    {
+        var bmap = new FBlock[src.BlockCount];
+        var blocks = new List<FBlock>(src.Blocks.Count);
+        foreach (var x in src.Blocks) { var y = dst.NewBlock(x.Id, x.ILStart, region); bmap[x.Ix] = y; blocks.Add(y); }
+        var nmap = new Dictionary<FNode, FNode>();
+        int tmp = 0;
         foreach (var x in src.Blocks)
             foreach (var n in x.Phis.Concat(x.Code))
-                nmap[n] = new Node
-                {
-                    Op = n.Op, Kind = n.Kind, SType = n.SType, Type = n.Type, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Ovf = n.Ovf,
-                    Unsigned = n.Unsigned, Small = n.Small, Volatile = n.Volatile, Block = bmap[x], Id = dst.NextId(), ILOffset = n.ILOffset, Inl = n.Inl,
-                };
+            {
+                var c = dst.NewNode(n.Op, n.Kind, n.SType, n.Type, n.X, n.ArgCount);
+                c.I = n.I; c.D = n.D; c.Sub = n.Sub; c.Ovf = n.Ovf; c.Unsigned = n.Unsigned; c.Small = n.Small; c.Volatile = n.Volatile;
+                c.Block = bmap[x.Ix]; c.Id = ids ? dst.NextId() : tmp++; c.ILOffset = n.ILOffset; c.Inl = n.Inl;
+                nmap[n] = c;
+            }
         foreach (var x in src.Blocks)
         {
-            var y = bmap[x];
+            var y = bmap[x.Ix];
             foreach (var n in x.Phis) y.Phis.Add(nmap[n]);
             foreach (var n in x.Code) y.Code.Add(nmap[n]);
-            foreach (var s in x.Succs) y.Succs.Add(bmap[s]);
-            foreach (var s in x.Preds) y.Preds.Add(bmap[s]);
-            dst.Blocks.Add(y);
+            foreach (var s in x.Succs) y.Succs.Add(bmap[s.Ix]);
+            foreach (var s in x.Preds) y.Preds.Add(bmap[s.Ix]);
         }
-        foreach (var (o, c) in nmap) c.A = o.A.Select(a => nmap.TryGetValue(a, out var m) ? m : a).ToArray();
-        dst.Args = src.Args.Select(a => nmap.TryGetValue(a, out var m) ? m : a).ToArray();
-        return (dst, nmap);
+        foreach (var (o, c) in nmap) { var a = c.A; foreach (var v in o.A) a.Add(nmap[v]); }
+        var args = new List<FNode>(src.Args.Count);
+        foreach (var a in src.Args) args.Add(nmap[a]);
+        return (blocks, args, nmap);
     }
 }

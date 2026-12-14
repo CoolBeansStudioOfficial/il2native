@@ -14,18 +14,18 @@ internal static class LiveSets
     /// <summary>Fills liveIn and liveOut for every block of the body. kept(a): the values a use of a keeps live; skip(k, n):
     /// whether the use of k at n does not keep it (null: every use does). ends and exc: each block's finally ends and its
     /// exception successors, as the callers find them.</summary>
-    internal static void Solve(Body body, Dictionary<Block, List<Block>> ends, Dictionary<Block, List<Block>> exc,
-        Func<Node, IReadOnlyList<Node>> kept, Func<Node, Node, bool>? skip,
-        Dictionary<Block, HashSet<Node>> liveIn, Dictionary<Block, HashSet<Node>> liveOut)
+    internal static void Solve(FBody body, Dictionary<FBlock, List<FBlock>> ends, Dictionary<FBlock, List<FBlock>> exc,
+        Func<FNode, IReadOnlyList<FNode>> kept, Func<FNode, FNode, bool>? skip,
+        Dictionary<FBlock, HashSet<FNode>> liveIn, Dictionary<FBlock, HashSet<FNode>> liveOut)
     {
         var blocks = body.Blocks;
         int nb = blocks.Count;
-        var bi = new Dictionary<Block, int>(nb);
+        var bi = new Dictionary<FBlock, int>(nb);
         for (int i = 0; i < nb; i++) bi[blocks[i]] = i;
         // (the values: every one a use or a phi's copy keeps, numbered in the order met)
-        var idx = new Dictionary<Node, int>();
-        var nodes = new List<Node>();
-        int Id(Node k)
+        var idx = new Dictionary<FNode, int>();
+        var nodes = new List<FNode>();
+        int Id(FNode k)
         {
             if (!idx.TryGetValue(k, out int x)) { x = nodes.Count; idx[k] = x; nodes.Add(k); }
             return x;
@@ -99,11 +99,11 @@ internal static class LiveSets
         }
     }
 
-    static HashSet<Node> ToSet(ulong[] bits, int o, int w, List<Node> nodes)
+    static HashSet<FNode> ToSet(ulong[] bits, int o, int w, List<FNode> nodes)
     {
         int count = 0;
         for (int j = 0; j < w; j++) count += System.Numerics.BitOperations.PopCount(bits[o + j]);
-        var set = new HashSet<Node>(count);
+        var set = new HashSet<FNode>(count);
         for (int j = 0; j < w; j++)
             for (ulong v = bits[o + j]; v != 0; v &= v - 1)
                 set.Add(nodes[(j << 6) + System.Numerics.BitOperations.TrailingZeroCount(v)]);

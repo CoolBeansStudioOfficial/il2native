@@ -27,7 +27,7 @@ sealed partial class FunctionLowering
     readonly Body _body;
     /// <summary>The method lowered.</summary>
     internal MethodDesc Method => _body.Method;
-    readonly MethodPlan _own;
+    readonly LoweringPlan _own;
     readonly LowFunction _fn;
     readonly LowBuilder E;
     readonly Dictionary<Node, int> _local = new();
@@ -38,7 +38,7 @@ sealed partial class FunctionLowering
     readonly Dictionary<Region, int> _filterResult = new();
     readonly Dictionary<Region, Label> _finallyEnd = new();
 
-    public FunctionLowering(IlCompiler c, Body body, MethodPlan own, LowFunction fn)
+    public FunctionLowering(IlCompiler c, Body body, LoweringPlan own, LowFunction fn)
     {
         C = c; _body = body; _own = own; _fn = fn; E = new LowBuilder(fn);
         _inBounds = BoundsFacts.InBounds(body);
@@ -1619,7 +1619,7 @@ sealed partial class FunctionLowering
             HandoffCallee(n, m, ref f);
             E.Call(f);
         }
-        else E.Call(GuardedDevirt.Tested.TryGetValue(n, out var tested) ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
+        else E.Call(_own.TestedAt(n) is { } tested ? GuardFallbackChecked(n, m, tested) : C.DispatchFor(m));
         afterWrapped?.Invoke();
         if (n.HasValue && n.Kind != VK.Struct) Set(n);
         AfterCall(n);

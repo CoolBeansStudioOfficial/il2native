@@ -1,3 +1,4 @@
+using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
 using Internal.TypeSystem;
 
@@ -86,13 +87,13 @@ static class SignatureChecks
             if (ctx.Method.OwningType is MetadataType wt && wt.GetName() == "S" && ctx.Method.GetName() == "Walk")
             {
                 // (the walk's phi: n = head, then n.Next; its Owned entry input is its path's root, head)
-                var phi = ctx.Body.Blocks.SelectMany(b => b.Phis).LastOrDefault(x => x.Kind == Il2Native.IL.Ir.VK.Ref && x.A.Any(a => a.Op == Il2Native.IL.Ir.Opc.LdFld));
-                lock (callees) walkPhi = phi == null ? "no phi" : plan.Own[phi].Kind.ToString();
+                var phi = ctx.Body.Blocks.SelectMany(b => b.Phis).LastOrNull(x => x.Kind == Il2Native.IL.Ir.VK.Ref && x.A.Any(a => a.Op == Il2Native.IL.Ir.Opc.LdFld));
+                lock (callees) walkPhi = phi is not { } wp ? "no phi" : plan.Own[wp].Kind.ToString();
             }
             if (ctx.Method.OwningType is MetadataType kt && kt.GetName() == "S" && ctx.Method.GetName() == "Pick")
             {
-                var phi = ctx.Body.Blocks.SelectMany(b => b.Phis).FirstOrDefault(x => x.Kind == Il2Native.IL.Ir.VK.Ref);
-                lock (callees) pickPhi = phi == null ? "no phi" : plan.Own[phi].Kind.ToString();
+                var phi = ctx.Body.Blocks.SelectMany(b => b.Phis).FirstOrNull(x => x.Kind == Il2Native.IL.Ir.VK.Ref);
+                lock (callees) pickPhi = phi is not { } pp ? "no phi" : plan.Own[pp].Kind.ToString();
             }
             if (ctx.Method.OwningType is MetadataType ct2 && ct2.GetName() == "S" && ctx.Method.GetName() == "Main")
             {

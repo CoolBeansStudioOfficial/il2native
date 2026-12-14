@@ -39,7 +39,7 @@ public interface IThreadFacts
     /// <summary>The lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
     bool MonitorLocal(MethodDesc m, Node lockArg);
     /// <summary>The node's site tokens (null: Top), for monitor's rule.</summary>
-    IdSet? TokensOf(MethodDesc m, Node v);
+    IdSet? TokensOf<T>(MethodDesc m, T v) where T : IIrNode<T>;
     /// <summary>The class of one token.</summary>
     ThreadClass OfToken(int token);
 }
@@ -899,7 +899,7 @@ public sealed class ThreadEscape : IThreadFacts
     static bool IsLocalLock<T>(T n) where T : IIrNode<T> => n.Op == Opc.Call && n.ArgCount == 1 && n.X is MethodDesc c && c.GetName() == "LocalLock"
         && c.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Native.Runtime";
 
-    public IdSet? TokensOf(MethodDesc m, Node v) => _sol.TryTokensOfNode(m, v.Id, out var set) ? set : null;
+    public IdSet? TokensOf<T>(MethodDesc m, T v) where T : IIrNode<T> => _sol.TryTokensOfNode(m, v.Id, out var set) ? set : null;
 
     public ThreadClass OfToken(int token) => TokenClass(token);
 
