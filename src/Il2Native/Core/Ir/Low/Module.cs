@@ -128,11 +128,20 @@ public sealed class LowFunction
 
 /// <summary>What one body holds for the whole-module facts (Graph.Scan): whether it throws itself (a throw, a rethrow, an
 /// indirect call; an import), and the functions it calls directly, in the body's order. Made for one body (Body).</summary>
+/// <summary>The scan is also the body's mark of being unchanged: a fact made of the body while its scan is the function's
+/// (LowFunction.CallScan, this object) holds for as long as it stays so, since every pass that changes a body in place lets the scan
+/// go (Graph.Touch) and a body put in another's place is not the scan's (Body). Such facts are kept on the scan below and go with it.
+/// (IL2NATIVE_VALIDATE checks every kept one against the body after each step of the low passes: LowPasses.Verify.)</summary>
 public sealed class LowCallScan(Body? body, bool throws, LowFunction[] calls)
 {
     public readonly Body? Body = body;
     public readonly bool Throws = throws;
     public readonly LowFunction[] Calls = calls;
+    /// <summary>Graph.LoopCalls' answer for the body (null: no call in a loop), once LoopCallsMade.</summary>
+    public List<LowFunction>? LoopCalls;
+    public bool LoopCallsMade;
+    /// <summary>Forwards.MergeIdenticalBodies' key of the body (its hash and, once made, its numbers), for one table of symbols.</summary>
+    public object? MergeKey;
 }
 
 /// <summary>A global variable of the low stage (the stack pointer, a flag, a thread's slot).</summary>

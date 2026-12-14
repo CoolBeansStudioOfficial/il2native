@@ -224,6 +224,8 @@ static class LowPasses
         {
             if (f.IsImport || f.ForwardTo != null || f.Body == null) continue;
             if (LowVerifier.Check(f, m) is { } problem && n++ < 20) m.ValidationProblems.Add($"invalid low code (after {when}): {problem}");
+            // (the facts kept while a body is unchanged, Graph.Current: still the body's)
+            if (Graph.CheckKept(f) is { } stale && n++ < 20) m.ValidationProblems.Add($"stale kept fact (after {when}): {stale}");
         }
     }
 }

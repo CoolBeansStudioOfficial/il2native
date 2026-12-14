@@ -713,6 +713,18 @@ public static class Graph
         return new LowCallScan(f.Body, t, calls);
     }
 
+    /// <summary>(IL2NATIVE_VALIDATE) Whether the function's kept scan and the facts kept on it are what its body gives now: a pass
+    /// that changed the body without letting the scan go (Touch) is found here. Null when they are, or nothing is kept.</summary>
+    public static string? CheckKept(LowFunction f)
+    {
+        if (Current(f) is not { } s) return null;
+        var now = Scan(f);
+        if (now.Throws != s.Throws || !now.Calls.AsSpan().SequenceEqual(s.Calls)) return $"{f.Name}: its kept scan is not its body's (a pass changed the body and kept the scan)";
+        if (s.LoopCallsMade && LoopCallsOf(f.Body!) is var l && !(l == null ? s.LoopCalls == null : s.LoopCalls != null && l.SequenceEqual(s.LoopCalls)))
+            return $"{f.Name}: its kept loop calls are not its body's";
+        return Forwards.CheckMergeKey(f, s);
+    }
+
     /// <summary>A body changed in place: its scan is made again when next asked.</summary>
     public static void Touch(LowFunction f) => f.CallScan = null;
     public static void Touch(IEnumerable<LowFunction> fs) { foreach (var f in fs) f.CallScan = null; }
@@ -787,15 +799,35 @@ public static class Graph
         BodyKey.Each(fns.Count, i =>
         {
             if (fns[i].Body is not { } body || fns[i].Dead) return;
-            HashSet<Block>? loops = null;
-            List<LowFunction>? l = null;
-            foreach (var b in body.Blocks)
-                foreach (var n in b.Code)
-                    if (n.Op == Opc.Call && n.X is LowFunction g && (loops ??= LoopBlocks(body)).Contains(b)) (l ??= []).Add(g);
+            // (the body's answer kept on its scan while the body is unchanged (Current); a body whose scan names no callee calls
+            // none in a loop either: the same calls, Scan's)
+            var s = Current(fns[i]);
+            if (s != null && s.LoopCallsMade) { r[i] = s.LoopCalls; return; }
+            var l = s != null && s.Calls.Length == 0 ? null : LoopCallsOf(body);
+            if (s != null) { s.LoopCalls = l; s.LoopCallsMade = true; }
             r[i] = l;
         });
         return r;
     }
+
+    /// <summary>The functions the body's loops' blocks call, in the body's order (null: none).</summary>
+    public static List<LowFunction>? LoopCallsOf(Body body)
+    {
+        HashSet<Block>? loops = null;
+        List<LowFunction>? l = null;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.Call && n.X is LowFunction g && (loops ??= LoopBlocks(body)).Contains(b)) (l ??= []).Add(g);
+        return l;
+    }
+
+    /// <summary>The function's scan when it is the one of its body as the body is now (not let go since it was made, nor made of
+    /// another body), else null.</summary>
+    public static LowCallScan? Current(LowFunction f) => f.CallScan is { } s && s.Body == f.Body && f.Body != null ? s : null;
+
+    /// <summary>The function's scan for its body as it is now: the kept one when it is current, else made (and kept). For any
+    /// function with a body, dead or not (a dead one's is never read by the module's facts, which skip the dead).</summary>
+    public static LowCallScan ScanOf(LowFunction f) => Current(f) ?? (f.CallScan = Scan(f));
 
     public static HashSet<Block> LoopBlocks(Body body)
     {

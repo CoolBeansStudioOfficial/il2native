@@ -23,7 +23,16 @@ public static class Forwards
         // changed ones in the functions' order)
         var fns = m.Functions;
         var did = new bool[fns.Count];
-        BodyKey.Each(fns.Count, i => { if (fns[i].Body is { } b) did[i] = ResolveForwards(b); });
+        // (a body is walked only when its scan names a forwarder: the scan's calls are the calls this rewrites, Graph.Scan. The scan
+        // kept when the body is unchanged since it was made, else made: the next whole-module fact reads it then)
+        BodyKey.Each(fns.Count, i =>
+        {
+            var f = fns[i];
+            if (f.Body is not { } b) return;
+            bool any = false;
+            foreach (var g in Graph.ScanOf(f).Calls) if (g.ForwardTo != null) { any = true; break; }
+            if (any) did[i] = ResolveForwards(b);
+        });
         for (int i = 0; i < did.Length; i++)
             if (did[i]) { Graph.Touch(fns[i]); changed?.Add(fns[i]); }
     }
@@ -121,8 +130,8 @@ public static class Forwards
         // (one table of symbols for every round, so that a key made in an earlier round is the key of an unchanged body; a
         // body's hash made once, then again only when a round's forwarding changed its calls or its frame flag changed:
         // a merge forwards a function and names no callee differently but through the calls it resolves)
-        var symbols = new BodyKey.Symbols();
-        var hashOf = new Dictionary<LowFunction, ((ulong, ulong) h, bool framed)>();
+        // (the table is the module's, for every call of this: a key kept on a body's scan (MergeKey) was made with it)
+        var symbols = s_symbols.GetValue(m, _ => new BodyKey.Symbols());
         for (int round = 0; round < 4; round++)
         {
             var may = Graph.MayThrow(m);
@@ -132,14 +141,25 @@ public static class Forwards
             var framed = new bool[cands.Count];
             var hashes = new (ulong, ulong)[cands.Count];
             var todo = new List<int>();
+            // (a body's key made once, then again only when the body changed (its scan let go: a round's forwarding changed its
+            // calls, or a pass since the last call of this changed it) or its frame flag or name did; the scans are current here,
+            // MayThrow made them)
+            var memo = new MergeMemo?[cands.Count];
             for (int i = 0; i < cands.Count; i++)
             {
-                framed[i] = cands[i].FrameName != null && may.Contains(cands[i]);
-                if (hashOf.TryGetValue(cands[i], out var c) && c.framed == framed[i]) hashes[i] = c.h; else todo.Add(i);
+                var f = cands[i];
+                framed[i] = f.FrameName != null && may.Contains(f);
+                if (Graph.Current(f)?.MergeKey is MergeMemo c && c.Table == symbols && c.Framed == framed[i] && (object?)c.FrameName == f.FrameName)
+                { memo[i] = c; hashes[i] = c.Hash; }
+                else todo.Add(i);
             }
             // (the keys' hashes on every core)
             BodyKey.Each(todo.Count, k => { int i = todo[k]; hashes[i] = BodyKey.Hash(cands[i], framed[i], symbols); });
-            foreach (int i in todo) hashOf[cands[i]] = (hashes[i], framed[i]);
+            foreach (int i in todo)
+            {
+                memo[i] = new MergeMemo(symbols, framed[i], cands[i].FrameName, hashes[i]);
+                if (Graph.Current(cands[i]) is { } s) s.MergeKey = memo[i];
+            }
             // (the keys themselves of the functions whose hash another shares, on every core: the comparisons below read them;
             // a function alone with its hash needs none)
             var shared = new Dictionary<(ulong, ulong), int>(cands.Count);
@@ -147,7 +167,7 @@ public static class Forwards
             var keyed = new List<int>();
             for (int i = 0; i < cands.Count; i++) if (shared[hashes[i]] > 1) keyed.Add(i);
             var keys = new List<long>?[cands.Count];
-            BodyKey.Each(keyed.Count, k => { int i = keyed[k]; keys[i] = BodyKey.Stream(cands[i], framed[i], symbols); });
+            BodyKey.Each(keyed.Count, k => { int i = keyed[k]; keys[i] = memo[i]!.Stream ??= BodyKey.Stream(cands[i], framed[i], symbols); });
             var firstOf = new Dictionary<(ulong, ulong), List<(LowFunction fn, List<long> key)>>();
             for (int fi = 0; fi < cands.Count; fi++)
             {
@@ -162,11 +182,31 @@ public static class Forwards
             }
             total += merged;
             if (merged == 0) break;
-            var changed = new List<LowFunction>();
-            ResolveForwards(m, changed);
-            foreach (var f in changed) hashOf.Remove(f);
+            ResolveForwards(m, null);
         }
         return total;
+    }
+
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<LowModule, BodyKey.Symbols> s_symbols = new();
+
+    /// <summary>(Graph.CheckKept) Whether the merge key kept on the scan is the body's now.</summary>
+    internal static string? CheckMergeKey(LowFunction f, LowCallScan s)
+    {
+        if (s.MergeKey is not MergeMemo c) return null;
+        if (BodyKey.Hash(f, c.Framed, c.Table) != c.Hash || c.Stream != null && !BodyKey.Stream(f, c.Framed, c.Table).SequenceEqual(c.Stream))
+            return $"{f.Name}: its kept merge key is not its body's";
+        return null;
+    }
+
+    /// <summary>A body's merge key as made for a table of symbols, a frame flag and a frame name: its hash, and its numbers once a
+    /// round compared them.</summary>
+    sealed class MergeMemo(BodyKey.Symbols table, bool framed, string? frameName, (ulong, ulong) hash)
+    {
+        public readonly BodyKey.Symbols Table = table;
+        public readonly bool Framed = framed;
+        public readonly string? FrameName = frameName;
+        public readonly (ulong, ulong) Hash = hash;
+        public List<long>? Stream;
     }
 }
 
