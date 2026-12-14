@@ -68,9 +68,12 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Lo
     partial void UniversalCases(MethodDesc slot, List<(TypeDesc template, LowFunction fn)> into);
 
     /// <summary>Two functions any call may take for one another.</summary>
+    public static long FinishTicks;
     internal static bool Same(LowFunction a, LowFunction b)
     {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         a.Builder?.Finish(); b.Builder?.Finish();
+        System.Threading.Interlocked.Add(ref FinishTicks, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
         if (a.IsImport || b.IsImport || a.Body == null || b.Body == null) return false;
         if (a.FrameName != b.FrameName || a.ProgramCode != b.ProgramCode || !a.Sig.Equals(b.Sig)) return false;
         return LowCompare.Same(a.Body, b.Body);

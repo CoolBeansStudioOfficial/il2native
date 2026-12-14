@@ -109,6 +109,8 @@ public sealed partial class IlCompiler
             Il2Native.IL.Ir.GcProbe.T0();
             var classOf = SameCases(e, bodies, out int classes);
             Il2Native.IL.Ir.GcProbe.T("destroy samecases " + bodies.Count + " " + classes);
+            SameCases(e, bodies, out int classes2);
+            Il2Native.IL.Ir.GcProbe.T("destroy samecases again " + classes2);
             var first = new int[classes];
             for (int k = cs.Count - 1; k >= 0; k--) first[classOf[k]] = k;
             var dflt = e.Block();

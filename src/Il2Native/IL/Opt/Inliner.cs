@@ -368,7 +368,12 @@ public static class Inliner
             foreach (int i in singles)
                 if (logs[i] is { } log) { m.ResolveScopes(fn(i).Body!, log); logs[i] = null; }
             foreach (var u in level)
-                if (u.Length > 1) foreach (int i in u) did[i] = job(i);
+                if (u.Length > 1)
+                {
+                    var swu = System.Diagnostics.Stopwatch.StartNew(); int act = 0, chg = 0; long actT = 0;
+                    foreach (int i in u) { long t0 = swu.ElapsedTicks; var ff = fn(i); bool a = !(ff.NoFramePromotion || ff.FrameSlots == null || ff.FrameSlots.Count == 0); did[i] = job(i); if (a) { act++; actT += swu.ElapsedTicks - t0; } if (did[i]) chg++; }
+                    if (Il2Native.IL.Lower.PhaseLog.On && u.Length > 50) Console.Error.WriteLine($"probe recursion {u.Length} fns: {swu.ElapsedMilliseconds} ms, active {act} ({actT * 1000 / System.Diagnostics.Stopwatch.Frequency} ms), changed {chg}");
+                }
         }
         return did;
     }

@@ -662,11 +662,17 @@ public sealed partial class OwnerFacts
         int cappedCount = 0;
         var work = new PriorityQueue<int, int>();
         var rank = new int[n];
+        // PROBE: per-component time and level (a component's level: 1 + the highest level of a callee in another component)
+        var pLevel = new int[comps.Length]; var compOf = new int[n]; for (int ci = 0; ci < comps.Length; ci++) foreach (int i in comps[ci]) compOf[i] = ci;
+        for (int ci = 0; ci < comps.Length; ci++) { int lv = 0; foreach (int i in comps[ci]) foreach (int c in graph.Callees(i)) if (compOf[c] != ci) lv = Math.Max(lv, pLevel[compOf[c]] + 1); pLevel[ci] = lv; }
+        var pTicks = new long[comps.Length]; long pAll = 0;
         for (; ; )
         {
             iterations++;
             for (int ci = 0; ci < comps.Length; ci++)
             {
+                long pt0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                try {
                 var comp = comps[ci];
                 if (dirty != null && !AnyDirty(comp, dirty)) continue;
                 foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; capped[i] = false; }
@@ -720,6 +726,7 @@ public sealed partial class OwnerFacts
                     flow.Summarize();
                 }
                 cappedNow.Clear();
+                } finally { long d = System.Diagnostics.Stopwatch.GetTimestamp() - pt0; pTicks[ci] += d; pAll += d; }
             }
             SolveParamProv(methods);
             var shared = SolveShared(methods, bodies);
@@ -734,6 +741,18 @@ public sealed partial class OwnerFacts
             if (iterations > 5) break;
         }
         FinalTakesShared = takesShared;
+        if (Il2Native.IL.Lower.PhaseLog.On)
+        {
+            int maxL = 0; foreach (int l in pLevel) maxL = Math.Max(maxL, l);
+            var perLevelMax = new long[maxL + 1]; var perLevelSum = new long[maxL + 1]; var cnt = new int[maxL + 1];
+            for (int ci = 0; ci < comps.Length; ci++) { int l = pLevel[ci]; perLevelMax[l] = Math.Max(perLevelMax[l], pTicks[ci]); perLevelSum[l] += pTicks[ci]; cnt[l]++; }
+            long crit = 0; foreach (var x in perLevelMax) crit += x;
+            // the longest weighted path through the component DAG
+            var path = new long[comps.Length]; long longest = 0; int big = 0;
+            for (int ci = 0; ci < comps.Length; ci++) { long b = 0; foreach (int i in comps[ci]) foreach (int c in graph.Callees(i)) if (compOf[c] != ci) b = Math.Max(b, path[compOf[c]]); path[ci] = b + pTicks[ci]; longest = Math.Max(longest, path[ci]); if (pTicks[ci] > pTicks[big]) big = ci; }
+            double ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Console.Error.WriteLine($"probe owners: comps {comps.Length} levels {maxL + 1} loop {ms(pAll):F0} ms, sum of level maxima {ms(crit):F0} ms, longest path {ms(longest):F0} ms, biggest comp {comps[big].Length} members {ms(pTicks[big]):F0} ms");
+        }
         _wildJoins.Clear();
         _wildJoins.TrimExcess();
 

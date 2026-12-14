@@ -1728,7 +1728,7 @@ public sealed partial class IlCompiler
             e.Unreachable();
         }
         PhaseLog.Mark("late: dispatch stubs");
-        Il2Native.IL.Ir.GcProbe.T("late stubs hook " + s_pq[0] * 1000 / System.Diagnostics.Stopwatch.Frequency + " idswitch " + s_pq[1] * 1000 / System.Diagnostics.Stopwatch.Frequency + " n " + stubList.Count);
+        Il2Native.IL.Ir.GcProbe.T("late stubs hook " + s_pq[0] * 1000 / System.Diagnostics.Stopwatch.Frequency + " idswitch " + s_pq[1] * 1000 / System.Diagnostics.Stopwatch.Frequency + " n " + stubList.Count + " finish " + DispatchCases.FinishTicks * 1000 / System.Diagnostics.Stopwatch.Frequency);
         // the guarded devirtualizations' last cases (GuardFallback)
         var guardList = _guardFallbacks.Values.ToList();
         var guardReachable = new bool[guardList.Count];
