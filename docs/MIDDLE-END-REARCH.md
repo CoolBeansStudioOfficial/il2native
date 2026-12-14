@@ -560,6 +560,30 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    - Late per-type functions (EmitGroupsLate 3 ms, EmitTypeTables 45 ms, array functions 22 ms) and the eh and type ids: small, and
      each makes functions on demand, whose order is the output's.
    - The checks fusion (item 7): not reached.
+
+   **Built (ME-R4.11): the groups step's owners' solve cut by more than half; the type sets' setup and first evaluations on the
+   pool; the frame slots' recursions tried on the pool and left serial.** Measured with a local probe (f449, 16 workers):
+   - The owners' solve (in the groups step). 89% of the runs that changed a summary changed only its Writes (a wild key set,
+     moving one call edge per run), and 240 members ran 25 times to the cap. Nothing in a flow reads its callees' Writes but its
+     own Writes, so a member now runs again only when the rest of its summary changed, and the Writes settle after the rest by
+     replaying each body's write log (BodyFlow.ReplayWrites: no flow made again). Then the component's members run in sweeps over
+     the rank order, where a priority queue ran a member once per callee's change: f449 makes 20,656 flows (was 33,403), caps none
+     (was 240, now three more keys Unique), and the solve takes about 0.40 s (was 0.73-0.81 s). The groups' per-body indexes are
+     made on every core. Not done: the components on the pool by level. With the loop at about 0.28 s its longest path is
+     0.08-0.10 s, so the pool could save about 0.18 s, but a run interns keys, reads type-set memos that are not yet frozen, and
+     writes shared memos. The JobLayer gives the means (a frozen key table whose new keys are a job's own, worker set pools,
+     job-local memos): a component whose job made a key would run again on this thread after its level, in order, with fresh local
+     parts. The audit of the reads before the freeze did not fit this slice. Still serial in the step: ScanBodies' proofs
+     (0.33 s), the graph (0.08 s), ParamProv and SolveShared (0.13 s over the two take passes).
+   - Type sets (0.52-0.58 s -> 0.44-0.48 s). The calls' targets are made on every core before the setup's walk asks them (its
+     setup went from 99-107 ms to 50-53 ms), and each body's state before its first evaluation. The walk itself (44,705
+     evaluations, its variables' ids in visit order) is as it was.
+   - Frame slots' recursions: an exact schedule was built and measured, then left out. Each framed member of a unit ran on the pool
+     reading its fellows' bodies as they were (copies), and one that read a fellow before it in the list ran again after, in list
+     order. The output was the same as one after the other (the closed modules unchanged), but copying the bodies cost more than
+     the pass: the units took 339-774 ms (was about 240) and the second run's 382-836 ms (was 66-82). 387 of 1,311 framed members
+     read an earlier fellow, mostly to measure it. A schedule that changes the inlining (promote first, then inline against frozen
+     decisions) needs the size and run-time study; not done.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
