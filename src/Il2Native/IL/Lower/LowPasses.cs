@@ -73,13 +73,19 @@ static class LowPasses
         // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
         // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.)
         Group(live, f => { Graph.Simplify(f.Body!); if (f.Body!.Regions.Count > 1) CountPairs.EmptyCleanups(f.Body!); });
+        Il2Native.IL.Ir.GcProbe.T0();
         Graph.TouchAll(m);
         Forwards.ResolveForwards(m);
+        Il2Native.IL.Ir.GcProbe.T("fw resolve");
         Forwards.ForwardPureForwarders(m);
+        Il2Native.IL.Ir.GcProbe.T("fw pure");
         // (identical bodies first: a merged function's call sites count as its callers)
         Forwards.MergeIdenticalBodies(m);
+        Il2Native.IL.Ir.GcProbe.T("fw merge");
         Forwards.ResolveForwards(m);
+        Il2Native.IL.Ir.GcProbe.T("fw resolve2");
         live = Live(m);
+        Il2Native.IL.Ir.GcProbe.T("fw live");
         Step("forwarders, merge");
         Graph.Touch(Inliner.Run(m, Graph.MayThrow(m)));
         Step("inline");
@@ -120,8 +126,15 @@ static class LowPasses
         // (bodies that differ only in constants and in which of such bodies they call: one, the constants its last
         // parameters, ShareConstants.cs. First the groups of one frame name; then, over what is left, those whose names
         // differ: their members stay frames, which would keep a group of one name from going to its shared body directly)
-        int shared = ShareConstants.Run(m, Graph.MayThrow(m), false);
-        int lent = ShareConstants.Run(m, Graph.MayThrow(m), true);
+        Il2Native.IL.Ir.GcProbe.T0();
+        var mt1 = Graph.MayThrow(m);
+        Il2Native.IL.Ir.GcProbe.T("lp maythrow1");
+        int shared = ShareConstants.Run(m, mt1, false);
+        Il2Native.IL.Ir.GcProbe.T0();
+        var mt2 = Graph.MayThrow(m);
+        Il2Native.IL.Ir.GcProbe.T("lp maythrow2");
+        int lent = ShareConstants.Run(m, mt2, true);
+        Il2Native.IL.Ir.GcProbe.T0();
         if (ShareConstants.StatsOn) Console.Error.WriteLine($"share: {shared} functions now call a shared body, then {lent} lend");
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
         live = Live(m);

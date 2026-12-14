@@ -152,7 +152,9 @@ public sealed partial class Solver
         // (Specialise's out parameter can be written before it throws: a unit with an error has none)
         sol.FlatBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Flat : null;
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
+        Il2Native.IL.Ir.GcProbe.T0();
         sol.PrepareAddressSites();
+        Il2Native.IL.Ir.GcProbe.T("ts address sites");
         // (the type sets on every solve: nothing is imported late)
         sol.SolveTypeSets(_externalRoots); sol.DumpTypeSets(); Il2Native.IL.Lower.PhaseLog.Mark("   type sets");
         sol.SolveSiteTokens(_externalRoots); if (sol.SiteTokensSolved) Il2Native.IL.Lower.PhaseLog.Mark("   site tokens");
