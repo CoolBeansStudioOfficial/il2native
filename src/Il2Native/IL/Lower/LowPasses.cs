@@ -61,7 +61,7 @@ static class LowPasses
                 foreach (var f in m.Functions)
                     if (!f.IsImport && f.ForwardTo == null && f.Body != null && f.Name.Contains(s_dump, StringComparison.Ordinal))
                         Console.Error.WriteLine($"==== after {what}: {f.Name}\n{LowText.Print(f)}");
-            if (s_times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms, live {Live(m).Count})"); cpu = now; clock.Restart(); }
+            if (s_times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms, live {Live(m).Count}{Il2Native.IL.Ir.GcProbe.Tag()})"); cpu = now; clock.Restart(); }
         }
         // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
         Graph.TouchAll(m);
@@ -193,7 +193,11 @@ static class LowPasses
     /// into a function in the first round may now go into its callers, and their struct values stay in variables in turn).</summary>
     static List<LowFunction> MemoryAndLoops(LowModule m, List<LowFunction> live, Action<string> step)
     {
-        var promoted = new List<LowFunction>(FrameSlots.Run(m, Graph.MayThrow(m)));
+        var swp = System.Diagnostics.Stopwatch.StartNew();
+        var mt0 = Graph.MayThrow(m);
+        if (Il2Native.IL.Lower.PhaseLog.On) Console.Error.WriteLine($"probe may throw: {swp.ElapsedMilliseconds} ms");
+        var promoted = new List<LowFunction>(FrameSlots.Run(m, mt0));
+        if (Il2Native.IL.Lower.PhaseLog.On) Console.Error.WriteLine($"probe frame slots run: {swp.ElapsedMilliseconds} ms");
         Graph.Touch(promoted);
         // (the constants a struct's fields hold once they are variables: the compares on them fold)
         Group(promoted, f => { if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); } });

@@ -263,7 +263,9 @@ public sealed partial class IlCompiler
     /// <summary>Phase 2: the whole-program solution (what plans read).</summary>
     void SolvePhase()
     {
+        PhaseLog.Mark("r1 solve start");
         Solution = _solver!.Solve();
+        PhaseLog.Mark("r1 solve");
         Solution.Entry = _entryMethod;
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
@@ -300,6 +302,7 @@ public sealed partial class IlCompiler
         // imported, before the first method is lowered, so that a method's lowering does not depend on which methods merged before it:
         // a wave method lowered again serially came after its wave's later methods merged (t483's parallel mode).)
         PremergeFlags();
+        PhaseLog.Mark("pre: premerge flags");
         // (every function of the frozen program made before any method is lowered, in the live list's stable order: LowerJobs.cs)
         PreCreate();
         var main = entry != null ? FunctionFor(entry) : null;
@@ -307,18 +310,25 @@ public sealed partial class IlCompiler
         foreach (var (name, m) in AllExports(entry)) Export(name, m);
         ExportPluginParts();
         ExportStateParts();
+        PhaseLog.Mark("pre: exports");
         // (one job per method of the fixed list, once: LowerJobs.cs. The generated parts below only take functions already made)
         LowerJobs();
         while (ResolveDispatch()) { }
+        PhaseLog.Mark("parts: dispatch");
         // the runtime's whole-program functions
         _compiling = null;
         Finish(main, entry);
+        PhaseLog.Mark("parts: finish");
         while (ResolveDispatch()) { }
+        PhaseLog.Mark("parts: dispatch 2");
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes)
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestMemberTokens() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
-            while (ResolveDispatch()) _compiling = null;
+        var rqT = new long[11]; int rqRounds = 0;
+        bool Rq(int i, Func<bool> f) { long t = System.Diagnostics.Stopwatch.GetTimestamp(); bool r = f(); rqT[i] += System.Diagnostics.Stopwatch.GetTimestamp() - t; return r; }
+        while (Rq(0, RequestBoxedElements) | Rq(1, RequestArrayTypes) | Rq(2, RequestAttributeData) | Rq(3, RequestAssemblyRecords) | Rq(4, RequestDelegateThunks) | Rq(5, RequestProgramTypes) | Rq(6, RequestMemberTokens) | Rq(7, RequestTypeAttributes) | Rq(8, RequestMarshalRecords) | Rq(9, RequestMemberRecords))
+        { rqRounds++; Rq(10, () => { while (ResolveDispatch()) _compiling = null; return false; }); }
+        if (PhaseLog.On) Console.Error.WriteLine($"probe requests: rounds {rqRounds}: " + string.Join(" ", rqT.Select((t, i) => $"{i}={t * 1000 / System.Diagnostics.Stopwatch.Frequency}")) + " | mr " + string.Join(" ", s_mr.Select((t, i) => $"{i}={t * 1000 / System.Diagnostics.Stopwatch.Frequency}")));
         _compiling = null;
         // A module with no Main is embedded by a host, which calls its exports (Packages.cs): the host also gets the
         // function table, to call the function pointers the program hands it and to hand the program its own (a
@@ -362,6 +372,7 @@ public sealed partial class IlCompiler
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_LIST_FUNCS") is { Length: > 0 } lf) System.IO.File.WriteAllLines(lf, _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal));
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_TESTS_DUMP") is { Length: > 0 }) LastLowered = _functions.Keys.Select(k => k.ToString()!).OrderBy(x => x, StringComparer.Ordinal).ToArray();
         _lateClosed = true;
+        PhaseLog.Mark("emit: start");
         GenerateLate();
         AddPluginSections();
         ReportPreinit();
@@ -383,9 +394,12 @@ public sealed partial class IlCompiler
         // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
         Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREAD_PASSES") == "1";
         Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH") is not { Length: > 0 };
+        PhaseLog.Mark("emit: module flags");
         Module.FinishBodies();
+        PhaseLog.Mark("emit: finish bodies");
         // (values the high stage carried past a leave go through variables: SSA in the low stage's own terms, Graph.SpillTryExits)
         foreach (var f in Module.Functions) if (!f.IsImport && f.ForwardTo == null && f.Body != null) Il2Native.IL.Opt.Graph.SpillTryExits(f.Body);
+        PhaseLog.Mark("emit: spill try exits");
         bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
         // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end
         // (no function live at the passes' start, or when the back end marks the dead again after them, is a slot whose job did not
@@ -1605,6 +1619,7 @@ public sealed partial class IlCompiler
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_TYPE_IDS") is { Length: > 0 } idsFile)
             System.IO.File.WriteAllLines(idsFile, _types.Select((t, i) => $"{_finalIds[i]}\t{t}").OrderBy(l => int.Parse(l.AsSpan(0, l.IndexOf('\t')))));
 
+        PhaseLog.Mark("late: eh, alloc, type ids");
         // dispatch stubs: a switch on the receiver's type id over the constructed types
         foreach (var (slot, f) in _stubs)
         {
@@ -1691,6 +1706,7 @@ public sealed partial class IlCompiler
             }
             e.Unreachable();
         }
+        PhaseLog.Mark("late: dispatch stubs");
         // the guarded devirtualizations' last cases (GuardFallback)
         foreach (var (f, slot, tested) in _guardFallbacks.Values)
         {
@@ -1761,6 +1777,7 @@ public sealed partial class IlCompiler
             EmitIdTest(e, tid, ids);
             e.If(VK.I32); e.Get(0); e.Else(); e.I32(0); e.End();
         }
+        PhaseLog.Mark("late: fallbacks, overridden, type tests");
         EmitDynamicCasts(Final);
         EmitDynamicStoreCheck(Final);
         // destroy: each constructed type's references released, then its memory freed, inside the depth queue's
@@ -1822,6 +1839,7 @@ public sealed partial class IlCompiler
             EmitDestroySwitch(e, tid, destroyCases, _types.Count + 2);
             e.Call(_destroyDone!); // (no case: as one)
         }
+        PhaseLog.Mark("late: destroy switch");
         // retain_contents: each constructed type's references counted (an object copied whole: MemberwiseClone)
         if (Rt.RetainContentsIfMade is { } rcf)
         {
@@ -1878,6 +1896,7 @@ public sealed partial class IlCompiler
             }
             EmitIdCases(e, tid, cases);
         }
+        PhaseLog.Mark("late: retain contents");
         // the type name table, in final id order
         _typeNamesByFinal = new string[_types.Count + 2];
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
@@ -1890,6 +1909,7 @@ public sealed partial class IlCompiler
         EmitFieldPlans(Final);
         EmitArrayFns(Final);
         EmitUnivArrayStubs();
+        PhaseLog.Mark("late: type tables, field plans, arrays");
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
         EmitPartsLate(Final, _types.Count + 2);
