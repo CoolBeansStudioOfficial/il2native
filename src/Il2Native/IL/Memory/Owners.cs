@@ -158,6 +158,69 @@ public sealed partial class OwnerFacts
         if (JobLayer.InJob) return Unions.TryGet(keys, out var mine) ? mine : Unions.Put(keys, keys);
         lock (Unions) return Unions.TryGetValue(keys, out var same) ? same : Unions[keys] = keys;
     }
+    // (the solve's unions of two wild-key arrays, by the arrays (each interned, Union): a summary's callees' arrays are mostly the same
+    // ones run after run of a component, and their union was most of the solve (f449: 0.75 s of 2 s, the same unions made again))
+    readonly Dictionary<(int[], int[]), int[]> _wildJoins = new(new PairRefComparer());
+
+    sealed class PairRefComparer : IEqualityComparer<(int[] A, int[] B)>
+    {
+        public bool Equals((int[] A, int[] B) x, (int[] A, int[] B) y) => ReferenceEquals(x.A, y.A) && ReferenceEquals(x.B, y.B);
+        public int GetHashCode((int[] A, int[] B) x) => RuntimeHelpers.GetHashCode(x.A) * 31 + RuntimeHelpers.GetHashCode(x.B);
+    }
+
+    /// <summary>The sorted union of a body's wild write keys and its callees' wild arrays (each interned), interned: the callees' arrays
+    /// joined longest first (equal lengths by content: one order whatever the order they were met in), each pair's union made once in
+    /// the solve, then the body's own keys added. Only the serial solve calls it (Summarize).</summary>
+    internal int[] WildUnion(HashSet<int> own, List<int[]> wild)
+    {
+        int[] acc = wild[0];
+        if (wild.Count > 1)
+        {
+            var ops = wild.ToArray();
+            Array.Sort(ops, CompareWild);
+            acc = ops[0];
+            for (int i = 1; i < ops.Length; i++) acc = JoinWild(acc, ops[i]);
+        }
+        List<int>? extra = null;
+        foreach (int k in own) if (Array.BinarySearch(acc, k) < 0) (extra ??= []).Add(k);
+        if (extra == null) return Union(acc);
+        extra.Sort();
+        return Union(Merge(acc, [.. extra]));
+    }
+
+    static int CompareWild(int[] a, int[] b)
+    {
+        if (a.Length != b.Length) return b.Length.CompareTo(a.Length);
+        return a.AsSpan().SequenceCompareTo(b);
+    }
+
+    int[] JoinWild(int[] a, int[] b)
+    {
+        if (ReferenceEquals(a, b)) return a;
+        if (_wildJoins.TryGetValue((a, b), out var r)) return r;
+        r = Merge(a, b);
+        r = r.Length == a.Length ? a : r.Length == b.Length ? b : Union(r);
+        _wildJoins[(a, b)] = r;
+        return r;
+    }
+
+    /// <summary>The sorted union of two sorted arrays of distinct keys.</summary>
+    static int[] Merge(int[] a, int[] b)
+    {
+        var r = new int[a.Length + b.Length];
+        int i = 0, j = 0, n = 0;
+        while (i < a.Length && j < b.Length)
+        {
+            if (a[i] < b[j]) r[n++] = a[i++];
+            else if (b[j] < a[i]) r[n++] = b[j++];
+            else { r[n++] = a[i++]; j++; }
+        }
+        while (i < a.Length) r[n++] = a[i++];
+        while (j < b.Length) r[n++] = b[j++];
+        if (n != r.Length) Array.Resize(ref r, n);
+        return r;
+    }
+
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_DUMP");
     static readonly bool s_trace = Environment.GetEnvironmentVariable("IL2NATIVE_OWNERS_TRACE") == "1";
     /// <summary>The solve phase solves the facts itself (a dump or a trace was asked for); otherwise the first consumer does.</summary>
@@ -690,6 +753,8 @@ public sealed partial class OwnerFacts
             if (iterations > 5) break;
         }
         FinalTakesShared = takesShared;
+        _wildJoins.Clear();
+        _wildJoins.TrimExcess();
 
         foreach (var m in methods) if (_methods.TryGetValue(m, out var mo)) { var fm = m; mo._finish = w => FinishWrites(fm, w); }
         int sharedCount = 0;
@@ -748,7 +813,12 @@ public sealed partial class OwnerFacts
 
     static bool SameResult(MethodOwners a, MethodOwners b) => a.ResultIsolated == b.ResultIsolated &&
         a.ResultProv.Equals(b.ResultProv) && Equals(a.ResultPath, b.ResultPath) && a.StoredParams == b.StoredParams && a.StoresUnknown == b.StoresUnknown
-        && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && SameSlots(a.Takes, b.Takes) && SameSlots(a.Writes, b.Writes);
+        && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && SameSlots(a.Takes, b.Takes) && SameWrites(a, b);
+
+    /// <summary>Two summaries' Writes are the same list: past the cap both are one wild entry per key of their sorted keys (Summarize), so
+    /// their key arrays compared (each interned: one array when equal); otherwise entry by entry.</summary>
+    static bool SameWrites(MethodOwners a, MethodOwners b) => a.WildKeys is { } ak && b.WildKeys is { } bk && a._finish == null && b._finish == null
+        ? ReferenceEquals(ak, bk) || ak.AsSpan().SequenceEqual(bk) : SameSlots(a.Writes, b.Writes);
 
     static bool SameSlots(IReadOnlyList<SlotRef> a, IReadOnlyList<SlotRef> b)
     {
@@ -1771,7 +1841,8 @@ internal sealed class BodyFlow
 
     // (the callees' Writes past the cap, each joined whole: Summarize unions their keys once, where adding each key at each call
     // made the owners' solve most of the self-compile's memory solve)
-    readonly HashSet<int[]> _calleeWild = new(ReferenceEqualityComparer.Instance);
+    // (each array once, by reference: the solve's wild keys are interned by content, OwnerFacts.Union, so equal ones are one array)
+    List<int[]>? _calleeWild;
 
     /// <summary>A callee's Writes joined whole when they are past the cap and so are (or will be, with them) the body's: the same
     /// keys AddWrite would add one by one, and over 64 of them, so the body's writes fall to their keys too.</summary>
@@ -1784,7 +1855,10 @@ internal sealed class BodyFlow
             foreach (var w in _writes) _writeKeys.Add(w.Key);
             _writes.Clear();
         }
-        _calleeWild.Add(wk);
+        var cw = _calleeWild ??= [];
+        bool had = false;
+        foreach (var x in cw) if (ReferenceEquals(x, wk)) { had = true; break; }
+        if (!had) cw.Add(wk);
         return true;
     }
 
@@ -2185,57 +2259,6 @@ internal sealed class BodyFlow
         return true;
     }
 
-    // (the union of the wild keys: marks in a table kept per thread and cleared key by key, and a callee's array itself when the
-    // union is no larger (it then holds them all), where a hash set per summary was the groups step's largest allocation on the
-    // self-compile; the writes a view of the keys)
-    [ThreadStatic] static bool[]? t_marks;
-    [ThreadStatic] static List<int>? t_touched;
-
-    static int[] WildUnionCore(HashSet<int> own, HashSet<int[]> wild)
-    {
-        var marks = t_marks ??= new bool[1024];
-        var touched = t_touched ??= [];
-        int[]? longest = null;
-        foreach (var wk in wild) if (longest == null || wk.Length > longest.Length) longest = wk;
-        longest ??= [];
-        // the keys outside the longest array (each found by a search from where the last one stopped: the arrays are sorted)
-        void Extra(int k)
-        {
-            if (k < 0) { touched.Add(k); return; }
-            if (k >= marks.Length) { Array.Resize(ref marks, Math.Max(k + 1, marks.Length * 2)); t_marks = marks; }
-            if (marks[k]) return;
-            marks[k] = true;
-            touched.Add(k);
-        }
-        foreach (var wk in wild)
-        {
-            if (ReferenceEquals(wk, longest)) continue;
-            int lo = 0;
-            foreach (int k in wk)
-            {
-                int step = 1, hi = lo;
-                while (hi < longest.Length && longest[hi] < k) { lo = hi + 1; hi += step; step <<= 1; }
-                int i = Array.BinarySearch(longest, lo, Math.Min(hi + 1, longest.Length) - lo, k);
-                if (i >= 0) lo = i + 1; else { lo = ~i; Extra(k); }
-            }
-        }
-        foreach (int k in own) if (Array.BinarySearch(longest, k) < 0) Extra(k);
-        foreach (int k in touched) if (k >= 0) marks[k] = false;
-        if (touched.Count == 0) return longest;
-        touched.Sort();
-        var result = new int[longest.Length + touched.Count];
-        int a = 0, b = 0, n = 0;
-        while (a < longest.Length || b < touched.Count)
-        {
-            if (b == touched.Count || a < longest.Length && longest[a] < touched[b]) result[n++] = longest[a++];
-            else if (n > 0 && result[n - 1] == touched[b]) b++;
-            else result[n++] = touched[b++];
-        }
-        touched.Clear();
-        if (n != result.Length) Array.Resize(ref result, n);
-        return result;
-    }
-
     // (equal unions as one array, so a caller's set of callee arrays holds each once and the longest is more often the union)
     internal sealed class KeysComparer : IEqualityComparer<int[]>
     {
@@ -2283,13 +2306,11 @@ internal sealed class BodyFlow
             foreach (var (_, keys, unknown) in evs) { mo.ParamKeys[i] = S.Pool.Join(mo.ParamKeys[i], keys); if (unknown) mo.StoresUnknown |= 1u << i; }
         }
         // writes, capped (FinishWrites adds what Mods has beyond them once the solve is done)
-        if (_writeKeys != null && _calleeWild.Count > 0)
+        if (_writeKeys != null && _calleeWild is { Count: > 0 })
         {
-            // (the keys in order: Sorted's order for entries that differ only by key)
-            // (a set of the keys, sorted: a table of bits as long as the largest key id was a fresh 100 KB per summary on the
-            // self-compile, most of the ownership solve's time in zeroing pages)
-            var keys = WildUnionCore(_writeKeys, _calleeWild);
-            keys = F.Union(keys);
+            // (the keys in order: Sorted's order for entries that differ only by key; the union of the callees' arrays memoized by
+            // their pairs, OwnerFacts.WildUnion, interned)
+            var keys = F.WildUnion(_writeKeys, _calleeWild);
             mo.Writes = new WildWrites(keys);
             mo.WildKeys = keys;
         }
@@ -2301,7 +2322,8 @@ internal sealed class BodyFlow
             var keys = new int[_writeKeys.Count];
             _writeKeys.CopyTo(keys);
             Array.Sort(keys);
-            mo.WildKeys = keys;
+            // (interned: a caller's union reads the callees' arrays by reference, OwnerFacts.WildUnion)
+            mo.WildKeys = F.Union(keys);
         }
         else mo.Writes = F.Sorted(_writes);
         // takes: a take of a field or static slot of the method's roots whose value it returns
