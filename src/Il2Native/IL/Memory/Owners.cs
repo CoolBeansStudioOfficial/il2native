@@ -655,6 +655,11 @@ public sealed partial class OwnerFacts
         var inComp = new int[n];
         var runs = new int[n];
         var queued = new bool[n];
+        // (a member a changed callee would run a 26th time is capped instead: its summary is the conservative one, made once, and its
+        // flow is made again when its component is done, against its callees' final summaries)
+        var capped = new bool[n];
+        var cappedNow = new List<int>();
+        int cappedCount = 0;
         var work = new PriorityQueue<int, int>();
         var rank = new int[n];
         for (; ; )
@@ -664,10 +669,13 @@ public sealed partial class OwnerFacts
             {
                 var comp = comps[ci];
                 if (dirty != null && !AnyDirty(comp, dirty)) continue;
-                foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; }
+                foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; capped[i] = false; }
                 RankCallees(comp, graph, inComp, ci + 1, rank);
                 // (a component's members to their fixed point, a worklist: a member runs again only when the summary of a
-                // callee in the component changed; wide from its eighth run, at most 24 runs)
+                // callee in the component changed; wide from its eighth run, at most 25 runs. A member due a 26th run is
+                // capped: its summary becomes Capped's, everything written, stored and unknown, which no callee's summary can
+                // change, so it never runs again in this pass. A callee starts at its bottom (BodyFlow.Callee), so a summary
+                // left where a run stopped would be below the fixed point: the cap must go up, never stop)
                 foreach (int i in comp) if (dirty == null || dirty.Contains(i)) { work.Enqueue(i, rank[i]); queued[i] = true; }
                 while (work.Count > 0)
                 {
@@ -676,7 +684,14 @@ public sealed partial class OwnerFacts
                     var m = methods[i];
                     var before = _methods.GetValueOrDefault(m);
                     MethodOwners mo;
-                    if (bodies.TryGetValue(m, out var body))
+                    if (runs[i] >= 25)
+                    {
+                        mo = Capped(m);
+                        capped[i] = true;
+                        cappedNow.Add(i);
+                        cappedCount++;
+                    }
+                    else if (bodies.TryGetValue(m, out var body))
                     {
                         // (the body's local part once, its propagation per run: the flow it replaces gives its arrays)
                         var flow = new BodyFlow(LocalOf(m, body)!, solving: true, takesShared, wide: runs[i] >= 8, recycle: _flows.GetValueOrDefault(m));
@@ -691,9 +706,20 @@ public sealed partial class OwnerFacts
                     _methods[m] = mo;
                     if (!changed) continue;
                     if (dirty != null) foreach (int c in graph.Callers(i)) dirty.Add(c);
-                    if (graph.SelfLoop(i) && runs[i] <= 24 && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
-                    foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && runs[c] <= 24 && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
+                    if (graph.SelfLoop(i) && !capped[i] && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
+                    foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && !capped[c] && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
                 }
+                // (a capped member's flow, its stores and takes for the Shared solve, made against its callees' final summaries)
+                foreach (int i in cappedNow)
+                {
+                    var m = methods[i];
+                    if (!bodies.TryGetValue(m, out var body)) continue;
+                    var flow = new BodyFlow(LocalOf(m, body)!, solving: true, takesShared, wide: true, recycle: _flows.GetValueOrDefault(m));
+                    flowsMade++;
+                    _flows[m] = flow;
+                    flow.Summarize();
+                }
+                cappedNow.Clear();
             }
             SolveParamProv(methods);
             var shared = SolveShared(methods, bodies);
@@ -722,7 +748,7 @@ public sealed partial class OwnerFacts
         foreach (var (m, b) in bodies) LocalOf(m, b);
         _flows.Clear();
         _flows.TrimExcess();
-        if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
+        if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores, {cappedCount} capped runs; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
     }
 
     /// <summary>The members of a component in the order a depth-first walk over its calls finishes them (callees before their
@@ -771,6 +797,24 @@ public sealed partial class OwnerFacts
     }
 
     static T[] Filled<T>(T v, int n) { var a = new T[n]; Array.Fill(a, v); return a; }
+
+    /// <summary>The summary of a member capped in the solve (25 runs and a callee changed again): the conservative answer, as
+    /// for a method outside the solution (MethodOwners.Top: its result unknown, it writes anything, stores every parameter
+    /// anywhere, takes nothing), with its own parameter arrays (SolveParamProv fills ParamProv in place).</summary>
+    static MethodOwners Capped(MethodDesc m)
+    {
+        int np = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
+        var top = MethodOwners.Top;
+        return new MethodOwners
+        {
+            ResultProv = top.ResultProv,
+            Writes = top.Writes,
+            StoredParams = top.StoredParams,
+            StoresUnknown = top.StoresUnknown,
+            ParamKeys = Filled(IdSet.Empty, np),
+            ParamProv = Filled(Prov.Top, np),
+        };
+    }
 
     /// <summary>A covered method whose body is not held (an ILLink stub, a body let go): what its summary says.</summary>
     MethodOwners Unheld(MethodDesc m)
