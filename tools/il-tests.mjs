@@ -26,7 +26,7 @@
 // name prefixes: only the programs (or groups) whose name starts with one of them.
 // The full log is tests/out/il-tests/<mode>.log (every job's output, in name order); failures are printed at the end.
 // Exit status 1 when anything failed.
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { cpus, totalmem, freemem } from 'node:os';
@@ -156,8 +156,9 @@ function startWorker(h, mode, heavy, reserve) {
   const w = { p, h, mode, heavy, reserve: heavy ? reserve : workerReserve, buf: '', job: null, dead: false };
   h.live++; h.workers.add(w); if (heavy) h.heavyUsed += w.reserve;
   const onData = (d) => {
-    // (the worker's working set, every 2 s: taken out wherever it fell)
-    w.buf = (w.buf + d).replace(/\u0001mem (\d+)\r?\n/g, (_, mb) => { w.rss = +mb * MB; return ''; });
+    // (the worker's working set, every 2 s, and the step of the program it starts (a timed-out job's record): taken out wherever they fell)
+    w.buf = (w.buf + d).replace(/\u0001mem (\d+)\r?\n/g, (_, mb) => { w.rss = +mb * MB; return ''; })
+      .replace(/\u0001step ([^\r\n]*)\r?\n/g, (_, s) => { w.step = s; w.stepAt = Date.now(); return ''; });
     drain(w);
   };
   p.stdout.setEncoding('utf8'); p.stderr.setEncoding('utf8');
@@ -189,12 +190,95 @@ const queue = [...jobs];
 const t0 = Date.now();
 let done = 0, retried = [];
 function run(w, job) {
-  w.job = job; job.start = Date.now(); job.host = w.h.name;
-  w.timer = setTimeout(() => { job.timedOut = true; w.p.kill(); }, timeoutMs);
+  w.job = job; job.start = Date.now(); job.host = w.h.name; w.step = 'start'; w.stepAt = job.start;
+  // (over its limit: the record of what it was doing (timeoutRecord), then the worker is ended; a job that ends while the record is
+  // taken still counts as timed out)
+  w.timer = setTimeout(() => { job.timedOut = true; timeoutRecord(w, job).catch(() => {}).finally(() => { if (w.job === job) w.p.kill(); }); }, timeoutMs);
   w.p.stdin.write(job.line + '\n');
 }
+
+// ---- a timed-out job's record, taken before its worker is ended: tests/out/il-tests/timeouts/<time> <mode> <name>.txt, never
+// overwritten. The step the program was in (oracle, compile, run: EndToEnd.Step) and for how long, the worker's process tree with
+// command lines and CPU times, each thread's CPU over 5 s (spinning or parked), and its managed stacks when the host has a tool for
+// them (dotnet-stack; else dotnet-trace's sample profiler for 3 s, converted to speedscope beside the record). A remote worker:
+// the step and times only.
+const run1 = (file, args, ms = 60_000) => new Promise((res) => execFile(file, args, { timeout: ms, maxBuffer: 64 * MB, windowsHide: true }, (e, out, err) => res({ ok: !e, out: String(out ?? ''), err: String(err ?? '') + (e ? `\n(${e.message.split('\n')[0]})` : '') })));
+const ps = (script, ms) => run1('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], ms);
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+async function onPath(tool) {
+  const home = process.env.USERPROFILE ?? process.env.HOME ?? '';
+  for (const f of [join(home, '.dotnet', 'tools', tool + (process.platform === 'win32' ? '.exe' : ''))]) if (existsSync(f)) return f;
+  const r = await run1(process.platform === 'win32' ? 'where' : 'which', [tool], 10_000);
+  return r.ok ? r.out.split(/\r?\n/)[0].trim() || null : null;
+}
+async function timeoutRecord(w, job) {
+  const now = Date.now(), dir = join(outDir, 'timeouts');
+  mkdirSync(dir, { recursive: true });
+  const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+  const file = join(dir, `${stamp} ${job.mode} ${job.name}`.replace(/[^\w .-]/g, '_'));
+  const out = [];
+  const sec = (ms) => (ms / 1000).toFixed(1) + ' s';
+  out.push(`job ${job.key} on ${w.h.name}${w.heavy ? ' (heavy, a process of its own)' : ''}: over its limit of ${timeoutMs / 1000} s at ${new Date(now).toISOString()}`);
+  out.push(`step: ${w.step ?? '?'} for ${sec(now - (w.stepAt ?? job.start))}; the job ${sec(now - job.start)}; worker pid ${w.p.pid}, working set ${((w.rss ?? 0) / MB).toFixed(0)} MB`);
+  out.push(`its output so far (the last 4000 characters):\n${w.buf.slice(-4000)}`);
+  if (!w.h.local) { out.push('(a remote worker: no process record)'); writeFileSync(file + '.txt', out.join('\n') + '\n'); return; }
+  try {
+    const pid = w.p.pid, win = process.platform === 'win32';
+    // (the worker's process tree: every descendant, with its command line and CPU)
+    let tree = [];
+    if (win) {
+      const r = await ps('Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine,UserModeTime,KernelModeTime,WorkingSetSize | ConvertTo-Json -Compress', 60_000);
+      const all = r.ok ? [].concat(JSON.parse(r.out || '[]')) : [];
+      const keep = new Set([pid]);
+      for (let grew = true; grew;) { grew = false; for (const p of all) if (keep.has(p.ParentProcessId) && !keep.has(p.ProcessId)) { keep.add(p.ProcessId); grew = true; } }
+      tree = all.filter((p) => keep.has(p.ProcessId)).map((p) => ({ pid: p.ProcessId, ppid: p.ParentProcessId, cpu: ((+p.UserModeTime || 0) + (+p.KernelModeTime || 0)) / 1e4, ws: (+p.WorkingSetSize || 0) / MB, cmd: p.CommandLine ?? p.Name }));
+      if (!r.ok) out.push('process list failed: ' + r.err);
+    } else {
+      const r = await run1('ps', ['-eo', 'pid=,ppid=,cputimes=,rss=,args='], 30_000);
+      const all = r.out.split('\n').map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean).map((m) => ({ pid: +m[1], ppid: +m[2], cpu: +m[3] * 1000, ws: +m[4] / 1024, cmd: m[5] }));
+      const keep = new Set([pid]);
+      for (let grew = true; grew;) { grew = false; for (const p of all) if (keep.has(p.ppid) && !keep.has(p.pid)) { keep.add(p.pid); grew = true; } }
+      tree = all.filter((p) => keep.has(p.pid));
+    }
+    out.push('\nprocesses (the worker and its descendants): pid, parent, CPU s, working set MB, command line');
+    for (const p of tree) out.push(`  ${p.pid} ${p.ppid} ${(p.cpu / 1000).toFixed(1)} s ${p.ws.toFixed(0)} MB  ${p.cmd}`);
+    // (each thread's CPU over 5 s: spinning or parked)
+    if (win) {
+      const ids = tree.map((p) => p.pid).join(',');
+      const snap = `Get-Process -Id ${ids} -ErrorAction SilentlyContinue | ForEach-Object { $p = $_; $_.Threads | ForEach-Object { try { '{0} {1} {2} {3} {4}' -f $p.Id, $_.Id, [int]$_.TotalProcessorTime.TotalMilliseconds, $_.ThreadState, $(if ($_.ThreadState -eq 'Wait') { $_.WaitReason } else { '-' }) } catch {} } }`;
+      const a = await ps(snap, 60_000);
+      await pause(5000);
+      const b = await ps(snap, 60_000);
+      const before = new Map(a.out.split(/\r?\n/).filter(Boolean).map((l) => { const f = l.split(' '); return [f[0] + ' ' + f[1], +f[2]]; }));
+      const rows = b.out.split(/\r?\n/).filter(Boolean).map((l) => { const f = l.split(' '); return { key: f[0] + ' ' + f[1], ms: +f[2], d: +f[2] - (before.get(f[0] + ' ' + f[1]) ?? +f[2]), state: f[3], why: f[4] }; });
+      rows.sort((x, y) => y.d - x.d || y.ms - x.ms);
+      const busy = rows.filter((r) => r.d >= 500).length;
+      out.push(`\nthreads: ${rows.length}, ${busy} spinning (500 ms or more of CPU in the 5 s), the rest parked: pid thread, CPU in the 5 s, CPU in all, state, wait reason`);
+      for (const r of rows) out.push(`  ${r.key}  ${r.d} ms  ${r.ms} ms  ${r.state} ${r.why}`);
+    }
+    // (the managed stacks, when the host has a tool for them)
+    const stack = await onPath('dotnet-stack');
+    if (stack) {
+      const r = await run1(stack, ['report', '-p', String(pid)], 60_000);
+      out.push(`\nmanaged stacks (dotnet-stack):\n${r.out}${r.err}`);
+    } else {
+      const trace = await onPath('dotnet-trace');
+      if (trace) {
+        const nt = file + '.nettrace';
+        const r = await run1(trace, ['collect', '-p', String(pid), '--providers', 'Microsoft-DotNETCore-SampleProfiler', '--duration', '00:00:00:03', '-o', nt], 90_000);
+        const c = existsSync(nt) ? await run1(trace, ['convert', nt, '--format', 'Speedscope', '-o', file + '.speedscope.json'], 90_000) : null;
+        out.push(`\nmanaged stacks: no dotnet-stack; dotnet-trace's sample profiler for 3 s: ${existsSync(nt) ? nt : 'none written: ' + r.err.trim()}${c ? (c.ok ? `, as speedscope: ${file}.speedscope.json` : `; convert failed: ${c.err.trim()}`) : ''}`);
+      } else out.push('\nmanaged stacks: neither dotnet-stack nor dotnet-trace on this host');
+    }
+  } catch (e) { out.push(`(the record failed: ${e.message})`); }
+  writeFileSync(file + '.txt', out.join('\n') + '\n');
+  console.log(`  timed out: ${job.key}, in step ${w.step ?? '?'}; record: ${file}.txt`);
+}
+
 function finish(w, r) {
   const job = w.job; w.job = null; clearTimeout(w.timer);
+  // (a job that ended while its timeout record was taken: timed out all the same)
+  if (job.timedOut && !r.died) r = { died: 'timed out', text: r.text };
   r.text = (w.buf && r.died ? w.buf : '') + (r.text ?? '');
   if (r.died) w.buf = '';
   const oom = /OutOfMemoryException|GCHeapHardLimit|heap hard limit/i.test(r.text);

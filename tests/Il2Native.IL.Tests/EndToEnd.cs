@@ -139,6 +139,7 @@ static class EndToEnd
         var name = Path.GetFileNameWithoutExtension(file);
         var src = File.ReadAllText(file);
         string expected, actual;
+        Step?.Invoke("oracle");
         try { expected = Build.Oracle(name, src); }
         catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); return; }
         // the leak check: what the program's statics (or an exception that escaped) keep, as its "// live: n" says
@@ -146,7 +147,9 @@ static class EndToEnd
         int live = -1;
         try
         {
+            Step?.Invoke("compile");
             var wasm = Compile(name, src);
+            Step?.Invoke("run");
             actual = Run(wasm, name);
             int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
             if (at >= 0) { live = int.Parse(actual[(at + 6)..].Trim()); actual = actual[..at]; }
@@ -177,7 +180,9 @@ static class EndToEnd
     public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Native.IL.Memory.ThreadEscape? Escape) info)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
+        Step?.Invoke("compile: C# to IL");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
+        Step?.Invoke("compile: il2native");
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
@@ -255,6 +260,11 @@ static class EndToEnd
     /// (IL2NATIVE_TEST_TIMES=1 prints them; the parallel runner, tools/il-tests.mjs, schedules by them).</summary>
     internal static (long Oracle, long Compile, long Run) Times;
 
+    /// <summary>The step of a program that starts now ("oracle", "compile: C# to IL", "compile: il2native", "run"): the parallel
+    /// runner's worker says it to the runner (Program.cs Worker), which names it in a timed-out job's record (tools/il-tests.mjs).
+    /// Null outside a worker.</summary>
+    internal static Action<string>? Step;
+
     /// <summary>One program of a framework directory (FrameworkPrograms, CyclePrograms, ThreadPrograms) against .NET: what
     /// RunPrograms does for each, and the parallel runner's worker for one job (Program.cs "worker").</summary>
     internal static void RunProgram(Checks c, string fw, string file, bool programTypes)
@@ -283,6 +293,7 @@ static class EndToEnd
         bool unixOracle = lines.Contains("// oracle: unix");
         var unixOut = string.Concat(lines.Where(l => l.StartsWith("// unix-out: ")).Select(l => System.Text.RegularExpressions.Regex.Unescape(l[13..])));
         int expectedExit = 0;
+        Step?.Invoke("oracle");
         try
         {
             if (lines.Where(l => l.StartsWith("// expect: ")).ToList() is { Count: > 0 } ex) expected = string.Concat(ex.Select(l => System.Text.RegularExpressions.Regex.Unescape(l[11..])));
@@ -328,6 +339,7 @@ static class EndToEnd
             // ("// typed holes: on|off": the format lowering took a boxed integer or char hole in the program's own code)
             if (lines.FirstOrDefault(l => l.StartsWith("// typed holes: ")) is { } th && th[16..].Trim().Split(' ')[0] is var twant and ("on" or "off"))
                 c.Eq($"{name}: typed holes are {twant}", Il2Native.IL.Ir.Importer.ProgramTypedHole ? "on" : "off", twant);
+            Step?.Invoke("run");
             actual = Run(wasm, name, noBlock: lines.Contains("// no-block"));
             Times.Run = clock.ElapsedMilliseconds; clock.Restart();
             if (byProcess) c.Eq($"{name}: the exit code is .NET's", LastExitCode, expectedExit);
@@ -342,6 +354,7 @@ static class EndToEnd
                 byte[] dsWasm;
                 try { dsWasm = CompileOnFramework(fw, name + "_dropstats", src, false); }
                 finally { Environment.SetEnvironmentVariable("IL2NATIVE_DROP_STATS", oldDs); }
+                Step?.Invoke("run (drop stats)");
                 var dsOut = Run(dsWasm, name + "_dropstats", live: false);
                 var dsm = System.Text.RegularExpressions.Regex.Matches(dsOut, @"drop checks (\d+) walked (\d+)");
                 long walked = dsm.Count > 0 ? long.Parse(dsm[^1].Groups[2].Value) : -1, maxWalked = long.Parse(dw[20..].Trim());

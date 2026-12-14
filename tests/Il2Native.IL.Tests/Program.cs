@@ -130,7 +130,7 @@ static partial class NoDialogs
 ///   group name                                                            one group of checks that are no program
 ///   rt name                                                               one of RuntimePrograms (both builds), or r00 (the exports)
 /// Its output (stderr too) ends with "\u0001end passed failed ms peak-MB" (the process's peak working set so far); every 2 s
-/// a line "\u0001mem MB" (its working set) comes between. The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
+/// a line "\u0001mem MB" (its working set) comes between, and at each step of a program a line "\u0001step name". The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
 static class Worker
 {
     /// <summary>A group of checks that are no program: its name (the worker's "group name"), the filters that ask for it in the
@@ -166,6 +166,8 @@ static class Worker
         // (to the process's own stdout, never to Console.Out: the in-process oracle redirects that while .NET runs a program)
         var stdout = Console.Out;
         using var memTimer = new System.Threading.Timer(_ => stdout.WriteLine($"\u0001mem {Environment.WorkingSet >> 20}"), null, 2000, 2000);
+        // (each step of a program as it starts, "\u0001step name": what a job that times out was doing, the runner's record of it)
+        EndToEnd.Step = s => stdout.WriteLine($"\u0001step {s}");
         string? line;
         while ((line = jobs.ReadLine()) != null)
         {
