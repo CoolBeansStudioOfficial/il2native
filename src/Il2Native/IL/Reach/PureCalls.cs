@@ -72,7 +72,7 @@ public sealed class PureCalls
         if (!valueOnly && !m.Signature.IsStatic) return (false, Val.Bottom);
         // (a callee Run refuses whatever the arguments: no key, no memo, no evaluation. Its answer does not depend on where it is
         // asked from, so an evaluation above it is not tainted by it either)
-        if (_impure.GetOrAdd(m, ImpureForAnyArgs)) return (false, Val.Bottom);
+        if (_impure.TryGetValue(m, out bool imp) ? imp : AlwaysImpure(m)) return (false, Val.Bottom);
         var key = (m, new ArgsKey(args));
         if (_memo.TryGetValue(key, out var r)) { System.Threading.Interlocked.Increment(ref MemoHits); return r; }
         var st = _state.Value!;
@@ -193,7 +193,7 @@ public sealed class PureCalls
         if (body == null || body.Regions.Count != 1 || body.VarCount != 0 || body.UsesLocAlloc) return (false, Val.Bottom);
         // (a node no constants make allowed, in a block that runs whatever the arguments: the answer below is "not pure" for
         // every call, so the propagation (and the evaluations of the calls it meets) is not run)
-        if (_entryForbidden.GetOrAdd(body, EntryForbidden)) return (false, Val.Bottom);
+        if (_entryForbidden.GetOrAdd(body, _entryForbiddenOf ??= EntryForbidden)) return (false, Val.Bottom);
         var s = Sccp.Solve(body, new Bound(this, args));
         var ret = Val.Top;
         bool anyRet = false;
@@ -211,7 +211,9 @@ public sealed class PureCalls
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _impure = new();
 
     /// <summary>Evaluate answers "not pure" for m whatever the arguments.</summary>
-    internal bool AlwaysImpure(MethodDesc m) => _impure.GetOrAdd(m, ImpureForAnyArgs);
+    internal bool AlwaysImpure(MethodDesc m) => _impure.GetOrAdd(m, _impureForAnyArgs ??= ImpureForAnyArgs);
+    /// <summary>(the factory made once: a method group made a delegate per ask)</summary>
+    Func<MethodDesc, bool>? _impureForAnyArgs;
 
     /// <summary>Run's refusals that do not depend on the arguments: a static constructor it could start, no body it can
     /// evaluate, or a node it never allows in the blocks that always run (a substituted method is answered, not refused).</summary>
@@ -221,10 +223,11 @@ public sealed class PureCalls
         if (_subs.Method(m) is not null) return false;
         var body = BodyOf(m);
         if (body == null || body.Regions.Count != 1 || body.VarCount != 0 || body.UsesLocAlloc) return true;
-        return _entryForbidden.GetOrAdd(body, EntryForbidden);
+        return _entryForbidden.GetOrAdd(body, _entryForbiddenOf ??= EntryForbidden);
     }
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<FBody, bool> _entryForbidden = new();
+    Func<FBody, bool>? _entryForbiddenOf;
 
     /// <summary>Whether the blocks that always run (the entry, and on from it while a block's only way on is unconditional) hold
     /// a node Allowed refuses under any constants.</summary>

@@ -1219,24 +1219,46 @@ sealed class ProgramBorrows
         if (keys.Count == 0) return new AliasSet(IdSet.Empty, false, _ => false);
         EnsureSlots();
         var ids = new List<int>();
-        var set = new HashSet<MemKey>();
+        var sets = new List<HashSet<MemKey>>(keys.Count);
         foreach (var k in keys)
         {
             if (k.Kind == KeyKind.Var) continue;
-            ids.Add(Id(k)); set.Add(k);
-            var t = TypeOfKey(k);
-            if (t == null) continue;
-            foreach (var (id, sk) in _slots)
+            var (kIds, kSet) = KeyAliases(k);
+            ids.AddRange(kIds); sets.Add(kSet);
+        }
+        bool any = sets.Count > 0;
+        return new AliasSet(_s.Pool.Of(ids), any, mk => InAny(sets, mk) || mk.Kind is KeyKind.Slot or KeyKind.Elem && keys.Any(k => k.Kind != KeyKind.Var && TypeOfKey(k) is { } kt
+            && !(mk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) && MayAlias((TypeDesc)mk.Target!, kt, mk.Kind == KeyKind.Slot && k.Kind is KeyKind.Field or KeyKind.Static)));
+    }
+
+    static bool InAny(List<HashSet<MemKey>> sets, MemKey mk)
+    {
+        foreach (var s in sets) if (s.Contains(mk)) return true;
+        return false;
+    }
+
+    /// <summary>One key's part of an alias set: its id and the slot keys it may alias (ids and keys, in the slots' order), made once per
+    /// key: every group of every body asked it again over all the slot keys. Kept only for a key every job shares (its id below the frozen
+    /// count): then the entry is a function of the key and the slots, fixed at the freeze, whichever job makes it first (the table is
+    /// concurrent; JobLayer's shared memos are plain tables, never written in a job, which this one does not need). A key a job interned
+    /// itself has the job's own id, and its part is made again each time.</summary>
+    (int[] Ids, HashSet<MemKey> Set) KeyAliases(MemKey k)
+    {
+        int kid = Id(k);
+        bool shared = kid < _s.Keys.SharedCount;
+        if (shared && _keyAliases.TryGetValue(k, out var r)) return r;
+        var ids = new List<int> { kid };
+        var set = new HashSet<MemKey> { k };
+        if (TypeOfKey(k) is { } t)
+            foreach (var (id, sk) in _slots!)
             {
                 if (sk == k) continue;
                 if (sk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) continue;
                 if (MayAlias((TypeDesc)sk.Target!, t, sk.Kind == KeyKind.Slot && k.Kind is KeyKind.Field or KeyKind.Static)) { ids.Add(id); set.Add(sk); }
             }
-        }
-        bool any = keys.Any(k => k.Kind != KeyKind.Var);
-        return new AliasSet(_s.Pool.Of(ids), any, mk => set.Contains(mk) || mk.Kind is KeyKind.Slot or KeyKind.Elem && keys.Any(k => k.Kind != KeyKind.Var && TypeOfKey(k) is { } kt
-            && !(mk.Kind == KeyKind.Elem && k.Kind != KeyKind.Elem) && MayAlias((TypeDesc)mk.Target!, kt, mk.Kind == KeyKind.Slot && k.Kind is KeyKind.Field or KeyKind.Static)));
+        return shared ? _keyAliases.GetOrAdd(k, (ids.ToArray(), set)) : (ids.ToArray(), set);
     }
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MemKey, (int[] Ids, HashSet<MemKey> Set)> _keyAliases = new();
 
     // ---- init-only keys (InitOnlyFields.InitOnlyKey on the IR)
 

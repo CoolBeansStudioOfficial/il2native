@@ -182,7 +182,19 @@ public sealed class SetPool
         return new IdSet(sorted);
     }
 
-    public IdSet Of(IEnumerable<int> ids) => Intern(ids.Distinct().OrderBy(x => x).ToArray());
+    public IdSet Of(IEnumerable<int> ids)
+    {
+        // (sorted, then the repeats dropped in place: the same array Distinct and OrderBy made, without their buffers)
+        var a = ids.ToArray();
+        if (a.Length > 1)
+        {
+            Array.Sort(a);
+            int w = 1;
+            for (int i = 1; i < a.Length; i++) if (a[i] != a[w - 1]) a[w++] = a[i];
+            if (w < a.Length) Array.Resize(ref a, w);
+        }
+        return Intern(a);
+    }
     public IdSet Of(int id) => Intern([id]);
     /// <summary>A set from ids already sorted and distinct (no copy).</summary>
     public IdSet OfSorted(int[] sorted) => Intern(sorted);

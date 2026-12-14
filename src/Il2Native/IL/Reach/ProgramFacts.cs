@@ -418,7 +418,7 @@ public sealed class ProgramFacts : ISccpOracle
                     if (bottomFirst && Pure.AlwaysImpure(impl))
                     {
                         var memo = Previous.BottomImpls;
-                        if (RoundFacts.Current is Il2Native.IL.Reach.Dataflow.IMergeSink ms) ms.Merge(() => memo.TryAdd(m, impl));
+                        if (RoundFacts.Current is Il2Native.IL.Reach.Dataflow.IMergeSink ms) MergeBottom(ms, memo, m, impl);
                         else memo.TryAdd(m, impl);
                     }
                     return Val.Bottom;
@@ -430,6 +430,10 @@ public sealed class ProgramFacts : ISccpOracle
         }
         return Val.Bottom;
     }
+
+    /// <summary>The memo's write, at the merge (its own method: a lambda in Call made a closure for every implementation it read).</summary>
+    static void MergeBottom(Il2Native.IL.Reach.Dataflow.IMergeSink ms, System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, MethodDesc> memo, MethodDesc m, MethodDesc impl)
+        => ms.Merge(() => memo.TryAdd(m, impl));
 
     /// <summary>GetType() of an object of a known exact type is that type's Type object; FullName, Name and Namespace of
     /// the Type object of a type whose name is plain (not generic, not an array, a pointer or a by-ref: the namespace,
