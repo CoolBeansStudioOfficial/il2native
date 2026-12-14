@@ -35,6 +35,10 @@ public readonly struct TypeSet : IEquatable<TypeSet>
     readonly TypeDesc[]? _types;   // sorted by text; null with _bottom false: Top
     readonly bool _bottom;
     TypeSet(TypeDesc[]? types, bool bottom) { _types = types; _bottom = bottom; }
+    /// <summary>The set's two fields, and the set again from them (the engine's op log keeps them apart).</summary>
+    internal TypeDesc[]? PartTypes => _types;
+    internal bool PartBottom => _bottom;
+    internal static TypeSet FromParts(TypeDesc[]? types, bool bottom) => new(types, bottom);
 
     public static readonly TypeSet Top = new(null, false), Bottom = new(null, true);
     public static TypeSet Of(TypeDesc t) => new([t], false);
