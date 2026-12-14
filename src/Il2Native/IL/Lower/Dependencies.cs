@@ -908,7 +908,7 @@ public sealed partial class IlCompiler
                     foreach (var (kind, scope, arity, members) in unnamed)
                     {
                         if (!LiteralQuery(new MemberQuery(null, kind, null, scope, arity), mt)) continue;
-                        foreach (var nm in LiteralMemberNames(mt, scanLiteral)) Add(new ReflectedNode(mt, members | ReflectionSource.FromAny, nm), "at the fixed point: a member a literal names");
+                        foreach (var nm in LiteralNamesAtFixedPoint(mt, scanLiteral)) Add(new ReflectedNode(mt, members | ReflectionSource.FromAny, nm), "at the fixed point: a member a literal names");
                     }
                 }
             }
@@ -916,6 +916,17 @@ public sealed partial class IlCompiler
         PF("literal names"); Console.Error.WriteLine(pft.ToString());
         return roots;
     }
+
+    /// <summary>The literal names on a type (LiteralMemberNames), once per type and literal scope: the steps ask them per unnamed query, and
+    /// again at each step while the scope is the same (LiteralNames keeps it while its sinks' names are). The steps run on the engine's thread.</summary>
+    string[] LiteralNamesAtFixedPoint(MetadataType mt, LiteralScope lit)
+    {
+        if (!ReferenceEquals(_literalNamesScope, lit)) { _literalNamesScope = lit; _literalNamesOn.Clear(); }
+        if (!_literalNamesOn.TryGetValue(mt, out var r)) _literalNamesOn[mt] = r = [.. LiteralMemberNames(mt, lit)];
+        return r;
+    }
+    LiteralScope? _literalNamesScope;
+    readonly Dictionary<MetadataType, string[]> _literalNamesOn = new();
 
     /// <summary>Lowering's state that the scan decides and that no node stands for (ME-A.3: once, after the solve and before lowering; the
     /// scan is not touched): a function pointer shared code takes of a static method is fat, and every calli of its signature tests for one
