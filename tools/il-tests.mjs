@@ -211,7 +211,13 @@ async function onPath(tool) {
   const r = await run1(process.platform === 'win32' ? 'where' : 'which', [tool], 10_000);
   return r.ok ? r.out.split(/\r?\n/)[0].trim() || null : null;
 }
+// (the run ends only once every record is written: end() waits for them)
+let recording = 0;
 async function timeoutRecord(w, job) {
+  recording++;
+  try { await timeoutRecordCore(w, job); } finally { recording--; schedule(); }
+}
+async function timeoutRecordCore(w, job) {
   const now = Date.now(), dir = join(outDir, 'timeouts');
   mkdirSync(dir, { recursive: true });
   const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
@@ -357,7 +363,7 @@ const progress = setInterval(() => {
 }, 1000);
 
 function end() {
-  if (ended) return; ended = true;
+  if (ended || recording > 0) return; ended = true;
   clearInterval(progress);
   for (const h of hosts) { for (const m of Object.keys(h.idle)) for (const w of h.idle[m]) w.p.stdin.end(); h.monitor?.kill(); }
   const wall = (Date.now() - t0) / 1000;
