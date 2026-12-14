@@ -26,6 +26,84 @@ public static class Work
         Pool.Instance.Run(new Job(item, count, limit));
     }
 
+    /// <summary>A work list that grows while it runs (lowering's demand-driven jobs, IL/Lower/LowerJobs.cs): items 0..count-1, each run
+    /// at most once; <paramref name="roots"/> are claimed first, and an item demands others with the action it is given (claimed by an
+    /// atomic change of the item's state, queued if it was unclaimed). Returns which items ran, the least set closed under the demands
+    /// from the roots: when no item's demands depend on which items ran before it, that set does not depend on the workers or the order
+    /// the items ran in. Workers pull from a lock-free queue; an idle worker parks only while the queue is empty and an item still runs.
+    /// It returns when the queue is empty and no worker is busy. A failure is the lowest item's that failed, as Each's.</summary>
+    public static bool[] Demand(int count, IEnumerable<int> roots, Action<int, Action<int>> item, bool serial = false)
+    {
+        var d = new DemandList(count, item);
+        foreach (int r in roots) d.Push(r);
+        if (d.Empty) { }
+        else if (serial || Workers == 1) d.Serial();
+        else Each(Workers, _ => d.Drain(), per: 1);
+        if (d.Failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(d.Failure).Throw();
+        var ran = new bool[count];
+        for (int i = 0; i < count; i++) ran[i] = d.Claimed(i);
+        return ran;
+    }
+
+    sealed class DemandList(int count, Action<int, Action<int>> item)
+    {
+        readonly int[] _state = new int[count];
+        readonly System.Collections.Concurrent.ConcurrentQueue<int> _queue = new();
+        readonly SemaphoreSlim _wake = new(0);
+        readonly Action<int, Action<int>> _item = item;
+        /// <summary>Items claimed and not finished (queued or running): 0 means done.</summary>
+        int _pending, _sleepers;
+        volatile bool _done;
+        int _failedAt = int.MaxValue;
+        public Exception? Failure;
+        Action<int>? _push;
+
+        public bool Claimed(int i) => Volatile.Read(ref _state[i]) != 0;
+        public bool Empty => Volatile.Read(ref _pending) == 0;
+
+        public void Push(int k)
+        {
+            if ((uint)k >= (uint)_state.Length) throw new ArgumentOutOfRangeException(nameof(k), k, "an item outside the work list");
+            if (Interlocked.CompareExchange(ref _state[k], 1, 0) != 0) return;
+            Interlocked.Increment(ref _pending);
+            _queue.Enqueue(k);
+            Interlocked.MemoryBarrier(); // (the item is visible before the sleepers are read: a parked worker's count is read after it)
+            // (a parked worker woken only when one is parked: the semaphore is off the path while every worker is busy)
+            if (Volatile.Read(ref _sleepers) > 0) _wake.Release();
+        }
+
+        void Run(int k)
+        {
+            try { _item(k, _push ??= Push); }
+            catch (Exception e) { lock (this) if (k < _failedAt) { _failedAt = k; Failure = e; } }
+            if (Interlocked.Decrement(ref _pending) == 0) { _done = true; _wake.Release(Math.Max(1, PoolSize + 1)); }
+        }
+
+        /// <summary>One thread, the queue in its order.</summary>
+        public void Serial()
+        {
+            while (_queue.TryDequeue(out int k)) Run(k);
+            _done = true;
+        }
+
+        /// <summary>One worker: takes items until the list is done.</summary>
+        public void Drain()
+        {
+            var spin = new SpinWait();
+            for (; ; )
+            {
+                if (_queue.TryDequeue(out int k)) { spin.Reset(); Run(k); continue; }
+                if (_done) return;
+                if (!spin.NextSpinWillYield) { spin.SpinOnce(); continue; }
+                // (park: counted first, then the queue looked at again, so a push either sees the sleeper or its item is seen here)
+                Interlocked.Increment(ref _sleepers);
+                if (_queue.IsEmpty && !_done) _wake.Wait();
+                Interlocked.Decrement(ref _sleepers);
+                spin.Reset();
+            }
+        }
+    }
+
     /// <summary>The worker index of the calling thread in the pool (0..), or -1 off the pool: the key of per-worker scratch.</summary>
     public static int WorkerIndex => Pool.t_worker ? Pool.t_index : -1;
 

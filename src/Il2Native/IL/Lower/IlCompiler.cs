@@ -388,9 +388,10 @@ public sealed partial class IlCompiler
         foreach (var f in Module.Functions) if (!f.IsImport && f.ForwardTo == null && f.Body != null) Il2Native.IL.Opt.Graph.SpillTryExits(f.Body);
         bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
         // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end
-        if (optimize) { LowPasses.Run(Module); ReportDeadJobs(); }
+        // (no function live at the passes' start is a slot whose job did not run: CheckDemand, LowerJobs.cs)
+        if (optimize) { LowPasses.Run(Module, () => CheckDemand()); ReportDeadJobs(); }
         // (the stores of floats are .NET's NaN in every build: SPEC 8's meaning, which the optimized passes give too)
-        else Il2Native.IL.Opt.FloatStores.Run(Module);
+        else { CheckDemand(Module.Reachable()); Il2Native.IL.Opt.FloatStores.Run(Module); }
         Module.AfterOptimize?.Invoke(Module.Functions);
         RcStats?.Instrument(Module.Functions);
         PhaseLog.Mark($"r{_round} low passes");
@@ -598,6 +599,7 @@ public sealed partial class IlCompiler
     LowFunction MakeVariant(MethodDesc m, Il2Native.IL.Memory.Variant v)
     {
         var f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
+        f.NotByName = true; // (a variant is named by its slot alone: live only when live code calls it, LowModule.Reachable)
         SetFrame(f, m);
         SetFamilyHook(f, m, v.Suffix);
         _variantFns[(m, v)] = f;

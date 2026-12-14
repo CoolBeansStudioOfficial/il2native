@@ -61,7 +61,7 @@ internal static class LoweredCodec
     // function flags
     const uint FInTable = 1, FTableRoot = 2, FObjectAlloc = 4, FRefFamily = 8, FProgramCode = 16, FLendsLines = 32,
         FNoFramePromotion = 64, FInlineHint = 128, FNoInline = 256, FNoFieldHoist = 512, FForward = 1024,
-        FFrameSlots = 2048, FStableStatics = 4096;
+        FFrameSlots = 2048, FStableStatics = 4096, FNotByName = 8192;
 
     // ---- writing
 
@@ -136,7 +136,7 @@ internal static class LoweredCodec
             | (f.RefFamily ? FRefFamily : 0) | (f.ProgramCode ? FProgramCode : 0) | (f.LendsLines ? FLendsLines : 0)
             | (f.NoFramePromotion ? FNoFramePromotion : 0) | (f.InlineHint ? FInlineHint : 0) | (f.NoInline ? FNoInline : 0)
             | (f.NoFieldHoist ? FNoFieldHoist : 0) | (f.ForwardTo != null ? FForward : 0) | (f.FrameSlots != null ? FFrameSlots : 0)
-            | (f.StableStatics != null ? FStableStatics : 0);
+            | (f.StableStatics != null ? FStableStatics : 0) | (f.NotByName ? FNotByName : 0);
         w.U32(flags);
         w.String(f.FrameName); w.String(f.Family);
         w.S32(f.FieldStoreSet);
@@ -388,7 +388,7 @@ internal static class LoweredCodec
         f.TableRoot = (flags & FTableRoot) != 0; f.IsObjectAlloc = (flags & FObjectAlloc) != 0;
         f.RefFamily = (flags & FRefFamily) != 0; f.ProgramCode = (flags & FProgramCode) != 0; f.LendsLines = (flags & FLendsLines) != 0;
         f.NoFramePromotion = (flags & FNoFramePromotion) != 0; f.InlineHint = (flags & FInlineHint) != 0; f.NoInline = (flags & FNoInline) != 0;
-        f.NoFieldHoist = (flags & FNoFieldHoist) != 0;
+        f.NoFieldHoist = (flags & FNoFieldHoist) != 0; f.NotByName = (flags & FNotByName) != 0;
         f.FrameName = frameName; f.Family = family; f.FieldStoreSet = fieldStoreSet;
         f.ForwardTo = forward; f.FrameSlots = frameSlots; f.StableStatics = stable;
         f.Builder = null;

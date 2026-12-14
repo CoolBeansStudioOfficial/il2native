@@ -9,9 +9,11 @@ using Internal.TypeSystem.Ecma;
 namespace Il2Native.IL.Lower;
 
 // ME-C.1, one job per method (docs/MIDDLE-END-PLAN.md phase C). The world is closed: every method lowering lowers is a live node of the
-// frozen fixed point, so the list of methods to lower is fixed before the first is lowered (PreCreate), in a stable order (the function's
-// name, ordinal; ties in the fixed point's node order), and each is one job (LowerJob). There is no queue: a method not in the list cannot
-// be lowered, and an ask for one is the closed world's error (ClosedMiss), listed with the scan's other gaps (ClosedPath.cs).
+// frozen fixed point, so the slots a job may fill are fixed before the first is lowered (PreCreate): one per live method and one per
+// variant the solve makes, in a stable order (the function's name, ordinal; ties in the fixed point's node order). Which slots run is
+// demanded (ME-R3.8, docs/MIDDLE-END-REARCH.md 3.3): the roots (JobRoots) and every slot a job that ran names in its code, each once
+// (Work.Demand). A method not in the slots cannot be lowered, and an ask for one is the closed world's error (ClosedMiss), listed with
+// the scan's other gaps (ClosedPath.cs); a slot live code names whose job never ran is an error too (CheckDemand).
 //
 // The inventory: what lowering one method (LowerJob: PlanMethod, FunctionLowering.Run and what they call) creates on demand in the
 // compilation's shared state, the key that identifies it, and how it is made (ME-C.1 parts two and three). Treatments: 1 made before the
@@ -24,7 +26,7 @@ namespace Il2Native.IL.Lower;
 //   item                                   maker (key)                                   now
 //   ------------------------------------   -------------------------------------------   ---------------------------------------------------
 //   a method's function                    FunctionFor (MethodDesc)                      1: each live MethodNode (PreCreate); the ask's notes 2
-//   a variant's function                   VariantFor ((MethodDesc, Variant))            1: of Signatures.VariantsOf, those a live body's site may choose (JobReach.cs); notes 2
+//   a variant's function                   VariantFor ((MethodDesc, Variant))            1: each of Signatures.VariantsOf (run when demanded); notes 2
 //   a dispatch stub                        DispatchFor (slot MethodDesc)                 1: the live SlotUseNode/GvmUseNode (PreMake)
 //   a guarded call's fallback              GuardFallback (slot + sorted tested types)    2: a stand-in per key; made at the join once per key, in
 //                                                                                        the first asker's (job, ask) order
@@ -180,14 +182,15 @@ namespace Il2Native.IL.Lower;
 //   the keeper analyses' lock              method         frozen (Plan.FreezeForJobs)        other      frozen; the lock (address-returning
 //                                                                                                       methods only) reads the entry
 //
-// The jobs run on the pool (LowerJobs: Work.Each; fewer than SerialJobs on the compile's thread, in list order), each with its context
-// set on its thread (RunJob: t_job, LowModule.JobThread, RoundFacts.Current, the job layer; the set pool is the worker's by its index),
-// then the join (Join, one thread, the jobs in list order), so the module does not depend on the workers or on when a job ran. A worker's
-// scratch is reused from job to job (Work.PerWorker: the builder's block sets and work list). Every build checks that
-// the module (AddFunction, TableSlot, InlineScope) and the converted tables are not written in a job (AssertNotInJob), nor the shared
-// memos of the solution (JobLayer.AssertShared). Unreferenced
-// functions (a method inlined at every call, a variant no plan chose, a stub or test no code calls) are not emitted: the back end's live
-// set (Wasm/WasmModule.cs) drops them.
+// The jobs run on the pool (LowerJobs: Work.Demand, a work list that grows as jobs demand slots; fewer than SerialJobs slots on the
+// compile's thread), each with its context set on its thread (RunJob: t_job, LowModule.JobThread, RoundFacts.Current, the job layer; the
+// set pool is the worker's by its index), then the join (Join, one thread, the jobs that ran in list order), so the module does not depend
+// on the workers or on when a job ran: what a job demands is read from its own output, which depends only on its slot and the frozen
+// state, so the set that runs is the same least fixed point in any order. A worker's scratch is reused from job to job (Work.PerWorker:
+// the builder's block sets and work list). Every build checks that the module (AddFunction, TableSlot, InlineScope) and the converted
+// tables are not written in a job (AssertNotInJob), nor the shared memos of the solution (JobLayer.AssertShared). A slot no job demanded
+// is a trap no live code reaches (CheckDemand); functions that ran and end unreferenced (a root no generated part named, a method the
+// low passes inlined at every call) are not emitted: the back end's live set (Wasm/WasmModule.cs) drops them.
 /// <summary>One job's context and output (ME-C.1 part three): what lowering one method asks of the compilation's shared state is
 /// written here, never there, so that the job reads only the frozen state and its own output and the jobs run on any number of
 /// workers. At the join (one thread, the jobs in list order) each write is made by the same call the job would have made, in the
@@ -337,15 +340,14 @@ public sealed partial class IlCompiler
                 if (n is Il2Native.IL.Reach.Dataflow.MethodNode mn) live.Add(mn.Method);
         var order = live.Select((m, i) => (M: m, I: i, K: m.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).ThenBy(x => x.I).Select(x => x.M).ToList();
         foreach (var m in order) if (!_functions.ContainsKey(m)) MakeFunction(m);
-        // (the variants a plan can choose: Signatures.VariantsOf of each covered method, ChooseVariant's only candidates, of those a site of
-        // a live method's specialised body may choose (JobReach.cs))
-        ComputeJobReach(order);
+        // (a slot for every variant the solve makes (Signatures.VariantsOf of each covered method, ChooseVariant's only candidates): which
+        // of them run is the demand's, LowerJobs)
         if (Solution is { SignaturesComputed: true } sol && Il2Native.IL.Memory.Pipeline.Planned)
             foreach (var m in order)
             {
                 if (!sol.Covers(m) || !HasOwnIl(m) || Facts.Substitutions.Method(m) != null) continue;
                 foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
-                    if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v)) && (_reachVariants == null || _reachVariants.Contains((m, v)))) MakeVariant(m, v);
+                    if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v))) MakeVariant(m, v);
             }
         if (_flow != null) PreMake();
         // (what a job reads that is made on first ask, made here: the group facts, whether shared code is on (CanonActive notes it), the
@@ -449,24 +451,37 @@ public sealed partial class IlCompiler
         // (RuntimeType's layout, which typeof(T) asks (PreallocatedType): made here, not by the first job that asks)
         _ = RtLayout();
         _inJobs = true;
+        // (the slots: every function a job may lower, made in PreCreate; a job's output names a slot by its function)
+        int count = _jobs.Count;
+        var slotOf = new Dictionary<LowFunction, int>(count);
+        for (int i = 0; i < count; i++) slotOf[_jobs[i].F] = i;
+        var roots = JobRoots();
         Solution?.Jobs(true); // (the key table frozen (a job's new keys are its own), a set pool per worker while the jobs run)
-        var jobs = new LowJob[_jobs.Count];
-        for (int i = 0; i < jobs.Length; i++) jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
+        var jobs = new LowJob?[count];
         try
         {
             var view = Il2Native.IL.Reach.RoundFacts.Current;
             long tw = PhaseLog.Start();
-            // (on the pool: a job reads only what is frozen, its own output and layer, and its worker's scratch and set pool, so the
-            // order the jobs run in changes nothing the join reads. A short list on this thread, in list order (rule 7 holds either way))
-            if (jobs.Length < SerialJobs) for (int i = 0; i < jobs.Length; i++) RunJob(jobs[i], view);
-            else Il2Native.IL.Ir.Work.Each(jobs.Length, i => RunJob(jobs[i], view), per: 2);
+            // (demand-driven: the roots run, and each job demands the slots its code names (Demands); the jobs that run are the least set
+            // closed under that from the roots. A job reads only what is frozen, its own output and layer, and its worker's scratch and set
+            // pool, so what it demands and what the join reads do not depend on the order the jobs ran in, nor on which others ran. A short
+            // list on this thread)
+            _jobRan = Il2Native.IL.Ir.Work.Demand(count, roots, (i, demand) =>
+            {
+                var j = jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
+                RunJob(j, view);
+                Demands(j, slotOf, demand);
+            }, serial: count < SerialJobs);
             PhaseLog.End(PhaseLog.T.LowerJobs, tw);
             Solution?.Jobs(false);
-            // (the join: one thread, the jobs in list order, each job's writes in the order it asked)
+            // (the join: one thread, the jobs that ran in list order, each job's writes in the order it asked)
             long tj = PhaseLog.Start();
-            foreach (var j in jobs) Join(j);
-            AddJobFunctions(jobs);
-            if (s_jobTimes) JobTimes = jobs.Select(x => (x.F, _variantOf.ContainsKey(x.F), x.Ticks, x.Bytes)).ToArray();
+            var ran = new List<LowJob>(count);
+            foreach (var j in jobs) if (j != null) { Join(j); ran.Add(j); }
+            AddJobFunctions(ran);
+            // (a slot no job demanded: a trap, which no live code reaches (CheckDemand))
+            for (int i = 0; i < count; i++) if (jobs[i] == null) { var f = _jobs[i].F; f.ResetBody(); new LowBuilder(f).Unreachable(); }
+            if (s_jobTimes) JobTimes = Enumerable.Range(0, count).Select(i => (_jobs[i].F, _variantOf.ContainsKey(_jobs[i].F), jobs[i] is { } x ? x.Ticks : 0, jobs[i] is { } y ? y.Bytes : 0, jobs[i] != null)).ToArray();
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
         }
         finally { _inJobs = false; Solution?.Jobs(false); }
@@ -505,24 +520,141 @@ public sealed partial class IlCompiler
     }
 
     static readonly bool s_jobTimes = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
-    /// <summary>Each job's function, whether it is a variant's, and its time (IL2NATIVE_TIMES: ReportDeadJobs).</summary>
-    (LowFunction F, bool Variant, long Ticks, long Bytes)[]? JobTimes;
+    /// <summary>Each slot's function, whether it is a variant's, its job's time and bytes, whether it ran (IL2NATIVE_TIMES: ReportDeadJobs).</summary>
+    (LowFunction F, bool Variant, long Ticks, long Bytes, bool Ran)[]? JobTimes;
+    /// <summary>Which slots (by index in _jobs) ran: the demand's least fixed point (LowerJobs).</summary>
+    bool[]? _jobRan;
+    /// <summary>IL2NATIVE_TIMES: why each root is one (JobRoots).</summary>
+    string?[]? _rootWhy;
+    double _rootsMs;
 
-    /// <summary>IL2NATIVE_TIMES: the jobs whose function the low passes found dead (no root reaches it: LowModule.MarkDead), and their time.</summary>
+    /// <summary>The slots that run without a caller in lowered code: every method's own function that something other than a call in a
+    /// job's method reaches, or that the module's facts make live. Read from what makes a function live at the low passes' start
+    /// (LowModule.MarkDead: exports, the table's roots, the runtime's functions by name, and what a live function's code names) and from
+    /// what the generated parts (the join's makers and the late generation) can name: each such ask is of a method the fixed point marked
+    /// for it, by an edge that is not a job's call (a slot's implementation, a canonical slot's case, a reflected member or its thunk, a
+    /// static constructor, a native server, an object-marks hook, the engine's own roots), or of a function pointer's target (a delegate's
+    /// thunk, made at the join). The rest are reached only by a call in a job's method (the fixed point's "call" edges and the calls the facts
+    /// put in its place), so a job that emits the call demands them; a variant is chosen only at a job's direct call (FunctionLowering.Direct).
+    /// A slot the rule leaves out and live code names is the compile's error (CheckDemand).</summary>
+    List<int> JobRoots()
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        int count = _jobs.Count;
+        var why = s_jobTimes ? new string?[count] : null;
+        var roots = new List<int>();
+        HashSet<MethodDesc>? called = null, otherwise = null, pointers = null;
+        var firstWhy = why != null ? new Dictionary<MethodDesc, string>() : null;
+        if (_flow != null)
+        {
+            var entryJob = new HashSet<MethodDesc>();
+            foreach (var (m, f) in _jobs) if (!_variantOf.ContainsKey(f)) entryJob.Add(m);
+            called = []; otherwise = [];
+            foreach (var (from, to, reason) in _flow.LiveEdges)
+                if (to is Il2Native.IL.Reach.Dataflow.MethodNode { Method: var tm })
+                {
+                    if (from is Il2Native.IL.Reach.Dataflow.MethodNode { Method: var fm } && entryJob.Contains(fm) && reason is "call" or "call the facts introduced" or "fact-guarded replacement") called.Add(tm);
+                    else if (otherwise.Add(tm) && why != null) firstWhy![tm] = ShortReason(reason);
+                }
+            pointers = [];
+            if (_solver != null) foreach (var sum in _solver.ReachedSummaries()) foreach (var fm in sum.FunctionPointers) pointers.Add(fm);
+        }
+        for (int i = 0; i < count; i++)
+        {
+            var (m, f) = _jobs[i];
+            if (_variantOf.ContainsKey(f)) continue;
+            string? r =
+                called == null ? "no fixed point" :
+                f.Exports.Count > 0 ? "export" : f.TableRoot ? "table root" : Il2Native.IL.Ir.LowModule.RuntimeRoot(f.Name) ? "runtime name" :
+                m == _entryMethod ? "entry" : m.IsStaticConstructor ? "static constructor" : pointers!.Contains(m) ? "function pointer" :
+                otherwise!.Contains(m) ? "reached other than by a call" : !called.Contains(m) ? "no edge" : null;
+            if (r == null) continue;
+            roots.Add(i);
+            if (why != null) why[i] = r == "reached other than by a call" ? firstWhy![m] : r;
+        }
+        _rootWhy = why;
+        _rootsMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        return roots;
+    }
+
+    /// <summary>IL2NATIVE_TIMES: an edge's reason without its subject.</summary>
+    static string ShortReason(string reason)
+    {
+        int on = reason.IndexOf(" on ", StringComparison.Ordinal);
+        var r = on > 0 ? reason[..on] : reason;
+        int p = r.IndexOf(" (", StringComparison.Ordinal);
+        return p > 0 ? r[..p] : r.StartsWith("open method definition", StringComparison.Ordinal) ? "open method definition" : r;
+    }
+
+    /// <summary>What a job demands: every slot its code names (its function's and its own functions' calls and function constants), as the
+    /// join will leave them (a slot is PreCreate's object, never a stand-in).</summary>
+    static void Demands(LowJob j, Dictionary<LowFunction, int> slotOf, Action<int> demand)
+    {
+        Scan(j.F);
+        foreach (var f in j.Functions) Scan(f);
+        void Scan(LowFunction f)
+        {
+            if (f.Body is not { } b) return;
+            foreach (var blk in b.Blocks)
+            {
+                foreach (var n in blk.Phis) if (n.X is LowFunction g && slotOf.TryGetValue(g, out int k)) demand(k);
+                foreach (var n in blk.Code) if (n.X is LowFunction g && slotOf.TryGetValue(g, out int k)) demand(k);
+            }
+        }
+    }
+
+    /// <summary>The check at the low passes' start, in every build: no function live there is a slot whose job did not run (its trap).</summary>
+    void CheckDemand(bool[]? live = null)
+    {
+        if (_jobRan is not { } ran) return;
+        List<string>? missed = null;
+        Dictionary<LowFunction, int>? index = null;
+        if (live != null) { index = new(); for (int i = 0; i < Module.Functions.Count; i++) index[Module.Functions[i]] = i; }
+        for (int i = 0; i < ran.Length; i++)
+        {
+            var f = _jobs[i].F;
+            if (ran[i] || (index != null ? !live![index[f]] : f.Dead)) continue;
+            (missed ??= []).Add(f.Name);
+        }
+        if (missed != null)
+            throw new InvalidOperationException($"{missed.Count} function(s) live code names were never demanded, so never lowered (a root JobRoots leaves out, LowerJobs.cs): {string.Join("; ", missed.Take(10))}");
+    }
+
+    /// <summary>IL2NATIVE_TIMES: the slots, the jobs that ran, and those whose function is dead at the low passes' start (LowModule.MarkDead)
+    /// or after them (the back end's mark), by cause.</summary>
     void ReportDeadJobs()
     {
         if (JobTimes is not { } jt) return;
-        int dead = 0, deadVar = 0, vars = 0; long all = 0, deadT = 0, deadVarT = 0, allB = 0, deadB = 0, deadVarB = 0;
-        foreach (var (f, v, t, by) in jt)
-        {
-            all += t; allB += by; if (v) vars++;
-            if (!f.Dead) continue;
-            dead++; deadT += t; deadB += by;
-            if (v) { deadVar++; deadVarT += t; deadVarB += by; }
-        }
+        int run = 0, runVar = 0, dead = 0, deadVar = 0, vars = 0, roots = 0; long all = 0, deadT = 0, allB = 0, deadB = 0;
+        var live = Module.Reachable();
+        var index = new Dictionary<LowFunction, int>();
+        for (int i = 0; i < Module.Functions.Count; i++) index[Module.Functions[i]] = i;
+        var refd = new HashSet<LowFunction>();
+        foreach (var f in Module.Functions)
+            if (f.Dead && f.Body is { } body)
+                foreach (var b in body.Blocks) { foreach (var n in b.Phis) if (n.X is LowFunction g) refd.Add(g); foreach (var n in b.Code) if (n.X is LowFunction g) refd.Add(g); }
+        var cats = new SortedDictionary<string, (int N, double Ms)>(StringComparer.Ordinal);
+        int afterPasses = 0; double afterMs = 0;
         double ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        Console.Error.WriteLine($"      jobs: {jt.Length} ({vars} variants), {ms(all):F0} ms, {allB >> 20} MB; dead after lowering: {dead} ({deadVar} variants), {ms(deadT):F0} ms, {deadB >> 20} MB ({ms(deadVarT):F0} ms, {deadVarB >> 20} MB variants); module functions {Module.Functions.Count}");
-        ReportJobReach(jt);
+        for (int i = 0; i < jt.Length; i++)
+        {
+            var (f, v, t, by, r) = jt[i];
+            if (v) vars++;
+            if (_rootWhy?[i] != null) roots++;
+            if (!r) continue;
+            run++; all += t; allB += by; if (v) runVar++;
+            if (!f.Dead)
+            {
+                if (index.TryGetValue(f, out int k) && !live[k] && f.ForwardTo == null) { afterPasses++; afterMs += ms(t); }
+                continue;
+            }
+            dead++; deadT += t; deadB += by; if (v) deadVar++;
+            string cat = (_rootWhy?[i] is { } w ? "root (" + w + ")" : v ? "demanded variant" : "demanded") + (refd.Contains(f) ? ", named by dead functions only" : ", named by none");
+            var c = cats.GetValueOrDefault(cat);
+            cats[cat] = (c.N + 1, c.Ms + ms(t));
+        }
+        Console.Error.WriteLine($"      jobs: {run} ({runVar} variants) run of {jt.Length} slots ({vars} variants, {roots} roots in {_rootsMs:F0} ms), {ms(all):F0} ms, {allB >> 20} MB; dead after lowering: {dead} ({deadVar} variants), {ms(deadT):F0} ms, {deadB >> 20} MB; live then, dead after the low passes: {afterPasses}, {afterMs:F0} ms; module functions {Module.Functions.Count}");
+        foreach (var (k, c) in cats.OrderByDescending(x => x.Value.N)) Console.Error.WriteLine($"        {c.N} ({c.Ms:F0} ms) {k}");
     }
 
     /// <summary>Below this many jobs they run on the compile's thread, in list order: posting them costs more than they take.</summary>
@@ -595,7 +727,7 @@ public sealed partial class IlCompiler
 
     /// <summary>The jobs' own functions (their filters) put in the module right after the job's function, in the job's order; the module's
     /// order numbers given again (LowFunction.Order: creation order, a tie-breaker).</summary>
-    void AddJobFunctions(LowJob[] jobs)
+    void AddJobFunctions(List<LowJob> jobs)
     {
         Dictionary<LowFunction, List<LowFunction>>? after = null;
         foreach (var j in jobs) if (j.Functions.Count > 0) (after ??= new())[j.F] = j.Functions;

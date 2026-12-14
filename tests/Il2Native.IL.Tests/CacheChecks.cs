@@ -295,7 +295,7 @@ static class CacheChecks
     /// the back end adds to LowFunction or Node fails 503 until the codec writes it or names it here.</summary>
     static readonly string[] s_functionFields = ["Name", "Sig", "Body", "Builder", "ImportModule", "ImportName", "Exports", "Index", "Order",
         "InTable", "TableIndex", "TableRoot", "IsObjectAlloc", "ForwardTo", "FrameName", "Family", "RefFamily", "ProgramCode", "LendsLines",
-        "FrameSlots", "NoFramePromotion", "InlineHint", "NoInline", "StableStatics", "FieldStoreSet", "NoFieldHoist"];
+        "FrameSlots", "NoFramePromotion", "InlineHint", "NoInline", "StableStatics", "FieldStoreSet", "NoFieldHoist", "NotByName"];
     static readonly string[] s_instrFields = ["Op", "L", "Kind", "Sub", "I", "D", "X", "Pos", "Scope", "Probes", "Cause", "A",
         "Block", "Id", "_hash"];
     /// <summary>Node fields only the high stage uses: a low body that set one would lose it in the cache, so

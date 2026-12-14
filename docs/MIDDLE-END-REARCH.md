@@ -95,6 +95,24 @@ thunks); the rest are stamps.
 
 ### 3.3 Decide before lowering: no dead work
 
+> **Built differently (ME-R3.8): demand-driven jobs, not decide/apply.** A separate decide pass would have to run the
+> plan twice (its liveness at last use picks the variant, its planned body's size caps inlining) or keep every planned
+> body. Instead the plan runs once, in the job, and the job list is no longer what runs: the slots (one function per
+> live method and per variant `Signatures.VariantsOf` makes, all made in `PreCreate` as before) are filled only when
+> demanded. The roots (`JobRoots`) are the slots something other than a job's call reaches: what `LowModule.MarkDead`
+> roots (exports, table roots, the runtime's functions by name), the entry, static constructors, function-pointer
+> targets, and every method the fixed point reaches by an edge that is not a "call" from a job's method (slot
+> implementations, canonical slot cases, reflected members and thunks, native servers, the engine's roots): those are
+> what the join's makers and late generation can name. A job, once planned and lowered, demands every slot its code
+> names (an atomic claim per slot, `Work.Demand`'s growing work list); variants are only ever demanded. The set that
+> runs is the least fixed point from the roots, the same for any worker count and order, since a job's output depends
+> only on its slot and the frozen facts. Unrun slots are traps; a live function naming one at the low passes' start is
+> an error (`CheckDemand`). A variant's function is never a root by its name (`LowFunction.NotByName`: a variant of a
+> runtime method shares the method's `Il2Native.Runtime.` name, which `MarkDead` would otherwise root). Measured before building (f449): 9,101 of the 10,487 dead jobs (93% of their CPU) never
+> run; f179: 1,175 of 1,356. The jobs that still run and end dead are roots no generated part named (mostly slot
+> implementations and canonical cases no dispatch reaches once devirtualised) and what the low passes inline away.
+> The text below is the original proposal.
+
 - The solve produces, per call site, the frozen decision lowering takes today inside the job: which ownership variant
   it calls, and whether it inlines. That needs the plan's liveness at last use and the inliner's growth accounting to
   run as a **decide** pass over the solved bodies (bottom-up by call-graph level, on the pool), separate from the

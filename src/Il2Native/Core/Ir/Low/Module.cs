@@ -108,6 +108,9 @@ public sealed class LowFunction
     /// <summary>No root reaches the function at the low passes' start (LowModule.MarkDead, the back end's rule for which functions
     /// are live): the optimising passes leave it as lowering made it; the back end drops it unless a pass called it since.</summary>
     public bool Dead;
+    /// <summary>No pass calls it by its name (a specialization variant: lowering names it by its slot only), so its name does not make
+    /// it a root of MarkDead (RuntimeRoot): it is live only when live code names it.</summary>
+    public bool NotByName;
     /// <summary>The body taken away (a new one is built in its place).</summary>
     public void ResetBody() { Body = null; Builder = null; }
     /// <summary>The body given to another function of the same signature (this one gets a new body).</summary>
@@ -237,6 +240,16 @@ public sealed class LowModule
     public int MarkDead()
     {
         var fns = Functions;
+        var live = Reachable();
+        int dead = 0;
+        for (int i = 0; i < fns.Count; i++) { fns[i].Dead = !live[i] && !fns[i].IsImport; if (fns[i].Dead) dead++; }
+        return dead;
+    }
+
+    /// <summary>Which functions (by index in <see cref="Functions"/>) a root reaches, MarkDead's rule, without marking them.</summary>
+    public bool[] Reachable()
+    {
+        var fns = Functions;
         var refs = new List<LowFunction>?[fns.Count];
         Work.Each(fns.Count, i =>
         {
@@ -258,7 +271,7 @@ public sealed class LowModule
         // call later by name or by a type's id (LeafReleases, RcFastPaths, NullChecks.ExpandAll, Fresh): one called then is
         // optimised as before)
         for (int i = 0; i < fns.Count; i++)
-            if (fns[i].Exports.Count > 0 || fns[i].TableRoot || RuntimeRoot(fns[i].Name)) Reach(fns[i]);
+            if (fns[i].Exports.Count > 0 || fns[i].TableRoot || !fns[i].NotByName && RuntimeRoot(fns[i].Name)) Reach(fns[i]);
         foreach (var g in new[] { ReleaseFn, FreeFn, FreeFixedFn }) if (g != null) Reach(g);
         while (work.Count > 0)
         {
@@ -266,12 +279,11 @@ public sealed class LowModule
             if (fns[i].ForwardTo is { } to) Reach(to);
             if (refs[i] is { } l) foreach (var g in l) Reach(g);
         }
-        int dead = 0;
-        for (int i = 0; i < fns.Count; i++) { fns[i].Dead = !live[i] && !fns[i].IsImport; if (fns[i].Dead) dead++; }
-        return dead;
+        return live;
     }
 
-    static bool RuntimeRoot(string name)
+    /// <summary>A function the low passes may call by name (the runtime's, a destruction, a count): a root of MarkDead.</summary>
+    public static bool RuntimeRoot(string name)
     {
         int at = name.Length > 0 && name[0] == '[' ? name.IndexOf(']') + 1 : 0;
         return string.CompareOrdinal(name, at, "Il2Native.Runtime.", 0, 18) == 0 || name.StartsWith("rt.", StringComparison.Ordinal)
