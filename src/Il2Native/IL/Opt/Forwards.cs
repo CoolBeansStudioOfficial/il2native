@@ -126,7 +126,6 @@ public static class Forwards
         for (int round = 0; round < 4; round++)
         {
             var may = Graph.MayThrow(m);
-            var seen = new Dictionary<(ulong, ulong), List<(LowFunction fn, List<long>? key)>>();
             int merged = 0;
             var cands = new List<LowFunction>(m.Functions.Count);
             foreach (var f in m.Functions) if (!(f.IsImport || f.Body == null || f.ForwardTo != null || f.Dead || f.Exports.Count > 0 || f.InTable)) cands.Add(f);
@@ -141,19 +140,23 @@ public static class Forwards
             // (the keys' hashes on every core)
             BodyKey.Each(todo.Count, k => { int i = todo[k]; hashes[i] = BodyKey.Hash(cands[i], framed[i], symbols); });
             foreach (int i in todo) hashOf[cands[i]] = (hashes[i], framed[i]);
+            // (the keys themselves of the functions whose hash another shares, on every core: the comparisons below read them;
+            // a function alone with its hash needs none)
+            var shared = new Dictionary<(ulong, ulong), int>(cands.Count);
+            foreach (var h in hashes) shared[h] = shared.GetValueOrDefault(h) + 1;
+            var keyed = new List<int>();
+            for (int i = 0; i < cands.Count; i++) if (shared[hashes[i]] > 1) keyed.Add(i);
+            var keys = new List<long>?[cands.Count];
+            BodyKey.Each(keyed.Count, k => { int i = keyed[k]; keys[i] = BodyKey.Stream(cands[i], framed[i], symbols); });
+            var firstOf = new Dictionary<(ulong, ulong), List<(LowFunction fn, List<long> key)>>();
             for (int fi = 0; fi < cands.Count; fi++)
             {
                 var f = cands[fi];
-                var h = hashes[fi];
-                if (!seen.TryGetValue(h, out var bucket)) { seen[h] = [(f, null)]; continue; }
-                var key = BodyKey.Stream(f, framed[fi], symbols);
+                var key = keys[fi];
+                if (key == null) continue;
+                if (!firstOf.TryGetValue(hashes[fi], out var bucket)) { firstOf[hashes[fi]] = [(f, key)]; continue; }
                 LowFunction? other = null;
-                for (int i = 0; i < bucket.Count; i++)
-                {
-                    var (cf, ck) = bucket[i];
-                    if (ck == null) bucket[i] = (cf, ck = BodyKey.Stream(cf, cf.FrameName != null && may.Contains(cf), symbols));
-                    if (ck.SequenceEqual(key)) { other = cf; break; }
-                }
+                foreach (var (cf, ck) in bucket) if (ck.SequenceEqual(key)) { other = cf; break; }
                 if (other != null) { Forward(f, other); merged++; }
                 else bucket.Add((f, key));
             }
