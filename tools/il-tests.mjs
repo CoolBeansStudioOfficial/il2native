@@ -217,6 +217,30 @@ async function timeoutRecord(w, job) {
   recording++;
   try { await timeoutRecordCore(w, job); } finally { recording--; schedule(); }
 }
+// (each thread's stack that was open longest in a speedscope profile (evented: open and close events), its innermost 30 frames)
+function stacksOf(file) {
+  try {
+    const j = JSON.parse(readFileSync(file, 'utf8'));
+    const frames = j.shared?.frames ?? [];
+    const lines = ['stacks (each thread: the stack open longest in the samples, innermost frame first):'];
+    for (const p of j.profiles ?? []) {
+      if (p.type !== 'evented' || !p.events?.length) continue;
+      const stack = [], time = new Map();
+      for (let i = 0; i < p.events.length; i++) {
+        const e = p.events[i];
+        if (e.type === 'O') stack.push(e.frame); else stack.pop();
+        const next = p.events[i + 1]?.at ?? e.at;
+        if (stack.length && next > e.at) { const k = stack.join(','); time.set(k, (time.get(k) ?? 0) + next - e.at); }
+      }
+      let best = null, bt = 0;
+      for (const [k, t] of time) if (t > bt) { best = k; bt = t; }
+      if (!best) continue;
+      const fs = best.split(',').map((f) => frames[+f]?.name ?? '?').reverse().slice(0, 30);
+      lines.push(`  ${p.name} (${bt.toFixed(0)} ${p.unit ?? ''}):`, ...fs.map((f) => '    ' + f));
+    }
+    return lines.join('\n');
+  } catch (e) { return `(the stacks could not be read: ${e.message})`; }
+}
 async function timeoutRecordCore(w, job) {
   const now = Date.now(), dir = join(outDir, 'timeouts');
   mkdirSync(dir, { recursive: true });
@@ -272,8 +296,11 @@ async function timeoutRecordCore(w, job) {
       if (trace) {
         const nt = file + '.nettrace';
         const r = await run1(trace, ['collect', '-p', String(pid), '--providers', 'Microsoft-DotNETCore-SampleProfiler', '--duration', '00:00:00:03', '-o', nt], 90_000);
-        const c = existsSync(nt) ? await run1(trace, ['convert', nt, '--format', 'Speedscope', '-o', file + '.speedscope.json'], 90_000) : null;
-        out.push(`\nmanaged stacks: no dotnet-stack; dotnet-trace's sample profiler for 3 s: ${existsSync(nt) ? nt : 'none written: ' + r.err.trim()}${c ? (c.ok ? `, as speedscope: ${file}.speedscope.json` : `; convert failed: ${c.err.trim()}`) : ''}`);
+        // (dotnet-trace names the converted file <name>.speedscope.json itself)
+        const c = existsSync(nt) ? await run1(trace, ['convert', nt, '--format', 'Speedscope', '-o', file], 90_000) : null;
+        const ss = file + '.speedscope.json';
+        out.push(`\nmanaged stacks: no dotnet-stack; dotnet-trace's sample profiler for 3 s: ${existsSync(nt) ? nt : 'none written: ' + r.err.trim()}${c ? (c.ok ? `, as speedscope: ${ss}` : `; convert failed: ${c.err.trim()}`) : ''}`);
+        if (existsSync(ss)) out.push(stacksOf(ss));
       } else out.push('\nmanaged stacks: neither dotnet-stack nor dotnet-trace on this host');
     }
   } catch (e) { out.push(`(the record failed: ${e.message})`); }
