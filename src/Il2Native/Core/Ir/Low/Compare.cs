@@ -210,11 +210,30 @@ public sealed class LowTrial : IEquatable<LowTrial>
     internal readonly List<(Opc Op, LOp L, VK Kind, long I, long D, byte Sub, int Pos, int Scope, object? X, object[] A)> Nodes = [];
     internal readonly List<VK> Vars = [];
     long _hash;
+    /// <summary>The hash of everything Equals compares, each part as Equals compares it (a symbol as SameSymbol: an int array by its
+    /// content, else its own hash; an operand's place by value, an outside node or block by identity), so equal trials hash alike. It
+    /// hashed the operations, kinds and ints only, and the destroy switch's cases, which differ mostly in the functions they call and the
+    /// offsets they read, met in a handful of buckets: each new case was compared with most of those before it.</summary>
     internal void Seal()
     {
-        long h = Nodes.Count;
-        foreach (var n in Nodes) h = h * 31 + (int)n.Op * 7 + (int)n.L * 13 + n.I;
-        _hash = h;
+        var h = new HashCode();
+        h.Add(Nodes.Count);
+        foreach (var k in Vars) h.Add((int)k);
+        foreach (var n in Nodes)
+        {
+            h.Add((int)n.Op); h.Add((int)n.L); h.Add((int)n.Kind); h.Add(n.I); h.Add(n.D); h.Add(n.Sub); h.Add(n.Pos); h.Add(n.Scope);
+            h.Add(SymbolHash(n.X));
+            h.Add(n.A.Length);
+            foreach (var a in n.A) h.Add(a is int ai ? ai : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(a));
+        }
+        _hash = h.ToHashCode();
+    }
+
+    static int SymbolHash(object? x)
+    {
+        if (x == null) return 0;
+        if (x is int[] xa) { var h = new HashCode(); foreach (int v in xa) h.Add(v); return h.ToHashCode(); }
+        return x.GetHashCode();
     }
     public bool Equals(LowTrial? o)
     {
