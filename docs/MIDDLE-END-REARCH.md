@@ -124,6 +124,18 @@ thunks); the rest are stamps.
 - The scan declares the memory plan's group and arena run time only once the solve knows a group exists (a second,
   bounded declaration step after the solve: no re-scan). This also removes most of the 3.9% size growth.
 
+> **Built (ME-R3.9): withdrawn after the solve, not declared after it.** The scan still declares the group run time from
+> `GroupCapable` types (the solve must see its bodies when it does pick groups, and the engine is not resumed). Once the
+> solve has decided, a program it gave no group withdraws the key (`IlCompiler.WithdrawPlanKeys`, `Result.Withdraw`):
+> the key and what only it reaches are not live, so they get no slot and no job. The facts and the solve stay as they
+> were. Measured: about 150 run-time functions fewer lowered in each program without groups, but only 26 KB fewer bytes
+> over the quick set (55,856,365 -> 55,830,230), because the back end already dropped those functions. The size this
+> item expected is not there. With the key not declared at all (a measurement, not a build), the 79 quick-set programs
+> without groups shrink 3.2% (8,801,852 -> 8,518,943). That gain comes from the run time's bodies weakening the
+> program's facts (for example a statistics static only the arena code writes keeps `Rt.MsMergeReport` live), and only a
+> scan without them gets it back. The other 78 programs have groups and need the run time. Their 2.1 MB gap to the old
+> pipeline (old 53,789,929 in all) is not the group run time.
+
 ### 3.4 About ten walks per body
 
 - The plan's single-purpose walks and the per-function low passes are fused into a fixed sequence of combined passes

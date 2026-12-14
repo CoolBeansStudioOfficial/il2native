@@ -617,12 +617,12 @@ public sealed class Engine
     /// too): what the fixed point needs. A node marked earlier that no node depends on any more (an import that, under
     /// weaker facts, folded a call to its callee's constant return) is not in it; its contributions stay in the cells, which
     /// only makes the facts weaker, so the result is still sound.</summary>
-    internal HashSet<int> Live()
+    internal HashSet<int> Live(HashSet<int>? withdrawn = null)
     {
         var live = new HashSet<int>();
         var work = new Stack<int>();
         var waiting = new Dictionary<int, List<int>>();
-        void Reach(int i) { if (i >= 0 && live.Add(i)) { work.Push(i); if (waiting.Remove(i, out var w)) foreach (var x in w) Reach(x); } }
+        void Reach(int i) { if (i >= 0 && (withdrawn == null || !withdrawn.Contains(i)) && live.Add(i)) { work.Push(i); if (waiting.Remove(i, out var w)) foreach (var x in w) Reach(x); } }
         foreach (var (r, _) in _roots) Reach(IdOf(r));
         while (work.Count > 0)
         {
@@ -644,11 +644,11 @@ public sealed class Engine
     /// once its condition is live too), each with its reason.</summary>
     internal IEnumerable<(int From, int To, string Reason)> LiveEdges(HashSet<int> live)
     {
-        foreach (var (r, why) in _roots) yield return (-1, IdOf(r), why);
+        foreach (var (r, why) in _roots) if (live.Contains(IdOf(r))) yield return (-1, IdOf(r), why);
         for (int i = 0; i < _nodes.Count; i++)
             if (live.Contains(i) && _lastDeps.TryGetValue(i, out var deps))
                 foreach (var (t, c, why) in deps)
-                    if (c == null || live.Contains(IdOf(c))) yield return (i, IdOf(t), why);
+                    if ((c == null || live.Contains(IdOf(c))) && live.Contains(IdOf(t))) yield return (i, IdOf(t), why);
     }
 
     /// <summary>The graph as the fixed point leaves it: the roots' edges, then each node's last dependencies in id order (a

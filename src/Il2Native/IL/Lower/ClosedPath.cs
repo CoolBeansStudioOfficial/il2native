@@ -72,6 +72,8 @@ public sealed partial class IlCompiler
             var listed = new List<string>();
             // (the helper families the solve picked are the scan's to have declared (PlanKeys): one it did not mark is its gap)
             foreach (var k in c.PlanKeys()) if (!r.IsMarked(k)) listed.Add($"PlanKey\tTrue\tthe memory plan\t\t{k}");
+            // (the group run time, which the scan declared before the solve, withdrawn when the solve gave the program no group)
+            c.WithdrawPlanKeys(r);
             // (lowering's state the scan decides that no node stands for: the fat signatures, Dependencies.cs NoteFatSignatures)
             c.NoteFatSignatures(r);
 

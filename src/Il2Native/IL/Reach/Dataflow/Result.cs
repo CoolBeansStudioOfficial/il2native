@@ -26,17 +26,29 @@ public sealed class Result : IFactView
         foreach (var n in _e.MarkedNodes) if (n is T t) yield return t;
     }
     HashSet<int>? _live;
-    /// <summary>The node is needed at the fixed point: the roots reach it through the nodes' last dependencies (Engine.Live).</summary>
-    public bool IsLive(DepNode n) { _live ??= _e.Live(); return _live.Contains(_e.IdOf(n)); }
+    HashSet<int>? _withdrawn;
+    /// <summary>The node is needed at the fixed point: the roots reach it through the nodes' last dependencies (Engine.Live), none
+    /// through a withdrawn node.</summary>
+    public bool IsLive(DepNode n) { _live ??= _e.Live(_withdrawn); return _live.Contains(_e.IdOf(n)); }
+    /// <summary>A marked node found not needed after the fixed point (a plan family the solve did not pick, which the scan declared
+    /// before the solve: IlCompiler.WithdrawPlanKeys): neither it nor what only it reaches is live from now on. The facts stay as the
+    /// fixed point left them (they hold for a program with more code in it).</summary>
+    public void Withdraw(DepNode n)
+    {
+        int id = _e.IdOf(n);
+        if (id < 0) return;
+        (_withdrawn ??= []).Add(id);
+        _live = null;
+    }
     /// <summary>The live nodes, in id order.</summary>
-    public IEnumerable<DepNode> LiveNodes { get { _live ??= _e.Live(); var nodes = _e.MarkedNodes; for (int i = 0; i < nodes.Count; i++) if (_live.Contains(i)) yield return nodes[i]; } }
+    public IEnumerable<DepNode> LiveNodes { get { _live ??= _e.Live(_withdrawn); var nodes = _e.MarkedNodes; for (int i = 0; i < nodes.Count; i++) if (_live.Contains(i)) yield return nodes[i]; } }
 
     /// <summary>The live edges: the roots' (From null), then each live node's last dependencies whose condition is live.</summary>
     public IEnumerable<(DepNode? From, DepNode To, string Reason)> LiveEdges
     {
         get
         {
-            _live ??= _e.Live();
+            _live ??= _e.Live(_withdrawn);
             var nodes = _e.MarkedNodes;
             foreach (var (f, t, why) in _e.LiveEdges(_live)) if (t >= 0) yield return (f < 0 ? null : nodes[f], nodes[t], why);
         }

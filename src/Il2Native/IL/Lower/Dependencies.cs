@@ -419,6 +419,17 @@ public sealed partial class IlCompiler
     }
     internal const string PlanParts = "plan: parts";
 
+    /// <summary>The group and arena run time declared after the solve (ME-R3.9, docs/MIDDLE-END-REARCH.md 3.3): the scan marks it from the
+    /// types a cycle group can hold (GroupCapable, a superset it knows without the solve), so that the solve covers the run time's bodies
+    /// when it picks groups; once the solve has decided, a program it gave no group withdraws the key (Result.Withdraw), and with it what
+    /// only the group run time reaches: those methods get no function and no job, and lowering asks for none of them (every ask is under
+    /// Groups.Any: Groups.cs, Threads.cs, FunctionLowering's stores). A step bounded by that one key, with no re-scan: the facts and the
+    /// solve stay as they were (they hold for the program with the run time in it).</summary>
+    internal void WithdrawPlanKeys(Result r)
+    {
+        if (!Groups.Any) r.Withdraw(new KeyNode(PlanGroups));
+    }
+
     /// <summary>Objects of the type can be in a cycle group: a member type of the groups (Memory/Groups.cs GroupFactsAdapter.IsMemberType)
     /// with a counted slot of its own (a class's counted field, its own or a base's; a vector's counted elements; a counted struct's box). A
     /// type without one has no edge out and is on no cycle. A superset of the solve's cycle types (Groups.Any), which the scan evaluates
