@@ -38,16 +38,33 @@ public sealed partial class IlCompiler
         var hotAt = StaticAddress(hotField);
         var allocatedAt = StaticAddress(allocatedField);
         var hotBytesAt = StaticAddress(hotBytesField);
-        foreach (var f in Module.Functions.ToList())
+        // (the calls found in each body on every core, read only; then, in the functions' and the bodies' order, each size's class
+        // function made at its first call and the calls rewritten: the functions made here come after the list and are not looked in)
+        var fns = Module.Functions.ToList();
+        var skip = new HashSet<LowFunction>(_allocClass.Values);
+        var found = new List<Node>?[fns.Count];
+        Work.Each(fns.Count, i =>
         {
-            if (f.IsImport || f == alloc || f == target || _allocClass.ContainsValue(f)) continue;
-            if (f.Body == null) continue;
+            var f = fns[i];
+            if (f.IsImport || f == alloc || f == target || skip.Contains(f)) return;
+            if (f.Body == null) return;
+            List<Node>? l = null;
             foreach (var n in f.Body.Nodes())
             {
                 if (n.Op != Opc.Call || !ReferenceEquals(n.X, target) || n.A.Length < 2) continue;
                 if (n.A[1].Op != Opc.Const || n.A[1].X is not TypeIdRef || n.A[0].Op != Opc.Const || n.A[0].X != null) continue;
                 int size = (int)n.A[0].I;
                 if (size <= 0 || ((size + 3) & ~3) > AllocClassMax) continue;
+                (l ??= []).Add(n);
+            }
+            found[i] = l;
+        });
+        foreach (var l in found)
+        {
+            if (l == null) continue;
+            foreach (var n in l)
+            {
+                int size = (int)n.A[0].I;
                 if (!_allocClass.TryGetValue(size, out var fn)) fn = _allocClass[size] = AllocClassFunction(size, target, hotAt, allocatedAt, hotBytesAt);
                 n.X = fn;
             }

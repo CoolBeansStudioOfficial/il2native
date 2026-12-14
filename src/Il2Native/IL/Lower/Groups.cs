@@ -743,13 +743,22 @@ public sealed partial class IlCompiler
         _plainAlloc = plain;
         var arena = ArenaRt("AllocObjectArena");
         var g = Groups;
-        foreach (var f in Module.Functions)
+        // (the calls found in each body on every core, read only; then rewritten here, in the functions' order)
+        var fns = Module.Functions;
+        int typeCount = _types.Count;
+        var found = new List<Node>?[fns.Count];
+        Work.Each(fns.Count, i =>
         {
-            if (f.IsImport || f == alloc || f == plain || f.Body == null) continue;
+            var f = fns[i];
+            if (f.IsImport || f == alloc || f == plain || f.Body == null) return;
+            List<Node>? l = null;
             foreach (var n in f.Body.Nodes())
-                if (n.Op == Opc.Call && ReferenceEquals(n.X, alloc) && n.A.Length >= 2 && n.A[1].Op == Opc.Const && n.A[1].X is TypeIdRef t && t.Id < _types.Count)
-                    n.X = g.SccOf(_types[t.Id]) != 0 ? arena : plain;
-        }
+                if (n.Op == Opc.Call && ReferenceEquals(n.X, alloc) && n.A.Length >= 2 && n.A[1].Op == Opc.Const && n.A[1].X is TypeIdRef t && t.Id < typeCount)
+                    (l ??= []).Add(n);
+            found[i] = l;
+        });
+        foreach (var l in found)
+            if (l != null) foreach (var n in l) n.X = g.SccOf(_types[((TypeIdRef)n.A[1].X!).Id]) != 0 ? arena : plain;
     }
 
     readonly Dictionary<MethodDesc, LowFunction> _countInner = new();

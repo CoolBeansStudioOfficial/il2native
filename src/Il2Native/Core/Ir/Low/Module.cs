@@ -318,7 +318,12 @@ public sealed class LowModule
 
     /// <summary>A function's local scopes made the module's (one thread, the functions in list order, so the numbers do not
     /// depend on which worker ran first), and its nodes renumbered.</summary>
-    public void ResolveScopes(Body body, ScopeLog log)
+    public void ResolveScopes(Body body, ScopeLog log) => ResolveScopes([body], log);
+
+    /// <summary>The local scopes of one log made the module's, in the order they were made (the order one thread making them in
+    /// the module's table would have numbered them), and the nodes of the bodies that hold them renumbered (a recursion's
+    /// functions, made under one log: Inliner.ByLevels).</summary>
+    public void ResolveScopes(IReadOnlyList<Body> bodies, ScopeLog log)
     {
         var map = new int[log.Made.Count];
         for (int i = 0; i < map.Length; i++)
@@ -326,13 +331,22 @@ public sealed class LowModule
             var (parent, fn, pos) = log.Made[i];
             map[i] = InlineScope(parent < 0 ? map[-parent - 1] : parent, fn, pos);
         }
-        foreach (var b in body.Blocks)
+        foreach (var body in bodies)
         {
-            foreach (var n in b.Phis) if (n.Scope < 0) n.Scope = map[-n.Scope - 1];
-            foreach (var n in b.Code) if (n.Scope < 0) n.Scope = map[-n.Scope - 1];
+            foreach (var b in body.Blocks)
+            {
+                foreach (var n in b.Phis) if (n.Scope < 0) n.Scope = map[-n.Scope - 1];
+                foreach (var n in b.Code) if (n.Scope < 0) n.Scope = map[-n.Scope - 1];
+            }
+            foreach (var a in body.Args) if (a.Scope < 0) a.Scope = map[-a.Scope - 1];
         }
-        foreach (var a in body.Args) if (a.Scope < 0) a.Scope = map[-a.Scope - 1];
     }
+
+    /// <summary>An inline scope's entry (Node.Scope): the module's, or a negative one this thread's pass made (WithLocalScopes),
+    /// whose parent may be negative too. The two name the inlined function by the same key (its frame name, or its name, and
+    /// whether it is the program's code: InlineScope), the module's entry by its holder.</summary>
+    public (int parent, LowFunction fn, int pos) ScopeEntry(int id) =>
+        id >= 0 ? InlineScopes[id] : (t_scopes ?? throw new InvalidOperationException($"inline scope {id}: a local scope read outside its pass")).Made[-id - 1];
 
     /// <summary>The module's number for each internal type id.</summary>
     public Func<int, int>? TypeIdMap;

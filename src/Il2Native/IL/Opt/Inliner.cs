@@ -318,24 +318,32 @@ public static class Inliner
     }
 
     /// <summary>A pass that reads its callees' bodies as it leaves them (this round's rewrite, FrameSlots), by the schedule of
-    /// Graph.Levels: the units of a level on every core, each function's new inline scopes kept apart and made the module's
-    /// in list order after the level (LowModule.ResolveScopes); a unit of several functions (a recursion) after them, one
-    /// function after the other in list order, on this thread. job(i) returns whether function i changed.</summary>
+    /// Graph.Levels: the units of a level on every core, a unit of several functions (a recursion) one function after the other
+    /// in list order on one worker (its functions read each other's bodies as they are left), each unit's new inline scopes kept
+    /// apart (one log for a unit: its functions read each other's local scopes, LowModule.ScopeEntry) and made the module's after
+    /// the level, the single functions' in list order, then the recursions' in list order: the order one thread running the single
+    /// functions, then each recursion, made them in (LowModule.ResolveScopes). Two units of a level never read each other's bodies
+    /// (neither depends on the other). A level of one unit runs on this thread. job(i) returns whether function i changed.</summary>
     public static bool[] ByLevels(LowModule m, int count, Func<int, LowFunction> fn, List<List<int[]>> levels, Func<int, bool> job)
     {
         var did = new bool[count];
-        var logs = new LowModule.ScopeLog?[count];
-        var singles = new List<int>();
+        var logs = new List<LowModule.ScopeLog?>();
+        var bodies = new List<Body>();
         foreach (var level in levels)
         {
-            singles.Clear();
-            foreach (var u in level) if (u.Length == 1) singles.Add(u[0]);
-            if (singles.Count > 1) Work.Each(singles.Count, k => { int i = singles[k]; logs[i] = LowModule.WithLocalScopes(() => did[i] = job(i)); }, 1);
-            else foreach (int i in singles) did[i] = job(i);
-            foreach (int i in singles)
-                if (logs[i] is { } log) { m.ResolveScopes(fn(i).Body!, log); logs[i] = null; }
-            foreach (var u in level)
-                if (u.Length > 1) foreach (int i in u) did[i] = job(i);
+            if (level.Count == 1) { foreach (int i in level[0]) did[i] = job(i); continue; }
+            logs.Clear();
+            for (int k = 0; k < level.Count; k++) logs.Add(null);
+            Work.Each(level.Count, k => logs[k] = LowModule.WithLocalScopes(() => { foreach (int i in level[k]) did[i] = job(i); }), 1);
+            for (int pass = 0; pass < 2; pass++)
+                for (int k = 0; k < level.Count; k++)
+                {
+                    var u = level[k];
+                    if ((u.Length > 1) != (pass == 1) || logs[k] is not { } log) continue;
+                    bodies.Clear();
+                    foreach (int i in u) bodies.Add(fn(i).Body!);
+                    m.ResolveScopes(bodies, log);
+                }
         }
         return did;
     }
@@ -440,7 +448,7 @@ public static class Inliner
         {
             if (own == 0) return scope;
             if ((inner ??= []).TryGetValue(own, out int s)) return s;
-            var (parent, fn, at) = m.InlineScopes[own];
+            var (parent, fn, at) = m.ScopeEntry(own);
             return inner[own] = m.InlineScope(Scoped(parent), fn, at);
         }
         var written = Written(gb);
