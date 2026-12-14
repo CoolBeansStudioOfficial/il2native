@@ -389,11 +389,15 @@ public sealed class LowModule
     public void FinishBodies()
     {
         // (a function made and never given code is empty: it returns at once, as a body with no operations does)
+        // (the code closed here in the functions' order, on this thread: it makes nodes, whose hashes follow this thread's sequence; then
+        // the unreachable blocks pruned, each body alone on the pool (a prune makes no node and touches only its own body))
+        var made = new List<Body>();
         foreach (var f in Functions)
         {
             if (f.Builder == null && f.Body == null && !f.IsImport && f.ForwardTo == null) new LowBuilder(f);
-            f.Builder?.Finish();
+            if (f.Builder is { } b && b.FinishCode()) made.Add(b.Body);
         }
+        Work.Each(made.Count, i => LowBuilder.Prune(made[i]));
     }
 
     /// <summary>Checks every body against the low stage's rules (Low/Verifier.cs); the problems are the build's errors.</summary>
