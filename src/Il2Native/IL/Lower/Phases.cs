@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.ExceptionServices;
@@ -165,34 +166,35 @@ public sealed partial class IlCompiler : IReachHost
             Inline.PreinitedType = t => Preinit(t) != null;
             try
             {
-                // (the step taken before the plan when it is the one the planned body would take: the spliced body is then planned once,
-                // not planned, stripped at the splice and planned again: Inline.StepBeforePlan)
-                if (Inline.StepBeforePlan(ctx, CalleeForInline, out var state) is { } site0)
+                InlineSite? pre; object? state;
+                using (WalkProbe.Enter("job.prestep")) pre = Inline.StepBeforePlan(ctx, CalleeForInline, out state);
+                if (pre != null)
                 {
                     body.Edited();
-                    Inline.CanonClock.Start();
-                    plan = Plan.Build(ctx);
-                    Inline.CanonClock.Stop();
+                    using (WalkProbe.Enter("build:once")) plan = Plan.Build(ctx);
                     plan.Entry = entry;
                     Inline.Adopt(plan, state!);
-                    if (Pipeline.Verify) Verify.Check(ctx, plan);
                 }
-                else { plan = Plan.Build(ctx); plan.Entry = entry; }
-                for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
+                else { using (WalkProbe.Enter("build:job")) plan = Plan.Build(ctx); plan.Entry = entry; }
+                for (int step = 0; ; step++)
                 {
+                    InlineSite? site0;
+                    using (WalkProbe.Enter("job.inlinestep")) site0 = Inline.Step(ctx, plan, CalleeForInline);
+                    if (site0 is not { } site) break;
                     body.Edited();
-                    Canon.Run(ctx, plan, site);
-                    if (Pipeline.Verify) Verify.Check(ctx, plan);
+                    using (WalkProbe.Enter("build:canon")) Canon.Run(ctx, plan, site);
+                    if (Pipeline.Verify) using (WalkProbe.Enter("job.verify")) Verify.Check(ctx, plan);
                 }
             }
             finally { Inline.PreinitedType = null; body.Edited(); }
             // (what inlining left: a local whose address now only goes into its own loads and stores, out of the frame: Ir/SlotPromotion.cs)
             // (Body.Version bumped after each pass whatever it reports: a planned body is never its solve's again, Plan.Build)
-            int promoted = Il2Native.IL.Ir.SlotPromotion.Run(body);
+            int promoted; using (WalkProbe.Enter("job.slotpromotion")) promoted = Il2Native.IL.Ir.SlotPromotion.Run(body);
             body.Edited();
-            if (promoted > 0) Canon.Replan(ctx, plan);
+            if (promoted > 0) using (WalkProbe.Enter("build:replan-promote")) Canon.Replan(ctx, plan);
             // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
-            if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
+            int rl; using (WalkProbe.Enter("job.redundantloads")) rl = RedundantLoads.Run(ctx, plan);
+            if (rl > 0) using (WalkProbe.Enter("build:replan-loads")) Canon.Replan(ctx, plan);
             body.Edited();
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them. In a job at the join, in
             // the job's order: a job reads the facts merged before the jobs (LowerJobs), where a callee that is a job of its own is merged already)
@@ -200,8 +202,8 @@ public sealed partial class IlCompiler : IReachHost
                 if (Solution.Summary(c) is { } s)
                     Later(() => { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); });
         }
-        else { plan = Plan.Build(ctx); plan.Entry = entry; }
-        if (Pipeline.Verify) Verify.Check(ctx, plan);
+        else { using (WalkProbe.Enter("build:job")) plan = Plan.Build(ctx); plan.Entry = entry; }
+        if (Pipeline.Verify) using (WalkProbe.Enter("job.verify")) Verify.Check(ctx, plan);
         return plan;
     }
 
@@ -226,7 +228,7 @@ public sealed partial class IlCompiler : IReachHost
         if (u.Flat == null || u.Error != null) return null;
         var body = u.Flat.Thaw(held: false);
         var ctx = new PlanContext(callee, body, Solution, variant) { FinalRound = FinalRound };
-        return (body, Plan.Build(ctx));
+        using (WalkProbe.Enter("build:callee")) return (body, Plan.Build(ctx));
     }
 
     /// <summary>The [UnmanagedCallersOnly(EntryPoint = ...)] methods of the module, with their export names.</summary>

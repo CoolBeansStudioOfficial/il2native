@@ -284,6 +284,7 @@ public sealed class FBody : IIrVars
     // ---- the body's lists
 
     public FList<FBlock> Blocks => new(this, _blockList, true);
+    internal bool IsBlockList(int seg) => seg == _blockList;
     public FList<FRegion> Regions => new(this, _regionList, false);
     public FList<FNode> Args => new(this, _argList, false);
     public FRegion Root { get => FRegion.Make(this, _root); set { Value(); _root = value.IsNull ? -1 : value.Ix; } }
@@ -921,8 +922,8 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
     public T[] ToArray() { var r = new T[Count]; for (int i = 0; i < r.Length; i++) r[i] = this[i]; return r; }
     public List<T> GetRange(int at, int count) { var r = new List<T>(count); for (int i = 0; i < count; i++) r.Add(this[at + i]); return r; }
 
-    public Enumerator GetEnumerator() => new(this);
-    IEnumerator<T> IEnumerable<T>.GetEnumerator() { for (int i = 0; i < Count; i++) yield return this[i]; }
+    public Enumerator GetEnumerator() { if (WalkProbe.On && _shape && _body.IsBlockList(_seg)) WalkProbe.Walk(_body.NodeCount); return new(this); }
+    IEnumerator<T> IEnumerable<T>.GetEnumerator() { if (WalkProbe.On && _shape && _body.IsBlockList(_seg)) WalkProbe.Walk(_body.NodeCount); for (int i = 0; i < Count; i++) yield return this[i]; }
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ((IEnumerable<T>)this).GetEnumerator();
 
     /// <summary>Walks the list as it is at each step (as List's index loop: an element added during the walk is reached).</summary>

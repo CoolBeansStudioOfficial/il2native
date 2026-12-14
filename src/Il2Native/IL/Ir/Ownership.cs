@@ -203,11 +203,11 @@ public static class Ownership
     /// values, the bases and the naive liveness.</summary>
     public static Info Analyze(FBody body)
     {
-        SplitEdges(body);
+        using (WalkProbe.Enter("own.splitedges")) SplitEdges(body);
         var info = new Info();
-        foreach (var b in body.Blocks) { foreach (var n in b.Phis) if (IsRef(n)) info.RefValues.Add(n); foreach (var n in b.Code) if (IsRef(n)) info.RefValues.Add(n); }
-        FindBases(body, info);
-        Liveness(body, info);
+        using (WalkProbe.Enter("own.refvalues")) foreach (var b in body.Blocks) { foreach (var n in b.Phis) if (IsRef(n)) info.RefValues.Add(n); foreach (var n in b.Code) if (IsRef(n)) info.RefValues.Add(n); }
+        using (WalkProbe.Enter("own.findbases")) FindBases(body, info);
+        using (WalkProbe.Enter("own.liveness")) Liveness(body, info);
         return info;
     }
 

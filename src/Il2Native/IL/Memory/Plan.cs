@@ -61,12 +61,13 @@ public static class Plan
     /// Signatures.ChooseVariant, Stores, Loads, Counts, Accesses, Allocs, Categories).</summary>
     public static MethodPlan Build(PlanContext ctx)
     {
-        Strip(ctx.Body);
+        using var _probe = WalkProbe.Enter("plan.build");
+        using (WalkProbe.Enter("plan.strip")) Strip(ctx.Body);
         long t0 = s_slow > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var plan = new Planner(ctx).Run();
         if (ctx.OwnOnly) { ctx.Body.Edited(); System.Threading.Interlocked.Increment(ref Plans); return plan; }
         // (the counts of values that can only be immortal instances: Memory/ImmortalInstances.cs)
-        ImmortalInstances.ElideCounts(ctx, plan);
+        using (WalkProbe.Enter("plan.immortal")) ImmortalInstances.ElideCounts(ctx, plan);
         // (a planned body is changed: its count nodes, its moves. Body.Version, unconditionally)
         ctx.Body.Edited();
         if (s_slow > 0 && System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds is var ms && ms >= s_slow)
@@ -793,29 +794,34 @@ public static class Plan
         public MethodPlan Run()
         {
             // (moves: a take's window made first, so every analysis below sees the moved store, Moves.cs)
-            Moves.Prepare(_ctx);
-            _init = InitStores.Find(_ctx);
-            InsertReloads();
-            var info = Ownership.Analyze(_body);
-            var borrows = Borrows.Analyze(_ctx, info);
+            using (WalkProbe.Enter("plan.moves.prepare")) Moves.Prepare(_ctx);
+            using (WalkProbe.Enter("plan.initstores")) _init = InitStores.Find(_ctx);
+            using (WalkProbe.Enter("plan.reloads")) InsertReloads();
+            Ownership.Info info;
+            using (WalkProbe.Enter("plan.ownership")) info = Ownership.Analyze(_body);
+            BorrowFacts borrows;
+            using (WalkProbe.Enter("plan.borrows")) borrows = Borrows.Analyze(_ctx, info);
+            using (WalkProbe.Enter("plan.keepers"))
+            {
             _conv = ConventionOf(_ctx.Solution, _ctx.Method, _ctx.Entry);
             _keeper = KeeperCalls(_ctx.Method.Context);
             _mayKeep = _keeper != null && MayKeep(_ctx.Solution, _ctx.Method, _ctx.Entry);
             _outKeeps = _keeper != null ? OutKeeps(_ctx.Solution, _ctx.Method) : [];
-            foreach (var b in _body.Blocks) { foreach (var n in b.Phis) _byId[n.Id] = n; foreach (var n in b.Code) _byId[n.Id] = n; }
-            Kinds(info, borrows);
-            SlotTakes();
-            Variants(info);
-            Validate();
-            ArmCounts();
+            }
+            using (WalkProbe.Enter("plan.byid")) foreach (var b in _body.Blocks) { foreach (var n in b.Phis) _byId[n.Id] = n; foreach (var n in b.Code) _byId[n.Id] = n; }
+            using (WalkProbe.Enter("plan.kinds")) Kinds(info, borrows);
+            using (WalkProbe.Enter("plan.slottakes")) SlotTakes();
+            using (WalkProbe.Enter("plan.variants")) Variants(info);
+            using (WalkProbe.Enter("plan.validate")) Validate();
+            using (WalkProbe.Enter("plan.armcounts")) ArmCounts();
             if (_ctx.OwnOnly) return OwnResult();
-            InsertTakes();
-            FindBases();
-            Liveness();
-            foreach (var b in _body.Blocks) Insert(b);
-            TakeWindows();
-            EntryRetains();
-            return Result();
+            using (WalkProbe.Enter("plan.inserttakes")) InsertTakes();
+            using (WalkProbe.Enter("plan.findbases")) FindBases();
+            using (WalkProbe.Enter("plan.liveness")) Liveness();
+            using (WalkProbe.Enter("plan.insert")) foreach (var b in _body.Blocks) Insert(b);
+            using (WalkProbe.Enter("plan.takewindows")) TakeWindows();
+            using (WalkProbe.Enter("plan.entryretains")) EntryRetains();
+            using (WalkProbe.Enter("plan.result")) return Result();
         }
 
         OwnKind KindOf(FNode n) => _kind.TryGetValue(n, out var k) ? k : IsTrivial(n) ? OwnKind.Trivial : OwnKind.Owned;
@@ -1888,7 +1894,7 @@ public static class Plan
                 foreach (var n in b.Code) if (IsRef(n) && KindOf(n) != OwnKind.Guaranteed) counted.Add(n);
             }
             var plan = new MethodPlan(_body, counted, _phiMoves, _bases) { Entry = _ctx.Entry };
-            DeadVars(plan.DeadVars);
+            using (WalkProbe.Enter("plan.deadvars")) DeadVars(plan.DeadVars);
             foreach (var (n, k) in _kind)
                 plan.Own[n] = k switch { OwnKind.Guaranteed => OwnFact.Borrowed(_path[n]), OwnKind.Trivial => OwnFact.Trivial, _ => OwnFact.Owned };
             foreach (var (n, c) in _args) plan.Args[n] = c;
@@ -1899,7 +1905,7 @@ public static class Plan
             // (2.4's takes: the load keeps the slot's count, the overwrite releases nothing)
             foreach (var (l, s2) in _slotTakes) { plan.Loads[l] = LoadKind.Take; plan.Stores[s2] = StoreKind.InitAfterTake; }
             // (2.3's FrameOwned: an object nothing outside this frame can reach)
-            foreach (var n in FrameObjects.Find(_ctx)) plan.Allocs[n] = AllocKind.FrameOwned;
+            using (WalkProbe.Enter("plan.frameobjects")) foreach (var n in FrameObjects.Find(_ctx)) plan.Allocs[n] = AllocKind.FrameOwned;
             _body.SetSide(_keeps.Count > 0 ? new KnownKeeps(_keeps) : null);
             return plan;
         }
