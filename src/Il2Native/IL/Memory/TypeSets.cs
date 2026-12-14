@@ -375,7 +375,7 @@ public sealed partial class ProgramSolution
                 if (slotCalls != null) foreach (var (slot, recv, _) in su.SlotCalls) slotCalls.Add((slot, recv));
                 if (cctorRoot) foreach (var t in su.Initializes) if (t.GetStaticConstructor() is { } cc && roots.Contains(cc)) irCallees.Add(cc);
             }
-        if (slotCalls != null) foreach (var (slot, recv) in slotCalls) foreach (var c in Targets(slot, recv)) if (roots.Contains(c)) irCallees.Add(c);
+        if (slotCalls != null) { WarmTargets([.. slotCalls]); foreach (var (slot, recv) in slotCalls) foreach (var c in Targets(slot, recv)) if (roots.Contains(c)) irCallees.Add(c); }
         var ext = _externalParams = [.. externalRoots.Where(r => !irCallees.Contains(r))];
         long irMs = clock.ElapsedMilliseconds; Il2Native.IL.Ir.GcProbe.T("ts ir callees");
         foreach (var m in Methods.Items)
@@ -411,6 +411,16 @@ public sealed partial class ProgramSolution
                 }
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: delegates: {_dlgMethods.Count} types with creation sites ({_dlgMethods.Values.Sum(x => x.Count)} methods), {_dlgUnknown.Count} unknown types, dynamic {_dlgDynamic}" + (_dlgDynamic ? ": " + string.Join(", ", Methods.Items.Where(x => x.GetName() is "CreateDelegate" or "CreateDelegateInternal" or "GetDelegateForFunctionPointer" or "CreateObjectArrayDelegate" or "ObjectArrayDelegate").Take(6)) : ""));
         Il2Native.IL.Ir.GcProbe.T("ts scan bodies");
+        // (each body's state made on every core before the first evaluation (MethodState.Of reads the body and its summary alone), taken
+        // by its first evaluation)
+        {
+            var list = new List<(MethodDesc M, FBody B)>(bodies.Count);
+            foreach (var (bm, bb) in bodies) if (!_methodStates.ContainsKey(bm)) list.Add((bm, bb));
+            var made = new MethodState[list.Count];
+            Il2Native.IL.Ir.Work.Each(list.Count, k => made[k] = MethodState.Of(list[k].M, list[k].B, Summary(list[k].M)), per: 16);
+            _prebuilt.Clear();
+            for (int k = 0; k < list.Count; k++) _prebuilt[list[k].M] = made[k];
+        }
         var work = new Queue<MethodDesc>();
         var queued = new HashSet<MethodDesc>();
         void Enqueue(MethodDesc m) { if (bodies.ContainsKey(m) && queued.Add(m)) work.Enqueue(m); }
@@ -428,6 +438,7 @@ public sealed partial class ProgramSolution
             if (firstEval) firstTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; else laterTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
         Il2Native.IL.Ir.GcProbe.T("ts loop " + evaluations + " first " + firstTicks * 1000 / System.Diagnostics.Stopwatch.Frequency);
+        _prebuilt.Clear();
         foreach (var (m, ms) in _methodStates) _methodTypes[m] = new MethodTypes { Dense = ms.Dense, Types = RealAll(ms.Local), Has = ms.Has, Targets = ms.Targets };
         _methodStates.Clear();
         static long Ms(long t) => t * 1000 / System.Diagnostics.Stopwatch.Frequency;
@@ -1541,9 +1552,59 @@ public sealed partial class ProgramSolution
         public HashSet<MethodDesc>? Intrinsics;
         public MethodDesc Method = null!;
         public FBody Body = null!;
+
+        /// <summary>A method's state before its first evaluation: its reachable blocks, its reference values' slots and their users
+        /// (the body and its summary alone).</summary>
+        public static MethodState Of(MethodDesc m, FBody body, MethodSummary? su)
+        {
+            int count = body.ValueCount + 1;
+            var ms = new MethodState
+            {
+                Dense = new int[count], Summary = su, Method = m, Body = body, Intrinsics = su is { Intrinsics.Count: > 8 } isu ? [.. isu.Intrinsics] : null,
+            };
+            foreach (var bl in body.Blocks) foreach (var n in bl.Code) if (n.Op == Opc.LocA) ms.Taken.Add((int)n.I);
+            ms.Blocks = Reachable(body);
+            // the users of each reference value (only those change): its operands' users, and for a value stored into a
+            // variable that variable's loads; counted, then laid out by value (UserStart[id] .. UserStart[id + 1])
+            Dictionary<int, List<FNode>>? varLds = null;
+            var dense = ms.Dense;
+            int nRef = 0;
+            foreach (var bl in ms.Blocks)
+            {
+                foreach (var n in bl.Phis) if (n.Kind == VK.Ref) dense[n.Id] = ++nRef;
+                foreach (var n in bl.Code) if (n.Kind == VK.Ref) dense[n.Id] = ++nRef;
+            }
+            ms.Local = new IdSet?[nRef];
+            ms.Has = new bool[nRef];
+            ms.Leaf = new bool[nRef];   // leaf-top: one bit per value
+            var start = ms.UserStart = new int[nRef + 1];
+            // (a value of a block that cannot run never changes: its users are not kept)
+            void Count(FNode n)
+            {
+                foreach (var x in n.A) if (x.Kind == VK.Ref && dense[x.Id] > 0) start[dense[x.Id]]++;
+                if (n.Op == Opc.VarSt && n.ArgCount > 0 && n.A[0].Kind == VK.Ref) { if (!ms.SlotStores.TryGetValue((int)n.I, out var l)) ms.SlotStores[(int)n.I] = l = []; l.Add(n.A[0]); }
+                if (n.Op == Opc.VarLd) { varLds ??= new(); if (!varLds.TryGetValue((int)n.I, out var l)) varLds[(int)n.I] = l = []; l.Add(n); }
+            }
+            foreach (var bl in ms.Blocks) { foreach (var n in bl.Phis) Count(n); foreach (var n in bl.Code) Count(n); }
+            if (varLds != null)
+                foreach (var (slot, stores) in ms.SlotStores)
+                    if (varLds.TryGetValue(slot, out var lds))
+                        foreach (var v in stores) if (dense[v.Id] > 0) start[dense[v.Id]] += lds.Count;
+            for (int i = 1; i <= nRef; i++) start[i] += start[i - 1];
+            var users = ms.Users = new FNode[start[nRef]];
+            var fill = new int[nRef];
+            void Fill(FNode n) { foreach (var x in n.A) if (x.Kind == VK.Ref && dense[x.Id] is > 0 and var d) users[start[d - 1] + fill[d - 1]++] = n; }
+            foreach (var bl in ms.Blocks) { foreach (var n in bl.Phis) Fill(n); foreach (var n in bl.Code) Fill(n); }
+            if (varLds != null)
+                foreach (var (slot, stores) in ms.SlotStores)
+                    if (varLds.TryGetValue(slot, out var lds))
+                        foreach (var v in stores) if (dense[v.Id] is > 0 and var d) foreach (var ld in lds) users[start[d - 1] + fill[d - 1]++] = ld;
+            return ms;
+        }
     }
 
     readonly Dictionary<MethodDesc, MethodState> _methodStates = new();
+    readonly Dictionary<MethodDesc, MethodState> _prebuilt = new();
     // (an evaluation's scratch, kept between them: the flags are cleared as they are used)
     readonly Dictionary<int, IdSet?> _addrs = new();
     readonly Queue<FNode> _work = new();
@@ -1590,50 +1651,7 @@ public sealed partial class ProgramSolution
         long tq0 = System.Diagnostics.Stopwatch.GetTimestamp();
         int count = body.ValueCount + 1;
         _nIds += count;
-        if (first)
-        {
-            ms = _methodStates[m] = new MethodState
-            {
-                Dense = new int[count], Summary = Summary(m), Method = m, Body = body, Intrinsics = Summary(m) is { Intrinsics.Count: > 8 } isu ? [.. isu.Intrinsics] : null,
-            };
-            foreach (var bl in body.Blocks) foreach (var n in bl.Code) if (n.Op == Opc.LocA) ms.Taken.Add((int)n.I);
-            ms.Blocks = Reachable(body);
-            // the users of each reference value (only those change): its operands' users, and for a value stored into a
-            // variable that variable's loads; counted, then laid out by value (UserStart[id] .. UserStart[id + 1])
-            Dictionary<int, List<FNode>>? varLds = null;
-            var dense = ms.Dense;
-            int nRef = 0;
-            foreach (var bl in ms.Blocks)
-            {
-                foreach (var n in bl.Phis) if (n.Kind == VK.Ref) dense[n.Id] = ++nRef;
-                foreach (var n in bl.Code) if (n.Kind == VK.Ref) dense[n.Id] = ++nRef;
-            }
-            ms.Local = new IdSet?[nRef];
-            ms.Has = new bool[nRef];
-            ms.Leaf = new bool[nRef];   // leaf-top: one bit per value
-            var start = ms.UserStart = new int[nRef + 1];
-            // (a value of a block that cannot run never changes: its users are not kept)
-            void Count(FNode n)
-            {
-                foreach (var x in n.A) if (x.Kind == VK.Ref && dense[x.Id] > 0) start[dense[x.Id]]++;
-                if (n.Op == Opc.VarSt && n.ArgCount > 0 && n.A[0].Kind == VK.Ref) { if (!ms.SlotStores.TryGetValue((int)n.I, out var l)) ms.SlotStores[(int)n.I] = l = []; l.Add(n.A[0]); }
-                if (n.Op == Opc.VarLd) { varLds ??= new(); if (!varLds.TryGetValue((int)n.I, out var l)) varLds[(int)n.I] = l = []; l.Add(n); }
-            }
-            foreach (var bl in ms.Blocks) { foreach (var n in bl.Phis) Count(n); foreach (var n in bl.Code) Count(n); }
-            if (varLds != null)
-                foreach (var (slot, stores) in ms.SlotStores)
-                    if (varLds.TryGetValue(slot, out var lds))
-                        foreach (var v in stores) if (dense[v.Id] > 0) start[dense[v.Id]] += lds.Count;
-            for (int i = 1; i <= nRef; i++) start[i] += start[i - 1];
-            var users = ms.Users = new FNode[start[nRef]];
-            var fill = new int[nRef];
-            void Fill(FNode n) { foreach (var x in n.A) if (x.Kind == VK.Ref && dense[x.Id] is > 0 and var d) users[start[d - 1] + fill[d - 1]++] = n; }
-            foreach (var bl in ms.Blocks) { foreach (var n in bl.Phis) Fill(n); foreach (var n in bl.Code) Fill(n); }
-            if (varLds != null)
-                foreach (var (slot, stores) in ms.SlotStores)
-                    if (varLds.TryGetValue(slot, out var lds))
-                        foreach (var v in stores) if (dense[v.Id] is > 0 and var d) foreach (var ld in lds) users[start[d - 1] + fill[d - 1]++] = ld;
-        }
+        if (first) ms = _methodStates[m] = _prebuilt.Remove(m, out var pre) ? pre : MethodState.Of(m, body, Summary(m));
         _tBuild += System.Diagnostics.Stopwatch.GetTimestamp() - tq0;
         var local = ms!.Local;
         var has = ms.Has;

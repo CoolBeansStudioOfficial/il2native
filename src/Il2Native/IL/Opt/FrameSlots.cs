@@ -68,15 +68,79 @@ public static class FrameSlots
         long t1 = sw.ElapsedMilliseconds;
         var lv = Graph.Levels(fs.Count, i => deps[i]);
         long t2 = sw.ElapsedMilliseconds;
-        var did = Inliner.ByLevels(m, fs.Count, i => fs[i], lv, i =>
+        bool Job(LowFunction f)
         {
-            var f = fs[i];
             try { return Promote(m, f, mayThrow); }
             catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"frame slots of {f.Name}: {e.Message}", e); }
-        });
+        }
+        var did = Inliner.ByLevels(m, fs.Count, i => fs[i], lv, i => Job(fs[i]),
+            (u, done) => PromoteUnit(m, u, i => fs[i], Job, done));
         for (int i = 0; i < fs.Count; i++) if (did[i]) changed.Add(fs[i]);
-        if (Il2Native.IL.Lower.PhaseLog.On) Console.Error.WriteLine($"probe frame slots: {fs.Count} fns, prep {t1} levels {t2 - t1} bylevels {sw.ElapsedMilliseconds - t2} ms, {lv.Count} levels");
+        if (Il2Native.IL.Lower.PhaseLog.On) Console.Error.WriteLine($"probe frame slots: {fs.Count} fns, prep {t1} levels {t2 - t1} bylevels {sw.ElapsedMilliseconds - t2} ms, {lv.Count} levels, units framed {s_pFramed} again {s_pAgain} unit ms {s_pUnitMs}");
         return changed;
+    }
+
+    /// <summary>A recursion's functions (a unit of Graph.Levels, in list order) as one after the other leaves them, on every core.
+    /// A function reads only the bodies of the callees it inlines (Inliner.BodyOf): one after the other, a fellow before it in the list
+    /// as that one's pass left it, one after it as it was. So every function with a frame (the pass leaves the others alone) runs on the
+    /// pool reading its fellows as they were (copies made first); one that read a fellow before it runs again after, in list order on
+    /// this thread, from its body and slots as they were, reading the fellows before it as left and those after it as they were. One that
+    /// read none before it read what it reads one after the other: its result is that one's, and its inline scopes are made the module's
+    /// in list order with the runs again (LowModule.ResolveScopes), as one after the other made them.</summary>
+    static int s_pFramed, s_pAgain; static long s_pUnitMs;
+    static void PromoteUnit(LowModule m, int[] u, Func<int, LowFunction> fn, Func<LowFunction, bool> job, bool[] did)
+    {
+        var psw = System.Diagnostics.Stopwatch.StartNew();
+        try { PromoteUnit0(m, u, fn, job, did); } finally { s_pUnitMs += psw.ElapsedMilliseconds; }
+    }
+    static void PromoteUnit0(LowModule m, int[] u, Func<int, LowFunction> fn, Func<LowFunction, bool> job, bool[] did)
+    {
+        var fu = new LowFunction[u.Length];
+        var pos = new Dictionary<LowFunction, int>(u.Length);
+        var framed = new List<int>();
+        for (int k = 0; k < u.Length; k++)
+        {
+            fu[k] = fn(u[k]);
+            pos[fu[k]] = k;
+            if (!(fu[k].NoFramePromotion || fu[k].FrameSlots is not { Count: > 0 } || m.StackPointer == null)) framed.Add(k);
+        }
+        if (framed.Count < 2)
+        {
+            foreach (int i in u) did[i] = job(fn(i));
+            return;
+        }
+        // (the framed functions' bodies and slots as they were; the others' bodies this pass does not change)
+        var was = new Body?[u.Length];
+        var slots = new List<(int off, int size)>?[u.Length];
+        Work.Each(framed.Count, a => { int k = framed[a]; was[k] = Graph.CloneBody(fu[k].Body!, fu[k], out _, out _); }, 4);
+        foreach (int k in framed) slots[k] = fu[k].FrameSlots;
+        var again = new bool[u.Length];
+        var logs = new LowModule.ScopeLog?[u.Length];
+        Work.Each(framed.Count, a =>
+        {
+            int k = framed[a];
+            Inliner.t_view = g =>
+            {
+                if (!pos.TryGetValue(g, out int gk) || was[gk] is not { } wb) return null;
+                if (gk < k) again[k] = true;
+                return wb;
+            };
+            try { logs[k] = LowModule.WithLocalScopes(() => did[u[k]] = job(fu[k])); }
+            finally { Inliner.t_view = null; }
+        }, 1);
+        s_pFramed += framed.Count; foreach (bool ag in again) if (ag) s_pAgain++;
+        for (int k = 0; k < u.Length; k++)
+        {
+            if (was[k] == null) { did[u[k]] = false; continue; }
+            var f = fu[k];
+            if (!again[k]) { if (logs[k] is { } log) m.ResolveScopes(f.Body!, log); continue; }
+            f.Body = was[k];
+            f.FrameSlots = slots[k];
+            int at = k;
+            Inliner.t_view = g => pos.TryGetValue(g, out int gk) && gk > at ? was[gk] : null;
+            try { did[u[k]] = job(f); }
+            finally { Inliner.t_view = null; }
+        }
     }
 
     /// <summary>One function's frame: its callees given a frame address inlined (three rounds at most), then its slots
@@ -203,7 +267,7 @@ public static class FrameSlots
                         continue;
                     }
                     scan.Escaped.Add(k);
-                    if (n.Op == Opc.Call && n.X is LowFunction g && g != f && !g.IsImport && g.ForwardTo == null && g.Body != null && Inliner.Size(g.Body) <= MaxInlinedBody
+                    if (n.Op == Opc.Call && n.X is LowFunction g && g != f && !g.IsImport && g.ForwardTo == null && Inliner.BodyOf(g) is { } gbody && Inliner.Size(gbody) <= MaxInlinedBody
                         && (!mayThrow.Contains(g) && Inliner.Inlinable(g, mayThrow) || g.InlineHint && Inliner.InlinableHinted(g)) && sites.Add(n))
                         scan.InlineSites.Add((n, g));
                 }

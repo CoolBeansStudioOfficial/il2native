@@ -114,8 +114,9 @@ public static class Inliner
     /// atomics, no imports.</summary>
     public static bool Inlinable(LowFunction g, HashSet<LowFunction> mayThrow)
     {
-        if (g.IsImport || g.ForwardTo != null || g.Body == null || g.Body.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
-        foreach (var n in g.Body.Nodes())
+        var gb = BodyOf(g);
+        if (g.IsImport || g.ForwardTo != null || gb == null || gb.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
+        foreach (var n in gb.Nodes())
         {
             switch (n.Op)
             {
@@ -131,8 +132,9 @@ public static class Inliner
     /// frame, no atomics, not calling itself.</summary>
     public static bool InlinableHinted(LowFunction g)
     {
-        if (g.IsImport || g.ForwardTo != null || g.Body == null || g.Body.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
-        foreach (var n in g.Body.Nodes())
+        var gb = BodyOf(g);
+        if (g.IsImport || g.ForwardTo != null || gb == null || gb.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
+        foreach (var n in gb.Nodes())
         {
             if (n.Op == Opc.Call && n.X == g || n.Op == Opc.CatchVal) return false;
             if (StackPointer(n) || Atomic(n)) return false;
@@ -354,7 +356,12 @@ public static class Inliner
     /// Graph.Levels: the units of a level on every core, each function's new inline scopes kept apart and made the module's
     /// in list order after the level (LowModule.ResolveScopes); a unit of several functions (a recursion) after them, one
     /// function after the other in list order, on this thread. job(i) returns whether function i changed.</summary>
-    public static bool[] ByLevels(LowModule m, int count, Func<int, LowFunction> fn, List<List<int[]>> levels, Func<int, bool> job)
+    /// <summary>The body a callee is read as (inlined, measured): its own, or the one the pass running on this thread gives it (a
+    /// recursion's functions on the pool read their fellows' bodies as they were before it, FrameSlots.PromoteUnit).</summary>
+    internal static Body? BodyOf(LowFunction g) => t_view?.Invoke(g) ?? g.Body;
+    [ThreadStatic] internal static Func<LowFunction, Body?>? t_view;
+
+    public static bool[] ByLevels(LowModule m, int count, Func<int, LowFunction> fn, List<List<int[]>> levels, Func<int, bool> job, Action<int[], bool[]>? unit = null)
     {
         var did = new bool[count];
         var logs = new LowModule.ScopeLog?[count];
@@ -368,7 +375,7 @@ public static class Inliner
             foreach (int i in singles)
                 if (logs[i] is { } log) { m.ResolveScopes(fn(i).Body!, log); logs[i] = null; }
             foreach (var u in level)
-                if (u.Length > 1) foreach (int i in u) did[i] = job(i);
+                if (u.Length > 1) { if (unit != null) unit(u, did); else foreach (int i in u) did[i] = job(i); }
         }
         return did;
     }
@@ -457,7 +464,7 @@ public static class Inliner
     public static bool Expand(LowModule m, LowFunction f, Node call, LowFunction g, bool framed = false, Dictionary<Node, Node>? repl = null)
     {
         var body = f.Body!;
-        var gb = g.Body!;
+        var gb = BodyOf(g)!;
         var site = call.Block;
         // (an entry that is a loop's head: the copy's entry would need the call's block among its predecessors)
         if (gb.Blocks[0].Preds.Count > 0) return false;
@@ -651,7 +658,7 @@ public static class Inliner
     static bool ExpandFastPath(LowFunction f, Node call, LowFunction g, FastPath fp, Dictionary<Node, Node> repl)
     {
         var body = f.Body!;
-        var gb = g.Body!;
+        var gb = BodyOf(g)!;
         var site = call.Block;
         if (HandlerReadsAfter(body, site, site.Code.IndexOf(call))) return false;
         var unwritten = ReadUnwritten(gb);
