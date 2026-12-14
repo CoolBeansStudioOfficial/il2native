@@ -712,7 +712,7 @@ sealed class Analyzer
             if (rootNode is not { } rn || (ListSlotPath(g) || g.Loop || rn.Block.Region.Kind != RegionKind.Root || g.Members.Any(m => m.Op == Opc.Phi || m.Block.Region != rn.Block.Region)) && !Covers(LiveRange(rn, live), interval)) { Fail(g, Borrows.Stat.FlipRootDies, new BorrowEvidence(KeySet.Empty, true, false)); return; }
         }
         var members = g.Members.ToHashSet();
-        var alias = _pb.Aliases(keys);
+        AliasSet alias; using (WalkProbe.Enter("decide.aliases")) alias = _pb.Aliases(keys);
         int varSlot = g.Path.Root == RootKind.Var ? g.Path.Index : -1;
         bool planned; using (WalkProbe.Enter("borrows.hascounts")) planned = _planned ??= HasCounts(_body);
         // FilterMods: a filter (here or in any frame up the stack) runs before a handler that uses the group
@@ -750,7 +750,8 @@ sealed class Analyzer
             for (int i = Math.Max(r.From, 0); i <= r.To && i < b.Code.Count; i++)
             {
                 var n = b.Code[i];
-                if (Effect(g, n, members, alias, varSlot)) return;
+                bool _ef; using (WalkProbe.Enter("decide.effect")) _ef = Effect(g, n, members, alias, varSlot);
+                if (_ef) return;
                 if (!planned)
                 {
                     // the releases this node implies: its counted operands' last uses that do not move, an unused result
@@ -867,8 +868,9 @@ sealed class Analyzer
                 // release effects leave out its parameters, Solver.ReleasedTypes: it is this call's release)
                 for (int mk = 0; mk < n.ArgCount; mk++)
                     if ((n.Moves & (1u << mk)) != 0 && Counted(n.A[mk]) && !members.Contains(n.A[mk]) && ReleaseOf(g, alias, n.A[mk])) return true;
-                var (e, intrinsic) = CallEffect(n, members);
-                if (alias.Hits(e) && CallClears(g, n, alias, intrinsic)) { Borrows.Count(Borrows.Stat.PathAliasSaved); e = KeySet.Empty; }
+                KeySet e; bool intrinsic; using (WalkProbe.Enter("decide.calleffect")) (e, intrinsic) = CallEffect(n, members);
+                bool _cc = false; if (alias.Hits(e)) using (WalkProbe.Enter("decide.callclears")) _cc = CallClears(g, n, alias, intrinsic);
+                if (alias.Hits(e) && _cc) { Borrows.Count(Borrows.Stat.PathAliasSaved); e = KeySet.Empty; }
                 if (alias.Hits(e)) { if (Borrows.Trace) _cause = n.Op + " " + (n.X as MethodDesc)?.ToString() + (e.Wild && !intrinsic && ProgramBorrows.WildWhyOn && n.X is MethodDesc wm ? " [wild: " + _pb.WildWhyCall(n, _body.Method, wm) + "]" : "") + (!e.Wild && ProgramBorrows.WildWhyOn ? " [keys: " + HitKeys(e, alias) + "]" : ""); Fail(g, e.Wild ? (intrinsic ? Borrows.Stat.FlipIntrinsic : Borrows.Stat.FlipCallWild) : Borrows.Stat.FlipCallKey, new BorrowEvidence(e, false, false)); return true; }
                 break;
             }
@@ -877,7 +879,7 @@ sealed class Analyzer
                 break;
         }
         // a static constructor this node may start
-        var cc = _pb.CctorEffects(_body.Method, n);
+        KeySet cc; using (WalkProbe.Enter("decide.cctor")) cc = _pb.CctorEffects(_body.Method, n);
         if (!cc.IsEmpty && alias.Hits(cc)) { Fail(g, Borrows.Stat.FlipCctor, new BorrowEvidence(cc, false, false)); return true; }
         if (wild &&(alias.Any || varSlot >= 0)) { Fail(g, Borrows.Stat.FlipWildStore, new BorrowEvidence(KeySet.All, false, false)); return true; }
         // (a store through a ref a reinterpreting call made writes the location of the original ref too: Summary.Provenance)
@@ -892,7 +894,8 @@ sealed class Analyzer
         bool self = value is { } sv && members.Contains(sv) && StoresOwnSlot(n, sv, members);
         bool hit = k.Kind == KeyKind.Var ? k.Index == varSlot : alias.Hits(k);
         // (another object's slot of the same key: the suffix test of the container's path against the borrow's)
-        if (hit && !self && k.Kind != KeyKind.Var && container is { } cn && StoreClears(g, cn, k)) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
+        bool _sc = false; if (hit && !self && k.Kind != KeyKind.Var && container is { } cn0) using (WalkProbe.Enter("decide.storeclears")) _sc = StoreClears(g, cn0, k);
+        if (hit && !self && k.Kind != KeyKind.Var && container is { } cn && _sc) { hit = false; Borrows.Count(Borrows.Stat.PathAliasSaved); }
         if (hit)
         {
             if (self) Borrows.Count(Borrows.Stat.SelfStore);

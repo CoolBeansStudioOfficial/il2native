@@ -428,7 +428,7 @@ public sealed partial class OwnerFacts
         // devirtualized), so a plan of a changed body makes a local part of its own, once per plan; held as before: the same object)
         // (the memo is the plan's own (PlanContext.Owners): no table shared between jobs)
         if (ctx.Owners is BodyOwners o) return o;
-        using (Lock()) return (BodyOwners)(ctx.Owners ??= new BodyOwners(this, PlanFlow(ctx)));
+        using (WalkProbe.Enter("owners.body")) using (Lock()) return (BodyOwners)(ctx.Owners ??= new BodyOwners(this, PlanFlow(ctx)));
     }
 
     /// <summary>The body flow the solve made for a held body (tests, the dump), or null.</summary>
