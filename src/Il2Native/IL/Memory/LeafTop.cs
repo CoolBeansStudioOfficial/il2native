@@ -64,13 +64,13 @@ public sealed partial class ProgramSolution
 
     /// <summary>A value joined into a LeafTop (or into a set that passes the cap) keeps it LeafTop: a known set of leaves, or an
     /// unknown value whose node is LeafTop.</summary>
-    bool LeafOk(IdSet? add, Node? src) => add is { } a ? AllLeaf(a) : src != null && IsLeafNode(src);
+    bool LeafOk(IdSet? add, FNode src) => add is { } a ? AllLeaf(a) : !src.IsNull && IsLeafNode(src);
 
     /// <summary>A solve variable is LeafTop, or known and all leaves.</summary>
     bool LeafOkVar(State st, int id) => st.Sets[id] is { } s ? AllLeaf(s) : st.LeafTop.Contains(id);
 
     /// <summary>The value of a node of the method being evaluated is LeafTop.</summary>
-    bool IsLeafNode(Node n)
+    bool IsLeafNode(FNode n)
     {
         var ms = _curState;
         if (ms == null || n.Kind != VK.Ref || n.Id >= ms.Dense.Length) return false;
@@ -81,10 +81,10 @@ public sealed partial class ProgramSolution
     /// <summary>A node whose value is unknown is LeafTop: the root, or a move of LeafTop values (the cases of Value that only
     /// read the variables and values named here). Called with the same reads Value made, so its method runs again when they
     /// change.</summary>
-    bool NodeLeaf(MethodDesc m, Body body, Node n, State st, Func<Node, IdSet?> of, MethodState ms)
+    bool NodeLeaf(MethodDesc m, FBody body, FNode n, State st, Func<FNode, IdSet?> of, MethodState ms)
     {
         if (!LeafTopOn) return false;
-        bool ValueOk(Node a) => of(a) is { } s ? AllLeaf(s) : IsLeafNode(a);
+        bool ValueOk(FNode a) => of(a) is { } s ? AllLeaf(s) : IsLeafNode(a);
         switch (n.Op)
         {
             case Opc.Phi:
@@ -93,7 +93,7 @@ public sealed partial class ProgramSolution
             case Opc.VarLd:
             {
                 int slot = (int)n.I;
-                if (ms.Taken.Contains(slot) || body.Vars[slot].ArgIndex >= 0) return false;
+                if (ms.Taken.Contains(slot) || body.Var(slot).ArgIndex >= 0) return false;
                 if (ms.SlotStores.TryGetValue(slot, out var stores)) foreach (var x in stores) if (!ValueOk(x)) return false;
                 return true;
             }
@@ -102,7 +102,7 @@ public sealed partial class ProgramSolution
                 if (IsInternalBoxValue(m, cm, n)) return true;
                 if (IsIntrinsic(m, cm) || RefSlotApi(cm) != null || ArraysApi(cm) != null || IsBorrowObject(cm) || cm.OwningType.IsDelegate) return false;
                 if ((CallKind)n.Sub == CallKind.Direct) return CallResultLeaf(st, cm, n, ValueOk);
-                foreach (var t in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, of)) if (!CallResultLeaf(st, t, n, ValueOk)) return false;
+                foreach (var t in TargetsOver(cm, n.ArgCount > 0 ? n.A[0] : default, of)) if (!CallResultLeaf(st, t, n, ValueOk)) return false;
                 return true;
             }
             default: return false;
@@ -110,12 +110,12 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>CallResult's reads, LeafTop or leaves: the return the call reads and the arguments a pass-through returns.</summary>
-    bool CallResultLeaf(State st, MethodDesc target, Node call, Func<Node, bool> valueOk)
+    bool CallResultLeaf(State st, MethodDesc target, FNode call, Func<FNode, bool> valueOk)
     {
         if (PassThrough(target) is { } ps)
         {
             bool all = true;
-            foreach (int p in ps) if (p >= call.A.Length || call.A[p].Kind != VK.Ref) { all = false; break; }
+            foreach (int p in ps) if (p >= call.ArgCount || call.A[p].Kind != VK.Ref) { all = false; break; }
             if (all)
             {
                 if (!LeafOkVar(st, VarId(st, new Var(VarKind.Ret, target, 1, default)))) return false;
@@ -127,10 +127,10 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>The root: Rt.Take&lt;object&gt;(Rt.AllocObject(...)) in RuntimeHelpers.InternalBoxValue.</summary>
-    static bool IsInternalBoxValue(MethodDesc m, MethodDesc cm, Node n) =>
+    static bool IsInternalBoxValue(MethodDesc m, MethodDesc cm, FNode n) =>
         m.GetName() == "InternalBoxValue" && m.OwningType is MetadataType { } rh && rh.GetName() == "RuntimeHelpers" && rh.GetNamespace() == "System.Runtime.CompilerServices"
         && cm.GetName() == "Take" && cm.HasInstantiation && cm.Instantiation[0].IsObject && IsRt(cm.OwningType)
-        && n.A.Length == 1 && n.A[0] is { Op: Opc.Call, X: MethodDesc alloc } && alloc.GetName() == "AllocObject" && IsRt(alloc.OwningType);
+        && n.ArgCount == 1 && n.A[0] is { Op: Opc.Call, X: MethodDesc alloc } && alloc.GetName() == "AllocObject" && IsRt(alloc.OwningType);
 
     static bool IsRt(TypeDesc t) => t is MetadataType { } rt && rt.GetName() == "Rt" && rt.GetNamespace() == "Il2Native.Runtime";
 

@@ -306,10 +306,10 @@ public sealed partial class ProgramSolution
     /// <summary>A clear's effects at a call site (ClearsElements), on its returning runs, when the type sets know the
     /// array and no element type it can be holds a count: the elements' keys, nothing released. Null: not such a call,
     /// or not known (the callee's own effects).</summary>
-    public KeySet? ElementsClearedAt(MethodDesc caller, Il2Native.IL.Ir.Node call)
+    public KeySet? ElementsClearedAt<T>(MethodDesc caller, T call) where T : Il2Native.IL.Ir.IIrNode<T>
     {
-        if (!TypeSetsSolved || call.Op != Il2Native.IL.Ir.Opc.Call || call.X is not MethodDesc c || !ClearsElements(c) || call.A.Length == 0) return null;
-        if (ExactTypes(caller, call.A[0]) is not { } ts) return null;
+        if (!TypeSetsSolved || call.Op != Il2Native.IL.Ir.Opc.Call || call.X is not MethodDesc c || !ClearsElements(c) || call.ArgCount == 0) return null;
+        if (ExactTypes(caller, call.Arg(0)) is not { } ts) return null;
         var keys = new List<int>();
         foreach (var t in ts)
         {
@@ -322,7 +322,7 @@ public sealed partial class ProgramSolution
     /// <summary>ElementsClearedAt joined over every call of the callee in the caller's body; null when one is not known.</summary>
     KeySet? ElementsClearedIn(MethodDesc caller, MethodDesc callee)
     {
-        if (!TypeSetsSolved || !ClearsElements(callee) || HeldBody(caller) is not { } body) return null;
+        if (!TypeSetsSolved || !ClearsElements(callee) || FlatBody(caller) is not { } body) return null;
         KeySet? r = null;
         foreach (var b in body.Blocks)
             foreach (var x in b.Code)

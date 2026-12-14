@@ -118,10 +118,10 @@ public sealed partial class ProgramSolution
     /// <summary>The value of `newobj D(target, ldftn f)` (or ldvirtftn) when its target's set is exact: the pseudo-types (D, t)
     /// for each type of the target ((D, none) for a null target). Null: not such a creation, the target unknown, the
     /// pseudo-types off: the caller's Exact(D), as before.</summary>
-    IdSet? DelegateCreated(Node n, Func<Node, IdSet?> of)
+    IdSet? DelegateCreated(FNode n, Func<FNode, IdSet?> of)
     {
         if (_pseudoBase == int.MaxValue || _tokMode || n.Op != Opc.NewObj || n.X is not MethodDesc ctor || !ctor.OwningType.IsDelegate) return null;
-        if (ctor.Signature.Length != 2 || n.A.Length != 2 || n.A[1].Op is not (Opc.LdFtn or Opc.LdVirtFtn)) return null;
+        if (ctor.Signature.Length != 2 || n.ArgCount != 2 || n.A[1].Op is not (Opc.LdFtn or Opc.LdVirtFtn)) return null;
         if (Exact(ctor.OwningType) is not { } de || de.Count != 1) return null;
         int d = de.Items[0];
         if (n.A[0].Op == Opc.LdNull) return Pool.Of(PseudoId(d, -1));
@@ -138,9 +138,9 @@ public sealed partial class ProgramSolution
     /// result is one of them, or a new delegate of the first's type whose target is the first's first delegate's and whose list
     /// holds theirs, so each delegate type d of today's value v takes the operands' entries for d (their pseudo-types, or d).
     /// The projection is v itself. Null v (Top), an operand unknown, not such a call, or no pseudo-types: v.</summary>
-    IdSet? DelegateCombined(MethodDesc cm, Node n, Func<Node, IdSet?> of, IdSet? v)
+    IdSet? DelegateCombined(MethodDesc cm, FNode n, Func<FNode, IdSet?> of, IdSet? v)
     {
-        if (v is not { } vs || _pseudo.Count == 0 || _tokMode || !cm.Signature.IsStatic || cm.Signature.Length != 2 || n.A.Length != 2) return v;
+        if (v is not { } vs || _pseudo.Count == 0 || _tokMode || !cm.Signature.IsStatic || cm.Signature.Length != 2 || n.ArgCount != 2) return v;
         if (cm.GetName() is not ("Combine" or "Remove" or "RemoveAll") || cm.OwningType is not MetadataType ot || ot.GetName() != "Delegate" || ot.GetNamespace() != "System") return v;
         if (of(n.A[0]) is not { } a || of(n.A[1]) is not { } b) return v;
         var ops = Pool.Join(a, b);

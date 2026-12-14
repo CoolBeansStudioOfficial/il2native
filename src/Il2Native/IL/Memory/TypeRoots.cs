@@ -64,7 +64,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>The address of a frame variable (LocA) the solve can place: an [InlineArray] local whose element is a reference names its
     /// element field's key (shared by every buffer of that struct type). Null: not one (the frame's one key, as before).</summary>
-    internal IdSet? LocalAddress(MethodDesc m, Node loca)
+    internal IdSet? LocalAddress(MethodDesc m, FNode loca)
     {
         if (_tokMode || loca.Type is not ByRefType { ParameterType: var lt }) return null;
         return InlineElementField(lt) is { } ef ? Pool.Of(Keys.Intern(FKey(ef))) : null;
@@ -86,9 +86,9 @@ public sealed partial class ProgramSolution
     /// <summary>The address a call returns when it moves a reference's address within the block it names (Unsafe.Add, Subtract,
     /// AddByteOffset, SubtractByteOffset on a ref of a reference type): the keys of those blocks (see the file's header), or null (not
     /// such a call, or an operand the solve cannot place).</summary>
-    internal IdSet? SpanElementAddress(MethodDesc callee, Node call, Func<Node, IdSet?> addrOf)
+    internal IdSet? SpanElementAddress(MethodDesc callee, FNode call, Func<FNode, IdSet?> addrOf)
     {
-        if (_tokMode || call.A.Length == 0 || !IsRef(call.A[0])) return null;
+        if (_tokMode || call.ArgCount == 0 || !IsRef(call.A[0])) return null;
         if (!ElementArithmetic(callee, callee) || callee.Signature[0] is not ByRefType { ParameterType: var et } || Kinds.Of(et) != VK.Ref) return null;
         return addrOf(call.A[0]) is { } inner ? BlockKeys(inner, ForwardMove(callee, call)) : null;
     }
@@ -97,13 +97,13 @@ public sealed partial class ProgramSolution
     /// (a load of Span&lt;T&gt;._reference or ReadOnlySpan&lt;T&gt;._reference: a span's index and its slices' starts are unsigned, never
     /// below the start), or whose offset is a constant of 0 or more. Subtract, a negative or unknown offset from any other ref: not
     /// forward.</summary>
-    static bool ForwardMove(MethodDesc callee, Node call)
+    static bool ForwardMove(MethodDesc callee, FNode call)
     {
-        if (callee.GetName() is not ("Add" or "AddByteOffset") || call.A.Length != 2) return false;
+        if (callee.GetName() is not ("Add" or "AddByteOffset") || call.ArgCount != 2) return false;
         if (call.A[0] is { Op: Opc.LdFld, X: FieldDesc rf } && rf.GetName() == "_reference" && rf.OwningType is MetadataType st
             && st.GetName() is "Span`1" or "ReadOnlySpan`1" && st.GetNamespace() == "System") return true;
         var off = call.A[1];
-        while (off.Op == Opc.Conv && off.A.Length == 1) off = off.A[0];
+        while (off.Op == Opc.Conv && off.ArgCount == 1) off = off.A[0];
         return off.Op == Opc.Const && off.I is >= 0 and <= int.MaxValue;
     }
 
@@ -168,7 +168,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>What a reflection call gives the code: Meta.ArgsFrom's Rt.Borrow&lt;object&gt; (a thunk's arguments) and TypeInfo.Invoke's
     /// result (a thunk's result), from the thunks the records keep (see the file's header). Null: not such a call, or unknown.</summary>
-    internal IdSet? ReflectionInvokeResult(MethodDesc callee, Node call)
+    internal IdSet? ReflectionInvokeResult(MethodDesc callee, FNode call)
     {
         if (_tokMode || _ts is not { } st || _curMethod is not { } m || !TypeSetsSolving) return null;
         if (IsBorrowObject(callee) && m.OwningType is MetadataType mo && mo.GetName() == "Meta" && mo.GetNamespace() == "Il2Native.Runtime" && m.GetName() == "ArgsFrom")
@@ -300,7 +300,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>A delegate's Invoke writes its arguments into the parameters of the methods its creations name; a creation writes its target
     /// into a closed delegate's parameter 0 (see the file's header). Called by TypeSets.cs's Sinks for every call and newobj.</summary>
-    internal void DelegateParamWrites(MethodDesc caller, Node n, Func<Node, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
+    internal void DelegateParamWrites(MethodDesc caller, FNode n, Func<FNode, IdSet?> of, Action<MethodDesc> enqueue, Dictionary<int, IdSet?> addrs)
     {
         if (_tokMode || _ts is not { } st || n.X is not MethodDesc cm || !cm.OwningType.IsDelegate) return;
         var only = DelegateOnly();
@@ -308,11 +308,11 @@ public sealed partial class ProgramSolution
         if (n.Op == Opc.NewObj)
         {
             // (a creation: its target into a closed method's parameter 0)
-            if (n.A.Length == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn && n.A[1].X is MethodDesc tm && only.TryGetValue(tm, out var sh) && sh.TryGetValue(cm.OwningType, out bool cl) && cl && n.A[0].Kind == VK.Ref)
+            if (n.ArgCount == 2 && n.A[1].Op is Opc.LdFtn or Opc.LdVirtFtn && n.A[1].X is MethodDesc tm && only.TryGetValue(tm, out var sh) && sh.TryGetValue(cm.OwningType, out bool cl) && cl && n.A[0].Kind == VK.Ref)
                 Write(st, new Var(VarKind.Param, tm, 0, default), of(n.A[0]), enqueue);
             return;
         }
-        if (n.Op != Opc.Call || !IlCompiler.IsDelegateInvoke(cm) || n.A.Length == 0) return;
+        if (n.Op != Opc.Call || !IlCompiler.IsDelegateInvoke(cm) || n.ArgCount == 0) return;
         // (the delegate types the receiver can be: its exact types, or every type made whose Invoke this call can be)
         // (shared code's canonical D: every instance of its definition, whatever the receiver's set says)
         var types = new List<TypeDesc>();
@@ -331,7 +331,7 @@ public sealed partial class ProgramSolution
                 for (int j = closed ? 1 : 0; j < p; j++)
                 {
                     int ai = j + shift;
-                    if (ai >= n.A.Length) break;
+                    if (ai >= n.ArgCount) break;
                     var a = n.A[ai];
                     if (a.Kind == VK.Ref) Write(st, new Var(VarKind.Param, tm, j, default), of(a), enqueue);
                     else if (IsRef(a)) WriteAddr(st, new Var(VarKind.AddrParam, tm, j, default), AddrOf(caller, a, st, addrs), enqueue);

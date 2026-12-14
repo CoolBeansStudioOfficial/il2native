@@ -832,12 +832,12 @@ public sealed partial class ProgramSolution
                 {
                     if (site.Heap.Count == 0) return new Origin(Origin.Frame, [], null);
                     var hubs = new List<Hub>();
-                    foreach (var (_, ha) in site.Heap) foreach (var h in HeapOrigin(ha).Hubs) if (!hubs.Contains(h)) hubs.Add(h);
+                    foreach (var (_, ha) in site.Heap) foreach (var h in HeapHubs(ha) ?? []) if (!hubs.Contains(h)) hubs.Add(h);
                     return new Origin(Origin.Heap, [.. hubs], null);
                 }
                 // (an address the IR doesn't place whose solved set is unescaped fields and elements: their hubs, no base; the
                 // containers the Owned proofs must rule out, Containers. IL2NATIVE_NO_SOLVED_PLACEMENT=1: unplaced)
-                case AddrKind.Unknown when m != null && S.SolvedAddressKeys(a) is { } keys:
+                case AddrKind.Unknown when m != null && S.SolvedAddressKeys(m, a.Id) is { } keys:
                 {
                     var hubs = new List<Hub>();
                     var containers = new List<TypeDesc>();
@@ -887,15 +887,18 @@ public sealed partial class ProgramSolution
         int _addrRefSlotBodies;
 
         /// <summary>A heap address's hubs (the node ClassifyAddress names), and the object it is in when one node names it.</summary>
-        Origin HeapOrigin(Node at)
+        Origin HeapOrigin(Node at) => HeapHubs(at) is { } hs ? new Origin(Origin.Heap, hs, at.A[0]) : Origin.None;
+
+        /// <summary>A heap address's hubs (HeapOrigin's), in either form: null when the node names no heap slot.</summary>
+        Hub[]? HeapHubs<T>(T at) where T : IIrNode<T>
         {
             switch (at.Op)
             {
-                case Opc.LdFldA when at.X is FieldDesc f: return new Origin(Origin.Heap, FieldHubs(f, at.A[0].Type), at.A[0]);
-                case Opc.LdElemA: return new Origin(Origin.Heap, ElemHubsOf(at.A[0].Type), at.A[0]);
-                case Opc.Unbox when at.X is TypeDesc ut: return new Origin(Origin.Heap, _boxHubs.TryGetValue(ut, out var bh) ? [bh] : [], at.A[0]);
-                case Opc.Call: return new Origin(Origin.Heap, ElemHubsOf(at.A[0].Type), at.A[0]);
-                default: return Origin.None;
+                case Opc.LdFldA when at.X is FieldDesc f: return FieldHubs(f, at.Arg(0).Type);
+                case Opc.LdElemA: return ElemHubsOf(at.Arg(0).Type);
+                case Opc.Unbox when at.X is TypeDesc ut: return _boxHubs.TryGetValue(ut, out var bh) ? [bh] : [];
+                case Opc.Call: return ElemHubsOf(at.Arg(0).Type);
+                default: return null;
             }
         }
 

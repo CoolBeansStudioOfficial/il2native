@@ -43,7 +43,7 @@ public sealed partial class ProgramSolution
     sealed class Clone
     {
         public required MethodDesc Caller;
-        public required Node Call;
+        public required FNode Call;
         public required MethodDesc Callee;
         public required int[] Roots;
         /// <summary>Template token (a site or call token of the chain) to this clone's member token.</summary>
@@ -54,14 +54,14 @@ public sealed partial class ProgramSolution
 
     /// <summary>One item of a value stored into a root: a member (a fresh leaf only this store uses), a parameter of the method,
     /// or anything else (its set as the solve has it).</summary>
-    readonly record struct ShapeItem(byte Kind, Node? Leaf, int Param)
+    readonly record struct ShapeItem(byte Kind, FNode Leaf, int Param)
     {
         public const byte Member = 0, Arg = 1, Other = 2;
     }
 
     sealed class ShapeStore
     {
-        public required Node Store;
+        public required FNode Store;
         public required MemKey Key;
         public readonly List<ShapeItem> Items = [];
     }
@@ -71,10 +71,10 @@ public sealed partial class ProgramSolution
     sealed class Shape
     {
         public readonly List<ShapeStore> Stores = [];
-        public readonly List<(Node Call, MethodDesc Callee)> Links = [];
+        public readonly List<(FNode Call, MethodDesc Callee)> Links = [];
         public readonly List<(MemKey Key, int Param)> Args = [];
         /// <summary>The nodes whose values are the roots (allocations, fresh calls, loads of a root local), for the use checks.</summary>
-        public readonly HashSet<Node> RootValues = [];
+        public readonly HashSet<FNode> RootValues = [];
     }
 
     readonly Dictionary<MethodDesc, Shape?> _shapes = new();
@@ -88,7 +88,7 @@ public sealed partial class ProgramSolution
     readonly HashSet<int> _emptyArrayTokens = new();
     readonly HashSet<int> _literalIds = new();
     /// <summary>The fresh call sites in registration order (SiteTokens.RegisterTokens), for the clones' numbering.</summary>
-    readonly List<(MethodDesc Caller, Node Call, MethodDesc Callee)> _freshCalls = [];
+    readonly List<(MethodDesc Caller, FNode Call, MethodDesc Callee)> _freshCalls = [];
     /// <summary>The clones the audit turned off, kept across the solve's reruns (by caller and call node).</summary>
     /// <summary>The clones the audit turned off, by caller, callee and the call's place among the caller's calls of it: kept for
     /// the compile's later rounds (one type system), which then need no second solve for them. A clone turned off is only less
@@ -99,7 +99,7 @@ public sealed partial class ProgramSolution
     (MethodDesc, MethodDesc, int) OffKey(Clone c)
     {
         int k = 0;
-        if (HeldBody(c.Caller) is { } b)
+        if (FlatBody(c.Caller) is { } b)
             foreach (var bl in b.Blocks)
                 foreach (var n in bl.Code)
                 {
@@ -171,7 +171,7 @@ public sealed partial class ProgramSolution
                 foreach (var s in sh.Stores) foreach (var it in s.Items) if (it.Kind == ShapeItem.Member) AddMembers(c, f, it.Leaf!);
                 foreach (var (link, g) in sh.Links)
                     foreach (var (_, p) in ShapeOf(g, 0)!.Args)
-                        if (p < link.A.Length) foreach (var leaf in ArgLeaves(link.A[p])) if (MemberLeaf(f, leaf, link)) AddMembers(c, f, leaf);
+                        if (p < link.ArgCount) foreach (var leaf in ArgLeaves(link.A[p])) if (MemberLeaf(f, leaf, link)) AddMembers(c, f, leaf);
                 if (!_clonesInChain.TryGetValue(f, out var l)) _clonesInChain[f] = l = [];
                 l.Add(c);
             }
@@ -182,32 +182,32 @@ public sealed partial class ProgramSolution
         }
         // (the empty arrays: a NewArr of constant length 0 has no element to read)
         foreach (var ((m, id), tok) in _tokSite)
-            if (HeldBody(m) is { } b && NodeById(b, id) is { Op: Opc.NewArr } na && na.A.Length > 0 && na.A[0].Op == Opc.Const && na.A[0].I == 0) _emptyArrayTokens.Add(tok);
+            if (FlatBody(m) is { } b && NodeById(b, id) is { IsNull: false, Op: Opc.NewArr } na && na.ArgCount > 0 && na.A[0].Op == Opc.Const && na.A[0].I == 0) _emptyArrayTokens.Add(tok);
         PredictOffs();
         if (s_cloneTrace) Console.Error.WriteLine($"clones: {_clones.Count} clones of {_freshCalls.Count} fresh calls, {_clones.Sum(c => c.Sigma.Count)} member tokens, {_shapes.Count(kv => kv.Value != null)} shapes");
         return true;
     }
 
-    readonly Dictionary<Body, Dictionary<int, Node>> _nodeById = new();
-    Node? NodeById(Body b, int id)
+    readonly Dictionary<FBody, Dictionary<int, FNode>> _nodeById = new(ReferenceEqualityComparer.Instance);
+    FNode NodeById(FBody b, int id)
     {
         if (!_nodeById.TryGetValue(b, out var d))
         {
             JobLayer.AssertShared("CloneTokens.NodeById"); // (the clones' registration and audit, in the solve: never in a job)
-            _nodeById[b] = d = new Dictionary<int, Node>();
+            _nodeById[b] = d = new Dictionary<int, FNode>();
             foreach (var bl in b.Blocks) { foreach (var n in bl.Phis) d[n.Id] = n; foreach (var n in bl.Code) d[n.Id] = n; }
         }
         return d.GetValueOrDefault(id);
     }
 
     /// <summary>The template tokens of a member leaf (a site token, or a fresh call's tokens), each given a member token of the clone's own.</summary>
-    void AddMembers(Clone c, MethodDesc f, Node leaf)
+    void AddMembers(Clone c, MethodDesc f, FNode leaf)
     {
         foreach (int t in TemplateTokens(f, leaf))
             if (!c.Sigma.ContainsKey(t)) { int x = NewToken(TokenTypeIndex(t)); c.Sigma[t] = x; _memberIds.Add(x); _memberOwner[x] = c; }
     }
 
-    IEnumerable<int> TemplateTokens(MethodDesc f, Node leaf)
+    IEnumerable<int> TemplateTokens(MethodDesc f, FNode leaf)
     {
         if (_tokSite.TryGetValue((f, leaf.Id), out int t)) yield return t;
         if (_callTok.TryGetValue((f, leaf.Id), out var ts)) foreach (int x in ts) yield return x;
@@ -220,7 +220,7 @@ public sealed partial class ProgramSolution
     bool HasSlots(Shape sh, int depth) => sh.Stores.Count > 0 || sh.Args.Count > 0 || depth < ShapeDepth && sh.Links.Any(l => ShapeOf(l.Callee, 0) is { } g && HasSlots(g, depth + 1));
 
     /// <summary>FreshInfo's leaf for a load of a root local (RootSlot), every load of which lets nothing out: the types it holds.</summary>
-    TypeDesc[]? FreshSlotTypes(MethodDesc f, Body body, int slot, Dictionary<Node, List<Node>> users)
+    TypeDesc[]? FreshSlotTypes(MethodDesc f, FBody body, int slot, FUses users)
     {
         if (!RootSlot(f, body, slot)) return null;
         var types = new List<TypeDesc>();
@@ -239,13 +239,13 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>A leaf is a fresh object of the method: an allocation with a site token, or a call with call tokens.</summary>
-    bool FreshLeaf(MethodDesc f, Node leaf) => _tokSite.ContainsKey((f, leaf.Id)) && leaf.Op is Opc.NewObj or Opc.NewArr or Opc.Box or Opc.Call || _callTok.ContainsKey((f, leaf.Id));
+    bool FreshLeaf(MethodDesc f, FNode leaf) => _tokSite.ContainsKey((f, leaf.Id)) && leaf.Op is Opc.NewObj or Opc.NewArr or Opc.Box or Opc.Call || _callTok.ContainsKey((f, leaf.Id));
 
     /// <summary>The leaves of a value (through phis), parameters included.</summary>
-    static IEnumerable<Node> ArgLeaves(Node v)
+    static IEnumerable<FNode> ArgLeaves(FNode v)
     {
-        var seen = new HashSet<Node>();
-        var stack = new Stack<Node>();
+        var seen = new HashSet<FNode>();
+        var stack = new Stack<FNode>();
         stack.Push(v);
         while (stack.Count > 0)
         {
@@ -258,20 +258,20 @@ public sealed partial class ProgramSolution
 
     /// <summary>A fresh leaf whose only uses are the given node (the store or the link call it goes into), phis that lead only to it,
     /// and uses that let nothing out (compared, measured, passed to a callee that keeps nothing of it).</summary>
-    bool MemberLeaf(MethodDesc f, Node leaf, Node into)
+    bool MemberLeaf(MethodDesc f, FNode leaf, FNode into)
     {
-        if (!FreshLeaf(f, leaf) || HeldBody(f) is not { } body) return false;
+        if (!FreshLeaf(f, leaf) || FlatBody(f) is not { } body) return false;
         var users = UsersOf(f, body);
-        var seen = new HashSet<Node> { leaf };
-        var stack = new Stack<Node>();
+        var seen = new HashSet<FNode> { leaf };
+        var stack = new Stack<FNode>();
         stack.Push(leaf);
         bool reached = false;
         while (stack.Count > 0)
         {
             var x = stack.Pop();
-            if (!users.TryGetValue(x, out var us)) continue;
-            foreach (var u in us)
+            foreach (int ui in users.Of(x))
             {
+                var u = users.User(ui);
                 if (u == into) { reached = true; continue; }
                 switch (u.Op)
                 {
@@ -279,7 +279,7 @@ public sealed partial class ProgramSolution
                     case Opc.Cmp: break;
                     case Opc.LdLen when u.A[0] == x: break;
                     case Opc.Call when u.X is MethodDesc c && (CallKind)u.Sub == CallKind.Direct && c != f:
-                        for (int k = 0; k < u.A.Length; k++) if (u.A[k] == x && !ParamReadOnly(c, k, 3)) return false;
+                        for (int k = 0; k < u.ArgCount; k++) if (u.A[k] == x && !ParamReadOnly(c, k, 3)) return false;
                         break;
                     default: return false;
                 }
@@ -297,7 +297,7 @@ public sealed partial class ProgramSolution
         if (_paramReadOnly.TryGetValue((c, k), out bool r)) return r;
         JobLayer.AssertShared("CloneTokens.ParamReadOnly"); // (the clones' shapes, in the token solve: never in a job)
         r = false;
-        if (depth > 0 && Covers(c) && HeldBody(c) is { } body && _freshBusy.Add(c))
+        if (depth > 0 && Covers(c) && FlatBody(c) is { } body && _freshBusy.Add(c))
         {
             try
             {
@@ -314,27 +314,27 @@ public sealed partial class ProgramSolution
 
     /// <summary>The uses of a root value: a container of direct stores (recorded), compared, measured, returned (when allowed), a phi,
     /// kept in a root local, passed to read-only callees. No read of its slots, no address in it.</summary>
-    bool RootUsesOk(MethodDesc f, Dictionary<Node, List<Node>> users, Node start, List<Node>? stores, int depth, bool allowRet, HashSet<int>? rootSlots = null)
+    bool RootUsesOk(MethodDesc f, FUses users, FNode start, List<FNode>? stores, int depth, bool allowRet, HashSet<int>? rootSlots = null)
     {
-        var seen = new HashSet<Node> { start };
-        var stack = new Stack<Node>();
+        var seen = new HashSet<FNode> { start };
+        var stack = new Stack<FNode>();
         stack.Push(start);
         while (stack.Count > 0)
         {
             var x = stack.Pop();
-            if (!users.TryGetValue(x, out var us)) continue;
-            foreach (var u in us)
+            foreach (int ui in users.Of(x))
             {
+                var u = users.User(ui);
                 switch (u.Op)
                 {
                     case Opc.Ret: if (!allowRet) return false; break;
                     case Opc.Phi: if (seen.Add(u)) stack.Push(u); break;
                     case Opc.Cmp: break;
                     case Opc.LdLen when u.A[0] == x: break;
-                    case Opc.StFld or Opc.StElem when stores != null && u.A[0] == x && !u.A.Skip(1).Contains(x): stores.Add(u); break;
+                    case Opc.StFld or Opc.StElem when stores != null && u.A[0] == x && !ArgFrom(u, 1, x): stores.Add(u); break;
                     case Opc.VarSt when rootSlots != null && rootSlots.Contains((int)u.I): break;
                     case Opc.Call when u.X is MethodDesc c && (CallKind)u.Sub == CallKind.Direct && c != f && depth > 0:
-                        for (int k = 0; k < u.A.Length; k++) if (u.A[k] == x && !ParamReadOnly(c, k, depth)) return false;
+                        for (int k = 0; k < u.ArgCount; k++) if (u.A[k] == x && !ParamReadOnly(c, k, depth)) return false;
                         break;
                     default: return false;
                 }
@@ -350,7 +350,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>A local of the method that holds a root: every store into it is of a fresh allocation, its address goes only to
     /// Array.Resize, and every load of it is used as a root is (each load's uses are checked by the caller).</summary>
-    bool RootSlot(MethodDesc f, Body body, int slot)
+    bool RootSlot(MethodDesc f, FBody body, int slot)
     {
         bool any = false;
         foreach (var b in body.Blocks)
@@ -358,7 +358,7 @@ public sealed partial class ProgramSolution
             {
                 if (n.Op == Opc.VarSt && (int)n.I == slot)
                 {
-                    if (n.A.Length == 0) return false;
+                    if (n.ArgCount == 0) return false;
                     foreach (var leaf in ArgLeaves(n.A[0]))
                         if (!(leaf.Op == Opc.NewArr || leaf.Op == Opc.NewObj && leaf.X is MethodDesc ctor && _host.ConstructorTarget(ctor) == ctor) && leaf.Op != Opc.LdNull) return false;
                     any = true;
@@ -366,9 +366,8 @@ public sealed partial class ProgramSolution
                 else if (n.Op == Opc.LocA && (int)n.I == slot)
                 {
                     var users = UsersOf(f, body);
-                    if (!users.TryGetValue(n, out var us)) continue;
-                    foreach (var u in us)
-                        if (!(u.Op == Opc.Call && u.X is MethodDesc rm && IsArrayResize(rm) && u.A.Length == 2 && u.A[0] == n && u.A[1] != n)) return false;
+                    foreach (int ui in users.Of(n))
+                        if (users.User(ui) is var u && !(u.Op == Opc.Call && u.X is MethodDesc rm && IsArrayResize(rm) && u.ArgCount == 2 && u.A[0] == n && u.A[1] != n)) return false;
                 }
             }
         return any;
@@ -380,12 +379,12 @@ public sealed partial class ProgramSolution
     {
         if (_shapes.TryGetValue(f, out var known)) return known;
         JobLayer.AssertShared("CloneTokens.ShapeOf"); // (the busy set cuts a recursion in ask order: the token solve's only)
-        if (depth > ShapeDepth || FreshInfo(f) is not { } fi || HeldBody(f) is not { } body || !_shapeBusy.Add(f)) return null;
+        if (depth > ShapeDepth || FreshInfo(f) is not { } fi || FlatBody(f) is not { } body || !_shapeBusy.Add(f)) return null;
         Shape? sh = new Shape();
         try
         {
             var users = UsersOf(f, body);
-            var stores = new List<Node>();
+            var stores = new List<FNode>();
             var slots = new HashSet<int>();
             foreach (var leaf in fi.Leaves) if (leaf.Op == Opc.VarLd) slots.Add((int)leaf.I);
             foreach (int s in slots) if (!RootSlot(f, body, s)) { sh = null; break; }
@@ -397,7 +396,7 @@ public sealed partial class ProgramSolution
                     foreach (var n in b.Code)
                     {
                         if (n.Op == Opc.VarLd && slots.Contains((int)n.I)) sh.RootValues.Add(n);
-                        if (n.Op == Opc.VarSt && slots.Contains((int)n.I) && n.A.Length > 0) foreach (var l in ArgLeaves(n.A[0])) if (l.Op != Opc.LdNull) sh.RootValues.Add(l);
+                        if (n.Op == Opc.VarSt && slots.Contains((int)n.I) && n.ArgCount > 0) foreach (var l in ArgLeaves(n.A[0])) if (l.Op != Opc.LdNull) sh.RootValues.Add(l);
                     }
                 foreach (var rv in sh.RootValues)
                     if (!RootUsesOk(f, users, rv, stores, 3, true, slots)) { sh = null; break; }
@@ -434,7 +433,7 @@ public sealed partial class ProgramSolution
                 foreach (var ss in sh.Stores) foreach (var it in ss.Items) if (it.Kind == ShapeItem.Arg && !sh.Args.Contains((ss.Key, it.Param))) sh.Args.Add((ss.Key, it.Param));
                 foreach (var (link, g) in sh.Links)
                     foreach (var (k, p) in ShapeOf(g, depth + 1)!.Args)
-                        if (p < link.A.Length)
+                        if (p < link.ArgCount)
                             foreach (var leaf in ArgLeaves(link.A[p]))
                                 if (leaf.Op == Opc.Arg && leaf.Kind == VK.Ref && !sh.Args.Contains((k, (int)leaf.I))) sh.Args.Add((k, (int)leaf.I));
             }
@@ -451,7 +450,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>The items of a leaf of a value stored into a root: a member (and, for a fresh call, the parameters it passes through),
     /// a parameter of the method, or something else.</summary>
-    void AddItems(MethodDesc f, List<ShapeItem> items, Node leaf, Node into, int depth)
+    void AddItems(MethodDesc f, List<ShapeItem> items, FNode leaf, FNode into, int depth)
     {
         if (leaf.Op == Opc.Arg && leaf.Kind == VK.Ref) { items.Add(new ShapeItem(ShapeItem.Arg, leaf, (int)leaf.I)); return; }
         if (leaf.Op is Opc.LdNull) return;
@@ -460,7 +459,7 @@ public sealed partial class ProgramSolution
             items.Add(new ShapeItem(ShapeItem.Member, leaf, -1));
             // (a fresh call's result is also the arguments it passes through: their leaves, this method's)
             if (depth < 4 && leaf.Op == Opc.Call && leaf.X is MethodDesc cm && PassThrough(cm) is { } ps)
-                foreach (int p in ps) if (p < leaf.A.Length) foreach (var l2 in ArgLeaves(leaf.A[p])) AddItems(f, items, l2, leaf, depth + 1);
+                foreach (int p in ps) if (p < leaf.ArgCount) foreach (var l2 in ArgLeaves(leaf.A[p])) AddItems(f, items, l2, leaf, depth + 1);
             return;
         }
         items.Add(new ShapeItem(ShapeItem.Other, leaf, -1));
@@ -470,7 +469,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>The set of a store's items in this clone: members renamed, a fresh call's other returns, the rest as the solve has it
     /// (the parameters are written by the calls).</summary>
-    IdSet? ItemsSet(State st, MethodDesc f, Clone c, List<ShapeItem> items, Func<Node, IdSet?> of)
+    IdSet? ItemsSet(State st, MethodDesc f, Clone c, List<ShapeItem> items, Func<FNode, IdSet?> of)
     {
         IdSet? acc = IdSet.Empty;
         foreach (var it in items)
@@ -512,13 +511,13 @@ public sealed partial class ProgramSolution
     /// clone's root into that root's contents, an element store through a receiver the solve does not know into the key's wild
     /// stores. A store through an address cannot reach a clone (the audit turns off a clone any address is made in), nor can the
     /// array model's (it turns off a clone given to Array.Copy or SetValue). True: the key was written here.</summary>
-    bool CloneStore(State st, MethodDesc m, Node n, MemKey k, Node v, Node? recv, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
+    bool CloneStore(State st, MethodDesc m, FNode n, MemKey k, FNode v, FNode recv, Func<FNode, IdSet?> of, Action<MethodDesc> enqueue)
     {
         if (!ClonesOn || k.Kind is not (KeyKind.Elem or KeyKind.Slot) || n.Op != Opc.StElem) return false;
         var val = of(v);
-        if (s_cloneMemberTrace && val is { } vt && vt.Items.ToArray().Any(i => _memberIds.Contains(i))) Console.Error.WriteLine($"clones: member stored into {k} by {m} at v{n.Id} (receiver {(recv != null && of(recv) is { } rr ? string.Join(",", rr.Items.ToArray().Select(TokenName)) : "Top")})");
+        if (s_cloneMemberTrace && val is { } vt && vt.Items.ToArray().Any(i => _memberIds.Contains(i))) Console.Error.WriteLine($"clones: member stored into {k} by {m} at v{n.Id} (receiver {(!recv.IsNull && of(recv) is { } rr ? string.Join(",", rr.Items.ToArray().Select(TokenName)) : "Top")})");
         Write(st, new Var(VarKind.Key, null, 0, k), val, enqueue);
-        var r = recv != null && recv.Kind == VK.Ref ? of(recv) : null;
+        var r = !recv.IsNull && recv.Kind == VK.Ref ? of(recv) : null;
         if (r is not { } rs) { Write(st, new Var(VarKind.Site, null, CloneWild, k), val, enqueue); return true; }
         if (_shapeStoreAt.TryGetValue((m, n.Id), out var ss) && _clonesInChain.TryGetValue(m, out var cs))
             foreach (var c in cs) if (!c.Off) WriteContents(st, c, ss.Key, ItemsSet(st, m, c, ss.Items, of), enqueue);
@@ -529,16 +528,16 @@ public sealed partial class ProgramSolution
 
     /// <summary>Hook (Sinks, a call): a clone's call writes its pass-through parameters' actual arguments into its contents; a link
     /// of a chain writes its own arguments for the parameters its callee's structure holds.</summary>
-    void CloneCall(State st, MethodDesc m, Node n, Func<Node, IdSet?> of, Action<MethodDesc> enqueue)
+    void CloneCall(State st, MethodDesc m, FNode n, Func<FNode, IdSet?> of, Action<MethodDesc> enqueue)
     {
         if (!ClonesOn) return;
         if (_cloneAt.TryGetValue((m, n.Id), out var c) && !c.Off && ShapeOf(c.Callee, 0) is { } sh)
             foreach (var (k, p) in sh.Args)
-                if (p < n.A.Length) WriteContents(st, c, k, of(n.A[p]), enqueue);
+                if (p < n.ArgCount) WriteContents(st, c, k, of(n.A[p]), enqueue);
         if (_linkAt.TryGetValue((m, n.Id), out var g) && ShapeOf(g, 0) is { } gs && _clonesInChain.TryGetValue(m, out var cs))
             foreach (var (k, p) in gs.Args)
             {
-                if (p >= n.A.Length) continue;
+                if (p >= n.ArgCount) continue;
                 var items = new List<ShapeItem>();
                 foreach (var leaf in ArgLeaves(n.A[p])) if (!(leaf.Op == Opc.Arg && leaf.Kind == VK.Ref)) AddItems(m, items, leaf, n, 0);
                 foreach (var cl in cs) if (!cl.Off) WriteContents(st, cl, k, ItemsSet(st, m, cl, items, of), enqueue);
@@ -551,9 +550,9 @@ public sealed partial class ProgramSolution
     /// <summary>Hook (Value, LdFld/LdElem through a receiver): a receiver whose tokens are all clones' roots (and empty arrays) reads
     /// their contents and the key's wild stores; one that may also be something else reads the type's key and the clones' contents;
     /// null: no clone (the ordinary read).</summary>
-    CloneReadResult? CloneRead(State st, MemKey k, Node? recv, Func<Node, IdSet?> of, MethodDesc reader)
+    CloneReadResult? CloneRead(State st, MemKey k, FNode recv, Func<FNode, IdSet?> of, MethodDesc reader)
     {
-        if (!ClonesOn || recv == null || recv.Kind != VK.Ref || k.Kind != KeyKind.Elem) return null;
+        if (!ClonesOn || recv.IsNull || recv.Kind != VK.Ref || k.Kind != KeyKind.Elem) return null;
         var r = of(recv);
         IdSet? acc;
         if (r is not { } rs)
@@ -637,7 +636,7 @@ public sealed partial class ProgramSolution
         var memo = new Dictionary<(MethodDesc, int), bool>();
         foreach (var c in _clones)
         {
-            if (c.Off || HeldBody(c.Caller) is not { } body) continue;
+            if (c.Off || FlatBody(c.Caller) is not { } body) continue;
             if (FlowsToAddress(c.Caller, body, c.Call, 0, memo) is { } why)
             {
                 c.Off = true; c.Why = "predicted: " + why;
@@ -648,25 +647,26 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>Where the value reaches one of the audit's rules over roots by a direct flow in m, or null.</summary>
-    string? FlowsToAddress(MethodDesc m, Body body, Node v, int depth, Dictionary<(MethodDesc, int), bool> memo)
+    string? FlowsToAddress(MethodDesc m, FBody body, FNode v, int depth, Dictionary<(MethodDesc, int), bool> memo)
     {
         if (IsArrayResize(m)) return null;
         var users = UsersOf(m, body);
-        var seen = new HashSet<Node>();
-        var work = new Stack<Node>();
+        var seen = new HashSet<FNode>();
+        var work = new Stack<FNode>();
         work.Push(v);
         while (work.Count > 0)
         {
             var x = work.Pop();
-            if (!seen.Add(x) || !users.TryGetValue(x, out var us)) continue;
-            foreach (var u in us)
+            if (!seen.Add(x)) continue;
+            foreach (int ui in users.Of(x))
             {
+                var u = users.User(ui);
                 switch (u.Op)
                 {
                     case Opc.LdElemA or Opc.LdFldA when u.A[0] == x: return u.Op + " " + u.X + " in " + m;
                     case Opc.Conv when u.A[0] == x && x.Kind == VK.Ref: return "Conv in " + m;
                     case Opc.Phi: work.Push(u); break;
-                    case Opc.VarSt when u.A.Length > 0 && u.A[^1] == x:
+                    case Opc.VarSt when u.ArgCount > 0 && u.A[^1] == x:
                         foreach (var b in body.Blocks) foreach (var ld in b.Code) if (ld.Op == Opc.VarLd && ld.I == u.I) work.Push(ld);
                         break;
                     case Opc.Call or Opc.NewObj when u.X is MethodDesc cm:
@@ -675,15 +675,15 @@ public sealed partial class ProgramSolution
                         if (u.Op == Opc.Call && ArrayCopyOperands(m, cm, u) is { } ops && (ops.Src == x || ops.Dst == x)) return "Array.Copy at " + cm + " in " + m;
                         if (u.Op == Opc.Call && IsIntrinsic(m, cm))
                         {
-                            if (cm.GetName() == "As" && cm.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && u.A.Length == 1) { work.Push(u); break; }
+                            if (cm.GetName() == "As" && cm.OwningType is MetadataType ut && ut.GetName() == "Unsafe" && u.ArgCount == 1) { work.Push(u); break; }
                             if (u.Type is ByRefType or PointerType || u.Kind is not (VK.Ref or VK.Void) && u.Type is { IsPrimitive: true } pt && pt.Category is TypeFlags.IntPtr or TypeFlags.UIntPtr) return "the intrinsic " + cm + " in " + m;
                             break;
                         }
                         if (u.Op == Opc.Call && (CallKind)u.Sub != CallKind.Direct) break;
                         var target = u.Op == Opc.NewObj ? _host.ConstructorTarget(cm) : cm;
                         int skip = u.Op == Opc.NewObj && target == cm ? 1 : 0;
-                        if (depth >= ShapeDepth || !Covers(target) || HeldBody(target) is not { } tb) break;
-                        for (int i = 0; i < u.A.Length; i++)
+                        if (depth >= ShapeDepth || !Covers(target) || FlatBody(target) is not { } tb) break;
+                        for (int i = 0; i < u.ArgCount; i++)
                         {
                             if (u.A[i] != x) continue;
                             int p = i + skip;
@@ -715,7 +715,7 @@ public sealed partial class ProgramSolution
     {
         if (_clones.Count == 0 || _tokStore is not { } store) return false;
         var off = new List<(Clone C, string Why)>();
-        void Hit(IdSet? set, TypeDesc? declared, MethodDesc m, Node n)
+        void Hit(IdSet? set, TypeDesc? declared, MethodDesc m, FNode n)
         {
             if (set is { } s)
             {
@@ -727,21 +727,21 @@ public sealed partial class ProgramSolution
         {
             foreach (var m in Methods.Items)
             {
-                if (HeldBody(m) is not { } body || IsArrayResize(m) || !store.MethodTypes.ContainsKey(m)) continue;
-                IdSet? Of(Node x) => TryTokensOfNode(m, x.Id, out var s) ? s : null;
+                if (FlatBody(m) is not { } body || IsArrayResize(m) || !store.MethodTypes.ContainsKey(m)) continue;
+                IdSet? Of(FNode x) => TryTokensOfNode(m, x.Id, out var s) ? s : null;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
                         switch (n.Op)
                         {
-                            case Opc.LdElemA or Opc.LdFldA when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
+                            case Opc.LdElemA or Opc.LdFldA when n.ArgCount > 0 && n.A[0].Kind == VK.Ref:
                                 Hit(Of(n.A[0]), n.A[0].Type, m, n);
                                 break;
-                            case Opc.Conv when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
+                            case Opc.Conv when n.ArgCount > 0 && n.A[0].Kind == VK.Ref:
                                 Hit(Of(n.A[0]), n.A[0].Type, m, n);
                                 break;
                             // (the array model reads the elements by type: GetValue's array, Array.Copy's source; its writes are wild stores)
-                            case Opc.Call when n.X is MethodDesc am && ArraysApi(am) is "get" or "set" && n.A.Length > 0 && n.A[0].Kind == VK.Ref && !InCopySlow(m):
+                            case Opc.Call when n.X is MethodDesc am && ArraysApi(am) is "get" or "set" && n.ArgCount > 0 && n.A[0].Kind == VK.Ref && !InCopySlow(m):
                                 Hit(Of(n.A[0]), n.A[0].Type, m, n);
                                 break;
                             case Opc.Call when n.X is MethodDesc am && ArrayCopyOperands(m, am, n) is { } ops:
@@ -751,7 +751,7 @@ public sealed partial class ProgramSolution
                             // (an intrinsic that makes an address of the object; an intrinsic's other uses read nothing into the flow: its
                             // Ref result is unknown, the cone, which holds the members)
                             case Opc.Call when n.X is MethodDesc cm && IsIntrinsic(m, cm) && (n.Type is ByRefType or PointerType || n.Kind is not (VK.Ref or VK.Void) && n.Type is { IsPrimitive: true } pt && pt.Category is TypeFlags.IntPtr or TypeFlags.UIntPtr):
-                                for (int i = 0; i < n.A.Length; i++)
+                                for (int i = 0; i < n.ArgCount; i++)
                                     if (n.A[i].Kind == VK.Ref) Hit(Of(n.A[i]), n.A[i].Type, m, n);
                                 break;
                         }
@@ -780,9 +780,9 @@ public sealed partial class ProgramSolution
         bool TopVar(Var v) => st.Ids.TryGetValue(v, out int id) && st.Sets[id] == null;
         foreach (var m in Methods.Items)
         {
-            if (HeldBody(m) is not { } body || !_tokStore.MethodTypes.ContainsKey(m)) continue;
+            if (FlatBody(m) is not { } body || !_tokStore.MethodTypes.ContainsKey(m)) continue;
             foreach (var b in body.Blocks)
-                foreach (var n in b.Phis.Concat(b.Code))
+                foreach (var n in PhisAndCode(b))
                 {
                     List<Clone>? hit = null;
                     foreach (var a in n.A)
@@ -796,7 +796,7 @@ public sealed partial class ProgramSolution
                     {
                         case Opc.StFld when n.X is FieldDesc f: if (TopVar(new Var(VarKind.Key, null, 0, FKey(f)))) why = "a field whose set is unknown"; break;
                         case Opc.StSFld when n.X is FieldDesc sf: if (TopVar(new Var(VarKind.Key, null, 0, FKey(sf)))) why = "a static whose set is unknown"; break;
-                        case Opc.StElem when n.A.Length > 2:
+                        case Opc.StElem when n.ArgCount > 2:
                             if (TopVar(new Var(VarKind.Key, null, 0, n.A[0].Type is ArrayType at ? MemKey.Elem(at.ElementType) : MemKey.Slot(n.A[2].Type ?? obj)))) why = "elements whose set is unknown";
                             break;
                         case Opc.StInd: why = "a store through an address"; break;
@@ -810,10 +810,10 @@ public sealed partial class ProgramSolution
                             if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct && !IsIntrinsic(m, cm))
                             {
                                 // (each target the receiver's set gives: one the solve does not see into, or a parameter whose set is unknown)
-                                foreach (var vt in TargetsOver(cm, n.A.Length > 0 ? n.A[0] : null, x => TryTokensOfNode(m, x.Id, out var xs) ? xs : null, tokenSets: true))
+                                foreach (var vt in TargetsOver(cm, n.ArgCount > 0 ? n.A[0] : default, x => TryTokensOfNode(m, x.Id, out var xs) ? xs : null, tokenSets: true))
                                 {
-                                    if (!Covers(vt) || HeldBody(vt) == null) { why = "a virtual call the solve does not see into"; break; }
-                                    for (int i = 0; i < n.A.Length && why == null; i++)
+                                    if (!Covers(vt) || FlatBody(vt) == null) { why = "a virtual call the solve does not see into"; break; }
+                                    for (int i = 0; i < n.ArgCount && why == null; i++)
                                         if (n.A[i].Kind == VK.Ref && TopVar(new Var(VarKind.Param, vt, i, default))) why = "a parameter whose set is unknown";
                                     if (why != null) break;
                                 }
@@ -826,8 +826,8 @@ public sealed partial class ProgramSolution
                                 break;
                             }
                             if (RefSlotApi(cm) is "exchange" or "write") { why = "a store through an address"; break; }
-                            if (!Covers(target) || HeldBody(target) == null) { why = "a call the solve does not see into"; break; }
-                            for (int i = 0; i < n.A.Length && why == null; i++)
+                            if (!Covers(target) || FlatBody(target) == null) { why = "a call the solve does not see into"; break; }
+                            for (int i = 0; i < n.ArgCount && why == null; i++)
                                 if (n.A[i].Kind == VK.Ref && TopVar(new Var(VarKind.Param, target, i + skip, default))) why = "a parameter whose set is unknown";
                             break;
                         }
@@ -836,6 +836,13 @@ public sealed partial class ProgramSolution
                     if (why != null) foreach (var c in hit.Distinct()) off.Add((c, why + " at " + n.Op + " " + n.X + " in " + m));
                 }
         }
+    }
+
+    /// <summary>A block's phis, then its code (Body.Nodes' order).</summary>
+    static IEnumerable<FNode> PhisAndCode(FBlock b)
+    {
+        foreach (var n in b.Phis) yield return n;
+        foreach (var n in b.Code) yield return n;
     }
 
     /// <summary>For traces: the clones and their state.</summary>

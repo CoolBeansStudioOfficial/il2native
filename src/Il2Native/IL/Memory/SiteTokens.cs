@@ -141,9 +141,9 @@ public sealed partial class ProgramSolution
     int[] UnknownConeIds(TypeDesc t) => _tokMode && _tokByType != null && _tracked.Count > 0 ? TokenCone(t) : ConeIds(t);
 
     /// <summary>The site token of an allocation node, or null (a site no token was made for: the type's own).</summary>
-    int? SiteToken(MethodDesc m, Node n) => _tokSite.TryGetValue((m, n.Id), out int t) ? t : null;
+    int? SiteToken(MethodDesc m, FNode n) => _tokSite.TryGetValue((m, n.Id), out int t) ? t : null;
 
-    int? LiteralToken(Node n) => n.X is string s && _literalTokens.TryGetValue(s, out int t) ? t : null;
+    int? LiteralToken(FNode n) => n.X is string s && _literalTokens.TryGetValue(s, out int t) ? t : null;
 
     readonly List<string> _tokDesc = [];
     string? _tokWhere;
@@ -177,7 +177,7 @@ public sealed partial class ProgramSolution
         int stringIndex = IndexOf(_all[0].Context.GetWellKnownType(WellKnownType.String));
         foreach (var m in Methods.Items)
         {
-            if (HeldBody(m) is not { } body) continue;
+            if (FlatBody(m) is not { } body) continue;
             if (s_siteTrace) _tokWhere = m.ToString();
             foreach (var bl in body.Blocks)
                 foreach (var n in bl.Code)
@@ -214,9 +214,9 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>Rt.Take&lt;string&gt;(Rt.AllocString(n)): the runtime's fresh string (the only way a string is made from memory).</summary>
-    internal static bool IsTakeOfNewString(Node n) =>
+    internal static bool IsTakeOfNewString<T>(T n) where T : IIrNode<T> =>
         n.Op == Opc.Call && n.X is MethodDesc { HasInstantiation: true } t && t.GetName() == "Take" && t.OwningType is MetadataType { } o && o.GetName() == "Rt" && o.GetNamespace() == "Il2Native.Runtime"
-        && t.Instantiation[0].IsString && n.A.Length == 1;
+        && t.Instantiation[0].IsString && n.ArgCount == 1;
 
     static readonly bool s_freshTrace = Environment.GetEnvironmentVariable("IL2NATIVE_FRESH_TRACE") == "1";
 
@@ -225,52 +225,39 @@ public sealed partial class ProgramSolution
 
     /// <summary>A method whose results include fresh allocations: the leaves of its Ret operands that are allocations (or calls of
     /// methods that are) nothing else can reach, and the types they allocate.</summary>
-    sealed record FreshRet(HashSet<Node> Leaves, TypeDesc[] Types);
+    sealed record FreshRet(HashSet<FNode> Leaves, TypeDesc[] Types);
 
     readonly Dictionary<MethodDesc, FreshRet?> _fresh = new();
     readonly HashSet<MethodDesc> _freshBusy = new();
-    readonly Dictionary<MethodDesc, Dictionary<Node, List<Node>>> _usersOf = new();
     readonly Dictionary<(MethodDesc, int), bool> _paramNoEscape = new();
 
-    Dictionary<Node, List<Node>> UsersOf(MethodDesc m, Body body)
-    {
-        if (_usersOf.TryGetValue(m, out var u)) return u;
-        JobLayer.AssertShared("SiteTokens.UsersOf"); // (asked only by the token solve's registration and its clones: never in a job)
-        u = new Dictionary<Node, List<Node>>();
-        foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
-                foreach (var a in n.A)
-                {
-                    if (!u.TryGetValue(a, out var l)) u[a] = l = [];
-                    l.Add(n);
-                }
-        return _usersOf[m] = u;
-    }
+    /// <summary>A body's users (the flat body's own, made once: the token solve's registration and its clones ask it, never a job).</summary>
+    static FUses UsersOf(MethodDesc m, FBody body) => body.Uses;
 
     /// <summary>The value (an allocation, or a parameter) is used only as a container (fields and elements read and written, its
     /// length, addresses into it), compared, passed to calls that do the same with it (to a depth of three), and, when allowRet,
     /// returned (through phis): no reference to it is stored anywhere, so what the method returns of it is reachable by nothing else.</summary>
-    bool OnlyBenign(MethodDesc m, Dictionary<Node, List<Node>> users, Node start, bool allowRet, int depth)
+    bool OnlyBenign(MethodDesc m, FUses users, FNode start, bool allowRet, int depth)
     {
-        var seen = new HashSet<Node> { start };
-        var stack = new Stack<Node>();
+        var seen = new HashSet<FNode> { start };
+        var stack = new Stack<FNode>();
         stack.Push(start);
         while (stack.Count > 0)
         {
             var x = stack.Pop();
-            if (!users.TryGetValue(x, out var us)) continue;
-            foreach (var u in us)
+            foreach (int ui in users.Of(x))
             {
+                var u = users.User(ui);
                 switch (u.Op)
                 {
                     case Opc.Ret: if (!allowRet) return false; break;
                     case Opc.Phi: if (seen.Add(u)) stack.Push(u); break;
-                    case Opc.StFld: if (u.A[0] != x || u.A.Length > 1 && u.A[1] == x) return false; break;
-                    case Opc.StElem: if (u.A[0] != x || u.A.Skip(1).Contains(x)) return false; break;
-                    case Opc.LdFld or Opc.LdElem or Opc.LdFldA or Opc.LdElemA or Opc.LdLen: if (u.A[0] != x || u.A.Skip(1).Contains(x)) return false; break;
+                    case Opc.StFld: if (u.A[0] != x || u.ArgCount > 1 && u.A[1] == x) return false; break;
+                    case Opc.StElem: if (u.A[0] != x || ArgFrom(u, 1, x)) return false; break;
+                    case Opc.LdFld or Opc.LdElem or Opc.LdFldA or Opc.LdElemA or Opc.LdLen: if (u.A[0] != x || ArgFrom(u, 1, x)) return false; break;
                     case Opc.Cmp: break;
                     case Opc.Call when u.X is MethodDesc c && (CallKind)u.Sub == CallKind.Direct && depth > 0 && c != m:
-                        for (int k = 0; k < u.A.Length; k++)
+                        for (int k = 0; k < u.ArgCount; k++)
                             if (u.A[k] == x && !ParamNoEscape(c, k, depth - 1)) return false;
                         break;
                     default: return false;
@@ -280,13 +267,20 @@ public sealed partial class ProgramSolution
         return true;
     }
 
+    /// <summary>An operand of the node from slot <paramref name="from"/> on is the value.</summary>
+    static bool ArgFrom(FNode u, int from, FNode x)
+    {
+        for (int k = from, c = u.ArgCount; k < c; k++) if (u.Arg(k) == x) return true;
+        return false;
+    }
+
     /// <summary>The callee does not let the parameter's reference out (OnlyBenign, not returned).</summary>
     bool ParamNoEscape(MethodDesc c, int k, int depth)
     {
         if (_paramNoEscape.TryGetValue((c, k), out bool r)) return r;
         JobLayer.AssertShared("SiteTokens.ParamNoEscape"); // (the busy set cuts a recursion in ask order: the token solve's only)
         r = false;
-        if (Covers(c) && HeldBody(c) is { } body && _freshBusy.Add(c))
+        if (Covers(c) && FlatBody(c) is { } body && _freshBusy.Add(c))
         {
             try
             {
@@ -308,16 +302,16 @@ public sealed partial class ProgramSolution
     {
         if (_fresh.TryGetValue(m, out var known)) return known;
         JobLayer.AssertShared("SiteTokens.FreshInfo"); // (the token solve's registration and flow only: never in a job)
-        if (!Covers(m) || HeldBody(m) is not { } body || !_freshBusy.Add(m)) return null;
+        if (!Covers(m) || FlatBody(m) is not { } body || !_freshBusy.Add(m)) return null;
         FreshRet? res = null;
         try
         {
             var users = UsersOf(m, body);
-            var leaves = new HashSet<Node>();
+            var leaves = new HashSet<FNode>();
             var types = new List<TypeDesc>();
             foreach (var b in body.Blocks)
                 foreach (var n in b.Code)
-                    if (n.Op == Opc.Ret && n.A.Length > 0 && n.A[0].Kind == VK.Ref)
+                    if (n.Op == Opc.Ret && n.ArgCount > 0 && n.A[0].Kind == VK.Ref)
                         foreach (var leaf in OtherLeaves(n.A[0]))
                         {
                             TypeDesc[]? lt = null;
@@ -344,7 +338,7 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>The tokens of this call node (a direct call of a method with fresh results), or null.</summary>
-    int[]? CallTokens(MethodDesc caller, Node call) => _tokMode && _callTok.TryGetValue((caller, call.Id), out var t) ? t : null;
+    int[]? CallTokens(MethodDesc caller, FNode call) => _tokMode && _callTok.TryGetValue((caller, call.Id), out var t) ? t : null;
 
     Dictionary<TypeDesc, int> BuildAllIndex()
     {
@@ -401,7 +395,7 @@ public sealed partial class ProgramSolution
         if (s_cloneTrace) foreach (var line in CloneReport()) Console.Error.WriteLine("clones: " + line);
         if (s_cloneReadTrace != null)
             foreach (var m in Methods.Items)
-                if (m.ToString()!.Contains(s_cloneReadTrace) && HeldBody(m) is { } tb)
+                if (m.ToString()!.Contains(s_cloneReadTrace) && FlatBody(m) is { } tb)
                     foreach (var b in tb.Blocks) foreach (var n in b.Code)
                         if (n.Kind == VK.Ref && TryTokensOfNode(m, n.Id, out var ts))
                             Console.Error.WriteLine($"clones: node {n.Id} {n.Op} {n.X} in {m}: {(ts is { } tss ? tss.Count + " " + string.Join(",", tss.Items.ToArray().Take(6).Select(t => t + "(" + TokenName(t) + ")")) : "Top")}");

@@ -1038,23 +1038,13 @@ public sealed class ThreadEscape : IThreadFacts
 
     readonly Dictionary<(MethodDesc, int), List<Sink>> _sinks = new();
     readonly HashSet<(MethodDesc, int)> _walking = [];
-    readonly Dictionary<MethodDesc, (Body Body, Dictionary<Node, List<Node>> Users)?> _bodies = new();
+    readonly Dictionary<MethodDesc, FBody?> _bodies = new();
 
-    (Body Body, Dictionary<Node, List<Node>> Users)? BodyUsers(MethodDesc m)
+    /// <summary>The method's flat body (its users are the body's own, FBody.Uses), or null: none.</summary>
+    FBody? BodyUsers(MethodDesc m)
     {
         if (_bodies.TryGetValue(m, out var r)) return r;
-        Body? b = null;
-        try { b = _sol.HeldBody(m) ?? _sol.BodyOf(m); } catch { b = null; }
-        if (b == null) return _bodies[m] = null;
-        var users = new Dictionary<Node, List<Node>>();
-        foreach (var bl in b.Blocks)
-            foreach (var n in bl.Phis.Concat(bl.Code))
-                foreach (var a in n.A)
-                {
-                    if (!users.TryGetValue(a, out var l)) users[a] = l = [];
-                    l.Add(n);
-                }
-        return _bodies[m] = (b, users);
+        return _bodies[m] = _sol.FlatBody(m);
     }
 
     /// <summary>The sinks of a node's value (by id) in its method; the method's parameter i is the node id -1 - i.</summary>
@@ -1063,51 +1053,55 @@ public sealed class ThreadEscape : IThreadFacts
         if (_sinks.TryGetValue((m, nodeId), out var known)) return known;
         if (!_walking.Add((m, nodeId))) return [Sink.Unknown];
         var result = new List<Sink>();
-        var bu = BodyUsers(m);
-        if (bu is not { } x) result.Add(Sink.Unknown);
+        if (BodyUsers(m) is not { } body) result.Add(Sink.Unknown);
         else
         {
-            var (body, users) = x;
-            Node? start = null;
-            if (nodeId < 0) { int i = -1 - nodeId; start = i < body.Args.Length ? body.Args[i] : null; }
-            else foreach (var bl in body.Blocks) { foreach (var n in bl.Phis.Concat(bl.Code)) if (n.Id == nodeId) { start = n; break; } if (start != null) break; }
-            if (start == null) result.Add(Sink.Unknown);
+            var users = body.Uses;
+            FNode start = default;
+            if (nodeId < 0) { int i = -1 - nodeId; start = i < body.Args.Count ? body.Args[i] : default; }
+            else foreach (var bl in body.Blocks)
+                {
+                    foreach (var n in bl.Phis) if (n.Id == nodeId) { start = n; break; }
+                    if (start.IsNull) foreach (var n in bl.Code) if (n.Id == nodeId) { start = n; break; }
+                    if (!start.IsNull) break;
+                }
+            if (start.IsNull) result.Add(Sink.Unknown);
             else
             {
-                var seen = new HashSet<Node>();
-                var todo = new Stack<Node>();
+                var seen = new HashSet<FNode>();
+                var todo = new Stack<FNode>();
                 todo.Push(start);
-                void Alias(Node a) { if (seen.Add(a)) todo.Push(a); }
+                void Alias(FNode a) { if (seen.Add(a)) todo.Push(a); }
                 while (todo.Count > 0 && result.All(s => s.Kind != 0))
                 {
                     var v = todo.Pop();
-                    if (!users.TryGetValue(v, out var us)) continue;
-                    foreach (var u in us)
+                    foreach (int ui in users.Of(v))
                     {
+                        var u = users.User(ui);
                         switch (u.Op)
                         {
                             case Opc.Phi: case Opc.CastClass: case Opc.IsInst: Alias(u); break;
                             case Opc.VarSt:
                                 foreach (var bl in body.Blocks) foreach (var ld in bl.Code) if (ld.Op == Opc.VarLd && ld.I == u.I) Alias(ld);
                                 break;
-                            case Opc.StFld when u.A.Length > 1 && u.A[1] == v:
-                                result.Add(u.A[0].Kind == VK.Ref ? new Sink(2, m, u.A[0].Id, u.A[0].Type, null) : Sink.Unknown); break;
-                            case Opc.StElem when u.A.Length > 2 && u.A[2] == v:
-                                result.Add(new Sink(2, m, u.A[0].Id, u.A[0].Type, null)); break;
+                            case Opc.StFld when u.ArgCount > 1 && u.Arg(1) == v:
+                                result.Add(u.Arg(0).Kind == VK.Ref ? new Sink(2, m, u.Arg(0).Id, u.Arg(0).Type, null) : Sink.Unknown); break;
+                            case Opc.StElem when u.ArgCount > 2 && u.Arg(2) == v:
+                                result.Add(new Sink(2, m, u.Arg(0).Id, u.Arg(0).Type, null)); break;
                             case Opc.StSFld when u.X is FieldDesc sf:
                                 if (sf.IsThreadStatic) break;
                                 result.Add(new Sink(1, null, -1, null, sf)); break;
-                            case Opc.StInd when u.A.Length > 1 && u.A[1] == v:
+                            case Opc.StInd when u.ArgCount > 1 && u.Arg(1) == v:
                                 result.Add(Sink.Unknown); break;
                             case Opc.Call or Opc.NewObj when u.X is MethodDesc callee:
                             {
-                                int at = Array.IndexOf(u.A, v);
+                                int at = u.A.IndexOf(v);
                                 // (the delegate invoked: no flow)
                                 if (u.Op == Opc.Call && at == 0 && Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(callee)) break;
                                 if (u.Op == Opc.Call && (CallKind)u.Sub != CallKind.Direct) { result.Add(Sink.Unknown); break; }
                                 if (_sol.Summary(callee) == null) { result.Add(Sink.Unknown); break; }
-                                for (int i = 0; i < u.A.Length; i++)
-                                    if (u.A[i] == v) result.AddRange(SinksOf(callee, -1 - (u.Op == Opc.NewObj ? i + 1 : i)));
+                                for (int i = 0; i < u.ArgCount; i++)
+                                    if (u.Arg(i) == v) result.AddRange(SinksOf(callee, -1 - (u.Op == Opc.NewObj ? i + 1 : i)));
                                 break;
                             }
                             case Opc.Ret: case Opc.Throw: case Opc.Intrinsic: case Opc.CallI: case Opc.Box: case Opc.MkRefAny:
