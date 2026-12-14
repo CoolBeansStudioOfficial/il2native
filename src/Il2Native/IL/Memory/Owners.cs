@@ -31,6 +31,7 @@ namespace Il2Native.IL.Memory;
 public static class ProbeR43
 {
     public static long OwnersSolve, BodyFacts, ScanBodies;
+    public static long Fix, Cls, Ev, Summ, FixPasses, Runs, Changed, Nodes, SameCheck;
     public static double Ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 }
 
@@ -642,11 +643,16 @@ public sealed partial class OwnerFacts
                         var flow = new BodyFlow(LocalOf(m, body)!, solving: true, takesShared, wide: runs[i] >= 8, recycle: _flows.GetValueOrDefault(m));
                         flowsMade++;
                         _flows[m] = flow;
+                        long ts0 = System.Diagnostics.Stopwatch.GetTimestamp();
                         mo = flow.Summarize();
+                        ProbeR43.Summ += System.Diagnostics.Stopwatch.GetTimestamp() - ts0;
                     }
                     else mo = Unheld(m);
                     runs[i]++;
+                    long tc0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     bool changed = before == null || !SameResult(before, mo);
+                    ProbeR43.SameCheck += System.Diagnostics.Stopwatch.GetTimestamp() - tc0;
+                    ProbeR43.Runs++; if (changed) ProbeR43.Changed++;
                     if (before != null) mo.ParamProv = before.ParamProv;
                     _methods[m] = mo;
                     if (!changed) continue;
@@ -654,7 +660,17 @@ public sealed partial class OwnerFacts
                     if (graph.SelfLoop(i) && runs[i] <= 24 && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
                     foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && runs[c] <= 24 && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
                 }
-                } finally { _pCompTicks[ci] = System.Diagnostics.Stopwatch.GetTimestamp() - pt0; if (S.Keys.Count > pk0) _pCompKeys++; }
+                } finally
+                {
+                    _pCompTicks[ci] = System.Diagnostics.Stopwatch.GetTimestamp() - pt0; if (S.Keys.Count > pk0) _pCompKeys++;
+                    if (ProbeR43.Ms(_pCompTicks[ci]) > 20)
+                    {
+                        var mx = new List<(int R, string M, int N)>(); foreach (int i in comp) mx.Add((runs[i], methods[i].ToString()!, bodies.TryGetValue(methods[i], out var bb) ? bb.ValueCount : -1));
+                        mx.Sort((a, b) => b.R.CompareTo(a.R));
+                        Console.Error.WriteLine($"probe owners: comp {ci} pass {iterations} {ProbeR43.Ms(_pCompTicks[ci]):F0} ms, {comp.Length} members, runs {ProbeR43.Runs} changed {ProbeR43.Changed}, fix passes {ProbeR43.FixPasses}, nodes {ProbeR43.Nodes}; fix {ProbeR43.Ms(ProbeR43.Fix):F0} classes {ProbeR43.Ms(ProbeR43.Cls):F0} events {ProbeR43.Ms(ProbeR43.Ev):F0} summarize {ProbeR43.Ms(ProbeR43.Summ):F0} same {ProbeR43.Ms(ProbeR43.SameCheck):F0}; runs>=8: {mx.Count(x => x.R >= 8)}, runs>24: {mx.Count(x => x.R > 24)}; top: {string.Join(" | ", mx.Take(6).Select(x => x.R + "x " + x.N + "n " + x.M))}");
+                    }
+                    ProbeR43.Fix = ProbeR43.Cls = ProbeR43.Ev = ProbeR43.Summ = ProbeR43.FixPasses = ProbeR43.Runs = ProbeR43.Changed = ProbeR43.Nodes = ProbeR43.SameCheck = 0;
+                }
             }
             ProbeLevels(comps, iterations);
             Console.Error.WriteLine($"probe owners: pass {iterations} comps {levelClock.ElapsedMilliseconds} ms, keys {keys0} -> {S.Keys.Count}, field keys {fk0} -> {_fieldKeys.Count}, unions {un0} -> {Unions.Count}");
@@ -1196,9 +1212,14 @@ internal sealed class BodyFlow
         }
         else { _prov = new Prov[n]; _path = new AccessPath?[n]; _done = new bool[n]; _uf = new int[n]; _pathBase = new AccessPath?[n]; }
         for (int i = 0; i < n; i++) _uf[i] = i;
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         Fix();
+        long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
         Classes();
+        long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
         Events();
+        long t3 = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (solving) { ProbeR43.Fix += t1 - t0; ProbeR43.Cls += t2 - t1; ProbeR43.Ev += t3 - t2; ProbeR43.Nodes += n; }
     }
 
     /// <summary>Unsafe.As&lt;T&gt;(object): the same object, viewed as another class.</summary>
@@ -1219,6 +1240,7 @@ internal sealed class BodyFlow
                 foreach (var x in b.Phis) changed |= Step(x, wide);
                 foreach (var x in b.Code) changed |= Step(x, wide);
             }
+            if (_solving) ProbeR43.FixPasses++;
             if (!changed || pass > 40) break;
         }
     }
