@@ -278,37 +278,17 @@ public sealed partial class IlCompiler
             if (!byTarget.TryGetValue(qt, out var ql)) byTarget[qt] = ql = [];
             ql.Add(qi);
         }
-        foreach (var t in candidates)
+        // (each candidate's queries and key on every core: a type's reads the queries, the literal scope, the live functions and the made
+        // methods, all made before, and writes nothing shared (the member names' memo is concurrent); then the records made in the
+        // candidates' order, one after the other, as before)
+        var per = new (List<MemberQuery>? List, string? Key, HashSet<MemberQuery>? LiveOnly)[candidates.Count];
+        Work.Each(candidates.Count, ci => per[ci] = RecordQueries(candidates[ci], queries, byTarget, untargeted, literalNames, anyTarget), per: 4);
+        for (int ci = 0; ci < candidates.Count; ci++)
         {
-            bool openDef = t.IsGenericDefinition && (literalNames != null && t is MetadataType odm && IsFrameworkModule(odm) || _frameOwners.Contains(t));
-            if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) continue;
-            var clauses = new SortedSet<string>(StringComparer.Ordinal);
-            var list = new List<MemberQuery>();
-            HashSet<MemberQuery>? liveOnly = null;
-            var own = byTarget.GetValueOrDefault(t);
-            for (int ia = 0, ib = 0; ; )
-            {
-                int qi;
-                if (own != null && ia < own.Count && (ib >= untargeted.Count || own[ia] < untargeted[ib])) qi = own[ia++];
-                else if (ib < untargeted.Count) qi = untargeted[ib++];
-                else break;
-                var q = queries[qi];
-                if (literalNames != null && LiteralQuery(q, mt) && anyTarget.Contains(t))
-                {
-                    foreach (var nm in LiteralMemberNames(mt, literalNames))
-                        if (clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
-                    continue;
-                }
-                if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
-                if (q.Target == null && q.Name == null && q.Kind != QKind.Ctor && LiveOnlyTarget(mt)) { liveOnly ??= []; liveOnly.Add(q); }
-                if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}:{q.Arity}{(q.Exact != null ? ":" + q.Exact : "")}")) list.Add(q);
-            }
-            if (list.Count == 0) continue;
-            string key = string.Join("|", clauses);
-            // (a library type an unfollowed query reaches: its record grows as its methods become live)
-            if (liveOnly != null) key += "|live:" + LiveMethodCount(mt);
+            var t = candidates[ci];
+            var (list, key, liveOnly) = per[ci];
+            if (list == null || key == null) continue;
             _liveOnly = liveOnly;
-            if (_extraMethods.TryGetValue(t, out var extra)) key += "|x:" + string.Join(",", extra.Select(x => x.ToString()));
             if (_typeMembersKey.TryGetValue(t, out var old) && old == key) continue;
             _typeMembersKey[t] = key;
             var members = MembersOf(t, list);
@@ -322,6 +302,42 @@ public sealed partial class IlCompiler
             if (s_traceMembers) Console.Error.WriteLine($"members of {t}: {members.Fields.Count} fields, {members.Props.Count} properties, {members.Methods.Count} methods, {members.Ctors.Count} constructors");
         }
         return any;
+    }
+
+    /// <summary>A candidate type's record queries (in the queries' order: its own and the untargeted, merged) and its record's key, or no
+    /// list: the type takes no record or no query. Reads only what is made before the candidates are walked (RequestMemberRecords).</summary>
+    (List<MemberQuery>? List, string? Key, HashSet<MemberQuery>? LiveOnly) RecordQueries(TypeDesc t, List<MemberQuery> queries, Dictionary<TypeDesc, List<int>> byTarget,
+        List<int> untargeted, LiteralScope? literalNames, HashSet<TypeDesc> anyTarget)
+    {
+        bool openDef = t.IsGenericDefinition && (literalNames != null && t is MetadataType odm && IsFrameworkModule(odm) || _frameOwners.Contains(t));
+        if (t is not MetadataType mt || !openDef && (t.IsGenericDefinition || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || !NotCanon(t)) return default;
+        var clauses = new SortedSet<string>(StringComparer.Ordinal);
+        var list = new List<MemberQuery>();
+        HashSet<MemberQuery>? liveOnly = null;
+        var own = byTarget.GetValueOrDefault(t);
+        for (int ia = 0, ib = 0; ; )
+        {
+            int qi;
+            if (own != null && ia < own.Count && (ib >= untargeted.Count || own[ia] < untargeted[ib])) qi = own[ia++];
+            else if (ib < untargeted.Count) qi = untargeted[ib++];
+            else break;
+            var q = queries[qi];
+            if (literalNames != null && LiteralQuery(q, mt) && anyTarget.Contains(t))
+            {
+                foreach (var nm in LiteralMemberNames(mt, literalNames))
+                    if (clauses.Add($"{(int)q.Kind}:{nm}:{q.Scope}:{q.Arity}")) list.Add(new MemberQuery(null, q.Kind, nm, q.Scope, q.Arity));
+                continue;
+            }
+            if (q.Target != null ? q.Target != t : !anyTarget.Contains(t) || !UnknownReaches(mt, q)) continue;
+            if (q.Target == null && q.Name == null && q.Kind != QKind.Ctor && LiveOnlyTarget(mt)) { liveOnly ??= []; liveOnly.Add(q); }
+            if (clauses.Add($"{(int)q.Kind}:{q.Name}:{q.Scope}:{q.Arity}{(q.Exact != null ? ":" + q.Exact : "")}")) list.Add(q);
+        }
+        if (list.Count == 0) return default;
+        string key = string.Join("|", clauses);
+        // (a library type an unfollowed query reaches: its record grows as its methods become live)
+        if (liveOnly != null) key += "|live:" + LiveMethodCount(mt);
+        if (_extraMethods.TryGetValue(t, out var extra)) key += "|x:" + string.Join(",", extra.Select(x => x.ToString()));
+        return (list, key, liveOnly);
     }
 
     readonly Dictionary<TypeDesc, List<TypeDesc>> _nested = new();
@@ -451,7 +467,8 @@ public sealed partial class IlCompiler
         var indexer = DefaultMemberName(mt);
         foreach (var nm in MemberNamesOf(mt)) if (lit.Has(mt, nm) || nm == indexer) yield return nm;
     }
-    readonly Dictionary<TypeDesc, string[]> _memberNames = new();
+    // (concurrent: the record queries are made on every core, RecordQueries; an entry two threads make at once is the same list)
+    readonly System.Collections.Concurrent.ConcurrentDictionary<TypeDesc, string[]> _memberNames = new();
 
     /// <summary>The names of a type's members (fields, methods, properties, events, nested types), its base types' included.</summary>
     string[] MemberNamesOf(MetadataType t)
@@ -471,7 +488,7 @@ public sealed partial class IlCompiler
                 foreach (var eh in td.GetEvents()) set.Add(md.GetString(md.GetEventDefinition(eh).Name));
             }
         }
-        return _memberNames[t] = [.. set];
+        return _memberNames.GetOrAdd(t, [.. set]);
     }
 
     /// <summary>The member name a type's [DefaultMember] gives (its own or a base's: an indexer's name, "Item" unless renamed), which the
