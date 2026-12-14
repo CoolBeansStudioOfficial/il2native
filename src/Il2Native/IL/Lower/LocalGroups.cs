@@ -86,10 +86,10 @@ sealed partial class FunctionLowering
 {
     /// <summary>The store's container is in a group no other thread can reach (IlCompiler.StaticLocalContainer): its link and unlink
     /// take no lock (Rt.ArenaLinkLocal), and it has no store region. Not in a late method (its sites are the runtime's).</summary>
-    partial void LocalGroupStore(Node site, StoreKind gk, ref bool local)
+    partial void LocalGroupStore(FNode site, StoreKind gk, ref bool local)
     {
         if (!IlCompiler.ThreadBuild || LateMethod) return;
-        if (gk is not (StoreKind.Link or StoreKind.Fresh) || site.A.Length == 0) return;
+        if (gk is not (StoreKind.Link or StoreKind.Fresh) || site.A.Count == 0) return;
         local = C.StaticLocalContainer(site.A[0].Type);
     }
 }

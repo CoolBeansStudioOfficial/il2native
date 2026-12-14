@@ -395,7 +395,7 @@ sealed partial class FunctionLowering
 {
     /// <summary>FunctionLowering.NewObj's md-array hook: in shared code (the array type depends on a type argument: a lookup gives its exact id) the
     /// canonical constructor that stores the exact id; exact code keeps MdArrayCtor.</summary>
-    partial void MdNew(Node n, ArrayType mat, int argCount, ref bool done)
+    partial void MdNew(FNode n, ArrayType mat, int argCount, ref bool done)
     {
         if (RdTypeOf(n) is not { } rdType) return;
         E.Get(RdTid(n, rdType));

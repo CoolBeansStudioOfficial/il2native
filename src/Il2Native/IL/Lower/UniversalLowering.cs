@@ -494,7 +494,7 @@ public sealed partial class IlCompiler
         return false;
     }
 
-    partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, LowBuilder e, ref bool done)
+    partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, FNode n, LowBuilder e, ref bool done)
     {
         var t = m.Instantiation[0];
         if (key is "Generics.New" or "Generics.NewOfNullableArg")
@@ -525,7 +525,7 @@ public sealed partial class IlCompiler
     /// (DynTypes.Allocate) and the universal template's parameterless constructor on it. The template joins the program here (TypeId). A
     /// definition of several parameters, one without a universal template or without that constructor, and an exact type that is the program's
     /// own instance throw PlatformNotSupportedException, as today.</summary>
-    void UniversalGenericsNew(FunctionLowering fl, string key, MethodDesc m, Node n, LowBuilder e)
+    void UniversalGenericsNew(FunctionLowering fl, string key, MethodDesc m, FNode n, LowBuilder e)
     {
         e.Drop();
         var gd = GenericDefinition(n.A[0]);
@@ -739,7 +739,7 @@ sealed partial class FunctionLowering
             foreach (var n in b.Code)
                 switch (n.Op)
                 {
-                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && UnivArray(n.A[0].Type) || n.X is TypeDesc xt && Kinds.IsUniversal(xt) && !Made(xt):
+                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Count > 0 && UnivArray(n.A[0].Type) || n.X is TypeDesc xt && Kinds.IsUniversal(xt) && !Made(xt):
                         return "an element of an array of a type argument (universal arrays are not made yet)";
                     case Opc.NewArr when UnivArray(n.Type):
                         return "a new array of a type argument (universal arrays are not made yet)";
@@ -970,7 +970,7 @@ sealed partial class FunctionLowering
 
     /// <summary>The address of a universal template's static for the instance the code names (its own: the method's exact type; another
     /// template's: the runtime-determined lookup) on the stack; false: the method traps.</summary>
-    bool UnivStaticAddr(Node n, FieldDesc f)
+    bool UnivStaticAddr(FNode n, FieldDesc f)
     {
         if (f.IsThreadStatic) { UniversalTrap("a thread static of a universal template"); return false; }
         C.NoteStaticOwnerTemplate(f.OwningType);
@@ -1023,7 +1023,7 @@ sealed partial class FunctionLowering
 
     /// <summary>FunctionLowering's StoreStruct (The hook): in a build with cycle groups, a universal value with references is stored as
     /// UnivLinkedFn stores it (where it lands is known at run time only, so every store asks).</summary>
-    partial void UniversalStore(int dst, Node v, TypeDesc t, bool moved, Node site, ref bool done)
+    partial void UniversalStore(int dst, FNode v, TypeDesc t, bool moved, FNode site, ref bool done)
     {
         if (!Kinds.IsUniversal(t) || !C.Groups.Any) return;
         PushUnivDesc(t); E.Load(LOp.I32Load, 8); E.I32(IlCompiler.DescFRef | IlCompiler.DescFHasRefs); E.Op(LOp.I32And);
@@ -1036,7 +1036,7 @@ sealed partial class FunctionLowering
         done = true;
     }
 
-    partial void LowerUniversal(Node n, ref bool done)
+    partial void LowerUniversal(FNode n, ref bool done)
     {
         switch (n.Op)
         {

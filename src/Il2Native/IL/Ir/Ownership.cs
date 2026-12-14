@@ -387,38 +387,3 @@ public static class Ownership
         code.AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(output));
     }
 }
-
-/// <summary>(temporary, stage 4) The control-flow helpers lowering (Lower/FunctionLowering.Plan.cs, Structure.cs) reads of its Node body, as
-/// Ownership's flat ones give them for the plan's body; they go with lowering's Node form.</summary>
-public static class NodeFlow
-{
-    /// <summary>Ownership.ExceptionSuccs of a Node block.</summary>
-    public static IEnumerable<Block> ExceptionSuccs(Block b)
-    {
-        for (var r = b.Region; r != null; r = r.Parent)
-        {
-            if (r.Kind != RegionKind.Try) continue;
-            foreach (var h in r.Handlers) { if (h.Filter != null) yield return h.Filter.Entry; yield return h.Entry; }
-        }
-    }
-
-    /// <summary>Ownership.BlocksWithin of a Node region.</summary>
-    public static IEnumerable<Block> BlocksWithin(Region r) => r.Blocks.Concat(r.Children.SelectMany(BlocksWithin));
-
-    /// <summary>Ownership.FinallyEnds of a Node body.</summary>
-    internal static Dictionary<Block, List<Block>> FinallyEnds(Body body)
-    {
-        var d = new Dictionary<Block, List<Block>>();
-        foreach (var r in body.Regions)
-        {
-            if (r.Kind is not (RegionKind.Finally or RegionKind.Fault)) continue;
-            var inside = BlocksWithin(r.Try!).ToHashSet();
-            var targets = inside.SelectMany(b => b.Succs).Where(t => !inside.Contains(t)).Distinct().ToList();
-            foreach (var b in BlocksWithin(r)) if (b.Term?.Op == Opc.EndFinally) d[b] = targets;
-        }
-        return d;
-    }
-
-    /// <summary>Ownership.IsRef of a Node value.</summary>
-    internal static bool IsRef(Node n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && Kinds.Counted(n.Type);
-}

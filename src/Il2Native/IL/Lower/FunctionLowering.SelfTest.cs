@@ -38,7 +38,7 @@ sealed partial class FunctionLowering
             for (int i = 0; i < code.Count; i++)
             {
                 var n = code[i];
-                if (n.Op != Opc.Call || (CallKind)n.Sub != CallKind.Direct || n.A.Length > 31) continue;
+                if (n.Op != Opc.Call || (CallKind)n.Sub != CallKind.Direct || n.A.Count > 31) continue;
                 var m = (MethodDesc)n.X!;
                 if (!CanTakeVariant(m)) continue;
                 uint mask = 0;
@@ -46,13 +46,13 @@ sealed partial class FunctionLowering
                 {
                     var v = code[j].A[0];
                     if (v.Kind != VK.Ref || v.Op is Opc.LdStr or Opc.LdNull or Opc.Const) continue;
-                    int k = Array.IndexOf(n.A, v);
-                    if (k < 0 || Array.LastIndexOf(n.A, v) != k) continue;
+                    int k = n.A.IndexOf(v);
+                    if (k < 0 || n.A.LastIndexOf(v) != k) continue;
                     mask |= 1u << k;
                     code.RemoveAt(j--);
                 }
                 if (mask == 0) continue;
-                var args = new ArgConv[n.A.Length];
+                var args = new ArgConv[n.A.Count];
                 for (int k = 0; k < args.Length; k++) if ((mask & (1u << k)) != 0) args[k] = ArgConv.HandOver;
                 _own.Args[n] = args;
                 _own.Callees[n] = new Variant(VariantKind.Owned, mask);
@@ -75,10 +75,10 @@ sealed partial class FunctionLowering
 
     void FrameSelfTest()
     {
-        var uses = new Dictionary<Node, List<(Node, int)>>();
+        var uses = new Dictionary<FNode, List<(FNode, int)>>();
         foreach (var b in _body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
-                for (int i = 0; i < n.A.Length; i++)
+                for (int i = 0; i < n.A.Count; i++)
                 {
                     if (!uses.TryGetValue(n.A[i], out var l)) uses[n.A[i]] = l = [];
                     l.Add((n, i));
@@ -88,7 +88,7 @@ sealed partial class FunctionLowering
             {
                 if (n.Op != Opc.NewObj || ((MethodDesc)n.X!).OwningType is not DefType { IsValueType: false, IsString: false, IsDelegate: false } t) continue;
                 if (t.BaseType is not { IsObject: true } || !TrivialCtor((MethodDesc)n.X!)) continue;
-                if (n.A.Length != 0 || IlCompiler.FinalizerOf(t) != null || Types.IlContext.InstanceSize(t) > MaxFrameObjectSize) continue;
+                if (n.A.Count != 0 || IlCompiler.FinalizerOf(t) != null || Types.IlContext.InstanceSize(t) > MaxFrameObjectSize) continue;
                 bool local = uses.TryGetValue(n, out var us) && us.All(u => u.Item1.Op switch
                 {
                     Opc.LdFld => u.Item2 == 0,

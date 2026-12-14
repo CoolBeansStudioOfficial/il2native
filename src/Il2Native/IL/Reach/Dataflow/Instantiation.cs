@@ -153,19 +153,19 @@ public sealed class InstantiationSource : IInstantiationSource, IDependencySourc
         }
     }
 
-    /// <summary>The same for a shared method's body as lowering lowers it (temporary, stage 4: its Node form; every block): lowering's own
-    /// check of what the scan declared (Lower/CanonicalSpecs.cs NoteInstDeclared).</summary>
-    public static void DeclaredBy(Body body, IDepSink sink)
+    /// <summary>The same for a shared method's body as lowering lowers it (the planned body; every block): lowering's own check of what
+    /// the scan declared (Lower/CanonicalSpecs.cs NoteInstDeclared).</summary>
+    public static void DeclaredBy(FBody body, IDepSink sink)
     {
         var m = body.Method;
         if (!IsShared(m)) return;
-        HashSet<Node>? delegateLdFtns = null;
+        bool[]? delegateLdFtns = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (DelegateLdFtn(n) is { } t) (delegateLdFtns ??= []).Add(t);
+                if (DelegateLdFtn(n) is { IsNull: false } t) (delegateLdFtns ??= new bool[body.NodeCount])[t.Ix] = true;
         bool any = false;
         foreach (var b in body.Blocks)
-            foreach (var n in b.Code) LookupNeeds(m, n, delegateLdFtns != null && delegateLdFtns.Contains(n), ref any, sink);
+            foreach (var n in b.Code) LookupNeeds(m, n, delegateLdFtns != null && delegateLdFtns[n.Ix], ref any, sink);
     }
 
     /// <summary>The ldftn a delegate's creation takes (its target), or none.</summary>

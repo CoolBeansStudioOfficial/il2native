@@ -20,26 +20,26 @@ namespace Il2Native.IL.Lower;
 /// </summary>
 static class NullFacts
 {
-    public static HashSet<Node> Compute(Body body)
+    public static HashSet<FNode> Compute(FBody body)
     {
-        var skip = new HashSet<Node>();
+        var skip = new HashSet<FNode>();
         if (body.Blocks.Count == 0) return skip;
         var order = ReversePostOrder(body);
-        var rank = new Dictionary<Block, int>();
+        var rank = new Dictionary<FBlock, int>();
         for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
-        var outs = new Dictionary<Block, HashSet<Node>>();
+        var outs = new Dictionary<FBlock, HashSet<FNode>>();
         foreach (var b in order)
         {
-            HashSet<Node> set;
+            HashSet<FNode> set;
             if (b == order[0] || b.Preds.Count == 0) set = [];
             else
             {
-                set = new HashSet<Node>();
+                set = new HashSet<FNode>();
                 bool first = true, none = false;
                 foreach (var p in b.Preds)
                 {
                     if (!outs.TryGetValue(p, out var po) || p.Region != b.Region || !rank.TryGetValue(p, out int rp) || rp >= rank[b]) { none = true; break; }
-                    var facts = new HashSet<Node>(po);
+                    var facts = new HashSet<FNode>(po);
                     if (EdgeFact(p, b) is { } ef) facts.Add(ef);
                     if (first) { set = facts; first = false; } else set.IntersectWith(facts);
                 }
@@ -49,11 +49,11 @@ static class NullFacts
             {
                 switch (n.Op)
                 {
-                    case Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdLen when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
+                    case Opc.LdFld or Opc.StFld or Opc.LdFldA or Opc.LdLen when n.A.Count > 0 && n.A[0].Kind == VK.Ref:
                         if (set.Contains(n.A[0])) skip.Add(n);
                         set.Add(n.A[0]);
                         break;
-                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Length > 0 && n.A[0].Kind == VK.Ref:
+                    case Opc.LdElem or Opc.StElem or Opc.LdElemA when n.A.Count > 0 && n.A[0].Kind == VK.Ref:
                         set.Add(n.A[0]);
                         break;
                     case Opc.NewObj or Opc.NewArr or Opc.Box or Opc.LdStr when n.Kind == VK.Ref && !(n.Op == Opc.Box && n.X is Internal.TypeSystem.TypeDesc bt && bt == bt.Context.UniversalCanonType):
@@ -67,27 +67,27 @@ static class NullFacts
     }
 
     /// <summary>The value the edge p → b proves not null, or null: p ends in the branch on a comparison of a reference with null.</summary>
-    static Node? EdgeFact(Block p, Block b)
+    static FNode? EdgeFact(FBlock p, FBlock b)
     {
-        if (p.Term is not { Op: Opc.BrIf } t || p.Succs.Count != 2 || p.Succs[0] == p.Succs[1] || t.A.Length != 1) return null;
+        if (p.TermOrNull is not { Op: Opc.BrIf } t || p.Succs.Count != 2 || p.Succs[0] == p.Succs[1] || t.A.Count != 1) return null;
         var c = t.A[0];
         // (an exact type test that passed: the value is an object, not null; Ir/GuardedDevirt.cs)
-        if (c.Op == Opc.TypeIs && c.A.Length == 1 && c.A[0].Kind == VK.Ref) return p.Succs[0] == b ? c.A[0] : null;
-        if (c.Op != Opc.Cmp || c.A.Length != 2) return null;
-        Node? v = c.A[1].Op == Opc.LdNull ? c.A[0] : c.A[0].Op == Opc.LdNull ? c.A[1] : null;
-        if (v == null || v.Kind != VK.Ref) return null;
+        if (c.Op == Opc.TypeIs && c.A.Count == 1 && c.A[0].Kind == VK.Ref) return p.Succs[0] == b ? c.A[0] : null;
+        if (c.Op != Opc.Cmp || c.A.Count != 2) return null;
+        FNode? v = c.A[1].Op == Opc.LdNull ? c.A[0] : c.A[0].Op == Opc.LdNull ? c.A[1] : null;
+        if (v is not { Kind: VK.Ref } nv) return null;
         var op = (CmpOp)c.Sub;
         // (taken is Succs[0]: the condition true)
-        if (op is CmpOp.Ne or CmpOp.GtUn) return p.Succs[0] == b ? v : null;
-        if (op == CmpOp.Eq) return p.Succs[1] == b ? v : null;
+        if (op is CmpOp.Ne or CmpOp.GtUn) return p.Succs[0] == b ? nv : null;
+        if (op == CmpOp.Eq) return p.Succs[1] == b ? nv : null;
         return null;
     }
 
-    static List<Block> ReversePostOrder(Body body)
+    static List<FBlock> ReversePostOrder(FBody body)
     {
-        var seen = new HashSet<Block>();
-        var post = new List<Block>();
-        var stack = new Stack<(Block b, int i)>();
+        var seen = new HashSet<FBlock>();
+        var post = new List<FBlock>();
+        var stack = new Stack<(FBlock b, int i)>();
         var entry = body.Blocks[0];
         seen.Add(entry);
         stack.Push((entry, 0));

@@ -32,17 +32,17 @@ namespace Il2Native.IL.Lower;
 sealed partial class FunctionLowering
 {
     /// <summary>The frame objects: their slot offset, size and the type whose children they hold.</summary>
-    readonly Dictionary<Node, (int Off, int Size, TypeDesc Type)> _frameObj = new();
-    readonly List<Node> _frameObjOrder = [];
+    readonly Dictionary<FNode, (int Off, int Size, TypeDesc Type)> _frameObj = new();
+    readonly List<FNode> _frameObjOrder = [];
 
     /// <summary>The value holds a count of its own (Owned: the default).</summary>
-    bool Holds(Node v) => _own.Own.IsEmpty || _own.Own[v].Kind == OwnKind.Owned;
+    bool Holds(FNode v) => _own.Own.IsEmpty || _own.Own[v].Kind == OwnKind.Owned;
 
     /// <summary>The plan's borrow path for a value that holds no count (null: it holds one, or the plan has none).</summary>
-    internal BorrowPath? BorrowPathOf(Node v) => Holds(v) ? null : _own.Own[v].Path;
+    internal BorrowPath? BorrowPathOf(FNode v) => Holds(v) ? null : _own.Own[v].Path;
 
     /// <summary>A load (or a cast, a catch value) of a counted value takes a count.</summary>
-    internal bool LoadRetains(Node n)
+    internal bool LoadRetains(FNode n)
     {
         if (_own.Own.IsEmpty && _own.Counts.IsEmpty && _own.Loads.IsEmpty) return true;
         if (!Holds(n)) return false;
@@ -53,10 +53,10 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>A store reads and releases the old value.</summary>
-    bool OldReleased(Node store) => (_own.Stores.IsEmpty || _own.Stores[store] is not (StoreKind.Init or StoreKind.InitAfterTake)) && Kind(store) != CountKind.Elided;
+    bool OldReleased(FNode store) => (_own.Stores.IsEmpty || _own.Stores[store] is not (StoreKind.Init or StoreKind.InitAfterTake)) && Kind(store) != CountKind.Elided;
 
     /// <summary>A site's count kind; an atomic one is lowered plain only in a single-threaded program.</summary>
-    CountKind Kind(Node site)
+    CountKind Kind(FNode site)
     {
         if (_own.Counts.IsEmpty) return CountKind.Plain;
         var k = _own.Counts[site];
@@ -64,19 +64,19 @@ sealed partial class FunctionLowering
         return k;
     }
 
-    void SingleThreadOnly(Node site, string what)
+    void SingleThreadOnly(FNode site, string what)
     {
         if (C.Solution == null || C.Solution.Threaded)
             throw new PlanVerifyException($"{_body.Method}: {what} at {site.Op} #{site.Id} in a program that can start threads (S3)");
     }
 
-    ArgConv Conv(Node call, int i) => _own.Args.IsEmpty || _own.Args[call] is not { } a || i >= a.Length ? ArgConv.Lend : a[i];
+    ArgConv Conv(FNode call, int i) => _own.Args.IsEmpty || _own.Args[call] is not { } a || i >= a.Length ? ArgConv.Lend : a[i];
 
     /// <summary>The caller's count of operand i moves into the call.</summary>
-    bool ArgMoves(Node call, int i) => (call.Moves & (1u << i)) != 0 || Conv(call, i) == ArgConv.HandOver;
+    bool ArgMoves(FNode call, int i) => (call.Moves & (1u << i)) != 0 || Conv(call, i) == ArgConv.HandOver;
 
     /// <summary>An executed-count site (IL2NATIVE_COUNT_RC=1): the plan's category, else the site's own.</summary>
-    void Rc(Node site, RcCategory fallback)
+    void Rc(FNode site, RcCategory fallback)
     {
         if (C.RcStats is not { } s) return;
         var c = _own.Categories[site];
@@ -84,14 +84,14 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>The category of a load's count when it is a flip (4.6) of a borrow from that root.</summary>
-    static RcCategory LoadCategory(Node n) => n.Op switch
+    static RcCategory LoadCategory(FNode n) => n.Op switch
     {
         Opc.LdFld => RcCategory.FlipField, Opc.LdElem => RcCategory.FlipElem, Opc.LdSFld => RcCategory.FlipStatic,
         Opc.VarLd => RcCategory.FlipVar, _ => RcCategory.Generic,
     };
 
     /// <summary>The function a direct call or a constructor calls: the entry the plan chose (4.4).</summary>
-    LowFunction Direct(Node n, MethodDesc m)
+    LowFunction Direct(FNode n, MethodDesc m)
     {
         if (_own.Callees.IsEmpty) return C.FunctionFor(m);
         var v = _own.Callees[n];
@@ -100,7 +100,7 @@ sealed partial class FunctionLowering
 
     /// <summary>A call that cannot take a variant (dispatch, a delegate's invoke, an intrinsic) must be planned for the
     /// method's own entry.</summary>
-    void EntryOnly(Node n)
+    void EntryOnly(FNode n)
     {
         if (!_own.Callees.IsEmpty && _own.Callees[n].Kind != VariantKind.Entry)
             throw new PlanVerifyException($"{_body.Method}: {n.Op} #{n.Id} names the variant {_own.Callees[n].Suffix}, which only a direct call can use");
@@ -108,12 +108,12 @@ sealed partial class FunctionLowering
 
     /// <summary>A call the compiler expands (IlCompiler.TryIntrinsic), with the plan's argument conventions: what the
     /// intrinsic keeps (KeepAlive) is counted once more after it, what is handed over is no longer the caller's.</summary>
-    bool TryIntrinsicCall(MethodDesc m, Node n)
+    bool TryIntrinsicCall(MethodDesc m, FNode n)
     {
         if (!C.TryIntrinsic(E, m, n, this)) return false;
         EntryOnly(n);
         if (n.Moves == 0 && (_own.Args.IsEmpty || _own.Args[n] == null)) return true;
-        for (int i = 0; i < n.A.Length; i++)
+        for (int i = 0; i < n.A.Count; i++)
         {
             var a = n.A[i];
             if (a.Kind != VK.Ref) { if (a.Kind == VK.Struct && Conv(n, i) != ArgConv.Lend) throw new PlanVerifyException($"{_body.Method}: a struct argument of the intrinsic {m} is not lent"); continue; }
@@ -162,7 +162,7 @@ sealed partial class FunctionLowering
     /// <summary>The Owned reference values that hold no count at any operation that can throw: an exception never finds
     /// them holding one, so neither the function's cleanup nor a handler's entry releases them, and their local need
     /// not be zeroed when the count goes (only those two read a local whose value is gone). Empty in the naive plan.</summary>
-    HashSet<Node> _unwindFree = [];
+    HashSet<FNode> _unwindFree = [];
 
     /// <summary>A forward may-analysis over the planned body: a value holds its count from its definition (an Owned
     /// phi from its block's entry) until a Release of it, an operation its count moves into (a Moves bit, a call's
@@ -173,7 +173,7 @@ sealed partial class FunctionLowering
     /// count that no operation consumed.</summary>
     /// <summary>A call the compiler may expand in place (IlCompiler.TryIntrinsic: an Il2Native.Runtime intrinsic, an
     /// upstream one, RuntimeType's activation): a superset, read before anything is emitted.</summary>
-    static bool ExpandsInline(Node n)
+    static bool ExpandsInline(FNode n)
     {
         if (n.Op != Opc.Call || n.X is not MethodDesc m) return false;
         if (m.GetTypicalMethodDefinition() is EcmaMethod em && em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")) return true;
@@ -184,23 +184,23 @@ sealed partial class FunctionLowering
     partial void FindUnwindFree()
     {
         if (_own.Own.IsEmpty) return;
-        var cand = new HashSet<Node>();
+        var cand = new HashSet<FNode>();
         foreach (var v in _own.CountedValues)
             if (v.Kind == VK.Ref && Holds(v) && !_frameObj.ContainsKey(v) && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr)) cand.Add(v);
         if (cand.Count == 0) return;
-        var thrown = new HashSet<Node>();
-        var heldIn = new Dictionary<Block, HashSet<Node>>(_body.Blocks.Count);
-        foreach (var b in _body.Blocks) heldIn[b] = new HashSet<Node>();
-        var ends = NodeFlow.FinallyEnds(_body);
-        var exc = _body.Blocks.ToDictionary(b => b, b => NodeFlow.ExceptionSuccs(b).ToList());
+        var thrown = new HashSet<FNode>();
+        var heldIn = new Dictionary<FBlock, HashSet<FNode>>(_body.Blocks.Count);
+        foreach (var b in _body.Blocks) heldIn[b] = new HashSet<FNode>();
+        var ends = Ownership.FinallyEnds(_body);
+        var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b));
         for (bool changed = true; changed;)
         {
             changed = false;
             foreach (var b in _body.Blocks)
             {
-                var cur = new HashSet<Node>(heldIn[b]);
+                var cur = new HashSet<FNode>(heldIn[b]);
                 foreach (var phi in b.Phis) if (cand.Contains(phi)) cur.Add(phi);
-                var ever = new HashSet<Node>(cur);
+                var ever = new HashSet<FNode>(cur);
                 foreach (var n in b.Code)
                 {
                     bool call = n.Op is Opc.Call or Opc.NewObj or Opc.CallI;
@@ -209,13 +209,13 @@ sealed partial class FunctionLowering
                     // location, still finds the operand the caller's)
                     bool after = call && ExpandsInline(n);
                     if (after && MayThrow(n)) foreach (var v in cur) thrown.Add(v);
-                    if (call) for (int i = 0; i < n.A.Length; i++) if (ArgMoves(n, i)) cur.Remove(n.A[i]);
+                    if (call) for (int i = 0; i < n.A.Count; i++) if (ArgMoves(n, i)) cur.Remove(n.A[i]);
                     if (!after && MayThrow(n)) foreach (var v in cur) thrown.Add(v);
                     // (a newobj's object is the caller's while its constructor runs: a constructor that throws leaves it
                     // to the caller's unwinding)
                     if (n.Op == Opc.NewObj && cand.Contains(n) && MayThrow(n)) thrown.Add(n);
-                    if (n.Op == Opc.Release && n.A.Length > 0) cur.Remove(n.A[0]);
-                    for (int i = 0; i < n.A.Length && i < 32; i++) if ((n.Moves & (1u << i)) != 0) cur.Remove(n.A[i]);
+                    if (n.Op == Opc.Release && n.A.Count > 0) cur.Remove(n.A[0]);
+                    for (int i = 0; i < n.A.Count && i < 32; i++) if ((n.Moves & (1u << i)) != 0) cur.Remove(n.A[i]);
                     if (cand.Contains(n)) { cur.Add(n); ever.Add(n); }
                 }
                 foreach (var h in exc[b]) changed |= Union(heldIn[h], ever);
@@ -226,7 +226,7 @@ sealed partial class FunctionLowering
                     var o = cur;
                     if (pi >= 0 && s.Phis.Count > 0)
                     {
-                        o = new HashSet<Node>(cur);
+                        o = new HashSet<FNode>(cur);
                         foreach (var phi in s.Phis) if (_own.PhiMoves.Contains((phi, pi))) o.Remove(phi.A[pi]);
                     }
                     changed |= Union(heldIn[s], o);
@@ -239,26 +239,26 @@ sealed partial class FunctionLowering
         // others are released only where they surely hold their count: a must-analysis, top until a path reaches)
         if (cand.Count > 0)
         {
-            var mustIn = new Dictionary<Block, HashSet<Node>?>();
+            var mustIn = new Dictionary<FBlock, HashSet<FNode>?>();
             foreach (var b in _body.Blocks) mustIn[b] = b.Preds.Count == 0 ? [] : null;
-            var notSure = new HashSet<Node>();
+            var notSure = new HashSet<FNode>();
             for (bool changed = true; changed;)
             {
                 changed = false;
                 foreach (var b in _body.Blocks)
                 {
                     if (mustIn[b] is not { } start) continue;
-                    var cur = new HashSet<Node>(start);
+                    var cur = new HashSet<FNode>(start);
                     foreach (var phi in b.Phis) if (cand.Contains(phi)) cur.Add(phi);
                     foreach (var n in b.Code)
                     {
-                        if (n.Op == Opc.Release && n.A.Length > 0)
+                        if (n.Op == Opc.Release && n.A.Count > 0)
                         {
                             if (cand.Contains(n.A[0]) && !cur.Contains(n.A[0]) && _own.Categories[n] != RcCategory.Unwind) notSure.Add(n.A[0]);
                             cur.Remove(n.A[0]);
                         }
                         bool call = n.Op is Opc.Call or Opc.NewObj or Opc.CallI;
-                        for (int i = 0; i < n.A.Length; i++) if ((i < 32 && (n.Moves & (1u << i)) != 0) || call && ArgMoves(n, i)) cur.Remove(n.A[i]);
+                        for (int i = 0; i < n.A.Count; i++) if ((i < 32 && (n.Moves & (1u << i)) != 0) || call && ArgMoves(n, i)) cur.Remove(n.A[i]);
                         if (cand.Contains(n)) cur.Add(n);
                     }
                     foreach (var t in (ends.GetValueOrDefault(b) ?? []).Concat(b.Succs.Distinct()))
@@ -267,10 +267,10 @@ sealed partial class FunctionLowering
                         int pi = t.Preds.IndexOf(b);
                         if (pi >= 0 && t.Phis.Count > 0 && b.Succs.Contains(t))
                         {
-                            o = new HashSet<Node>(cur);
+                            o = new HashSet<FNode>(cur);
                             foreach (var phi in t.Phis) if (_own.PhiMoves.Contains((phi, pi))) o.Remove(phi.A[pi]);
                         }
-                        if (mustIn[t] is not { } old) { mustIn[t] = new HashSet<Node>(o); changed = true; }
+                        if (mustIn[t] is not { } old) { mustIn[t] = new HashSet<FNode>(o); changed = true; }
                         else { int c = old.Count; old.IntersectWith(o); changed |= old.Count != c; }
                     }
                 }
@@ -280,9 +280,9 @@ sealed partial class FunctionLowering
         _unwindFree = cand;
     }
 
-    partial void UnwindFree(Node v, ref bool free) { if (_unwindFree.Contains(v)) free = true; }
+    partial void UnwindFree(FNode v, ref bool free) { if (_unwindFree.Contains(v)) free = true; }
 
-    static bool Union(HashSet<Node> into, HashSet<Node> from)
+    static bool Union(HashSet<FNode> into, HashSet<FNode> from)
     {
         int c = into.Count;
         into.UnionWith(from);
@@ -292,14 +292,14 @@ sealed partial class FunctionLowering
     /// <summary>The operation may raise an exception (a call, a check that throws, a store or a release that can run
     /// a finalizer, a throw). What cannot: constants, arithmetic without a check, comparisons, phis, a variable's or a
     /// parameter's read, an address of a variable, a retain, branches, a return; a trap is not an exception.</summary>
-    static bool MayThrow(Node n) => n.Op switch
+    static bool MayThrow(FNode n) => n.Op switch
     {
         Opc.Const or Opc.Arg or Opc.Phi or Opc.Select or Opc.Cmp or Opc.Un or Opc.LdNull or Opc.LdStr or Opc.LdToken or Opc.VarLd
             or Opc.LocA or Opc.SizeOf or Opc.Retain or Opc.CatchVal or Opc.LdFtn or Opc.Br or Opc.BrIf or Opc.Switch or Opc.Leave
             or Opc.Ret or Opc.Unreachable => false,
         Opc.Bin => n.Ovf || (BinOp)n.Sub is BinOp.Div or BinOp.DivUn or BinOp.Rem or BinOp.RemUn && n.Kind is VK.I32 or VK.I64,
         Opc.Conv => n.Ovf,
-        Opc.VarSt => n.A.Length > 0 && NodeFlow.IsRef(n.A[0]),
+        Opc.VarSt => n.A.Count > 0 && Ownership.IsRef(n.A[0]),
         _ => true,
     };
 
@@ -307,7 +307,7 @@ sealed partial class FunctionLowering
 
     const int MaxFrameObjectSize = 256;
 
-    void ReserveFrameObject(Node n)
+    void ReserveFrameObject(FNode n)
     {
         TypeDesc type;
         int size;
@@ -333,7 +333,7 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>A frame object made: what its slot still holds released, then the object's header (immortal).</summary>
-    void AllocFrame(Node n)
+    void AllocFrame(FNode n)
     {
         var (off, size, type) = _frameObj[n];
         C.Constructed(type);
@@ -346,7 +346,7 @@ sealed partial class FunctionLowering
 
     /// <summary>A frame object's children released and its slot emptied (zero: its count reads as none, so a retain or
     /// a release of a stale address does nothing).</summary>
-    void FrameDrop(Node n)
+    void FrameDrop(FNode n)
     {
         var (off, size, type) = _frameObj[n];
         if (type is ArrayType at)

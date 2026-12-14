@@ -61,13 +61,13 @@ public sealed class RcStats
 
     /// <summary>A new site (dense id, in lowering order: stable, since lowering order is) for one count operation.
     /// The sites counted are the module's count calls after optimization, numbered there; this gives -1.</summary>
-    internal int Site(MethodDesc method, Node countOp, RcCategory category) => -1;
+    internal int Site(MethodDesc method, FNode countOp, RcCategory category) => -1;
 
     /// <summary>The counter of a site, at the count operation: FunctionLowering calls it right after it built the count
     /// call (rt.retain, rt.release, a struct helper). Nothing is built: the call just built is tagged with the category
     /// and the role of the node, and the counter is put beside it after optimization (a tag rides along when the call
     /// is inlined). A count call of the node not yet built is tagged when it is (the next one).</summary>
-    internal void Count(LowBuilder e, MethodDesc method, Node countOp, RcCategory category)
+    internal void Count(LowBuilder e, MethodDesc method, FNode countOp, RcCategory category)
     {
         ushort tag = CountRc.CauseOf("tag " + category + " " + RoleOf(countOp));
         if (e.LastCall is { } c && IsCountCall(c) && !IsTag(c.Cause)) c.Cause = tag;
@@ -78,9 +78,9 @@ public sealed class RcStats
 
     /// <summary>What a count operation is for, from its node: the slot a load or store is of, else the source of the
     /// value counted (a Retain or Release of an argument is a parameter's, of a call's result a return's).</summary>
-    static string RoleOf(Node n) => n.Op switch
+    static string RoleOf(FNode n) => n.Op switch
     {
-        Opc.Retain or Opc.Release => n.A.Length > 0 ? SourceOf(n.A[0], 0) : "other",
+        Opc.Retain or Opc.Release => n.A.Count > 0 ? SourceOf(n.A[0], 0) : "other",
         Opc.LdFld or Opc.StFld => "field",
         Opc.LdElem or Opc.StElem => "element",
         Opc.LdSFld or Opc.StSFld => "static",
@@ -96,7 +96,7 @@ public sealed class RcStats
         _ => n.Op.ToString().ToLowerInvariant(),
     };
 
-    static string SourceOf(Node v, int depth) => v.Op switch
+    static string SourceOf(FNode v, int depth) => v.Op switch
     {
         Opc.Arg => "parameter",
         Opc.LdFld => "field",
@@ -108,7 +108,7 @@ public sealed class RcStats
         Opc.NewObj or Opc.NewArr or Opc.Box => "new",
         Opc.Phi => "phi",
         Opc.CatchVal => "exception",
-        Opc.CastClass or Opc.IsInst when v.A.Length > 0 && depth < 8 => SourceOf(v.A[0], depth + 1),
+        Opc.CastClass or Opc.IsInst when v.A.Count > 0 && depth < 8 => SourceOf(v.A[0], depth + 1),
         _ => "other",
     };
 

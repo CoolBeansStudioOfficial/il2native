@@ -63,7 +63,7 @@ sealed partial class FunctionLowering
 
     /// <summary>x / d, x % d for a 32-bit constant d that is no 0 and (signed) no -1, as shifts and multiplications; false when it is left to
     /// the division (a 64-bit operation, a negative or minimal power of two, IL2NATIVE_NO_MAGIC_DIV=1).</summary>
-    bool TryConstDivide(BinOp op, Node a, int d)
+    bool TryConstDivide(BinOp op, FNode a, int d)
     {
         if (s_noMagicDiv) return false;
         bool unsigned = op is BinOp.DivUn or BinOp.RemUn, rem = op is BinOp.Rem or BinOp.RemUn;

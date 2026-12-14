@@ -14,7 +14,7 @@ namespace Il2Native.IL.Lower;
 sealed partial class FunctionLowering
 {
     static readonly bool s_traceLoads = System.Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREADS_LOADS") == "1";
-    readonly System.Collections.Generic.HashSet<Node> _addrPhis = new();
+    readonly System.Collections.Generic.HashSet<FNode> _addrPhis = new();
     static bool LockedRefs => IlCompiler.ThreadBuild;
 
     // ---- thread escape (Memory/Threads.cs): plain counts and plain slots for what no other thread can reach
@@ -26,7 +26,7 @@ sealed partial class FunctionLowering
     internal bool InPartProtocol => IlCompiler.ThreadBuild && _body.Method is { } pm && pm.OwningType is MetadataType { } pt && pt.GetName() == "Rt" && pt.GetNamespace() == "Il2Native.Runtime"
         && (pm.GetName().StartsWith("Part", System.StringComparison.Ordinal) || pm.GetName() == "UpStore") && pm.GetName() is not ("PartWeak" or "PartMarked" or "PartHolder" or "PartLink");
 
-    bool Shares(Node v, bool valueCount = false) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v, valueCount)));
+    bool Shares(FNode v, bool valueCount = false) => IlCompiler.ThreadBuild && (LateMethod || C.Solution is not { } sol || (s_sendablePlain ? SharedOrSendableMember(sol, v) : sol.ThreadEscape.MayShareNode(_body.Method, v, valueCount)));
 
     /// <summary>A Sendable value's counts, and the loads and stores of the slots of a
     /// Sendable container, are plain: no two threads ever hold a Sendable object (SPEC 6), and the put and the take that move
@@ -34,7 +34,7 @@ sealed partial class FunctionLowering
     /// off by default until piece handoff's classes are right for a capture every thread holds (t649).</summary>
     // (a Sendable object that may be a cycle group's member, or a part, keeps the
     // atomic counts: group membership wins. The same type test as the loop-free counts', Threads.cs CountWithoutLoopAt)
-    bool SharedOrSendableMember(ProgramSolution sol, Node v) => sol.ThreadEscape.OfNode(_body.Method, v) switch
+    bool SharedOrSendableMember(ProgramSolution sol, FNode v) => sol.ThreadEscape.OfNode(_body.Method, v) switch
     {
         ThreadClass.Shared => true,
         ThreadClass.Sendable => !C.CountWithoutLoopAt(_body.Method, v),
@@ -57,18 +57,18 @@ sealed partial class FunctionLowering
     /// <summary>The value can only be an instance of an [ImmortalInstances] class (the plan's mark, Memory/ImmortalInstances.cs
     /// ElideCounts, the same predicate): lowering emits no count of it at any site, the plan's Retain/Release nodes (Kind) and its
     /// own implicit counts alike (a result, a phi's copy, a store's, a kept-alive argument, the unwind release).</summary>
-    bool CountElided(Node v) => !_own.Counts.IsEmpty && _own.Counts[v] == CountKind.Elided;
+    bool CountElided(FNode v) => !_own.Counts.IsEmpty && _own.Counts[v] == CountKind.Elided;
     /// <summary>A retain of the value on the stack (left there): none when CountElided, so every implicit retain passes this gate.</summary>
-    void CountRetain(Node site, RcCategory category, Node v, bool store = false)
+    void CountRetain(FNode site, RcCategory category, FNode v, bool store = false)
     {
         if (CountElided(v)) return;
         Rc(site, category);
         E.Call(store ? StoreRetainFn(v) : RetainFn(v));
     }
-    LowFunction StoreRetainFn(Node v) => RetainFn(v);
-    LowFunction RetainFn(Node v) => CountFn(v, "retain", true);
-    LowFunction ReleaseFn(Node v) => CountFn(v, "release", false);
-    LowFunction CountFn(Node v, string what, bool retain)
+    LowFunction StoreRetainFn(FNode v) => RetainFn(v);
+    LowFunction RetainFn(FNode v) => CountFn(v, "retain", true);
+    LowFunction ReleaseFn(FNode v) => CountFn(v, "release", false);
+    LowFunction CountFn(FNode v, string what, bool retain)
     {
         // (for the tests: a count of a value that can only be an immortal instance, which CountRetain and the plan should have left out;
         // asked of the type sets here, not of the plan's mark, so a count path that misses the gate shows)
@@ -92,7 +92,7 @@ sealed partial class FunctionLowering
     /// positive count, 0 (being destroyed by the thread that took the last reference) or -1 (immortal), so the count is one
     /// atomic add or sub after a read of the word (rt.retain_add, rt.release_sub, Threads.cs). The value's exact types when
     /// the type sets know them, else every cycle-capable and part type its static type admits.</summary>
-    bool CountWithoutLoop(Node v)
+    bool CountWithoutLoop(FNode v)
     {
         if (!IlCompiler.ThreadBuild || LateMethod) return false;
         return C.CountWithoutLoopAt(_body.Method, v);
@@ -100,7 +100,7 @@ sealed partial class FunctionLowering
     /// <summary>The release of a frame variable's value (by its declared type).</summary>
     LowFunction ReleaseVarFn(int i) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesType(_body.Vars[i].Type)) ? NotedPlainRelease() : C.Rt.Release;
     /// <summary>The release of the old value a store replaces in the slot of this site (by the slot's type set).</summary>
-    LowFunction ReleaseOldFn(Node site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
+    LowFunction ReleaseOldFn(FNode site, TypeDesc t) => IlCompiler.ThreadBuild && (InPartProtocol || !LateMethod && !C.SharesSlot(site, t)) ? NotedPlainRelease() : C.Rt.Release;
     LowFunction NotedPlainRelease() { NotePlainCount(); return C.ReleasePlain; }
     /// <summary>For the tests (KeepEscape): a field's slot reached on the shared or the plain path (Memory/Threads.cs FieldSlotShared).</summary>
     bool NoteFieldSlot(FieldDesc? f, bool shared) { if (f != null && C.KeepEscape && C.Solution is { } sol) C.Later(() => sol.ThreadEscape.NoteFieldSlot(f, shared)); return shared; }
@@ -111,7 +111,7 @@ sealed partial class FunctionLowering
     /// <summary>The slot a load or store at this site reads or writes may be another thread's to read or store: an
     /// object's field or element another thread may reach, a static a worker touches, or a place known only by its
     /// address (a frame variable's own is not).</summary>
-    bool SlotShared(Node site)
+    bool SlotShared(FNode site)
     {
         if (!IlCompiler.ThreadBuild) return false;
         if (LateMethod) return true;
@@ -127,12 +127,12 @@ sealed partial class FunctionLowering
 
     /// <summary>An Atomic.* intrinsic's location (its first argument) is one no other thread can reach: its operation may be
     /// the plain one (Interlocked, Volatile and the Lock's state words on an object that stays on one thread).</summary>
-    internal bool UnsharedLocation(Node call) => UnsharedLocationCore(call) is var u && (!u || TracePlain(call)) && u;
+    internal bool UnsharedLocation(FNode call) => UnsharedLocationCore(call) is var u && (!u || TracePlain(call)) && u;
 
     static readonly bool s_tracePlain = System.Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_PLAIN_ATOMICS") == "1";
-    bool TracePlain(Node call) { if (s_tracePlain) System.Console.Error.WriteLine("PLAIN ATOMIC in " + _body.Method + " : " + call.X); return true; }
+    bool TracePlain(FNode call) { if (s_tracePlain) System.Console.Error.WriteLine("PLAIN ATOMIC in " + _body.Method + " : " + call.X); return true; }
 
-    bool UnsharedLocationCore(Node call) => IlCompiler.ThreadBuild && call.A.Length > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
+    bool UnsharedLocationCore(FNode call) => IlCompiler.ThreadBuild && call.A.Count > 0 && call.A[0].Kind != VK.Ref && !AddressShared(call.A[0]) && call.A[0].Type is ByRefType or PointerType or null && LocationIsKnown(call.A[0]);
 
     /// <summary>A static of the runtime's own classes (Il2Native.Runtime): the runtime functions generated code calls (the part
     /// protocol's slow paths, a table's lock) are imported after the thread escape analysis ran, so the statics they touch are not
@@ -140,16 +140,16 @@ sealed partial class FunctionLowering
     static bool RuntimeStatic(FieldDesc f) => f.OwningType is MetadataType { } t && t.GetNamespace() == "Il2Native.Runtime";
 
     // (a raw pointer made from an integer is no address the analysis knows; only addresses of fields, elements and frame variables count)
-    bool LocationIsKnown(Node a) => a.Op is Opc.LdFldA or Opc.LdElemA or Opc.LdSFldA or Opc.LocA or Opc.Arg;
+    bool LocationIsKnown(FNode a) => a.Op is Opc.LdFldA or Opc.LdElemA or Opc.LdSFldA or Opc.LocA or Opc.Arg;
     /// <summary>A container: an object (its value's sharing) or an address.</summary>
-    bool Place(Node c) => c.Kind == VK.Ref ? Shares(c) : AddressShared(c);
+    bool Place(FNode c) => c.Kind == VK.Ref ? Shares(c) : AddressShared(c);
 
-    bool AddressShared(Node a)
+    bool AddressShared(FNode a)
     {
         if (LateMethod) return true;
         switch (a.Op)
         {
-            case Opc.LdFldA: return NoteFieldSlot(a.X as FieldDesc, a.A.Length == 0 || Place(a.A[0]));
+            case Opc.LdFldA: return NoteFieldSlot(a.X as FieldDesc, a.A.Count == 0 || Place(a.A[0]));
             case Opc.LdElemA: return Shares(a.A[0]);
             case Opc.LdSFldA: return a.X is FieldDesc f && !f.IsThreadStatic && (RuntimeStatic(f) || C.Solution?.ThreadEscape.WorkerStatic(f) != false);
             case Opc.LocA: return false;
@@ -157,7 +157,7 @@ sealed partial class FunctionLowering
             // (a byref a direct call returns: the keys its result may name; a phi of addresses: any of them)
             case Opc.Call when a.X is MethodDesc rm && (CallKind)a.Sub == CallKind.Direct && C.Solution is { } rsol:
                 return rsol.AddrRetKeys(rm) is not { } rkeys || rkeys.Any(k => rsol.ThreadEscape.KeyMayBeShared(k));
-            case Opc.Phi when a.A.Length > 0:
+            case Opc.Phi when a.A.Count > 0:
             {
                 if (!_addrPhis.Add(a)) return false; // (a cycle through the phi: what its other inputs say)
                 bool any = a.A.Any(x => AddressShared(x));
@@ -173,13 +173,13 @@ sealed partial class FunctionLowering
 
     /// <summary>The value at the address on the stack plus offset, of type t, counted when the plan says the load takes
     /// a count (the load of LdFld, LdElem, LdSFld, LdInd).</summary>
-    void LoadCounted(TypeDesc t, int offset, Node n, bool threadLocal = false)
+    void LoadCounted(TypeDesc t, int offset, FNode n, bool threadLocal = false)
     {
         // (a take from a handoff slot: one exchange, no lock, Handoffs.cs)
         if (!threadLocal && IlCompiler.ThreadBuild && TryTakeLoad(offset, n)) return;
         if (n.Kind == VK.Ref && LoadRetains(n) && LockedRefs && !threadLocal && SlotShared(n))
         {
-            if (s_traceLoads) System.Console.Error.WriteLine($"threads: locked load in {_body.Method} at {n.Op} {n.X} (container {(n.A.Length > 0 ? n.A[0].Op + " " + n.A[0].Type : "-")}, exact {(n.A.Length > 0 && C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, n.A[0])?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-")})");
+            if (s_traceLoads) System.Console.Error.WriteLine($"threads: locked load in {_body.Method} at {n.Op} {n.X} (container {(n.A.Count > 0 ? n.A[0].Op + " " + n.A[0].Type : "-")}, exact {(n.A.Count > 0 && C.Solution is { } so ? string.Join(",", so.ExactTypes(_body.Method, n.A[0])?.Select(t => t.ToString()) ?? new[] { "unknown" }) : "-")})");
             Rc(n, LoadCategory(n));
             if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); }
             E.Call(C.LoadRetainFn);
@@ -200,7 +200,7 @@ sealed partial class FunctionLowering
 
     /// <summary>A volatile. store (the value and its address on the stack): .NET's release, a word an atomic store,
     /// anything else atomic.fence then the plain store.</summary>
-    internal bool VolatileStore(Node site, TypeDesc t, int offset)
+    internal bool VolatileStore(FNode site, TypeDesc t, int offset)
     {
         if (!site.Volatile || !IlCompiler.ThreadBuild) return false;
         if (IsWord(t)) { E.Store(LOp.I32AtomicStore, offset); return true; }
@@ -213,12 +213,12 @@ sealed partial class FunctionLowering
 
     /// <summary>A plain store of a reference whose old value goes (StoreAt), in the threaded build: the new value
     /// exchanged for the old under the place's lock, the old one released.</summary>
-    bool StoreRefLocked(int addr, int offset, Node v, bool moved, Node site)
+    bool StoreRefLocked(int addr, int offset, FNode v, bool moved, FNode site)
     {
         // (a take's clearing store, or a put into a handoff slot: Handoffs.cs)
         if (IlCompiler.ThreadBuild && TryHandoffStore(addr, offset, v, moved, site)) return true;
         if (!LockedRefs || !SlotShared(site)) return false;
-        if (s_traceLoads) System.Console.Error.WriteLine("threads: locked store in " + _body.Method + " at " + site.Op + " " + site.X + " (container " + (site.A.Length > 0 ? site.A[0].Op + " " + site.A[0].Type : "-") + ")");
+        if (s_traceLoads) System.Console.Error.WriteLine("threads: locked store in " + _body.Method + " at " + site.Op + " " + site.X + " (container " + (site.A.Count > 0 ? site.A[0].Op + " " + site.A[0].Type : "-") + ")");
         int old = E.AddLocal(VK.I32);
         E.Get(addr); if (offset != 0) { E.I32(offset); E.Op(LOp.I32Add); }
         Get(v); if (!moved) { CountRetain(site, RcCategory.StoreRetain, v); }
@@ -229,7 +229,7 @@ sealed partial class FunctionLowering
 
     /// <summary>A struct with references copied into memory (StoreStruct), in the threaded build: through
     /// IlCompiler.StructStoreLockedFn. A frame variable's own copy stays plain.</summary>
-    bool StoreStructLocked(int dst, Node v, TypeDesc t, bool moved, Node site)
+    bool StoreStructLocked(int dst, FNode v, TypeDesc t, bool moved, FNode site)
     {
         if (!LockedRefs || !Kinds.Counted(t) || site.Op == Opc.VarSt || !OldReleased(site) || !SlotShared(site)) return false;
         E.Get(dst); Get(v); { bool done = false; UniversalLocked(t, moved ? 1 : 0, ref done); if (!done) E.Call(C.StructStoreLockedFn(t, moved)); }
@@ -239,7 +239,7 @@ sealed partial class FunctionLowering
 
     /// <summary>A struct with references read from memory into a value's own copy (LoadStruct), in the threaded build,
     /// when the copy takes counts.</summary>
-    bool LoadStructLocked(Node n, int src, TypeDesc t)
+    bool LoadStructLocked(FNode n, int src, TypeDesc t)
     {
         if (!LockedRefs || !Kinds.Counted(t) || !LoadRetains(n) || !SlotShared(n)) return false;
         Rc(n, LoadCategory(n));
@@ -257,7 +257,7 @@ sealed partial class FunctionLowering
     /// the link, the exchange and the unlink are one step, the store's region, with the container's group locked and
     /// the slot's place (Rt.StoreLockIf; Rt.RegionExchange inside a region, rt.store_ref outside one). A store into a
     /// container the analysis proved fresh takes no lock: no other thread can reach it yet.</summary>
-    internal int StoreRegionEnter(int addr, int offset, Node site, StoreKind gk)
+    internal int StoreRegionEnter(int addr, int offset, FNode site, StoreKind gk)
     {
         if (!IlCompiler.ThreadBuild || gk == StoreKind.Fresh) return -1;
         // (a slot no other thread can reach: the exchange is plain; the link and the unlink take the group's own locks as before)

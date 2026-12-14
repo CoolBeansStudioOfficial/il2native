@@ -15,31 +15,31 @@ abstract class SNode
     public int Rpo = -1;
 }
 
-sealed class BNode(Block b) : SNode { public readonly Block B = b; public override string ToString() => B.ToString(); }
+sealed class BNode(FBlock b) : SNode { public readonly FBlock B = b; public override string ToString() => B.ToString(); }
 
-sealed class TNode(Region t) : SNode
+sealed class TNode(FRegion t) : SNode
 {
-    public readonly Region Try = t;
+    public readonly FRegion Try = t;
     /// <summary>The blocks outside the try and its handlers that they leave to, in a fixed order.</summary>
-    public readonly List<Block> Exits = [];
+    public readonly List<FBlock> Exits = [];
     public override string ToString() => "try@" + Try.Start.ToString("x");
 }
 
 /// <summary>A branch out of the level being structured (a leave of a try body or a handler).</summary>
-sealed class XNode(Block target) : SNode { public readonly Block Target = target; public override string ToString() => "exit " + Target; }
+sealed class XNode(FBlock target) : SNode { public readonly FBlock Target = target; public override string ToString() => "exit " + Target; }
 
 /// <summary>One region's code as a graph: its blocks and the compounds of the try regions directly inside it.</summary>
 sealed class Level
 {
-    public readonly Region Region;
+    public readonly FRegion Region;
     public readonly SNode Entry;
     public readonly List<SNode> Nodes = [];
-    readonly Dictionary<Block, BNode> _blocks = new();
-    readonly Dictionary<Region, TNode> _tries = new();
-    readonly Dictionary<Block, XNode> _exits = new();
+    readonly Dictionary<FBlock, BNode> _blocks = new();
+    readonly Dictionary<FRegion, TNode> _tries = new();
+    readonly Dictionary<FBlock, XNode> _exits = new();
 
     /// <summary>The level of a region: its own blocks; for a try, its blocks and not its handlers (the compound holds them).</summary>
-    public Level(Region region, Block entry)
+    public Level(FRegion region, FBlock entry)
     {
         Region = region;
         Entry = Map(entry);
@@ -51,7 +51,7 @@ sealed class Level
             var n = work.Pop();
             if (n is XNode) continue;
             Nodes.Add(n);
-            IEnumerable<Block> targets = n switch { BNode b => b.B.Succs, TNode t => t.Exits, _ => [] };
+            IEnumerable<FBlock> targets = n switch { BNode b => b.B.Succs, TNode t => t.Exits, _ => [] };
             foreach (var tb in targets.Distinct())
             {
                 var s = Map(tb);
@@ -63,24 +63,24 @@ sealed class Level
     }
 
     /// <summary>The level's node a branch to this block goes to.</summary>
-    public SNode Map(Block t)
+    public SNode Map(FBlock t)
     {
         if (t.Region == Region) return _blocks.TryGetValue(t, out var bn) ? bn : _blocks[t] = new BNode(t);
         // the region directly inside this one that holds the target
-        Region? c = t.Region;
-        while (c != null && c.Parent != Region) c = c.Parent;
-        if (c == null || !Region.Contains(t.Region)) return _exits.TryGetValue(t, out var x) ? x : _exits[t] = new XNode(t);
+        FRegion c = t.Region;
+        while (!c.IsNull && c.Parent != Region) c = c.Parent;
+        if (c.IsNull || !Region.Contains(t.Region)) return _exits.TryGetValue(t, out var x) ? x : _exits[t] = new XNode(t);
         if (c.Kind == RegionKind.Try)
         {
             if (_tries.TryGetValue(c, out var tn)) return tn;
             tn = new TNode(c);
             _tries[c] = tn;
             // each part's leaves: the try body's, and each handler's (a catch may leave back to its own try's start)
-            var parts = new List<Region> { c };
-            foreach (var h in c.Handlers) { if (h.Filter != null) parts.Add(h.Filter); parts.Add(h); }
+            var parts = new List<FRegion> { c };
+            foreach (var h in c.Handlers) { if (!h.Filter.IsNull) parts.Add(h.Filter); parts.Add(h); }
             foreach (var part in parts)
             {
-                var inside = NodeFlow.BlocksWithin(part).ToHashSet();
+                var inside = Ownership.BlocksWithin(part).ToHashSet();
                 foreach (var b in inside.OrderBy(b => b.Id))
                     foreach (var s in b.Succs)
                         if (!inside.Contains(s) && !tn.Exits.Contains(s)) tn.Exits.Add(s);

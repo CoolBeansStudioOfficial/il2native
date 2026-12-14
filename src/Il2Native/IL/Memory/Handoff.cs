@@ -951,7 +951,7 @@ public sealed class Handoff
 
     /// <summary>The node after the take, in its block or the straight line of single-predecessor blocks it falls into (where a take's
     /// clear is), that the predicate picks.</summary>
-    internal static Node? After(Node take, Func<Node, bool> pick)
+    internal static FNode? After(FNode take, Func<FNode, bool> pick)
     {
         var block = take.Block;
         int i = block.Code.IndexOf(take) + 1;

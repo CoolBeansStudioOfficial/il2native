@@ -23,14 +23,14 @@ namespace Il2Native.IL.Ir;
 public static class BoundsFacts
 {
     /// <summary>x &lt; y (signed, or unsigned), or when Y is null: x is not negative.</summary>
-    readonly record struct Fact(Node X, Node? Y, bool Unsigned);
+    readonly record struct Fact(FNode X, FNode? Y, bool Unsigned);
 
     sealed class Chain(Fact f, Chain? next) { public readonly Fact F = f; public readonly Chain? Next = next; }
 
     /// <summary>The access nodes (LdElem, LdElemA, StElem) of the body that need no checks.</summary>
-    public static HashSet<Node> InBounds(Body body)
+    public static HashSet<FNode> InBounds(FBody body)
     {
-        var result = new HashSet<Node>();
+        var result = new HashSet<FNode>();
         if (body.Blocks.Count == 0) return result;
         bool any = false;
         foreach (var b in body.Blocks)
@@ -41,25 +41,25 @@ public static class BoundsFacts
     }
 
     /// <summary>The array an <c>ldlen</c> reads, when the node is a length (an ldlen, perhaps narrowed to int).</summary>
-    public static Node? LengthOf(Node y)
+    public static FNode? LengthOf(FNode y)
     {
-        if (y.Op == Opc.Conv && y.A.Length == 1 && (VK)y.Sub == VK.I32 && y.A[0].Op == Opc.LdLen) y = y.A[0];
+        if (y.Op == Opc.Conv && y.A.Count == 1 && (VK)y.Sub == VK.I32 && y.A[0].Op == Opc.LdLen) y = y.A[0];
         return y.Op == Opc.LdLen ? y.A[0] : null;
     }
 
     /// <summary>The constant length of an array made by a <c>newarr</c> (resolved through trivial phis), or -1.</summary>
-    public static int ConstLength(Node arr)
+    public static int ConstLength(FNode arr)
     {
         arr = Resolve(arr);
-        return arr.Op == Opc.NewArr && arr.A.Length == 1 && arr.A[0].Op == Opc.Const && arr.A[0].Kind == VK.I32 && arr.A[0].I is >= 0 and <= 0x3fffffff ? (int)arr.A[0].I : -1;
+        return arr.Op == Opc.NewArr && arr.A.Count == 1 && arr.A[0].Op == Opc.Const && arr.A[0].Kind == VK.I32 && arr.A[0].I is >= 0 and <= 0x3fffffff ? (int)arr.A[0].I : -1;
     }
 
     /// <summary>A phi that merges one value (and itself) is that value.</summary>
-    public static Node Resolve(Node n)
+    public static FNode Resolve(FNode n)
     {
         for (int guard = 0; n.Op == Opc.Phi && guard < 16; guard++)
         {
-            Node? only = null;
+            FNode? only = null;
             bool ok = true;
             foreach (var a in n.A)
             {
@@ -68,27 +68,27 @@ public static class BoundsFacts
                 only = a;
             }
             if (!ok || only == null) break;
-            n = only;
+            n = only.Value;
         }
         return n;
     }
 
-    sealed class Analysis(Body body)
+    sealed class Analysis(FBody body)
     {
-        readonly Dictionary<Block, int> _idx = new();
-        Block[] _rpo = [];
+        readonly Dictionary<FBlock, int> _idx = new();
+        FBlock[] _rpo = [];
         int[] _idom = [];
         Chain?[] _facts = [];
-        readonly Dictionary<Node, bool> _nonNeg = new();
+        readonly Dictionary<FNode, bool> _nonNeg = new();
 
-        public void Run(HashSet<Node> result)
+        public void Run(HashSet<FNode> result)
         {
             Order();
             Facts();
             foreach (var b in _rpo)
                 foreach (var n in b.Code)
                 {
-                    if (n.Op is not (Opc.LdElem or Opc.StElem or Opc.LdElemA) || n.A.Length < 2 || n.A[1].Kind != VK.I32) continue;
+                    if (n.Op is not (Opc.LdElem or Opc.StElem or Opc.LdElemA) || n.A.Count < 2 || n.A[1].Kind != VK.I32) continue;
                     if (Proven(n.A[0], n.A[1], _facts[_idx[b]])) result.Add(n);
                 }
         }
@@ -96,9 +96,9 @@ public static class BoundsFacts
         // reverse postorder from the entry, and the immediate dominators (Cooper, Harvey and Kennedy)
         void Order()
         {
-            var seen = new HashSet<Block>();
-            var post = new List<Block>();
-            var stack = new Stack<(Block, int)>();
+            var seen = new HashSet<FBlock>();
+            var post = new List<FBlock>();
+            var stack = new Stack<(FBlock, int)>();
             var entry = body.Blocks[0];
             seen.Add(entry); stack.Push((entry, 0));
             while (stack.Count > 0)
@@ -155,16 +155,16 @@ public static class BoundsFacts
                 if (i > 0 && b.Preds.Count == 1 && _idx.ContainsKey(b.Preds[0]))
                 {
                     var p = b.Preds[0];
-                    if (p.Term is { Op: Opc.BrIf } t && t.A.Length == 1 && p.Succs.Count == 2 && p.Succs[0] != p.Succs[1])
+                    if (p.TermOrNull is { Op: Opc.BrIf } t && t.A.Count == 1 && p.Succs.Count == 2 && p.Succs[0] != p.Succs[1])
                         f = Edge(t.A[0], p.Succs[0] == b, f);
                 }
                 _facts[i] = f;
             }
         }
 
-        static Chain? Edge(Node c, bool taken, Chain? f)
+        static Chain? Edge(FNode c, bool taken, Chain? f)
         {
-            if (c.Op != Opc.Cmp || c.A.Length != 2 || c.A[0].Kind != VK.I32 || c.A[1].Kind != VK.I32) return f;
+            if (c.Op != Opc.Cmp || c.A.Count != 2 || c.A[0].Kind != VK.I32 || c.A[1].Kind != VK.I32) return f;
             var a = c.A[0]; var b = c.A[1];
             var op = (CmpOp)c.Sub;
             // (a < b, as the edge says it: the true edge of a Lt, the false edge of a Ge)
@@ -186,7 +186,7 @@ public static class BoundsFacts
             return f;
         }
 
-        bool Proven(Node arrNode, Node idxNode, Chain? facts)
+        bool Proven(FNode arrNode, FNode idxNode, Chain? facts)
         {
             var arr = Resolve(arrNode);
             var idx = Resolve(idxNode);
@@ -196,7 +196,7 @@ public static class BoundsFacts
             {
                 var f = c.F;
                 if (f.Y == null || Resolve(f.X) != idx) continue;
-                var y = f.Y;
+                var y = f.Y.Value;
                 bool bound = false;
                 if (LengthOf(y) is { } ya && Resolve(ya) == arr) bound = true;
                 else if (len >= 0 && Resolve(y) is { Op: Opc.Const } yc && yc.I >= 0 && yc.I <= len) bound = true;
@@ -206,34 +206,34 @@ public static class BoundsFacts
             return false;
         }
 
-        bool Neg(Node n, Chain? facts)
+        bool Neg(FNode n, Chain? facts)
         {
             // a fact says it
             for (var c = facts; c != null; c = c.Next) if (c.F.Y == null && Resolve(c.F.X) == n) return true;
             return false;
         }
 
-        bool NonNeg(Node idx, Chain? facts)
+        bool NonNeg(FNode idx, Chain? facts)
         {
             if (Neg(idx, facts)) return true;
             if (_nonNeg.TryGetValue(idx, out var known)) return known;
-            var assumed = new HashSet<Node>();
+            var assumed = new HashSet<FNode>();
             bool ok = NonNegValue(idx, assumed);
             _nonNeg[idx] = ok;
             if (ok) foreach (var a in assumed) _nonNeg[a] = true;
             return ok;
         }
 
-        bool NonNegValue(Node v, HashSet<Node> assumed)
+        bool NonNegValue(FNode v, HashSet<FNode> assumed)
         {
             v = Resolve(v);
             switch (v.Op)
             {
                 case Opc.Const: return v.Kind == VK.I32 && v.I >= 0;
                 case Opc.LdLen: return true;
-                case Opc.Conv: return (VK)v.Sub == VK.I32 && v.A.Length == 1 && v.A[0].Op == Opc.LdLen;
+                case Opc.Conv: return (VK)v.Sub == VK.I32 && v.A.Count == 1 && v.A[0].Op == Opc.LdLen;
                 case Opc.Cmp: return true;
-                case Opc.Bin when v.Kind == VK.I32 && v.A.Length == 2 && !v.Ovf:
+                case Opc.Bin when v.Kind == VK.I32 && v.A.Count == 2 && !v.Ovf:
                     switch ((BinOp)v.Sub)
                     {
                         case BinOp.And: return v.A[0].Op == Opc.Const && v.A[0].I >= 0 || v.A[1].Op == Opc.Const && v.A[1].I >= 0;
@@ -249,10 +249,10 @@ public static class BoundsFacts
                         var r = Resolve(a);
                         if (r == v) continue;
                         // (a counter's step: x + 1 where x is below something under the branch the step is in, so no wrap)
-                        if (r.Op == Opc.Bin && (BinOp)r.Sub == BinOp.Add && !r.Ovf && r.Kind == VK.I32 && r.A.Length == 2)
+                        if (r.Op == Opc.Bin && (BinOp)r.Sub == BinOp.Add && !r.Ovf && r.Kind == VK.I32 && r.A.Count == 2)
                         {
-                            Node? x = r.A[1].Op == Opc.Const && r.A[1].I == 1 ? r.A[0] : r.A[0].Op == Opc.Const && r.A[0].I == 1 ? r.A[1] : null;
-                            if (x != null && _idx.TryGetValue(r.Block, out int bi) && Below(x, _facts[bi]) && NonNegValue(x, assumed)) continue;
+                            FNode? x = r.A[1].Op == Opc.Const && r.A[1].I == 1 ? r.A[0] : r.A[0].Op == Opc.Const && r.A[0].I == 1 ? r.A[1] : null;
+                            if (x is { } xv && _idx.TryGetValue(r.Block, out int bi) && Below(xv, _facts[bi]) && NonNegValue(xv, assumed)) continue;
                             return false;
                         }
                         if (!NonNegValue(r, assumed)) return false;
@@ -263,7 +263,7 @@ public static class BoundsFacts
         }
 
         /// <summary>x &lt; something, signed, holds here (so x + 1 does not wrap).</summary>
-        bool Below(Node x, Chain? facts)
+        bool Below(FNode x, Chain? facts)
         {
             x = Resolve(x);
             for (var c = facts; c != null; c = c.Next) if (c.F.Y != null && !c.F.Unsigned && Resolve(c.F.X) == x) return true;

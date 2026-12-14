@@ -35,7 +35,7 @@ public sealed partial class IlCompiler
 
     /// <summary>RuntimeType.CreateInstanceOfT (this), CreateInstanceMono (this, nonPublic, wrap) and
     /// CallDefaultStructConstructor (this, ref value).</summary>
-    internal bool TryActivation(LowBuilder e, MethodDesc m, Node n, FunctionLowering fl)
+    internal bool TryActivation(LowBuilder e, MethodDesc m, FNode n, FunctionLowering fl)
     {
         if (m.OwningType is not MetadataType rtt || rtt.Module != _ctx.SystemModule || rtt.GetName() != "RuntimeType" || rtt.GetNamespace() != "System") return false;
         var name = m.GetName();

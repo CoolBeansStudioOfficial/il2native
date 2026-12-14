@@ -838,16 +838,11 @@ public sealed partial class IlCompiler
             long tp = PhaseLog.Start();
             var plan = PlanMethod(m, flat, variant);
             PhaseLog.End(PhaseLog.T.LowerPlan, tp);
-            // (temporary, stage 4: lowering's Node form. The one adapter: the planned flat body in the Node form (the same ids, the same
-            // order), and what lowering reads of the plan handed over by node (MethodPlan.ForNodes); the flat copy goes back)
-            long tn = PhaseLog.Start();
-            var body = FlatToNodes.ToBody(flat, out var nodes);
-            var lowPlan = plan.ForNodes(nodes, tested);
-            flat.Release();
-            PhaseLog.End(PhaseLog.T.LowerShape, tn);
-            if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{body.Dump()}");
+            // (lowering reads the planned body and the plan's tables by node; the copy goes back after)
+            if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{flat.Dump()}");
             long tl = PhaseLog.Start();
-            new FunctionLowering(this, body, lowPlan, f).Run();
+            try { new FunctionLowering(this, flat, plan, tested, f).Run(); }
+            finally { flat.Release(); }
             PhaseLog.End(PhaseLog.T.LowerCode, tl);
         }
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)

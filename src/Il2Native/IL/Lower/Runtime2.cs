@@ -216,7 +216,7 @@ public sealed partial class IlCompiler
     /// <summary>The methods' own names among s_upstreamIntrinsics: most calls are of none, and are answered with no name built.</summary>
     static readonly HashSet<string> s_upstreamIntrinsicNames = new(s_upstreamIntrinsics.Select(x => x[(x.LastIndexOf('.') + 1)..]), StringComparer.Ordinal);
 
-    internal bool TryUpstreamIntrinsic(LowBuilder e, MethodDesc m, Node n, FunctionLowering fl)
+    internal bool TryUpstreamIntrinsic(LowBuilder e, MethodDesc m, FNode n, FunctionLowering fl)
     {
         if (m.OwningType is not MetadataType ot || ot.Module != _ctx.SystemModule) return false;
         if (TryActivation(e, m, n, fl)) return true;
@@ -411,7 +411,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A generic definition named by a string literal operand ("System.IEquatable`1"), in CoreLib.</summary>
-    internal MetadataType GenericDefinition(Node literal)
+    internal MetadataType GenericDefinition(FNode literal)
     {
         if (literal.Op != Opc.LdStr) throw new NotSupportedException("a generic definition named by a string that is not a literal");
         var name = (string)literal.X!;

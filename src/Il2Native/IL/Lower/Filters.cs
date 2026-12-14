@@ -183,16 +183,16 @@ public sealed partial class IlCompiler
 
 sealed partial class FunctionLowering
 {
-    readonly Dictionary<Region, bool> _twoPass = new();
+    readonly Dictionary<FRegion, bool> _twoPass = new();
 
     /// <summary>A try with catch clauses: its site, and its record pushed; the record's local.</summary>
-    int EhEnter(Region tr)
+    int EhEnter(FRegion tr)
     {
-        bool twoPass = tr.Handlers.Any(h => h.Filter != null) && !_body.FiltersOnePass;
+        bool twoPass = tr.Handlers.Any(h => !h.Filter.IsNull) && !_body.FiltersOnePass;
         var clauses = new List<(TypeDesc?, LowFunction?, bool)>();
         foreach (var h in tr.Handlers)
         {
-            if (h.Filter != null) clauses.Add(twoPass ? (null, MakeFilterFn(h.Filter), false) : (null, null, true));
+            if (!h.Filter.IsNull) clauses.Add(twoPass ? (null, MakeFilterFn(h.Filter), false) : (null, null, true));
             else clauses.Add((h.CatchType is { IsObject: false } ct ? ct : null, null, false));
         }
         int site = C.NewEhSite(clauses);
@@ -204,7 +204,7 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>At the catch: the clause the first pass decided (a try with a filter; else -1), the record gone.</summary>
-    int EhCaught(Region tr, int rec, int obj)
+    int EhCaught(FRegion tr, int rec, int obj)
     {
         int clause = -1;
         if (_twoPass[tr]) { clause = E.AddLocal(VK.I32); E.Get(obj); E.Get(rec); E.Call(C.EhDecide); E.Set(clause); }
@@ -215,14 +215,14 @@ sealed partial class FunctionLowering
     void EhLeave(int rec) { E.Get(rec); E.Call(C.EhPop); }
 
     /// <summary>A filter as a function of its own: (the method's frame base, the exception) -> whether it takes it.</summary>
-    LowFunction MakeFilterFn(Region f)
+    LowFunction MakeFilterFn(FRegion f)
     {
         var fn = C.JobFunction($"filter {f.Start:x} in {_body.Method}", new LowSig([VK.I32, VK.I32], [VK.I32]));
-        new FunctionLowering(C, _body, _own, fn).RunFilter(f);
+        new FunctionLowering(C, _body, _own, _tested, fn).RunFilter(f);
         return fn;
     }
 
-    void RunFilter(Region f)
+    void RunFilter(FRegion f)
     {
         // (the method's frame: what the filter uses is there; its own struct values have their slots there too)
         _fb = 0;

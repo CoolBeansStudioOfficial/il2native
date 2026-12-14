@@ -348,7 +348,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>A shared method's body as lowering lowers it: what the source declares for it, checked when the ids are final.</summary>
-    internal void NoteInstDeclared(Body body)
+    internal void NoteInstDeclared(FBody body)
     {
         // (in a job: listed at the join, in the job's order)
         var mine = new List<(string, DepNode, DepNode?, string)>();

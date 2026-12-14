@@ -194,6 +194,36 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
 3. **Solve and memory plan on the flat form, with templates; the decide pass** (3.3). Checkpoint: no dead jobs.
 4. **Lowering and the fused low passes on the flat form** (3.4); late generation by key (3.5). Bytes may change here:
    judged by the numbers gate.
+   **Built (ME-R4.1): lowering reads the flat body.** FunctionLowering (and BoundsFacts, NullFacts, Structure, the
+   intrinsics, the thread escape's per-node answers, Handoff.After) reads the job's planned FBody and the MethodPlan's
+   tables by node directly; FlatToNodes on the job path, MethodPlan.ForNodes, LoweringPlan and NodeFlow are gone, and
+   the thawed copy is released after lowering. FlatToNodes is left only for the plugins' view (PluginContext.BodyOf),
+   PureCalls' hash-sequence skip and the importer's test. Output is byte-identical. Measured before it (2ad8fa6c, AOT
+   CLI, default workers, medians of 5; exclusive thread CPU ms / allocated MB; a walk is one enumeration of a body's
+   block list):
+
+   | Part (f449: 17,991 jobs, 20,561 live functions) | CPU ms | MB | walks |
+   |---|---|---|---|
+   | job: thaw / guarded devirt / if conversion | 21 / 156 / 90 | 5 / 54 / 65 | 0 / 36,711 / 36,233 |
+   | job: FlatToNodes + ForNodes (removed here) | 138 + 5 | 134 + 5 | 35,982 |
+   | plan (LowerPlan phase, process CPU) | 10,375 | | |
+   | plan: borrows / slot takes / redundant loads / ownership / insert | 4,429 / 1,603 / 940 / 873 / 818 | 1,304 / 351 / 115 / 548 / 278 | 260,730 / 221,613 / 19,180 / 192,848 / 37,843 |
+   | plan: liveness / variants / result / inline step / find bases / kinds | 527 / 390 / 344 / 327 / 273 / 261 | 312 / 159 / 137 / 157 / 199 / 78 | 75,686 / 37,843 / 117,699 / 90,713 / 42,492 / 202,522 |
+   | plan: immortal instances / moves prepare / build / insert takes / canon run / the rest | 241 / 232 / 176 / 169 / 93 / 240 | 82 / 105 / 24 / 14 / 43 / 166 | |
+   | lowering (LowerCode phase): ctor / gc regions + unwind free / rd lookups / bounds / null facts / run | 122 / 456 / 49 / 19 / 36 / 1,896 | 83 / 228 / 21 / 11 / 29 / 778 | 17,991 / 57,447 / 36,893 / 18,001 / 0 / 10 |
+   | join (LowerJoin) / late generation / layout | 147 / 1,672 / 156 | – / 439 / 54 | |
+   | low passes (process CPU) | 13,609 | 4,258 | 2,329,513 |
+   | low steps: forwarders+merge / share constants / null-check group / count pairs / loop loads+count pairs again | 2,625 / 2,750 / 1,500 / 828 / 828 | 318 / 933 / 1,073 / 449 / 422 | 505,046 / 259,970 / 265,255 / 132,031 / 136,267 |
+   | low steps: inline again / frame slots / merge again / inline / fresh / the rest | 750 / 578 / 547 / 531 / 516 / 1,172 | 139 / 228 / 128 / 126 / 132 / 221 | |
+   | per-function passes: count pairs / again / null checks / again / const branches / simplify / same base / count constants | 806 / 792 / 540 / 408 / 385 / 207 / 120 / 98 | 448 / 396 / 446 / 416 / 158 / 37 / 27 / 0 | |
+   | back end: verify / translate / encode | 1,203 / 4,547 / 2,578 | 4,099 in all | |
+
+   Walks per body: the plan and lowering make about 108 per job (1.93 M; f179 114, hello 111), the low passes about
+   113 per live function (2.33 M; f179 124, hello 103), against the 3.4 target of about ten. The adapter was about 1%
+   of a job's CPU (f179: 48 ms of 1,726); the plan is three quarters of it, and borrows alone over 40% of the plan.
+   After (f449, default workers, medians of 5): lowering CPU 3,231 -> 2,874 ms and 32 MB less allocated; wall
+   13,852 -> 13,880 ms and total CPU 66.1 -> 66.8 s are within run-to-run noise. At 1/4/8/16 workers lowering CPU
+   falls 5-14% at each.
 5. **Back end reads the flat low form**; remaining serial stretches (3.5).
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 

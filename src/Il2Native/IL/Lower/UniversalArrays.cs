@@ -175,7 +175,7 @@ public sealed partial class IlCompiler
 sealed partial class FunctionLowering
 {
     /// <summary>Universal code's operations over a T[] of its universal argument (newarr, ldelema, ldelem, stelem); true: lowered here.</summary>
-    partial void LowerUniversalArray(Node n, ref bool done)
+    partial void LowerUniversalArray(FNode n, ref bool done)
     {
         if (n.X is not TypeDesc et || et != et.Context.UniversalCanonType) return;
         if (n.Op is not (Opc.NewArr or Opc.LdElemA or Opc.LdElem or Opc.StElem)) return;
@@ -208,7 +208,7 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>The address of the element an access names, after .NET's null and bounds checks (DynTypes.UnivElemAddr), by the descriptor's size.</summary>
-    void UnivElemAddr(Node n, TypeDesc et)
+    void UnivElemAddr(FNode n, TypeDesc et)
     {
         Get(n.A[0]); Get(n.A[1]); PushUnivDesc(et); E.Drop(); E.Get(_univSize);
         E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", "UnivElemAddr")));

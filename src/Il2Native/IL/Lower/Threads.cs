@@ -1243,7 +1243,7 @@ public sealed partial class IlCompiler
     /// <summary>Piece counts' fact, which lowering asks this round's compiler for (FunctionLowering.CountWithoutLoop;
     /// no static holds it, so no compilation keeps another's compiler alive): the value's exact types when the type sets know
     /// them, else its static type's cone, hold no cycle-capable, part or part-list type.</summary>
-    internal bool CountWithoutLoopAt(MethodDesc m, Il2Native.IL.Ir.Node v)
+    internal bool CountWithoutLoopAt(MethodDesc m, Il2Native.IL.Ir.FNode v)
     {
         // (an empty set is no evidence, t649's lesson: a shared canonical method's values have none; then the static type's cone)
         if (Solution?.ExactTypes(m, v) is { } exact && exact.Any())
@@ -1328,7 +1328,7 @@ public sealed partial class IlCompiler
     internal bool SharesType(TypeDesc? t) => ThreadBuild && (Solution is not { } sol || sol.ThreadEscape.MayShare(null, t));
 
     /// <summary>What the slot a store at this site replaces may be reached by another thread (by the slot's type set).</summary>
-    internal bool SharesSlot(Il2Native.IL.Ir.Node site, TypeDesc t)
+    internal bool SharesSlot(Il2Native.IL.Ir.FNode site, TypeDesc t)
     {
         if (!ThreadBuild) return false;
         if (Solution is not { } sol) return true;

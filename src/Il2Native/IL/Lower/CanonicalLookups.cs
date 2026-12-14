@@ -19,7 +19,7 @@ namespace Il2Native.IL.Lower;
 sealed partial class FunctionLowering
 {
     /// <summary>The runtime-determined type a node of shared code names, when this method can look it up (an instance method of a template).</summary>
-    TypeDesc? RdTypeOf(Node n) => n.I == 0 ? null : InstantiationSource.RdTypeOf(_body.Method, n, _rdExpressible ??= t => C.RdExpression(t) != null);
+    TypeDesc? RdTypeOf(FNode n) => n.I == 0 ? null : InstantiationSource.RdTypeOf(_body.Method, n, _rdExpressible ??= t => C.RdExpression(t) != null);
     System.Func<TypeDesc, bool>? _rdExpressible;
 
     readonly System.Collections.Generic.Dictionary<TypeDesc, int> _rdTids = new();
@@ -31,10 +31,10 @@ sealed partial class FunctionLowering
     bool StructCtx => InstantiationSource.IsStructCtx(_body.Method);
     bool GenericCtx => InstantiationSource.IsGenericCtx(_body.Method);
     /// <summary>The ldftn nodes a delegate's creation consumes (their instance is its target: the delegate's thunk sets the context).</summary>
-    readonly System.Collections.Generic.HashSet<Node> _delegateLdFtns = new();
+    readonly System.Collections.Generic.HashSet<FNode> _delegateLdFtns = new();
 
     /// <summary>Some node of the body's code passes the test.</summary>
-    bool AnyCode(Func<Node, bool> test)
+    bool AnyCode(Func<FNode, bool> test)
     {
         foreach (var b in _body.Blocks) foreach (var x in b.Code) if (test(x)) return true;
         return false;
@@ -60,13 +60,13 @@ sealed partial class FunctionLowering
         foreach (var b in _body.Blocks)
             foreach (var n in b.Code)
             {
-                if (n.Op == Opc.NewObj && n.A.Length == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) _delegateLdFtns.Add(n.A[1]);
+                if (n.Op == Opc.NewObj && n.A.Count == 2 && n.A[1].Op == Opc.LdFtn && n.X is MethodDesc { OwningType.IsDelegate: true }) _delegateLdFtns.Add(n.A[1]);
                 if (n.I != 0) foreach (var t in InstantiationSource.LoadedTypes(_body.Method, n, _rdExpressible ??= x => C.RdExpression(x) != null)) if (!_rdTids.ContainsKey(t)) _rdTids[t] = RdTidNow(t);
             }
     }
 
     /// <summary>The local holding the exact id of the type a node names.</summary>
-    int RdTid(Node n, TypeDesc rdType) => _rdTids.TryGetValue(rdType, out int l) ? l : RdTidNow(rdType);
+    int RdTid(FNode n, TypeDesc rdType) => _rdTids.TryGetValue(rdType, out int l) ? l : RdTidNow(rdType);
 
     int RdTidNow(TypeDesc rdType)
     {
@@ -106,7 +106,7 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>The address of a static field of an instance a node names: its block of statics for the exact instance, plus the field's offset.</summary>
-    bool TryRdStaticAddr(Node n, FieldDesc f)
+    bool TryRdStaticAddr(FNode n, FieldDesc f)
     {
         if (n.I == 0 || RdTypeOf(n) is not { } owner || f.IsLiteral || f.HasRva || !IlContext.IsCanonTemplate(f.OwningType)) return false;
         C.Constructed(f.OwningType); // (the owner is a template too: its statics and static constructor exist)
@@ -121,7 +121,7 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>A call of a static method of an instance: the instance it runs for is put in the context global before the call, and its statics made.</summary>
-    void RdStaticCallContext(Node n)
+    void RdStaticCallContext(FNode n)
     {
         if (n.I == 0 || RdTypeOf(n) == null) return;
         PushContextValue(n);
@@ -130,7 +130,7 @@ sealed partial class FunctionLowering
 
     /// <summary>Pushes what a callee of a tagged node reads in the context global: the record of a generic method's instantiation, or the instance a static method of a made instance
     /// runs for (its statics made first).</summary>
-    void PushContextValue(Node n)
+    void PushContextValue(FNode n)
     {
         var owner = RdTypeOf(n)!;
         if (RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: false } smm && smm.OwningType is { IsValueType: true, IsRuntimeDeterminedSubtype: true } sowner)
@@ -202,7 +202,7 @@ sealed partial class FunctionLowering
     }
 
     /// <summary>A node of shared code lowered through a lookup (typeof, a cast, a type test, an array); false: it is not one.</summary>
-    bool TryRdOp(Node n)
+    bool TryRdOp(FNode n)
     {
         if (n.Op is not (Opc.TypeOf or Opc.CastClass or Opc.IsInst or Opc.NewArr or Opc.LdFtn) || n.Op == Opc.LdFtn && _delegateLdFtns.Contains(n) || RdTypeOf(n) is not { } rdType) return false;
         if (n.Op == Opc.LdFtn && n.X is MethodDesc { Signature.IsStatic: false })

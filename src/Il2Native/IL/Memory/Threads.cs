@@ -26,18 +26,18 @@ public enum HandoffOp : byte { None, Take, Put, MoveTake }
 public interface IThreadFacts
 {
     /// <summary>The join of the classes of the node's tokens (by type when the token solve has no set for it).</summary>
-    ThreadClass OfNode(MethodDesc m, Node v);
+    ThreadClass OfNode<T>(MethodDesc m, T v) where T : IIrNode<T>;
     /// <summary>The class of the objects that have this field (the join over them).</summary>
     ThreadClass OfContainersOf(FieldDesc f);
     /// <summary>The class of the arrays of this type (exact: of exactly that type; else every array type that casts to it).</summary>
     ThreadClass OfElementsContainer(TypeDesc arrayType, bool exact);
     /// <summary>Take at a load (LdFld, LdElem), Put at a store (StFld, StElem), MoveTake at a call that moves a block out of a handoff
     /// array; None elsewhere, and where every container of the site is unshared (a plain load and store do).</summary>
-    HandoffOp HandoffAt(MethodDesc m, Node site);
+    HandoffOp HandoffAt(MethodDesc m, FNode site);
     /// <summary>The clearing store of a take (HandoffAt == Take), which lowering drops: the exchange leaves null.</summary>
-    Node? TakeClear(MethodDesc m, Node take);
+    FNode? TakeClear(MethodDesc m, FNode take);
     /// <summary>The lock argument is Local: Monitor's state machine with plain loads and stores.</summary>
-    bool MonitorLocal(MethodDesc m, Node lockArg);
+    bool MonitorLocal(MethodDesc m, FNode lockArg);
     /// <summary>The node's site tokens (null: Top), for monitor's rule.</summary>
     IdSet? TokensOf<T>(MethodDesc m, T v) where T : IIrNode<T>;
     /// <summary>The class of one token.</summary>
@@ -130,7 +130,7 @@ public sealed class ThreadEscape : IThreadFacts
 
     /// <summary>The value of a node of a method (its token set, when the token solve has one) may be reached by two threads.</summary>
     static readonly string? s_expLocalIn = Environment.GetEnvironmentVariable("IL2NATIVE_EXPERIMENT_LOCAL_IN") is { Length: > 0 } x ? x : null;
-    public bool MayShareNode(MethodDesc m, Node v, bool valueCount = false)
+    public bool MayShareNode<T>(MethodDesc m, T v, bool valueCount = false) where T : IIrNode<T>
     {
         if (!_sol.Threaded) return false;
         if (s_expLocalIn != null && m.ToString().Contains(s_expLocalIn)) return false; // (a measurement, unsound: design 7)
@@ -153,12 +153,12 @@ public sealed class ThreadEscape : IThreadFacts
     /// says the solve saw no value reach it: a method only reflection or a dispatch the solve cannot follow calls (t649: Ask&lt;T&gt;.Query on
     /// instances MakeGenericType made, over a probe four threads capture). That is no evidence the value is local: the declared
     /// type's cone answers (null).</summary>
-    IEnumerable<TypeDesc>? NodeTypes(MethodDesc m, Node v) => _sol.ExactTypes(m, v) is { } ex && ex.Any() ? ex : null;
+    IEnumerable<TypeDesc>? NodeTypes<T>(MethodDesc m, T v) where T : IIrNode<T> => _sol.ExactTypes(m, v) is { } ex && ex.Any() ? ex : null;
 
     static readonly string? s_nodeWhy = Environment.GetEnvironmentVariable("IL2NATIVE_THREADS_NODE_WHY") is { Length: > 0 } nw ? nw : null;
 
     /// <summary>For a trace: the shared tokens of a node's set.</summary>
-    public string DescribeShared(MethodDesc m, Node v)
+    public string DescribeShared<T>(MethodDesc m, T v) where T : IIrNode<T>
     {
         if (_sharedTokens == null) return "(no tokens: the closure was not made)";
         if (!_sol.TryTokensOfNode(m, v.Id, out var set)) return "(no tokens: no set for the node)";
@@ -749,7 +749,7 @@ public sealed class ThreadEscape : IThreadFacts
         return c;
     }
 
-    public ThreadClass OfNode(MethodDesc m, Node v)
+    public ThreadClass OfNode<T>(MethodDesc m, T v) where T : IIrNode<T>
     {
         if (!_sol.Threaded) return ThreadClass.Local;
         if (s_expLocalIn != null && m.ToString()!.Contains(s_expLocalIn)) return ThreadClass.Local;
@@ -799,40 +799,29 @@ public sealed class ThreadEscape : IThreadFacts
         return _elemClass[(arrayType, exact)] = c;
     }
 
-    public HandoffOp HandoffAt(MethodDesc m, Node site)
+    public HandoffOp HandoffAt(MethodDesc m, FNode site)
     {
         if (_handoff == null || !_sol.Threaded || All) return HandoffOp.None;
-        var (om, on) = Origin(m, site);
-        return _handoff.OpAt(om, on, ClassOfToken);
+        return _handoff.OpAt(m, site, ClassOfToken);
     }
 
-    public Node? TakeClear(MethodDesc m, Node take)
+    public FNode? TakeClear(MethodDesc m, FNode take)
     {
         if (HandoffAt(m, take) != HandoffOp.Take) return null;
-        var (om, on) = Origin(m, take);
-        if (_handoff!.ClearIdOf(om, on) is not int clearId) return null;
-        // (the take's own clear in the body lowering holds: the node of that id after it, or, for an inlined copy, the copy of the
-        // origin's clear that follows the copy of the take)
-        return Handoff.After(take, n => om == m && on == take ? n.Id == clearId : Origin(m, n) is var (cm, cn) && cm == om && cn.Id == clearId);
+        if (_handoff!.ClearIdOf(m, take) is not int clearId) return null;
+        // (the take's own clear in the body lowering holds: the node of that id after it)
+        return Handoff.After(take, n => n.Id == clearId);
     }
 
-    /// <summary>Ir/Inline.cs's map from a node of a body after inlining to the (callee, node) it was copied from, nested copies composed
-    /// to the first origin; null for a node no inlining made. Set by the inliner's owner.</summary>
-    public static Func<MethodDesc, Node, (MethodDesc Callee, Node Src)?>? InlineOriginHook;
-
-    (MethodDesc, Node) Origin(MethodDesc m, Node n) => InlineOriginHook?.Invoke(m, n) is var (c, src) ? (c, src) : (m, n);
-
     /// <summary>Lock elision's whole-program condition (Lower/MonitorElision.cs): the lock argument of the
-    /// Rt.LocalLock site (an inlined copy resolved to its origin, so every copy of a site and the site itself answer alike, whether or
-    /// not a call is inlined) has a token set, and every token of it is monitor-local (<see cref="MonitorLocalTokens"/>).
+    /// Rt.LocalLock site (by its id in the body lowering holds) has a token set, and every token of it is monitor-local (<see cref="MonitorLocalTokens"/>).
     /// </summary>
-    public bool MonitorLocal(MethodDesc m, Node lockArg)
+    public bool MonitorLocal(MethodDesc m, FNode lockArg)
     {
         if (!_sol.Threaded || All) return false;
         var ml = MonitorLocalTokens();
         if (ml == null) return false;
-        var (om, on) = Origin(m, lockArg);
-        if (!_sol.TryTokensOfNode(om, on.Id, out var set) || set is not { IsEmpty: false } ids) return false;
+        if (!_sol.TryTokensOfNode(m, lockArg.Id, out var set) || set is not { IsEmpty: false } ids) return false;
         foreach (int t in ids.Items) if (!ml.Contains(t)) return false;
         return true;
     }

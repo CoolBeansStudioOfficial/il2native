@@ -288,6 +288,8 @@ public sealed class FBody : IIrVars
     public FList<FNode> Args => new(this, _argList, false);
     public FRegion Root { get => FRegion.Make(this, _root); set { Value(); _root = value.IsNull ? -1 : value.Ix; } }
     public FVar Var(int ix) => new(this, ix);
+    /// <summary>The variables as a list by index (Var).</summary>
+    public FVarList Vars => new(this);
     public TypeDesc? VarType(int ix) => (TypeDesc?)_ops[_vars[ix].Type];
     public FNode Node(int ix) => new(this, ix);
     public FBlock Block(int ix) => new(this, ix);
@@ -430,7 +432,7 @@ public sealed class FBody : IIrVars
     }
 
     /// <summary>An editable copy of a frozen body in an arena of this thread's (the same rows at the same indices: every node, block, region
-    /// and variable keeps its index and id): a lowering job's or a prototype's body, released (Release) when its Node form is made.
+    /// and variable keeps its index and id): a lowering job's or a prototype's body, released (Release) once it is lowered.
     /// <paramref name="held"/>: the copy is the frozen body's for the facts by node id (HeldFrom).</summary>
     public FBody Thaw(bool held = true)
     {
@@ -475,7 +477,7 @@ public sealed class FBody : IIrVars
         _frozen = true;
     }
 
-    /// <summary>The body is no longer needed (a specialised import once the adapter has made its Node form): the arena goes back.</summary>
+    /// <summary>The body is no longer needed (a lowering job's copy once lowered, a specialised import once its Node form is made): the arena goes back.</summary>
     public void Release()
     {
         if (_frozen || _arena == null) return;
@@ -743,6 +745,27 @@ public readonly struct FVar
     public bool InFrame { get => R.InFrame; set { Body.Value(); R.InFrame = value; } }
     public int ArgIndex { get => R.ArgIndex; set { Body.Value(); R.ArgIndex = value; } }
     public int Offset { get => R.Offset; set { Body.Value(); R.Offset = value; } }
+}
+
+/// <summary>A body's variables by index.</summary>
+public readonly struct FVarList : IEnumerable<FVar>
+{
+    readonly FBody _body;
+    internal FVarList(FBody body) { _body = body; }
+    public int Count => _body.VarCount;
+    public FVar this[int i] => _body.Var(i);
+    public Enumerator GetEnumerator() => new(_body);
+    IEnumerator<FVar> IEnumerable<FVar>.GetEnumerator() { for (int i = 0; i < Count; i++) yield return this[i]; }
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ((IEnumerable<FVar>)this).GetEnumerator();
+
+    public struct Enumerator
+    {
+        readonly FBody _b;
+        int _i;
+        internal Enumerator(FBody b) { _b = b; _i = -1; }
+        public bool MoveNext() => ++_i < _b.VarCount;
+        public FVar Current => _b.Var(_i);
+    }
 }
 
 /// <summary>A list of a flat body (operands, phis, code, edges, a region's lists, the body's): a view over its segment, read again

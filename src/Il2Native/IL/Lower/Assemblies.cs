@@ -256,17 +256,6 @@ public sealed partial class IlCompiler
     internal static bool AssemblyAttributeWanted(bool all, HashSet<TypeDesc> typeObjects, TypeDesc at, TypeDesc? attributeType)
         => all || Il2Native.IL.Reach.ProgramFacts.ContainsInChain(typeObjects, at, attributeType);
 
-    /// <summary>Whether a body reads the assembly records: a call of TypeInfo.AssemblyNames or ManifestResources (intrinsics: lowering sets
-    /// _assembliesWanted for them, TryIntrinsic) or of Assembly.GetExecutingAssembly (Runtime2.cs), at the top of its code as Inline's
-    /// CallsExecutingAssembly reads it.</summary>
-    internal bool ReadsAssemblyRecords(Il2Native.IL.Ir.Body b)
-    {
-        foreach (var x in b.Blocks)
-            foreach (var n in x.Code)
-                if (ReadsAssemblyRecords(n)) return true;
-        return false;
-    }
-
     /// <summary>The node reads the assembly records (ReadsAssemblyRecords' rule, per node: the engine's skeleton, Dependencies.cs ShapeNeedsByNode).</summary>
     internal bool ReadsAssemblyRecords<T>(T n) where T : Il2Native.IL.Ir.IIrNode<T> => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc m
         && (m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "AssemblyNames")) || m.Equals(HelperMethod("Il2Native.Runtime", "TypeInfo", "ManifestResources")) || Il2Native.IL.Ir.Inline.IsExecutingAssembly(m));

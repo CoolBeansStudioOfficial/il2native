@@ -3,8 +3,9 @@ using System.Collections.Generic;
 
 namespace Il2Native.IL.Ir;
 
-/// <summary>TEMPORARY (docs/MIDDLE-END-REARCH.md stages 3-4 remove it): the one boundary between the flat IR, which import, the engine's
-/// scan and the specialisation read, and the Node form the solve (IL/Memory) and lowering (IL/Lower) still read. It makes the Node
+/// <summary>TEMPORARY (docs/MIDDLE-END-REARCH.md): the one boundary between the flat IR, which import, the engine's scan, the solve, the
+/// plan and lowering read, and the Node form only the plugins' view of a method (PluginContext.BodyOf) and the importer's
+/// test (ImporterChecks, Take) still read; no job reads it (PureCalls only advances the hash sequence past a body, Skip). It makes the Node
 /// body the Node import made: the same blocks in the same order with the same ids, the same phis, code and edges in the same order,
 /// regions, variables and arguments, and each node and block the hash the Node import's HashSeq gave it (its birth in the flat body
 /// counted from the body's HashBase), so what downstream keys by them iterates as before.</summary>
@@ -26,7 +27,7 @@ public static class FlatToNodes
     public static Body ToBody(FBody f, bool advance = false) => ToBody(f, out _, advance);
 
     /// <summary>The Node form of a flat body, and each flat node's Node by index (<paramref name="map"/>; null: a node no list reaches).</summary>
-    public static Body ToBody(FBody f, out Node?[] map, bool advance = false)
+    static Body ToBody(FBody f, out Node?[] map, bool advance)
     {
         var body = new Body { Method = f.Method, UsesLocAlloc = f.UsesLocAlloc, FiltersOnePass = f.FiltersOnePass };
         body.SetNextId(f.ValueCount);

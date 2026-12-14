@@ -23,9 +23,9 @@ sealed partial class FunctionLowering
     static readonly bool s_traceHandoff = System.Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_HANDOFF") == "1";
 
     /// <summary>The clearing stores of the takes lowered as exchanges in this function: emitted as nothing.</summary>
-    readonly System.Collections.Generic.HashSet<Node> _takeClears = new();
+    readonly System.Collections.Generic.HashSet<FNode> _takeClears = new();
 
-    HandoffOp HandoffAt(Node site) =>
+    HandoffOp HandoffAt(FNode site) =>
         IlCompiler.ThreadBuild && s_handoffLowering && !LateMethod && C.Solution is { } sol ? sol.ThreadEscape.HandoffAt(_body.Method, site) : HandoffOp.None;
 
     /// <summary>The take at a load (its address on the stack, the field's offset): the slot exchanged for null, the value
@@ -33,14 +33,14 @@ sealed partial class FunctionLowering
     /// The clearing store the proof names (a store of null, written as ldnull or as a variable holding default(T), as
     /// Queue.Dequeue's) is left out when it would release the old value through the place lock; any other form of it (a
     /// linked store keeps its region) is lowered as written: a store of null over the null the exchange left, still correct.</summary>
-    bool TryTakeLoad(int offset, Node n)
+    bool TryTakeLoad(int offset, FNode n)
     {
         if (n.Kind != VK.Ref || HandoffAt(n) != HandoffOp.Take || !LoadRetains(n)) return false;
         Rc(n, LoadCategory(n));
         EmitTakeLoad(offset);
-        if (C.Solution!.ThreadEscape.TakeClear(_body.Method, n) is { } clear && clear.A.Length > 0 && clear.A[^1].Op is Opc.LdNull or Opc.VarLd && OldReleased(clear))
+        if (C.Solution!.ThreadEscape.TakeClear(_body.Method, n) is { } clear && clear.A.Count > 0 && clear.A[^1].Op is Opc.LdNull or Opc.VarLd && OldReleased(clear))
             _takeClears.Add(clear);
-        if (s_traceHandoff) { var cl = C.Solution!.ThreadEscape.TakeClear(_body.Method, n); System.Console.Error.WriteLine($"handoff: take in {_body.Method} at {n.Op} {n.X}; clear {cl?.Op} #{cl?.Id} of {(cl is { A.Length: > 0 } ? cl.A[^1].Op.ToString() : "-")}, old released {(cl != null && OldReleased(cl))}"); }
+        if (s_traceHandoff) { var cl = C.Solution!.ThreadEscape.TakeClear(_body.Method, n); System.Console.Error.WriteLine($"handoff: take in {_body.Method} at {n.Op} {n.X}; clear {cl?.Op} #{cl?.Id} of {(cl is { A.Count: > 0 } c ? c.A[^1].Op.ToString() : "-")}, old released {(cl is { } c2 && OldReleased(c2))}"); }
         return true;
     }
 
@@ -60,7 +60,7 @@ sealed partial class FunctionLowering
 
     /// <summary>A store whose old value goes, at a handoff site: the take's clearing store (nothing: the exchange left null),
     /// or a put (the exchange with no lock, the old value released).</summary>
-    bool TryHandoffStore(int addr, int offset, Node v, bool moved, Node site)
+    bool TryHandoffStore(int addr, int offset, FNode v, bool moved, FNode site)
     {
         if (_takeClears.Contains(site)) { if (s_traceHandoff) System.Console.Error.WriteLine($"handoff: clear left out in {_body.Method} at {site.Op} {site.X}"); return true; }
         if (v.Kind != VK.Ref || HandoffAt(site) != HandoffOp.Put) return false;
@@ -75,7 +75,7 @@ sealed partial class FunctionLowering
 
     /// <summary>A store at a Put site whose plan knows the slot empty (StoreKind.Init): still the exchange, so the taker's
     /// exchange synchronizes with it (FunctionLowering.StoreAt's hook).</summary>
-    partial void HandoffPut(Node site, ref bool put)
+    partial void HandoffPut(FNode site, ref bool put)
     {
         if (site.Op is Opc.StFld or Opc.StElem && site.A[^1].Kind == VK.Ref && HandoffAt(site) == HandoffOp.Put) put = true;
     }
@@ -84,9 +84,9 @@ sealed partial class FunctionLowering
     /// after it): a wrapper with the callee's signature that moves element by element when the copy
     /// is between two SZ arrays of references of the array type the site names, with indexes in range and two different
     /// arrays, and calls the callee otherwise (its checks, its exceptions, its copy: exactly as before). Any other call: f.</summary>
-    partial void HandoffCallee(Node n, MethodDesc m, ref LowFunction f) => f = MoveTakeCallee(n, m, f);
+    partial void HandoffCallee(FNode n, MethodDesc m, ref LowFunction f) => f = MoveTakeCallee(n, m, f);
 
-    LowFunction MoveTakeCallee(Node n, MethodDesc m, LowFunction f)
+    LowFunction MoveTakeCallee(FNode n, MethodDesc m, LowFunction f)
     {
         if (HandoffAt(n) != HandoffOp.MoveTake) return f;
         if (m.OwningType is not MetadataType mot || mot.GetName() != "Array" || mot.GetNamespace() != "System" || m.GetName() is not ("Copy" or "ConstrainedCopy") || !m.Signature.IsStatic) return f;

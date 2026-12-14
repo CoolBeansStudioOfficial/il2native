@@ -1715,7 +1715,7 @@ public sealed partial class ProgramSolution
         _tSinks += System.Diagnostics.Stopwatch.GetTimestamp() - ts;
         if (s_bodyDump is { } dm && m.ToString()!.Contains(dm, StringComparison.Ordinal))
         {
-            Console.Error.WriteLine("typesets: body of " + m + ": " + FlatToNodes.ToBody(body).Dump());
+            Console.Error.WriteLine("typesets: body of " + m + ": " + body.Dump());
             for (int i = 0; i < count; i++)
                 if (dn[i] > 0 && has[dn[i] - 1]) Console.Error.WriteLine("typesets:   v" + i + " = " + (local[dn[i] - 1] is { } x ? "{" + string.Join(", ", x.Items.ToArray().Select(t => _all![t].ToString())) + "}" : "unknown"));
         }

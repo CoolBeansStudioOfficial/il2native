@@ -79,7 +79,7 @@ public static class ImmortalInstances
         var code = new List<FNode>();
         foreach (var b in body.Blocks) foreach (var x in b.Code) if (Acts(x) && x.Op != Opc.Br) code.Add(x);
         if (code.Count != 2 || !StoresMinusOne(code[0], x => x.Op == Opc.Arg && x.I == 0) || code[1].Op != Opc.Ret || code[1].ArgCount != 1 || code[1].Arg(0) is not { Op: Opc.Arg, I: 0 })
-            return "its body is not `Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;`" + (s_trace ? Environment.NewLine + FlatToNodes.ToBody(body).Dump() : "");
+            return "its body is not `Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;`" + (s_trace ? Environment.NewLine + body.Dump() : "");
         return null;
     }
 

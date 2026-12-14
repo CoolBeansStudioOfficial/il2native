@@ -218,7 +218,7 @@ public sealed partial class IlCompiler
     partial void RequestUniversalCasesHook(MethodDesc slot, ref bool any);
     /// <summary>Generics.IsNullable, IsEnum and Implements (key) over a universal T: the answer at run time, from T's descriptor (IsNullable,
     /// IsEnum) or its exact id (Implements, whose generic definition argument is still on the stack); sets done when it lowered the call.</summary>
-    partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, Node n, LowBuilder e, ref bool done);
+    partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, FNode n, LowBuilder e, ref bool done);
 
     /// <summary>The hook on the compile's import cache, once the plugins have run (implemented in the files under
     /// src/Il2Native/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
@@ -231,7 +231,7 @@ public sealed partial class IlCompiler
 
     /// <summary>An intrinsic another shift lowers in a file of its own (Rt.LocalLock in Lower/MonitorElision.cs), after the
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
-    partial void ShiftIntrinsic(string key, LowBuilder e, Node n, FunctionLowering fl, ref bool done);
+    partial void ShiftIntrinsic(string key, LowBuilder e, FNode n, FunctionLowering fl, ref bool done);
 
 
     /// <summary>The main function of the compiler that lowers (its own, so that the driver holds no function of another).</summary>
@@ -1134,7 +1134,7 @@ public sealed partial class IlCompiler
         m.GetTypicalMethodDefinition() is EcmaMethod em && em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")
             ? ((MetadataType)m.OwningType).GetName() + "." + m.GetName() : null;
 
-    internal bool TryIntrinsic(LowBuilder e, MethodDesc m, Node n, FunctionLowering fl)
+    internal bool TryIntrinsic(LowBuilder e, MethodDesc m, FNode n, FunctionLowering fl)
     {
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return false;
         if (!em.HasCustomAttribute("Il2Native.Runtime", "IntrinsicAttribute")) return TryUpstreamIntrinsic(e, m, n, fl);
