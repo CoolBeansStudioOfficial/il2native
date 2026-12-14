@@ -349,11 +349,12 @@ public sealed partial class ProgramSolution
         _elemsOfSet.Clear();
         EnsureIndex();
         long idxMs = clock.ElapsedMilliseconds;
+        Il2Native.IL.Ir.GcProbe.T0();
         var st = _ts = new State();
         PseudoBegin();
         var bodies = new Dictionary<MethodDesc, FBody>();
         foreach (var m in Methods.Items) if (FlatBody(m) is { } b) bodies[m] = b;
-        long bodiesMs = clock.ElapsedMilliseconds;
+        long bodiesMs = clock.ElapsedMilliseconds; Il2Native.IL.Ir.GcProbe.T("ts bodies");
         // the methods something outside the IR may call
         // (a root no IR edge reaches: the entry, an export, a seed only generated code calls. A seed the IR reaches too
         // is called by generated code only if it is one of the kinds below: lowering's own calls are to Il2Native.Runtime's
@@ -376,7 +377,7 @@ public sealed partial class ProgramSolution
             }
         if (slotCalls != null) foreach (var (slot, recv) in slotCalls) foreach (var c in Targets(slot, recv)) if (roots.Contains(c)) irCallees.Add(c);
         var ext = _externalParams = [.. externalRoots.Where(r => !irCallees.Contains(r))];
-        long irMs = clock.ElapsedMilliseconds;
+        long irMs = clock.ElapsedMilliseconds; Il2Native.IL.Ir.GcProbe.T("ts ir callees");
         foreach (var m in Methods.Items)
             if (m.OwningType is MetadataType ot && (ot.GetNamespace() == "Il2Native.Runtime" || m.IsConstructor && DerivesFrom(ot, "System", "Attribute"))) ext.Add(m);
         foreach (var x in _all!) if (FinalizerOf(x) is { } fin) ext.Add(fin);
@@ -409,6 +410,7 @@ public sealed partial class ProgramSolution
                     else if (n.Op == Opc.StInd && n.ArgCount > 1 && n.A[1].Kind == VK.Ref && AddressKeyOf(n.A[0]) == null && n.A[0].Type is not ByRefType) st.RawRefStore = true;
                 }
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: delegates: {_dlgMethods.Count} types with creation sites ({_dlgMethods.Values.Sum(x => x.Count)} methods), {_dlgUnknown.Count} unknown types, dynamic {_dlgDynamic}" + (_dlgDynamic ? ": " + string.Join(", ", Methods.Items.Where(x => x.GetName() is "CreateDelegate" or "CreateDelegateInternal" or "GetDelegateForFunctionPointer" or "CreateObjectArrayDelegate" or "ObjectArrayDelegate").Take(6)) : ""));
+        Il2Native.IL.Ir.GcProbe.T("ts scan bodies");
         var work = new Queue<MethodDesc>();
         var queued = new HashSet<MethodDesc>();
         void Enqueue(MethodDesc m) { if (bodies.ContainsKey(m) && queued.Add(m)) work.Enqueue(m); }
@@ -425,11 +427,13 @@ public sealed partial class ProgramSolution
             Evaluate(m, bodies[m], st, Enqueue);
             if (firstEval) firstTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; else laterTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
+        Il2Native.IL.Ir.GcProbe.T("ts loop " + evaluations + " first " + firstTicks * 1000 / System.Diagnostics.Stopwatch.Frequency);
         foreach (var (m, ms) in _methodStates) _methodTypes[m] = new MethodTypes { Dense = ms.Dense, Types = RealAll(ms.Local), Has = ms.Has, Targets = ms.Targets };
         _methodStates.Clear();
         static long Ms(long t) => t * 1000 / System.Diagnostics.Stopwatch.Frequency;
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: evaluate: build {Ms(_tBuild)}, loop {Ms(_tLoop - _tBuild)} ({_nVisits} visits, {_nValue} values, {_nTargets} targets), sinks {Ms(_tSinks)} ({_nSinks}) ms, ids {_nIds}");
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: phases: setup {setupMs} ms (index {idxMs}, bodies {bodiesMs}, callees {irMs}), first evaluations {firstTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms, later {laterTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms");
+        Il2Native.IL.Ir.GcProbe.T("ts real all");
         TypeSetsSolved = true;
         TypeSetsTime = (clock.ElapsedMilliseconds, bodies.Count, evaluations, st.Vars.Count, st.Sets.Count(x => x == null));
         if (s_typeSetsTrace)
