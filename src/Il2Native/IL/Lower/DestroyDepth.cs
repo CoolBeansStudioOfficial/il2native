@@ -108,7 +108,7 @@ public sealed partial class IlCompiler
             foreach (var c in cs) bodies.Add(c.body);
             Il2Native.IL.Ir.GcProbe.T0();
             var classOf = SameCases(e, bodies, out int classes);
-            Il2Native.IL.Ir.GcProbe.T("destroy samecases " + bodies.Count + " " + classes);
+            Il2Native.IL.Ir.GcProbe.T("destroy samecases " + bodies.Count + " " + classes + " code " + LowBuilder.PCode * 1000 / System.Diagnostics.Stopwatch.Frequency + " nodes " + LowBuilder.PNodes + " fin " + PFin * 1000 / System.Diagnostics.Stopwatch.Frequency + " finN " + PFinN);
             SameCases(e, bodies, out int classes2);
             Il2Native.IL.Ir.GcProbe.T("destroy samecases again " + classes2);
             var first = new int[classes];

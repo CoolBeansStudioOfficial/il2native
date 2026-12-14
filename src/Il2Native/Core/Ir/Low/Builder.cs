@@ -155,6 +155,7 @@ public sealed class LowBuilder
 
     /// <summary>What <paramref name="code"/> builds here, taken back (the body as it was before): its operations by their
     /// places, to compare with code built the same way. The code must close every construct it opens.</summary>
+    public static long PCode, PNodes;
     public LowTrial Trial(Action code)
     {
         if (_linkLog != null) throw new InvalidOperationException("a trial inside a trial");
@@ -164,7 +165,9 @@ public sealed class LowBuilder
         var t = new LowTrial();
         try
         {
+            long pt0 = System.Diagnostics.Stopwatch.GetTimestamp();
             code();
+            PCode += System.Diagnostics.Stopwatch.GetTimestamp() - pt0; PNodes += Body.ValueCount - next;
             if (_frames.Count != frames) throw new InvalidOperationException("a trial's code left constructs open");
             var order = new List<Node>();
             for (int i = curCount; i < cur.Code.Count; i++) order.Add(cur.Code[i]);

@@ -35,8 +35,14 @@ public sealed partial class IlCompiler
     LowFunction? _finEnter, _finLeave, _finEscaped;
 
     /// <summary>The finalizer an object of the type runs (the most derived override of Object.Finalize), or null.</summary>
-    internal static MethodDesc? FinalizerOf(TypeDesc x) =>
-        x is DefType { IsValueType: false, IsInterface: false } && !x.IsArray && !x.IsString && !x.IsObject ? x.GetFinalizer() : null;
+    public static long PFin, PFinN;
+    internal static MethodDesc? FinalizerOf(TypeDesc x)
+    {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        var r = x is DefType { IsValueType: false, IsInterface: false } && !x.IsArray && !x.IsString && !x.IsObject ? x.GetFinalizer() : null;
+        System.Threading.Interlocked.Add(ref PFin, System.Diagnostics.Stopwatch.GetTimestamp() - t0); System.Threading.Interlocked.Increment(ref PFinN);
+        return r;
+    }
 
     /// <summary>Each constructed type's finalizer is compiled; the marks' destroy hooks once a mark can be set. True
     /// when anything new was queued (ResolveDispatch's fixed point).</summary>
