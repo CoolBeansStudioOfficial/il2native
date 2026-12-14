@@ -405,6 +405,30 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    relocate), so the survivors: the engine's kept reads (546 MB, about 104 bytes each), Ctx.AddRead's growth (164),
    CalleeWrites' key sets (169), NullChecks (168), ReflectionSource.Eval (149), LiveSets' result sets (217 with ToSet); by
    CPU inclusive the engine's batches 20%, MethodSource's dependencies 15%, Plan.Build 13%, Sccp 9%, ProgramFacts.Call 7%.
+   **Built (ME-R4.8): the import cache deleted (the owner's decision), then the engine's read log cut.** (1) Deleted, 4,182
+   lines: `IL/Cache/` whole (the store, `ConfigKey`/`CacheSettings` with `IL2NATIVE_CACHE=off|on|verify` and its `_DIR`, `_STATS`,
+   `_CAP_MB`, the reader and writer, `ImportCodec`, `SymbolCodec`, `LoweredCodec` and the `Symbols` interface only it read),
+   `Reach/ImportCache.cs`; RoundFacts' per-thread read log, its replay and the slot implementations' text; `ProgramFacts.Cache`;
+   `EngineOptions.ImportConfig` with `MethodSource.ImportConfig` and `DataflowImportConfig` (every switch read and every plugin
+   hashed per compile for the store's key); the tests whose sole subject was the cache (`cachechecks` 500-509, `importcache`
+   510-516) and the mode runner's cache modes (plain, serial and parallel stay); the tooling's cache options. Nothing had
+   called the cache since the fixed point (`Hit` and `Put` had no caller). The closed set loses `fw.hello` (only the
+   `importcache` group's round trip compiled hello on the framework); the other 156 modules byte-identical to bytes-r41.
+   (2) The read log, now that no key depends on its text: `EngineOptions.KeepReads` (on for the tests' engines and the probe;
+   the compile's engine only under `IL2NATIVE_DATAFLOW_READS`; the check keeps them regardless). Off, a processing's reads
+   are registered in place as a range of the thread's log, as its operations already were, and none is kept past the merge
+   (`Ctx.Finish`'s copy, 546 MB, every array kept to the end of the run, is gone); and a read that repeats one the
+   processing made (same cell, kind and answer; an Ask's same hint, and same question unless the hint names a key) is not
+   logged, found in an open-addressed table of log indices stamped per processing. Wakes are identical: a plain read adds
+   the node to the cell's reader set (a set); an Ask whose answer cannot change registers nothing; a no to Contains(key) lists
+   the node under (cell, key), which wakes it once and is removed with the node's next registration; any other Ask adds
+   (question, answer), and a copy, the same function of the same set, differs exactly when the first does. First loggings
+   stay in place, so the distinct cells and the shards' read order are unchanged; cells do not change within a processing
+   anyway. Sampled allocation of `Read[]` 76 MB after (the log's growth); `Ctx.Finish` gone from the top. After (a61ea871 vs
+   77511f9d, AOT CLI, alternating, medians of 10): f449 9,659 -> 9,388 ms wall, CPU 53.8 -> 51.8 s, allocated 12.94 -> 12.29
+   GB, peak 2,776 -> 2,568 MB, GCs 60/28/13 -> 58/28/13, pauses 1,077 -> 1,021 ms; the engine's marks 14.0 -> 12.3 s CPU,
+   2.50 -> 1.85 GB; f179 1,129 -> 1,136 (allocated 1.64 -> 1.63 GB); hello 191 -> 190. f449 at 1 / 4 / 8 / 16 workers
+   (medians of 3): 23,823 -> 23,089, 11,692 -> 11,459, 10,310 -> 9,650, 9,875 -> 9,332.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
