@@ -249,7 +249,12 @@ public sealed class Engine
                 if (!grew) break;
             }
         }
-        finally { _parallel = false; Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0); }
+        finally
+        {
+            _parallel = false; Val.EngineThread = wasEngine; PL.End(PL.T.EngineRun, t0);
+            // (the threads' logs let go between runs: no processing is open, and a resume starts new ones)
+            _logs.Dispose(); _logs = NewLogs();
+        }
         sw.Stop();
         Ticks += sw.ElapsedTicks;
         if (s_evaluations != null) WriteEvaluations();
@@ -318,8 +323,8 @@ public sealed class Engine
         ctx.Finish();
         var seen = t_seen ??= new HashSet<Cell>();
         seen.Clear();
-        var cells = new List<Cell>(ctx.ReadArray!.Length);
-        if (_shards == 1) foreach (var r in ctx.ReadArray) { if (seen.Add(r.Cell)) cells.Add(r.Cell); }
+        var cells = new List<Cell>(ctx.ReadCount);
+        if (_shards == 1) foreach (ref readonly var r in ctx.Reads) { if (seen.Add(r.Cell)) cells.Add(r.Cell); }
         else { Bucket(ctx, seen, cells); PrepareMarks(ctx); }
         ctx.Cells = cells;
         PL.End(n is MethodNode ? PL.T.EngineMethod : PL.T.EngineOther, t0);
@@ -349,7 +354,7 @@ public sealed class Engine
         if (keyedOf.Remove(id, out var keyedOld))
             foreach (var (c, key) in keyedOld)
                 if (keyed.TryGetValue(c, out var byKey) && byKey.TryGetValue(key, out var ids)) ids.Remove(id);
-        var all = ctx.ReadArray!;
+        var all = ctx.Reads;
         int from = 0, to = all.Length;
         if (ctx.ReadStart != null) { from = ctx.ReadStart[s]; to = ctx.ReadStart[s + 1]; }
         for (int x = from; x < to; x++)
@@ -387,14 +392,14 @@ public sealed class Engine
     {
         _readCells[id] = (ctx.Cells!, ctx.CellShards);
         if (_depsOf != null && _readsOf.TryGetValue(id, out var before)) _prevReadsOf[id] = before;
-        _readsOf[id] = ctx.ReadArray!;
+        _readsOf[id] = ctx.ReadArray();
     }
 
     /// <summary>A processing's reads and contributions put in shard order (each shard's in their order), and its distinct cells with
     /// their shards: made on the processing's worker, a function of the context alone.</summary>
     void Bucket(Ctx ctx, HashSet<Cell> seen, List<Cell> cells)
     {
-        var reads = ctx.ReadArray!;
+        var reads = ctx.Reads;
         var start = new int[_shards + 1];
         var sh = t_shard is { } b && b.Length >= reads.Length ? b : t_shard = new byte[Math.Max(reads.Length, 256)];
         var cellShards = new List<byte>(reads.Length);
@@ -478,7 +483,7 @@ public sealed class Engine
                     var op = ops[ctx.OpIdx![x]];
                     switch (op.Kind)
                     {
-                        case OpKind.Contribute: MeetValue(op.Cell, ctx.Vals[op.ValueIndex], s, w); break;
+                        case OpKind.Contribute: MeetValue(op.Cell, ctx.ValAt(op.ValueIndex), s, w); break;
                         case OpKind.ContributeTypes: MeetTypes(op.Cell, op.Types, s, w); break;
                         case OpKind.Add: AddTo(op.Cell, op.Member!, s, w); break;
                     }
@@ -529,7 +534,7 @@ public sealed class Engine
                     ReplayMark(id, op, last, deps, deps != null && op.Kind == OpKind.Replacement ? replaced ??= [] : null);
                     break;
                 case OpKind.Contribute:
-                    var cv = ctx.Vals[op.ValueIndex];
+                    var cv = ctx.ValAt(op.ValueIndex);
                     if (contribs != null) contribs[op.Cell] = contribs.TryGetValue(op.Cell, out var p) ? Val.Meet((Val)p, cv) : cv;
                     MeetValue(op.Cell, cv, Shard(op.Cell), null);
                     break;
@@ -963,28 +968,52 @@ public sealed class Engine
 
     /// <summary>One node's processing: the view it reads through (each read answered from the cells as they stand and
     /// logged) and the sink it adds through (each call recorded, applied after the batch).</summary>
-    /// <summary>The processings' read and op lists, owned by the thread that processes and used again by its next processing (as Roslyn
-    /// pools its builders): a processing logs into them and keeps exact copies (Ctx.Finish). A new pair per processing, grown by
-    /// doubling, was a gigabyte of garbage on a large program (f449); a pool shared by the batch, its lists given back after the merge,
-    /// still grew a fresh pair for most processings (two gigabytes of growth and a tenth of the compile's CPU in the copies). A stack:
-    /// a source that runs pool work while it processes may process another node on this thread.</summary>
-    [ThreadStatic] static Stack<(List<Read>, List<Op>, List<Val>)>? t_ctxLists;
-    /// <summary>IL2NATIVE_NO_CTX_POOL=1: new lists for each processing.</summary>
+    /// <summary>Where processings log their reads, sink calls and contributed values: one per engine and thread, used again by every
+    /// processing of the thread (as Roslyn pools its builders). A processing logs at the end of what the batch's processings on the
+    /// thread logged before it, and keeps its range (its arrays and offsets) until the batch's merge, so its log is neither copied
+    /// nor allocated; the first processing of the next batch on the thread clears the used part (no reference is left from an
+    /// earlier batch) and starts again at 0. A processing that starts while another on the thread is still logging (a source that
+    /// runs pool work while it processes may process another node on this thread), and every processing under
+    /// IL2NATIVE_NO_CTX_POOL=1, logs into a log of its own. Grown by doubling: the earlier processings' ranges stay in the old
+    /// arrays, which nothing writes after. Before (ME-R4.6), a pooled list per thread copied into exact arrays at each processing's
+    /// end: a gigabyte of arrays on f449 (Read[] 545 MB, Op[] 380 MB), many past the large-object size.</summary>
+    sealed class Log
+    {
+        public Read[] R; public Op[] O; public Val[] V;
+        public int RN, ON, VN;
+        public int Batch = -1;
+        public bool Busy;
+        public Log(int reads, int ops, int vals) { R = new Read[reads]; O = new Op[ops]; V = new Val[vals]; }
+        /// <summary>A new batch: the used part cleared (nothing from the batch before stays reachable) and the log empty.</summary>
+        public void Reset(int batch)
+        {
+            Array.Clear(R, 0, RN); Array.Clear(O, 0, ON); Array.Clear(V, 0, VN);
+            RN = ON = VN = 0; Batch = batch;
+        }
+    }
+    ThreadLocal<Log> _logs = NewLogs();
+    static ThreadLocal<Log> NewLogs() => new(() => new Log(1024, 512, 256));
+    /// <summary>IL2NATIVE_NO_CTX_POOL=1: a log of its own for each processing.</summary>
     static readonly bool s_noCtxPool = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CTX_POOL") == "1";
 
     sealed class Ctx : IFactView, IDepSink, IMergeSink
     {
         readonly Engine e;
         readonly int id;
-        /// <summary>The processing's log, while it runs (the thread's lists; null after Finish).</summary>
-        List<Read>? Reads;
-        List<Op>? OpList;
-        List<Val>? ValList;
-        /// <summary>Its sink calls, in order, and the values of its contributions (Finish).</summary>
-        public Op[] Ops = [];
-        public Val[] Vals = [];
-        /// <summary>The reads as an array, and their distinct cells in read order: made on the processing's worker (Buffered).</summary>
-        public Read[]? ReadArray;
+        /// <summary>The log the processing writes, while it runs (null after Finish), and where its part of it starts.</summary>
+        Log? _log;
+        readonly bool _shared;
+        int _r0, _o0, _v0;
+        /// <summary>Its sink calls, in order, and the values of its contributions (Finish): ranges of the log's arrays.</summary>
+        Op[] _ops = []; int _opOff, _opLen;
+        Val[] _vals = []; int _valOff;
+        public ReadOnlySpan<Op> Ops => new(_ops, _opOff, _opLen);
+        public ref readonly Val ValAt(int index) => ref _vals[_valOff + index];
+        /// <summary>The reads, and their distinct cells in read order: made on the processing's worker (Buffered).</summary>
+        Read[] _reads = []; int _readOff, _readLen;
+        public ReadOnlySpan<Read> Reads => new(_reads, _readOff, _readLen);
+        public ref readonly Read ReadAt(int index) => ref _reads[_readOff + index];
+        public int ReadCount => _readLen;
         public List<Cell>? Cells;
         /// <summary>With shards (Bucket): the reads' indices in shard order and each shard's start; the contributions' and additions'
         /// likewise; each distinct cell's shard.</summary>
@@ -998,29 +1027,50 @@ public sealed class Engine
         public Ctx(Engine e, int id)
         {
             this.e = e; this.id = id;
-            if (!s_noCtxPool && t_ctxLists is { Count: > 0 } st) (Reads, OpList, ValList) = st.Pop();
-            else { Reads = []; OpList = []; ValList = []; }
+            if (!s_noCtxPool && e._logs.Value is { Busy: false } log)
+            {
+                if (log.Batch != e.Batches) log.Reset(e.Batches);
+                log.Busy = true;
+                _log = log; _shared = true;
+            }
+            else _log = new Log(16, 8, 4);
+            _r0 = _log.RN; _o0 = _log.ON; _v0 = _log.VN;
         }
 
-        /// <summary>The processing is over: its reads and sink calls kept as arrays, the lists cleared and given back to the thread (one
-        /// grown past a million entries is let go). A call through the context after this throws.</summary>
+        /// <summary>The processing is over: its sink calls and values kept as ranges of the log, its reads as an exact copy (kept past
+        /// the merge), the log given back to the thread. A call through the context after this throws.</summary>
         public void Finish()
         {
-            ReadArray = Reads!.ToArray();
-            Ops = OpList!.ToArray();
-            Vals = ValList!.ToArray();
-            if (!s_noCtxPool && Reads.Capacity <= 1 << 20 && OpList.Capacity <= 1 << 20 && ValList.Capacity <= 1 << 20)
-            {
-                Reads.Clear(); OpList.Clear(); ValList.Clear();
-                (t_ctxLists ??= new()).Push((Reads, OpList, ValList));
-            }
-            Reads = null; OpList = null; ValList = null;
+            var log = _log!;
+            _readLen = log.RN - _r0; _opLen = log.ON - _o0;
+            // (a node's reads outlive the run: the result's Reads, the check's ReadChanged and Folded)
+            _reads = log.R.AsSpan(_r0, _readLen).ToArray(); _readOff = 0;
+            _ops = log.O; _opOff = _o0;
+            _vals = log.V; _valOff = _v0;
+            if (_shared) log.Busy = false;
+            _log = null;
         }
 
-        public Val Value(Cell c) { var v = e.ValueOf(c); Reads!.Add(new(c, ReadKind.Value, null, Value: v)); return v; }
-        public TypeSet Types(Cell c) { var t = e.TypesOf(c); Reads!.Add(new(c, ReadKind.Types, t)); return t; }
-        public IReadOnlyCollection<object> Set(Cell c) { var s = e.SetOf(c); Reads!.Add(new(c, ReadKind.Set, null, s.Count)); return s; }
-        public bool IsMarked(DepNode n) { bool m = e.Marked(n); Reads!.Add(new(new Cell('m', n), ReadKind.Marked, m ? s_yes : s_no)); return m; }
+        /// <summary>The reads as one array of their own (the check and the reads' text keep them).</summary>
+        public Read[] ReadArray() => _readOff == 0 && _reads.Length == _readLen ? _reads : Reads.ToArray();
+
+        void AddRead(in Read r)
+        {
+            var l = _log!;
+            if (l.RN == l.R.Length) Array.Resize(ref l.R, l.R.Length * 2);
+            l.R[l.RN++] = r;
+        }
+        void AddOp(in Op o)
+        {
+            var l = _log!;
+            if (l.ON == l.O.Length) Array.Resize(ref l.O, l.O.Length * 2);
+            l.O[l.ON++] = o;
+        }
+
+        public Val Value(Cell c) { var v = e.ValueOf(c); AddRead(new(c, ReadKind.Value, null, Value: v)); return v; }
+        public TypeSet Types(Cell c) { var t = e.TypesOf(c); AddRead(new(c, ReadKind.Types, t)); return t; }
+        public IReadOnlyCollection<object> Set(Cell c) { var s = e.SetOf(c); AddRead(new(c, ReadKind.Set, null, s.Count)); return s; }
+        public bool IsMarked(DepNode n) { bool m = e.Marked(n); AddRead(new(new Cell('m', n), ReadKind.Marked, m ? s_yes : s_no)); return m; }
 
         /// <summary>IMergeSink: run at the merge, after this node's sink calls, in node order.</summary>
         public List<Action>? AtMerge;
@@ -1028,22 +1078,28 @@ public sealed class Engine
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question)
         {
             var a = question(e.SetOf(c));
-            Reads!.Add(new(c, ReadKind.Ask, a, 0, question as Func<IReadOnlyCollection<object>, object?> ?? (s => question(s))));
+            AddRead(new(c, ReadKind.Ask, a, 0, question as Func<IReadOnlyCollection<object>, object?> ?? (s => question(s))));
             return a;
         }
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question, AskHint hint)
         {
             var a = question(e.SetOf(c));
             // (a question whose answer is a reference is its own untyped question (Func is covariant in its result): no wrapper per read)
-            Reads!.Add(new(c, ReadKind.Ask, a, 0, question as Func<IReadOnlyCollection<object>, object?> ?? (s => question(s)), s_noAskHints ? null : hint));
+            AddRead(new(c, ReadKind.Ask, a, 0, question as Func<IReadOnlyCollection<object>, object?> ?? (s => question(s)), s_noAskHints ? null : hint));
             return a;
         }
 
-        public void Static(DepNode target, string reason) => OpList!.Add(Op.Mark(OpKind.Static, target, null, reason));
-        public void Replacement(DepNode target, string reason) => OpList!.Add(Op.Mark(OpKind.Replacement, target, null, reason));
-        public void Conditional(DepNode condition, DepNode target, string reason) => OpList!.Add(Op.Mark(OpKind.Conditional, target, condition, reason));
-        public void Contribute(Cell c, Val v) { ValList!.Add(v); OpList!.Add(Op.Contribute(c, ValList.Count - 1)); }
-        public void ContributeTypes(Cell c, TypeSet t) => OpList!.Add(Op.ContributeTypes(c, t));
-        public void Add(Cell c, object member) => OpList!.Add(Op.Add(c, member));
+        public void Static(DepNode target, string reason) => AddOp(Op.Mark(OpKind.Static, target, null, reason));
+        public void Replacement(DepNode target, string reason) => AddOp(Op.Mark(OpKind.Replacement, target, null, reason));
+        public void Conditional(DepNode condition, DepNode target, string reason) => AddOp(Op.Mark(OpKind.Conditional, target, condition, reason));
+        public void Contribute(Cell c, Val v)
+        {
+            var l = _log!;
+            if (l.VN == l.V.Length) Array.Resize(ref l.V, l.V.Length * 2);
+            l.V[l.VN++] = v;
+            AddOp(Op.Contribute(c, l.VN - 1 - _v0));
+        }
+        public void ContributeTypes(Cell c, TypeSet t) => AddOp(Op.ContributeTypes(c, t));
+        public void Add(Cell c, object member) => AddOp(Op.Add(c, member));
     }
 }
