@@ -249,6 +249,21 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    (medians of 3): 30,418 -> 31,022, 16,283 -> 16,061, 14,946 -> 14,007, 15,478 -> 14,146. Left, by wall: the owners' solve (about 2 s; by call-graph level it needs its key interning, set pool
    and unions made order-independent first), the engine's remaining register and replay, type sets, late generation,
    frame slots' serial levels, lower parts' request loop, signatures, the fixed point steps.
+   **Built (ME-R4.3): the solve stage's serial stretches, made cheaper where they repeated work.** Measured with temporary
+   phase marks on a scratch branch (none landed). The owners' solve cannot run by call-graph level without changing its
+   answer: its large components hit the 25-run cap (f449: 67 of 113 members in the slowest one), so the run order inside a
+   component decides the summaries, and the levels' critical path was 1.0 of its 1.2 s anyway. What landed keeps the
+   schedule exactly (same runs and changes per component) and removes repeated work: the callees' wild-key unions made once
+   per pair of interned arrays (OwnerFacts.WildUnion), capped summaries compared by their interned key arrays, a replaced
+   flow's lists and tables kept, AccessPath's hash made once. Owners passes 1.81 -> 0.59 s, groups 2.51 -> 1.25 s.
+   Signatures: MayBeFinalizable asked once per parameter type (demand 134 -> 15 ms). Fixed point steps: the literal names
+   on a type kept per type and literal scope (a step 94-103 -> 51-63 ms). All 157 closed modules byte-identical to
+   90be78f4. After (1fe4d730 vs 90be78f4, AOT CLI, alternating, medians of 10): f449 13,754 -> 12,235 ms wall, CPU 65.7 ->
+   65.0 s, peak 3,661 -> 3,593 MB, solve CPU 5.1 -> 3.6 s; f179 1,252 -> 1,251; hello 197 -> 199. f449 at 1 / 4 / 8 / 16
+   workers (medians of 3): 31,117 -> 29,395, 16,098 -> 14,342, 14,700 -> 12,720, 13,798 -> 11,956. Left serial in the
+   solve, by wall at 16 workers: the owners' solve 0.59 s (one 113-member component 0.31 s of it: its capped runs), type
+   sets 0.50 s (variable ids made in visit order), body facts in the groups step 0.26 s, released 0.15 s, the fixed point
+   steps' live list about 30 ms each, signatures' per-body analysis 70 ms.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
