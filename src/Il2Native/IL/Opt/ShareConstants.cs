@@ -110,14 +110,21 @@ public static class ShareConstants
         // (a group's members have the same key, not only the same hash of it: a member whose key differs from the
         // first's is left out)
         // (each class's keys compared on their own, on every core; the groups in the classes' order)
+        // (each class's first key, then each other member's key against it, all on every core: a large class is not one thread's)
         var classes = byCls.Values.Where(l => l.Count >= 2).ToList();
+        var firsts = new List<long>[classes.Count];
+        BodyKey.Each(classes.Count, c => firsts[c] = Stream(classes[c][0], cls, mayThrow, m.PosShown, lend, symbols));
+        var others = new List<(int c, int i)>();
+        for (int c = 0; c < classes.Count; c++) for (int i = 1; i < classes[c].Count; i++) others.Add((c, i));
+        var same = new bool[others.Count];
+        BodyKey.Each(others.Count, k => { var (c, i) = others[k]; same[k] = Stream(classes[c][i], cls, mayThrow, m.PosShown, lend, symbols).SequenceEqual(firsts[c]); });
         var kept = new List<LowFunction>[classes.Count];
-        BodyKey.Each(classes.Count, c =>
+        for (int c = 0, k = 0; c < classes.Count; c++)
         {
-            var l = classes[c];
-            var first = Stream(l[0], cls, mayThrow, m.PosShown, lend, symbols);
-            kept[c] = l.Where((f, i) => i == 0 || Stream(f, cls, mayThrow, m.PosShown, lend, symbols).SequenceEqual(first)).ToList();
-        });
+            var l = new List<LowFunction> { classes[c][0] };
+            for (int i = 1; i < classes[c].Count; i++, k++) if (same[k]) l.Add(classes[c][i]);
+            kept[c] = l;
+        }
         var groups = new List<List<LowFunction>>();
         foreach (var g in kept) if (g.Count > 1) groups.Add(g);
         return groups;
@@ -230,6 +237,12 @@ public static class ShareConstants
         public bool Dead;
         public bool Framed; // the members are frames of a trace
         public bool Lend;   // the members' frame names differ: each stays a frame (a stub that every call goes through)
+        // (the slots' fixpoint: the plans whose columns and Dead a Slots of this plan can read (the plans of every function its
+        // members call, itself among them); when it last ran (-1: never) and when its columns or Dead last changed; its columns'
+        // key as that run left it)
+        public Plan[] Reads = [];
+        public int ComputedAt = -1, ChangedAt = -1;
+        public string Key = "";
     }
 
     static int Max(Plan pl) => pl.Members[0].Family != null ? MaxFamilySlots : MaxSlots;
@@ -254,6 +267,15 @@ public static class ShareConstants
         }
         var all = plans.Values.Distinct().ToList();
         var calls = Graph.CallCounts(m);
+        foreach (var pl in all)
+        {
+            var reads = new HashSet<Plan> { pl };
+            foreach (var x in pl.Members)
+                foreach (var n in Order(x))
+                    if (n.Op == Opc.Call && n.X is LowFunction g && plans.TryGetValue(g, out var cp)) reads.Add(cp);
+            pl.Reads = [.. reads];
+        }
+        int clock = 0;
         // (a family's group that called a group given up calls it through the table instead: the slots again, until
         // no group is given up)
         for (int outer = 0; outer < 8; outer++)
@@ -266,17 +288,23 @@ public static class ShareConstants
                 foreach (var pl in all)
                 {
                     if (pl.Dead) continue;
+                    // (a plan none of whose reads changed since its last run (nor its own columns in that run) would get the
+                    // same columns again: not run. Slots is a function of the members' bodies, fixed here, and of the read
+                    // plans' columns and Dead)
+                    if (pl.ComputedAt >= 0 && pl.ChangedAt != pl.ComputedAt && Array.TrueForAll(pl.Reads, r => r == pl || r.ChangedAt <= pl.ComputedAt)) continue;
+                    pl.ComputedAt = ++clock;
                     // (a change of the columns, not only of their number: a caller's call map is read off its callee's
                     // columns, and a callee whose columns changed order kept the count, so its callers passed their
                     // constants in the wrong places, c712)
                     int before = pl.Columns.Count;
-                    string? beforeKey = ColumnsKey(pl.Columns, symbols);
-                    if (!Slots(pl, plans, loopCalled, symbols)) { pl.Dead = true; Died(pl, "slots"); changed = true; continue; }
-                    if (pl.Columns.Count != before || ColumnsKey(pl.Columns, symbols) != beforeKey) changed = true;
+                    string beforeKey = pl.Key;
+                    if (!Slots(pl, plans, loopCalled, symbols)) { pl.Dead = true; pl.ChangedAt = clock; Died(pl, "slots"); changed = true; continue; }
+                    pl.Key = ColumnsKey(pl.Columns, symbols);
+                    if (pl.Columns.Count != before || pl.Key != beforeKey) { changed = true; pl.ChangedAt = clock; }
                 }
             }
             bool died = false;
-            foreach (var pl in all) if (!pl.Dead && (pl.Columns.Count > Max(pl) || !Pays(pl, calls))) { pl.Dead = true; Died(pl, pl.Columns.Count > Max(pl) ? "max-slots " + pl.Columns.Count : "pays"); died = true; }
+            foreach (var pl in all) if (!pl.Dead && (pl.Columns.Count > Max(pl) || !Pays(pl, calls))) { pl.Dead = true; pl.ChangedAt = ++clock; Died(pl, pl.Columns.Count > Max(pl) ? "max-slots " + pl.Columns.Count : "pays"); died = true; }
             if (!died) break;
         }
         // (a group that calls members of an unshared group at differing places is not shared either)
