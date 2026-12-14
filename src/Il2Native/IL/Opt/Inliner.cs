@@ -331,6 +331,9 @@ public static class Inliner
         var bodies = new List<Body>();
         foreach (var level in levels)
         {
+            long lt0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            int maxU = 0, multi = 0; foreach (var u in level) { maxU = Math.Max(maxU, u.Length); if (u.Length > 1) multi++; }
+            try {
             if (level.Count == 1) { foreach (int i in level[0]) did[i] = job(i); continue; }
             logs.Clear();
             for (int k = 0; k < level.Count; k++) logs.Add(null);
@@ -344,6 +347,7 @@ public static class Inliner
                     foreach (int i in u) bodies.Add(fn(i).Body!);
                     m.ResolveScopes(bodies, log);
                 }
+            } finally { if (Il2Native.IL.Lower.PhaseLog.On && count > 5000) Console.Error.WriteLine($"probe level units {level.Count} multi {multi} maxUnit {maxU} ms {(System.Diagnostics.Stopwatch.GetTimestamp() - lt0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F1}"); }
         }
         return did;
     }
