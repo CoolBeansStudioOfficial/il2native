@@ -352,7 +352,8 @@ public sealed partial class OwnerFacts
         // (a job's copy of the held body (FBody.Thaw, HeldFrom) is the held body's for the node-id facts (CallTargetsOf, ExactTypes,
         // AddrParamKeys: a copy keeps the ids); its flow is its own, made from a local part of its own)
         if (!held && hl != null && c.Body.HeldFrom == hl.B) held = true;
-        return new BodyFlow(new FlowLocal(this, c.Method, c.Body, held: held), solving: false);
+        FlowLocal fl; using (WalkProbe.Enter("flow.local")) fl = new FlowLocal(this, c.Method, c.Body, held: held);
+        return new BodyFlow(fl, solving: false);
     }
 
     /// <summary>The freeze stage (ProgramSolution.FreezeForJobs): solved, and the shared shape index complete over the keys so far.</summary>
@@ -1337,9 +1338,9 @@ internal sealed class BodyFlow
             _writes = []; Stores = []; Passes = []; DoubleStores = []; Copies = []; _events = new();
         }
         for (int i = 0; i < n; i++) _uf[i] = i;
-        Fix();
-        Classes();
-        Events();
+        using (WalkProbe.Enter("flow.fix")) Fix();
+        using (WalkProbe.Enter("flow.classes")) Classes();
+        using (WalkProbe.Enter("flow.events")) Events();
     }
 
     /// <summary>Unsafe.As&lt;T&gt;(object): the same object, viewed as another class.</summary>
@@ -1360,6 +1361,7 @@ internal sealed class BodyFlow
                 foreach (var x in b.Phis) changed |= Step(x, wide);
                 foreach (var x in b.Code) changed |= Step(x, wide);
             }
+            WalkProbe.Enter("flow.fixpass").Dispose();
             if (!changed || pass > 40) break;
         }
     }
@@ -2478,7 +2480,7 @@ internal sealed class FlowLocal
                 else if (x.Op == Opc.Ret && x.ArgCount > 0 && BodyFlow.Tracked(x.A[0])) Rets.Add(x.A[0]);
             }
         }
-        if (takes) FindTakes();
+        if (takes) using (WalkProbe.Enter("flow.findtakes")) FindTakes();
     }
 
     /// <summary>The takes (the window rule), once.</summary>
