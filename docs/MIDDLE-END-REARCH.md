@@ -297,6 +297,38 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    0.22 s, eh and type ids 0.18, dispatch stubs 0.17, fallbacks and type tests 0.12; a structural key for a case must be
    proven equal to the trial's equality before it replaces the trial, which this slice did not do); the engine's marks and
    shard step 0.30 s; inline protos 0.16 s; layout 0.15 s; join 0.12 s.
+   **Built (ME-R4.5): the remaining serial stretches, where repeated or one-thread work could go without changing a byte.**
+   Measured with temporary phase marks on a scratch branch (none landed), AOT CLI, f449 at 16 workers, ms of wall before
+   (37ff069f) -> after. Late generation: PrefixAlloc and AllocClasses walked every node of every function on one thread
+   (151 -> 20): the calls are found per body on the pool, the rewrite and the class functions made in the functions' order
+   as before; the stubs', guards' and type tests' constructed types and implementations are read on the pool (the dispatch
+   index completed, read through CastsAmong in RelatedConstructed's order; the functions written on one thread as before):
+   type tests 74 -> 60, the stubs unchanged at about 168, of which DispatchCasesHook is 108 (bucketing its Same comparisons
+   by a class Same requires equal was tried, gained nothing, and was not landed: the hook's time is not the comparisons).
+   Member records: the queries indexed by their Type, a type reading its own and the untyped ones in the queries' order
+   (keys 107 -> 85; MembersOf 118 unchanged: it makes the records, thunks and functions in order); the request loop 277 ->
+   255. Merge identical bodies: the keys of functions whose hash another shares made on the pool before the buckets are
+   filled in order (194 -> 165). Share constants: the slots' fixpoint runs a plan only when a plan its members call (itself
+   among them) changed columns or Dead since its last run, or its own columns changed in it, and keeps its last key (slots
+   180 -> 73); the groups' key comparisons per member on the pool; the step 603 -> 345. Not done, by why: the destroy switch
+   (216): its time is the trials (f449: 2,357 cases, each its own class, 167 ms) and their emission (43 ms); a case body
+   emits into rt.destroy's builder and asks for module functions on the way (Rt.ReleaseStruct, Rt.Range, the element
+   releases, FreeFor), made on first ask in order, so building them on several threads needs those made first and the
+   bodies written against another builder; not attempted. Type sets (0.50 s): the worklist is 360-420 ms of it (44,705
+   evaluations), whose variable ids are made in visit order and which read and write the shared state; the IR callees'
+   step (61 ms) reads Targets, whose memo is not concurrent outside the jobs. Frame slots (bylevels 300-390 ms in the first
+   run): one recursion of 5,946 functions is 265-343 ms of it, its functions in list order, each reading the others' bodies
+   as left (running them otherwise changes what they inline); every other level together is a few ms (running a level's
+   recursions on the pool with its single functions, one scope log per recursion, was tried: no measured gain, not landed).
+   The engine's marks and shard step, inline protos, layout and the join were not touched (time box). All 157 closed
+   modules byte-identical to bytes-r41. After (3bc15324 vs 37ff069f, AOT CLI, alternating, medians of 10): f449 11,322 ->
+   11,024 ms wall, CPU 64.8 -> 64.6 s, allocated 22.33 -> 22.19 GB, peak 3,588 -> 3,536 MB; f179 1,251 -> 1,222; hello 197 ->
+   192. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 28,791 -> 28,120, 13,855 -> 13,725, 12,194 -> 11,602, 11,456 ->
+   11,361. Left serial by wall at 16 workers (same marks, after): the groups step about 1.1 s (the owners' solve and the body
+   facts; not in this slice's list); type sets 0.50 s; frame slots' recursion 0.27-0.34 s; destroy switch 0.22 s; the
+   stubs 0.17 s (DispatchCasesHook 0.11 s); the request loop 0.26 s (MembersOf 0.12 s); share constants 0.35 s and merge
+   0.17 s (wall, partly on the pool); the engine's marks and shard step 0.30 s; inline protos 0.17 s; layout 0.15 s; join
+   0.12 s; EmitGroupsLate's per-type functions 0.08 s.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
