@@ -726,9 +726,9 @@ public static class Graph
     }
 
     /// <summary>A body changed in place: its scan is made again when next asked.</summary>
-    public static void Touch(LowFunction f) => f.CallScan = null;
-    public static void Touch(IEnumerable<LowFunction> fs) { foreach (var f in fs) f.CallScan = null; }
-    public static void TouchAll(LowModule m) { foreach (var f in m.Functions) f.CallScan = null; }
+    public static void Touch(LowFunction f) { f.CallScan = null; f.Edits++; }
+    public static void Touch(IEnumerable<LowFunction> fs) { foreach (var f in fs) Touch(f); }
+    public static void TouchAll(LowModule m) { foreach (var f in m.Functions) Touch(f); }
 
     /// <summary>A schedule for a pass that reads its callees' bodies as the pass leaves them (the inliner's rounds, the frames'
     /// promotion): the functions by levels of the call graph's components, callees first. Every function of a level has every

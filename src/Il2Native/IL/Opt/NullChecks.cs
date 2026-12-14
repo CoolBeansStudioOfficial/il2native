@@ -353,6 +353,9 @@ public static class NullChecks
         if (families.Count > 0) foreach (var f in m.Functions) if (f.Family != null && families.Contains(f.Family) && f.Body != null) hot.Add(f);
         // (each body alone, on every core: a check's expansion splits its own blocks and names only the helper)
         var fns = m.Functions.Where(f => f.Body != null && f.ForwardTo == null && !f.Dead).ToList();
-        BodyKey.Each(fns.Count, i => Expand(fns[i], thr, hot.Contains(fns[i])));
+        var did = new bool[fns.Count];
+        BodyKey.Each(fns.Count, i => did[i] = Expand(fns[i], thr, hot.Contains(fns[i])));
+        // (the bodies changed let their scans go)
+        for (int i = 0; i < fns.Count; i++) if (did[i]) Graph.Touch(fns[i]);
     }
 }

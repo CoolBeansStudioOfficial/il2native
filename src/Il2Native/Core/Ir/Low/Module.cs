@@ -105,6 +105,9 @@ public sealed class LowFunction
     /// <summary>The low passes' scan of the body (Graph.Scan: whether it throws, whom it calls), for the body it was made of;
     /// a pass that changes the body in place lets it go (Graph.Touch). Read again only when it is gone or the body is another.</summary>
     public LowCallScan? CallScan;
+    /// <summary>How many times the low passes let the body's scan go (Graph.Touch): a fact a pass made of the body holds while this and
+    /// the body are what they were when it was made.</summary>
+    public int Edits;
     /// <summary>No root reaches the function at the low passes' start (LowModule.MarkDead, the back end's rule for which functions
     /// are live): the optimising passes leave it as lowering made it; the back end drops it unless a pass called it since.</summary>
     public bool Dead;

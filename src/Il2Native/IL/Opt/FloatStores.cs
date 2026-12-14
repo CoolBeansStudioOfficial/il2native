@@ -38,6 +38,8 @@ public static class FloatStores
                 if (d == 2 && c32 == null) { c32 = canon(false); c32.Builder?.Finish(); }
             }
         BodyKey.Each(fns.Count, i => { if (needs[i] != 0) Run(fns[i].Body!, d => (d ? c64 : c32)!); });
+        // (the bodies it may have changed let their scans go)
+        for (int i = 0; i < fns.Count; i++) if (needs[i] != 0) Graph.Touch(fns[i]);
     }
 
     /// <summary>The helpers a body's stores outside loops call, in the order it first asks for them: the low two bits the

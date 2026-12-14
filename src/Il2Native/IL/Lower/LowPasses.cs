@@ -72,8 +72,7 @@ static class LowPasses
         // ending its entry block, are then where they look)
         // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
         // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.)
-        Group(live, f => { Graph.Simplify(f.Body!); if (f.Body!.Regions.Count > 1) CountPairs.EmptyCleanups(f.Body!); });
-        Graph.TouchAll(m);
+        Group(m, live, f => { bool any = Graph.Simplify(f.Body!); if (f.Body!.Regions.Count > 1) any |= CountPairs.EmptyCleanups(f.Body!); return any; });
         Forwards.ResolveForwards(m);
         Forwards.ForwardPureForwarders(m);
         // (identical bodies first: a merged function's call sites count as its callers)
@@ -140,16 +139,19 @@ static class LowPasses
     {
         // (the checks of a type's initialization that the passes since brought next to each other: the second round; the
         // copies and fills of constant size that are left become loads and stores)
-        Group(live, f =>
+        // (a pass is not run again on the body it last ran on to no effect: it would make no change again, each being a function of
+        // the body (and of what the group never changes). Init checks again sees init checks' body when null checks changed nothing;
+        // null checks again sees null checks' when init checks again and small blocks changed nothing)
+        Group(m, live, f =>
         {
-            ConstBranches.Run(f.Body!);
-            InitChecks.Run(f);
-            NullChecks.Run(f);
-            InitChecks.Run(f);
-            SmallBlocks.Run(f.Body!);
-            NullChecks.Run(f);
+            bool any = ConstBranches.Run(f.Body!);
+            bool i1 = InitChecks.Run(f);
+            bool n1 = NullChecks.Run(f);
+            bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : InitChecks.Run(f);
+            bool sb = SmallBlocks.Run(f.Body!);
+            bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : NullChecks.Run(f);
+            return any | i1 | n1 | i2 | sb | n2;
         });
-        Graph.TouchAll(m);
         step("const branches, init checks, null checks, init checks again, small blocks, null checks again");
         // the checks left, written out where they run often
         NullChecks.ExpandAll(m);
@@ -158,25 +160,44 @@ static class LowPasses
         // (after the NaN tests are in: the float a store stored is what a load there reads back)
         FloatStores.Run(m);
         step("float stores");
-        Group(live, f => SameBaseLoads.Run(f, floats: true));
-        Graph.TouchAll(m);
+        Group(m, live, f => SameBaseLoads.Run(f, floats: true));
         step("same base loads");
         // the calls that never come back end their blocks (on the final bodies: what inlining and the checks left)
         NoReturn.Run(m);
         step("no return");
         // the counts of immortal objects and of null, and the constants the passes since made, computed; a conditional
         // step without a branch
-        Group(live, f => { CountConstants.Run(f.Body!); IfConvert.Run(f.Body!); });
+        Group(m, live, f => CountConstants.Run(f.Body!) | IfConvert.Run(f.Body!));
         step("count constants, if convert");
     }
 
     /// <summary>Passes that each read and change one body only (its nodes, blocks and ids; of other functions only their
     /// names and signatures), run one after the other on each body: one trip through the pool for the group, not one per
     /// pass (LLVM's codegen runs its function passes so). The bodies are independent, so the module is the same.</summary>
-    static void Group(List<LowFunction> fs, Action<LowFunction> passes)
+    /// <summary>(passes: whether they changed the body.) The bodies changed let their scans go (Graph.Touch), the others keep theirs and
+    /// the facts kept with them. Returns per function whether it changed.</summary>
+    static bool[] Group(LowModule m, List<LowFunction> fs, Func<LowFunction, bool> passes)
     {
-        if (fs.Count < 64) { foreach (var f in fs) passes(f); return; }
-        Work.Each(fs.Count, i => passes(fs[i]), 4);
+        var changed = new bool[fs.Count];
+        // (IL2NATIVE_VALIDATE: a body its passes said they left alone is the same text after)
+        string?[]? before = null;
+        if (s_validate) { before = new string?[fs.Count]; for (int i = 0; i < fs.Count; i++) before[i] = LowText.Print(fs[i]); }
+        if (fs.Count < 64) for (int i = 0; i < fs.Count; i++) changed[i] = passes(fs[i]);
+        else Work.Each(fs.Count, i => changed[i] = passes(fs[i]), 4);
+        for (int i = 0; i < fs.Count; i++)
+        {
+            if (changed[i]) Graph.Touch(fs[i]);
+            else if (before != null && LowText.Print(fs[i]) != before[i]) m.ValidationProblems.Add($"a pass changed {fs[i].Name} and said it did not");
+        }
+        return changed;
+    }
+
+    /// <summary>A pass skipped as it would change nothing (its last run on the same body changed nothing). IL2NATIVE_VALIDATE: run anyway,
+    /// and a change is a problem.</summary>
+    static bool Unchanged(LowModule m, LowFunction f, string what, Func<bool> pass)
+    {
+        if (s_validate && pass()) lock (m.ValidationProblems) m.ValidationProblems.Add($"{what} skipped on {f.Name}, but it changed it");
+        return false;
     }
 
     /// <summary>The functions the optimising passes run on: a body of their own, not forwarded, not dead. One list, made
@@ -196,14 +217,17 @@ static class LowPasses
         var promoted = new List<LowFunction>(FrameSlots.Run(m, Graph.MayThrow(m)));
         Graph.Touch(promoted);
         // (the constants a struct's fields hold once they are variables: the compares on them fold)
-        Group(promoted, f => { if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); } });
+        Group(m, promoted, f => { if (!Graph.ConstLocals(f.Body!)) return false; Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); return true; });
         step("frame slots");
         // (the count pairs that cancel, the releases of variables still zero, the cleanup left with nothing to do: once the
         // frames are gone, a handler that only put the stack pointer back may be such; each body alone: of the other
         // functions it reads only the names)
         bool threads = m.UsesThreads;
-        Group(live, f => CountPairs.Run(f, threads));
-        Graph.TouchAll(m);
+        var paired = Group(m, live, f => CountPairs.Run(f, threads));
+        // (the bodies count pairs left alone, as they are now: the second round skips one still so, Graph.Touch never having let it
+        // go since)
+        var clean = new (Body? Body, int Edits)[live.Count];
+        for (int i = 0; i < live.Count; i++) if (!paired[i]) clean[i] = (live[i].Body, live[i].Edits);
         step("count pairs");
         Graph.Touch(Fresh.Run(m));
         step("fresh");
@@ -211,8 +235,15 @@ static class LowPasses
         step("frame slots again");
         // the loads a loop repeats (on the final bodies: the structs are in variables, the small helpers inlined), then a
         // static's reference read once before a loop that nothing in it can store to, then the count pairs once more
-        Group(live, f => { LoopLoads.Run(f); StaticLoads.Run(f); CountPairs.Run(f, threads); });
-        Graph.TouchAll(m);
+        var at = new Dictionary<LowFunction, int>(live.Count);
+        for (int i = 0; i < live.Count; i++) at[live[i]] = i;
+        Group(m, live, f =>
+        {
+            bool any = LoopLoads.Run(f) | StaticLoads.Run(f);
+            if (!any && clean[at[f]] is var c && c.Body != null && c.Body == f.Body && c.Edits == f.Edits)
+                return Unchanged(m, f, "count pairs again", () => CountPairs.Run(f, threads));
+            return CountPairs.Run(f, threads) | any;
+        });
         step("loop loads, static loads, count pairs again");
         return live;
     }
