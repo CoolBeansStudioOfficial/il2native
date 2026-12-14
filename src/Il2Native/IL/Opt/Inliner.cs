@@ -73,12 +73,38 @@ public static class Inliner
 
     /// <summary>What a copy of the callee costs where it goes: its code, the stores of its parameters and the resets of its
     /// variables, and the end of the copy.</summary>
-    static int Copy(LowFunction g) => Size(g.Body!) + g.Sig.Params.Length + 2 * Locals(g.Body!) + 2;
+    static int Copy(LowFunction g) => SizeOf(g) + g.Sig.Params.Length + 2 * Locals(g.Body!) + 2;
+
+    /// <summary>A callee's measures for the decisions (Decide), made of its body once and kept on its scan while the body is
+    /// unchanged (Graph.Current): each a function of the body alone.</summary>
+    sealed class Measures { public int Size = -1, Leaf = -1, CleanSize = -1, CleanLocals = -1; }
+    static Measures? MeasuresOf(LowFunction g) => Graph.Current(g) is { } s ? (Measures)(s.InlineMeasures ??= new Measures()) : null;
+    static int SizeOf(LowFunction g) => MeasuresOf(g) is { } m ? m.Size >= 0 ? m.Size : m.Size = Size(g.Body!) : Size(g.Body!);
+    static bool LeafOf(LowFunction g) => MeasuresOf(g) is { } m ? m.Leaf >= 0 ? m.Leaf == 1 : (m.Leaf = Leaf(g.Body!) ? 1 : 0) == 1 : Leaf(g.Body!);
+    /// <summary>(Graph.CheckKept) Whether the measures kept on the scan are the body's now.</summary>
+    internal static string? CheckMeasures(LowFunction g, LowCallScan s)
+    {
+        if (s.InlineMeasures is not Measures m) return null;
+        if (m.Size >= 0 && m.Size != Size(g.Body!) || m.Leaf >= 0 && m.Leaf == 1 != Leaf(g.Body!)) return $"{g.Name}: its kept inline measures are not its body's";
+        if (m.CleanSize >= 0) { var cb = Cleaned(g); if (Size(cb) != m.CleanSize || Locals(cb) != m.CleanLocals) return $"{g.Name}: its kept cleaned measures are not its body's"; }
+        return null;
+    }
+
+    /// <summary>Size and Locals of Cleaned(g).</summary>
+    static (int Size, int Locals) CleanedOf(LowFunction g)
+    {
+        var m = MeasuresOf(g);
+        if (m != null && m.CleanSize >= 0) return (m.CleanSize, m.CleanLocals);
+        var cb = Cleaned(g);
+        var r = (Size(cb), Locals(cb));
+        if (m != null) (m.CleanSize, m.CleanLocals) = r;
+        return r;
+    }
 
     static bool Leaf(Body body) => !body.Nodes().Any(x => x.Op is Opc.Call or Opc.CallI);
 
     /// <summary>A body that does nothing: it stores its parameters and returns no value.</summary>
-    static bool Empty(LowFunction g) => g.Sig.Results.Length == 0 && g.Body is { } b && b.Regions.Count == 1 && Size(b) <= 1
+    static bool Empty(LowFunction g) => g.Sig.Results.Length == 0 && g.Body is { } b && b.Regions.Count == 1 && SizeOf(g) <= 1
         && b.Blocks.All(x => x.Code.All(n => n.Op is Opc.Br or Opc.Ret || n.Op == Opc.VarSt && n.A[0].Op == Opc.Arg));
 
     static bool Atomic(Node n) => n.Op == Opc.Lo && n.L is >= LOp.I32AtomicLoad and <= LOp.AtomicFence;
@@ -208,6 +234,13 @@ public static class Inliner
         BodyKey.Each(fs.Count, i =>
         {
             var f = fs[i];
+            // (a body whose scan names none of them has no site: the scan's calls are these, Graph.Scan; current here, CallCounts)
+            if (Graph.Current(f) is { } scan)
+            {
+                bool any = false;
+                foreach (var g in scan.Calls) if (g != f && (candidates.Contains(g) || inLoops.Contains(g) || fast.ContainsKey(g))) { any = true; break; }
+                if (!any) return;
+            }
             List<Node>? l = null;
             foreach (var b in f.Body!.Blocks)
                 foreach (var x in b.Code)
@@ -285,22 +318,22 @@ public static class Inliner
             if (tiny || s_throwBody <= 0 || g.NoInline || !InlinableThrowing(g)) return 0;
             int tc = Copy(g);
             bool one = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable && !g.TableRoot;
-            if (tc <= s_throwBody || one && Size(g.Body) <= s_throwSingle) return 1 | 4;
+            if (tc <= s_throwBody || one && SizeOf(g) <= s_throwSingle) return 1 | 4;
             if (tc <= s_throwLoop) return 2 | 4;
             return 0;
         }
-        int n = Size(g.Body);
+        int n = SizeOf(g);
         bool single = callers.GetValueOrDefault(g) == 1 && g.Exports.Count == 0 && !g.InTable;
         // at many sites only when the copy is about as small as the call (parameter moves, local resets)
         int copy = Copy(g);
         // (a function that calls others, inlined into its one caller up to a smaller size: measured on the module)
-        bool leaf = Leaf(g.Body);
+        bool leaf = LeafOf(g);
         if (tiny)
         {
             int locals = Locals(g.Body);
             // (the size once the variable traffic is out, as the back end's locals pass made it before this round ran
             // there: a getter is a load and a return, Hash.Combine a few operations)
-            if (n <= 64) { var cb = Cleaned(g); n = Size(cb); locals = Locals(cb); copy = n + g.Sig.Params.Length + 2 * locals + 2; }
+            if (n <= 64) { (n, locals) = CleanedOf(g); copy = n + g.Sig.Params.Length + 2 * locals + 2; }
             if (leaf && n <= 4 && locals == 0 && g.Sig.Params.Length <= 2) return 1;
             // (a leaf the first round found too large for the variable traffic it had then: Hash.Combine)
             if (leaf && copy <= s_tinyBody && ProgramCode(g)) { if (notes != null) notes[at] = $"tiny inline {copy} {callers.GetValueOrDefault(g)} {g.Name}"; return 1; }

@@ -722,7 +722,7 @@ public static class Graph
         if (now.Throws != s.Throws || !now.Calls.AsSpan().SequenceEqual(s.Calls)) return $"{f.Name}: its kept scan is not its body's (a pass changed the body and kept the scan)";
         if (s.LoopCallsMade && LoopCallsOf(f.Body!) is var l && !(l == null ? s.LoopCalls == null : s.LoopCalls != null && l.SequenceEqual(s.LoopCalls)))
             return $"{f.Name}: its kept loop calls are not its body's";
-        return Forwards.CheckMergeKey(f, s);
+        return Forwards.CheckMergeKey(f, s) ?? Inliner.CheckMeasures(f, s);
     }
 
     /// <summary>A body changed in place: its scan is made again when next asked.</summary>

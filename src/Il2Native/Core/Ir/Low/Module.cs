@@ -145,6 +145,8 @@ public sealed class LowCallScan(Body? body, bool throws, LowFunction[] calls)
     public bool LoopCallsMade;
     /// <summary>Forwards.MergeIdenticalBodies' key of the body (its hash and, once made, its numbers), for one table of symbols.</summary>
     public object? MergeKey;
+    /// <summary>The inliner's measures of the body as a callee (Inliner.Decide).</summary>
+    public object? InlineMeasures;
 }
 
 /// <summary>A global variable of the low stage (the stack pointer, a flag, a thread's slot).</summary>
