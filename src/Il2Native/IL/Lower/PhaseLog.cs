@@ -175,6 +175,24 @@ public static class PhaseLog
 
     static string? s_pause = Environment.GetEnvironmentVariable("IL2NATIVE_IL_PHASES_PAUSE") is { Length: > 0 } p ? p : null;
 
+    /// <summary>PROBE (ME-R4.2 part A, never committed): the collector's configuration and the whole run's totals.</summary>
+    public static void Summary()
+    {
+        if (s_level == 0) return;
+        var sb = new System.Text.StringBuilder("gcsum");
+        foreach (var (k, v) in GC.GetConfigurationVariables().OrderBy(x => x.Key)) sb.Append($"\t{k}={v}");
+        var info = GC.GetGCMemoryInfo(GCKind.Any);
+        sb.Append($"\tgen0={GC.CollectionCount(0)}\tgen1={GC.CollectionCount(1)}\tgen2={GC.CollectionCount(2)}\tpauseMs={GC.GetTotalPauseDuration().TotalMilliseconds:F0}\twallMs={s_clock.ElapsedMilliseconds}\tallocMB={GC.GetTotalAllocatedBytes() >> 20}");
+        sb.Append($"\tlastPausePct={info.PauseTimePercentage:F1}\tcontended={Monitor.LockContentionCount}\tpoolThreads={ThreadPool.ThreadCount}\tpoolItems={ThreadPool.CompletedWorkItemCount}");
+        try { using var p = Process.GetCurrentProcess(); sb.Append($"\tpeakWsMB={p.PeakWorkingSet64 >> 20}\tpeakPrivMB={p.PeakPagedMemorySize64 >> 20}\tcpuMs={p.TotalProcessorTime.TotalMilliseconds:F0}\tthreads={p.Threads.Count}"); } catch (Exception) { }
+        foreach (var k in new[] { GCKind.Ephemeral, GCKind.FullBlocking, GCKind.Background })
+        {
+            var g = GC.GetGCMemoryInfo(k);
+            sb.Append($"\t{k}:idx={g.Index},pauses={string.Join("+", g.PauseDurations.ToArray().Select(d => d.TotalMilliseconds.ToString("F0")))},heap={g.HeapSizeBytes >> 20}");
+        }
+        Console.Error.WriteLine(sb.ToString());
+    }
+
     static readonly List<(string Name, WeakReference Ref)> s_tracked = [];
 
     /// <summary>With IL2NATIVE_IL_PHASES=2 or more, each mark names the tracked objects still alive (a round's compiler

@@ -76,14 +76,17 @@ public sealed partial class IlCompiler
             c.WithdrawPlanKeys(r);
             // (lowering's state the scan decides that no node stands for: the fat signatures, Dependencies.cs NoteFatSignatures)
             c.NoteFatSignatures(r);
+            PhaseLog.Mark("r1 withdraw, fat sigs");
 
             // ---- lower, once
             c._main = c.LowerPhase(entry);
             if (x.Kept.Specialised != specialised)
                 throw new InvalidOperationException($"import once (R1): {x.Kept.Specialised - specialised} specialised imports after the freeze ({specialised} made by the load)");
             // (the box-from-id step: the boxable types of lowering's reflectable closure, Runtime2.cs)
+            PhaseLog.Mark("r1 import check");
             c.BoxFromIdRound();
             c._solver!.Report();
+            PhaseLog.Mark("r1 box from id, report");
 
             // ---- what the solve and lowering asked for that the scan did not mark: the compile's error
             // (a type the engine took as preinitialized that lowering's checks refused keeps its constructor, which writes its statics)
@@ -120,6 +123,7 @@ public sealed partial class IlCompiler
         foreach (var n in r.LiveNodes)
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
+        PhaseLog.Mark("r0 live lists");
         var units = Specialise(methods);
         // (the specialisation is the scan's last step: the speed gate counts it as the scan's, tools/middle-gate.mjs)
         PhaseLog.Mark("r0 specialise");
@@ -130,6 +134,7 @@ public sealed partial class IlCompiler
         foreach (var (_, xm) in AllExports(entry)) external.Add(xm);
         foreach (var (_, to, why) in r.LiveEdges)
             if (to is MethodNode tm && !MethodSource.ReachFinds(why)) external.Add(tm.Method);
+        PhaseLog.Mark("r1 external roots");
         _solver.Load(methods, units, types, external);
         // (the mark keeps its name: the speed gate counts it as the scan's, tools/middle-gate.mjs)
         PhaseLog.Mark($"r{_round} reach");

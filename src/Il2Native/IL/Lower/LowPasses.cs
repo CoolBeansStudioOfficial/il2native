@@ -61,7 +61,7 @@ static class LowPasses
                 foreach (var f in m.Functions)
                     if (!f.IsImport && f.ForwardTo == null && f.Body != null && f.Name.Contains(s_dump, StringComparison.Ordinal))
                         Console.Error.WriteLine($"==== after {what}: {f.Name}\n{LowText.Print(f)}");
-            if (s_times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms, live {Live(m).Count})"); cpu = now; clock.Restart(); }
+            if (s_times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms, live {Live(m).Count}{Il2Native.IL.Ir.GcProbe.Tag()})"); cpu = now; clock.Restart(); }
         }
         // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
         Graph.TouchAll(m);
