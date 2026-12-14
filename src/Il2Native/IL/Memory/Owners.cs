@@ -661,7 +661,6 @@ public sealed partial class OwnerFacts
         var capped = new bool[n];
         var cappedNow = new List<int>();
         int cappedCount = 0;
-        var work = new PriorityQueue<int, int>();
         var rank = new int[n];
         // PROBE: per-component time and level (a component's level: 1 + the highest level of a callee in another component)
         var pLevel = new int[comps.Length]; var compOf = new int[n]; for (int ci = 0; ci < comps.Length; ci++) foreach (int i in comps[ci]) compOf[i] = ci;
@@ -678,15 +677,23 @@ public sealed partial class OwnerFacts
                 if (dirty != null && !AnyDirty(comp, dirty)) continue;
                 foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; capped[i] = false; }
                 RankCallees(comp, graph, inComp, ci + 1, rank);
-                // (a component's members to their fixed point, a worklist: a member runs again only when the summary of a
-                // callee in the component changed; wide from its eighth run, at most 25 runs. A member due a 26th run is
-                // capped: its summary becomes Capped's, everything written, stored and unknown, which no callee's summary can
-                // change, so it never runs again in this pass. A callee starts at its bottom (BodyFlow.Callee), so a summary
-                // left where a run stopped would be below the fixed point: the cap must go up, never stop)
-                foreach (int i in comp) if (dirty == null || dirty.Contains(i)) { work.Enqueue(i, rank[i]); queued[i] = true; }
-                while (work.Count > 0)
+                var order = new int[comp.Length];
+                foreach (int i in comp) order[rank[i]] = i;
+                // (a component's members to their fixed point, in sweeps over its members in rank order (callees before callers
+                // where the cycle allows): a member runs in a sweep when the summary of a callee in the component changed since its
+                // last run; one whose callee later in the order changed waits for the next sweep, so the changes of a sweep's back
+                // edges are taken in one run (a worklist ran it again after each, and a member called from many places in a large
+                // component ran once per callee's change: 80 of f449's members reached the cap that way). Wide from its eighth run,
+                // at most 25 runs. A member due a 26th run is capped: its summary becomes Capped's, everything written, stored and
+                // unknown, which no callee's summary can change, so it never runs again in this pass. A callee starts at its bottom
+                // (BodyFlow.Callee), so a summary left where a run stopped would be below the fixed point: the cap must go up, never stop)
+                foreach (int i in comp) if (dirty == null || dirty.Contains(i)) queued[i] = true;
+                for (bool again = true; again; )
                 {
-                    int i = work.Dequeue();
+                  again = false;
+                  foreach (int i in order)
+                  {
+                    if (!queued[i]) continue;
                     queued[i] = false;
                     var m = methods[i];
                     var before = _methods.GetValueOrDefault(m);
@@ -729,10 +736,11 @@ public sealed partial class OwnerFacts
                     _methods[m] = mo;
                     if (dirty != null && (changed || !SameWrites(before!, mo))) foreach (int c in graph.Callers(i)) dirty.Add(c);
                     if (!changed) continue;
-                    if (graph.SelfLoop(i) && !capped[i] && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
-                    foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && !capped[c] && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
+                    if (graph.SelfLoop(i) && !capped[i]) { queued[i] = true; again = true; }
+                    foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && !capped[c] && !queued[c]) { queued[c] = true; if (rank[c] <= rank[i]) again = true; }
+                  }
                 }
-                SolveWrites(comp, ci + 1, methods, graph, inComp, rank, capped, queued, work, dirty);
+                SolveWrites(order, ci + 1, methods, graph, inComp, rank, capped, queued, dirty);
                 // (a capped member's flow, its stores and takes for the Shared solve, made against its callees' final summaries)
                 foreach (int i in cappedNow)
                 {
@@ -815,15 +823,18 @@ public sealed partial class OwnerFacts
     /// callee's Writes changed has its body's write log replayed (BodyFlow.ReplayWrites: what a new flow would write, its values' paths
     /// being the same), its callers in the component queued when its own change. Writes only grow (slots, then past the cap their keys);
     /// a member replayed 64 times without settling writes anything (MethodOwners.Top's Writes), as a capped member does.</summary>
-    void SolveWrites(int[] comp, int tag, IReadOnlyList<MethodDesc> methods, CallGraph graph, int[] inComp, int[] rank, bool[] capped, bool[] queued,
-        PriorityQueue<int, int> work, HashSet<int>? dirty)
+    void SolveWrites(int[] order, int tag, IReadOnlyList<MethodDesc> methods, CallGraph graph, int[] inComp, int[] rank, bool[] capped, bool[] queued,
+        HashSet<int>? dirty)
     {
-        foreach (int i in comp) if (!capped[i] && _flows.ContainsKey(methods[i])) { work.Enqueue(i, rank[i]); queued[i] = true; }
+        foreach (int i in order) if (!capped[i] && _flows.ContainsKey(methods[i])) queued[i] = true;
         Dictionary<int, int>? replays = null;
         var scratch = new MethodOwners();
-        while (work.Count > 0)
+        for (bool again = true; again; )
         {
-            int i = work.Dequeue();
+          again = false;
+          foreach (int i in order)
+          {
+            if (!queued[i]) continue;
             queued[i] = false;
             var m = methods[i];
             var mo = _methods[m];
@@ -839,8 +850,9 @@ public sealed partial class OwnerFacts
             mo.WildKeys = scratch.WildKeys;
             if (r > 64) capped[i] = true;
             if (dirty != null) foreach (int c in graph.Callers(i)) dirty.Add(c);
-            if (graph.SelfLoop(i) && !capped[i] && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
-            foreach (int c in graph.Callers(i)) if (inComp[c] == tag && !capped[c] && !queued[c] && _flows.ContainsKey(methods[c])) { work.Enqueue(c, rank[c]); queued[c] = true; }
+            if (graph.SelfLoop(i) && !capped[i]) { queued[i] = true; again = true; }
+            foreach (int c in graph.Callers(i)) if (inComp[c] == tag && !capped[c] && !queued[c] && _flows.ContainsKey(methods[c])) { queued[c] = true; if (rank[c] <= rank[i]) again = true; }
+          }
         }
     }
 
