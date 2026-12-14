@@ -142,6 +142,10 @@ public static class CountPairs
         return true;
     }
 
+    [ThreadStatic] static bool[]? t_st, t_ever;
+    [ThreadStatic] static HashSet<Node>? t_zero;
+    static bool[] Scratch(ref bool[]? a, int n) => a is { } x && x.Length >= n ? x : a = new bool[Math.Max(n, 64)];
+
     /// <summary>The releases of a variable that is zero wherever they are reached.</summary>
     static bool ZeroReleases(Body body)
     {
@@ -157,19 +161,22 @@ public static class CountPairs
         var queued = new HashSet<Block> { body.Blocks[0] };
         bool Merge(Block s, bool[] v)
         {
-            if (!inS.TryGetValue(s, out var t)) { inS[s] = (bool[])v.Clone(); return true; }
+            if (!inS.TryGetValue(s, out var t)) { inS[s] = v.AsSpan(0, nv).ToArray(); return true; }
             bool ch = false;
             for (int k = 0; k < nv; k++) if (v[k] && !t[k]) { t[k] = true; ch = true; }
             return ch;
         }
+        // (the walk's state and its every-state: the thread's scratch, copied into at each visit)
+        var st = Scratch(ref t_st, nv); var ever = Scratch(ref t_ever, nv);
+        var zero = t_zero ??= [];
         while (work.Count > 0)
         {
             var b = work.Pop();
             queued.Remove(b);
-            var st = (bool[])inS[b].Clone();
+            Array.Copy(inS[b], st, nv);
             // (a handler is entered from anywhere in its try: every state the block has on the way)
-            var ever = (bool[])st.Clone();
-            Walk(b, st, ever, null);
+            Array.Copy(st, ever, nv);
+            Walk(b, st, ever, null, zero);
             foreach (var s in b.Succs) if (Merge(s, st) && queued.Add(s)) work.Push(s);
             for (var r = b.Region; r != null; r = r.Parent)
                 if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) if (Merge(h.Entry, ever) && queued.Add(h.Entry)) work.Push(h.Entry);
@@ -178,7 +185,8 @@ public static class CountPairs
         foreach (var b in body.Blocks)
         {
             if (!inS.TryGetValue(b, out var s0)) continue;
-            Walk(b, (bool[])s0.Clone(), null, gone);
+            Array.Copy(s0, st, nv);
+            Walk(b, st, null, gone, zero);
         }
         if (gone.Count == 0) return false;
         foreach (var b in body.Blocks) b.Code.RemoveAll(gone.Contains);
@@ -188,13 +196,13 @@ public static class CountPairs
     /// <summary>A block's nodes in order from a state of the variables that may be non-zero: a value is zero when it is
     /// the constant or a read of a variable that is zero there (a copy of one); a store sets its variable's state.
     /// ever: each variable that may be non-zero somewhere in the block; gone: the releases of zero values.</summary>
-    static void Walk(Block b, bool[] st, bool[]? ever, HashSet<Node>? gone)
+    static void Walk(Block b, bool[] st, bool[]? ever, HashSet<Node>? gone, HashSet<Node> zero)
     {
-        HashSet<Node>? zero = null;
-        bool IsZero(Node v) => v is { Op: Opc.Const, X: null, I: 0 } || zero != null && zero.Contains(v);
+        zero.Clear();
+        bool IsZero(Node v) => v is { Op: Opc.Const, X: null, I: 0 } || zero.Contains(v);
         foreach (var n in b.Code)
         {
-            if (n.Op == Opc.VarLd && !st[n.I]) (zero ??= []).Add(n);
+            if (n.Op == Opc.VarLd && !st[n.I]) zero.Add(n);
             else if (n.Op == Opc.VarSt) { st[n.I] = !IsZero(n.A[0]); if (st[n.I] && ever != null) ever[n.I] = true; }
             else if (gone != null && IsRelease(n) && IsZero(n.A[0])) gone.Add(n);
         }

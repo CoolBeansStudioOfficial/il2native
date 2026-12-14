@@ -730,6 +730,10 @@ public sealed class LowBuilder
                 if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) if (live.Add(h.Entry)) work.Push(h.Entry);
         }
         if (live.Count == body.Blocks.Count) return;
+        // (each region's unreached blocks taken out in one pass: one Remove per block was quadratic in a region's length)
+        var dead = new HashSet<Block>();
+        var touched = new List<Region>();
+        var seenRegion = new HashSet<Region>();
         foreach (var b in body.Blocks)
         {
             if (live.Contains(b)) continue;
@@ -740,8 +744,10 @@ public sealed class LowBuilder
                     s.Preds.RemoveAt(pi);
                     foreach (var p in s.Phis) p.A = [.. p.A.Take(pi), .. p.A.Skip(pi + 1)];
                 }
-            b.Region.Blocks.Remove(b);
+            dead.Add(b);
+            if (seenRegion.Add(b.Region)) touched.Add(b.Region);
         }
+        foreach (var r in touched) r.Blocks.RemoveAll(x => x.Region == r && dead.Contains(x));
         body.Blocks.RemoveAll(b => !live.Contains(b));
         // (regions left without blocks: a try no live code is in, its catches with it)
         foreach (var r in body.Regions.ToList())

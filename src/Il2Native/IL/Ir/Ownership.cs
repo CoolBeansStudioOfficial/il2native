@@ -78,8 +78,16 @@ public static class Ownership
     /// address operand, for all of the local's reads, as a span stored into it does.</summary>
     internal static IEnumerable<(int Slot, T Operand)> ByRefLikeLocalWrites<TB, T>(TB body, T n) where TB : IIrVars where T : IIrNode<T>
     {
+        // (most nodes address no byref-like local: no iterator made for them)
         int na = n.ArgCount;
-        if (n.Op is Opc.VarSt or Opc.VarLd or Opc.LocA || na < 2) yield break;
+        if (n.Op is Opc.VarSt or Opc.VarLd or Opc.LocA || na < 2) return [];
+        for (int k = 0; k < na; k++) if (ByRefLikeLocal(body, n.Arg(k)) >= 0) return ByRefLikeLocalWritesOf(body, n);
+        return [];
+    }
+
+    static IEnumerable<(int Slot, T Operand)> ByRefLikeLocalWritesOf<TB, T>(TB body, T n) where TB : IIrVars where T : IIrNode<T>
+    {
+        int na = n.ArgCount;
         for (int k = 0; k < na; k++)
         {
             int slot = ByRefLikeLocal(body, n.Arg(k));

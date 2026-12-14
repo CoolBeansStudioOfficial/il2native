@@ -91,6 +91,7 @@ public static class NullChecks
         var outs = new Dictionary<Block, Facts?>();
         var dead = new HashSet<Block>();
 
+        var edge = new Facts();
         Facts In(Block b)
         {
             if (b == body.Blocks[0] || b.Preds.Count == 0 || b.Region.IsHandler && b.Region.Entry == b) return new Facts();
@@ -98,9 +99,13 @@ public static class NullChecks
             foreach (var p in b.Preds)
             {
                 if (!outs.TryGetValue(p, out var po) || po == null || dead.Contains(p)) continue;
-                var e = po.Copy();
-                EdgeFact(p, b, e);
-                if (r == null) r = e; else r.Meet(e);
+                if (r == null) { r = po.Copy(); EdgeFact(p, b, r); continue; }
+                // (met in place: what the edge adds to p's facts, in a scratch of its own, and r kept where p's facts or the edge's
+                // have it; no copy of p's facts per edge)
+                edge.Vars.Clear(); edge.Values.Clear();
+                EdgeFact(p, b, edge);
+                r.Vars.RemoveWhere(x => !po.Vars.Contains(x) && !edge.Vars.Contains(x));
+                r.Values.RemoveWhere(x => !po.Values.Contains(x) && !edge.Values.Contains(x));
             }
             return r ?? new Facts();
         }

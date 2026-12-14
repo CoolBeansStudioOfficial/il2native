@@ -193,14 +193,17 @@ sealed partial class FunctionLowering
         foreach (var b in _body.Blocks) heldIn[b] = new HashSet<FNode>();
         var ends = Ownership.FinallyEnds(_body);
         var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b));
+        // (a block's working sets, refilled per block: only their members are read, and what flows on is copied into the
+        // successors' sets)
+        var hcur = new HashSet<FNode>(); var hever = new HashSet<FNode>(); var hedge = new HashSet<FNode>();
         for (bool changed = true; changed;)
         {
             changed = false;
             foreach (var b in _body.Blocks)
             {
-                var cur = new HashSet<FNode>(heldIn[b]);
-                foreach (var phi in b.Phis) if (cand.Contains(phi)) cur.Add(phi);
-                var ever = new HashSet<FNode>(cur);
+                hcur.Clear(); hcur.UnionWith(heldIn[b]);
+                foreach (var phi in b.Phis) if (cand.Contains(phi)) hcur.Add(phi);
+                hever.Clear(); hever.UnionWith(hcur);
                 foreach (var n in b.Code)
                 {
                     bool call = n.Op is Opc.Call or Opc.NewObj or Opc.CallI;
@@ -208,25 +211,25 @@ sealed partial class FunctionLowering
                     // an intrinsic's expansion clears it after, so a throw inside it, Interlocked.Exchange on a null
                     // location, still finds the operand the caller's)
                     bool after = call && ExpandsInline(n);
-                    if (after && MayThrow(n)) foreach (var v in cur) thrown.Add(v);
-                    if (call) for (int i = 0; i < n.A.Count; i++) if (ArgMoves(n, i)) cur.Remove(n.A[i]);
-                    if (!after && MayThrow(n)) foreach (var v in cur) thrown.Add(v);
+                    if (after && MayThrow(n)) foreach (var v in hcur) thrown.Add(v);
+                    if (call) for (int i = 0; i < n.A.Count; i++) if (ArgMoves(n, i)) hcur.Remove(n.A[i]);
+                    if (!after && MayThrow(n)) foreach (var v in hcur) thrown.Add(v);
                     // (a newobj's object is the caller's while its constructor runs: a constructor that throws leaves it
                     // to the caller's unwinding)
                     if (n.Op == Opc.NewObj && cand.Contains(n) && MayThrow(n)) thrown.Add(n);
-                    if (n.Op == Opc.Release && n.A.Count > 0) cur.Remove(n.A[0]);
-                    for (int i = 0; i < n.A.Count && i < 32; i++) if ((n.Moves & (1u << i)) != 0) cur.Remove(n.A[i]);
-                    if (cand.Contains(n)) { cur.Add(n); ever.Add(n); }
+                    if (n.Op == Opc.Release && n.A.Count > 0) hcur.Remove(n.A[0]);
+                    for (int i = 0; i < n.A.Count && i < 32; i++) if ((n.Moves & (1u << i)) != 0) hcur.Remove(n.A[i]);
+                    if (cand.Contains(n)) { hcur.Add(n); hever.Add(n); }
                 }
-                foreach (var h in exc[b]) changed |= Union(heldIn[h], ever);
-                foreach (var t in ends.GetValueOrDefault(b) ?? []) changed |= Union(heldIn[t], cur);
+                foreach (var h in exc[b]) changed |= Union(heldIn[h], hever);
+                foreach (var t in ends.GetValueOrDefault(b) ?? []) changed |= Union(heldIn[t], hcur);
                 foreach (var s in b.Succs.Distinct())
                 {
                     int pi = s.Preds.IndexOf(b);
-                    var o = cur;
+                    var o = hcur;
                     if (pi >= 0 && s.Phis.Count > 0)
                     {
-                        o = new HashSet<FNode>(cur);
+                        o = hedge; o.Clear(); o.UnionWith(hcur);
                         foreach (var phi in s.Phis) if (_own.PhiMoves.Contains((phi, pi))) o.Remove(phi.A[pi]);
                     }
                     changed |= Union(heldIn[s], o);
