@@ -189,7 +189,6 @@ public sealed partial class IlCompiler
         PhaseLog.Watch();
         // (plugins: run once, before the compile, PluginHooks.cs)
         if (Plugins.Count > 0 && entry != null && _pluginState == null) RunPlugins(entry);
-        Facts.Cache = new Il2Native.IL.Reach.ImportCache(); ConfigureImportCache(Facts.Cache);
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), solved and lowered once from its facts)
         return CompileClosed(entry);
     }
@@ -220,15 +219,6 @@ public sealed partial class IlCompiler
     /// IsEnum) or its exact id (Implements, whose generic definition argument is still on the stack); sets done when it lowered the call.</summary>
     partial void UniversalGenericsHook(FunctionLowering fl, string key, MethodDesc m, FNode n, LowBuilder e, ref bool done);
 
-    /// <summary>The hook on the compile's import cache, once the plugins have run (implemented in the files under
-    /// src/Il2Native/IL/Cache/ as a part of this partial class; without it the call compiles to nothing).</summary>
-    /// <summary>F1: the compile's plugins in the import cache's store key (the store stays on with plugins).</summary>
-    internal void ConfigureImportCache(Il2Native.IL.Reach.ImportCache cache)
-    {
-        cache.HasPlugins = Plugins.Count > 0;
-        cache.PluginConfig = DataflowImportConfig();
-    }
-
     /// <summary>An intrinsic another shift lowers in a file of its own (Rt.LocalLock in Lower/MonitorElision.cs), after the
     /// arguments are pushed; set done when it lowered the call (and its result). Without an implementation the call compiles to nothing.</summary>
     partial void ShiftIntrinsic(string key, LowBuilder e, FNode n, FunctionLowering fl, ref bool done);
@@ -242,7 +232,6 @@ public sealed partial class IlCompiler
         var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
-        x.Facts.Cache = Facts.Cache;
         x.Facts.Pure.ShareWith(Facts.Pure);
         return x;
     }
@@ -372,7 +361,7 @@ public sealed partial class IlCompiler
         // (lowering is done: the round's summaries and solution are not read by encoding, which is the heaviest step)
         // (the thread escape the tests ask about, kept only when they say so: it holds the solution)
         if (KeepEscape && Solution != null) _escape = Solution.ThreadEscape;
-        _solver = null; Solution = null; Facts.Cache = null;
+        _solver = null; Solution = null;
         AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
         AddProgramSections(); // (the version section and the project's and packages' sections: Sections.cs)
         PhaseLog.Mark($"r{_round} late parts, layout");

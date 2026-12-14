@@ -1,7 +1,7 @@
 # On every push to main, on pull requests and on a dispatch: the retired-compiler check, then the IL tests split over
 # runners (IL2NATIVE_SHARD=i/n by a hash of each program's name) in the shipped and the checked build (freed memory poisoned,
 # counts verified), the cycles and threads suites, determinism and the NuGet package end to end. The cache job (every
-# program in the five cache and parallel modes, 30-55 minutes a shard) runs nightly and on a dispatch only.
+# program compiled plain and with every core, byte-identical) runs nightly and on a dispatch only.
 # GitHub runs about 20 jobs at once for the whole account (Free plan), so a push to an agent's work/** branch runs
 # nothing: agents run the suites in their own cloud containers and dispatch this workflow once, when a branch is ready
 # to merge (gh workflow run ci.yml --ref work/<task>). A push that changes only documentation runs nothing.
@@ -64,9 +64,9 @@ jobs:
         env:
           DOTNET_GCHeapHardLimit: '0x200000000'
         run: bash tools/ci-fanout.sh 0 1 3 dotnet tests/Il2Native.IL.Tests/bin/Release/net11.0/Il2Native.IL.Tests.dll ${{ matrix.suite }}
-  # byte-identity of the import cache and of parallel lowering: every program compiled with the import cache off, cold, warm and
-  # verifying, and with parallel lowering waves (IL2NATIVE_PARALLEL=1: one worker per core); every mode's module must equal
-  # the cache-off module (tests/Il2Native.IL.Tests/CacheMode.cs). Shard 0 also runs the `parallel` group (tests 540-549).
+  # byte-identity of parallel compiles: every program compiled plain and with one worker per core (IL2NATIVE_PROCESSORS unset);
+  # every mode's module must equal the plain module (tests/Il2Native.IL.Tests/CacheMode.cs, the runner's `cache` mode, named
+  # for the import cache it once compared). Shard 0 also runs the `parallel` filter.
   cache:
     needs: retired
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -79,11 +79,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
-      - name: Cache and parallel modes ${{ matrix.shard }}/6
+      - name: Plain and parallel modes ${{ matrix.shard }}/6
         shell: bash
         env:
           IL2NATIVE_SHARD: ${{ matrix.shard }}/6
-          IL2NATIVE_CACHE_MODES: off,cold,warm,verify,parallel
+          IL2NATIVE_CACHE_MODES: plain,parallel
           DOTNET_GCHeapHardLimit: '0x200000000'
         run: |
           status=0

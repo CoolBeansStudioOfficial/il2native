@@ -154,13 +154,4 @@ public sealed partial class IlCompiler : IDataflowHost
 
     /// <summary>The engine run from the entry (and this compile's other roots) alone, without compiling: the dataflow checks'.</summary>
     public Result DataflowRun(MethodDesc? entry, EngineOptions options, IEnumerable<IDependencySource>? sources = null) => MethodSource.Probe(this, entry == null ? [] : [entry], sources, options: options);
-
-    /// <summary>EngineOptions.ImportConfig for this compile (MethodSource.ImportConfig).</summary>
-    internal string DataflowImportConfig()
-    {
-        var paths = new List<string>(Plugins.Count);
-        // (a plugin's file: there is none in the compiler compiled ahead of time, which loads no plugin, ME-D.1)
-        if (Il2Native.IL.Plugins.PluginLoader.IsSupported) foreach (var p in Plugins) paths.Add(p.GetType().Assembly.Location);
-        return MethodSource.ImportConfig(ThreadBuild, Checked, paths);
-    }
 }

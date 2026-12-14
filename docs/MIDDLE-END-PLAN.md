@@ -174,7 +174,7 @@ does not meet them.
 | `f449` | 50 s | 30 s | 14 s | 2.5 s | 1.5 s | 1.57 s |
 | Roslyn | not measured | not measured | measured | measured | under 21.5 s | 21.5 s |
 
-The cache (`IL2NATIVE_CACHE_DIR`) is off in every number here; ME-D.2 is what a second build gains.
+No cache stands in for a compile in any number here: the import cache was off in every one, and is deleted (ME-R4.8, ME-D.2).
 
 The design the phases reach is SPEC 2.1: scan once, freeze, solve once, lower once. A lowering request for
 something unmarked is a build error. No resume, no round, no restart.
@@ -230,7 +230,7 @@ All commands run from the repository root, on the homelab.
 | **quick** | `node tools/il-tests.mjs --no-build --modes shipped f0 f1 c0 c1 t0 t1 r0 r5 dataflow solver needs reflect split import size borrows groups` | no failure that is not in `tests/out/middle/baseline-fail.txt` |
 | **full** | `node tools/il-tests.mjs --modes shipped,checked` | the same, over everything |
 | **numbers** | `node tools/middle-gate.mjs compare` | no number of the generated code worse than the baseline beyond its tolerance |
-| **speed** | `node tools/middle-gate.mjs speed` (ME-S) | prints wall, CPU and each phase for `hello`, `f10`, `f179`, `bench` and `f449`, best of 3 (`f449`: of 2), cache off and cache on; fails when a wall time is more than 5% above the last saved (`speed-save`) |
+| **speed** | `node tools/middle-gate.mjs speed` (ME-S) | prints wall, CPU and each phase for `hello`, `f10`, `f179`, `bench` and `f449`, best of 3 (`f449`: of 2); fails when a wall time is more than 5% above the last saved (`speed-save`) |
 | **same-bytes** | `node tools/middle-gate.mjs bytes` | every module of the quick set is byte-identical to the reference (`tests/out/middle/bytes`) |
 | **workers** | `node tools/middle-gate.mjs workers` (ME-B) | the quick set's modules are byte-identical with 1 worker and with all cores, three runs each |
 | **closed** | `node tools/middle-gate.mjs closed` | no program that compiled closed stops compiling; each module is identical to the old path's, or its tests pass and its size is within 1% |
@@ -290,8 +290,8 @@ Where kept text below gives an older time target, section 1's budget wins.
 ### ME-S: the speed gate
 
 `middle-gate.mjs speed` and `speed-save` as section 3 says (it wraps what `tools/compile-bench.mjs` already does and
-adds CPU time and the per-phase sums of `IL2NATIVE_IL_PHASES=1`, solve steps included). The cache-on numbers are
-recorded beside the cache-off ones: the cache is what a user runs with, and no task may make it slower.
+adds CPU time and the per-phase sums of `IL2NATIVE_IL_PHASES=1`, solve steps included). (Cache-on numbers were recorded
+beside these until the import cache was deleted, ME-R4.8.)
 The first saved numbers are section 1's table. Commit `ME-S`.
 
 ### ME-P: the profile (first)
@@ -374,8 +374,8 @@ whose dependencies are computed from facts the scan has, and the compile only em
   which this task removes). Rules learned by the copies: boxes of the types the records name need the real
   reflectable closure (a copy over the marked thunks made `DateTime`'s box and brought date formatting in); the
   array elements need the types lowering gave ids (every constructed type's interfaces is too many).
-- Known beside it: the import cache tests 511 to 515 fail closed (the store holds what lowering imports, which is
-  nothing now; ME-C.4); `f1001`, `f670`, `fil06` and the LINQ count check fail on both paths on the homelab.
+- Known beside it: the import cache tests 511 to 515 failed closed (the store held what lowering imports, which was
+  nothing then; deleted with the cache, ME-R4.8); `f1001`, `f670`, `fil06` and the LINQ count check fail on both paths on the homelab.
 - Gates per commit: **closed**, **same-bytes**, **quick**, **order**. At the end: **full** closed, strict.
 
 **ME-A.2 Cut over and delete.** Written, not yet tested (ca1a108b).
@@ -384,7 +384,7 @@ whose dependencies are computed from facts the scan has, and the compile only em
   remaining copies, the restart logic in `Threads.cs` once features are facts of the fixed point, `SeedNext`,
   `_seedNeeds`, the solver's own discovery (`Solver.Reach`'s closure, `ImportBatch`, `LateMethods`,
   `NeedsAnotherRound`, `RootExternal`: the solver loads the live set), the switch that chose the path, and the
-  tests of the deleted mechanisms (listed in the commit). The import cache stores the engine's imports.
+  tests of the deleted mechanisms (listed in the commit). The import cache stored the engine's imports (deleted since, ME-R4.8).
 - `bytes-save` after it.
 - Gates: **full**, **numbers**, **speed** (`f449` at most 38 s), **goal** reported. Commit `ME-A.2`.
 
@@ -458,8 +458,8 @@ is opened a second time only to be specialised for its own lowering.
   `ProgramFacts.Call`; devirtualisation `ImportFacts.Devirt`; casts removed and `NoWay`). It decodes no IL, imports
   nothing and copies nothing; when every block runs and no rule applies, its summary shares the skeleton's lists.
   `IL2NATIVE_EVALUATIONS=1` counts them; the trace prints raw imports, specialised imports and evaluations.
-- The import cache has no role in the fixed point (an evaluation imports nothing); `ImportCache` is left compiling and
-  unused until ME-D.2 decides it.
+- The import cache has no role in the fixed point (an evaluation imports nothing); `ImportCache` was left compiling and
+  unused until ME-D.2 decided it: deleted (ME-R4.8).
 - **Specialisation after the freeze**: for each live method, an SCCP over its kept body under the final view, its
   `ImportFacts`, and one `Importer.Import(m, il, facts)` + Rewrite + idioms (`ProgramFacts.Specialise`). A pure
   function of (method, final facts), run on all cores (`ClosedPath.cs Specialise`, PhaseLog mark `r0 specialise`,
@@ -863,14 +863,11 @@ As written (2026-12-12; published, not run: no gate, no compile with it yet):
 - Left: the goal gate's first run; the **full** and **bytes** gates with the published compiler (the module must be
   the same bytes as the JIT build's).
 
-**ME-D.2 Reuse between builds.** Outside the goal (the goal is cache off); kept because it is what a user's second
-build costs. The cache (`IL/Cache`: a method's import and its lowered body) is re-keyed for the
-closed world as ThinLTO keys its backends: a method's lowered body is reused when its IL hash and the hash of the
-frozen facts its lowering read are unchanged. The reads are recorded in order during lowering and compared by hash
-(rustc's red-green marking), so a change elsewhere in the program that does not reach a method's facts does not
-lower it again. Per-method summaries (ME-B.2, ME-B.3) are kept the same way, keyed by the IL hash alone. Target: a
-second build of `f449` after a one-line change to the program lowers under 5% of its methods.
-Gates: **full**, **workers**, the cache's own checks, **speed** (cache-on numbers). Commit `ME-D.2`.
+**ME-D.2 Reuse between builds.** Decided by the owner: the import cache is deleted (ME-R4.8), with `IL/Cache` (its
+store, its codecs, `IL2NATIVE_CACHE=on|verify`), its read recording and its tests; nothing is reused between builds.
+Outside the goal (the goal had the cache off). Should a second build's cost need cutting later, it is a design of its
+own on the closed world (as ThinLTO keys its backends: a method's lowered body reused when its IL hash and the hash of
+the frozen facts its lowering read are unchanged), not the old cache re-keyed.
 
 
 ### The end

@@ -218,7 +218,7 @@ public static class ConsoleIdiom
         ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Utf8Encoder"u8, throwIfNotFound: false) is MetadataType t
             ? t.GetMethods().FirstOrDefault(x => x.GetName() == "GetBytes" && x.Signature.IsStatic && x.Signature.Length == 4) : null;
 
-    /// <summary>The shape's facts, each read through the view (recorded for the import cache, and in the engine for the redo).
+    /// <summary>The shape's facts, each read through the view (recorded by the engine for the redo).
     /// Each answer only goes from proven to not proven as the facts descend.</summary>
     static bool Proven(TypeSystemContext ctx, RoundFactsView facts)
     {

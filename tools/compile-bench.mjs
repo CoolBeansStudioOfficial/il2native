@@ -1,17 +1,15 @@
 // The compiler's own cost: wall time, CPU time and peak RSS of a
 // compile, in total and per phase, for hello, the benchmarks and the self-build, for one or more builds of the compiler
-// (this tree, another commit, compiler switches, a cold or warm cache), run in turn so the builds share the machine's
+// (this tree, another commit, compiler switches), run in turn so the builds share the machine's
 // state. Reproducible: every run's raw numbers, the commits, the switches and the machine go into a JSON file; the
 // table gives the median over the runs (and the spread) and each build's ratio to the first.
 //
 //   node tools/compile-bench.mjs [options] [build ...]
 //
-// A build is  name=[@ref][,SWITCH=value ...][,+cold|+warm]
+// A build is  name=[@ref][,SWITCH=value ...]
 //   @ref          the compiler of that commit (a git worktree under tests/out/compile-bench/trees, built once per
 //                 commit); no @ref: this tree
-//   SWITCH=value  compiler switches for that build's runs (IL2NATIVE_DATAFLOW=1, IL2NATIVE_CACHE=on, IL2NATIVE_PROCESSORS=1, ...)
-//   +cold         a cached compile from an empty cache: a fresh IL2NATIVE_CACHE_DIR for every run (IL2NATIVE_CACHE=on unless given)
-//   +warm         a cached compile from a full cache: one untimed run fills the build's IL2NATIVE_CACHE_DIR, then the runs
+//   SWITCH=value  compiler switches for that build's runs (IL2NATIVE_DATAFLOW=1, IL2NATIVE_PROCESSORS=1, ...)
 // Default builds: main=@origin/main head=   (this tree against main).
 //
 // options:
@@ -35,7 +33,6 @@
 // Examples:
 //   node tools/compile-bench.mjs                                        # A/B of this tree against origin/main
 //   node tools/compile-bench.mjs --runs 1 main=@main                    # main's baseline alone
-//   node tools/compile-bench.mjs off=IL2NATIVE_CACHE=off cold=+cold warm=+warm
 //   node tools/compile-bench.mjs rounds= dataflow=IL2NATIVE_DATAFLOW=1
 //   node tools/compile-bench.mjs --programs self --runs 1 one=IL2NATIVE_PROCESSORS=1 all=IL2NATIVE_PROCESSORS=16
 //
@@ -87,15 +84,13 @@ if (!existsSync(join(framework, 'System.Private.CoreLib.dll'))) { console.error(
 const specs = argv.length ? argv : ['main=@origin/main', 'head='];
 const builds = specs.map((s) => {
   const k = s.indexOf('=');
-  if (k <= 0) { console.error(`compile-bench: a build is name=[@ref][,SWITCH=value...][,+cold|+warm]: ${s}`); process.exit(2); }
-  const b = { name: s.slice(0, k), spec: s, ref: null, env: { ...globalEnv }, cache: null };
+  if (k <= 0) { console.error(`compile-bench: a build is name=[@ref][,SWITCH=value...]: ${s}`); process.exit(2); }
+  const b = { name: s.slice(0, k), spec: s, ref: null, env: { ...globalEnv } };
   for (const part of s.slice(k + 1).split(',').filter(Boolean)) {
     if (part.startsWith('@')) b.ref = part.slice(1);
-    else if (part === '+cold' || part === '+warm') b.cache = part.slice(1);
     else if (part.includes('=')) { const j = part.indexOf('='); b.env[part.slice(0, j)] = part.slice(j + 1); }
     else { console.error(`compile-bench: what is "${part}" in ${s}?`); process.exit(2); }
   }
-  if (b.cache && !b.env.IL2NATIVE_CACHE) b.env.IL2NATIVE_CACHE = 'on';
   return b;
 });
 if (new Set(builds.map((b) => b.name)).size !== builds.length) { console.error('compile-bench: two builds have one name'); process.exit(2); }
@@ -257,24 +252,11 @@ const median = (a) => { const s = a.filter((x) => x != null).sort((x, y) => x - 
 const results = {};
 for (const p of programs) {
   results[p] = {};
-  for (const b of builds) {
-    results[p][b.name] = [];
-    if (b.cache) {
-      b.cacheDir = join(out, 'cache', b.name);
-      rmSync(b.cacheDir, { recursive: true, force: true });
-      if (b.cache === 'warm') {
-        console.error(`${p} ${b.name}: filling the cache (untimed)`);
-        const fill = await compileOnce(b, p, { ...b.env, IL2NATIVE_CACHE_DIR: b.cacheDir });
-        if (fill.exit !== 0) { console.error(`${p} ${b.name}: the fill run failed (exit ${fill.exit})\n${fill.tail}`); process.exit(1); }
-      }
-    }
-  }
+  for (const b of builds) results[p][b.name] = [];
   for (let r = 0; r < runs; r++)
     for (let k = 0; k < builds.length; k++) {
       const b = builds[(k + r) % builds.length];
       const env = { ...b.env };
-      if (b.cache === 'cold') { const d = join(out, 'cache', `${b.name}-cold`); rmSync(d, { recursive: true, force: true }); env.IL2NATIVE_CACHE_DIR = d; }
-      else if (b.cache === 'warm') env.IL2NATIVE_CACHE_DIR = b.cacheDir;
       const res = await compileOnce(b, p, env);
       results[p][b.name].push(res);
       const { g } = groups(res);
@@ -291,7 +273,7 @@ const ratio = (x, y) => (x == null || y == null || y === 0 ? '' : ` (${(x / y).t
 const spread = (a) => { const s = a.filter((x) => x != null); if (s.length < 2) return ''; const m = median(s); return m ? ` ±${(((Math.max(...s) - Math.min(...s)) / 2 / m) * 100).toFixed(0)}%` : ''; };
 const lines = [];
 lines.push(`compile-bench ${stamp} UTC: ${cpus().length} cores (${cpus()[0]?.model ?? '?'}), ${(totalmem() / 2 ** 30).toFixed(0)} GB, ${platform()}, node ${process.version}, ${runs} run(s) each, median${runs > 1 ? ' ±half the range' : ''}`);
-for (const b of builds) lines.push(`  ${b.name}: ${b.ref ? b.ref + ' ' : 'this tree '}${b.commit.slice(0, 10)}${b.dirty ? '+changes' : ''} "${b.subject.slice(0, 70)}"${Object.keys(b.env).length ? ' ' + Object.entries(b.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}${b.cache ? ` (${b.cache} cache)` : ''}`);
+for (const b of builds) lines.push(`  ${b.name}: ${b.ref ? b.ref + ' ' : 'this tree '}${b.commit.slice(0, 10)}${b.dirty ? '+changes' : ''} "${b.subject.slice(0, 70)}"${Object.keys(b.env).length ? ' ' + Object.entries(b.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}`);
 const summary = {};
 for (const p of programs) {
   lines.push('', `### ${p}`, '');
@@ -328,7 +310,7 @@ writeFileSync(jsonPath, JSON.stringify({
   stamp, machine: { cores: cpus().length, model: cpus()[0]?.model, memGB: +(totalmem() / 2 ** 30).toFixed(1), platform: platform(), node: process.version, dotnet: (() => { try { return execFileSync('dotnet', ['--version'], { encoding: 'utf8' }).trim(); } catch { return null; } })() },
   framework, frameworkHash: existsSync(join(framework, 'framework.txt')) ? createHash('sha256').update(readFileSync(join(framework, 'framework.txt'))).digest('hex').slice(0, 16) : null,
   heap: Object.fromEntries(programs.map((p) => [p, heapFor(p)])), env: globalEnv, runs, programs, selfInput, packageDll,
-  builds: builds.map(({ name, spec, ref, commit, dirty, subject, env, cache }) => ({ name, spec, ref, commit, dirty, subject, env, cache })),
+  builds: builds.map(({ name, spec, ref, commit, dirty, subject, env }) => ({ name, spec, ref, commit, dirty, subject, env })),
   summary, results, report,
 }, null, 1));
 console.error(`raw results: ${jsonPath}`);

@@ -75,7 +75,7 @@ static int Run(string[] args)
             case "--max-pages": maxPages = int.Parse(args[++i]); break;
             // (collection stress: GC.CollectionCount counts each allocation as a collection, a counter and no collector: Rt.GcStress)
             case "--gc-stress": Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1"); break;
-            // (SPEC 8: read where each rule is made, Constants.Switch("NoDeterminism"), and a key of the compiler's cache as every switch is)
+            // (SPEC 8: read where each rule is made, Constants.Switch("NoDeterminism"))
             case "--no-determinism": Environment.SetEnvironmentVariable("IL2NATIVE_NO_DETERMINISM", "1"); break;
             case "--no-threads": Il2Native.IL.Lower.IlCompiler.NoThreads = true; break;
             case "--framework": framework = args[++i]; break;

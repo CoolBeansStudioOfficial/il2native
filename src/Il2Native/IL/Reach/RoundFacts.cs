@@ -8,8 +8,7 @@ using Il2Native.IL.Reach.Dataflow;
 namespace Il2Native.IL.Reach;
 
 /// <summary>The facts the reach reads while it imports a method (the dataflow engine's cells, Reach/Dataflow): every read goes
-/// through the view of the node being processed on this thread (<see cref="Current"/>), which records it, and each is recorded
-/// for the import cache too. Every fact only removes code:
+/// through the view of the node being processed on this thread (<see cref="Current"/>), which records it. Every fact only removes code:
 /// <list type="bullet">
 /// <item>the static fields some reached code writes (stsfld, or their address taken): every other one reads as its
 /// default;</item>
@@ -29,45 +28,18 @@ public sealed class RoundFacts
     public bool Optimistic;
 
     /// <summary>The view of the node the engine is processing on this thread. The answers are the live
-    /// view's (Optimistic: Top is the optimistic end). Nothing is written on read: no memo, no shared log (the import cache's log is
-    /// per thread), so imports can run on several threads at once.</summary>
+    /// view's (Optimistic: Top is the optimistic end). Nothing is written on read: no memo, no shared log, so imports can run on
+    /// several threads at once.</summary>
     [ThreadStatic] internal static IFactView? Current;
-    [ThreadStatic] static List<(char Kind, object Key, int Index, string Answer)>? t_log;
 
     static IFactView View => Current ?? throw new InvalidOperationException("dataflow: a fact read outside the engine's processing");
     /// <summary>The types Unsafe.As reinterprets (a set cell of the engine).</summary>
     internal static readonly Cell AliasedCell = new('x', "aliased");
 
-    /// <summary>The log the import cache records reads into: this thread's.</summary>
-    internal List<(char Kind, object Key, int Index, string Answer)>? CurLog => t_log;
-
-    /// <summary>Starts (a list) or stops (null) recording the reads of an import for the import cache.</summary>
-    internal void SetLog(List<(char, object, int, string)>? log) => t_log = log;
-
-    /// <summary>A read recorded for the import cache (one ProgramFacts makes itself: a preinitialized static's value).</summary>
-    internal void LogRead(char kind, object key, int index, string answer) => CurLog?.Add((kind, key, index, answer));
-
-    /// <summary>A read again, as ImportCache replays it on a later round's facts.</summary>
-    internal string Answer(char kind, object key, int index) => kind switch
-    {
-        'a' => ArgCore((MethodDesc)key, index).ToString(),
-        'r' => ReturnCore((MethodDesc)key).ToString(),
-        'f' => FieldCore((FieldDesc)key).ToString(),
-        'w' => WrittenCore((FieldDesc)key) ? "1" : "0",
-        'p' => PreinitValue?.Invoke((FieldDesc)key)?.ToString() ?? "-",
-        'x' => ReachedCore((MethodDesc)key) ? "1" : "0",
-        'c' => string.Join(";", ConstructedCore((TypeDesc)key).Select(t => t.ToString())),
-        'i' => EngineImplsText((MethodDesc)key),
-        'j' => View.Implements((((MethodDesc, MethodDesc))key).Item1, (((MethodDesc, MethodDesc))key).Item2) ? "1" : "0",
-        'h' => HasReturnCore((MethodDesc)key) ? "1" : "0",
-        'o' => Optimistic ? "1" : "0",
-        _ => throw new InvalidOperationException("read " + kind),
-    };
-
-    /// <summary>The engine's implementations of a slot, as an array and as the import cache's text, made once per size of the
-    /// slot's set: the engine's sets only grow, in order (Engine.SetOf, an append-only list; its own reads record the count),
-    /// so a set of the same list and count is the same set, and a larger one extends the text of a smaller one.</summary>
-    sealed class EngineImplsMemo { public IReadOnlyCollection<object>? List; public int N; public MethodDesc[] Arr = []; public string? Text; public int TextN; }
+    /// <summary>The engine's implementations of a slot, as an array, made once per size of the slot's set: the engine's sets only
+    /// grow, in order (Engine.SetOf, an append-only list; its own reads record the count), so a set of the same list and count is
+    /// the same set.</summary>
+    sealed class EngineImplsMemo { public IReadOnlyCollection<object>? List; public int N; public MethodDesc[] Arr = []; }
     readonly Dictionary<MethodDesc, EngineImplsMemo> _engineImpls = new();
 
     EngineImplsMemo EngineImpls(MethodDesc slot, IReadOnlyCollection<object> set)
@@ -79,23 +51,8 @@ public sealed class RoundFacts
             var arr = new MethodDesc[set.Count];
             int k = 0;
             foreach (var x in set) { if (k == arr.Length) break; arr[k++] = (MethodDesc)x; }
-            if (!ReferenceEquals(c.List, set)) { c.Text = null; c.TextN = 0; }
             c.List = set; c.N = arr.Length; c.Arr = arr;
             return c;
-        }
-    }
-
-    /// <summary>ImplsText of the engine's implementations of a slot (the memo's text, extended by the names added since).</summary>
-    string EngineImplsText(MethodDesc slot)
-    {
-        var c = EngineImpls(slot, View.Set(new Cell('i', slot)));
-        lock (_engineImpls)
-        {
-            if (c.Text != null && c.TextN == c.N) return c.Text;
-            var sb = new System.Text.StringBuilder(c.Text ?? "");
-            for (int i = c.Text == null ? 0 : c.TextN; i < c.N; i++) { if (i > 0) sb.Append(';'); sb.Append(c.Arr[i].ToString()); }
-            c.Text = sb.ToString(); c.TextN = c.N;
-            return c.Text;
         }
     }
 
@@ -103,12 +60,7 @@ public sealed class RoundFacts
     internal readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, MethodDesc> BottomImpls = new();
 
     /// <summary>The value of a method's argument at every call, or Bottom.</summary>
-    public Val Arg(MethodDesc m, int i)
-    {
-        var v = ArgCore(m, i);
-        CurLog?.Add(('a', m, i, v.ToString()));
-        return v;
-    }
+    public Val Arg(MethodDesc m, int i) => ArgCore(m, i);
 
     /// <summary>An argument: as the live view's (an instance method's this from the classes constructed under its
     /// owner, read coarsely: none, the one, or many), then the argument's cell (Top: no call seen yet).</summary>
@@ -148,20 +100,10 @@ public sealed class RoundFacts
         || t.ContainingType is MetadataType ct && ct.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal));
 
     /// <summary>A method's value at every return, or Bottom.</summary>
-    public Val Return(MethodDesc m)
-    {
-        var v = ReturnCore(m);
-        CurLog?.Add(('r', m, 0, v.ToString()));
-        return v;
-    }
+    public Val Return(MethodDesc m) => ReturnCore(m);
 
     /// <summary>A slot's implementations (the engine's set of the slot).</summary>
-    public MethodDesc[]? Impls(MethodDesc slot)
-    {
-        var v = ImplsCore(slot);
-        if (CurLog is { } log) log.Add(('i', slot, 0, EngineImplsText(slot)));
-        return v;
-    }
+    public MethodDesc[]? Impls(MethodDesc slot) => ImplsCore(slot);
 
     /// <summary>A slot's implementations as they are now, in the engine's order (the order Impls lists), read with no wake: what the reader
     /// takes from a member it read stays (the set only grows, in order). A reader that stops at a member (ProgramFacts.Call at an
@@ -193,12 +135,7 @@ public sealed class RoundFacts
     /// <summary>A class instance field's value: its default (every object starts zeroed) met with every store
     /// reached; Bottom for a field of a value type, a delegate, a string or an array (their storage is written by more
     /// than stfld), and for a field whose type is not an integer or a reference.</summary>
-    public Val Field(FieldDesc f)
-    {
-        var v = FieldCore(f);
-        CurLog?.Add(('f', f, 0, v.ToString()));
-        return v;
-    }
+    public Val Field(FieldDesc f) => FieldCore(f);
 
     Val FieldCore(FieldDesc f)
     {
@@ -238,12 +175,7 @@ public sealed class RoundFacts
     static readonly string? s_argsOnly = Environment.GetEnvironmentVariable("IL2NATIVE_IL_ARGS_ONLY") is { Length: > 0 } ao ? ao : null;
 
     /// <summary>The types constructed that are of a class or derive from it (itself included), in a fixed order.</summary>
-    public TypeDesc[] ConstructedOf(TypeDesc b)
-    {
-        var v = ConstructedCore(b);
-        CurLog?.Add(('c', b, 0, string.Join(";", v.Select(t => t.ToString()))));
-        return v;
-    }
+    public TypeDesc[] ConstructedOf(TypeDesc b) => ConstructedCore(b);
 
     TypeDesc[] ConstructedCore(TypeDesc b)
     {
@@ -257,40 +189,13 @@ public sealed class RoundFacts
     }
 
     /// <summary>The method has a return fact (it was imported and returns a value).</summary>
-    public bool HasReturn(MethodDesc m)
-    {
-        bool v = HasReturnCore(m);
-        CurLog?.Add(('h', m, 0, v ? "1" : "0"));
-        return v;
-    }
+    public bool HasReturn(MethodDesc m) => View.Value(new Cell('h', m)).State != Val.S.Top;
 
-    bool HasReturnCore(MethodDesc m) => View.Value(new Cell('h', m)).State != Val.S.Top;
+    /// <summary>The slot has this implementation (the coarse read: only the answer is read, so a slot's growing set does not redo
+    /// the import unless the answer changes).</summary>
+    public bool Implements(MethodDesc slot, MethodDesc impl) => View.Implements(slot, impl);
 
-    /// <summary>The slot has this implementation (the coarse read: only the answer is recorded, so a
-    /// slot's growing set does not redo the import unless the answer changes).</summary>
-    public bool Implements(MethodDesc slot, MethodDesc impl)
-    {
-        bool v = View.Implements(slot, impl);
-        CurLog?.Add(('j', (slot, impl), 0, v ? "1" : "0"));
-        return v;
-    }
+    public bool Reached(MethodDesc m) => View.IsMarked(new MethodNode(m));
 
-    public bool Reached(MethodDesc m)
-    {
-        bool v = ReachedCore(m);
-        CurLog?.Add(('x', m, 0, v ? "1" : "0"));
-        return v;
-    }
-
-    bool ReachedCore(MethodDesc m) => View.IsMarked(new MethodNode(m));
-
-    public bool Written(FieldDesc f)
-    {
-        bool v = WrittenCore(f);
-        if (ProgramFacts.FieldTrace != null && CurLog != null && f.ToString()!.Contains(ProgramFacts.FieldTrace)) Console.Error.WriteLine($"written? {f} = {v}: {Environment.StackTrace}");
-        CurLog?.Add(('w', f, 0, v ? "1" : "0"));
-        return v;
-    }
-
-    bool WrittenCore(FieldDesc f) => View.Written(f.GetTypicalFieldDefinition()) || View.Written(f);
+    public bool Written(FieldDesc f) => View.Written(f.GetTypicalFieldDefinition()) || View.Written(f);
 }

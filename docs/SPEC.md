@@ -688,8 +688,8 @@ project and no code changes. That is the demo.
   - **Every case must pass**; no failure is acceptable. A case is excluded only when .NET itself cannot run it on the
     target's platform (for example, a test of the JIT or of COM), and the exclusion list says why for each.
 - **The compiler's own tests** cover what the upstream suites do not: cycles, finalizers, weak references, threads
-  under load, the memory model's edge cases, the import cache and parallel compilation (each mode byte-identical to the
-  plain compile), plugins, and determinism in both modes.
+  under load, the memory model's edge cases, parallel compilation (byte-identical to the compile with one worker),
+  plugins, and determinism in both modes.
 - **Determinism is tested.** The same commit compiled on Linux and on Windows gives byte-identical output.
 - **Native-library oracles are .NET with the native build.** A program that calls a native library must make the same
   sequence of calls under .NET with the library's native build as compiled with the library's build for the target.

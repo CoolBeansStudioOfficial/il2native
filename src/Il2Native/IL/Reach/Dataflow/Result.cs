@@ -69,7 +69,7 @@ public sealed class Result : IFactView
     /// <summary>The reads the node's last processing made, in order, with their answers.</summary>
     public IReadOnlyList<FactRead> Reads(DepNode n) => _e.ReadsOf(n);
 
-    /// <summary>The summary the last import of the method made (or the import cache's), or null: not imported.</summary>
+    /// <summary>The summary the last import of the method made, or null: not imported.</summary>
     public Il2Native.IL.Memory.MethodSummary? Summary(MethodDesc m)
     {
         foreach (var s in _e.Sources) if (s is ISummarySource ss && ss.Summary(m) is { } sum) return sum;

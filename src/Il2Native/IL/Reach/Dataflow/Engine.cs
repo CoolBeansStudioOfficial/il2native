@@ -46,9 +46,6 @@ public sealed class EngineOptions
     /// before the merge: the host freezes what a processing may read that is not a cell (Lower/Dependencies.cs FlowEngine: the loaded
     /// assemblies an unqualified type name is looked up in), so every node of the batch reads the same, whatever the workers' timing.</summary>
     public Action<bool>? BatchPhase;
-    /// <summary>Every switch an import depends on that is not a fact (feature switches, substitutions, threads, checked, the
-    /// plugins' paths and content hashes): the persisted import cache's key names it.</summary>
-    public string ImportConfig = "";
     /// <summary>(tests) Each batch's nodes run their sources in reverse order: what an executor's order may be. The result
     /// must not change (the sink calls are replayed in id order whatever the order they were made in).</summary>
     public bool ReverseOrder;

@@ -454,29 +454,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         Unknown(cctor, sink);
     }
 
-    /// <summary>The non-fact configuration an import depends on, as text (EngineOptions.ImportConfig): every
-    /// IL2NATIVE_ switch that is not an output or a trace, the threads and checked builds, and each plugin's path and content
-    /// hash.</summary>
-    public static string ImportConfig(bool threads, bool isChecked, IEnumerable<string> pluginPaths)
-    {
-        var parts = new List<string> { "threads=" + threads, "checked=" + isChecked };
-        foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
-        {
-            var k = (string)e.Key;
-            if (!k.StartsWith("IL2NATIVE_", StringComparison.Ordinal) || k.EndsWith("_FILE", StringComparison.Ordinal) || k.EndsWith("_GRAPH", StringComparison.Ordinal)
-                || k.EndsWith("_TRACE", StringComparison.Ordinal) || k.EndsWith("_DUMP", StringComparison.Ordinal) || k.EndsWith("_REACH", StringComparison.Ordinal)
-                || k is "IL2NATIVE_NAMES" or "IL2NATIVE_SHARD" or "IL2NATIVE_IL_CHECKED") continue;
-            parts.Add(k + "=" + e.Value);
-        }
-        foreach (var p in pluginPaths)
-        {
-            string hash = System.IO.File.Exists(p) ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.IO.File.ReadAllBytes(p))) : "missing";
-            parts.Add("plugin " + p + " " + hash);
-        }
-        parts.Sort(StringComparer.Ordinal);
-        return string.Join("\n", parts);
-    }
-
     /// <summary>IL2NATIVE_DATAFLOW=1: the program reached by the engine from the compiler's roots, beside today's rounds, which
     /// still make the module (piece needs switches lowering over). Prints what it marked and how long it took;
     /// IL2NATIVE_DATAFLOW_GRAPH=file writes the graph. sources: the other pieces' sources, after this one; facets: their
@@ -495,7 +472,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var src = new MethodSource(h, rootList);
         if (facets != null) src.Facets.AddRange(facets);
         var o = options ?? new EngineOptions();
-        o.ImportConfig = h is Il2Native.IL.Lower.IlCompiler c ? c.DataflowImportConfig() : "";
         // (the probe's module is still the rounds': a violation is counted and named, not a failed compile, until lowering reads
         // the engine (piece needs); IL2NATIVE_DATAFLOW_CHECK=log prints each)
         if (options == null && o.Check) { o.CheckLog = true; o.CheckPrint = Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_CHECK") == "log"; }

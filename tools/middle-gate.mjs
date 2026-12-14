@@ -21,7 +21,6 @@
 //                 hello and bench: the framework mode of the IL tests (Program.cs), as tools/il-build.mjs builds them;
 //                 f449: the same framework mode on its FrameworkPrograms source (f449_expression_trees_captures.cs).
 //                 Each run is a child process started by PowerShell (Windows: getrusage is not available); the median over --runs.
-//                 IL2NATIVE_CACHE=off, so a cache hit does not stand in for a compile.
 //
 // Left out, because no existing tool reports it: the module size of each frames scene (frames.mjs keeps no module size;
 // the bench kernels' module sizes are in). A frames scene's worst frame is the best of three runs; it is a regression when it is over
@@ -107,7 +106,7 @@ function measureBench() {
 }
 
 // one compile, as a child process of PowerShell, which reports its wall time and its peak memory on exit
-function timedCompile(name, args, logFile, extraEnv = { IL2NATIVE_CACHE: 'off', IL2NATIVE_IL_ROUNDS_TRACE: '1' }) {
+function timedCompile(name, args, logFile, extraEnv = { IL2NATIVE_IL_ROUNDS_TRACE: '1' }) {
   const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
   // (peak memory: psapi's GetProcessMemoryInfo on the child's handle; the Process object's Peak properties read as empty here)
   const script = [
@@ -365,7 +364,8 @@ if (cmd === 'workers') {
   process.exit(bad.length ? 1 : 0);
 }
 
-// ---- speed (docs/MIDDLE-END-PLAN.md section 3): wall, CPU and each phase of five compiles, cache off and cache on.
+// ---- speed (docs/MIDDLE-END-PLAN.md section 3): wall, CPU and each phase of five compiles (rows "name:off", the name they had
+// when the import cache, deleted in ME-R4.8, had an "on" row beside them).
 // speed-save writes tests/out/middle/speed.json; speed compares with it (a wall time more than 5% above fails).
 if (cmd === 'speed' || cmd === 'speed-save') {
   const file = join(outDir, 'speed.json');
@@ -409,13 +409,10 @@ if (cmd === 'speed' || cmd === 'speed-save') {
   for (const [name, src] of Object.entries(programs)) {
     if (only && !only.includes(name)) continue;
     const n = +opt('--runs', name === 'f449' ? 2 : 3);
-    for (const mode of ['off', 'on']) {
-      const cacheDir = join(dir, 'cache-' + name);
+    for (const mode of ['off']) {
       // (the runtime settings of the command line, src/Il2Native.Cli: the server collector and no instrumented tier; the tests'
       // host has neither, and a compile there pauses for the collector five times as long)
-      const e = { IL2NATIVE_IL_PHASES: '1', DOTNET_gcServer: '1', DOTNET_TieredPGO: '0', ...(mode === 'off' ? { IL2NATIVE_CACHE: 'off' } : { IL2NATIVE_CACHE_DIR: cacheDir }) };
-      // (cache on: one run first, to fill it)
-      if (mode === 'on') { rmSync(cacheDir, { recursive: true, force: true }); timedCompile(`speed-${name}-fill`, [testsDll, 'framework', fw, src, join(dir, name + '.wasm')], join(dir, name + '.fill.log'), e); }
+      const e = { IL2NATIVE_IL_PHASES: '1', DOTNET_gcServer: '1', DOTNET_TieredPGO: '0' };
       let best = null;
       for (let i = 0; i < n; i++) {
         const r = timedCompile(`speed-${name}-${mode}-${i}`, [testsDll, 'framework', fw, src, join(dir, name + '.wasm')], join(dir, `${name}.${mode}.${i}.log`), e);

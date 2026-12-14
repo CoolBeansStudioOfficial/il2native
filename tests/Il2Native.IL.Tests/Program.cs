@@ -37,7 +37,7 @@ if (args.Length == 4 && args[0] == "framework")
     foreach (var w in comp.Warnings.Distinct().OrderBy(w => w)) Console.Error.WriteLine("warning: " + w);
     return 0;
 }
-// (one program compiled as the cache mode (CacheMode.cs) compiles it, the child of IL2NATIVE_CACHE_PROC=1: cache-one <name> out.wasm)
+// (one program compiled as the runner's `cache` mode (CacheMode.cs) compiles it, the child of IL2NATIVE_CACHE_PROC=1: cache-one <name> out.wasm)
 if (args.Length == 3 && args[0] == "cache-one") return CacheRunner.One(args[1], args[2]);
 if (args.Length == 2 && args[0] == "preinit-scan")
 {
@@ -67,7 +67,7 @@ try
     // (only by name, "threads" or a program's "tNNN"; CI runs it in its own job)
     if (filter == "threads" || filter.Length > 1 && filter[0] == 't' && char.IsDigit(filter[1])) EndToEnd.RunThreads(c, filter == "threads" ? "" : filter);
     if (RuntimePrograms.Wants(filter) && Checks.FirstShard) RuntimePrograms.Run(c, filter);
-    // (only by name: "cache [prefix]", every program compiled in each cache mode and the modules compared, CacheMode.cs)
+    // (only by name: "cache [prefix]", every program compiled in each mode (plain, serial, parallel) and the modules compared, CacheMode.cs)
     if (filter == "cache") CacheRunner.Run(c, args.Length > 1 ? args[1] : "");
 }
 // (IL2NATIVE_TEST_KEEP=1: the modules and assemblies stay, to compare two builds' bytes)
@@ -149,7 +149,6 @@ static class Worker
         G("idswitch", IdSwitchChecks.Run, "solver", "idswitch"),   // (with the solver checks: shard 0)
         G("dataflow-values", ValuesDataflowChecks.Run), G("dataflow-idioms", IdiomDataflowChecks.Run), G("linq", LinqChecks.Run),
         G("needs", NeedsChecks.Run), G("reflect", ReflectChecks.Run), G("trimming", TrimWarningChecks.Run), G("sections", ModuleSectionChecks.Run),
-        G("importcache", ImportCacheChecks.Run), G("cachechecks", CacheChecks.Run),
         G("lowbackend", LowBackEndChecks.Run), G("lowpasses", LowPassesChecks.Run), G("lowmem", LowMemChecks.Run), G("lowchecks", LowChecksChecks.Run), G("lowfold", LowFoldChecks.Run),
         Late("determinism", DeterminismChecks.Run),   // (SPEC 8: against the real CoreLib)
         Late("platform", PlatformChecks.Run),   // (SPEC 2: against the real framework)

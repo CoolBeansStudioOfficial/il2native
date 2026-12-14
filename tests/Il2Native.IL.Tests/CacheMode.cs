@@ -4,37 +4,29 @@ using Il2Native.IL.Types;
 
 namespace Il2Native.IL.Tests;
 
-/// <summary>The runner mode `cache`: every IL test program
+/// <summary>The runner mode `cache` (named for the import cache it once compared, deleted in ME-R4.8): every IL test program
 /// (Programs, FrameworkPrograms, CyclePrograms, ThreadPrograms, RuntimePrograms shipped and checked, and the
 /// benchmarks) compiled once per mode, and every mode's module must be byte-identical to the first mode's. Nothing is
-/// run: the suites check behaviour; this checks that a cached, a verified or a parallel compile makes exactly the
+/// run: the suites check behaviour; this checks that a compile with one worker or with every core makes exactly the
 /// module the plain compile makes.
 ///
 ///   Il2Native.IL.Tests cache [prefix]      (prefix: the programs whose name starts with it, "03", "f17", "t02", "r0", "bench")
 ///
-/// The modes (IL2NATIVE_CACHE_MODES, a comma-separated list; default off,cold,warm,verify,cross,serial,parallel):
-///   off       IL2NATIVE_CACHE=off: the reference
-///   cold      IL2NATIVE_CACHE=on, an empty cache directory of the program's own
-///   warm      IL2NATIVE_CACHE=on, the same directory, which cold filled
-///   verify    IL2NATIVE_CACHE=verify, the same directory: every hit recomputed and compared (a mismatch fails the compile)
-///   cross     IL2NATIVE_CACHE=on, one directory shared by every program this process compiles (IL2NATIVE_CACHE_SHARED=dir
-///             shares it across processes too, the test shards writing at once): entries made by other programs, whose
-///             facts differ, are hits or misses by their recorded reads
-///   crossverify  IL2NATIVE_CACHE=verify on the shared directory
-///   serial    IL2NATIVE_PROCESSORS=1 (one worker), cache off
-///   parallel  IL2NATIVE_PROCESSORS=$IL2NATIVE_CACHE_PARALLEL (default: unset, every core), cache off
+/// The modes (IL2NATIVE_CACHE_MODES, a comma-separated list; default plain,serial,parallel):
+///   plain     no switch: the reference
+///   serial    IL2NATIVE_PROCESSORS=1 (one worker)
+///   parallel  IL2NATIVE_PROCESSORS=$IL2NATIVE_CACHE_PARALLEL (default: unset, every core)
 ///   name:SW=v;SW2=v  any other mode, given by its switches
-/// A switch the compiler does not have yet is simply not read, so on a compiler without the cache every mode is a
-/// plain compile and the mode checks that compiling a program again in one process makes the same bytes.
+/// A switch the compiler does not have is simply not read, so such a mode is a plain compile and checks that compiling a
+/// program again in one process makes the same bytes.
 ///
 /// The switches are set in this process's environment around each compile, so the compiler must read them per compile
 /// (not once into a static). IL2NATIVE_CACHE_PROC=1 compiles each (program, mode) in a child process instead
 /// (`cache-one`), which needs nothing of the compiler but costs a process start each. IL2NATIVE_SHARD=i/n splits the
-/// programs as the suites do. The per-mode compile times (Roslyn excluded) are summed at the end: cold against off is
-/// the cost of recording and writing, warm against off the gain.</summary>
+/// programs as the suites do. The per-mode compile times (Roslyn excluded) are summed at the end.</summary>
 static class CacheRunner
 {
-    record Mode(string Name, Dictionary<string, string?> Env, string? Dir);
+    record Mode(string Name, Dictionary<string, string?> Env);
     record Program(string Name, string Kind, string Source, bool Checked);
 
     static readonly string s_root = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_TEST_DIR") is { Length: > 0 } d ? d
@@ -42,22 +34,17 @@ static class CacheRunner
 
     static List<Mode> Modes()
     {
-        var list = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_MODES") is { Length: > 0 } m ? m : "off,cold,warm,verify,cross,serial,parallel";
+        var list = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_MODES") is { Length: > 0 } m ? m : "plain,serial,parallel";
         var par = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_PARALLEL") is { Length: > 0 } p ? p : null;
         var modes = new List<Mode>();
         foreach (var name in list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             modes.Add(name switch
             {
-                "off" => new(name, new() { ["IL2NATIVE_CACHE"] = "off" }, null),
-                "cold" => new(name, new() { ["IL2NATIVE_CACHE"] = "on" }, "own-fresh"),
-                "warm" => new(name, new() { ["IL2NATIVE_CACHE"] = "on" }, "own"),
-                "verify" => new(name, new() { ["IL2NATIVE_CACHE"] = "verify" }, "own"),
-                "cross" => new(name, new() { ["IL2NATIVE_CACHE"] = "on" }, "shared"),
-                "crossverify" => new(name, new() { ["IL2NATIVE_CACHE"] = "verify" }, "shared"),
-                "serial" => new(name, new() { ["IL2NATIVE_CACHE"] = "off", ["IL2NATIVE_PROCESSORS"] = "1" }, null),
-                "parallel" => new(name, new() { ["IL2NATIVE_CACHE"] = "off", ["IL2NATIVE_PROCESSORS"] = par }, null),
-                _ when name.Contains(':') => new(name[..name.IndexOf(':')], name[(name.IndexOf(':') + 1)..].Split(';', StringSplitOptions.RemoveEmptyEntries).Select(kv => kv.Split('=', 2)).ToDictionary(kv => kv[0], kv => (string?)(kv.Length > 1 ? kv[1] : "")), null),
-                _ => throw new ArgumentException($"IL2NATIVE_CACHE_MODES: no mode \"{name}\" (off, cold, warm, verify, cross, crossverify, serial, parallel, or name:SW=v;SW=v)"),
+                "plain" => new(name, new()),
+                "serial" => new(name, new() { ["IL2NATIVE_PROCESSORS"] = "1" }),
+                "parallel" => new(name, new() { ["IL2NATIVE_PROCESSORS"] = par }),
+                _ when name.Contains(':') => new(name[..name.IndexOf(':')], name[(name.IndexOf(':') + 1)..].Split(';', StringSplitOptions.RemoveEmptyEntries).Select(kv => kv.Split('=', 2)).ToDictionary(kv => kv[0], kv => (string?)(kv.Length > 1 ? kv[1] : ""))),
+                _ => throw new ArgumentException($"IL2NATIVE_CACHE_MODES: no mode \"{name}\" (plain, serial, parallel, or name:SW=v;SW=v)"),
             });
         return modes;
     }
@@ -92,8 +79,7 @@ static class CacheRunner
         var fw = EndToEnd.FrameworkDir();
         var programs = Programs(prefix);
         bool proc = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_PROC") == "1";
-        var shared = Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_SHARED") is { Length: > 0 } s ? s : Path.Combine(s_root, "shared");
-        c.Info($"{programs.Count} programs; cache directories under {s_root}{(proc ? "; one process per compile" : "")}; shared: {shared}");
+        c.Info($"{programs.Count} programs{(proc ? $"; one process per compile, modules under {s_root}" : "")}");
         var total = modes.ToDictionary(m => m.Name, _ => 0L);
         int compared = 0, skipped = 0;
         (string Name, string Dll)? warmDll = null;
@@ -105,7 +91,6 @@ static class CacheRunner
         foreach (var p in programs)
         {
             if (p.Kind != "stub" && fw == null) { skipped++; continue; }
-            var own = Path.Combine(s_root, "own", p.Name);
             string? dll;
             try { dll = proc ? null : warmDll?.Name == p.Name ? warmDll.Value.Dll : Assembly(p, fw); }
             catch (Exception e) { c.True($"{p.Name}: compiles with Roslyn ({e.Message.Split('\n')[0]})", false); continue; }
@@ -114,16 +99,8 @@ static class CacheRunner
             bool allSame = true;
             foreach (var m in modes)
             {
-                if (m.Dir == "own-fresh") TryDelete(own);
                 var env = new Dictionary<string, string?>(m.Env);
-                if (m.Dir != null) env["IL2NATIVE_CACHE_DIR"] = m.Dir == "shared" ? shared : own;
-                // (the store's hits and misses, IL2NATIVE_CACHE_STATS=1: the compiler's lines that mention the cache, captured
-                // from its stderr and shown under the program)
-                bool stats = env.TryGetValue("IL2NATIVE_CACHE", out var cv) && cv is "on" or "verify" && Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_STATS") != "0";
-                if (stats) env["IL2NATIVE_CACHE_STATS"] = "1";
                 var captured = new StringWriter();
-                var oldErr = Console.Error;
-                if (stats && !proc) Console.SetError(TextWriter.Synchronized(captured));
                 byte[]? bytes = null;
                 string? error = null;
                 var sw = Stopwatch.StartNew();
@@ -134,11 +111,9 @@ static class CacheRunner
                     // (the frames that threw, for a failure CI alone shows: a race in the parallel mode, f448)
                     c.Info($"{p.Name} {m.Name}: {e.GetType().Name} at\n      {string.Join("\n      ", (e.StackTrace ?? "").Split('\n').Take(12).Select(l => l.Trim()))}");
                 }
-                finally { if (stats && !proc) Console.SetError(oldErr); }
                 sw.Stop();
                 foreach (var line in captured.ToString().Split('\n'))
-                    if (line.Contains("cache", StringComparison.OrdinalIgnoreCase)) c.Info($"{p.Name} {m.Name}: {line.TrimEnd()}");
-                    else if (line.Trim().Length > 0) oldErr.WriteLine(line.TrimEnd());
+                    if (line.Trim().Length > 0) Console.Error.WriteLine(line.TrimEnd());
                 total[m.Name] += sw.ElapsedMilliseconds;
                 times.Add($"{m.Name} {sw.ElapsedMilliseconds} ms");
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_KEEP") is { Length: > 0 } keep && bytes != null)
@@ -154,7 +129,6 @@ static class CacheRunner
                 var diff = FirstDifference(reference!, bytes!);
                 if (diff >= 0) { allSame = false; c.True($"{p.Name}: {m.Name} makes {modes[0].Name}'s module ({bytes!.Length} B against {reference!.Length} B, first difference at byte {diff})", false); }
             }
-            TryDelete(own);
             if (allSame && reference != null) c.True($"{p.Name}: {modes.Count} modes, {reference.Length} B, byte-identical ({string.Join(", ", times)})", true);
             else c.Info($"{p.Name}: {string.Join(", ", times)}");
         }
@@ -162,8 +136,7 @@ static class CacheRunner
         var b = Math.Max(1, total[modes[0].Name]);
         c.Info($"compile time per mode, summed over {programs.Count - skipped} programs (Roslyn excluded): " + string.Join(", ", modes.Select(m => $"{m.Name} {total[m.Name] / 1000.0:F1} s ({(double)total[m.Name] / b:F2}x)")));
         c.Info($"{compared} modules compared");
-        TryDelete(Path.Combine(s_root, "own"));
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_CACHE_SHARED") is not { Length: > 0 }) TryDelete(s_root);
+        TryDelete(s_root);
     }
 
     /// <summary>The program's IL assembly, compiled by Roslyn once for all the modes.</summary>

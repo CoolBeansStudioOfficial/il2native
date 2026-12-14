@@ -22,7 +22,7 @@ public readonly record struct Cell(char Kind, object Key, int Index = 0)
 
 /// <summary>One read an import made, with its answer as text: a value's
 /// and a type set's text, a set's members' stable names sorted, a coarse read's derived answer ("one X", "none", "many",
-/// "yes", "no"). The import cache keys a kept import by its reads in order.</summary>
+/// "yes", "no"): the engine's result lists a node's reads in this form (Result.Reads).</summary>
 public readonly record struct FactRead(Cell Cell, string Answer)
 {
     public override string ToString() => Cell + " = " + Answer;

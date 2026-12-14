@@ -681,7 +681,7 @@ public sealed partial class IlCompiler
         var rootSet = new HashSet<MethodDesc>();
         foreach (var m in h.Roots(entry)) if (rootSet.Add(m)) roots.Add(m);
         var src = new MethodSource(h, roots);
-        var o = new EngineOptions { ImportConfig = x.DataflowImportConfig(), Check = DataflowCheck is "1" or "log" or "trap" };
+        var o = new EngineOptions { Check = DataflowCheck is "1" or "log" or "trap" };
         // (a source that is not monotone is counted and named: the sources the other pieces own are not all yet)
         if (o.Check) { o.CheckLog = true; o.CheckPrint = DataflowCheck == "log"; }
         src.Facets.Add(new ShapeFacet(x));

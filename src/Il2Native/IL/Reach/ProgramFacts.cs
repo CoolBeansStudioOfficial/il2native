@@ -56,8 +56,6 @@ public sealed class ProgramFacts : ISccpOracle
             t_spec = _spec; RoundFacts.Current = _current;
         }
     }
-    /// <summary>Imports kept across rounds (shared by the rounds of one compilation).</summary>
-    public ImportCache? Cache;
 
     // this round's
     readonly HashSet<FieldDesc> _written = [];
@@ -71,7 +69,6 @@ public sealed class ProgramFacts : ISccpOracle
     public bool NoIdioms;
     static readonly string? s_argTrace = Environment.GetEnvironmentVariable("IL2NATIVE_IL_ARG_TRACE") is { Length: > 0 } at ? at : null;
     MethodDesc? _curSummary;
-    internal static string? FieldTrace => s_fieldTrace;
     static readonly string? s_fieldTrace = Environment.GetEnvironmentVariable("IL2NATIVE_IL_FIELD_TRACE") is { Length: > 0 } ft ? ft : null;
 
     /// <summary>A method imported: the importer, the constant propagation with these facts, and when it decided a
@@ -321,7 +318,7 @@ public sealed class ProgramFacts : ISccpOracle
     void Meet(MethodDesc m, Val[] args)
     {
         if (s_argTrace != null && m.ToString()!.Contains(s_argTrace)) Console.Error.WriteLine($"meet args of {m}: {string.Join(", ", args)} (in {_curSummary})");
-        // (a copy: the summary's own array stays as the import made it, so a summary can be used again: ImportCache)
+        // (a copy: the summary's own array stays as the import made it)
         if (!_args.TryGetValue(m, out var a)) { _args[m] = (Val[])args.Clone(); return; }
         bool changed = false;
         for (int i = 0; i < a.Length && i < args.Length; i++) { var nv = Val.Meet(a[i], args[i]); if (!nv.Equals(a[i])) { a[i] = nv; changed = true; } }
@@ -398,10 +395,9 @@ public sealed class ProgramFacts : ISccpOracle
         if (bottomFirst && Previous!.BottomImpls.TryGetValue(m, out var bi) && Previous.Implements(m, bi) && ImplValue(bi, args, ref a).State == Val.S.Bottom) return Val.Bottom;
         // otherwise every implementation over the types the round before constructed, with the same value. Read in the slot's order with
         // no wake (RoundFacts.ImplsNoWake): a call that stops at one whose value is Bottom is not evaluated again when the slot gains more
-        // (its value cannot change); one that reads them all is, at the next (ImplsRead). (The import cache's log reads the set whole.)
+        // (its value cannot change); one that reads them all is, at the next (ImplsRead).
         if (Previous != null)
         {
-            if (Previous.CurLog != null) _ = Previous.Impls(m);
             var set = Previous.ImplsNoWake(m);
             int n = set.Count, k = 0;
             if (n == 0) { Previous.ImplsRead(m); return Previous.Optimistic ? Val.Top : Val.Bottom; }
@@ -526,12 +522,11 @@ public sealed class ProgramFacts : ISccpOracle
     {
         if (load.X is not FieldDesc f) return Val.Bottom;
         if (Substitutions.Field(f) is long v) return Val.Of(v);
-        if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"static load {f}: previous {(Previous == null ? "null" : Previous.Optimistic ? "live" : "closed")}, preinit fn {(PreinitStatic == null ? "null" : PreinitStatic(f)?.ToString() ?? "-")}, log {(Previous?.CurLog == null ? "null" : "on")}");
+        if (s_fieldTrace != null && f.ToString()!.Contains(s_fieldTrace)) Console.Error.WriteLine($"static load {f}: previous {(Previous == null ? "null" : Previous.Optimistic ? "live" : "closed")}, preinit fn {(PreinitStatic == null ? "null" : PreinitStatic(f)?.ToString() ?? "-")}");
         // a static the compile-time run of its type's static constructor set, and no code stores
         if (Previous != null && PreinitStatic != null && !f.IsThreadStatic && !f.HasRva && !f.IsLiteral)
         {
             var pv = PreinitStatic(f);
-            Previous.LogRead('p', f, 0, pv?.ToString() ?? "-");
             if (pv is { } known && !Previous.Written(f)) return known;
         }
         // an unwritten static: its default (a field with data in the image, or a literal, is not one)

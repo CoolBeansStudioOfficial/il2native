@@ -8,7 +8,7 @@
 # has it (net11.0, unsafe code allowed, nullable off, invariant globalization: tools/nativeaot-time.ps1's project without
 # PublishAot), so both start from the same kind of IL: the program's assembly against the reference assemblies. The timed run is
 # `il2native <program.dll> -o <module> --framework artifacts\framework`, given the assembly (a project would be built inside the
-# timed region), with IL2NATIVE_CACHE=off; the runtime settings are the published compiler's own (src/Il2Native.Cli's project:
+# timed region); the runtime settings are the published compiler's own (src/Il2Native.Cli's project:
 # server collector, 8 GiB heap limit), and the DOTNET_ variables that would override them are cleared. Best wall and best CPU
 # (process total, every thread) of -Runs runs. -Phases: the runs with IL2NATIVE_IL_PHASES=1 (slower), and the best run's
 # start-up marks printed (process start, main, compile, first import).
@@ -69,8 +69,7 @@ foreach ($k in $Programs.Split(',')) {
     $si.RedirectStandardError = $true
     $si.RedirectStandardOutput = $true
     $si.WorkingDirectory = $d
-    $si.EnvironmentVariables['IL2NATIVE_CACHE'] = 'off'
-    foreach ($v in 'IL2NATIVE_CACHE_DIR', 'IL2NATIVE_IL_PHASES', 'DOTNET_gcServer', 'DOTNET_GCHeapHardLimit', 'DOTNET_gcConcurrent', 'DOTNET_GCgen0size') { $si.EnvironmentVariables.Remove($v) }
+    foreach ($v in 'IL2NATIVE_IL_PHASES', 'DOTNET_gcServer', 'DOTNET_GCHeapHardLimit', 'DOTNET_gcConcurrent', 'DOTNET_GCgen0size') { $si.EnvironmentVariables.Remove($v) }
     if ($Phases) { $si.EnvironmentVariables['IL2NATIVE_IL_PHASES'] = '1' }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $p = [Diagnostics.Process]::Start($si)
