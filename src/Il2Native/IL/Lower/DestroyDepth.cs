@@ -106,7 +106,9 @@ public sealed partial class IlCompiler
             // type over reference arguments release and free alike, List<A> as List<B>; SameCases)
             var bodies = new List<Action>(cs.Count);
             foreach (var c in cs) bodies.Add(c.body);
+            Il2Native.IL.Ir.GcProbe.T0();
             var classOf = SameCases(e, bodies, out int classes);
+            Il2Native.IL.Ir.GcProbe.T("destroy samecases " + bodies.Count + " " + classes);
             var first = new int[classes];
             for (int k = cs.Count - 1; k >= 0; k--) first[classOf[k]] = k;
             var dflt = e.Block();
@@ -120,6 +122,7 @@ public sealed partial class IlCompiler
             e.Get(tid); e.BrTable(targets, dflt);
             for (int c = 0; c < classes; c++) { e.End(); cs[first[c]].body(); }
             e.End();
+            Il2Native.IL.Ir.GcProbe.T("destroy emit");
         }
         // (the leaves, and a type with no case: no depth count)
         var counted = e.Block();

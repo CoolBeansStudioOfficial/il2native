@@ -21,6 +21,17 @@ public static class GcProbe
         return s;
     }
 
+    static long s_t = System.Diagnostics.Stopwatch.GetTimestamp();
+    static readonly bool s_on = Environment.GetEnvironmentVariable("IL2NATIVE_IL_PHASES") is { Length: > 0 };
+    /// <summary>PROBE: "probe t <what> <ms since the last T>".</summary>
+    public static void T(string what)
+    {
+        if (!s_on) return;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        Console.Error.WriteLine($"probe t {what} {(now - s_t) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F1}");
+        s_t = now;
+    }
+    public static void T0() { s_t = System.Diagnostics.Stopwatch.GetTimestamp(); }
     public static readonly long[] s_site = new long[16];
     static readonly long[] s_siteLast = new long[16];
     public readonly struct Held(object o) : IDisposable { public void Dispose() => Monitor.Exit(o); }
