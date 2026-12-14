@@ -268,6 +268,16 @@ public sealed partial class IlCompiler
         made |= EnumArrays(queries, anyTarget);
         queries = queries.Where(q => q.Kind != QKind.Array).ToList();
         any = made;
+        // (the queries a type's record can take: those whose Type is the type, and those with no Type, in the queries' order; a
+        // query whose Type is another type takes nothing here)
+        var byTarget = new Dictionary<TypeDesc, List<int>>();
+        var untargeted = new List<int>();
+        for (int qi = 0; qi < queries.Count; qi++)
+        {
+            if (queries[qi].Target is not { } qt) { untargeted.Add(qi); continue; }
+            if (!byTarget.TryGetValue(qt, out var ql)) byTarget[qt] = ql = [];
+            ql.Add(qi);
+        }
         foreach (var t in candidates)
         {
             bool openDef = t.IsGenericDefinition && (literalNames != null && t is MetadataType odm && IsFrameworkModule(odm) || _frameOwners.Contains(t));
@@ -275,8 +285,14 @@ public sealed partial class IlCompiler
             var clauses = new SortedSet<string>(StringComparer.Ordinal);
             var list = new List<MemberQuery>();
             HashSet<MemberQuery>? liveOnly = null;
-            foreach (var q in queries)
+            var own = byTarget.GetValueOrDefault(t);
+            for (int ia = 0, ib = 0; ; )
             {
+                int qi;
+                if (own != null && ia < own.Count && (ib >= untargeted.Count || own[ia] < untargeted[ib])) qi = own[ia++];
+                else if (ib < untargeted.Count) qi = untargeted[ib++];
+                else break;
+                var q = queries[qi];
                 if (literalNames != null && LiteralQuery(q, mt) && anyTarget.Contains(t))
                 {
                     foreach (var nm in LiteralMemberNames(mt, literalNames))
