@@ -321,7 +321,7 @@ public sealed class Engine
         seen.Clear();
         var cells = new List<Cell>(ctx.Reads.Count);
         if (_shards == 1) foreach (var r in ctx.Reads) { if (seen.Add(r.Cell)) cells.Add(r.Cell); }
-        else Bucket(ctx, seen, cells);
+        else { Bucket(ctx, seen, cells); PrepareMarks(ctx); }
         ctx.Cells = cells;
         PL.End(n is MethodNode ? PL.T.EngineMethod : PL.T.EngineOther, t0);
         return ctx;
@@ -427,6 +427,26 @@ public sealed class Engine
             if (ops[i].Kind is OpKind.Contribute or OpKind.ContributeTypes or OpKind.Add) oidx[pos[osh[i]]++] = i;
         ctx.OpStart = ostart; ctx.OpIdx = oidx;
     }
+
+    /// <summary>A processing's dependencies as the node's last (its list for _lastDeps), and the ones the replay must mark: a target
+    /// marked before the batch is marked still (marks only grow), so marking it again, or waiting on its condition, does nothing. Made
+    /// on the processing's worker, where the graph is not written.</summary>
+    void PrepareMarks(Ctx ctx)
+    {
+        var ops = ctx.Ops;
+        var last = new List<(DepNode Target, DepNode? Condition, string Reason)>();
+        List<int>? marks = null;
+        for (int i = 0; i < ops.Count; i++)
+        {
+            var op = ops[i];
+            if (op.Kind is OpKind.Static or OpKind.Replacement) last.Add((op.Target!, null, op.Reason!));
+            else if (op.Kind == OpKind.Conditional) last.Add((op.Target!, op.Condition!, op.Reason!));
+            else continue;
+            if (!_ids.ContainsKey(op.Target!)) (marks ??= []).Add(i);
+        }
+        ctx.LastDeps = last;
+        ctx.Marks = marks;
+    }
     [ThreadStatic] static byte[]? t_shard, t_opShard;
     [ThreadStatic] static int[]? t_pos;
 
@@ -473,10 +493,19 @@ public sealed class Engine
         {
             int id = ids[k];
             var ctx = ctxs[k];
-            if (_lastDeps.TryGetValue(id, out var last)) last.Clear();
-            else _lastDeps[id] = last = [];
-            foreach (var op in ctx.Ops)
-                if (op.Kind is OpKind.Static or OpKind.Replacement or OpKind.Conditional) ReplayMark(id, op, last, null, null);
+            _lastDeps[id] = ctx.LastDeps!;
+            if (ctx.Marks is { } marks)
+                foreach (int i in marks)
+                {
+                    var op = ctx.Ops[i];
+                    if (op.Kind is OpKind.Static or OpKind.Replacement) Mark(op.Target!, id, op.Reason!);
+                    else if (_ids.ContainsKey(op.Condition!)) Mark(op.Target!, id, op.Reason!);
+                    else
+                    {
+                        if (!_pending.TryGetValue(op.Condition!, out var l)) _pending[op.Condition!] = l = [];
+                        l.Add((op.Target!, id, op.Reason!));
+                    }
+                }
             if (ctx.AtMerge is { } am) { foreach (var a in am) a(); am.Clear(); }
         }
         foreach (var w in woken) foreach (int r in w.List) if (_queue.Add(r)) Redone++;
@@ -930,6 +959,9 @@ public sealed class Engine
         /// likewise; each distinct cell's shard.</summary>
         public int[]? ReadStart, ReadIdx, OpStart, OpIdx;
         public byte[]? CellShards;
+        /// <summary>With shards (PrepareMarks): the node's dependencies as its last, and the indices of the ops the replay marks.</summary>
+        public List<(DepNode Target, DepNode? Condition, string Reason)>? LastDeps;
+        public List<int>? Marks;
         public int Id => id;
 
         public Ctx(Engine e, int id, System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> pool)
