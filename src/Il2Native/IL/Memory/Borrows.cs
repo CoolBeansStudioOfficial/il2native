@@ -254,7 +254,14 @@ sealed class Analyzer
         return i.Kind switch { PK.Member => i.G!.Find().Path, PK.Root => i.Path, _ => null };
     }
 
-    IEnumerable<FNode> AllNodes() => _body.Blocks.SelectMany(b => b.Phis.Concat(b.Code));
+    FNodeWalk AllNodes() => _body.Nodes();
+
+    /// <summary>Some block's code retains or releases (the body is planned).</summary>
+    static bool HasCounts(FBody body)
+    {
+        foreach (var b in body.Blocks) foreach (var n in b.Code) if (n.Op is Opc.Release or Opc.Retain) return true;
+        return false;
+    }
 
     public void Run()
     {
@@ -700,7 +707,7 @@ sealed class Analyzer
         var members = g.Members.ToHashSet();
         var alias = _pb.Aliases(keys);
         int varSlot = g.Path.Root == RootKind.Var ? g.Path.Index : -1;
-        bool planned = _body.Blocks.Any(b => b.Code.Any(n => n.Op is Opc.Release or Opc.Retain));
+        bool planned = HasCounts(_body);
         // FilterMods: a filter (here or in any frame up the stack) runs before a handler that uses the group
         if (keys.Count > 0 && _body.Regions.Any(r => r.IsHandler && interval.TryGetValue(r.Entry, out var hr) && hr.From == 0 && live.LiveIn[r.Entry].Overlaps(members)))
         {

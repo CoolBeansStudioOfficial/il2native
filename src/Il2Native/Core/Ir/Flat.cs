@@ -294,8 +294,11 @@ public sealed class FBody : IIrVars
     public FNode Node(int ix) => new(this, ix);
     public FBlock Block(int ix) => new(this, ix);
 
-    /// <summary>Every node in the blocks, each block's phis then its code (Body.Nodes' order).</summary>
-    public IEnumerable<FNode> Nodes()
+    /// <summary>Every node in the blocks, each block's phis then its code (Body.Nodes' order): a foreach over it allocates nothing
+    /// (FNodeWalk), a LINQ call or an IEnumerable gets the iterator below, as before.</summary>
+    public FNodeWalk Nodes() => new(this);
+
+    internal IEnumerable<FNode> NodesIterator()
     {
         foreach (var b in Blocks)
         {
@@ -933,6 +936,41 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
     }
 }
 
+/// <summary>FBody.Nodes as a value: the nested foreach of NodesIterator written out as a struct enumerator (the same lists' enumerators,
+/// taken at the same points: each reads its list as it is at each step).</summary>
+public readonly struct FNodeWalk : IEnumerable<FNode>
+{
+    readonly FBody _b;
+    internal FNodeWalk(FBody b) => _b = b;
+    public Enumerator GetEnumerator() => new(_b);
+    IEnumerator<FNode> IEnumerable<FNode>.GetEnumerator() => _b.NodesIterator().GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _b.NodesIterator().GetEnumerator();
+
+    public struct Enumerator
+    {
+        FList<FBlock>.Enumerator _blocks;
+        FList<FNode>.Enumerator _inner;
+        FBlock _block;
+        int _phase; // (0: the next block; 1: its phis; 2: its code)
+        internal Enumerator(FBody b) { _blocks = b.Blocks.GetEnumerator(); _inner = default; _block = default; _phase = 0; }
+        public FNode Current => _inner.Current;
+        public bool MoveNext()
+        {
+            for (; ; )
+            {
+                if (_phase == 0)
+                {
+                    if (!_blocks.MoveNext()) return false;
+                    _block = _blocks.Current; _inner = _block.Phis.GetEnumerator(); _phase = 1;
+                }
+                if (_inner.MoveNext()) return true;
+                if (_phase == 1) { _inner = _block.Code.GetEnumerator(); _phase = 2; continue; }
+                _phase = 0;
+            }
+        }
+    }
+}
+
 /// <summary>The users of each node of a body (compressed rows: node ix → its users, once per operand slot, in Nodes' order).</summary>
 public sealed class FUses
 {
@@ -1036,6 +1074,13 @@ public sealed class FDominators
             x = d;
         }
     }
+}
+
+/// <summary>A set's members added to another one by one. HashSet.UnionWith into an empty set copies the other's arrays whole
+/// (ConstructFrom: new arrays, the set's own dropped), so a working set cleared and refilled that way is made again each time.</summary>
+public static class SetFill
+{
+    public static void AddAll<T>(this HashSet<T> into, HashSet<T> from) { foreach (var x in from) into.Add(x); }
 }
 
 /// <summary>The Node form's LINQ idioms over flat nodes that gave null for none (a handle's default is not null: FirstOrDefault of FNodes

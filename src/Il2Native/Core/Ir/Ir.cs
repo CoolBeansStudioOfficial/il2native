@@ -263,13 +263,51 @@ public sealed class Body : IIrVars
     /// <summary>(FlatToNodes) the Node form's edit count, its flat source's.</summary>
     internal void SetVersion(int version) => _version = version;
 
-    /// <summary>Every node of the blocks, each block's phis then its code.</summary>
-    public IEnumerable<Node> Nodes()
+    /// <summary>Every node of the blocks, each block's phis then its code: a foreach over it allocates nothing (NodeWalk), a LINQ
+    /// call or an IEnumerable gets the iterator below, as before.</summary>
+    public NodeWalk Nodes() => new(this);
+
+    internal IEnumerable<Node> NodesIterator()
     {
         foreach (var b in Blocks)
         {
             foreach (var n in b.Phis) yield return n;
             foreach (var n in b.Code) yield return n;
+        }
+    }
+
+    /// <summary>Body.Nodes as a value: the nested foreach of NodesIterator written out as a struct enumerator (the same lists'
+    /// enumerators, taken at the same points, so an edit during the walk throws as it did).</summary>
+    public readonly struct NodeWalk : IEnumerable<Node>
+    {
+        readonly Body _b;
+        internal NodeWalk(Body b) => _b = b;
+        public Enumerator GetEnumerator() => new(_b);
+        IEnumerator<Node> IEnumerable<Node>.GetEnumerator() => _b.NodesIterator().GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _b.NodesIterator().GetEnumerator();
+
+        public struct Enumerator
+        {
+            List<Block>.Enumerator _blocks;
+            List<Node>.Enumerator _inner;
+            Block? _block;
+            int _phase; // (0: the next block; 1: its phis; 2: its code)
+            internal Enumerator(Body b) { _blocks = b.Blocks.GetEnumerator(); _inner = default; _block = null; _phase = 0; }
+            public Node Current => _inner.Current;
+            public bool MoveNext()
+            {
+                for (; ; )
+                {
+                    if (_phase == 0)
+                    {
+                        if (!_blocks.MoveNext()) return false;
+                        _block = _blocks.Current; _inner = _block.Phis.GetEnumerator(); _phase = 1;
+                    }
+                    if (_inner.MoveNext()) return true;
+                    if (_phase == 1) { _inner = _block!.Code.GetEnumerator(); _phase = 2; continue; }
+                    _phase = 0;
+                }
+            }
         }
     }
 
