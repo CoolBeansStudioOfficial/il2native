@@ -243,8 +243,13 @@ public sealed class LowModule
         var live = Reachable();
         int dead = 0;
         for (int i = 0; i < fns.Count; i++) { fns[i].Dead = !live[i] && !fns[i].IsImport; if (fns[i].Dead) dead++; }
+        DeadMarked?.Invoke();
         return dead;
     }
+
+    /// <summary>Run each time the dead functions are marked (at the low passes' start and again before the back end translates):
+    /// lowering's check that no live function is a slot whose job never ran (IlCompiler.CheckDemand).</summary>
+    public Action? DeadMarked;
 
     /// <summary>Which functions (by index in <see cref="Functions"/>) a root reaches, MarkDead's rule, without marking them.</summary>
     public bool[] Reachable()

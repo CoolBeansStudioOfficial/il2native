@@ -97,7 +97,8 @@ public static class Work
                 if (!spin.NextSpinWillYield) { spin.SpinOnce(); continue; }
                 // (park: counted first, then the queue looked at again, so a push either sees the sleeper or its item is seen here)
                 Interlocked.Increment(ref _sleepers);
-                if (_queue.IsEmpty && !_done) _wake.Wait();
+                // (the wait is bounded: a wake-up missed for any reason costs a few milliseconds, never the compile)
+                if (_queue.IsEmpty && !_done) _wake.Wait(20);
                 Interlocked.Decrement(ref _sleepers);
                 spin.Reset();
             }

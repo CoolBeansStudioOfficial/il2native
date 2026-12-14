@@ -50,9 +50,7 @@ static class LowPasses
     /// <summary>IL2NATIVE_DUMP_LOW=text: the low form of each function whose name holds it, after every step, to stderr.</summary>
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_DUMP_LOW") is { Length: > 0 } d ? d : null;
 
-    /// <summary>The passes; <paramref name="afterDead"/> runs right after the dead functions are marked, before any pass (lowering's
-    /// check that no function live there is a job that did not run, LowerJobs.cs).</summary>
-    public static void Run(LowModule m, Action? afterDead = null)
+    public static void Run(LowModule m)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var cpu = s_times ? Environment.CpuUsage.TotalTime : default;
@@ -68,7 +66,6 @@ static class LowPasses
         // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
         Graph.TouchAll(m);
         int dead = m.MarkDead();
-        afterDead?.Invoke();
         var live = Live(m);
         Step($"dead functions ({dead})");
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test
