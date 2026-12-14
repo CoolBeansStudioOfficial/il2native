@@ -264,6 +264,39 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    solve, by wall at 16 workers: the owners' solve 0.59 s (one 113-member component 0.31 s of it: its capped runs), type
    sets 0.50 s (variable ids made in visit order), body facts in the groups step 0.26 s, released 0.15 s, the fixed point
    steps' live list about 30 ms each, signatures' per-body analysis 70 ms.
+   **Built (ME-R4.4): the owners' solve cap made sound; the engine's merge by shards.** The cap first: a component's
+   members start at their bottom (BodyFlow.Callee: a member with no summary yet is none), and the worklist stopped
+   running a member after 25 runs, so a member whose callee changed after its 25th run kept a summary below the fixed
+   point (f449: 240 such members over the two take passes). Not sound. Now a member due a 26th run is capped: its
+   summary is the conservative one (OwnerFacts.Capped, MethodOwners.Top's answer with its own parameter arrays), which no
+   callee can change, its callers in the component run again against it, and once the component is done its flow is
+   made again against its callees' final summaries (its stores and takes for the Shared solve). Every summary is then at
+   or above its callees' (a post-fixed point, so above the least one). f449: 1,634 -> 1,637 Shared keys; the 157 closed
+   modules, f449, f179 and hello byte-identical. Then the engine (Reach/Dataflow/Engine.cs): with workers, the cell
+   tables are in 32 shards by the cell's hash; a processing buckets its reads, contributions and additions by shard on its
+   worker and notes which dependencies target a node not marked before the batch (marks only grow); the merge registers
+   and replays per shard on the pool, nodes in id order (each cell sees one thread's sequence: same meets, same widening),
+   then replays only the marks that can mark on the engine's thread in id order (same node ids), then the memos, then what
+   the shards woke (the queue is a set taken in id order). One worker, the check and the evaluations profile keep the
+   serial merge. And ILLink's substitutions are read from a published copy with no lock (every read took the lock: about
+   120,000 failed tries in the first engine stretch). Measured with temporary phase marks (none landed), AOT CLI, f449,
+   medians of 3 at 16 workers: register + replay 1,136 -> 302 ms (the shard step 248, the marks 54); the three engine
+   stretches 2,901 -> 2,189 ms wall, their CPU / wall 6.2x -> 8.7x; the batches' own processing 1,645 -> 1,793 ms (the
+   bucketing, on the workers); main-thread CPU 7.06 -> 6.27 s; at 1 worker the engine stretches 6.94 -> 6.78 s (the serial
+   merge, unchanged). Lock contention (Monitor.LockContentionCount, engine stretches) 7.3k -> 10.1k: the program's own
+   locks fell (substitutions 120,961 failed tries -> 0; left: the dispatch index under MethodSource's lock about 1,100,
+   preinit's gate about 90, the reflection invokers about 70), the pool's own wake-ups for the extra shard step per batch
+   rose. All 157 closed modules byte-identical to c2a211c0. After (fc70536f vs c2a211c0, AOT CLI,
+   alternating, medians of 10): f449 12,438 -> 11,302 ms wall, CPU 65.2 -> 65.7 s, allocated 22.13 -> 22.33 GB (the
+   buckets), peak 3,622 -> 3,640 MB; f179 1,245 -> 1,239; hello 199 -> 197. f449 at 1 / 4 / 8 / 16 workers (medians of
+   3): 28,487 -> 27,878, 15,038 -> 13,945, 12,929 -> 11,779, 12,016 -> 11,932. Not done in this slice, left serial by
+   wall at 16 workers (same marks, after): lower parts' request loop 0.37 s (member records 0.28 s of it: the per-type
+   query keys 0.11 s and MembersOf 0.12 s, both rounds); frame slots 0.38 + 0.12 s (the by-levels promotion 0.35 s, of it
+   a recursion's functions one after the other: running them together changes what each inlines); type sets 0.52 s;
+   share constants 0.50 s and forwarders + merge 0.22 s (whole-module steps); late generation about 0.85 s (destroy switch
+   0.22 s, eh and type ids 0.18, dispatch stubs 0.17, fallbacks and type tests 0.12; a structural key for a case must be
+   proven equal to the trial's equality before it replaces the trial, which this slice did not do); the engine's marks and
+   shard step 0.30 s; inline protos 0.16 s; layout 0.15 s; join 0.12 s.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
