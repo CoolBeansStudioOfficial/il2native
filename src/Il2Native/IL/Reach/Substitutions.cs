@@ -70,18 +70,31 @@ public sealed class Substitutions
     readonly Dictionary<MethodDesc, Stub> _methods = new();
     readonly Dictionary<FieldDesc, long> _fields = new();
     readonly HashSet<ModuleDesc> _loaded = [];
-    /// <summary>Imports run on several threads at once : a module's table is loaded whole before any read
-    /// sees it. Uncontended after the first load of each module.</summary>
+    /// <summary>Imports run on several threads at once : a module's table is loaded whole, under the lock, before any read
+    /// sees it; then a copy of the tables is published (Snap), and a module already loaded is read from it with no lock (ME-R4.4: the
+    /// lock taken by every read was the engine batches' most contended).</summary>
     readonly object _lock = new();
+    sealed class Snap(Dictionary<MethodDesc, Stub> methods, Dictionary<FieldDesc, long> fields, HashSet<ModuleDesc> loaded)
+    {
+        public readonly Dictionary<MethodDesc, Stub> Methods = methods;
+        public readonly Dictionary<FieldDesc, long> Fields = fields;
+        public readonly HashSet<ModuleDesc> Loaded = loaded;
+    }
+    volatile Snap _snap = new([], [], []);
+
     public Stub? Method(MethodDesc m)
     {
         if (m.GetTypicalMethodDefinition() is not EcmaMethod em) return null;
+        var snap = _snap;
+        if (snap.Loaded.Contains(em.Module)) return snap.Methods.GetValueOrDefault(em);
         lock (_lock) { Load(em.Module); return _methods.GetValueOrDefault(em); }
     }
 
     public long? Field(FieldDesc f)
     {
         if (f.GetTypicalFieldDefinition() is not EcmaField ef) return null;
+        var snap = _snap;
+        if (snap.Loaded.Contains(ef.Module)) return snap.Fields.TryGetValue(ef, out var sv) ? sv : null;
         lock (_lock) { Load(ef.Module); return _fields.TryGetValue(ef, out var v) ? v : null; }
     }
 
@@ -90,6 +103,7 @@ public sealed class Substitutions
         if (!_loaded.Add(module)) return;
         LoadXml(module);
         FeatureSwitchDefinitions(module);
+        _snap = new Snap(new(_methods), new(_fields), new(_loaded));
     }
 
     /// <summary>A static bool property carrying [FeatureSwitchDefinition(name)] whose switch has a value (Features): its getter is a stub
