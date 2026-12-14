@@ -159,6 +159,7 @@ public static class PhaseLog
         sb.Append($"\tjit={jit - s_jitLast:F0}\tjitted={jitCount - s_jitCountLast}\tcontended={contention - s_contentionLast}");
         s_jitLast = jit; s_jitCountLast = jitCount; s_contentionLast = contention;
         for (int g = 0; g < 3; g++) { int c = GC.CollectionCount(g); sb.Append($"\tgen{g}={c - s_gcLast[g]}"); s_gcLast[g] = c; }
+        { long pc = Interlocked.Read(ref EngineParContended); sb.Append($"\tparContended={pc - s_parContLast}"); s_parContLast = pc; sb.Append(Il2Native.IL.Ir.GcProbe.Sites()); }
         sb.Append($"\talloc={(GC.GetTotalAllocatedBytes() - s_allocLast) >> 20}\tpause={(GC.GetTotalPauseDuration() - s_pauseLast).TotalMilliseconds:F0}");
         for (int i = 0; i < (int)T.Count; i++)
         {
