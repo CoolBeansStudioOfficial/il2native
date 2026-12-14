@@ -328,7 +328,7 @@ public sealed partial class IlCompiler
         bool Rq(int i, Func<bool> f) { long t = System.Diagnostics.Stopwatch.GetTimestamp(); bool r = f(); rqT[i] += System.Diagnostics.Stopwatch.GetTimestamp() - t; return r; }
         while (Rq(0, RequestBoxedElements) | Rq(1, RequestArrayTypes) | Rq(2, RequestAttributeData) | Rq(3, RequestAssemblyRecords) | Rq(4, RequestDelegateThunks) | Rq(5, RequestProgramTypes) | Rq(6, RequestMemberTokens) | Rq(7, RequestTypeAttributes) | Rq(8, RequestMarshalRecords) | Rq(9, RequestMemberRecords))
         { rqRounds++; Rq(10, () => { while (ResolveDispatch()) _compiling = null; return false; }); }
-        if (PhaseLog.On) Console.Error.WriteLine($"probe requests: rounds {rqRounds}: " + string.Join(" ", rqT.Select((t, i) => $"{i}={t * 1000 / System.Diagnostics.Stopwatch.Frequency}")));
+        if (PhaseLog.On) Console.Error.WriteLine($"probe requests: rounds {rqRounds}: " + string.Join(" ", rqT.Select((t, i) => $"{i}={t * 1000 / System.Diagnostics.Stopwatch.Frequency}")) + " | mr " + string.Join(" ", s_mr.Select((t, i) => $"{i}={t * 1000 / System.Diagnostics.Stopwatch.Frequency}")));
         _compiling = null;
         // A module with no Main is embedded by a host, which calls its exports (Packages.cs): the host also gets the
         // function table, to call the function pointers the program hands it and to hand the program its own (a

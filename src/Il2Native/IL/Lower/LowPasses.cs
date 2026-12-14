@@ -193,7 +193,11 @@ static class LowPasses
     /// into a function in the first round may now go into its callers, and their struct values stay in variables in turn).</summary>
     static List<LowFunction> MemoryAndLoops(LowModule m, List<LowFunction> live, Action<string> step)
     {
-        var promoted = new List<LowFunction>(FrameSlots.Run(m, Graph.MayThrow(m)));
+        var swp = System.Diagnostics.Stopwatch.StartNew();
+        var mt0 = Graph.MayThrow(m);
+        if (Il2Native.IL.Lower.PhaseLog.On) Console.Error.WriteLine($"probe may throw: {swp.ElapsedMilliseconds} ms");
+        var promoted = new List<LowFunction>(FrameSlots.Run(m, mt0));
+        if (Il2Native.IL.Lower.PhaseLog.On) Console.Error.WriteLine($"probe frame slots run: {swp.ElapsedMilliseconds} ms");
         Graph.Touch(promoted);
         // (the constants a struct's fields hold once they are variables: the compares on them fold)
         Group(promoted, f => { if (Graph.ConstLocals(f.Body!)) { Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); } });
