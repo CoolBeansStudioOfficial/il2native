@@ -181,7 +181,7 @@ public static class Ownership
     internal static bool IsRef(Node n) => n.Kind == VK.Ref || n.Kind == VK.Struct && n.Type != null && Kinds.Counted(n.Type);
 
     /// <summary>Operand i of n takes a count (a store of it).</summary>
-    public static bool Consumes(Node n, int i) => n.Op switch
+    public static bool Consumes<T>(T n, int i) where T : IIrNode<T> => n.Op switch
     {
         Opc.StFld => i == 1, Opc.StSFld => i == 0, Opc.StElem => i == 2, Opc.StInd => i == 1, Opc.VarSt => i == 0,
         Opc.Ret => i == 0, Opc.Throw => i == 0, Opc.Rethrow => i == 0, Opc.Box => i == 0,
@@ -246,6 +246,27 @@ public static class Ownership
 
     /// <summary>The blocks of a region and of every region inside it.</summary>
     public static IEnumerable<Block> BlocksWithin(Region r) => r.Blocks.Concat(r.Children.SelectMany(BlocksWithin));
+
+    /// <summary><see cref="ExceptionSuccs(Block)"/> of a flat block (the same order).</summary>
+    public static List<FBlock> ExceptionSuccs(FBlock b)
+    {
+        var l = new List<FBlock>();
+        for (var r = b.Region; !r.IsNull; r = r.Parent)
+        {
+            if (r.Kind != RegionKind.Try) continue;
+            foreach (var h in r.Handlers) { if (!h.Filter.IsNull) l.Add(h.Filter.Entry); l.Add(h.Entry); }
+        }
+        return l;
+    }
+
+    /// <summary><see cref="BlocksWithin(Region)"/> of a flat region (the same order).</summary>
+    public static List<FBlock> BlocksWithin(FRegion r)
+    {
+        var l = new List<FBlock>();
+        void Add(FRegion x) { foreach (var b in x.Blocks) l.Add(b); foreach (var c in x.Children) Add(c); }
+        Add(r);
+        return l;
+    }
 
     /// <summary>A finally's end continues to its try's leave targets (the leaves run the finally first).</summary>
     internal static Dictionary<Block, List<Block>> FinallyEnds(Body body)

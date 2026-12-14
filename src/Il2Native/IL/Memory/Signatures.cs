@@ -108,7 +108,7 @@ public static class Signatures
         for (int id = 0; id < n; id++)
         {
             var m = solution.Methods[id];
-            if (solution.BodyOf(m) is not { } body) continue;
+            if (solution.FlatBody(m) is not { } body) continue;
             st.Locals[m] = Analyze(solution, st, m, body);
         }
         // (both fixed points below read only callees: bottom-up over the shared call graph's components, CallGraph.Propagate, each
@@ -250,7 +250,7 @@ public static class Signatures
     };
 
     /// <summary>A call site that may go to a variant (only direct Call and NewObj sites): its callee, or null.</summary>
-    static MethodDesc? DirectSite(Node call)
+    static MethodDesc? DirectSite<T>(T call) where T : IIrNode<T>
     {
         if (call.X is not MethodDesc m) return null;
         if (call.Op == Opc.Call) return (CallKind)call.Sub == CallKind.Direct ? m : null;
@@ -263,81 +263,89 @@ public static class Signatures
         return null;
     }
 
-    static bool Forwards(Node n) => n.Op is Opc.CastClass or Opc.IsInst
-        || n.Op == Opc.Call && n.Kind == VK.Ref && n.A.Length == 1 && n.A[0].Kind == VK.Ref && n.X is MethodDesc m && m.GetName() == "As"
+    static bool Forwards<T>(T n) where T : IIrNode<T> => n.Op is Opc.CastClass or Opc.IsInst
+        || n.Op == Opc.Call && n.Kind == VK.Ref && n.ArgCount == 1 && n.Arg(0).Kind == VK.Ref && n.X is MethodDesc m && m.GetName() == "As"
             && m.OwningType is MetadataType ut && ut.GetName() == "Unsafe";
 
     /// <summary>An address or a by-ref-like value made from its operands (Ownership's Derives): it keeps them alive.</summary>
-    static bool Derived(Node n) => n.Kind == VK.Ptr && n.Op is Opc.LdFldA or Opc.LdElemA or Opc.Unbox or Opc.Bin or Opc.Conv or Opc.Call or Opc.CallI or Opc.RefAnyVal
+    static bool Derived<T>(T n) where T : IIrNode<T> => n.Kind == VK.Ptr && n.Op is Opc.LdFldA or Opc.LdElemA or Opc.Unbox or Opc.Bin or Opc.Conv or Opc.Call or Opc.CallI or Opc.RefAnyVal
         || n.Kind == VK.Struct && n.Type is DefType { IsByRefLike: true } && n.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.LdObj or Opc.MkRefAny;
 
     /// <summary>The finally and fault ends, followed by their try's leave targets (as Ownership's liveness).</summary>
-    static Dictionary<Block, List<Block>> FinallyEnds(Body body)
+    static List<FBlock>?[] FinallyEnds(FBody body)
     {
-        var d = new Dictionary<Block, List<Block>>();
+        var d = new List<FBlock>?[body.BlockCount];
         foreach (var r in body.Regions)
         {
             if (r.Kind is not (RegionKind.Finally or RegionKind.Fault)) continue;
-            var inside = Ownership.BlocksWithin(r.Try!).ToHashSet();
-            var targets = inside.SelectMany(b => b.Succs).Where(t => !inside.Contains(t)).Distinct().ToList();
-            foreach (var b in Ownership.BlocksWithin(r)) if (b.Term?.Op == Opc.EndFinally) d[b] = targets;
+            var within = Ownership.BlocksWithin(r.Try);
+            var inside = new bool[body.BlockCount];
+            foreach (var b in within) inside[b.Ix] = true;
+            var targets = new List<FBlock>();
+            foreach (var b in within) foreach (var t in b.Succs) if (!inside[t.Ix] && !targets.Contains(t)) targets.Add(t);
+            foreach (var b in Ownership.BlocksWithin(r)) if (b.Term is { IsNull: false, Op: Opc.EndFinally }) d[b.Ix] = targets;
         }
         return d;
     }
 
-    static Local Analyze(ProgramSolution sol, State st, MethodDesc m, Body body)
+    static Local Analyze(ProgramSolution sol, State st, MethodDesc m, FBody body)
     {
         var l = new Local();
-        int np = Math.Min(body.Args.Length, MaxParams);
+        int np = Math.Min(body.Args.Count, MaxParams);
         l.DeadCalls = new List<MethodDesc?>[np];
         for (int i = 0; i < np; i++) { l.DeadCalls[i] = []; if (CountedParam(m, i)) l.Counted |= 1u << i; }
         foreach (var b in body.Blocks) l.Size += b.Phis.Count + b.Code.Count;
         var intrinsics = sol.Summary(m)?.Intrinsics.ToHashSet() ?? [];
         // which nodes are a parameter (or forward it, or are an address into it): a bit per parameter
         var mask = new uint[body.ValueCount + 1];
-        var slot = new uint[body.Vars.Count];
-        for (int s = 0; s < body.Vars.Count; s++) if (body.Vars[s].ArgIndex is int ai and >= 0 and < MaxParams) slot[s] |= 1u << ai;
+        var slot = new uint[body.VarCount];
+        for (int s = 0; s < body.VarCount; s++) if (body.Var(s).ArgIndex is int ai and >= 0 and < MaxParams) slot[s] |= 1u << ai;
         for (int i = 0; i < np; i++) mask[body.Args[i].Id] = 1u << i;
-        uint Bits(Node x) => x.Id < mask.Length ? mask[x.Id] : 0;
+        uint Bits(FNode x) => x.Id < mask.Length ? mask[x.Id] : 0;
         for (bool changed = true; changed;)
         {
             changed = false;
             foreach (var b in body.Blocks)
-                foreach (var x in b.Phis.Concat(b.Code))
+                foreach (var x in PhisThenCode(b))
                 {
                     uint v = 0;
-                    if (x.IsPhi || Forwards(x) || Derived(x)) foreach (var a in x.A) if (a != null) v |= Bits(a);
+                    if (x.IsPhi || Forwards(x) || Derived(x)) foreach (var a in x.A) if (!a.IsNull) v |= Bits(a);
                     if (x.Op is Opc.VarLd or Opc.LocA && x.I < slot.Length) v |= slot[(int)x.I];
-                    if (x.Op == Opc.VarSt && x.A.Length > 0 && x.I < slot.Length && (slot[(int)x.I] | Bits(x.A[0])) != slot[(int)x.I]) { slot[(int)x.I] |= Bits(x.A[0]); changed = true; }
+                    if (x.Op == Opc.VarSt && x.ArgCount > 0 && x.I < slot.Length && (slot[(int)x.I] | Bits(x.Arg(0))) != slot[(int)x.I]) { slot[(int)x.I] |= Bits(x.Arg(0)); changed = true; }
                     if (x.Id < mask.Length && (mask[x.Id] | v) != mask[x.Id]) { mask[x.Id] |= v; changed = true; }
                 }
         }
         // the parameters a node uses (an operand that is one, or a read of a variable that holds one)
-        uint Uses(Node x)
+        uint Uses(FNode x)
         {
             uint u = 0;
-            foreach (var a in x.A) if (a != null) u |= Bits(a);
+            foreach (var a in x.A) if (!a.IsNull) u |= Bits(a);
             if (x.Op is Opc.VarLd or Opc.LocA && x.I < slot.Length) u |= slot[(int)x.I];
             return u;
         }
         // liveness of the parameters per block (handlers are successors of their try's blocks; a finally's end is
         // followed by its try's leave targets; a phi's operand is used at the end of its predecessor)
         var ends = FinallyEnds(body);
-        var idx = new Dictionary<Block, int>();
-        for (int i = 0; i < body.Blocks.Count; i++) idx[body.Blocks[i]] = i;
-        int nb = body.Blocks.Count;
+        var blocks = body.Blocks;
+        int nb = blocks.Count;
+        var idx = new int[body.BlockCount];
+        for (int i = 0; i < nb; i++) idx[blocks[i].Ix] = i;
         var useIn = new uint[nb]; var edgeUse = new uint[nb]; var liveIn = new uint[nb]; var liveOut = new uint[nb];
-        var succs = new List<Block>[nb];
+        var succs = new List<FBlock>[nb];
         for (int bi = 0; bi < nb; bi++)
         {
-            var b = body.Blocks[bi];
+            var b = blocks[bi];
             foreach (var x in b.Code) useIn[bi] |= Uses(x);
             foreach (var s in b.Succs)
             {
                 int pi = s.Preds.IndexOf(b);
-                if (pi >= 0) foreach (var phi in s.Phis) if (pi < phi.A.Length && phi.A[pi] != null) edgeUse[bi] |= Bits(phi.A[pi]);
+                if (pi >= 0) foreach (var phi in s.Phis) if (pi < phi.ArgCount && !phi.Arg(pi).IsNull) edgeUse[bi] |= Bits(phi.Arg(pi));
             }
-            succs[bi] = b.Succs.Concat(ends.GetValueOrDefault(b) ?? []).Concat(Ownership.ExceptionSuccs(b)).Distinct().ToList();
+            var sl = new List<FBlock>();
+            foreach (var t in b.Succs) if (!sl.Contains(t)) sl.Add(t);
+            if (ends[b.Ix] is { } fe) foreach (var t in fe) if (!sl.Contains(t)) sl.Add(t);
+            foreach (var t in Ownership.ExceptionSuccs(b)) if (!sl.Contains(t)) sl.Add(t);
+            succs[bi] = sl;
         }
         for (bool changed = true; changed;)
         {
@@ -345,36 +353,37 @@ public static class Signatures
             for (int bi = nb - 1; bi >= 0; bi--)
             {
                 uint o = edgeUse[bi];
-                foreach (var s in succs[bi]) o |= liveIn[idx[s]];
+                foreach (var s in succs[bi]) o |= liveIn[idx[s.Ix]];
                 uint i = o | useIn[bi];
                 if (o != liveOut[bi] || i != liveIn[bi]) { liveOut[bi] = o; liveIn[bi] = i; changed = true; }
             }
         }
         // loop headers (targets of retreating edges, depth-first from the entry)
-        var headers = new HashSet<Block>();
+        var headers = new List<FBlock>();
+        var isHeader = new bool[nb];
         {
             var state = new byte[nb];
-            var stack = new Stack<(Block b, int k)>();
-            stack.Push((body.Blocks[0], 0)); state[0] = 1;
+            var stack = new Stack<(FBlock b, int k)>();
+            stack.Push((blocks[0], 0)); state[0] = 1;
             while (stack.Count > 0)
             {
                 var (b, k) = stack.Pop();
                 if (k < b.Succs.Count)
                 {
                     stack.Push((b, k + 1));
-                    var s = b.Succs[k]; int si = idx[s];
-                    if (state[si] == 1) headers.Add(s);
+                    var s = b.Succs[k]; int si = idx[s.Ix];
+                    if (state[si] == 1) { if (!isHeader[si]) { isHeader[si] = true; headers.Add(s); } }
                     else if (state[si] == 0) { state[si] = 1; stack.Push((s, 0)); }
                 }
-                else state[idx[b]] = 2;
+                else state[idx[b.Ix]] = 2;
             }
         }
-        foreach (var h in headers) l.DeadLoop |= l.Counted & ~liveIn[idx[h]];
+        foreach (var h in headers) l.DeadLoop |= l.Counted & ~liveIn[idx[h.Ix]];
         if (headers.Count > 0) l.HasLoop = true;
         // last uses and the points where a parameter is dead, backwards through each block
         for (int bi = 0; bi < nb; bi++)
         {
-            var b = body.Blocks[bi];
+            var b = blocks[bi];
             uint live = liveOut[bi];
             for (int k = b.Code.Count - 1; k >= 0; k--)
             {
@@ -401,10 +410,10 @@ public static class Signatures
                 if (last != 0)
                 {
                     var direct = DirectSite(x);
-                    for (int a = 0; a < x.A.Length; a++)
+                    for (int a = 0; a < x.ArgCount; a++)
                     {
-                        var op = x.A[a];
-                        if (op == null || op.Kind is not (VK.Ref or VK.Struct)) continue;
+                        var op = x.Arg(a);
+                        if (op.IsNull || op.Kind is not (VK.Ref or VK.Struct)) continue;
                         uint bits = Bits(op) & last;
                         if (bits == 0) continue;
                         if (x.Op != Opc.VarSt && Ownership.Consumes(x, a)) l.StoresAtLastUse |= bits;
@@ -424,7 +433,7 @@ public static class Signatures
     /// gives the same path from one reference parameter, at most three field or element steps, and nothing in the
     /// method writes or calls (so the path holds from the load to the return; the caller's proofs take it from there).</summary>
 
-    static BorrowPath? ReturnPath(ProgramSolution sol, MethodDesc m, Body body)
+    static BorrowPath? ReturnPath(ProgramSolution sol, MethodDesc m, FBody body)
     {
         if (m.Signature.ReturnType is var rt && (rt.IsVoid || Kinds.Of(rt) != VK.Ref)) return null;
         BorrowPath? path = null;
@@ -436,10 +445,10 @@ public static class Signatures
                 {
                     case Opc.Ret:
                     {
-                        var p = x.A.Length == 1 ? PathOf(sol, body, x.A[0]) : null;
+                        var p = x.ArgCount == 1 ? PathOf(sol, body, x.Arg(0)) : null;
                         if (p == null || any && !BorrowPath.Same(p, path)) return null;
                         path = p; any = true;
-                        if (x.A[0].Op is Opc.CastClass or Opc.IsInst) viaCast = true;
+                        if (x.Arg(0).Op is Opc.CastClass or Opc.IsInst) viaCast = true;
                         break;
                     }
                     // (a throw, or a direct call of a method that never returns (a throw helper: List<T>'s indexer
@@ -468,12 +477,12 @@ public static class Signatures
         return path;
     }
 
-    static BorrowPath? PathOf(ProgramSolution sol, Body body, Node v)
+    static BorrowPath? PathOf(ProgramSolution sol, FBody body, FNode v)
     {
         var steps = new List<PathStep>();
         for (int guard = 0; guard < 16; guard++)
         {
-            if (Forwards(v)) { v = v.A[0]; continue; }
+            if (Forwards(v)) { v = v.Arg(0); continue; }
             switch (v.Op)
             {
                 // (a getter of a persistent static: the object is held for the program's life by a static
@@ -484,19 +493,25 @@ public static class Signatures
                     if (steps.Count > BorrowPath.MaxSteps) return null;
                     steps.Reverse();
                     return new BorrowPath(RootKind.Arg, (int)v.I, steps.ToArray());
-                case Opc.LdFld or Opc.LdFldA when v.X is FieldDesc { IsStatic: false } f && v.A.Length == 1:
+                case Opc.LdFld or Opc.LdFldA when v.X is FieldDesc { IsStatic: false } f && v.ArgCount == 1:
                     steps.Add(new PathStep(sol.Keys.Intern(MemKey.Field(f)), false));
-                    v = v.A[0];
+                    v = v.Arg(0);
                     continue;
-                case Opc.LdElem or Opc.LdElemA when v.A.Length >= 1 && v.A[0].Type is ArrayType { IsSzArray: true } at:
+                case Opc.LdElem or Opc.LdElemA when v.ArgCount >= 1 && v.Arg(0).Type is ArrayType { IsSzArray: true } at:
                     steps.Add(new PathStep(sol.Keys.Intern(MemKey.Elem(at.ElementType)), true));
-                    v = v.A[0];
+                    v = v.Arg(0);
                     continue;
                 default:
                     return null;
             }
         }
         return null;
+    }
+
+    static IEnumerable<FNode> PhisThenCode(FBlock b)
+    {
+        foreach (var x in b.Phis) yield return x;
+        foreach (var x in b.Code) yield return x;
     }
 
     // ------------------------------------------------------------------ the frozen interface
@@ -566,18 +581,6 @@ public static class Signatures
         var d = Demand(ctx.Solution, callee);
         if (p < 0 || p >= d.Params.Length || p >= MaxParams || d.Params[p] != ParamConv.HandOver) return ArgConv.Lend;
         return lastUse && owned ? ArgConv.HandOver : ArgConv.Lend;
-    }
-
-    /// <summary>KeepsRunningAfter(m, i) (Q8): a path from a last use of parameter i to an exit passes a loop header
-    /// or a call that is not inlined there (or is inlined but runs long itself) and is not a cheap intrinsic;
-    /// exceptional exits count (liveness runs through the handlers).</summary>
-    public static bool KeepsRunningAfter(ProgramSolution solution, Body body, int parameter)
-    {
-        var st = StateOf(solution);
-        if (parameter < 0 || parameter >= MaxParams || parameter >= body.Args.Length) return false;
-        var l = st.Locals.TryGetValue(body.Method, out var known) ? known : Analyze(solution, st, body.Method, body);
-        if ((l.Counted & (1u << parameter)) == 0) return false;
-        return ((l.DeadLoop & (1u << parameter)) != 0 || l.DeadCalls[parameter].Any(c => c == null || !NotFurther(solution, st, c))) && !solution.MayBeFinalizable(ParamType(body.Method, parameter));
     }
 
     static int SizeOf(ProgramSolution sol, MethodDesc m) => StateOf(sol).Locals.TryGetValue(m, out var l) ? l.Size : int.MaxValue;

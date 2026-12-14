@@ -1062,7 +1062,7 @@ public sealed partial class ProgramSolution
         if (_paramStores.TryGetValue(m, out var r)) return r;
         JobLayer.AssertShared("TypeSets.ParamStores"); // (the solve's and the groups' solve's: never in a job)
         var l = new List<(FieldDesc, int)>();
-        if (!m.Signature.IsStatic && !m.OwningType.IsValueType && Covers(m) && HeldBody(m) is { } body)
+        if (!m.Signature.IsStatic && !m.OwningType.IsValueType && Covers(m) && FlatBody(m) is { } body)
             foreach (var b in body.Blocks)
                 foreach (var n in b.Code)
                     if (IsParamStore(n) is { } ps && InitPatternField(ps.F) && !l.Contains(ps)) l.Add(ps);
@@ -1077,9 +1077,9 @@ public sealed partial class ProgramSolution
     internal (FieldDesc F, int P)[] ParamStoresOf(MethodDesc m) => ParamStores(m);
 
     /// <summary>`StFld f [Arg 0, Arg p]` of a reference parameter p &gt; 0 into an instance field: (f, p); else null.</summary>
-    static (FieldDesc F, int P)? IsParamStore(Node n) =>
-        n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.A.Length > 1 && n.A[0].Op == Opc.Arg && n.A[0].I == 0 && n.A[0].Kind == VK.Ref
-        && n.A[1].Op == Opc.Arg && n.A[1].Kind == VK.Ref && n.A[1].I > 0 ? (f, (int)n.A[1].I) : null;
+    static (FieldDesc F, int P)? IsParamStore<T>(T n) where T : IIrNode<T> =>
+        n.Op == Opc.StFld && n.X is FieldDesc f && !f.IsStatic && n.ArgCount > 1 && n.Arg(0).Op == Opc.Arg && n.Arg(0).I == 0 && n.Arg(0).Kind == VK.Ref
+        && n.Arg(1).Op == Opc.Arg && n.Arg(1).Kind == VK.Ref && n.Arg(1).I > 0 ? (f, (int)n.Arg(1).I) : null;
 
     /// <summary>The key of the field for the objects of one exact type (a constructed type's index), or for any (the wild key,
     /// int.MaxValue): the field's typical definition, so that every instantiation's code, canonical or not, names the same key for
@@ -1866,25 +1866,26 @@ public sealed partial class ProgramSolution
         if (_passThrough.TryGetValue(m, out var r)) return r;
         JobLayer.AssertShared("TypeSets.PassThrough"); // (the solve's flow, the leaf tops and the clones': never in a job)
         r = null;
-        if (Covers(m) && HeldBody(m) is { } body)
+        if (Covers(m) && FlatBody(m) is { } body)
         {
             var ps = new SortedSet<int>();
             bool refs = false;
             foreach (var b in body.Blocks)
                 foreach (var n in b.Code)
-                    if (n.Op == Opc.Ret && n.A.Length > 0 && n.A[0].Kind == VK.Ref)
+                    if (n.Op == Opc.Ret && n.ArgCount > 0 && n.Arg(0).Kind == VK.Ref)
                     {
                         refs = true;
-                        CollectArgs(n.A[0], ps, new HashSet<Node>());
+                        CollectArgs(n.Arg(0), ps, new bool[body.NodeCount]);
                     }
             if (refs && ps.Count > 0) r = [.. ps];
         }
         return _passThrough[m] = r;
     }
 
-    static void CollectArgs(Node v, SortedSet<int> ps, HashSet<Node> seen)
+    static void CollectArgs(FNode v, SortedSet<int> ps, bool[] seen)
     {
-        if (!seen.Add(v)) return;
+        if (seen[v.Ix]) return;
+        seen[v.Ix] = true;
         if (v.Op == Opc.Arg && v.Kind == VK.Ref) ps.Add((int)v.I);
         else if (v.Op == Opc.Phi) foreach (var a in v.A) CollectArgs(a, ps, seen);
     }

@@ -19,6 +19,9 @@ public sealed class ImportedMethod
     public readonly MethodDesc Method;
     public MethodIL? Il;
     public Body? Body;
+    /// <summary>The specialised body in the flat form, frozen: kept for the whole compile (never taken by lowering), read by the solve's
+    /// readers that read the flat form (the immortal-instance proof).</summary>
+    public FBody? Flat;
     public MethodSummary? Summary;
     /// <summary>An ILLink substitution's constant (or a void stub): lowering emits it, nothing is imported.</summary>
     public bool Substituted;

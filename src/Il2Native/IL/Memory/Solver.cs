@@ -86,13 +86,13 @@ public sealed partial class Solver
     /// <summary>The callees (as the summary names them: a constructor by its target, a virtual call by its slot) that a
     /// body calls inside a try region: an exception from them may be caught and the method go on. A call outside every
     /// try that does not return leaves the method by its exception.</summary>
-    HashSet<MethodDesc> CalledInTry(Il2Native.IL.Ir.Body body)
+    HashSet<MethodDesc> CalledInTry(FBody body)
     {
         var r = new HashSet<MethodDesc>();
         foreach (var b in body.Blocks)
         {
             bool inTry = false;
-            for (var x = b.Region; x != null && !inTry; x = x.Parent) inTry = x.Kind == Il2Native.IL.Ir.RegionKind.Try;
+            for (var x = b.Region; !x.IsNull && !inTry; x = x.Parent) inTry = x.Kind == Il2Native.IL.Ir.RegionKind.Try;
             if (!inTry) continue;
             foreach (var n in b.Code)
             {
@@ -146,13 +146,14 @@ public sealed partial class Solver
             // one, on ArrayPool's paths)
             if (_units[m] is { Summary: null, Substituted: true, Error: null } su) su.Summary = new MethodSummary(m) { MayReturn = true };
             if (_units[m] is { Summary: { } s } u) sol.AddMethod(m, s, null, null,
-                u.Body is { } tb ? CalledInTry(tb) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null);
+                u.Flat is { } tb ? CalledInTry(tb) : u.Flat == null && (u.Il == null || u.Substituted) ? [] : null);
         }
         foreach (var t in _constructed) sol.AddConstructed(t);
         foreach (var slot in _slots) sol.AddSlot(slot);
         sol.EndReach();
         Il2Native.IL.Lower.PhaseLog.Mark("   summaries");
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
+        sol.FlatBodies = m => _units.TryGetValue(m, out var u) && u != null ? u.Flat : null;
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
         sol.PrepareAddressSites();
         // (the type sets on every solve: nothing is imported late)
@@ -164,10 +165,10 @@ public sealed partial class Solver
         foreach (var m in _order)
             if (_units[m] is { Summary: { } } u)
             {
-                Func<Il2Native.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = sol.TypeSetsSolved ? n => sol.ExactTypes(m, n) : null;
-                sol.SetReleased(m, u.Body is { } b ? ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null,
-                    u.Body is { } rb ? ProgramSolution.ReleasedOnReturn(rb, skip, NeverReturns, exact, sol) : u.Body == null && (u.Il == null || u.Substituted) ? [] : null);
-                if (s_verify && u.Body is { } vb && ProgramSolution.ReleaseViolations(vb, skip, exact) is { Count: > 0 } bad)
+                Func<FNode, IEnumerable<TypeDesc>?>? exact = sol.TypeSetsSolved ? n => sol.ExactTypesById(m, n.Id) : null;
+                sol.SetReleased(m, u.Flat is { } b ? ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol) : u.Flat == null && (u.Il == null || u.Substituted) ? [] : null,
+                    u.Flat is { } rb ? ProgramSolution.ReleasedOnReturn(rb, skip, NeverReturns, exact, sol) : u.Flat == null && (u.Il == null || u.Substituted) ? [] : null);
+                if (s_verify && u.Flat is { } vb && ProgramSolution.ReleaseViolations(vb, skip, exact) is { Count: > 0 } bad)
                     throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
             }
         Il2Native.IL.Lower.PhaseLog.Mark("   released");
@@ -242,6 +243,10 @@ public sealed partial class ProgramSolution
     /// with IL2NATIVE_MEM_REIMPORT=1). Read only: the IR inliner (Ir/Inline.cs) copies it instead of importing the
     /// method again. Use HeldBody when you would rather skip the method than pay for an import; BodyOf when you need a body.</summary>
     public Body? HeldBody(MethodDesc m) => HeldBodies?.Invoke(m);
+    internal Func<MethodDesc, FBody?>? FlatBodies;
+    /// <summary>A covered method's specialised body, flat and frozen (ImportedMethod.Flat): the same nodes, by id, as its held body; kept
+    /// for the whole compile. Null: none (no IL, a substitution, a failed specialisation).</summary>
+    public FBody? FlatBody(MethodDesc m) => FlatBodies?.Invoke(m);
     readonly IdTable<MethodDesc> _methods = new();
     readonly IdTable<TypeDesc> _types = new();
     /// <summary>The methods of the solution, by MethodId (assigned on first use, in stable order).</summary>
@@ -381,7 +386,7 @@ public sealed partial class ProgramSolution
     /// none; a struct with references) and every counted slot it stores (the old value goes).</summary>
     /// <summary>The types released on the runs that return (ReleasedTypes over the blocks that can still return), each
     /// with the parameter it is the value of (an Arg, or a cast of one), or -1.</summary>
-    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(Il2Native.IL.Ir.Body body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null, Func<Il2Native.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
+    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(FBody body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
     {
         var all = ReleasedTypes(body, skipDependents, onlyReturning: true, argsApart: true, neverReturns: neverReturns, exact: exact, holds: holds);
         var r = new List<(TypeDesc, int, FieldDesc?, MethodDesc?)>();
@@ -404,10 +409,10 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>The direct, static, parameterless callee a value is the result of (or a cast of one), or null.</summary>
-    static MethodDesc? GetterCall(Il2Native.IL.Ir.Node n)
+    static MethodDesc? GetterCall<T>(T n) where T : IIrNode<T>
     {
-        if (IsForward(n)) n = n.A[0];
-        return n.Op == Il2Native.IL.Ir.Opc.Call && (Il2Native.IL.Ir.CallKind)n.Sub == Il2Native.IL.Ir.CallKind.Direct && n.A.Length == 0 && n.X is MethodDesc m && m.Signature.IsStatic ? m : null;
+        if (IsForward(n)) n = n.Arg(0);
+        return n.Op == Il2Native.IL.Ir.Opc.Call && (Il2Native.IL.Ir.CallKind)n.Sub == Il2Native.IL.Ir.CallKind.Direct && n.ArgCount == 0 && n.X is MethodDesc m && m.Signature.IsStatic ? m : null;
     }
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, bool> _persistentGetter = new();
@@ -603,7 +608,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>Per reference variable whose address the body never takes (no LocA), the static types of the values it
     /// stores into it (null for a null): the only things the variable can hold.</summary>
-    static Dictionary<int, List<TypeDesc?>> VarStores(Il2Native.IL.Ir.Body body)
+    static Dictionary<int, List<TypeDesc?>> VarStores(FBody body)
     {
         var taken = new HashSet<int>();
         var r = new Dictionary<int, List<TypeDesc?>>();
@@ -611,52 +616,56 @@ public sealed partial class ProgramSolution
             foreach (var n in b.Code)
             {
                 if (n.Op == Il2Native.IL.Ir.Opc.LocA) taken.Add((int)n.I);
-                else if (n.Op == Il2Native.IL.Ir.Opc.VarSt && n.A.Length > 0)
+                else if (n.Op == Il2Native.IL.Ir.Opc.VarSt && n.ArgCount > 0)
                 {
                     if (!r.TryGetValue((int)n.I, out var l)) r[(int)n.I] = l = [];
-                    var v = n.A[0];
+                    var v = n.Arg(0);
                     if (v.Op != Il2Native.IL.Ir.Opc.LdNull && !l.Contains(v.Type)) l.Add(v.Type);
                 }
             }
         foreach (int t in taken) r.Remove(t);
         // (a struct argument's or a parameter's own storage may hold what the caller put there)
-        foreach (var k in r.Keys.ToList()) if (body.Vars[k].ArgIndex >= 0) r.Remove(k);
+        foreach (var k in r.Keys.ToList()) if (body.Var(k).ArgIndex >= 0) r.Remove(k);
         return r;
     }
 
     static bool IsForward<T>(T n) where T : IIrNode<T> => n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst
         || n.Op == Il2Native.IL.Ir.Opc.Call && n.ArgCount == 1 && n.X is MethodDesc m && m.GetName() == "As" && m.OwningType is MetadataType t && t.GetName() == "Unsafe";
 
-    internal static TypeDesc[] ReleasedTypes(Il2Native.IL.Ir.Body body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<Il2Native.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
+    internal static TypeDesc[] ReleasedTypes(FBody body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
     {
         // (holds: the solution whose type sets say what a field or an element can hold, for the old value a store of a
         // reference into one releases; not solved: the declared type's cone)
         if (holds is { TypeSetsSolved: false }) holds = null;
         // (onlyReturning: the blocks from which a return is reachable, through branches and handlers; a block that can
-        // only end in a throw releases on the way out by its exception)
-        HashSet<Il2Native.IL.Ir.Block>? returning = null;
+        // only end in a throw releases on the way out by its exception; by block index)
+        bool[]? returning = null;
         if (onlyReturning)
         {
-            var preds = new Dictionary<Il2Native.IL.Ir.Block, List<Il2Native.IL.Ir.Block>>();
+            var preds = new List<FBlock>?[body.BlockCount];
+            void Pred(FBlock t, FBlock b) => (preds[t.Ix] ??= []).Add(b);
             foreach (var b in body.Blocks)
+            {
                 // (a block that calls a method that never returns goes on only by that call's exception)
-                foreach (var t in (neverReturns != null && b.Code.Any(n => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc cm && neverReturns(cm)) ? [] : b.Succs).Concat(Il2Native.IL.Ir.Ownership.ExceptionSuccs(b)))
-                {
-                    if (!preds.TryGetValue(t, out var l)) preds[t] = l = [];
-                    l.Add(b);
-                }
-            returning = [];
-            var work = new Stack<Il2Native.IL.Ir.Block>(body.Blocks.Where(b => b.Term?.Op == Il2Native.IL.Ir.Opc.Ret));
+                bool stops = false;
+                if (neverReturns != null) foreach (var n in b.Code) if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc cm && neverReturns(cm)) { stops = true; break; }
+                if (!stops) foreach (var t in b.Succs) Pred(t, b);
+                foreach (var t in Il2Native.IL.Ir.Ownership.ExceptionSuccs(b)) Pred(t, b);
+            }
+            returning = new bool[body.BlockCount];
+            var work = new Stack<FBlock>();
+            foreach (var b in body.Blocks) if (b.Term is { IsNull: false, Op: Il2Native.IL.Ir.Opc.Ret }) work.Push(b);
             while (work.Count > 0)
             {
                 var b = work.Pop();
-                if (!returning.Add(b)) continue;
-                foreach (var p in preds.GetValueOrDefault(b) ?? []) work.Push(p);
+                if (returning[b.Ix]) continue;
+                returning[b.Ix] = true;
+                if (preds[b.Ix] is { } ps) foreach (var p in ps) work.Push(p);
             }
             // (a finally or fault block runs on the way to a return too: its end continues to the leave targets)
             foreach (var r in body.Regions)
                 if (r.Kind is Il2Native.IL.Ir.RegionKind.Finally or Il2Native.IL.Ir.RegionKind.Fault)
-                    foreach (var fb in Il2Native.IL.Ir.Ownership.BlocksWithin(r)) returning.Add(fb);
+                    foreach (var fb in Il2Native.IL.Ir.Ownership.BlocksWithin(r)) returning[fb.Ix] = true;
         }
         bool dependents = skipDependents && ReleasesDependents(body.Method);
         var set = new HashSet<TypeDesc>();
@@ -672,22 +681,28 @@ public sealed partial class ProgramSolution
         Dictionary<int, List<TypeDesc?>>? varStores = null;
         foreach (var b in body.Blocks)
         {
-            if (returning != null && !returning.Contains(b)) continue;
-            foreach (var n in b.Phis.Concat(b.Code))
+            if (returning != null && !returning[b.Ix]) continue;
+            foreach (var n in b.Phis) One(n);
+            foreach (var n in b.Code) One(n);
+        }
+        return set.OrderBy(t => StableKey.Of(t), StringComparer.Ordinal).ToArray();
+
+        void One(FNode n)
+        {
             {
                 // (null, literal strings and type objects hold no count: immortal, FunctionLowering's TypeOf)
-                if (n.Op is Il2Native.IL.Ir.Opc.LdNull or Il2Native.IL.Ir.Opc.LdStr or Il2Native.IL.Ir.Opc.TypeOf) continue;
-                if (dependents && IsBorrow(n)) continue;
+                if (n.Op is Il2Native.IL.Ir.Opc.LdNull or Il2Native.IL.Ir.Opc.LdStr or Il2Native.IL.Ir.Opc.TypeOf) return;
+                if (dependents && IsBorrow(n)) return;
                 // (a parameter's object, or a cast of it, is not the method's to free: the caller holds it for the whole
                 // call, or hands its count over at its last use, and then counts that release as its own at the call,
                 // Borrows' moved operands. So a method's releases never include its parameters)
-                if (n.Kind == Il2Native.IL.Ir.VK.Ref && (n.Op == Il2Native.IL.Ir.Opc.Arg || IsForward(n) && n.A[0].Op == Il2Native.IL.Ir.Opc.Arg)) continue;
+                if (n.Kind == Il2Native.IL.Ir.VK.Ref && (n.Op == Il2Native.IL.Ir.Opc.Arg || IsForward(n) && n.Arg(0).Op == Il2Native.IL.Ir.Opc.Arg)) return;
                 // (argsApart: the values read from statics and getters are listed apart, ReleasedOnReturn)
-                if (argsApart && n.Kind == Il2Native.IL.Ir.VK.Ref && (StaticReadOnlyLoad(n) != null || GetterCall(n) != null)) continue;
+                if (argsApart && n.Kind == Il2Native.IL.Ir.VK.Ref && (StaticReadOnlyLoad(n) != null || GetterCall(n) != null)) return;
                 // (Generics.New<T..>("Name"): an object of exactly the type its literal names, MethodSummary.NewByName)
-                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc nm && MethodSummary.NewByName(nm, n) is { } made) { set.Add(made.OwningType); continue; }
+                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc nm && MethodSummary.NewByName(nm, n) is { } made) { set.Add(made.OwningType); return; }
                 // (one lowering makes a trap: no value, nothing to release)
-                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc tm && MethodSummary.NewTraps(tm, n)) continue;
+                if (n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc tm && MethodSummary.NewTraps(tm, n)) return;
                 // (a reference whose exact types the type sets know: those, not its static type's cone)
                 if (n.Kind == Il2Native.IL.Ir.VK.Ref && exact?.Invoke(n) is { } ets) foreach (var et in ets) set.Add(et);
                 else Add(n.Type, n.Kind);
@@ -699,8 +714,8 @@ public sealed partial class ProgramSolution
                         break;
                     case Il2Native.IL.Ir.Opc.StElem:
                     {
-                        var et = n.A[0].Type is ArrayType at ? at.ElementType : n.A[2].Type;
-                        if (holds != null && et is { IsValueType: false } && Il2Native.IL.Ir.Kinds.Of(et) == Il2Native.IL.Ir.VK.Ref && n.A[0].Type is ArrayType && holds.ElementsHold(et) is { } eh) foreach (var h in eh) set.Add(h);
+                        var et = n.Arg(0).Type is ArrayType at ? at.ElementType : n.Arg(2).Type;
+                        if (holds != null && et is { IsValueType: false } && Il2Native.IL.Ir.Kinds.Of(et) == Il2Native.IL.Ir.VK.Ref && n.Arg(0).Type is ArrayType && holds.ElementsHold(et) is { } eh) foreach (var h in eh) set.Add(h);
                         else Slot(et);
                         break;
                     }
@@ -709,18 +724,18 @@ public sealed partial class ProgramSolution
                         // (a frame variable whose address is never taken holds only what this body stores into it:
                         // its old value is one of those, a pinned local's hidden root among them)
                         int slot = (int)n.I;
-                        var vt = body.Vars[slot].Type;
-                        if (body.Vars[slot].Kind == Il2Native.IL.Ir.VK.Ref && (varStores ??= VarStores(body)).TryGetValue(slot, out var stored))
+                        var vt = body.Var(slot).Type;
+                        if (body.Var(slot).Kind == Il2Native.IL.Ir.VK.Ref && (varStores ??= VarStores(body)).TryGetValue(slot, out var stored))
                             foreach (var t in stored) Add(t, Il2Native.IL.Ir.VK.Ref);
                         else Slot(vt);
                         break;
                     }
                     // (lowering releases a slot's old value only for a counted value stored: a reference, a struct with
                     // references; InitObj clears the struct type it names)
-                    case Il2Native.IL.Ir.Opc.StInd when n.A.ElementAtOrDefault(1) is { } sv:
+                    case Il2Native.IL.Ir.Opc.StInd when n.ArgCount > 1 && n.Arg(1) is { IsNull: false } sv:
                     {
                         // (the old value is of the slot's type: the address's, else the instruction's, else anything)
-                        var slotType = n.A[0].Type is ByRefType br ? br.ParameterType : n.X as TypeDesc;
+                        var slotType = n.Arg(0).Type is ByRefType br ? br.ParameterType : n.X as TypeDesc;
                         if (sv.Kind == Il2Native.IL.Ir.VK.Ref) Add(slotType is { IsValueType: false } ? slotType : obj, Il2Native.IL.Ir.VK.Ref);
                         else if (sv.Kind == Il2Native.IL.Ir.VK.Struct) Slot(slotType ?? sv.Type);
                     }
@@ -730,12 +745,11 @@ public sealed partial class ProgramSolution
                     // (Rt.ReleaseElements<T>(addr, count): T's at an address, the elements' type itself)
                     case Il2Native.IL.Ir.Opc.Call when n.X is MethodDesc rm && rm.GetName() == "ReleaseElements" && IsRt(rm) && rm.HasInstantiation: Slot(rm.Instantiation[0]); break;
                     // (the runtime's own code releasing a parameter by hand, Rt.Release(p): that one is the method's)
-                    case Il2Native.IL.Ir.Opc.Call when n.X is MethodDesc pm && pm.GetName() == "Release" && IsRt(pm) && n.A.Length == 1 && n.A[0] is var pa && (pa.Op == Il2Native.IL.Ir.Opc.Arg || IsForward(pa) && pa.A[0].Op == Il2Native.IL.Ir.Opc.Arg):
+                    case Il2Native.IL.Ir.Opc.Call when n.X is MethodDesc pm && pm.GetName() == "Release" && IsRt(pm) && n.ArgCount == 1 && n.Arg(0) is var pa && (pa.Op == Il2Native.IL.Ir.Opc.Arg || IsForward(pa) && pa.Arg(0).Op == Il2Native.IL.Ir.Opc.Arg):
                         Add(pa.Type, Il2Native.IL.Ir.VK.Ref); break;
                 }
             }
         }
-        return set.OrderBy(t => StableKey.Of(t), StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>The dependents' releases count (a dependent can exist: WeakSlots.LinkDependent or ExchangeDependent
@@ -753,7 +767,7 @@ public sealed partial class ProgramSolution
     static bool ReleasesDependents(MethodDesc m) => m.GetTypicalMethodDefinition() is Internal.TypeSystem.Ecma.EcmaMethod em && em.HasCustomAttribute("Il2Native.Runtime", "ReleasesDependentsAttribute");
 
     /// <summary>Rt.Borrow&lt;T&gt;(int): an object from an address (no count of its own).</summary>
-    static bool IsBorrow(Il2Native.IL.Ir.Node n) => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc m && m.GetName() == "Borrow" && IsRt(m);
+    static bool IsBorrow<T>(T n) where T : IIrNode<T> => n.Op == Il2Native.IL.Ir.Opc.Call && n.X is MethodDesc m && m.GetName() == "Borrow" && IsRt(m);
     static bool IsRt(MethodDesc m) => m.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Native.Runtime";
 
     /// <summary>The check behind the Rt.Release and Rt.ReleaseElements intrinsics' effects (IntrinsicSignatures: none
@@ -762,7 +776,7 @@ public sealed partial class ProgramSolution
     /// address with a type narrower than object (Rt.Borrow&lt;T&gt;, Unsafe.As of an int), which would claim less than
     /// the object may be. Dependents' releases left out by the [ReleasesDependents] rule are exempt. The problems, or
     /// none. Run in every solve with IL2NATIVE_VERIFY=1.</summary>
-    public static List<string> ReleaseViolations(Il2Native.IL.Ir.Body body, bool skipDependents, Func<Il2Native.IL.Ir.Node, IEnumerable<TypeDesc>?>? exact = null)
+    public static List<string> ReleaseViolations(FBody body, bool skipDependents, Func<FNode, IEnumerable<TypeDesc>?>? exact = null)
     {
         var bad = new List<string>();
         var types = ReleasedTypes(body, skipDependents, exact: exact).ToHashSet();
@@ -771,7 +785,7 @@ public sealed partial class ProgramSolution
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
-                if (n.Op != Il2Native.IL.Ir.Opc.Call || n.X is not MethodDesc rm || !IsRt(rm) || rm.GetName() is not ("Release" or "ReleaseElements") || n.A.Length == 0) continue;
+                if (n.Op != Il2Native.IL.Ir.Opc.Call || n.X is not MethodDesc rm || !IsRt(rm) || rm.GetName() is not ("Release" or "ReleaseElements") || n.ArgCount == 0) continue;
                 if (rm.GetName() == "ReleaseElements")
                 {
                     // (the elements' type is a type argument: counted or not, it is among the released types when counted)
@@ -780,7 +794,7 @@ public sealed partial class ProgramSolution
                     else if (Il2Native.IL.Ir.Kinds.Of(et) is Il2Native.IL.Ir.VK.Ref or Il2Native.IL.Ir.VK.Struct && Il2Native.IL.Ir.Kinds.Counted(et) && !types.Contains(et)) bad.Add($"ReleaseElements<{et}> not among the released types");
                     continue;
                 }
-                var x = n.A[0];
+                var x = n.Arg(0);
                 for (int guard = 0; guard < 16; guard++)
                 {
                     if (dependents && IsBorrow(x)) break;
@@ -788,7 +802,7 @@ public sealed partial class ProgramSolution
                     var st = x.Type == null ? obj : !x.Type.IsValueType ? x.Type : x.Type.IsNullable ? x.Type.Instantiation[0] : x.Type;
                     if (exact?.Invoke(x) is { } xs ? !xs.All(types.Contains) : !types.Contains(st)) { bad.Add($"{rm.GetName()} of v{x.Id} ({st}) not among the released types"); break; }
                     if (IsBorrow(x) && x.X is MethodDesc bm && bm.HasInstantiation && !bm.Instantiation[0].IsObject) { bad.Add($"{rm.GetName()} of Rt.Borrow<{bm.Instantiation[0]}>: narrower than the object may be"); break; }
-                    if (x.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst || x.Op == Il2Native.IL.Ir.Opc.Call && x.A.Length == 1 && x.X is MethodDesc am && am.GetName() == "As" && am.OwningType is MetadataType ut && ut.GetName() == "Unsafe") { x = x.A[0]; continue; }
+                    if (x.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst || x.Op == Il2Native.IL.Ir.Opc.Call && x.ArgCount == 1 && x.X is MethodDesc am && am.GetName() == "As" && am.OwningType is MetadataType ut && ut.GetName() == "Unsafe") { x = x.Arg(0); continue; }
                     break;
                 }
             }

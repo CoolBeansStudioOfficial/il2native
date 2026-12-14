@@ -59,42 +59,43 @@ public static class ImmortalInstances
     /// <summary>The method is marked [MakesImmortal].</summary>
     public static bool MakesImmortal(MethodDesc m) => m.GetTypicalMethodDefinition() is EcmaMethod em && em.HasCustomAttribute("Il2Native.Runtime", "MakesImmortalAttribute");
 
-    static bool IsCall(Node n, string type, string name) => n.Op == Opc.Call && n.X is MethodDesc md && md.GetName() == name && md.OwningType is MetadataType mt && mt.GetName() == type && mt.GetNamespace() == "Il2Native.Runtime";
+    static bool IsCall(FNode n, string type, string name) => n.Op == Opc.Call && n.X is MethodDesc md && md.GetName() == name && md.OwningType is MetadataType mt && mt.GetName() == type && mt.GetNamespace() == "Il2Native.Runtime";
 
     /// <summary>`Mem.StoreI32(Rt.AddressOf(x), -1)` where x is the object: its node, or a read of the variable it was stored in.</summary>
-    static bool StoresMinusOne(Node n, Func<Node, bool> isObject) =>
-        IsCall(n, "Mem", "StoreI32") && n.A.Length == 2 && n.A[1] is { Op: Opc.Const, I: -1 } && IsCall(n.A[0], "Rt", "AddressOf") && n.A[0].A.Length == 1 && isObject(n.A[0].A[0]);
+    static bool StoresMinusOne(FNode n, Func<FNode, bool> isObject) =>
+        IsCall(n, "Mem", "StoreI32") && n.ArgCount == 2 && n.Arg(1) is { Op: Opc.Const, I: -1 } && IsCall(n.Arg(0), "Rt", "AddressOf") && n.Arg(0).ArgCount == 1 && isObject(n.Arg(0).Arg(0));
 
     /// <summary>A statement that does something another thread or a later read could see (a call, a store, a construction); Rt.AddressOf, an
     /// operand of the -1 store that is a node of its own in the block, does nothing.</summary>
-    static bool Acts(Node x) => !IsCall(x, "Rt", "AddressOf") && x.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitObj or Opc.InitBlk
+    static bool Acts(FNode x) => !IsCall(x, "Rt", "AddressOf") && x.Op is Opc.Call or Opc.CallI or Opc.NewObj or Opc.NewArr or Opc.StFld or Opc.StSFld or Opc.StElem or Opc.StInd or Opc.CpBlk or Opc.InitObj or Opc.InitBlk
         or Opc.Box or Opc.Throw or Opc.Ret or Opc.Rethrow or Opc.Leave or Opc.Switch or Opc.Br or Opc.BrIf;
 
     /// <summary>A [MakesImmortal] method's body is exactly `Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;`. Null when so, else why not.</summary>
-    internal static string? CheckMakesImmortal(Body body)
+    internal static string? CheckMakesImmortal(FBody body)
     {
         var m = body.Method;
         if (!m.Signature.IsStatic || m.Signature.Length != 1) return "not a static method of one parameter";
         // (an unconditional branch does nothing: the import's entry block is one)
-        var code = body.Blocks.SelectMany(b => b.Code).Where(x => Acts(x) && x.Op != Opc.Br).ToList();
-        if (code.Count != 2 || !StoresMinusOne(code[0], x => x.Op == Opc.Arg && x.I == 0) || code[1].Op != Opc.Ret || code[1].A.Length != 1 || code[1].A[0] is not { Op: Opc.Arg, I: 0 })
-            return "its body is not `Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;`" + (s_trace ? Environment.NewLine + body.Dump() : "");
+        var code = new List<FNode>();
+        foreach (var b in body.Blocks) foreach (var x in b.Code) if (Acts(x) && x.Op != Opc.Br) code.Add(x);
+        if (code.Count != 2 || !StoresMinusOne(code[0], x => x.Op == Opc.Arg && x.I == 0) || code[1].Op != Opc.Ret || code[1].ArgCount != 1 || code[1].Arg(0) is not { Op: Opc.Arg, I: 0 })
+            return "its body is not `Mem.StoreI32(Rt.AddressOf(arg0), -1); return arg0;`" + (s_trace ? Environment.NewLine + FlatToNodes.ToBody(body).Dump() : "");
         return null;
     }
 
     /// <summary>The constructor does not leak this (above). Null when so, else what leaks it.</summary>
-    internal static string? CheckCtor(Body body)
+    internal static string? CheckCtor(FBody body)
     {
         var uses = Uses(body);
-        var selves = new List<Node>();
-        var selfSet = new HashSet<Node>();
-        void Selves(Node x) { foreach (var a in x.A) if (a.Op == Opc.Arg && a.I == 0 && selfSet.Add(a)) selves.Add(a); }
+        var selves = new List<FNode>();
+        var self = new bool[body.NodeCount];
+        void Selves(FNode x) { foreach (var a in x.A) if (a.Op == Opc.Arg && a.I == 0 && !self[a.Ix]) { self[a.Ix] = true; selves.Add(a); } }
         foreach (var b in body.Blocks) { foreach (var x in b.Code) Selves(x); foreach (var x in b.Phis) Selves(x); }
         foreach (var b in body.Blocks)
             foreach (var x in b.Code)
-                if (x.Op == Opc.VarSt && x.A.Length > 0 && selves.Contains(x.A[0])) return "this is stored in a variable";
+                if (x.Op == Opc.VarSt && x.ArgCount > 0 && self[x.Arg(0).Ix]) return "this is stored in a variable";
         foreach (var s in selves)
-            foreach (var (u, i) in uses.GetValueOrDefault(s, []))
+            foreach (var (u, i) in UsesOf(uses, s))
             {
                 switch (u.Op)
                 {
@@ -102,7 +103,7 @@ public static class ImmortalInstances
                     case Opc.StFld when i == 0: continue;
                     case Opc.LdFldA when i == 0:
                         // (a field's address: only the receiver of a struct constructor or its initialization)
-                        foreach (var (fu, fi) in uses.GetValueOrDefault(u, []))
+                        foreach (var (fu, fi) in UsesOf(uses, u))
                             if (!(fi == 0 && (fu.Op == Opc.InitObj || fu.Op == Opc.StInd || fu.Op == Opc.Call && fu.X is MethodDesc { IsConstructor: true } sc && sc.OwningType.IsValueType)))
                                 return "the address of a field of this goes to " + fu.Op + " " + fu.X;
                         continue;
@@ -114,38 +115,50 @@ public static class ImmortalInstances
     }
 
     /// <summary>The constructor always throws (no block of its body returns).</summary>
-    internal static bool AlwaysThrows(Body body) => !body.Blocks.Any(b => b.Code.Any(x => x.Op == Opc.Ret));
-
-    /// <summary>Each value's uses: the node and the operand index.</summary>
-    internal static Dictionary<Node, List<(Node, int)>> Uses(Body body)
+    internal static bool AlwaysThrows(FBody body)
     {
-        var r = new Dictionary<Node, List<(Node, int)>>();
-        foreach (var b in body.Blocks)
-            foreach (var x in b.Phis.Concat(b.Code))
-                for (int i = 0; i < x.A.Length; i++)
-                {
-                    if (!r.TryGetValue(x.A[i], out var l)) r[x.A[i]] = l = [];
-                    l.Add((x, i));
-                }
-        return r;
+        foreach (var b in body.Blocks) foreach (var x in b.Code) if (x.Op == Opc.Ret) return false;
+        return true;
     }
 
-    /// <summary>The shape of a `newobj` of a marked class in a body (above): null when it is (A) or (B), else why not.</summary>
-    internal static string? CheckSite(Body body, Block block, Node n, Dictionary<Node, List<(Node, int)>> uses)
+    /// <summary>Each value's uses, by node index: the node and the operand index (in the blocks' order, phis before code).</summary>
+    internal static List<(FNode, int)>?[] Uses(FBody body)
     {
-        var us = uses.GetValueOrDefault(n, []);
+        var r = new List<(FNode, int)>?[body.NodeCount];
+        foreach (var b in body.Blocks)
+        {
+            foreach (var x in b.Phis) Add(x);
+            foreach (var x in b.Code) Add(x);
+        }
+        return r;
+        void Add(FNode x)
+        {
+            for (int i = 0, c = x.ArgCount; i < c; i++)
+            {
+                var a = x.Arg(i);
+                if (!a.IsNull) (r[a.Ix] ??= []).Add((x, i));
+            }
+        }
+    }
+
+    static List<(FNode, int)> UsesOf(List<(FNode, int)>?[] uses, FNode n) => uses[n.Ix] ?? [];
+
+    /// <summary>The shape of a `newobj` of a marked class in a body (above): null when it is (A) or (B), else why not.</summary>
+    internal static string? CheckSite(FBody body, FBlock block, FNode n, List<(FNode, int)>?[] uses)
+    {
+        var us = UsesOf(uses, n);
         // (A)
-        if (us.Count == 1 && us[0].Item2 == 0 && us[0].Item1 is var call && call.Op == Opc.Call && call.X is MethodDesc mi && MakesImmortal(mi) && call.A.Length == 1) return null;
+        if (us.Count == 1 && us[0].Item2 == 0 && us[0].Item1 is var call && call.Op == Opc.Call && call.X is MethodDesc mi && MakesImmortal(mi) && call.ArgCount == 1) return null;
         // (B): the first statement after it that acts stores the -1, the object read straight or through its one variable
         var slots = new HashSet<long>();
         foreach (var (u, _) in us) if (u.Op == Opc.VarSt) slots.Add(u.I);
-        bool IsObject(Node x) => x == n || x.Op == Opc.VarLd && slots.Contains(x.I);
+        bool IsObject(FNode x) => x == n || x.Op == Opc.VarLd && slots.Contains(x.I);
         // (through an unconditional branch to a block only this one enters, as an inlined call can leave the code)
         for (int i = block.Code.IndexOf(n) + 1, hops = 0; ; i++)
         {
             if (i >= block.Code.Count) return "no Mem.StoreI32(Rt.AddressOf(it), -1) follows it in its block";
             var x = block.Code[i];
-            if (x.Op == Opc.VarSt && x.A.Length > 0 && x.A[0] == n) continue;
+            if (x.Op == Opc.VarSt && x.ArgCount > 0 && x.Arg(0) == n) continue;
             if (!Acts(x)) continue;
             if (x.Op == Opc.Br && block.Succs.Count == 1 && block.Succs[0].Preds.Count == 1 && block.Succs[0] != block && hops++ < 8) { block = block.Succs[0]; i = -1; continue; }
             return StoresMinusOne(x, IsObject) ? null : "the first statement after it is " + x.Op + " " + x.X + ", not Mem.StoreI32(Rt.AddressOf(it), -1), nor is it given to a [MakesImmortal] method";
@@ -193,9 +206,8 @@ public sealed partial class ProgramSolution
     static bool IsArrayDataReference(MethodDesc m, TypeDesc t) => m.GetName() == "GetArrayDataReference" && m.Instantiation.Length == 1 && m.Instantiation[0] == t
         && m.Signature.Length == 1 && m.Signature[0].IsSzArray && m.OwningType is MetadataType o && o.GetName() == "MemoryMarshal" && o.GetNamespace() == "System.Runtime.InteropServices";
 
-    /// <summary>A body as the solve imported it (its node ids are the type sets'), else the method's IL as it is.</summary>
-    // (temporary, until the held bodies are flat (ME-R3 (a)): the raw body's Node form for a method with no specialised one)
-    Body? ProofBody(MethodDesc m) => BodyOf?.Invoke(m) ?? (ImportBody(m) is { } raw ? FlatToNodes.ToBody(raw) : null);
+    /// <summary>A body as the solve imported it (the specialised flat body: its node ids are the type sets'), else the kept raw body.</summary>
+    FBody? ProofBody(MethodDesc m) => FlatBody(m) ?? ImportBody(m);
 
     /// <summary>Every instance of the class is immortal (a marked class, proven: Memory/ImmortalInstances.cs). The first ask runs the
     /// proof, which fails the build at a site of the wrong shape.</summary>
@@ -260,7 +272,7 @@ public sealed partial class ProgramSolution
                     errors.Add("[ImmortalInstances] " + m + " constructs a marked class and has no body to check");
                     continue;
                 }
-                Dictionary<Node, List<(Node, int)>>? uses = null;
+                List<(FNode, int)>?[]? uses = null;
                 foreach (var b in body.Blocks)
                     foreach (var n in b.Code)
                     {
@@ -272,7 +284,7 @@ public sealed partial class ProgramSolution
                         uses ??= ImmortalInstances.Uses(body);
                         if (ImmortalInstances.CheckSite(body, b, n, uses) is { } why) { errors.Add("[ImmortalInstances] " + m + " makes a " + t + " that is not made immortal: " + why); continue; }
                         // (shape A's method, checked once)
-                        foreach (var (u, _) in uses.GetValueOrDefault(n, []))
+                        foreach (var (u, _) in uses[n.Ix] ?? [])
                             if (u.Op == Opc.Call && u.X is MethodDesc mi && ImmortalInstances.MakesImmortal(mi) && checkedMakers.Add(mi)
                                 && (ProofBody(mi) is not { } mb ? "no body" : ImmortalInstances.CheckMakesImmortal(mb)) is { } bad)
                                 errors.Add("[ImmortalInstances] " + mi + " is marked [MakesImmortal]: " + bad);
@@ -293,7 +305,7 @@ public sealed partial class ProgramSolution
                             if (n.Op != Opc.Call || n.X is not MethodDesc cm || cm.OwningType is not MetadataType ut || ut.GetName() != "Unsafe" || cm.GetName() is not ("As" or "AsRef") || cm.Instantiation.Length == 0) continue;
                             var target = cm.Instantiation[^1];
                             if (!ImmortalInstances.Marked(target)) continue;
-                            if (cm.GetName() == "As" && cm.Instantiation.Length == 1 && n.A.Length == 1 && ExactTypes(m, n.A[0]) is { } ex && ex.Any() && ex.All(r.Contains)) continue;
+                            if (cm.GetName() == "As" && cm.Instantiation.Length == 1 && n.ArgCount == 1 && ExactTypesById(m, n.Arg(0).Id) is { } ex && ex.Any() && ex.All(r.Contains)) continue;
                             // MemoryMarshal.GetArrayDataReference<T>(T[]): As<byte, T> of the array's data is a ref to the elements of a T[], and a
                             // marked class has no subclass (above), so each element is a T or null: the ref reads only objects of the marked class itself,
                             // each made immortal where it is made. List<RuntimeType>.ToArray and its kin copy through it.

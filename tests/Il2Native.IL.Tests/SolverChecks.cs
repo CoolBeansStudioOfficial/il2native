@@ -365,7 +365,7 @@ static class SolverChecks
                 int bodies = 0, bad = 0;
                 string? example = null;
                 foreach (var m in sol.Methods.Items)
-                    if (sol.BodyOf(m) is { } b)
+                    if (sol.FlatBody(m) is { } b)
                     {
                         bodies++;
                         var v = ProgramSolution.ReleaseViolations(b, !sol.DependentsReleased);

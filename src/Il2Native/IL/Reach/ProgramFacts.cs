@@ -136,7 +136,7 @@ public sealed class ProgramFacts : ISccpOracle
     /// the one import directed by them, with the idioms: the body lowering lowers. Its summary: the propagation's constant facts of the
     /// raw body and the reach edges and memory facts of the specialised one (as the first and the final import gave them before). A pure
     /// function of the method and the final facts: the solver's load makes them on all cores.</summary>
-    public Body Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts)
+    public Body Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts, out FBody kept)
     {
         using var view = Specialising();
         Sccp s;
@@ -153,7 +153,13 @@ public sealed class ProgramFacts : ISccpOracle
         try { summary.AddReach(flat, host); summary.AddMemory(flat, host); }
         catch { flat.Release(); throw; }
         PL.End(PL.T.Summary, tu);
-        return ToNodes(flat);
+        // (the flat body kept, frozen, for the solve's readers that read it; its Node form (temporary, stages 3-4) for the rest)
+        flat.Freeze();
+        long t0 = PL.Start();
+        var body = FlatToNodes.ToBody(flat, advance: true);
+        PL.End(PL.T.ToNodes, t0);
+        kept = flat;
+        return body;
     }
 
     /// <summary>The specialised body from the method's IL and the decisions its specialisation took (<see cref="Specialise"/>'s import, the

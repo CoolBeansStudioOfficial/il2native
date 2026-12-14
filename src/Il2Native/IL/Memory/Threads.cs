@@ -856,8 +856,7 @@ public sealed class ThreadEscape : IThreadFacts
             var sites = new List<(MethodDesc M, IdSet Set)>();
             foreach (var m in _sol.Methods.Items)
             {
-                Body? body;
-                try { body = _sol.HeldBody(m) ?? _sol.BodyOf(m); } catch { body = null; }
+                var body = _sol.FlatBody(m);
                 if (body == null)
                 {
                     if (_sol.Summary(m) is { } su && (su.Calls.Count > 0 || su.FieldStores.Count > 0 || su.StaticsWritten.Count > 0 || su.Intrinsics.Count > 0))
@@ -868,7 +867,7 @@ public sealed class ThreadEscape : IThreadFacts
                     foreach (var n in b.Code)
                     {
                         if (!IsLocalLock(n)) continue;
-                        if (!_sol.TryTokensOfNode(m, n.A[0].Id, out var set) || set is not { IsEmpty: false } ids)
+                        if (!_sol.TryTokensOfNode(m, n.Arg(0).Id, out var set) || set is not { IsEmpty: false } ids)
                         { if (s_monitorWhy) Console.Error.WriteLine("monitor-local: none, a site with no set in " + m); return _monitorLocal = null; }
                         sites.Add((m, ids));
                     }
@@ -897,7 +896,7 @@ public sealed class ThreadEscape : IThreadFacts
         return false;
     }
 
-    static bool IsLocalLock(Node n) => n.Op == Opc.Call && n.A.Length == 1 && n.X is MethodDesc c && c.GetName() == "LocalLock"
+    static bool IsLocalLock<T>(T n) where T : IIrNode<T> => n.Op == Opc.Call && n.ArgCount == 1 && n.X is MethodDesc c && c.GetName() == "LocalLock"
         && c.OwningType is MetadataType t && t.GetName() == "Rt" && t.GetNamespace() == "Il2Native.Runtime";
 
     public IdSet? TokensOf(MethodDesc m, Node v) => _sol.TryTokensOfNode(m, v.Id, out var set) ? set : null;
@@ -973,15 +972,16 @@ public sealed class ThreadEscape : IThreadFacts
                 foreach (var m in _sol.StaticsWrittenByOf(f))
                 {
                     if (!m.IsStaticConstructor || m.OwningType.GetTypeDefinition() != f.OwningType.GetTypeDefinition()) { any = false; break; }
-                    var body = _sol.HeldBody(m) ?? _sol.BodyOf(m);
+                    var body = _sol.FlatBody(m);
+                    if (body == null) { any = false; break; }
                     int stores = 0;
                     foreach (var b in body.Blocks)
                         foreach (var n in b.Code)
                             if (n.Op == Opc.StSFld && n.X is FieldDesc sf && sf.GetTypicalFieldDefinition() == f)
                             {
                                 stores++;
-                                var v = n.A[0];
-                                if (!(v.Op == Opc.NewArr && v.A.Length == 1 && v.A[0].Op == Opc.Const && v.A[0].I == 0)) any = false;
+                                var v = n.Arg(0);
+                                if (!(v.Op == Opc.NewArr && v.ArgCount == 1 && v.Arg(0).Op == Opc.Const && v.Arg(0).I == 0)) any = false;
                             }
                     if (stores == 0) any = false;
                 }
@@ -992,21 +992,21 @@ public sealed class ThreadEscape : IThreadFacts
         return _emptyArrayStatic[f] = r;
     }
 
-    static bool IsRtAlloc(Node? a) =>
-        a is { Op: Opc.Call, X: MethodDesc am } && am.OwningType is MetadataType at && at.GetName() == "Rt" && am.GetName().StartsWith("Alloc", StringComparison.Ordinal);
+    static bool IsRtAlloc(FNode a) =>
+        !a.IsNull && a.Op == Opc.Call && a.X is MethodDesc am && am.OwningType is MetadataType at && at.GetName() == "Rt" && am.GetName().StartsWith("Alloc", StringComparison.Ordinal);
 
     /// <summary>A frame variable that is stored only Rt.Alloc* results and whose address is never taken (Rt.StringOf: `int a = AllocString(n);
     /// ...; Take&lt;string&gt;(a)`): its value is a fresh allocation's address at every load.</summary>
-    static bool VarOnlyAllocs(Body body, int slot)
+    static bool VarOnlyAllocs(FBody body, int slot)
     {
         bool any = false;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
                 if (n.Op == Opc.LocA && (int)n.I == slot) return false;
-                if (n.Op == Opc.VarSt && (int)n.I == slot) { if (!IsRtAlloc(n.A.Length > 0 ? n.A[0] : null)) return false; any = true; }
+                if (n.Op == Opc.VarSt && (int)n.I == slot) { if (!IsRtAlloc(n.ArgCount > 0 ? n.Arg(0) : default)) return false; any = true; }
             }
-        return any && body.Vars[slot].ArgIndex < 0;
+        return any && body.Var(slot).ArgIndex < 0;
     }
 
     /// <summary>Every Rt.Take of the method is of a fresh allocation (the argument is a call of Rt.Alloc*: AllocString,
@@ -1016,7 +1016,7 @@ public sealed class ThreadEscape : IThreadFacts
     {
         try
         {
-            var body = _sol.HeldBody(m) ?? _sol.BodyOf(m);
+            var body = _sol.FlatBody(m);
             if (body == null) return false;
             bool any = false;
             foreach (var b in body.Blocks)
@@ -1024,8 +1024,8 @@ public sealed class ThreadEscape : IThreadFacts
                     if (n.Op == Opc.Call && n.X is MethodDesc cm && cm == take)
                     {
                         any = true;
-                        var a = n.A.Length > 0 ? n.A[0] : null;
-                        if (!(IsRtAlloc(a) || a is { Op: Opc.VarLd } && VarOnlyAllocs(body, (int)a.I))) return false;
+                        var a = n.ArgCount > 0 ? n.Arg(0) : default;
+                        if (!(IsRtAlloc(a) || !a.IsNull && a.Op == Opc.VarLd && VarOnlyAllocs(body, (int)a.I))) return false;
                     }
             return any;
         }

@@ -288,19 +288,19 @@ public static class InitStores
         if (!IsClassCtor(c)) return null;
         // (Object's constructor does nothing)
         if (c.OwningType.IsObject) return new CtorEffect(true, []);
-        if (!sol.Covers(c) || sol.BodyOf(c) is not { } body) return null;
-        if (body.Args.FirstOrDefault(a => a.I == 0) is not { } self) return null;
+        if (!sol.Covers(c) || sol.FlatBody(c) is not { } body) return null;
+        if (SelfOf(body) is not { IsNull: false } self) return null;
         var writes = new HashSet<FieldDesc>();
         foreach (var b in body.Blocks)
         {
-            foreach (var p in b.Phis) if (p.A.Contains(self)) return null;
+            foreach (var p in b.Phis) foreach (var a in p.A) if (a == self) return null;
             foreach (var n in b.Code)
-                for (int j = 0; j < n.A.Length; j++)
+                for (int j = 0, nc = n.ArgCount; j < nc; j++)
                 {
-                    if (n.A[j] != self) continue;
+                    if (n.Arg(j) != self) continue;
                     switch (n.Op)
                     {
-                        case Opc.StFld when j == 0 && n.A[1] != self:
+                        case Opc.StFld when j == 0 && n.Arg(1) != self:
                         case Opc.LdFldA when j == 0:
                             writes.Add(Key((FieldDesc)n.X!));
                             continue;
@@ -349,20 +349,27 @@ public static class InitStores
         return memo.CtorCallers;
     }
 
+    /// <summary>The body's argument 0 (the constructor's object), or none.</summary>
+    static FNode SelfOf(FBody body)
+    {
+        foreach (var a in body.Args) if (a.I == 0) return a;
+        return default;
+    }
+
     static HashSet<FieldDesc>? ComputeBefore(ProgramSolution sol, MethodDesc c, Memo memo)
     {
         var r = new HashSet<FieldDesc>();
         foreach (var m in CtorCallersOf(sol, memo).GetValueOrDefault(c) ?? [])
         {
             // (a constructor that makes another object of the type with newobj is no caller on this object)
-            if (sol.BodyOf(m) is not { } body) return null;
-            var self = body.Args.FirstOrDefault(a => a.I == 0);
+            if (sol.FlatBody(m) is not { } body) return null;
+            var self = SelfOf(body);
             bool chains = false;
             foreach (var b in body.Blocks)
                 foreach (var n in b.Code)
                     if (n.Op == Opc.Call && n.X is MethodDesc t && t == c)
                     {
-                        if (self == null || n.A.Length == 0 || n.A[0] != self) return null;
+                        if (self.IsNull || n.ArgCount == 0 || n.Arg(0) != self) return null;
                         chains = true;
                     }
             if (!chains) continue;
