@@ -660,7 +660,6 @@ public sealed partial class OwnerFacts
         var capped = new bool[n];
         var cappedNow = new List<int>();
         int cappedCount = 0;
-        var work = new PriorityQueue<int, int>();
         var rank = new int[n];
         for (; ; )
         {
@@ -671,15 +670,23 @@ public sealed partial class OwnerFacts
                 if (dirty != null && !AnyDirty(comp, dirty)) continue;
                 foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; capped[i] = false; }
                 RankCallees(comp, graph, inComp, ci + 1, rank);
-                // (a component's members to their fixed point, a worklist: a member runs again only when the summary of a
-                // callee in the component changed; wide from its eighth run, at most 25 runs. A member due a 26th run is
-                // capped: its summary becomes Capped's, everything written, stored and unknown, which no callee's summary can
-                // change, so it never runs again in this pass. A callee starts at its bottom (BodyFlow.Callee), so a summary
-                // left where a run stopped would be below the fixed point: the cap must go up, never stop)
-                foreach (int i in comp) if (dirty == null || dirty.Contains(i)) { work.Enqueue(i, rank[i]); queued[i] = true; }
-                while (work.Count > 0)
+                var order = new int[comp.Length];
+                foreach (int i in comp) order[rank[i]] = i;
+                // (a component's members to their fixed point, in sweeps over its members in rank order (callees before callers
+                // where the cycle allows): a member runs in a sweep when the summary of a callee in the component changed since its
+                // last run; one whose callee later in the order changed waits for the next sweep, so the changes of a sweep's back
+                // edges are taken in one run (a worklist ran it again after each, and a member called from many places in a large
+                // component ran once per callee's change: 80 of f449's members reached the cap that way). Wide from its eighth run,
+                // at most 25 runs. A member due a 26th run is capped: its summary becomes Capped's, everything written, stored and
+                // unknown, which no callee's summary can change, so it never runs again in this pass. A callee starts at its bottom
+                // (BodyFlow.Callee), so a summary left where a run stopped would be below the fixed point: the cap must go up, never stop)
+                foreach (int i in comp) if (dirty == null || dirty.Contains(i)) queued[i] = true;
+                for (bool again = true; again; )
                 {
-                    int i = work.Dequeue();
+                  again = false;
+                  foreach (int i in order)
+                  {
+                    if (!queued[i]) continue;
                     queued[i] = false;
                     var m = methods[i];
                     var before = _methods.GetValueOrDefault(m);
@@ -701,14 +708,19 @@ public sealed partial class OwnerFacts
                     }
                     else mo = Unheld(m);
                     runs[i]++;
-                    bool changed = before == null || !SameResult(before, mo);
+                    // (a member runs again only when a part of its summary other than Writes changed: nothing in a flow reads its
+                    // callees' Writes but its own Writes, which the Writes' own fixed point below makes, replaying each body's write
+                    // log, with no flow made again; Writes moving one call edge per run took most runs of a large component to the cap)
+                    bool changed = before == null || !SameResultButWrites(before, mo);
                     if (before != null) mo.ParamProv = before.ParamProv;
                     _methods[m] = mo;
+                    if (dirty != null && (changed || !SameWrites(before!, mo))) foreach (int c in graph.Callers(i)) dirty.Add(c);
                     if (!changed) continue;
-                    if (dirty != null) foreach (int c in graph.Callers(i)) dirty.Add(c);
-                    if (graph.SelfLoop(i) && !capped[i] && !queued[i]) { work.Enqueue(i, rank[i]); queued[i] = true; }
-                    foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && !capped[c] && !queued[c]) { work.Enqueue(c, rank[c]); queued[c] = true; }
+                    if (graph.SelfLoop(i) && !capped[i]) { queued[i] = true; again = true; }
+                    foreach (int c in graph.Callers(i)) if (inComp[c] == ci + 1 && !capped[c] && !queued[c]) { queued[c] = true; if (rank[c] <= rank[i]) again = true; }
+                  }
                 }
+                SolveWrites(order, ci + 1, methods, graph, inComp, rank, capped, queued, dirty);
                 // (a capped member's flow, its stores and takes for the Shared solve, made against its callees' final summaries)
                 foreach (int i in cappedNow)
                 {
@@ -773,15 +785,51 @@ public sealed partial class OwnerFacts
         }
     }
 
+    /// <summary>The Writes of a component's members to their fixed point, once the rest of their summaries are (Solve): a member whose
+    /// callee's Writes changed has its body's write log replayed (BodyFlow.ReplayWrites: what a new flow would write, its values' paths
+    /// being the same), its callers in the component queued when its own change. Writes only grow (slots, then past the cap their keys);
+    /// a member replayed 64 times without settling writes anything (MethodOwners.Top's Writes), as a capped member does.</summary>
+    void SolveWrites(int[] order, int tag, IReadOnlyList<MethodDesc> methods, CallGraph graph, int[] inComp, int[] rank, bool[] capped, bool[] queued,
+        HashSet<int>? dirty)
+    {
+        foreach (int i in order) if (!capped[i] && _flows.ContainsKey(methods[i])) queued[i] = true;
+        Dictionary<int, int>? replays = null;
+        var scratch = new MethodOwners();
+        for (bool again = true; again; )
+        {
+          again = false;
+          foreach (int i in order)
+          {
+            if (!queued[i]) continue;
+            queued[i] = false;
+            var m = methods[i];
+            var mo = _methods[m];
+            if (capped[i] || !_flows.TryGetValue(m, out var flow)) continue;
+            replays ??= [];
+            int r = replays.GetValueOrDefault(i) + 1;
+            replays[i] = r;
+            if (r > 64) { scratch.Writes = MethodOwners.Top.Writes; scratch.WildKeys = null; }
+            else flow.ReplayWrites(scratch);
+            if (SameWrites(mo, scratch)) continue;
+            mo.Writes = scratch.Writes;
+            mo.WildKeys = scratch.WildKeys;
+            if (r > 64) capped[i] = true;
+            if (dirty != null) foreach (int c in graph.Callers(i)) dirty.Add(c);
+            if (graph.SelfLoop(i) && !capped[i]) { queued[i] = true; again = true; }
+            foreach (int c in graph.Callers(i)) if (inComp[c] == tag && !capped[c] && !queued[c] && _flows.ContainsKey(methods[c])) { queued[c] = true; if (rank[c] <= rank[i]) again = true; }
+          }
+        }
+    }
+
     static bool AnyDirty(int[] comp, HashSet<int> dirty)
     {
         foreach (int i in comp) if (dirty.Contains(i)) return true;
         return false;
     }
 
-    static bool SameResult(MethodOwners a, MethodOwners b) => a.ResultIsolated == b.ResultIsolated &&
+    static bool SameResultButWrites(MethodOwners a, MethodOwners b) => a.ResultIsolated == b.ResultIsolated &&
         a.ResultProv.Equals(b.ResultProv) && Equals(a.ResultPath, b.ResultPath) && a.StoredParams == b.StoredParams && a.StoresUnknown == b.StoresUnknown
-        && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && SameSlots(a.Takes, b.Takes) && SameWrites(a, b);
+        && a.ParamKeys.Length == b.ParamKeys.Length && a.ParamKeys.AsSpan().SequenceEqual(b.ParamKeys) && SameSlots(a.Takes, b.Takes);
 
     /// <summary>Two summaries' Writes are the same list: past the cap both are one wild entry per key of their sorted keys (Summarize), so
     /// their key arrays compared (each interned: one array when equal); otherwise entry by entry.</summary>
@@ -1232,8 +1280,9 @@ internal sealed class BodyFlow
     HashSet<int>? _spareKeys;
     HashSet<int> TakeKeySet() { var k = _spareKeys ?? []; _spareKeys = null; return k; }
 
-    void AddWrite(AccessPath container, int key)
+    void AddWrite(AccessPath container, int key, bool own = true)
     {
+        if (own && _writeLog != null) _writeLog.Add(new WriteStep(container, key, null, null));
         if (_writeKeys != null) { _writeKeys.Add(key); return; }
         if (_writes.Add(new SlotRef(container, key)) && _writes.Count > 64)
         {
@@ -1242,6 +1291,11 @@ internal sealed class BodyFlow
             _writes.Clear();
         }
     }
+    /// <summary>The body's writes as it made them, in order (a solving flow's: OwnerFacts.Solve): its own slot written, or a call whose
+    /// callees' writes it joined, with the paths its arguments had. Its Writes are a function of this log and the callees' summaries,
+    /// so ReplayWrites makes them again under the callees' summaries as they are now, as a new flow of the body would.</summary>
+    readonly List<WriteStep>? _writeLog;
+    readonly record struct WriteStep(AccessPath? Container, int Key, MethodDesc[]? Callees, Func<int, AccessPath?>? ArgPath);
     public readonly List<StoreEv> Stores;
     public readonly List<PassEv> Passes;
     public readonly List<(int Key, FNode Site)> DoubleStores;
@@ -1260,6 +1314,8 @@ internal sealed class BodyFlow
     public BodyFlow(FlowLocal local, bool solving, HashSet<int>? takesShared = null, bool wide = false, BodyFlow? recycle = null)
     {
         L = local; F = local.F; S = F.Solution; M = local.M; B = local.B; _held = local.Held; _solving = solving; _wide = wide;
+        if (solving) _writeLog = recycle?.L == local && recycle._writeLog is { } wl ? wl : [];
+        _writeLog?.Clear();
         _takesShared = takesShared ?? F.FinalTakesShared ?? s_none;
         int n = local.N;
         _byId = local.ById; _pos = local.Pos; _own = local.Own; _targets = local.Targets; _targetsDone = local.TargetsDone;
@@ -1857,6 +1913,12 @@ internal sealed class BodyFlow
 
     void CalleeWrites(FNode call, MethodDesc[] callees, Func<int, AccessPath?> argPath)
     {
+        _writeLog?.Add(new WriteStep(null, 0, callees, argPath));
+        JoinCalleeWrites(callees, argPath);
+    }
+
+    void JoinCalleeWrites(MethodDesc[] callees, Func<int, AccessPath?> argPath)
+    {
         foreach (var t in callees)
             if (Callee(t) is { } mo && !JoinedWild(mo))
             {
@@ -1866,7 +1928,7 @@ internal sealed class BodyFlow
                 {
                     var w = ws[i];
                     if (_writeKeys != null) { _writeKeys.Add(w.Key); continue; }
-                    AddWrite(w.Container.Root == PathRoot.Any && w.Container.Steps.Length == 0 ? AccessPath.AnyRoot : w.Container.Substitute(argPath).InSummaryRoots(), w.Key);
+                    AddWrite(w.Container.Root == PathRoot.Any && w.Container.Steps.Length == 0 ? AccessPath.AnyRoot : w.Container.Substitute(argPath).InSummaryRoots(), w.Key, own: false);
                 }
             }
     }
@@ -2273,6 +2335,47 @@ internal sealed class BodyFlow
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    /// <summary>The summary's Writes, capped (FinishWrites adds what Mods has beyond them once the solve is done).</summary>
+    void WritesInto(MethodOwners mo)
+    {
+        if (_writeKeys != null && _calleeWild is { Count: > 0 })
+        {
+            // (the keys in order: Sorted's order for entries that differ only by key; the union of the callees' arrays memoized by
+            // their pairs, OwnerFacts.WildUnion, interned)
+            var keys = F.WildUnion(_writeKeys, _calleeWild);
+            mo.Writes = new WildWrites(keys);
+            mo.WildKeys = keys;
+        }
+        else if (_writeKeys != null)
+        {
+            var anyWrites = new List<SlotRef>(_writeKeys.Count);
+            foreach (int k in _writeKeys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
+            mo.Writes = F.Sorted(anyWrites);
+            var keys = new int[_writeKeys.Count];
+            _writeKeys.CopyTo(keys);
+            Array.Sort(keys);
+            // (interned: a caller's union reads the callees' arrays by reference, OwnerFacts.WildUnion)
+            mo.WildKeys = F.Union(keys);
+        }
+        else mo.Writes = F.Sorted(_writes);
+    }
+
+    /// <summary>The body's Writes made again from its write log under the callees' summaries as they are now (the same steps in the same
+    /// order: what a new flow of the body would write, its paths being the same); into <paramref name="mo"/>. A solving flow's only.</summary>
+    internal void ReplayWrites(MethodOwners mo)
+    {
+        _writes.Clear();
+        if (_writeKeys != null) { _spareKeys = _writeKeys; _spareKeys.Clear(); _writeKeys = null; }
+        _calleeWild = null;
+        foreach (var w in _writeLog!)
+        {
+            if (w.Callees == null) AddWrite(w.Container!, w.Key, own: false);
+            else JoinCalleeWrites(w.Callees, w.ArgPath!);
+        }
+        mo.WildKeys = null;
+        WritesInto(mo);
+    }
+
     internal MethodOwners Summarize()
     {
         int np = M.Signature.Length + (M.Signature.IsStatic ? 0 : 1);
@@ -2303,27 +2406,7 @@ internal sealed class BodyFlow
             mo.StoredParams |= 1u << i;
             foreach (var (_, keys, unknown) in evs) { mo.ParamKeys[i] = S.Pool.Join(mo.ParamKeys[i], keys); if (unknown) mo.StoresUnknown |= 1u << i; }
         }
-        // writes, capped (FinishWrites adds what Mods has beyond them once the solve is done)
-        if (_writeKeys != null && _calleeWild is { Count: > 0 })
-        {
-            // (the keys in order: Sorted's order for entries that differ only by key; the union of the callees' arrays memoized by
-            // their pairs, OwnerFacts.WildUnion, interned)
-            var keys = F.WildUnion(_writeKeys, _calleeWild);
-            mo.Writes = new WildWrites(keys);
-            mo.WildKeys = keys;
-        }
-        else if (_writeKeys != null)
-        {
-            var anyWrites = new List<SlotRef>(_writeKeys.Count);
-            foreach (int k in _writeKeys) anyWrites.Add(new SlotRef(AccessPath.AnyRoot, k));
-            mo.Writes = F.Sorted(anyWrites);
-            var keys = new int[_writeKeys.Count];
-            _writeKeys.CopyTo(keys);
-            Array.Sort(keys);
-            // (interned: a caller's union reads the callees' arrays by reference, OwnerFacts.WildUnion)
-            mo.WildKeys = F.Union(keys);
-        }
-        else mo.Writes = F.Sorted(_writes);
+        WritesInto(mo);
         // takes: a take of a field or static slot of the method's roots whose value it returns
         var takes = new HashSet<SlotRef>();
         var retClasses = new HashSet<int>();

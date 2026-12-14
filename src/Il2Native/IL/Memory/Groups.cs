@@ -931,6 +931,12 @@ public sealed partial class ProgramSolution
             foreach (var (at, h) in _elemHubs) if (Il2Native.IL.Lower.IlCompiler.IsUnivArrayType(at)) Close(h, "a universal array (its elements laid out at run time)");
             // (the delegates' fields: lowering stores them when it creates one, into the new delegate)
             var ctorCalls = CtorCallers();
+            // (each body's index of its values' users made on every core first: a function of the body alone, BodyIndex)
+            var held = new List<(MethodDesc M, FBody B)>();
+            foreach (var m in S.Methods.Items) if (S.FlatBody(m) is { } hb && !(_bodyIndex.TryGetValue(m, out var hx) && hx.B == hb)) held.Add((m, hb));
+            var indexes = new BodyIndex[held.Count];
+            Il2Native.IL.Ir.Work.Each(held.Count, k => indexes[k] = new BodyIndex(held[k].B), per: 16);
+            for (int k = 0; k < held.Count; k++) _bodyIndex[held[k].M] = indexes[k];
             foreach (var m in S.Methods.Items)
             {
                 if (S.FlatBody(m) is not { } body) continue;
