@@ -1138,7 +1138,7 @@ public static class Plan
                 // (the naive last uses: a superset of the planned ones' order, enough for the mask; a value that turns
                 // out to live on after the call is kept alive instead of handed over)
                 var live = new HashSet<FNode>(info.LiveOut[b]);
-                if (b.Succs.Distinct().Count() == 1 && b.Succs[0].Phis.Count > 0)
+                if (Ownership.OneSuccessor(b) && b.Succs[0].Phis.Count > 0)
                 {
                     int pi = b.Succs[0].Preds.IndexOf(b);
                     foreach (var phi in b.Succs[0].Phis) { var v = phi.A[pi]; if (IsRef(v)) live.Add(v); else if (info.Bases.TryGetValue(v, out var pb)) live.UnionWith(pb); }
@@ -1532,13 +1532,13 @@ public static class Plan
         {
             sc.Start(b.Code.Count);
             var live = sc.Live;
-            live.UnionWith(_liveOut[b]);
-            if (b.Succs.Distinct().Count() == 1 && b.Succs[0].Phis.Count > 0)
+            live.AddAll(_liveOut[b]);
+            if (Ownership.OneSuccessor(b) && b.Succs[0].Phis.Count > 0)
             {
                 var s = b.Succs[0];
                 int pi = s.Preds.IndexOf(b);
                 var liveOn = sc.LiveOn;
-                liveOn.UnionWith(_liveIn[s]);
+                liveOn.AddAll(_liveIn[s]);
                 foreach (var phi in s.Phis)
                 {
                     var v = phi.A[pi];

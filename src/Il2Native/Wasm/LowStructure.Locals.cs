@@ -56,18 +56,23 @@ internal sealed partial class LowStructure
         foreach (var b in B.Blocks) events[b] = Accesses(b, handlerOf.ContainsKey(b));
 
         // (a function of modest size: the same liveness and interference over bit rows, one per block (DenseInterference))
+        // (each slot's neighbours, read as a set only (Greedy): the sets from the thread's pool, cleared and given back after)
         var inter = new HashSet<int>?[ns];
+        var pool = t_interPool ??= new Stack<HashSet<int>>();
         void Edge(int a, int c)
         {
             if (a == c) return;
-            (inter[a] ??= []).Add(c);
-            (inter[c] ??= []).Add(a);
+            (inter[a] ??= pool.Count > 0 ? pool.Pop() : []).Add(c);
+            (inter[c] ??= pool.Count > 0 ? pool.Pop() : []).Add(a);
         }
         int words = (ns + 63) >> 6;
         if ((long)B.Blocks.Count * words <= 1 << 18) DenseInterference(ns, words, events, handlerOf, Edge);
         else SparseInterference(events, handlerOf, Edge);
         Greedy(ns, inter);
+        foreach (var set in inter)
+            if (set != null && pool.Count < 4096 && set.EnsureCapacity(0) <= 1024) { set.Clear(); pool.Push(set); }
     }
+    [ThreadStatic] static Stack<HashSet<int>>? t_interPool;
 
     /// <summary>The liveness and interference of the slots, over sets per block.</summary>
     void SparseInterference(Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge)

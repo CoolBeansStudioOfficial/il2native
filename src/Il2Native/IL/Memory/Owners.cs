@@ -1227,13 +1227,17 @@ internal sealed class BodyFlow
     // (the body's writes: slots, until past Writes' cap of 64 they fall to their keys, each a wild-container entry)
     readonly HashSet<SlotRef> _writes;
     HashSet<int>? _writeKeys;
+    /// <summary>The replaced flow's key set, cleared, for _writeKeys when the writes pass the cap (a cleared set adds in insertion
+    /// order, as a new one).</summary>
+    HashSet<int>? _spareKeys;
+    HashSet<int> TakeKeySet() { var k = _spareKeys ?? []; _spareKeys = null; return k; }
 
     void AddWrite(AccessPath container, int key)
     {
         if (_writeKeys != null) { _writeKeys.Add(key); return; }
         if (_writes.Add(new SlotRef(container, key)) && _writes.Count > 64)
         {
-            _writeKeys = [];
+            _writeKeys = TakeKeySet();
             foreach (var w in _writes) _writeKeys.Add(w.Key);
             _writes.Clear();
         }
@@ -1268,6 +1272,8 @@ internal sealed class BodyFlow
             // (and its lists and tables, cleared: their capacity kept, R4.3)
             _writes = recycle._writes; Stores = recycle.Stores; Passes = recycle.Passes; DoubleStores = recycle.DoubleStores; Copies = recycle.Copies; _events = recycle._events;
             _writes.Clear(); Stores.Clear(); Passes.Clear(); DoubleStores.Clear(); Copies.Clear(); _events.Clear();
+            _spareKeys = recycle._writeKeys ?? recycle._spareKeys; _spareKeys?.Clear();
+            recycle._writeKeys = null; recycle._spareKeys = null;
         }
         else
         {
@@ -1838,7 +1844,7 @@ internal sealed class BodyFlow
         if (mo._finish != null || mo.WildKeys is not { } wk || _writeKeys == null && wk.Length <= 64) return false;
         if (_writeKeys == null)
         {
-            _writeKeys = [];
+            _writeKeys = TakeKeySet();
             foreach (var w in _writes) _writeKeys.Add(w.Key);
             _writes.Clear();
         }

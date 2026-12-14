@@ -189,10 +189,19 @@ sealed partial class FunctionLowering
             if (v.Kind == VK.Ref && Holds(v) && !_frameObj.ContainsKey(v) && v.Op is not (Opc.Const or Opc.LdNull or Opc.LdStr)) cand.Add(v);
         if (cand.Count == 0) return;
         var thrown = new HashSet<FNode>();
-        var heldIn = new Dictionary<FBlock, HashSet<FNode>>(_body.Blocks.Count);
-        foreach (var b in _body.Blocks) heldIn[b] = new HashSet<FNode>();
+        // (a block's set made when something first flows into it: one nothing reaches is read as empty)
+        var heldIn = new Dictionary<FBlock, HashSet<FNode>?>(_body.Blocks.Count);
+        foreach (var b in _body.Blocks) heldIn[b] = null;
         var ends = Ownership.FinallyEnds(_body);
-        var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b));
+        var exc = new Dictionary<FBlock, List<FBlock>>(_body.Blocks.Count);
+        foreach (var b in _body.Blocks) exc[b] = Ownership.ExceptionSuccs(b);
+        bool Into(FBlock t, HashSet<FNode> from)
+        {
+            if (from.Count == 0) return false;
+            var into = heldIn[t];
+            if (into == null) heldIn[t] = into = new HashSet<FNode>();
+            return Union(into, from);
+        }
         // (a block's working sets, refilled per block: only their members are read, and what flows on is copied into the
         // successors' sets)
         var hcur = new HashSet<FNode>(); var hever = new HashSet<FNode>(); var hedge = new HashSet<FNode>();
@@ -201,9 +210,9 @@ sealed partial class FunctionLowering
             changed = false;
             foreach (var b in _body.Blocks)
             {
-                hcur.Clear(); hcur.UnionWith(heldIn[b]);
+                hcur.Clear(); if (heldIn[b] is { } hin) hcur.AddAll(hin);
                 foreach (var phi in b.Phis) if (cand.Contains(phi)) hcur.Add(phi);
-                hever.Clear(); hever.UnionWith(hcur);
+                hever.Clear(); hever.AddAll(hcur);
                 foreach (var n in b.Code)
                 {
                     bool call = n.Op is Opc.Call or Opc.NewObj or Opc.CallI;
@@ -221,18 +230,22 @@ sealed partial class FunctionLowering
                     for (int i = 0; i < n.A.Count && i < 32; i++) if ((n.Moves & (1u << i)) != 0) hcur.Remove(n.A[i]);
                     if (cand.Contains(n)) { hcur.Add(n); hever.Add(n); }
                 }
-                foreach (var h in exc[b]) changed |= Union(heldIn[h], hever);
-                foreach (var t in ends.GetValueOrDefault(b) ?? []) changed |= Union(heldIn[t], hcur);
-                foreach (var s in b.Succs.Distinct())
+                foreach (var h in exc[b]) changed |= Into(h, hever);
+                if (ends.TryGetValue(b, out var bends)) foreach (var t in bends) changed |= Into(t, hcur);
+                var succs = b.Succs;
+                for (int si = 0; si < succs.Count; si++)
                 {
+                    var s = succs[si];
+                    // (each successor once, in its first place: Distinct's order)
+                    if (succs.IndexOf(s) != si) continue;
                     int pi = s.Preds.IndexOf(b);
                     var o = hcur;
                     if (pi >= 0 && s.Phis.Count > 0)
                     {
-                        o = hedge; o.Clear(); o.UnionWith(hcur);
+                        o = hedge; o.Clear(); o.AddAll(hcur);
                         foreach (var phi in s.Phis) if (_own.PhiMoves.Contains((phi, pi))) o.Remove(phi.A[pi]);
                     }
-                    changed |= Union(heldIn[s], o);
+                    changed |= Into(s, o);
                 }
             }
         }
@@ -245,13 +258,15 @@ sealed partial class FunctionLowering
             var mustIn = new Dictionary<FBlock, HashSet<FNode>?>();
             foreach (var b in _body.Blocks) mustIn[b] = b.Preds.Count == 0 ? [] : null;
             var notSure = new HashSet<FNode>();
+            // (a block's working sets, refilled per block: what flows on is copied into or met with the successors' sets)
+            var cur = new HashSet<FNode>(); var edgeSet = new HashSet<FNode>();
             for (bool changed = true; changed;)
             {
                 changed = false;
                 foreach (var b in _body.Blocks)
                 {
                     if (mustIn[b] is not { } start) continue;
-                    var cur = new HashSet<FNode>(start);
+                    cur.Clear(); cur.AddAll(start);
                     foreach (var phi in b.Phis) if (cand.Contains(phi)) cur.Add(phi);
                     foreach (var n in b.Code)
                     {
@@ -264,13 +279,17 @@ sealed partial class FunctionLowering
                         for (int i = 0; i < n.A.Count; i++) if ((i < 32 && (n.Moves & (1u << i)) != 0) || call && ArgMoves(n, i)) cur.Remove(n.A[i]);
                         if (cand.Contains(n)) cur.Add(n);
                     }
-                    foreach (var t in (ends.GetValueOrDefault(b) ?? []).Concat(b.Succs.Distinct()))
+                    // (the finally's leave targets, then each successor once in its first place: the order of ends.Concat(Succs.Distinct()))
+                    if (ends.TryGetValue(b, out var bends)) foreach (var t in bends) Flow(b, t);
+                    var succs = b.Succs;
+                    for (int si = 0; si < succs.Count; si++) if (succs.IndexOf(succs[si]) == si) Flow(b, succs[si]);
+                    void Flow(FBlock b, FBlock t)
                     {
                         var o = cur;
                         int pi = t.Preds.IndexOf(b);
                         if (pi >= 0 && t.Phis.Count > 0 && b.Succs.Contains(t))
                         {
-                            o = new HashSet<FNode>(cur);
+                            o = edgeSet; o.Clear(); o.AddAll(cur);
                             foreach (var phi in t.Phis) if (_own.PhiMoves.Contains((phi, pi))) o.Remove(phi.A[pi]);
                         }
                         if (mustIn[t] is not { } old) { mustIn[t] = new HashSet<FNode>(o); changed = true; }

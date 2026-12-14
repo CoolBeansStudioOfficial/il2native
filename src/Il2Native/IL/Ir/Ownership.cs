@@ -245,6 +245,16 @@ public static class Ownership
         }
     }
 
+    /// <summary>b.Succs.Distinct().Count() == 1: one successor, perhaps on several edges.</summary>
+    internal static bool OneSuccessor(FBlock b)
+    {
+        var s = b.Succs;
+        if (s.Count == 0) return false;
+        var f = s[0];
+        for (int i = 1; i < s.Count; i++) if (s[i] != f) return false;
+        return true;
+    }
+
     /// <summary>The handler entries an exception in this block can reach (every handler of every enclosing try).</summary>
     public static List<FBlock> ExceptionSuccs(FBlock b)
     {
@@ -295,7 +305,7 @@ public static class Ownership
     {
         var live = new HashSet<FNode>(info.LiveOut[b]);
         // the phi copies at the block's end (one successor, SplitEdges): a count moves unless the value lives on
-        if (b.Succs.Distinct().Count() == 1 && b.Succs[0].Phis.Count > 0)
+        if (OneSuccessor(b) && b.Succs[0].Phis.Count > 0)
         {
             var s = b.Succs[0];
             int pi = s.Preds.IndexOf(b);

@@ -142,11 +142,34 @@ public static class Graph
         UseCounts(int[] count, Node?[] node) { _count = count; _node = node; }
         UseCounts(Dictionary<Node, int> dict) => _dict = dict;
 
-        public static UseCounts Of(Body body)
+        public static UseCounts Of(Body body) => Of(body, new int[body.ValueCount], new Node?[body.ValueCount]);
+
+        /// <summary>The thread's arrays for counts read and dropped before the thread counts again (RemoveDead), all null and zero
+        /// between uses (Release).</summary>
+        [ThreadStatic] static int[]? t_count;
+        [ThreadStatic] static Node?[]? t_node;
+        internal static UseCounts Scratch(Body body)
         {
             int n = body.ValueCount;
-            var count = new int[n];
-            var node = new Node?[n];
+            if (t_node == null || t_node.Length < n) { t_count = new int[Math.Max(n, 1024)]; t_node = new Node?[Math.Max(n, 1024)]; }
+            var (count, node) = (t_count!, t_node);
+            // (taken while in use: a nested count makes its own)
+            t_count = null; t_node = null;
+            return Of(body, count, node);
+        }
+
+        /// <summary>Scratch's arrays cleared and given back to the thread.</summary>
+        internal void Release(Body body)
+        {
+            if (_node == null) return;
+            int n = Math.Min(body.ValueCount, _node.Length);
+            Array.Clear(_node, 0, n); Array.Clear(_count!, 0, n);
+            if (t_node == null || t_node.Length < _node.Length) { t_node = _node; t_count = _count; }
+        }
+
+        static UseCounts Of(Body body, int[] count, Node?[] node)
+        {
+            int n = body.ValueCount;
             foreach (var b in body.Blocks)
             {
                 foreach (var x in b.Phis) if (!Count(x)) return ByDictionary(body);
@@ -221,28 +244,40 @@ public static class Graph
 
     /// <summary>The pure nodes no one uses taken out, and the stores of variables nothing loads, until none is left.
     /// Returns whether anything changed.</summary>
+    [ThreadStatic] static HashSet<long>? t_loaded;
     public static bool RemoveDead(Body body)
     {
         bool any = false;
+        var loaded = t_loaded ??= new HashSet<long>();
         for (bool again = true; again;)
         {
             again = false;
-            var uses = Uses(body);
-            var loaded = new HashSet<long>();
-            foreach (var n in body.Nodes()) if (n.Op == Opc.VarLd) loaded.Add(n.I);
+            // (the counts in the thread's arrays, cleared after: nothing keeps them past this round)
+            var uses = UseCounts.Scratch(body);
+            loaded.Clear();
             foreach (var b in body.Blocks)
             {
-                int w = 0;
-                for (int i = 0; i < b.Code.Count; i++)
-                {
-                    var n = b.Code[i];
-                    bool dead = !n.IsTerminator && (IsPure(n) && n.Op != Opc.Phi && !uses.ContainsKey(n) || n.Op == Opc.VarSt && !loaded.Contains(n.I));
-                    if (dead) { again = any = true; continue; }
-                    b.Code[w++] = n;
-                }
-                b.Code.RemoveRange(w, b.Code.Count - w);
+                foreach (var n in b.Phis) if (n.Op == Opc.VarLd) loaded.Add(n.I);
+                foreach (var n in b.Code) if (n.Op == Opc.VarLd) loaded.Add(n.I);
             }
+            try
+            {
+                foreach (var b in body.Blocks)
+                {
+                    int w = 0;
+                    for (int i = 0; i < b.Code.Count; i++)
+                    {
+                        var n = b.Code[i];
+                        bool dead = !n.IsTerminator && (IsPure(n) && n.Op != Opc.Phi && !uses.ContainsKey(n) || n.Op == Opc.VarSt && !loaded.Contains(n.I));
+                        if (dead) { again = any = true; continue; }
+                        b.Code[w++] = n;
+                    }
+                    b.Code.RemoveRange(w, b.Code.Count - w);
+                }
+            }
+            finally { uses.Release(body); }
         }
+        loaded.Clear();
         return any;
     }
 

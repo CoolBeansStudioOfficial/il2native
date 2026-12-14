@@ -39,7 +39,6 @@ public static class NullChecks
     {
         public HashSet<int> Vars = [];
         public HashSet<Node> Values = [];
-        public Facts Copy() => new() { Vars = [.. Vars], Values = [.. Values] };
         public void Meet(Facts o) { Vars.IntersectWith(o.Vars); Values.IntersectWith(o.Values); }
         public bool Same(Facts o) => Vars.SetEquals(o.Vars) && Values.SetEquals(o.Values);
     }
@@ -67,21 +66,21 @@ public static class NullChecks
         var entryRead = new Dictionary<Block, Dictionary<int, Node>>();
         foreach (var b in body.Blocks)
         {
-            var holds = new Dictionary<int, Node>();
-            var first = new Dictionary<int, Node>();
+            // (a block that reads and stores no variable shares one empty table, never written)
+            Dictionary<int, Node>? holds = null, first = null;
             foreach (var n in b.Code)
             {
                 if (n.Op == Opc.VarLd)
                 {
                     int x = (int)n.I;
-                    if (holds.TryGetValue(x, out var h)) canon[n] = h;
-                    else { holds[x] = n; first[x] = n; }
+                    if (holds != null && holds.TryGetValue(x, out var h)) canon[n] = h;
+                    else { (holds ??= new())[x] = n; (first ??= new())[x] = n; }
                 }
-                else if (n.Op == Opc.VarSt) holds[(int)n.I] = Canon(n.A[0]);
+                else if (n.Op == Opc.VarSt) (holds ??= new())[(int)n.I] = Canon(n.A[0]);
                 else if (IsCheck(n)) canon[n] = Canon(n.A[0]);
             }
-            holdsAtEnd[b] = holds;
-            entryRead[b] = first;
+            holdsAtEnd[b] = holds ?? s_none;
+            entryRead[b] = first ?? s_none;
         }
 
         var order = ReversePostOrder(body);
@@ -92,22 +91,33 @@ public static class NullChecks
         var dead = new HashSet<Block>();
 
         var edge = new Facts();
+        // (the facts no block holds any more, cleared, made again into another's: a block's facts are new each time it is visited,
+        // and kept only when they changed)
+        // (the thread's, for every function it runs: cleared when given back, so nothing of one function is seen by the next)
+        var pool = t_pool ??= new Stack<Facts>();
+        Facts Rent() => pool.Count > 0 ? pool.Pop() : new Facts();
+        void Return(Facts f) { f.Vars.Clear(); f.Values.Clear(); if (pool.Count < 1024) pool.Push(f); }
+        var spareVars = new HashSet<int>();
+        var dropVars = new List<int>(); var dropValues = new List<Node>();
         Facts In(Block b)
         {
-            if (b == body.Blocks[0] || b.Preds.Count == 0 || b.Region.IsHandler && b.Region.Entry == b) return new Facts();
+            if (b == body.Blocks[0] || b.Preds.Count == 0 || b.Region.IsHandler && b.Region.Entry == b) return Rent();
             Facts? r = null;
             foreach (var p in b.Preds)
             {
                 if (!outs.TryGetValue(p, out var po) || po == null || dead.Contains(p)) continue;
-                if (r == null) { r = po.Copy(); EdgeFact(p, b, r); continue; }
+                if (r == null) { r = Rent(); r.Vars.AddAll(po.Vars); r.Values.AddAll(po.Values); EdgeFact(p, b, r); continue; }
                 // (met in place: what the edge adds to p's facts, in a scratch of its own, and r kept where p's facts or the edge's
                 // have it; no copy of p's facts per edge)
                 edge.Vars.Clear(); edge.Values.Clear();
                 EdgeFact(p, b, edge);
-                r.Vars.RemoveWhere(x => !po.Vars.Contains(x) && !edge.Vars.Contains(x));
-                r.Values.RemoveWhere(x => !po.Values.Contains(x) && !edge.Values.Contains(x));
+                // (r.Vars.RemoveWhere / r.Values.RemoveWhere of what neither has, written out: no closure per edge)
+                dropVars.Clear(); foreach (int x in r.Vars) if (!po.Vars.Contains(x) && !edge.Vars.Contains(x)) dropVars.Add(x);
+                foreach (int x in dropVars) r.Vars.Remove(x);
+                dropValues.Clear(); foreach (var x in r.Values) if (!po.Values.Contains(x) && !edge.Values.Contains(x)) dropValues.Add(x);
+                foreach (var x in dropValues) r.Values.Remove(x);
             }
-            return r ?? new Facts();
+            return r ?? Rent();
         }
 
         // what the branch at the end of p says on the edge to s: the value it tested is not null there
@@ -160,13 +170,17 @@ public static class NullChecks
                 written(known.Contains(v) || v is { Op: Opc.Const, X: null } && v.I != 0);
             }
             // a variable is known at the end when the value it holds is; one the block does not touch keeps its fact
-            var vars = new HashSet<int>();
+            // (the facts at the start become the facts at the end: their variables replaced by the spare set, which their old set becomes)
+            var vars = spareVars;
+            vars.Clear();
             var holds = holdsAtEnd[b];
             foreach (int x in facts.Vars) if (!holds.ContainsKey(x)) vars.Add(x);
             foreach (var (x, v) in holds) if (known.Contains(v)) vars.Add(x);
             // (a variable's read stands for the variable in its own block only: after it, the variable's fact does)
-            known.RemoveWhere(n => n.Op == Opc.VarLd);
-            return new Facts { Vars = vars, Values = known };
+            known.RemoveWhere(s_isVarLd);
+            spareVars = facts.Vars;
+            facts.Vars = vars;
+            return facts;
         }
 
         for (bool changed = true; changed;)
@@ -176,7 +190,8 @@ public static class NullChecks
             {
                 var o = Transfer(b, In(b), null, null, out bool noReturn);
                 if (noReturn) { if (dead.Add(b)) changed = true; }
-                if (!outs.TryGetValue(b, out var old) || old == null || !old.Same(o)) { outs[b] = o; changed = true; }
+                if (!outs.TryGetValue(b, out var old) || old == null || !old.Same(o)) { outs[b] = o; if (old != null) Return(old); changed = true; }
+                else Return(o);
             }
         }
 
@@ -185,8 +200,10 @@ public static class NullChecks
         foreach (var b in order)
         {
             // (a check written out of a value known here: the branch goes)
-            Transfer(b, In(b), (n, k) => { if (k) remove[n] = n.A[0]; }, k => { if (k) folds.Add(b); }, out _);
+            Return(Transfer(b, In(b), (n, k) => { if (k) remove[n] = n.A[0]; }, k => { if (k) folds.Add(b); }, out _));
         }
+        foreach (var (_, fo) in outs) if (fo != null) Return(fo);
+        outs.Clear();
         if (remove.Count == 0 && folds.Count == 0) return false;
         foreach (var b in body.Blocks) b.Code.RemoveAll(remove.ContainsKey);
         Graph.ReplaceUses(body, remove);
@@ -199,6 +216,10 @@ public static class NullChecks
         Graph.RemoveDead(body);
         return true;
     }
+
+    static readonly Dictionary<int, Node> s_none = new();
+    [ThreadStatic] static Stack<Facts>? t_pool;
+    static readonly Predicate<Node> s_isVarLd = n => n.Op == Opc.VarLd;
 
     static bool Zero(Node n) => n is { Op: Opc.Const, X: null, I: 0 };
 

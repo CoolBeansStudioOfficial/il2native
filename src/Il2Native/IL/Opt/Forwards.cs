@@ -204,6 +204,86 @@ public static class BodyKey
     }
 
     [ThreadStatic] static Dictionary<Node, int>? t_places;
+    [ThreadStatic] static NodePlaces? t_nodePlaces;
+    [ThreadStatic] static Dictionary<Block, int>? t_blockPlaces;
+    [ThreadStatic] static Dictionary<Region, int>? t_regionPlaces;
+
+    /// <summary>The thread's node places for a key (a node's place: how many distinct nodes were placed before it), by the nodes'
+    /// ids in arrays, the table RentPlaces gives when two placed nodes share an id or one is past the body's ids: the same places
+    /// either way. Cleared at each rent: nothing of one key is seen by the next.</summary>
+    public sealed class NodePlaces
+    {
+        Node?[] _who = new Node?[256];
+        int[] _place = new int[256];
+        int[] _used = new int[256];
+        int _n, _limit;
+        Dictionary<Node, int>? _dict;
+        public int Count => _dict?.Count ?? _n;
+
+        internal void Reset(int ids)
+        {
+            for (int i = 0; i < _n; i++) _who[_used[i]] = null;
+            _n = 0; _dict = null;
+            _limit = ids;
+            if (_who.Length < ids) { _who = new Node?[ids]; _place = new int[ids]; }
+            if (_used.Length < ids) _used = new int[ids];
+        }
+
+        /// <summary>table[n] = Count.</summary>
+        public void Place(Node n)
+        {
+            if (_dict != null) { _dict[n] = _dict.Count; return; }
+            int id = n.Id;
+            if ((uint)id < (uint)_limit)
+            {
+                var w = _who[id];
+                if (w == null)
+                {
+                    _who[id] = n; _place[id] = _n;
+                    if (_n == _used.Length) Array.Resize(ref _used, _n * 2);
+                    _used[_n++] = id;
+                    return;
+                }
+                if (w == n) { _place[id] = _n; return; }
+            }
+            // (two nodes share an id, or the id is past the body's: the table, made from what is placed so far)
+            var d = RentPlaces(_n + 16);
+            // (in placing order: the table's own order is never read, only its places)
+            for (int i = 0; i < _n; i++) d[_who[_used[i]]!] = _place[_used[i]];
+            _dict = d;
+            d[n] = d.Count;
+        }
+
+        public int Get(Node n, int none)
+        {
+            if (_dict != null) return _dict.TryGetValue(n, out int k) ? k : none;
+            int id = n.Id;
+            return (uint)id < (uint)_limit && _who[id] == n ? _place[id] : none;
+        }
+    }
+
+    public static NodePlaces RentNodePlaces(int ids)
+    {
+        var p = t_nodePlaces ??= new NodePlaces();
+        p.Reset(ids);
+        return p;
+    }
+
+    /// <summary>The thread's block and region numbering tables, cleared (made again when far larger than this body needs).</summary>
+    public static Dictionary<Block, int> RentBlockPlaces(int n)
+    {
+        var d = t_blockPlaces;
+        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_blockPlaces = new Dictionary<Block, int>(n);
+        d.Clear();
+        return d;
+    }
+    public static Dictionary<Region, int> RentRegionPlaces(int n)
+    {
+        var d = t_regionPlaces;
+        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_regionPlaces = new Dictionary<Region, int>(n);
+        d.Clear();
+        return d;
+    }
 
     /// <summary>A key's table of node places, one per thread and cleared for each key (as Roslyn pools its builders): a new
     /// table per body per round was most of the merge's and the sharing's garbage (f449: 2.7 GB). A table grown far past
@@ -249,9 +329,9 @@ public static class BodyKey
         o(-2); foreach (var r in f.Sig.Results) o((long)r);
         o(-3); foreach (var v in body.Vars) o((long)v.Kind);
         if (framed) { o(-4); o(symbols.Name(f.FrameName!)); }
-        var ri = new Dictionary<Region, int>();
+        var ri = RentRegionPlaces(body.Regions.Count);
         foreach (var r in body.Regions) ri[r] = ri.Count;
-        var bi = new Dictionary<Block, int>();
+        var bi = RentBlockPlaces(body.Blocks.Count);
         foreach (var b in body.Blocks) bi[b] = bi.Count;
         o(-5);
         foreach (var r in body.Regions)
@@ -260,9 +340,9 @@ public static class BodyKey
             o(r.Tag == null ? -1 : symbols.Of(r.Tag)); o(r.CatchRef ? 1 : 0);
             o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        var ni = RentPlaces(body.Args.Length + body.Blocks.Sum(b => b.Phis.Count + b.Code.Count));
-        foreach (var a in body.Args) ni[a] = ni.Count;
-        foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni[n] = ni.Count; foreach (var n in b.Code) ni[n] = ni.Count; }
+        var ni = RentNodePlaces(body.ValueCount);
+        foreach (var a in body.Args) ni.Place(a);
+        foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         foreach (var b in body.Blocks)
         {
             o(-6); o(ri[b.Region]);
@@ -280,7 +360,7 @@ public static class BodyKey
             o(n.X == null ? 0 : symbols.Of(n.X));
             if (n.Scope != 0) { o(-9); o(n.Scope); }
             if (framed && n.Pos >= 0) { o(-10); o(n.Pos); }
-            foreach (var a in n.A) o(ni.TryGetValue(a, out int k) ? k : -11);
+            foreach (var a in n.A) o(ni.Get(a, -11));
         }
     }
 }

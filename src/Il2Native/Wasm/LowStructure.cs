@@ -283,6 +283,14 @@ internal sealed partial class LowStructure
 
     void CountUses()
     {
+        // (sized once: at most one entry per operand)
+        int operands = 0;
+        foreach (var b in B.Blocks)
+        {
+            foreach (var n in b.Phis) operands += n.A.Length;
+            foreach (var n in b.Code) operands += n.A.Length;
+        }
+        _uses.EnsureCapacity(operands); _user.EnsureCapacity(operands);
         foreach (var b in B.Blocks)
         {
             foreach (var n in b.Phis) foreach (var a in n.A) { _uses[a] = _uses.GetValueOrDefault(a) + 1; _user[a] = n; }
@@ -358,8 +366,7 @@ internal sealed partial class LowStructure
     {
         // (each node's index in its block, for every block at once (a block reads only its own nodes'); the per-block and per-node
         // lists made once for the function, cleared where they were made new)
-        var pos = new Dictionary<Node, int>();
-        foreach (var b in B.Blocks) for (int i = 0; i < b.Code.Count; i++) pos[b.Code[i]] = i;
+        var pos = new CodePositions(B);
         var pending = new List<(Node node, Node start)>();
         var demoted = new HashSet<Node>();
         var matched = new List<int>();
@@ -406,7 +413,15 @@ internal sealed partial class LowStructure
                     {
                         // (what it found on the stack goes to locals; then every operand is pushed just before it)
                         foreach (var j in matched) demoted.Add(a[j]);
-                        pending.RemoveAll(e => matched.Any(j => a[j] == e.node));
+                        // (pending.RemoveAll of the matched operands, written out: no closure per node)
+                        int w = 0;
+                        for (int r = 0; r < pending.Count; r++)
+                        {
+                            bool hit = false;
+                            foreach (var j in matched) if (a[j] == pending[r].node) { hit = true; break; }
+                            if (!hit) pending[w++] = pending[r];
+                        }
+                        pending.RemoveRange(w, pending.Count - w);
                         continue;
                     }
                     pending.RemoveRange(pending.Count - matched.Count, matched.Count);
@@ -439,11 +454,53 @@ internal sealed partial class LowStructure
 
     /// <summary>Whether a value can be pushed just before the code of a node: a constant, a parameter, a phi or a caught
     /// value (set before the block), or a value in a local set before it.</summary>
-    bool Gettable(Node x, Block b, Dictionary<Node, int> pos, Node at)
+    bool Gettable(Node x, Block b, CodePositions pos, Node at)
     {
         if (Remat(x) || x.Op is Opc.Arg or Opc.Phi or Opc.CatchVal) return true;
         if (x.Block != b) return true;
         return pos[x] < pos[at];
+    }
+
+    /// <summary>Each code node's index in its block: by the nodes' ids in the thread's arrays (cleared after each function's use is
+    /// over: the next rent clears what the last one set), a table when two code nodes share an id or one is past the body's; a node
+    /// in neither throws, as the table's lookup did.</summary>
+    sealed class CodePositions
+    {
+        [ThreadStatic] static Node?[]? t_who;
+        [ThreadStatic] static int[]? t_at;
+        [ThreadStatic] static int t_used;
+        readonly Node?[]? _who;
+        readonly int[]? _at;
+        readonly Dictionary<Node, int>? _dict;
+        public CodePositions(Body body)
+        {
+            int ids = body.ValueCount;
+            var who = t_who; var at = t_at;
+            if (who != null) Array.Clear(who, 0, Math.Min(t_used, who.Length));
+            if (who == null || who.Length < ids) { t_who = who = new Node?[Math.Max(ids, 256)]; t_at = at = new int[who.Length]; }
+            t_used = ids;
+            foreach (var b in body.Blocks)
+                for (int i = 0; i < b.Code.Count; i++)
+                {
+                    var n = b.Code[i];
+                    if ((uint)n.Id < (uint)ids && who[n.Id] == null) { who[n.Id] = n; at![n.Id] = i; continue; }
+                    if ((uint)n.Id < (uint)ids && who[n.Id] == n) { at![n.Id] = i; continue; }
+                    // (a shared or out-of-range id: the table for the whole body)
+                    _dict = new Dictionary<Node, int>();
+                    foreach (var b2 in body.Blocks) for (int k = 0; k < b2.Code.Count; k++) _dict[b2.Code[k]] = k;
+                    return;
+                }
+            _who = who; _at = at;
+        }
+        public int this[Node n]
+        {
+            get
+            {
+                if (_dict != null) return _dict[n];
+                if ((uint)n.Id < (uint)_who!.Length && _who[n.Id] == n) return _at![n.Id];
+                throw new KeyNotFoundException($"The given key '{n}' was not present in the dictionary.");
+            }
+        }
     }
 
     // ------------------------------------------------------------------ instructions

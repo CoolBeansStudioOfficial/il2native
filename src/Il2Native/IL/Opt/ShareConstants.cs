@@ -172,9 +172,9 @@ public static class ShareConstants
         if (f.Exports.Count > 0) { o(-5); o(f.Order); }
         bool fam = f.Family != null;
         if (fam) { o(-6); o(symbols.Name(f.Family!)); }
-        var ri = new Dictionary<Region, int>();
+        var ri = BodyKey.RentRegionPlaces(body.Regions.Count);
         foreach (var r in body.Regions) ri[r] = ri.Count;
-        var bi = new Dictionary<Block, int>();
+        var bi = BodyKey.RentBlockPlaces(body.Blocks.Count);
         foreach (var b in body.Blocks) bi[b] = bi.Count;
         o(-7);
         foreach (var r in body.Regions)
@@ -184,8 +184,8 @@ public static class ShareConstants
             o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
         var order = Order(f);
-        var ni = BodyKey.RentPlaces(order.Count);
-        foreach (var n in order) ni[n] = ni.Count;
+        var ni = BodyKey.RentNodePlaces(body.ValueCount);
+        foreach (var n in order) ni.Place(n);
         foreach (var b in body.Blocks)
         {
             o(-8); o(ri[b.Region]);
@@ -199,7 +199,7 @@ public static class ShareConstants
         void Node(Node n)
         {
             o(-10); o((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
-            foreach (var a in n.A) o(ni.TryGetValue(a, out int k) ? k : -11);
+            foreach (var a in n.A) o(ni.Get(a, -11));
             if (n.Scope != 0) { o(-12); o(n.Scope); }
             if (n.Probes != 0) { o(-13); o(n.Probes); }
             if (framed && n.Pos >= 0 && (posShown == null || posShown(n.Pos))) { o(-14); o(n.Pos); }
