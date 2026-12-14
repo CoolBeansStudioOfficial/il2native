@@ -889,12 +889,40 @@ public sealed partial class ProgramSolution
     {
         // (a lowering job asks too (the plan's out keeps): in a job the entry is the job's own, JobLayer)
         if (_targets.TryGet(slot, out var r)) return r;
+        return _targets.Put(slot, SlotTargets(slot));
+    }
+
+    /// <summary>Targets(slot) made (reads only: the cones, the dispatch, both safe on several threads).</summary>
+    MethodDesc[] SlotTargets(MethodDesc slot)
+    {
         var set = new HashSet<MethodDesc>();
         // (only the constructed types the slot's owner admits can implement it: its cone)
         foreach (int i in ConeOf(slot.OwningType)) set.UnionWith(CanonDispatch.Impls(_host, _all![i], slot));
-        r = set.OrderBy(m => StableKey.Of(m), StringComparer.Ordinal).ToArray();
-        return _targets.Put(slot, r);
+        return set.OrderBy(m => StableKey.Of(m), StringComparer.Ordinal).ToArray();
     }
+
+    /// <summary>The calls' slots and receivers' targets made on every core before a serial walk asks them (the type sets' setup):
+    /// Targets(slot, receiver)'s memo is concurrent; Targets(slot)'s is not, so those are made into an array on every core and kept
+    /// in the list's order after. The same answers the walk would make one by one.</summary>
+    internal void WarmTargets(IReadOnlyList<(MethodDesc Slot, TypeDesc? Receiver)> calls)
+    {
+        var slots = new List<MethodDesc>();
+        var seen = new HashSet<MethodDesc>();
+        var narrowed = new List<(MethodDesc, TypeDesc)>();
+        foreach (var (slot, recv) in calls)
+        {
+            if (WholeSlot(slot, recv)) { if (!_targets.ContainsKey(slot) && seen.Add(slot)) slots.Add(slot); }
+            else narrowed.Add((slot, recv!));
+        }
+        var made = new MethodDesc[slots.Count][];
+        Il2Native.IL.Ir.Work.Each(slots.Count, k => made[k] = SlotTargets(slots[k]), per: 8);
+        for (int k = 0; k < slots.Count; k++) _targets.TryAdd(slots[k], made[k]);
+        Il2Native.IL.Ir.Work.Each(narrowed.Count, k => Targets(narrowed[k].Item1, narrowed[k].Item2), per: 8);
+    }
+
+    /// <summary>A receiver's static type that says nothing more than the slot's owner: Targets(slot, receiver) is Targets(slot).</summary>
+    static bool WholeSlot(MethodDesc slot, TypeDesc? receiver) => receiver == null || receiver.IsObject || receiver == slot.OwningType || receiver.IsGenericParameter
+        || receiver.IsValueType || receiver.IsPointer || receiver.IsByRef || receiver.IsCanonicalSubtype(CanonicalFormKind.Any);
 
     readonly System.Collections.Concurrent.ConcurrentDictionary<(MethodDesc, TypeDesc), MethodDesc[]> _targetsByReceiver = new();
 
@@ -902,7 +930,7 @@ public sealed partial class ProgramSolution
     /// receiver's static type admits (all the slot's targets when the receiver's type says nothing more).</summary>
     public IReadOnlyList<MethodDesc> Targets(MethodDesc slot, TypeDesc? receiver)
     {
-        if (receiver == null || receiver.IsObject || receiver == slot.OwningType || receiver.IsGenericParameter || receiver.IsValueType || receiver.IsPointer || receiver.IsByRef || receiver.IsCanonicalSubtype(CanonicalFormKind.Any)) return Targets(slot);
+        if (WholeSlot(slot, receiver)) return Targets(slot);
         if (_targetsByReceiver.TryGetValue((slot, receiver), out var r)) return r;
         var set = new HashSet<MethodDesc>();
         foreach (int i in ConeOf(receiver)) set.UnionWith(CanonDispatch.Impls(_host, _all![i], slot));
