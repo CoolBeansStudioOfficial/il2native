@@ -90,7 +90,6 @@ public sealed class Engine
     readonly Dictionary<DepNode, int> _ids = new();
     readonly List<DepNode> _nodes = [];
     readonly Dictionary<DepNode, List<(DepNode Target, int From, string Reason)>> _pending = new();
-    readonly List<(int From, DepNode Condition, DepNode Target, string Reason)> _conditionals = [];
 
     // the facts: cells, who read each (plainly, or by a coarse question with the answer it got)
     readonly Dictionary<Cell, Val> _values = new();
@@ -136,7 +135,8 @@ public sealed class Engine
     /// <summary>A batch smaller than this is processed on the engine's thread (waking the workers costs more).</summary>
     const int s_parallelFrom = 32;
     // (the merge's scratch, cleared and not made again: a node's read cells, deduplicated)
-    readonly HashSet<Cell> _seenScratch = new();
+    // (a worker's scratch set for a processing's distinct cells, Buffered)
+    [ThreadStatic] static HashSet<Cell>? t_seen;
 
     sealed record Asked(Func<IReadOnlyCollection<object>, object?> Question, object? Answer);
 
@@ -286,6 +286,14 @@ public sealed class Engine
         long t0 = PL.Start();
         foreach (var s in _sources)
             if (s.Handles(n)) s.Dependencies(n, ctx, ctx);
+        // (what the merge keeps of the reads, made here on the processing's worker: the reads as an array and their distinct cells in
+        // read order; each a function of the context alone)
+        ctx.ReadArray = ctx.Reads.ToArray();
+        var seen = t_seen ??= new HashSet<Cell>();
+        seen.Clear();
+        var cells = new List<Cell>(ctx.Reads.Count);
+        foreach (var r in ctx.Reads) if (seen.Add(r.Cell)) cells.Add(r.Cell);
+        ctx.Cells = cells;
         PL.End(n is MethodNode ? PL.T.EngineMethod : PL.T.EngineOther, t0);
         return ctx;
     }
@@ -302,14 +310,8 @@ public sealed class Engine
         if (_keyedOf.Remove(id, out var keyedOld))
             foreach (var (c, key) in keyedOld)
                 if (_keyed.TryGetValue(c, out var byKey) && byKey.TryGetValue(key, out var ids)) ids.Remove(id);
-        // (the node's list of the processing before, cleared, and the merge's scratch set: no new collections per node)
-        var cells = old ?? new List<Cell>();
-        cells.Clear();
-        var seen = _seenScratch;
-        seen.Clear();
         foreach (var r in ctx.Reads)
         {
-            if (seen.Add(r.Cell)) cells.Add(r.Cell);
             if (r.Question == null)
             {
                 if (!_readers.TryGetValue(r.Cell, out var rs)) _readers[r.Cell] = rs = [];
@@ -335,9 +337,9 @@ public sealed class Engine
                 l.Add(new Asked(r.Question, r.Answer));
             }
         }
-        _readCells[id] = cells;
+        _readCells[id] = ctx.Cells!;
         if (_depsOf != null && _readsOf.TryGetValue(id, out var before)) _prevReadsOf[id] = before;
-        _readsOf[id] = ctx.Reads.ToArray();
+        _readsOf[id] = ctx.ReadArray!;
     }
 
     void Replay(int id, Ctx ctx)
@@ -360,7 +362,6 @@ public sealed class Engine
                 case OpKind.Conditional:
                     deps?.Add(("if", op.Condition!, op.Target!));
                     last.Add((op.Target!, op.Condition!, op.Reason!));
-                    _conditionals.Add((id, op.Condition!, op.Target!, op.Reason!));
                     if (_ids.ContainsKey(op.Condition!)) Mark(op.Target!, id, op.Reason!);
                     else
                     {
@@ -612,7 +613,6 @@ public sealed class Engine
     internal IReadOnlyCollection<object> SetOf(Cell c) => _setOrder.TryGetValue(c, out var l) ? l : Array.Empty<object>();
     internal bool Marked(DepNode n) => _ids.ContainsKey(n);
     internal IReadOnlyList<DepNode> MarkedNodes => _nodes;
-    internal IReadOnlyList<(int From, DepNode Condition, DepNode Target, string Reason)> Conditionals => _conditionals;
     /// <summary>The nodes the roots reach through each node's last dependencies (a conditional one once its condition is live
     /// too): what the fixed point needs. A node marked earlier that no node depends on any more (an import that, under
     /// weaker facts, folded a call to its callee's constant return) is not in it; its contributions stay in the cells, which
@@ -761,6 +761,9 @@ public sealed class Engine
         readonly int id;
         public readonly List<Read> Reads;
         public readonly List<Op> Ops;
+        /// <summary>The reads as an array, and their distinct cells in read order: made on the processing's worker (Buffered).</summary>
+        public Read[]? ReadArray;
+        public List<Cell>? Cells;
         public int Id => id;
 
         public Ctx(Engine e, int id, System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> pool)

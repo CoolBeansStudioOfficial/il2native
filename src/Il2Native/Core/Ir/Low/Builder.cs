@@ -679,6 +679,15 @@ public sealed class LowBuilder
     public void Finish()
     {
         if (_finished) return;
+        FinishCode();
+        Prune(Body);
+    }
+
+    /// <summary>Finish without the prune: the body closed and checked, its unreachable blocks still in it (Module.FinishBodies prunes
+    /// the bodies after, each alone on the pool). Returns whether it finished the body now.</summary>
+    internal bool FinishCode()
+    {
+        if (_finished) return false;
         if (_frames.Count != 1) throw new InvalidOperationException($"{Fn.Name}: {_frames.Count - 1} constructs left open");
         if (!Top.Dead) Return();
         else if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
@@ -694,7 +703,7 @@ public sealed class LowBuilder
         finally { placed.Clear(); }
         _finished = true;
         Fn.Builder = null;
-        Prune(Body);
+        return true;
     }
 
     /// <summary>The blocks no path from the entry reaches (exceptions included) taken out, with their edges.</summary>
