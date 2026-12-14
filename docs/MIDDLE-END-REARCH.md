@@ -528,6 +528,38 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    the pool by call-graph level with the cap's order made level-local (0.59 s serial), frame slots' recursion run as groups on the
    pool (0.27-0.34 s serial), type sets with variable ids in a fixed order (0.5 s serial), and item 4 above.
    Not done in this slice (time box): items 1-7; any change to plan + lowering or the back end; no byte-changing change was made.
+
+   **Built (ME-R4.10): late generation and the lower parts' records on the pool; the destroy switch's trials hashed whole.**
+   Allowed to change bytes, the slice changed none: each step it landed came out identical to bytes-r41 (156 modules). Measured
+   with a local probe (f449, 16 workers, phase marks; before at 390e6170, after on the three commits):
+   - The dispatch stubs (166 ms -> about 100 ms). DispatchCases is asked for every stub at once (CasesAllHook): the candidates'
+     functions are asked in the order the stub-by-stub hook asked them (FunctionFor's notes alike), the bodies Same would have
+     finished are closed on this thread in the order first met (closing makes nodes: HashSeq) and pruned each alone on the pool,
+     then every stub's classes are made on the pool comparing closed bodies only (SameClosed throws on an open one). The writer then
+     writes the stubs in order as before. What is left is the writer itself: EmitIdSwitch and the stubs' bodies make functions on
+     demand (Rt.*, the module's function list's order is the output's), so they stay on one thread.
+   - The type tests (127 ms -> 9 ms). The template ids and the dynamic types' ids made once (they were made per test, removed by
+     a list search per id), each test's body on the pool with its nodes' hashes seeded by its place in the list.
+   - The lower parts' member records (384 ms -> about 250 ms). A candidate type's queries and record key (RecordQueries) read only
+     what was made before the walk, so they are made on the pool; the records (MembersOf, which makes functions) in order after.
+   - The destroy switch (226 ms -> 86 ms). Not by building the cases in parallel: the probe split its time, and the trials were
+     cheap (8-47 ms of emission, the finalizer lookups 75-85 ms of tests) while LowTrial's hash summed only the operations, kinds and
+     ints, so the 2,357 cases (each its own class) met in a handful of buckets and every case was compared with most before it.
+     The hash now takes every part Equals compares, as Equals compares it; equal trials hash alike, so the classes are the same.
+   Not done, each with what it would take:
+   - The owners' solve (groups, 1.15 s; the solve's loop about 0.6 s). Its components by call-graph level have a longest path of
+     about 0.45 s, so the pool could win at most about 0.15 s. It interns keys while it propagates (AddrKeys, FieldKey), writes the
+     shared method and flow memos (the flows' insertion order reaches the output), and its type sets reads change state before the
+     freeze. Sketched: per level, each component run under a JobLayer with a key table that refuses a new key (then that component
+     redone on this thread), memos as arrays by component. Too much for the bound and the time box.
+   - Type sets (534 ms). One worklist over shared state; variable ids are given in visit order. A fixed-order id scheme first.
+   - Frame slots' recursion (about 240 ms of the 303 ms; f449's largest group has 1,304 active members run in list order). In a
+     strongly connected group every member can reach every other and frame sizes change as members are done, so no parallel
+     schedule gives the same frames; a snapshot schedule changes inlining and could inline a frame before its promotion, a run-time
+     risk that needs a run-time study, not done.
+   - Late per-type functions (EmitGroupsLate 3 ms, EmitTypeTables 45 ms, array functions 22 ms) and the eh and type ids: small, and
+     each makes functions on demand, whose order is the output's.
+   - The checks fusion (item 7): not reached.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
