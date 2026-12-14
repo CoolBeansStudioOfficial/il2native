@@ -629,6 +629,7 @@ public sealed partial class OwnerFacts
 
     internal MethodOwners? Solved(MethodDesc m) => _methods.TryGetValue(m, out var o) ? o : null;
 
+    static readonly int[] s_pWhy = new int[128]; static readonly int[] s_pW = new int[4]; static long s_pWg, s_pProvG, s_pPkG; static readonly int[] s_pRunHist = new int[26];
     void Solve()
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -662,11 +663,17 @@ public sealed partial class OwnerFacts
         int cappedCount = 0;
         var work = new PriorityQueue<int, int>();
         var rank = new int[n];
+        // PROBE: per-component time and level (a component's level: 1 + the highest level of a callee in another component)
+        var pLevel = new int[comps.Length]; var compOf = new int[n]; for (int ci = 0; ci < comps.Length; ci++) foreach (int i in comps[ci]) compOf[i] = ci;
+        for (int ci = 0; ci < comps.Length; ci++) { int lv = 0; foreach (int i in comps[ci]) foreach (int c in graph.Callees(i)) if (compOf[c] != ci) lv = Math.Max(lv, pLevel[compOf[c]] + 1); pLevel[ci] = lv; }
+        var pTicks = new long[comps.Length]; long pAll = 0;
         for (; ; )
         {
             iterations++;
             for (int ci = 0; ci < comps.Length; ci++)
             {
+                long pt0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                try {
                 var comp = comps[ci];
                 if (dirty != null && !AnyDirty(comp, dirty)) continue;
                 foreach (int i in comp) { inComp[i] = ci + 1; runs[i] = 0; capped[i] = false; }
@@ -702,6 +709,22 @@ public sealed partial class OwnerFacts
                     else mo = Unheld(m);
                     runs[i]++;
                     bool changed = before == null || !SameResult(before, mo);
+                    if (Il2Native.IL.Lower.PhaseLog.On && before != null && changed && comp.Length > 20)
+                    {
+                        int why = 0;
+                        if (before.ResultIsolated != mo.ResultIsolated) why |= 1;
+                        if (!before.ResultProv.Equals(mo.ResultProv)) why |= 2;
+                        if (!Equals(before.ResultPath, mo.ResultPath)) why |= 4;
+                        if (before.StoredParams != mo.StoredParams || before.StoresUnknown != mo.StoresUnknown) why |= 8;
+                        if (!(before.ParamKeys.Length == mo.ParamKeys.Length && before.ParamKeys.AsSpan().SequenceEqual(mo.ParamKeys))) why |= 16;
+                        if (!SameSlots(before.Takes, mo.Takes)) why |= 32;
+                        if (!SameWrites(before, mo)) why |= 64;
+                        s_pWhy[why]++;
+                        if ((why & 64) != 0) { int bw = before.WildKeys?.Length ?? -before.Writes.Count, aw = mo.WildKeys?.Length ?? -mo.Writes.Count; s_pW[(bw >= 0 ? 0 : 2) + (aw >= 0 ? 0 : 1)]++; if (aw >= 0 && bw >= 0) s_pWg += aw - bw; }
+                        if ((why & 2) != 0) { s_pProvG += mo.ResultProv.Keys.Count - before.ResultProv.Keys.Count; }
+                        if ((why & 16) != 0) { for (int q = 0; q < mo.ParamKeys.Length && q < before.ParamKeys.Length; q++) s_pPkG += mo.ParamKeys[q].Count - before.ParamKeys[q].Count; }
+                        s_pRunHist[Math.Min(runs[i], 25)]++;
+                    }
                     if (before != null) mo.ParamProv = before.ParamProv;
                     _methods[m] = mo;
                     if (!changed) continue;
@@ -720,6 +743,7 @@ public sealed partial class OwnerFacts
                     flow.Summarize();
                 }
                 cappedNow.Clear();
+                } finally { long d = System.Diagnostics.Stopwatch.GetTimestamp() - pt0; pTicks[ci] += d; pAll += d; }
             }
             SolveParamProv(methods);
             var shared = SolveShared(methods, bodies);
@@ -734,6 +758,19 @@ public sealed partial class OwnerFacts
             if (iterations > 5) break;
         }
         FinalTakesShared = takesShared;
+        if (Il2Native.IL.Lower.PhaseLog.On)
+        {
+            int maxL = 0; foreach (int l in pLevel) maxL = Math.Max(maxL, l);
+            var perLevelMax = new long[maxL + 1]; var perLevelSum = new long[maxL + 1]; var cnt = new int[maxL + 1];
+            for (int ci = 0; ci < comps.Length; ci++) { int l = pLevel[ci]; perLevelMax[l] = Math.Max(perLevelMax[l], pTicks[ci]); perLevelSum[l] += pTicks[ci]; cnt[l]++; }
+            long crit = 0; foreach (var x in perLevelMax) crit += x;
+            // the longest weighted path through the component DAG
+            var path = new long[comps.Length]; long longest = 0; int big = 0;
+            for (int ci = 0; ci < comps.Length; ci++) { long b = 0; foreach (int i in comps[ci]) foreach (int c in graph.Callees(i)) if (compOf[c] != ci) b = Math.Max(b, path[compOf[c]]); path[ci] = b + pTicks[ci]; longest = Math.Max(longest, path[ci]); if (pTicks[ci] > pTicks[big]) big = ci; }
+            double ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Console.Error.WriteLine("probe owners why: " + string.Join(" ", Enumerable.Range(0, 128).Where(w => s_pWhy[w] > 0).Select(w => $"{w}={s_pWhy[w]}")) + $" | writes wild>wild {s_pW[0]} wild>list {s_pW[1]} list>wild {s_pW[2]} list>list {s_pW[3]} wildgrow {s_pWg} | provgrow {s_pProvG} pkgrow {s_pPkG} | runs " + string.Join(" ", s_pRunHist));
+            Console.Error.WriteLine($"probe owners: comps {comps.Length} levels {maxL + 1} loop {ms(pAll):F0} ms, sum of level maxima {ms(crit):F0} ms, longest path {ms(longest):F0} ms, biggest comp {comps[big].Length} members {ms(pTicks[big]):F0} ms");
+        }
         _wildJoins.Clear();
         _wildJoins.TrimExcess();
 
