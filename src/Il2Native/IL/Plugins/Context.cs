@@ -91,11 +91,13 @@ public sealed partial class PluginContext
     // ------------------------------------------------------------------ per method: IR, CFG, def-use
 
     /// <summary>The method's IR as the compile imports it (null without IL: an import, an intrinsic, a substitution).
-    /// Its nodes are the ones every other answer here is about; it must not be changed (hooks are registered).</summary>
+    /// Its nodes are the ones every other answer here is about; it must not be changed (hooks are registered).
+    /// The Node form of the solve's frozen flat body (FlatToNodes, the temporary boundary): the same ids, so the solve's answers by
+    /// node id and the hooks' sites are the body lowering lowers.</summary>
     public Body? BodyOf(MethodDesc m)
     {
         if (_bodies.TryGetValue(m, out var b)) return b;
-        try { b = Solution.BodyOf(m); } catch { b = null; }
+        try { b = Solution.FlatBody(m) is { } f ? FlatToNodes.ToBody(f) : null; } catch { b = null; }
         if (b != null) Index(m, b);
         if (b != null && s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"[plugin IR] {m}{Environment.NewLine}{b.Dump()}");
         return _bodies[m] = b;

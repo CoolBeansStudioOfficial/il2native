@@ -153,7 +153,8 @@ public sealed partial class Solver
         sol.EndReach();
         Il2Native.IL.Lower.PhaseLog.Mark("   summaries");
         sol.HeldBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Body : null;
-        sol.FlatBodies = m => _units.TryGetValue(m, out var u) && u != null ? u.Flat : null;
+        // (the same methods' as HeldBodies: Specialise's out parameter can be written before it throws)
+        sol.FlatBodies = m => _units.TryGetValue(m, out var u) && u is { Error: null, Substituted: false } ? u.Flat : null;
         // (the address sites' index of calls, Memory/AddressSites.cs: the type sets and the groups ask it)
         sol.PrepareAddressSites();
         // (the type sets on every solve: nothing is imported late)
@@ -922,7 +923,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>A call's possible targets: the method itself for a direct call, else the slot's targets over the call's
     /// receiver types.</summary>
-    public IReadOnlyList<MethodDesc> CallTargets(Node call)
+    public IReadOnlyList<MethodDesc> CallTargets<T>(T call) where T : IIrNode<T>
     {
         if (call.X is not MethodDesc m) return [];
         if (call.Op == Opc.NewObj || (CallKind)call.Sub == CallKind.Direct) return [m];
@@ -963,10 +964,10 @@ public sealed partial class ProgramSolution
 
     /// <summary>A virtual or interface call's receiver types: the one type of an object made right there, else
     /// the constructed types the receiver's static type admits, saturated to Cone(declared) past the cap.</summary>
-    public TypeSet ReceiverTypes(Node call)
+    public TypeSet ReceiverTypes<T>(T call) where T : IIrNode<T>
     {
-        if (call.X is not MethodDesc m || call.A.Length == 0) return TypeSet.Empty;
-        var recv = call.A[0];
+        if (call.X is not MethodDesc m || call.ArgCount == 0) return TypeSet.Empty;
+        var recv = call.Arg(0);
         if (recv.Op == Opc.NewObj && recv.X is MethodDesc ctor && Types.IdOf(ctor.OwningType) is int id and >= 0) return new TypeSet(Pool.Of(id), -1);
         var declared = recv.Type is { IsValueType: false } rtype ? rtype : m.OwningType;
         // (a canonical form admits every type, as object does: ConeOf)
