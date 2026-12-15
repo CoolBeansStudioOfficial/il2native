@@ -493,6 +493,7 @@ public sealed partial class ProgramSolution
         st.Vars.Add(v);
         var init = InitOf(st, v);
         st.Sets.Add(init);
+        if (v.Kind == VarKind.Key && v.Key.ToString() == "Elem T object") Console.Error.WriteLine("PROBE varid " + id + " init " + (init is { } pi ? string.Join(",", pi.Items.ToArray().Select(PseudoName)) : "top") + " tok " + _tokMode + " in " + _curMethod + " | " + string.Join(" / ", Environment.StackTrace.Split((char)10).Skip(2).Take(5).Select(x => x.Trim())));
         if (s_topRoots && init == null) _varTop[id] = NewCause("init", v.Kind + " " + (v.Method != null ? v.Method.ToString() : "") + (v.Kind == VarKind.Key ? v.Key.ToString() : "") + " " + (v.Kind == VarKind.Param ? (_externalParams!.Contains(v.Method!) ? "(external parameter)" : "") : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } dft && IsDelegateBase(dft) ? "(a delegate field)" : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot ? "(raw ref store)" : "(not covered)"));
         st.Readers.Add([]);
         if (v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Slot or KeyKind.Elem)
@@ -731,6 +732,7 @@ public sealed partial class ProgramSolution
             _varTop[id] = oc.Count > 0 ? NewCause("propagation", st.Vars[id].ToString() + " from " + _curMethod, oc) : NewCause(capHit ? "write-cap" : "write", st.Vars[id].ToString() + " by " + CurOp + " " + CurX + " in " + _curMethod);
         }
         st.Sets[id] = nw;
+        if (st.Vars[id].Kind == VarKind.Key && st.Vars[id].Key.ToString() == "Elem T object") Console.Error.WriteLine("PROBE write " + id + " = " + (nw is { } pw ? string.Join(",", pw.Items.ToArray().Select(PseudoName)) : "top") + " in " + _curMethod);
         Changed(st, v, id, enqueue);
     }
 
@@ -1485,6 +1487,7 @@ public sealed partial class ProgramSolution
         if (nw == null && !s_noLocalKeys) EscapeKeys(st, old, enqueue);
         if (s_topRoots && nw == null && !_varTop.ContainsKey(id)) _varTop[id] = NewCause("addr-unknown", st.Vars[id].ToString() + " by " + CurOp + " " + CurX + " of " + (!_curNode.IsNull && _curNode.ArgCount > 0 ? _curNode.A[0].Op + " " + _curNode.A[0].X + (_curNode.A[0].ArgCount > 0 ? " <- " + _curNode.A[0].A[0].Op + " " + _curNode.A[0].A[0].X : "") : "") + " in " + _curMethod);
         st.Sets[id] = nw;
+        if (st.Vars[id].Kind == VarKind.Key && st.Vars[id].Key.ToString() == "Elem T object") Console.Error.WriteLine("PROBE write " + id + " = " + (nw is { } pw ? string.Join(",", pw.Items.ToArray().Select(PseudoName)) : "top") + " in " + _curMethod);
         Notify(st, id, enqueue);
     }
 
