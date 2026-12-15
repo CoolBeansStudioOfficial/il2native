@@ -339,7 +339,9 @@ public sealed partial class IlCompiler
             foreach (var n in _flow.LiveNodes)
                 if (n is Il2Native.IL.Reach.Dataflow.MethodNode mn) live.Add(mn.Method);
         var order = live.Select((m, i) => (M: m, I: i, K: m.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).ThenBy(x => x.I).Select(x => x.M).ToList();
+        Il2Native.IL.Probe.P("pc sort");
         foreach (var m in order) if (!_functions.ContainsKey(m)) MakeFunction(m);
+        Il2Native.IL.Probe.P("pc makefunction");
         // (a slot for every variant the solve makes (Signatures.VariantsOf of each covered method, ChooseVariant's only candidates): which
         // of them run is the demand's, LowerJobs)
         if (Solution is { SignaturesComputed: true } sol && Il2Native.IL.Memory.Pipeline.Planned)
@@ -349,16 +351,21 @@ public sealed partial class IlCompiler
                 foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
                     if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v))) MakeVariant(m, v);
             }
+        Il2Native.IL.Probe.P("pc variants");
         if (_flow != null) PreMake();
+        Il2Native.IL.Probe.P("pc premake");
         // (what a job reads that is made on first ask, made here: the group facts, whether shared code is on (CanonActive notes it), the
         // thread runtime's state functions)
         _ = Groups;
         _ = CanonActive;
         if (WantsState && ThreadBuild) StateFns();
+        Il2Native.IL.Probe.P("pc groups canon state");
         // (each job's method's lines read and numbered, in the list's order: a job reads them; an inlined callee's that is no job's is
         // numbered at the join, PositionOf)
         ReadPdbs();
+        Il2Native.IL.Probe.P("pc readpdbs");
         foreach (var (m, _) in _jobs) PositionOf(m, 0);
+        Il2Native.IL.Probe.P("pc positions");
         // (the fat signatures are the scan's: a job reads them, CanonicalSpecs.cs)
         lock (CanonShared.Lock) CanonShared.Frozen = true;
         _jobsFixed = true;
@@ -446,20 +453,25 @@ public sealed partial class IlCompiler
             foreach (var (m, f) in _jobs)
                 if (!_variantOf.ContainsKey(f) && _solver.Peek(m)?.Summary is { } sum) Facts.Merge(sum);
         PhaseLog.End(PhaseLog.T.LowerMerge, tm);
+        Il2Native.IL.Probe.P("lw merge");
         // (the inliner's prototypes, before any job changes its held body in place: the jobs only read them)
         MakeInlinePrototypes();
+        Il2Native.IL.Probe.P("lw prototypes");
         // (RuntimeType's layout, which typeof(T) asks (PreallocatedType): made here, not by the first job that asks)
         _ = RtLayout();
+        Il2Native.IL.Probe.P("lw rtlayout");
         _inJobs = true;
         // (the slots: every function a job may lower, made in PreCreate; a job's output names a slot by its function)
         int count = _jobs.Count;
         var slotOf = new Dictionary<LowFunction, int>(count);
         for (int i = 0; i < count; i++) slotOf[_jobs[i].F] = i;
         var roots = JobRoots();
+        Il2Native.IL.Probe.P("lw roots");
         Solution?.Jobs(true); // (the key table frozen (a job's new keys are its own), a set pool per worker while the jobs run)
         var jobs = new LowJob?[count];
         try
         {
+            Il2Native.IL.Probe.P("lw jobs on");
             var view = Il2Native.IL.Reach.RoundFacts.Current;
             long tw = PhaseLog.Start();
             // (demand-driven: the roots run, and each job demands the slots its code names (Demands); the jobs that run are the least set
@@ -469,20 +481,26 @@ public sealed partial class IlCompiler
             _jobRan = Il2Native.IL.Ir.Work.Demand(count, roots, (i, demand) =>
             {
                 var j = jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
+                long _pt = Il2Native.IL.Probe.T0();
                 RunJob(j, view);
+                if (_pt != 0 && Il2Native.IL.Probe.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _pt) is var _pms && _pms > 10) Il2Native.IL.Probe.Rec($"LJ	{Il2Native.IL.Probe.Now:F1}	{_pms:F1}	{i}	{j.Writes.Count}	{_jobs[i].M}");
                 Demands(j, slotOf, demand);
             }, serial: count < SerialJobs);
             PhaseLog.End(PhaseLog.T.LowerJobs, tw);
+            Il2Native.IL.Probe.P("lw demand");
             Solution?.Jobs(false);
             // (the join: one thread, the jobs that ran in list order, each job's writes in the order it asked)
             long tj = PhaseLog.Start();
             var ran = new List<LowJob>(count);
             foreach (var j in jobs) if (j != null) { Join(j); ran.Add(j); }
+            Il2Native.IL.Probe.P("lw join");
             AddJobFunctions(ran);
+            Il2Native.IL.Probe.P("lw addjobfns");
             // (a slot no job demanded: a trap, which no live code reaches (CheckDemand))
             for (int i = 0; i < count; i++) if (jobs[i] == null) { var f = _jobs[i].F; f.ResetBody(); new LowBuilder(f).Unreachable(); }
             if (s_jobTimes) JobTimes = Enumerable.Range(0, count).Select(i => (_jobs[i].F, _variantOf.ContainsKey(_jobs[i].F), jobs[i] is { } x ? x.Ticks : 0, jobs[i] is { } y ? y.Bytes : 0, jobs[i] != null)).ToArray();
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
+            Il2Native.IL.Probe.P("lw traps");
         }
         finally { _inJobs = false; Solution?.Jobs(false); }
         // (the join: the types whose Type object the jobs made, in key order, not the order the jobs asked in (a set's adds; the
