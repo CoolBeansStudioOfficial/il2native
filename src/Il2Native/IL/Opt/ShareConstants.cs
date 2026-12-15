@@ -43,7 +43,9 @@ public static class ShareConstants
     }
 
     /// <summary>A body's nodes by their places: the arguments, then each block's phis and code.</summary>
-    /// <summary>(Made once per run: a run's last steps change bodies, and the next run reads them as they are then.)</summary>
+    /// <summary>(Made once per body: a run's last steps change in place only the bodies of the callers they rewrite, whose orders go
+    /// then (Run); the others they change are new bodies (the stubs, the shared bodies' copies). The first run's orders kept for the
+    /// second (lend), let go after it.)</summary>
     static readonly System.Collections.Concurrent.ConcurrentDictionary<Body, List<Node>> s_order = new();
     static List<Node> Order(LowFunction f)
     {
@@ -251,8 +253,8 @@ public static class ShareConstants
     public static int Run(LowModule m, HashSet<LowFunction> mayThrow, bool lend)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        s_order.Clear();
         var loopCalled = LoopCalled(m);
+        if (!lend) s_order.Clear();
         var symbols = new BodyKey.Symbols();
         var groups = Groups(m, mayThrow, lend, symbols);
         long tGroups = sw.ElapsedMilliseconds;
@@ -351,6 +353,8 @@ public static class ShareConstants
         BodyKey.Each(callers.Count, k =>
         {
             var f = callers[k];
+            // (a body whose current scan names no member of a shared group has no call to rewrite: not walked)
+            if (Graph.Current(f) is { } scan && !Array.Exists(scan.Calls, g => plans.TryGetValue(g, out var p) && !p.Dead && !p.Lend)) return;
             foreach (var b in f.Body!.Blocks)
                 for (int i = 0; i < b.Code.Count; i++)
                 {
@@ -362,7 +366,7 @@ public static class ShareConstants
                     }
                 }
         });
-        for (int k = 0; k < callers.Count; k++) if (rewrote[k]) Graph.Touch(callers[k]);
+        for (int k = 0; k < callers.Count; k++) if (rewrote[k]) { s_order.TryRemove(callers[k].Body!, out _); Graph.Touch(callers[k]); }
         // the members: stubs that pass their own values (their identity stays, for the table and the exports), no frame
         int stubs = 0;
         foreach (var pl in all)
@@ -377,7 +381,7 @@ public static class ShareConstants
             }
         }
         if (StatsOn) Console.Error.WriteLine($"share: groups {tGroups} ms, slots {tSlots - tGroups} ms, the rest {sw.ElapsedMilliseconds - tSlots} ms");
-        s_order.Clear();
+        if (lend) s_order.Clear();
         return stubs;
     }
 
