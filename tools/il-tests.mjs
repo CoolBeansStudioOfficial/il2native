@@ -22,7 +22,8 @@
 //                               must be this commit, built (dotnet build il2native.sln -c Release) with its framework
 //   --list                      print the jobs in their order and exit
 //   --no-build                  do not build the test project first
-// .NET's output for each program is kept in tests/out/oracle-cache (by a hash of the program and the .NET version; IL2NATIVE_ORACLE_CACHE).
+// .NET's output for each program is kept in tests/out/oracle-cache (by a hash of the program and the .NET version; IL2NATIVE_ORACLE_CACHE),
+// and each C# compile's assembly in tests/out/csharp-cache (by a hash of everything the compile reads; IL2NATIVE_CSHARP_CACHE, Build.Compile).
 // name prefixes: only the programs (or groups) whose name starts with one of them.
 // The full log is tests/out/il-tests/<mode>.log (every job's output, in name order); failures are printed at the end.
 // Exit status 1 when anything failed.
@@ -60,6 +61,12 @@ const noBuild = flag('--no-build');
 const remotes = []; for (let r; (r = opt('--remote', null)) != null;) remotes.push(r);
 // (--env K=V, repeatable: set for every worker process, after the runner's own settings: to try a worker setting)
 const extraEnv = {}; for (let e; (e = opt('--env', null)) != null;) { const i = e.indexOf('='); extraEnv[e.slice(0, i)] = e.slice(i + 1); }
+// (--threads N: the compiler's workers in each job (IL2NATIVE_PROCESSORS), told to the worker before the job; --heavy-threads N the same
+// for a heavy job; at the run's tail, with nothing left to start, a job gets the cores the running jobs leave. Not when
+// IL2NATIVE_PROCESSORS is set in the environment: then every job has that, as before)
+const threadsOpt = opt('--threads', null), heavyThreadsOpt = opt('--heavy-threads', null);
+const csharpCache = !flag('--no-csharp-cache');
+const threadsCtl = threadsOpt != null && !process.env.IL2NATIVE_PROCESSORS;
 const prefixes = argv.filter((a) => !a.startsWith('--'));
 
 if (!noBuild) execFileSync('dotnet', ['build', testsDir, '-c', 'Release', '-v', 'q', '-nologo'], { stdio: ['ignore', 'inherit', 'inherit'], cwd: root });
@@ -121,6 +128,8 @@ const vars = (mode, heap, oracleDir) => ({
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   // (.NET's output for each program, asked once for both builds and kept for the next run: Build.Oracle)
   IL2NATIVE_ORACLE_CACHE: oracleDir,
+  // (each program's C# compile, kept by its inputs beside the oracle's (Build.Compile): unless --no-csharp-cache)
+  ...(csharpCache ? { IL2NATIVE_CSHARP_CACHE: oracleDir.replace(/oracle-cache$/, 'csharp-cache') } : {}),
   ...extraEnv,
 });
 const host = (name, maxJobs, budget, launch, local) => ({ name, maxJobs, budget, launch, local, live: 0, heavyUsed: 0, workers: new Set(), avail: local ? freemem : null, idle: { shipped: [], checked: [] } });
@@ -197,6 +206,13 @@ function run(w, job) {
   // (over its limit: the record of what it was doing (timeoutRecord), then the worker is ended; a job that ends while the record is
   // taken still counts as timed out)
   w.timer = setTimeout(() => { job.timedOut = true; timeoutRecord(w, job).catch(() => {}).finally(() => { if (w.job === job) w.p.kill(); }); }, timeoutMs);
+  if (threadsCtl) {
+    // (the cores this job may take: its share of the machine once nothing else is left to start, else the set number)
+    let n = job.heavy ? +(heavyThreadsOpt ?? threadsOpt) : +threadsOpt;
+    if (!queue.some((q) => q !== job)) { const busy = hosts.reduce((k, h) => k + [...h.workers].filter((x) => x.job).length, 0); n = Math.max(n, Math.floor(cpus().length / Math.max(1, busy))); }
+    job.threads = Math.min(16, n);
+    w.p.stdin.write(`threads ${job.threads}\n`);
+  }
   w.p.stdin.write(job.line + '\n');
 }
 

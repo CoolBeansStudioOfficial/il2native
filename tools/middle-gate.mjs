@@ -32,7 +32,7 @@
 // by more than 15%; a compile's median wall time grows by more than 10%.
 // The bytes gate: every module of the quick set (QUICK below) is written by the IL tests' dump
 // (IL2NATIVE_IL_TESTS_DUMP, tests/Il2Native.IL.Tests/EndToEnd.cs) and must be byte-identical to the bytes-save run.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -362,6 +362,58 @@ if (cmd === 'workers') {
   console.log(bad.join('\n'));
   console.log(`workers: ${all.size} modules, ${bad.length} depend on the workers: ${bad.length ? 'FAIL' : 'PASS'}`);
   process.exit(bad.length ? 1 : 0);
+}
+
+// fast (T1): the inner loop's check, a few minutes: the quick set compiled and run (as `closed`, its modules dumped), each module compared
+// byte for byte with a saved set (--bytes dir: a run's bytes-fast or bytes-closed copied aside; none given: not compared), and a determinism
+// spot check beside it: f134 compiled cold in fresh processes (the tests' `framework` command) with 1 worker and with 7, twice each, the
+// four modules identical. Passes when the only failed jobs are the known ones (KNOWN_CLOSED), every module is identical to the saved set,
+// and the spot check gives one module. It is no substitute for the full chain (docs/MIDDLE-END-REARCH.md, "The test suite's speed").
+const KNOWN_CLOSED = ['shipped prog FrameworkPrograms f1001_destroy_shapes'];
+if (cmd === 'fast') {
+  const t0 = Date.now();
+  const dir = join(outDir, 'bytes-fast'), spot = join(outDir, 'fast-spot');
+  for (const d of [dir, spot]) { rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); }
+  // (the spot check's compiles, four fresh processes started first and run beside the quick set)
+  const prog = join(root, 'tests', 'Il2Native.IL.Tests', 'FrameworkPrograms', 'f134_expression_nullable_member.cs');
+  const spots = [['1', 'a'], ['7', 'a'], ['1', 'b'], ['7', 'b']].map(([p, k]) => new Promise((res) => {
+    const out = join(spot, `f134.${p}.${k}.wasm`);
+    const c = spawn('dotnet', [testsDll, 'framework', fw, prog, out], { env: { ...env, IL2NATIVE_PROCESSORS: p }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let log = ''; c.stdout.on('data', (d) => (log += d)); c.stderr.on('data', (d) => (log += d));
+    c.on('exit', (code) => res({ p, k, out, code, log }));
+  }));
+  const r = spawnSync(process.execPath, [join(root, 'tools', 'il-tests.mjs'), '--no-build', '--modes', 'shipped', ...QUICK], { encoding: 'utf8', maxBuffer: 1 << 30, env: { ...env, IL2NATIVE_IL_TESTS_DUMP: dir } });
+  const out = (r.stdout ?? '') + (r.stderr ?? '');
+  writeFileSync(join(outDir, 'fast.log'), out);
+  const jobs = Number(/^(\d+) jobs \(/m.exec(out)?.[1] ?? NaN);
+  const failed = [...new Set([...out.matchAll(/^== FAILED (.+)$/gm)].map((m) => m[1].trim()))];
+  const unknown = failed.filter((f) => !KNOWN_CLOSED.includes(f));
+  for (const f of failed) console.log(`FAILED ${f}${KNOWN_CLOSED.includes(f) ? ' (known)' : ''}`);
+  console.log(`closed: ${Number.isFinite(jobs) ? jobs - failed.length : 0} of ${jobs} jobs pass, ${unknown.length} unknown failures: ${Number.isFinite(jobs) && jobs > 0 && unknown.length === 0 ? 'PASS' : 'FAIL'}`);
+  let bytesOk = true;
+  const base = opt('--bytes', null);
+  if (base) {
+    const a = new Set(readdirSync(base).filter((f) => f.endsWith('.wasm'))), b = new Set(readdirSync(dir).filter((f) => f.endsWith('.wasm')));
+    const diff = [];
+    let same = 0, bytes = 0;
+    for (const f of [...new Set([...a, ...b])].sort()) {
+      if (!a.has(f) || !b.has(f)) { diff.push(`${f}: ${a.has(f) ? 'missing now' : 'new'}`); continue; }
+      const x = readFileSync(join(base, f)), y = readFileSync(join(dir, f));
+      bytes += y.length;
+      if (x.equals(y)) same++; else diff.push(`${f}: ${x.length} -> ${y.length}`);
+    }
+    for (const d of diff.slice(0, 20)) console.log('  ' + d);
+    bytesOk = diff.length === 0;
+    console.log(`bytes vs ${base}: ${a.size} modules, ${same} identical (${bytes} bytes), ${diff.length} differ: ${bytesOk ? 'PASS' : 'FAIL'}`);
+  } else console.log('bytes: no saved set given (--bytes dir): not compared');
+  const sp = await Promise.all(spots);
+  const hashes = new Set(sp.filter((s) => s.code === 0 && existsSync(s.out)).map((s) => readFileSync(s.out).toString('base64')));
+  const spotOk = sp.every((s) => s.code === 0) && hashes.size === 1;
+  for (const s of sp) if (s.code !== 0) console.log(`  spot f134 at ${s.p} workers exit ${s.code}: ${s.log.split('\n').slice(-5).join(' | ')}`);
+  console.log(`determinism spot: f134 cold in ${sp.length} fresh processes (1 and 7 workers), ${hashes.size} distinct: ${spotOk ? 'PASS' : 'FAIL'}`);
+  const ok = Number.isFinite(jobs) && jobs > 0 && unknown.length === 0 && bytesOk && spotOk;
+  console.log(`fast: ${ok ? 'PASS' : 'FAIL'} in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  process.exit(ok ? 0 : 1);
 }
 
 // ---- speed (docs/MIDDLE-END-PLAN.md section 3): wall, CPU and each phase of five compiles (rows "name:off", the name they had

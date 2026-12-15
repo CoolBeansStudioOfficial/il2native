@@ -171,6 +171,8 @@ static class Worker
         while ((line = jobs.ReadLine()) != null)
         {
             if (line.Length == 0) continue;
+            // ("threads N": the compiler's workers for the jobs that follow, IL2NATIVE_PROCESSORS; the runner's --threads. No output)
+            if (line.StartsWith("threads ", StringComparison.Ordinal)) { Environment.SetEnvironmentVariable("IL2NATIVE_PROCESSORS", line[8..].Trim()); continue; }
             if (line == "list-groups") { Console.WriteLine(string.Join(" ", Groups.Select(g => g.Name)) + "\u0001end 0 0 0"); continue; }
             var w = line.Split(' ');
             var c = new Checks("");
