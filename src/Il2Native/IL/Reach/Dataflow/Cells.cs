@@ -112,10 +112,6 @@ public interface IFactView
     Val Field(FieldDesc f) => Value(new Cell('f', f));
     bool Written(FieldDesc f) => Value(new Cell('w', f)).State != Val.S.Top;
     bool Reached(MethodDesc m) => IsMarked(new MethodNode(m));
-
-    /// <summary>A read that repeats one the processing made before (the same cell, question and answer) is logged once, so a source may
-    /// read again what it read (Sccp.Replay, ME-R4.19) and log the same reads.</summary>
-    bool RepeatsFree => false;
 }
 
 /// <summary>What a dependency source adds while it processes a node.</summary>

@@ -160,8 +160,6 @@ public static class PhaseLog
         s_jitLast = jit; s_jitCountLast = jitCount; s_contentionLast = contention;
         for (int g = 0; g < 3; g++) { int c = GC.CollectionCount(g); sb.Append($"\tgen{g}={c - s_gcLast[g]}"); s_gcLast[g] = c; }
         sb.Append($"\talloc={(GC.GetTotalAllocatedBytes() - s_allocLast) >> 20}\tpause={(GC.GetTotalPauseDuration() - s_pauseLast).TotalMilliseconds:F0}");
-        // (the solves answered by the one before, Sccp.Replay: the engine's and the specialisation's, so far)
-        sb.Append($"\treplayed={Il2Native.IL.Reach.Sccp.Replayed},{Il2Native.IL.Reach.Sccp.ReplayedSpecialised}");
         for (int i = 0; i < (int)T.Count; i++)
         {
             long ticks = Interlocked.Read(ref s_ticks[i]), n = Interlocked.Read(ref s_counts[i]);

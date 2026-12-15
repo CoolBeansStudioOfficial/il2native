@@ -109,14 +109,11 @@ public sealed class Sccp
     HashSet<(int, int)>? _strayEdges;
     readonly bool[] _removable;
     byte[]? _widened;
-    Queue<(int From, int To)>? _cfg = new();
-    Queue<int>? _ssa = new();
+    readonly Queue<(int From, int To)> _cfg = new();
+    readonly Queue<int> _ssa = new();
     readonly bool _noVarValues = Val.NoRanges;
-    // (what else the solve reads, besides the body and the oracle's answers: whether a view is current, whether the dispatch facts are
-    // wired; Replay asks them to be the same)
-    readonly bool _current = RoundFacts.Current != null, _wired = Dataflow.DispatchFacts.Wired;
 
-    Sccp(FBody body, ISccpOracle oracle, bool record)
+    Sccp(FBody body, ISccpOracle oracle)
     {
         _body = body; _oracle = oracle;
         _ix = body.Index; _uses = body.Uses;
@@ -124,77 +121,13 @@ public sealed class Sccp
         _val = new Val[n]; _has = new bool[n]; _removable = new bool[n];
         _exec = new bool[body.BlockCount];
         _edge = new bool[_ix.PredSlots];
-        if (record) _asked = [];
     }
 
-    /// <summary>record: the oracle's answers are kept in the order asked, so that a later solve of the same body can be answered by
-    /// <see cref="Replay"/>.</summary>
-    public static Sccp Solve(FBody body, ISccpOracle oracle, bool record = false)
+    public static Sccp Solve(FBody body, ISccpOracle oracle)
     {
-        var s = new Sccp(body, oracle, record);
+        var s = new Sccp(body, oracle);
         s.Run();
-        // (the work lists are empty at the end: not kept with a solve that is)
-        s._cfg = null; s._ssa = null;
         return s;
-    }
-
-    // ---- ME-R4.19: a solve answered by the one before it. The solve is a function of the body, of the flags above and of the sequence of the
-    // oracle's answers: each question it asks (which node, which arguments) follows from the body and the answers before it. So when every
-    // question of the solve before, asked again in its order, gets the same answer, the solve now would ask exactly those questions and end
-    // in the same state: the solve before is this one. Its questions are asked again through the oracle as the solve would ask them, so
-    // every read the oracle logs (the engine's reads, which wake the node when they change) is logged as the solve would log it; a question
-    // whose answer differs stops the replay, and the solve is made again: its first questions are the replay's, whose reads the engine's
-    // context does not log twice (Engine.Ctx.Repeat), so the log is the solve's alone.
-
-    /// <summary>A question the solve asked the oracle and its answer: Arg (method's argument Index), Call (node Node with Args), StaticField or
-    /// InstanceField (node Node).</summary>
-    readonly record struct Asked(byte Kind, int Node, int Index, Val[]? Args, Val Value, bool Removable);
-    const byte AskArg = 0, AskCall = 1, AskStatic = 2, AskInstance = 3;
-    List<Asked>? _asked;
-    /// <summary>The solves answered by Replay (the engine's, the specialisation's).</summary>
-    public static int Replayed, ReplayedSpecialised;
-
-    /// <summary>The solve before, when every question it asked has the same answer from the oracle now (asked again in order, as a solve
-    /// would ask them); null when one differs, the solve was not recorded, or what else it reads is not the same.</summary>
-    public static Sccp? Replay(Sccp? before, FBody body, ISccpOracle oracle)
-    {
-        if (before?._asked is not { } asked) return null;
-        if (before._body != body) return null;
-        // (another oracle of the same kind (the compiler that specialises has a ProgramFacts of its own): the solve reads only its answers, and
-        // whether it is a ProgramFacts; what is read of the oracle after the solve (Facts, Pointee) is read of this one: a copy bound to it)
-        if (!ReferenceEquals(before._oracle, oracle) && before._oracle.GetType() != oracle.GetType()) return null;
-        if (before._noVarValues != Val.NoRanges || before._current != (RoundFacts.Current != null) || before._wired != Dataflow.DispatchFacts.Wired) return null;
-        var m = body.Method;
-        for (int i = 0; i < asked.Count; i++)
-        {
-            var a = asked[i];
-            switch (a.Kind)
-            {
-                case AskArg: if (!oracle.Arg(m, a.Index).Equals(a.Value)) return null; break;
-                case AskCall:
-                    var v = oracle.Call(body.Node(a.Node), a.Args!, out bool removable);
-                    if (!v.Equals(a.Value) || removable != a.Removable) return null;
-                    break;
-                case AskStatic: if (!oracle.StaticField(body.Node(a.Node)).Equals(a.Value)) return null; break;
-                default: if (!oracle.InstanceField(body.Node(a.Node)).Equals(a.Value)) return null; break;
-            }
-        }
-        return ReferenceEquals(before._oracle, oracle) ? before : new Sccp(before, oracle);
-    }
-
-    /// <summary>The solve s bound to another oracle (Replay): its state shared, read only.</summary>
-    Sccp(Sccp s, ISccpOracle oracle)
-    {
-        _body = s._body; _oracle = oracle; _ix = s._ix; _uses = s._uses; _val = s._val; _has = s._has; _exec = s._exec; _edge = s._edge;
-        _strayEdges = s._strayEdges; _removable = s._removable; _widened = s._widened; _noVarValues = s._noVarValues; _noRefine = s._noRefine;
-        _current = s._current; _wired = s._wired; _asked = s._asked; _cfg = null; _ssa = null;
-    }
-
-    Val AskedArg(int index)
-    {
-        var v = _oracle.Arg(_body.Method, index);
-        _asked?.Add(new(AskArg, 0, index, null, v, false));
-        return v;
     }
 
     public FBody Body => _body;
@@ -422,7 +355,7 @@ public sealed class Sccp
         if (!IsPrimitiveMethod(m)) return null;
         // (ldarg.0; ldfld m_value, or ldarg.0; ldind of the primitive itself)
         if (n.Op == Opc.LdFld ? n.X is not FieldDesc { IsStatic: false } f || f.OwningType != m.OwningType : n.Type != m.OwningType) return null;
-        var v = AskedArg(-1);
+        var v = _oracle.Arg(m, -1);
         if (Trace) Console.Error.WriteLine($"values: {m} reads its receiver: {v}");
         return v;
     }
@@ -498,7 +431,6 @@ public sealed class Sccp
 
     void Run()
     {
-        var _cfg = this._cfg!; var _ssa = this._ssa!;
         _cfg.Enqueue((-1, _body.Blocks[0].Ix));
         while (_cfg.Count > 0 || _ssa.Count > 0)
         {
@@ -541,7 +473,7 @@ public sealed class Sccp
     {
         if (n.IsTerminator) { Branch(n); return; }
         // (a store that can run: the variable's loads again)
-        if (n.Op == Opc.VarSt) { foreach (int l in _ix.Loads(n.I)) _ssa!.Enqueue(l); return; }
+        if (n.Op == Opc.VarSt) { foreach (int l in _ix.Loads(n.I)) _ssa.Enqueue(l); return; }
         if (!n.HasValue && n.Op != Opc.Call) return;
         var v = Eval(n);
         int ix = n.Ix;
@@ -552,7 +484,7 @@ public sealed class Sccp
         // (a range that keeps widening, a loop's counter: anything, after a few steps, so the solve ends)
         if (v.State == Val.S.Range && old.State is Val.S.Range or Val.S.Const && ++(_widened ??= new byte[_val.Length])[ix] > 3) v = Val.Bottom;
         _val[ix] = v; _has[ix] = true;
-        foreach (int u in _uses.Of(n)) _ssa!.Enqueue(u);
+        foreach (int u in _uses.Of(n)) _ssa.Enqueue(u);
     }
 
     int? Taken(FBlock b)
@@ -573,9 +505,9 @@ public sealed class Sccp
         {
             var c = ValueOf(t.Arg(0));
             if (c.State == Val.S.Top) return;
-            if (Taken(b) is int i) { _cfg!.Enqueue((bi, b.Succs[i].Ix)); return; }
+            if (Taken(b) is int i) { _cfg.Enqueue((bi, b.Succs[i].Ix)); return; }
         }
-        foreach (int s in b.Succs.Ixs) _cfg!.Enqueue((bi, s));
+        foreach (int s in b.Succs.Ixs) _cfg.Enqueue((bi, s));
     }
 
     Val Eval(FNode n)
@@ -593,7 +525,7 @@ public sealed class Sccp
             case Opc.LdStr when n.X is string lit: return Val.Object(lit, n.Type);
             case Opc.LdStr: case Opc.NewArr: return n.Type is { } st ? Val.Exact(st) : Val.NonNull;
             case Opc.NewObj: return n.Kind == VK.Ref ? (n.Type is { } nt ? Val.Exact(nt) : Val.NonNull) : Val.Bottom;
-            case Opc.Arg: return AskedArg((int)n.I);
+            case Opc.Arg: return _oracle.Arg(_body.Method, (int)n.I);
             case Opc.Phi:
             {
                 int bi = _ix.BlockOf[n.Ix];
@@ -630,14 +562,8 @@ public sealed class Sccp
                 return Val.Bottom;
             }
             case Opc.VarLd: return VarValue((int)n.I);
-            case Opc.LdSFld: { var sv = _oracle.StaticField(n); _asked?.Add(new(AskStatic, n.Ix, 0, null, sv, false)); return sv; }
-            case Opc.LdFld:
-            {
-                if (ReceiverField(n) is { } rv) return rv;
-                var iv = _oracle.InstanceField(n);
-                _asked?.Add(new(AskInstance, n.Ix, 0, null, iv, false));
-                return iv;
-            }
+            case Opc.LdSFld: return _oracle.StaticField(n);
+            case Opc.LdFld: return ReceiverField(n) is { } rv ? rv : _oracle.InstanceField(n);
             case Opc.LdInd: return ReceiverField(n) ?? Val.Bottom;
             case Opc.Call:
             {
@@ -645,7 +571,6 @@ public sealed class Sccp
                 for (int i = 0; i < args.Length; i++) { args[i] = Operand(n, i); if (args[i].State == Val.S.Top) return Val.Top; }
                 if (TypeEquality(n, args) is { } eq) { _removable[n.Ix] = true; return eq; }
                 var v = _oracle.Call(n, args, out bool removable);
-                _asked?.Add(new(AskCall, n.Ix, 0, args, v, removable));
                 _removable[n.Ix] = removable;
                 return v;
             }

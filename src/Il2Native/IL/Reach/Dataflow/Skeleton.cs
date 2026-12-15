@@ -38,8 +38,6 @@ public sealed class KeptBody
     public bool ErrorBeforeImport, Substituted;
     Skeleton? _skeleton;
     public KeptBody(MethodDesc m) { Method = m; }
-    /// <summary>The skeleton when one was made (no new one).</summary>
-    public Skeleton? Made => Volatile.Read(ref _skeleton);
 
     /// <summary>The skeleton of the raw body (made by the first evaluation that asks; thread-safe: one is kept).</summary>
     public Skeleton? SkeletonOf(IReachHost host)
@@ -77,10 +75,6 @@ public sealed class Skeleton
     internal readonly MethodSummary Full;
     /// <summary>The facets' own per-node lists of the body (ShapeFacet's), made once by the facet that keeps them here.</summary>
     internal object? Shape;
-    /// <summary>The engine's last solve of the body, recorded (Sccp.Replay): the next evaluation's, and the specialisation's, when every
-    /// question it asked has the same answer then. Written by the method node's processing (one at a time), read by the next and by the
-    /// specialisation after the fixed point, which lets it go.</summary>
-    internal Sccp? LastSolve;
 
     public Skeleton(FBody raw, IReachHost host)
     {
@@ -143,12 +137,7 @@ public sealed class Evaluation
     {
         var raw = sk.Raw;
         long ts = PL.Start();
-        // (the solve before, when its questions have the same answers now; else a new one, recorded for the next. Only where the reads of
-        // the replay that a solve would make again are logged once: RepeatsFree)
-        Sccp? sccp = null;
-        if (RoundFacts.Current is { RepeatsFree: true }) { sccp = Sccp.Replay(sk.LastSolve, raw, pf); if (sccp != null) System.Threading.Interlocked.Increment(ref Sccp.Replayed); }
-        sccp ??= Sccp.Solve(raw, pf, record: true);
-        sk.LastSolve = sccp;
+        var sccp = Sccp.Solve(raw, pf);
         PL.End(PL.T.Sccp, ts);
         long tu = PL.Start();
         var s = MethodSummary.FromConstants(m, sccp);
