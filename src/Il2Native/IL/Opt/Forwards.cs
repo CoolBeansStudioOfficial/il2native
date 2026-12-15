@@ -390,8 +390,11 @@ public static class BodyKey
         if (framed) { o.Add(-4); o.Add(symbols.Name(f.FrameName!)); }
         var ri = RentRegionPlaces(body.Regions.Count);
         foreach (var r in body.Regions) ri[r] = ri.Count;
+        // (the blocks numbered and the nodes placed in one walk: the arguments first, then each block's phis and code)
         var bi = RentBlockPlaces(body.Blocks.Count);
-        foreach (var b in body.Blocks) bi[b] = bi.Count;
+        var ni = RentNodePlaces(body.ValueCount);
+        foreach (var a in body.Args) ni.Place(a);
+        foreach (var b in body.Blocks) { bi[b] = bi.Count; foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         o.Add(-5);
         foreach (var r in body.Regions)
         {
@@ -399,9 +402,6 @@ public static class BodyKey
             o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
             o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        var ni = RentNodePlaces(body.ValueCount);
-        foreach (var a in body.Args) ni.Place(a);
-        foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         foreach (var b in body.Blocks)
         {
             o.Add(-6); o.Add(ri[b.Region]);
