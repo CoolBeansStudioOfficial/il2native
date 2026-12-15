@@ -257,10 +257,12 @@ public sealed partial class IlCompiler
     {
         Solution = _solver!.Solve();
         Solution.Entry = _entryMethod;
+        Il2Native.IL.Probe.P("sig solve returned");
         CheckThreadsSeen(); // (Threads.cs: a program that can start a thread is compiled as the threaded build)
         CheckGenerationsSeen(); // (Threads.cs: a program that can ask GC.GetGeneration is compiled with the births recorded)
         PhaseLog.Track("s" + _round, Solution);
         // (IL2NATIVE_BORROW_STATS: the borrows are measured on the naive plan with the solve the planner would see)
+        Il2Native.IL.Probe.P("sig threads/gens seen");
         if (Il2Native.IL.Memory.Pipeline.Planned || Il2Native.IL.Memory.Borrows.Stats) { Il2Native.IL.Memory.Signatures.Compute(Solution); Solution.SignaturesComputed = true; }
         PhaseLog.Mark($"r{_round} signatures");
         // (the freeze stage: what a lowering job's plan asks of the solution about another method, made here (Memory/JobLayer.cs))
@@ -1973,7 +1975,9 @@ public sealed partial class IlCompiler
         EmitUnivArrayStubs();
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
+        Il2Native.IL.Probe.P("gl groupslate");
         EmitPartsLate(Final, _types.Count + 2);
+        Il2Native.IL.Probe.P("gl partslate");
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
         Il2Native.IL.Probe.P("gl groups/parts/threads late");
         EmitDelegateSupport();
@@ -2085,9 +2089,11 @@ public sealed partial class IlCompiler
         int stackTop = ((at + 15) & ~15) + StackSize;
         _heapBase = stackTop + 1024;
         // (SPEC 7, packing data: the segment travels LZ-packed when that is smaller with the expander)
+        Il2Native.IL.Probe.P("lay blobs+statics");
         byte[] raw = [.. data];
         byte[]? packed = raw.Length >= 1024 ? DataCompression.Compress(raw) : null;
         if (packed != null && packed.Length + 256 >= raw.Length) packed = null;
+        Il2Native.IL.Probe.P("lay compress " + raw.Length);
         var seg = new LowData();
         seg.Bytes.AddRange(packed ?? raw);
         Module.Data.Add(seg);
