@@ -41,6 +41,20 @@ public static class RedundantLoads
         if (ctx.Threaded || ctx.Summary is not { } summary) return 0;
         var body = ctx.Body;
         if (body.Blocks.Count == 0) return 0;
+        // (a load is taken out only for an earlier one of the same field: a body that loads no field twice has nothing to do. The same walk
+        // finds each field or static whose address this body takes: the address goes to a call or is stored, and a write through it reaches
+        // the field under another key (Volatile.Write<T> of a reference type writes through a reinterpreted ref, under its helper's field), so
+        // no load of it is merged)
+        var addressed = new HashSet<FieldDesc>();
+        var loaded = new HashSet<(Opc, object)>();
+        bool twice = false;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+            {
+                if (n.Op is Opc.LdFldA or Opc.LdSFldA && n.X is FieldDesc af) addressed.Add(af);
+                else if (n.Op is Opc.LdFld or Opc.LdSFld && n.X is FieldDesc lf && !twice && !loaded.Add((n.Op, lf))) twice = true;
+            }
+        if (!twice) return 0;
         var sol = ctx.Solution;
         var pb = ProgramBorrows.Of(sol);
         var intrinsics = new HashSet<MethodDesc>(summary.Intrinsics);
@@ -54,10 +68,6 @@ public static class RedundantLoads
         var aliasOf = new Dictionary<MemKey, AliasSet>();
         AliasSet Alias(MemKey k) => aliasOf.TryGetValue(k, out var a) ? a : aliasOf[k] = pb.Aliases([k]);
         MemKey KeyOf(LKey k) => k.Op == Opc.LdSFld ? MemKey.Static((FieldDesc)k.X) : MemKey.Field((FieldDesc)k.X);
-        // (a field or static whose address this body takes: the address goes to a call or is stored, and a write through it reaches the field
-        // under another key (Volatile.Write<T> of a reference type writes through a reinterpreted ref, under its helper's field), so no load of it is merged)
-        var addressed = new HashSet<FieldDesc>();
-        foreach (var b in body.Blocks) foreach (var n in b.Code) if (n.Op is Opc.LdFldA or Opc.LdSFldA && n.X is FieldDesc af) addressed.Add(af);
         int removed = 0;
 
         foreach (var b in order)
