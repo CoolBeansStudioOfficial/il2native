@@ -45,12 +45,12 @@ public sealed class Result : IFactView
 
     /// <summary>LiveEdges in parts that any number of threads may walk at once: the roots' (part -1), then the nodes' by id, the
     /// ids [part * size, part * size + size) in part part (<paramref name="size"/> ids each, <see cref="LiveEdgeParts"/> of them).</summary>
-    public void LiveEdgesOf(int part, int size, Action<DepNode?, DepNode, string> visit)
+    public void LiveEdgesOf(int part, int size, System.Action<DepNode?, DepNode, string> visit)
     {
-        var live = _live ?? throw new InvalidOperationException("LiveEdgeParts first");
+        var live = _live ?? throw new System.InvalidOperationException("LiveEdgeParts first");
         var nodes = _e.MarkedNodes;
         if (part < 0) { foreach (var (f, t, why) in _e.LiveRootEdges(live)) if (t >= 0) visit(null, nodes[t], why); return; }
-        for (int i = part * size, end = Math.Min(nodes.Count, i + size); i < end; i++)
+        for (int i = part * size, end = System.Math.Min(nodes.Count, i + size); i < end; i++)
             _e.LiveEdgesFrom(live, i, (t, why) => { if (t >= 0) visit(nodes[i], nodes[t], why); });
     }
     /// <summary>The number of node parts of <paramref name="size"/> ids LiveEdgesOf walks (the live set made here, on one thread).</summary>
