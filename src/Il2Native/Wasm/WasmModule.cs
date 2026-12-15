@@ -207,10 +207,12 @@ internal sealed class WasmModule
             return;
         }
         var mayThrow = Locals.MayThrow; bool threads = Locals.Threads;
+        // (the large bodies first: Work.HeavyFirst)
+        var heavy = Il2Native.IL.Ir.Work.HeavyFirst(n, i => fns[i].IsImport ? 0 : fns[i].Body.Count, WasmBackEnd.HeavyBody);
         // (the compile's pool, ME-C.1; the per-thread settings set on the worker for each function)
-        Il2Native.IL.Ir.Work.Each(n, i =>
+        Il2Native.IL.Ir.Work.Each(n, k =>
         {
-            var f = fns[i];
+            var f = fns[heavy?[k] ?? k];
             if (f.IsImport) return;
             var (m0, t0) = (Locals.MayThrow, Locals.Threads);
             Locals.MayThrow = mayThrow; Locals.Threads = threads;
