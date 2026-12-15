@@ -51,8 +51,7 @@ public sealed partial class IlCompiler
     /// <summary>Rt's method's function when it is made already, looked up with no ask noted (ArenaRt notes the ask).</summary>
     LowFunction? PeekRt(string name)
     {
-        var t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes("Il2Native.Runtime"), System.Text.Encoding.UTF8.GetBytes("Rt"), throwIfNotFound: false);
-        var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
+        var r = FindCoreMethod("Il2Native.Runtime", "Rt", name, false);
         return r != null && _functions.TryGetValue(r, out var f) ? f : null;
     }
 

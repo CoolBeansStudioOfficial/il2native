@@ -585,32 +585,66 @@ public sealed partial class IlCompiler
     {
         if (!CanonActive || _canonTemplateList.Count == 0 || slot.IsGenericMethodDefinition || slot.OwningType is not InstantiatedType owner
             || owner.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) yield break;
-        if (owner.IsCanonicalSubtype(CanonicalFormKind.Any))
+        // (the answer kept per slot and brought up to date with the types constructed and the templates made since: both lists only
+        // grow, and each one's part of the answer is its own, in the lists' order. Asked for every slot in each ResolveDispatch and
+        // twice more per stub in the late generation, the walk over every constructed type was 85 ms of f449's lower parts)
+        if (!_templateDispatch.TryGetValue(slot, out var memo))
+        {
+            memo = new TemplateDispatchMemo();
+            if (owner.IsCanonicalSubtype(CanonicalFormKind.Any)) memo.Canonical = true;
+            else if (owner.ConvertToCanonForm(CanonicalFormKind.Specific) is not InstantiatedType canonOwner || canonOwner == owner) memo.None = true;
+            else
+            {
+                memo.CanonOwner = canonOwner;
+                memo.CanonSlot = _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), canonOwner);
+                if (slot.HasInstantiation)
+                {
+                    // (a generic virtual method: the template's body is the canonical instantiation over __Canon, the arguments (reference types) told by the context record)
+                    if (slot.Instantiation.Length > 3 || Enumerable.Range(0, slot.Instantiation.Length).Any(i => slot.Instantiation[i].IsValueType || slot.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) memo.None = true;
+                    else
+                    {
+                        memo.MethodArgs = Enumerable.Range(0, slot.Instantiation.Length).Select(i => slot.Instantiation[i]).ToArray();
+                        memo.CanonSlot = _ctx.GetInstantiatedMethod(memo.CanonSlot, new Instantiation(memo.MethodArgs.Select(_ => (TypeDesc)_ctx.CanonType).ToArray()));
+                    }
+                }
+            }
+            _templateDispatch[slot] = memo;
+        }
+        if (memo.None) yield break;
+        var list = memo.List;
+        if (memo.Canonical)
         {
             // (a slot of a canonical interface or base (ICollection<__Canon>.Count), called by shared code: its receiver may be an object of an exact type the program makes (a Person[], a
             // List<Person>), whose interface (ICollection<Person>) has the canonical form of the slot's owner: that type's implementation of the exact slot is a case of the stub)
             if (slot.HasInstantiation) yield break;
-            foreach (var x in _constructedOrder.ToList())
+            for (int n = _constructedOrder.Count; memo.UpTo < n; memo.UpTo++)
             {
+                var x = _constructedOrder[memo.UpTo];
                 if (x.IsCanonicalSubtype(CanonicalFormKind.Any) || x.IsInterface) continue;
                 foreach (var b in ExactSupertypesOf(x))
                     if (b is InstantiatedType bi && bi != owner && bi.GetTypeDefinition() == owner.GetTypeDefinition() && bi.ConvertToCanonForm(CanonicalFormKind.Specific) == owner)
-                        yield return (x, _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), bi), null);
+                        list.Add((x, _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), bi), null));
             }
-            yield break;
         }
-        if (owner.ConvertToCanonForm(CanonicalFormKind.Specific) is not InstantiatedType canonOwner || canonOwner == owner) yield break;
-        var canonSlot = _ctx.GetMethodForInstantiatedType(slot.GetTypicalMethodDefinition(), canonOwner);
-        TypeDesc[]? margs = null;
-        if (slot.HasInstantiation)
-        {
-            // (a generic virtual method: the template's body is the canonical instantiation over __Canon, the arguments (reference types) told by the context record)
-            if (slot.Instantiation.Length > 3 || Enumerable.Range(0, slot.Instantiation.Length).Any(i => slot.Instantiation[i].IsValueType || slot.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) yield break;
-            margs = Enumerable.Range(0, slot.Instantiation.Length).Select(i => slot.Instantiation[i]).ToArray();
-            canonSlot = _ctx.GetInstantiatedMethod(canonSlot, new Instantiation(margs.Select(_ => (TypeDesc)_ctx.CanonType).ToArray()));
-        }
-        foreach (var t in _canonTemplateList.ToList()) if (t.CanCastTo(canonOwner)) yield return (t, canonSlot, margs);
+        else
+            for (int n = _canonTemplateList.Count; memo.UpTo < n; memo.UpTo++)
+                if (_canonTemplateList[memo.UpTo] is var t && t.CanCastTo(memo.CanonOwner!)) list.Add((t, memo.CanonSlot!, memo.MethodArgs));
+        // (the answer as it stands at the first step of the walk: what is added to it while the caller walks is not seen, as the copy of the
+        // lists was not)
+        for (int i = 0, c = list.Count; i < c; i++) yield return list[i];
     }
+
+    sealed class TemplateDispatchMemo
+    {
+        public bool None, Canonical;
+        public InstantiatedType? CanonOwner;
+        public MethodDesc? CanonSlot;
+        public TypeDesc[]? MethodArgs;
+        /// <summary>How much of the list read (the constructed types, or the templates) is in the answer.</summary>
+        public int UpTo;
+        public readonly List<(TypeDesc Template, MethodDesc Slot, TypeDesc[]? MethodArgs)> List = [];
+    }
+    readonly Dictionary<MethodDesc, TemplateDispatchMemo> _templateDispatch = new();
 
     static IEnumerable<TypeDesc> ExactSupertypesOf(TypeDesc x)
     {

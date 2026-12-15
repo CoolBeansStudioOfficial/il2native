@@ -282,17 +282,22 @@ public sealed partial class IlCompiler
         // methods, all made before, and writes nothing shared (the member names' memo is concurrent); then the records made in the
         // candidates' order, one after the other, as before)
         var per = new (List<MemberQuery>? List, string? Key, HashSet<MemberQuery>? LiveOnly)[candidates.Count];
-        Work.Each(candidates.Count, ci => per[ci] = RecordQueries(candidates[ci], queries, byTarget, untargeted, literalNames, anyTarget), per: 4);
+        // (and the plan of the record of each type whose key changed (the candidates are distinct: the keys before the walk are the walk's), on
+        // every core: MembersPlan reads what RecordQueries does and makes nothing; the records made from the plans after, in the candidates' order)
+        var plans = new List<MemberStep>?[candidates.Count];
+        Work.Each(candidates.Count, ci =>
+        {
+            var p = per[ci] = RecordQueries(candidates[ci], queries, byTarget, untargeted, literalNames, anyTarget);
+            if (p.List != null && p.Key != null && !(_typeMembersKey.TryGetValue(candidates[ci], out var was) && was == p.Key))
+                plans[ci] = MembersPlan(candidates[ci], p.List, p.LiveOnly);
+        }, per: 4);
         for (int ci = 0; ci < candidates.Count; ci++)
         {
             var t = candidates[ci];
             var (list, key, liveOnly) = per[ci];
-            if (list == null || key == null) continue;
-            _liveOnly = liveOnly;
-            if (_typeMembersKey.TryGetValue(t, out var old) && old == key) continue;
+            if (list == null || key == null || plans[ci] is not { } plan) continue;
             _typeMembersKey[t] = key;
-            var members = MembersOf(t, list);
-            _liveOnly = null;
+            var members = ApplyMembers(plan);
             // (nested types: the table of a type lists those a query can find; they get names and Type objects)
             if (NestedOf(t, list) is { Count: > 0 } nested) { _nested[t] = nested; any = true; } else _nested.Remove(t);
             if (!members.Any) { _typeMembers.Remove(t); continue; }
@@ -519,7 +524,6 @@ public sealed partial class IlCompiler
     internal static bool UnknownReaches(MetadataType t, MemberQuery q) => q.Name != null || q.Kind == QKind.Ctor || !IsFrameworkModule(t);
 
     /// <summary>The queries of the type being recorded that keep only its live methods (LiveOnlyTarget), or null.</summary>
-    HashSet<MemberQuery>? _liveOnly;
 
     /// <summary>Whether a query whose Type and member name are not known keeps only the methods of the type the program
     /// compiles anyway, as NativeAOT's metadata has the methods it compiles (SPEC 4.3): a library's type, not the program's
@@ -552,20 +556,54 @@ public sealed partial class IlCompiler
         return n;
     }
 
-    /// <summary>Wanted, where a live-only query (LiveOnlyTarget) counts only for a live method.</summary>
-    bool WantedMethod(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, MethodDesc m, int paramCount = -1)
+    /// <summary>Wanted, where a live-only query (LiveOnlyTarget) counts only for a live method (<paramref name="strong"/>: the queries
+    /// that are not live-only, null when none is).</summary>
+    bool WantedMethod(QueryIndex qs, QueryIndex? strong, QKind kind, string name, bool isStatic, bool isPublic, MethodDesc m, int paramCount = -1)
     {
-        if (_liveOnly == null) return Wanted(qs, kind, name, isStatic, isPublic, paramCount, m);
-        var strong = new List<MemberQuery>(qs.Count);
-        foreach (var q in qs) if (!_liveOnly.Contains(q)) strong.Add(q);
-        if (Wanted(strong, kind, name, isStatic, isPublic, paramCount, m)) return true;
-        return Live(m) && Wanted(qs, kind, name, isStatic, isPublic, paramCount, m);
+        if (strong == null) return qs.Wanted(kind, name, isStatic, isPublic, paramCount, m);
+        if (strong.Wanted(kind, name, isStatic, isPublic, paramCount, m)) return true;
+        return Live(m) && qs.Wanted(kind, name, isStatic, isPublic, paramCount, m);
+    }
+
+    /// <summary>A type's record queries by the kind of member they can ask for, those of one exact name by that name: Wanted over the
+    /// queries that can match, which is the same answer (any query that matches), without walking every query of the type for each of
+    /// its members (f449's records: 80 ms of the walks).</summary>
+    sealed class QueryIndex
+    {
+        readonly List<MemberQuery>?[] _loose = new List<MemberQuery>?[(int)QKind.Event + 1];
+        readonly Dictionary<string, List<MemberQuery>>?[] _named = new Dictionary<string, List<MemberQuery>>?[(int)QKind.Event + 1];
+        static readonly QKind[] s_memberKinds = [QKind.Field, QKind.Property, QKind.Method, QKind.Ctor, QKind.Event];
+
+        public QueryIndex(List<MemberQuery> qs, HashSet<MemberQuery>? skip)
+        {
+            foreach (var q in qs)
+            {
+                if (skip != null && skip.Contains(q)) continue;
+                if (q.Kind == QKind.Member) foreach (var k in s_memberKinds) Put(k, q);
+                else if (q.Kind <= QKind.Event) Put(q.Kind, q);
+            }
+        }
+
+        void Put(QKind k, MemberQuery q)
+        {
+            if (q.Name != null && (q.Scope & QIgnoreCase) == 0)
+            {
+                var d = _named[(int)k] ??= new(StringComparer.Ordinal);
+                if (!d.TryGetValue(q.Name, out var l)) d[q.Name] = l = [];
+                l.Add(q);
+            }
+            else (_loose[(int)k] ??= []).Add(q);
+        }
+
+        public bool Wanted(QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1, MethodDesc? m = null) =>
+            _loose[(int)kind] is { } loose && IlCompiler.Wanted(loose, kind, name, isStatic, isPublic, paramCount, m)
+            || _named[(int)kind] is { } named && named.TryGetValue(name, out var byName) && IlCompiler.Wanted(byName, kind, name, isStatic, isPublic, paramCount, m);
     }
 
     // ------------------------------------------------------------------------------------------------ what a type keeps
 
     /// <summary>Whether a query asks for a member (<paramref name="m"/>: the method or constructor, which an exact query (MemberQuery.Exact) names alone).</summary>
-    static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1, MethodDesc? m = null)
+    internal static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1, MethodDesc? m = null)
     {
         foreach (var q in qs)
         {
@@ -582,9 +620,28 @@ public sealed partial class IlCompiler
     static bool IsPublicAccess(System.Reflection.MethodAttributes a) => (a & System.Reflection.MethodAttributes.MemberAccessMask) == System.Reflection.MethodAttributes.Public;
     static bool IsPrivateAccess(System.Reflection.MethodAttributes a) => (a & System.Reflection.MethodAttributes.MemberAccessMask) is System.Reflection.MethodAttributes.Private or 0;
 
-    TypeMembers MembersOf(TypeDesc t, List<MemberQuery> qs)
+    /// <summary>A step of a type's record, in the order MembersOf makes them (MembersPlan): a base type's wanted fields (A: their list, in
+    /// metadata order), a property (its parts), a constructor or a method (A, B: the method and its definition).</summary>
+    sealed class MemberStep
     {
-        var r = new TypeMembers();
+        public byte Kind; // 0 fields, 1 property, 2 constructor, 3 method
+        public object? A, B;
+        public MethodDesc? Get, Set;
+        public TypeDesc? Declaring, PType;
+        public string? Name;
+        public int Flags;
+        public PropertyDefinitionHandle Prop;
+    }
+
+    /// <summary>Which members a type's record lists, in its order: reads only the type, its queries, the live functions and the made methods'
+    /// lists, and makes nothing, so the types' plans are made on every core; ApplyMembers makes the records, in the types' order.</summary>
+    List<MemberStep> MembersPlan(TypeDesc t, List<MemberQuery> list, HashSet<MemberQuery>? liveOnly)
+    {
+        var steps = new List<MemberStep>();
+        var qs = new QueryIndex(list, null);
+        var strong = liveOnly != null ? new QueryIndex(list, liveOnly) : null;
+        // (the methods listed so far: MakeMethod's record is of the method it is given)
+        var listed = new HashSet<MethodDesc>();
         // (a virtual member a derived one overrides is not listed again: its slot is taken; a hiding non-virtual one is)
         var overriddenMethods = new HashSet<string>(StringComparer.Ordinal);
         var seenProps = new HashSet<string>(StringComparer.Ordinal);
@@ -594,19 +651,17 @@ public sealed partial class IlCompiler
             if (!(b == t && b.IsGenericDefinition) && (b.IsGenericDefinition || b.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true)) || b is not MetadataType) continue;
             bool inherited = b != t;
             // fields: the instance ones, then the statics, then the literals, each in metadata order (CoreCLR's FieldDescs)
-            var declared = new List<FieldRecord>();
+            var declared = new List<(FieldDesc, EcmaField)>();
             foreach (var f in b.GetFields())
             {
                 if (f.GetTypicalFieldDefinition() is not EcmaField ef) continue;
                 var fa = ef.Attributes;
                 bool isPublic = (fa & System.Reflection.FieldAttributes.FieldAccessMask) == System.Reflection.FieldAttributes.Public;
                 if (inherited && (fa & System.Reflection.FieldAttributes.FieldAccessMask) is System.Reflection.FieldAttributes.Private or 0) continue;
-                if (!Wanted(qs, QKind.Field, f.GetName(), f.IsStatic, isPublic)) continue;
-                declared.Add(MakeField(f, ef));
+                if (!qs.Wanted(QKind.Field, f.GetName(), f.IsStatic, isPublic)) continue;
+                declared.Add((f, ef));
             }
-            r.Fields.AddRange(declared.Where(x => !x.Field.IsStatic));
-            r.Fields.AddRange(declared.Where(x => x.Field.IsStatic && !x.Field.IsLiteral));
-            r.Fields.AddRange(declared.Where(x => x.Field.IsLiteral));
+            if (declared.Count > 0) steps.Add(new MemberStep { Kind = 0, A = declared });
             // properties (their accessors are methods of the record: the runtime finds them by name)
             var declaredProps = new List<string>();
             if (b.GetTypeDefinition() is EcmaType et)
@@ -628,13 +683,12 @@ public sealed partial class IlCompiler
                     string pkey = name + "(" + string.Join(",", indexTypes) + ")";
                     bool virt = get != null && get.IsVirtual || set != null && set.IsVirtual;
                     if (inherited && virt && seenProps.Contains(pkey)) continue;
-                    if (!(_liveOnly == null ? Wanted(qs, QKind.Property, name, isStatic, isPublic)
-                        : get != null && WantedMethod(qs, QKind.Property, name, isStatic, isPublic, get) || set != null && WantedMethod(qs, QKind.Property, name, isStatic, isPublic, set))) continue;
+                    if (!(liveOnly == null ? qs.Wanted(QKind.Property, name, isStatic, isPublic)
+                        : get != null && WantedMethod(qs, strong, QKind.Property, name, isStatic, isPublic, get) || set != null && WantedMethod(qs, strong, QKind.Property, name, isStatic, isPublic, set))) continue;
                     declaredProps.Add(pkey);
                     var ptype = get != null ? get.Signature.ReturnType : set!.Signature[set.Signature.Length - 1];
                     int pflags = (isStatic ? 1 : 0) | AccessBits((EcmaMethod)(get ?? set!).GetTypicalMethodDefinition()) | (get != null && IsPublic(get) ? 256 : 0) | (set != null && IsPublic(set) ? 512 : 0);
-                    Reflectable(ptype); Reflectable(b);
-                    r.Props.Add(new PropRecord(name, ptype, pflags, get, set, b, MetadataTokens.GetToken(ph), MemberAttributes((EcmaModule)et.Module, pd.GetCustomAttributes(), b)));
+                    steps.Add(new MemberStep { Kind = 1, Name = name, PType = ptype, Flags = pflags, Get = get, Set = set, Declaring = b, Prop = ph, A = et });
                     if (get != null) propMethods.Add(get);
                     if (set != null) propMethods.Add(set);
                 }
@@ -646,7 +700,7 @@ public sealed partial class IlCompiler
                     MethodDesc? add = acc.Adder.IsNil ? null : AccessorOf(b, acc.Adder), rem = acc.Remover.IsNil ? null : AccessorOf(b, acc.Remover);
                     var any = add ?? rem;
                     if (any == null) continue;
-                    if (!Wanted(qs, QKind.Event, md.GetString(ed.Name), any.Signature.IsStatic, IsPublic(any))) continue;
+                    if (!qs.Wanted(QKind.Event, md.GetString(ed.Name), any.Signature.IsStatic, IsPublic(any))) continue;
                     if (add != null) propMethods.Add(add);
                     if (rem != null) propMethods.Add(rem);
                 }
@@ -663,8 +717,8 @@ public sealed partial class IlCompiler
                 {
                     // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
                     if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
-                    if (!m.IsStaticConstructor && !Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length, m)) continue;
-                    r.Ctors.Add(MakeCtor(m, em));
+                    if (!m.IsStaticConstructor && !qs.Wanted(QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length, m)) continue;
+                    steps.Add(new MemberStep { Kind = 2, A = m, B = em });
                     continue;
                 }
                 if (inherited && IsPrivateAccess(em.Attributes)) continue;
@@ -672,27 +726,58 @@ public sealed partial class IlCompiler
                 // (an override takes its slot from the base's method: declared in the derived type, virtual and not a new slot)
                 if (m.IsVirtual && !m.IsNewSlot) declaredVirtual.Add(sigKey);
                 if (inherited && m.IsVirtual && overriddenMethods.Contains(sigKey)) continue;
-                bool wanted = WantedMethod(qs, QKind.Method, m.GetName(), m.Signature.IsStatic, isPublic, m) || propMethods.Contains(m);
+                bool wanted = WantedMethod(qs, strong, QKind.Method, m.GetName(), m.Signature.IsStatic, isPublic, m) || propMethods.Contains(m);
                 if (!wanted) continue;
                 if (!Listable(m)) continue;
-                r.Methods.Add(MakeMethod(m, em));
+                steps.Add(new MemberStep { Kind = 3, A = m, B = em }); listed.Add(m);
             }
             foreach (var k in declaredVirtual) overriddenMethods.Add(k);
         }
         // (the generic method instances the program's delegates are over: not found by the scan)
         if (_extraMethods.TryGetValue(t, out var extras))
             foreach (var xm in extras)
-                {
+            {
                 var xdef = xm.GetMethodDefinition();
-                if (xdef != xm && xdef.GetTypicalMethodDefinition() is EcmaMethod dem && Listable(xdef) && !r.Methods.Any(x => x.Method == xdef)) r.Methods.Add(MakeMethod(xdef, dem));
-                if (xm.GetTypicalMethodDefinition() is EcmaMethod xem && Listable(xm) && !r.Methods.Any(x => x.Method == xm)) r.Methods.Add(MakeMethod(xm, xem));
+                if (xdef != xm && xdef.GetTypicalMethodDefinition() is EcmaMethod dem && Listable(xdef) && listed.Add(xdef)) steps.Add(new MemberStep { Kind = 3, A = xdef, B = dem });
+                if (xm.GetTypicalMethodDefinition() is EcmaMethod xem && Listable(xm) && listed.Add(xm)) steps.Add(new MemberStep { Kind = 3, A = xm, B = xem });
             }
         // (a property whose accessors the method scan did not reach, from an inherited property: the accessors are added)
         foreach (var am in propMethods)
         {
-            if (r.Methods.Any(x => x.Method == am) || am.GetTypicalMethodDefinition() is not EcmaMethod aem || !Listable(am)) continue;
-            r.Methods.Add(MakeMethod(am, aem));
+            if (listed.Contains(am) || am.GetTypicalMethodDefinition() is not EcmaMethod aem || !Listable(am)) continue;
+            steps.Add(new MemberStep { Kind = 3, A = am, B = aem }); listed.Add(am);
         }
+        return steps;
+    }
+
+    /// <summary>A type's record made from its plan (MembersPlan): the fields', properties', constructors' and methods' records made in the
+    /// plan's order, as MembersOf made them.</summary>
+    TypeMembers ApplyMembers(List<MemberStep> steps)
+    {
+        var r = new TypeMembers();
+        foreach (var st in steps)
+            switch (st.Kind)
+            {
+                case 0:
+                {
+                    var declared = new List<FieldRecord>();
+                    foreach (var (f, ef) in (List<(FieldDesc, EcmaField)>)st.A!) declared.Add(MakeField(f, ef));
+                    r.Fields.AddRange(declared.Where(x => !x.Field.IsStatic));
+                    r.Fields.AddRange(declared.Where(x => x.Field.IsStatic && !x.Field.IsLiteral));
+                    r.Fields.AddRange(declared.Where(x => x.Field.IsLiteral));
+                    break;
+                }
+                case 1:
+                {
+                    var et = (EcmaType)st.A!;
+                    var pd = et.MetadataReader.GetPropertyDefinition(st.Prop);
+                    Reflectable(st.PType!); Reflectable(st.Declaring!);
+                    r.Props.Add(new PropRecord(st.Name!, st.PType!, st.Flags, st.Get, st.Set, st.Declaring!, MetadataTokens.GetToken(st.Prop), MemberAttributes((EcmaModule)et.Module, pd.GetCustomAttributes(), st.Declaring!)));
+                    break;
+                }
+                case 2: r.Ctors.Add(MakeCtor((MethodDesc)st.A!, (EcmaMethod)st.B!)); break;
+                default: r.Methods.Add(MakeMethod((MethodDesc)st.A!, (EcmaMethod)st.B!)); break;
+            }
         return r;
     }
 
