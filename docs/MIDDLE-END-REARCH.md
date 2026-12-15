@@ -584,6 +584,57 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      the pass: the units took 339-774 ms (was about 240) and the second run's 382-836 ms (was 66-82). 387 of 1,311 framed members
      read an earlier fellow, mostly to measure it. A schedule that changes the inlining (promote first, then inline against frozen
      decisions) needs the size and run-time study; not done.
+
+   **Built (ME-R4.12): the lowering jobs' plans: 37,843 builds to 31,268, of which 19,518 are whole (was 37,843); the plan's walks
+   cut by 23%.** Measured with a local walk probe (never landed: a count of each walk over a body's block list, and the exclusive
+   thread time of named scopes; f449, JIT CLI, one run, so the times include JIT and are noisy, the walks are exact).
+   - Why 37,843 builds for 17,991 jobs: each job's build (17,991); in 6,783 inlining jobs the plan was thrown away at the splice
+     and the spliced body planned again (Canon.Run; Step takes one step per caller, so at most once); 1,319 re-plans after slot
+     promotion (130) and redundant loads (1,189); and 11,750 builds of the inliner's prototypes (MakeProtos), whose plans were
+     read only for their Own facts (Inline.SourceFactOf) and stripped.
+   - Now: an inlining job takes the step before the plan when it is the step the planned body would take (sites, every candidate
+     within the cap of the unplanned body; a plan only adds nodes the cap counts), so the spliced body is planned once: 6,575 of
+     the 6,783 jobs (the other 208, where the cap binds, run as before). A prototype's plan stops once the kinds are final
+     (PlanContext.OwnOnly: after ArmCounts; nothing later changes a kind, and the strip takes out all it would add). A plan's owner
+     flow makes only what the plan's queries read (its events, classes, provenances, takes): the Writes, Stores, Passes,
+     DoubleStores and Copies are the solve's flows' (flow events 3.2 s -> 1.0-1.3 s of thread time). The borrows ask once per body
+     whether it holds counts (37,257 walks -> 11,729). Redundant loads leave a body that loads no field twice (1.17 s -> 0.74 s).
+   - The bytes: 155 of 156 modules unchanged. fw.f01_generic_virtual -27 bytes: in IEnumerableSelectIterator<int,string>.MoveNext,
+     with Dispose inlined, the load of _enumerator before `_enumerator.Dispose(); _enumerator = null` is now a borrow. The plan's
+     owner flow is made on first ask per plan context; before, the first build made it over the body before the splice, so the
+     canon build saw every spliced node as unknown (Top). The one build now makes it over the body that is lowered. The 208 jobs
+     that still plan twice keep the old flow (its unknown nodes are conservative). A Canon.Run or Replan after a change of the
+     body still reads the flow of the first build (and keeps that build's DeadVars): exact, never wrong, but less precise.
+   - The inventory (walks over a body's block list; thread ms), before -> after:
+
+     | scope | walks before | ms | walks after | ms |
+     |---|---|---|---|---|
+     | all plan scopes (plan, ownership, borrows, owner flows) | 1,678,084 | 15,375 | 1,297,664 | 11,807 |
+     | plan.kinds | 202,490 | 716 | 167,185 | 448 |
+     | owner flows: fix / events / classes / local | 97,592 / 71,156 / 51,532 / 59,482 | 650 / 3,212 / 66 / 121 | 98,101 / 60,370 / 51,532 / 59,482 | 903 / 1,291 / 68 / 120 |
+     | ownership liveness + plan liveness | 151,372 | 2,177 | 101,572 | 1,742 |
+     | plan.insert | 37,843 | 1,602 | 19,518 | 1,127 |
+     | plan.initstores / moves.prepare | 83,744 / 75,686 | 149 / 298 | 68,857 / 62,536 | 130 / 333 |
+     | borrows (pre, info, stats, decide, live ranges, has counts) | 228,777 | 1,117 | 170,161 | 1,050 |
+     | inline steps (prestep + step) | 90,713 | 693 | 108,473 | 1,025 |
+     | redundant loads | 19,180 | 1,172 | 19,180 | 744 |
+     | function lowering | 141,662 | 4,424 | 141,647 | 4,746 |
+
+     A build walked the body about 44 times, its owner flow and borrows included (kinds 5-6, the two liveness solves 4, initstores
+     2-3, prepare 2, findbases 1-2 twice, borrows 6, the owner flow 8-10 when the plan makes it, one each for the rest); an own-only
+     build leaves out the takes, bases, second liveness, insertion, result, dead variables, frame objects and immortal walks (about 10).
+   - Timed (AOT CLI, f449 at 16 workers, medians of 10 alternating with 18f2d485): wall 8,682 -> 8,587 ms, CPU 51,250 -> 48,016 ms,
+     allocated 12,022 -> 11,100 MB, peak 2,612 -> 2,569 MB; the plan's CPU 8,662 -> 5,862 ms, lowering 2,960 -> 3,107 ms; the
+     "r1 lower" phase 13,250 -> 11,109 ms CPU, 1,108 -> 951 ms wall. At 1/4/8 workers (medians of 3): wall 22,509 -> 21,564,
+     10,991 -> 10,544, 9,434 -> 8,965 ms; plan CPU 3,457 -> 2,381, 4,483 -> 3,315, 5,046 -> 4,041 ms. f179 1,113 -> 1,099 ms,
+     hello 195 -> 188 ms. The final byte set is bytes-r412 (156 modules, 55,782,117 bytes).
+   - What a lowering job costs now (f449 thread ms): function lowering 4.7 s (141,647 walks, about 8 per body: the held and
+     must-be-set fixed points of FunctionLowering.Plan.cs and the emission), the owner flows 2.5 s (4.3 s before), the plan's insert and two
+     liveness solves 2.9 s, the inline pre-step 0.9 s (the candidates are asked of every body), redundant loads 0.7 s.
+   - Not done: the two liveness solves per whole build (Ownership's naive one over Keep's bases, which the borrows and variants
+     read, and the planner's after the takes) could share their gen/def scans but not their result; the kinds' 5-6 walks fused;
+     the plan made before redundant loads instead of again after them (the loads it merges across a keeper's take would be
+     wrong); the prototype's owner flow (a plan of its own) built from the callee's held flow.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
