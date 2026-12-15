@@ -203,7 +203,7 @@ static class LowPasses
         string?[]? before = null;
         if (s_validate) { before = new string?[fs.Count]; for (int i = 0; i < fs.Count; i++) before[i] = LowText.Print(fs[i]); }
         if (fs.Count < 64) for (int i = 0; i < fs.Count; i++) changed[i] = passes(fs[i]);
-        else Work.Each(fs.Count, i => changed[i] = passes(fs[i]), 4);
+        else Work.Each(fs.Count, i => { long _t = Il2Native.IL.Probe.T0(); changed[i] = passes(fs[i]); if (Il2Native.IL.Probe.On) { double ms = Il2Native.IL.Probe.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _t); if (ms > 10) { int nb = fs[i].Body!.Blocks.Count, nn = 0; foreach (var b in fs[i].Body!.Blocks) nn += b.Code.Count; Il2Native.IL.Probe.Rec($"X	{ms:F1}	{i}/{fs.Count}	blocks {nb} nodes {nn}	{fs[i].Name}"); } } }, 4);
         for (int i = 0; i < fs.Count; i++)
         {
             if (changed[i]) Graph.Touch(fs[i]);
