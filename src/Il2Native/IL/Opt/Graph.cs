@@ -844,6 +844,8 @@ public static class Graph
         // (the bodies' own facts kept on the functions (Scan), read again only for the bodies changed since (Touch); the
         // propagation over the callers, linear, each time: a fact may also go away when a body changes)
         var fns = Scans(m);
+        long _p = Il2Native.IL.Probe.T0();
+        try {
         var may = new HashSet<LowFunction>();
         // (the callers of each function as one array of caller indices by callee, each callee's in the order the calls were met: counted,
         // then placed, no list per callee)
@@ -877,6 +879,7 @@ public static class Graph
             for (int k = start[x]; k < start[x + 1]; k++) { var c = fns[callers[k]]; if (may.Add(c)) work.Push(Ix(c)); }
         }
         return may;
+        } finally { Il2Native.IL.Probe.A("g mayThrow", _p); }
     }
 
     /// <summary>Each function's place in the list (LowFunction.Place), the first where one is in it twice. A place is read only
@@ -892,6 +895,7 @@ public static class Graph
     public static Dictionary<LowFunction, int> CallCounts(LowModule m)
     {
         var fns = Scans(m);
+        long _p = Il2Native.IL.Probe.T0();
         Number(fns);
         int n = fns.Count;
         var count = new int[n];
@@ -908,6 +912,7 @@ public static class Graph
                 foreach (var g in f.CallScan!.Calls)
                     if (g.Place is int x && (uint)x < (uint)n && fns[x] == g) { if (count[x] != 0) { calls[g] = count[x]; count[x] = 0; } }
                     else calls[g] = calls.GetValueOrDefault(g) + 1;
+        Il2Native.IL.Probe.A("g callCounts", _p);
         return calls;
     }
 
@@ -919,9 +924,11 @@ public static class Graph
     public static List<LowFunction> Scans(LowModule m)
     {
         var fns = m.Functions;
+        long _p = Il2Native.IL.Probe.T0();
         List<int>? stale = null;
         for (int i = 0; i < fns.Count; i++)
             if (!fns[i].Dead && (fns[i].CallScan is not { } s || s.Body != fns[i].Body)) (stale ??= []).Add(i);
+        Il2Native.IL.Probe.A("g scans look", _p);
         if (stale != null) BodyKey.Each(stale.Count, k => { var f = fns[stale[k]]; f.CallScan = Scan(f); });
         return fns;
     }
@@ -967,6 +974,8 @@ public static class Graph
     /// Levels and units are in list order, so the schedule does not depend on the workers. deps(i): the indices i depends on.</summary>
     public static List<List<int[]>> Levels(int count, Func<int, IEnumerable<int>> deps)
     {
+        long _p = Il2Native.IL.Probe.T0();
+        try {
         // (Tarjan's components, iteratively: the call graph is deep; a component is found after every component it reaches)
         var index = new int[count]; var low = new int[count]; var comp = new int[count];
         Array.Fill(index, -1);
@@ -1017,7 +1026,9 @@ public static class Graph
         for (int c = 0; c < comps.Count; c++) { var u = comps[c].ToArray(); Array.Sort(u); units[c] = u; }
         var byFirst = Enumerable.Range(0, comps.Count).OrderBy(c => units[c][0]).ToArray();
         foreach (int c in byFirst) levels[level[c]].Add(units[c]);
+        Il2Native.IL.Probe.Count("g levels n", levels.Count);
         return levels;
+        } finally { Il2Native.IL.Probe.A("g levels", _p); }
     }
 
     /// <summary>The blocks inside a loop (a natural loop's).</summary>

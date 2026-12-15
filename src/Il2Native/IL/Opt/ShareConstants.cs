@@ -83,6 +83,7 @@ public static class ShareConstants
             callees[i] = cs == null ? [] : [.. cs];
         });
         int count = 1;
+        long _p = Il2Native.IL.Probe.T0();
         for (int round = 0; round < 12; round++)
         {
             var keys = new Dictionary<(ulong, ulong), int>(live.Count);
@@ -107,6 +108,7 @@ public static class ShareConstants
             if (keys.Count == count) break;
             count = keys.Count;
         }
+        Il2Native.IL.Probe.A("sc grp rounds", _p);
         var byCls = new Dictionary<int, List<LowFunction>>();
         foreach (var f in live) { if (!byCls.TryGetValue(cls[f], out var l)) byCls[cls[f]] = l = []; l.Add(f); }
         // (a group's members have the same key, not only the same hash of it: a member whose key differs from the
@@ -253,11 +255,14 @@ public static class ShareConstants
     public static int Run(LowModule m, HashSet<LowFunction> mayThrow, bool lend)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        long _p = Il2Native.IL.Probe.T0();
         var loopCalled = LoopCalled(m);
+        Il2Native.IL.Probe.A("sc loopCalled", _p); _p = Il2Native.IL.Probe.T0();
         if (!lend) s_order.Clear();
         var symbols = new BodyKey.Symbols();
         var groups = Groups(m, mayThrow, lend, symbols);
         long tGroups = sw.ElapsedMilliseconds;
+        Il2Native.IL.Probe.A("sc groups", _p); _p = Il2Native.IL.Probe.T0();
         var plans = new Dictionary<LowFunction, Plan>();
         foreach (var g in groups)
         {
@@ -279,6 +284,7 @@ public static class ShareConstants
                     if (n.Op == Opc.Call && n.X is LowFunction g && plans.TryGetValue(g, out var cp)) reads.Add(cp);
             pl.Reads = [.. reads];
         }, per: 16);
+        Il2Native.IL.Probe.A("sc plans+reads", _p); _p = Il2Native.IL.Probe.T0();
         int clock = 0;
         // (a family's group that called a group given up calls it through the table instead: the slots again, until
         // no group is given up)
@@ -324,6 +330,7 @@ public static class ShareConstants
             }
         }
         long tSlots = sw.ElapsedMilliseconds;
+        Il2Native.IL.Probe.A("sc slots", _p); _p = Il2Native.IL.Probe.T0();
         // (the callees called through the table: now in it)
         foreach (var pl in all)
         {
@@ -344,6 +351,7 @@ public static class ShareConstants
         }
         // the shared bodies
         foreach (var pl in all) if (!pl.Dead) SharedBody(pl, plans);
+        Il2Native.IL.Probe.A("sc place+sharedbodies", _p); _p = Il2Native.IL.Probe.T0();
         // every other direct call of a member: its values and the shared body
         var stubsOf = new HashSet<LowFunction>(all.Where(p => !p.Dead).SelectMany(p => p.Members));
         var sharedNow = new HashSet<LowFunction>(all.Where(p => !p.Dead).Select(p => p.Shared!));
@@ -369,6 +377,7 @@ public static class ShareConstants
                 }
         });
         for (int k = 0; k < callers.Count; k++) if (rewrote[k]) { s_order.TryRemove(callers[k].Body!, out _); Graph.Touch(callers[k]); }
+        Il2Native.IL.Probe.A("sc rewrite", _p); _p = Il2Native.IL.Probe.T0();
         // the members: stubs that pass their own values (their identity stays, for the table and the exports), no frame
         int stubs = 0;
         foreach (var pl in all)
@@ -384,6 +393,7 @@ public static class ShareConstants
         }
         if (StatsOn) Console.Error.WriteLine($"share: groups {tGroups} ms, slots {tSlots - tGroups} ms, the rest {sw.ElapsedMilliseconds - tSlots} ms");
         if (lend) s_order.Clear();
+        Il2Native.IL.Probe.A("sc stubs", _p);
         return stubs;
     }
 
