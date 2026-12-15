@@ -21,14 +21,12 @@ namespace Il2Native.IL.Opt;
 public static class CountPairs
 {
 
-    static bool IsRetain(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.retain" or "rt.retain_plain" || g.Name.StartsWith("count Retain ", StringComparison.Ordinal)) && n.A.Length == 1 && n.Kind == VK.I32;
-    static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal)) && n.A.Length == 1;
+    static bool IsRetain(Node n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Retain) && n.A.Length == 1 && n.Kind == VK.I32;
+    static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Release) && n.A.Length == 1;
 
     static bool Counts(LowCallScan s)
     {
-        foreach (var g in s.Calls)
-            if (g.Name is "rt.retain" or "rt.retain_plain" or "rt.release" or "rt.release_plain"
-                || g.Name.StartsWith("count Retain ", StringComparison.Ordinal) || g.Name.StartsWith("count Release ", StringComparison.Ordinal)) return true;
+        foreach (var g in s.Calls) if (Roles.Is(g, Roles.Retain | Roles.Release)) return true;
         return false;
     }
 

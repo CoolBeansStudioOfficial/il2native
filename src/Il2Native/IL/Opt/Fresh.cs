@@ -66,7 +66,7 @@ public static class Fresh
 
     static int Width(LOp op) => LOps.AccessSize(op);
     static bool IsNonNull(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
-    static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal));
+    static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Release);
 
     /// <summary>What a body says by itself of its first parameter: the field offsets it stores through it, the functions it
     /// passes it to first (whose writes it adds), the functions a null check's value of it goes to first (which must have a

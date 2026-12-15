@@ -26,13 +26,10 @@ public static class NullChecks
 
     public static bool IsCheck(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
 
-    static bool IsThrowNull(LowFunction g) => g.Name.EndsWith("Il2Native.Runtime.ThrowHelpers.NullReference()", StringComparison.Ordinal);
+    static bool IsThrowNull(LowFunction g) => Roles.Is(g, Roles.ThrowNull);
 
     /// <summary>A call whose result is a new object, array or string: never null (an allocation that fails throws).</summary>
-    static bool IsAlloc(LowFunction g) => g.IsObjectAlloc || g.Sig.Results.Length == 1
-        && (g.Name.EndsWith("]Il2Native.Runtime.Rt.AllocObject(int32,int32)", StringComparison.Ordinal)
-            || g.Name.EndsWith("]Il2Native.Runtime.Rt.AllocArray(int32,int32,int32)", StringComparison.Ordinal)
-            || g.Name.EndsWith("]Il2Native.Runtime.Rt.AllocString(int32)", StringComparison.Ordinal));
+    static bool IsAlloc(LowFunction g) => g.IsObjectAlloc || g.Sig.Results.Length == 1 && Roles.Is(g, Roles.AllocName);
 
     /// <summary>The facts at a point: the variables and the values known not to be null.</summary>
     sealed class Facts
@@ -49,7 +46,7 @@ public static class NullChecks
         if (f.Body is not { } body || f.ForwardTo != null) return false;
         // (no check and no throw of one: nothing to do; the body's scan says so, kept or made and kept)
         bool any = false;
-        foreach (var g in Graph.ScanOf(f).Calls) if (g.Name == "rt.nonnull" || IsThrowNull(g)) { any = true; break; }
+        foreach (var g in Graph.ScanOf(f).Calls) if (Roles.Is(g, Roles.NonNull | Roles.ThrowNull)) { any = true; break; }
         if (!any) return false;
 
         // Each value's canonical value: a variable's read is the value last stored to it in its block (or the block's first

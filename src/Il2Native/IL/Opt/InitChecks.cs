@@ -29,7 +29,7 @@ namespace Il2Native.IL.Opt;
 /// </summary>
 public static class InitChecks
 {
-    static bool IsInit(LowFunction g) => g.Name.StartsWith("static init ", StringComparison.Ordinal);
+    static bool IsInit(LowFunction g) => Roles.Is(g, Roles.Init);
 
     /// <summary>The check that ends block b, if it is one: its initializer, the flag's load, the block that calls the
     /// initializer and the block both ways meet in.</summary>

@@ -14,8 +14,8 @@ namespace Il2Native.IL.Opt;
 /// </summary>
 public static class CountConstants
 {
-    static bool IsRetain(LowFunction g) => g.Name is "rt.retain" or "rt.retain_plain" || g.Name.StartsWith("count Retain ", StringComparison.Ordinal);
-    static bool IsRelease(LowFunction g) => g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal);
+    static bool IsRetain(LowFunction g) => Roles.Is(g, Roles.Retain);
+    static bool IsRelease(LowFunction g) => Roles.Is(g, Roles.Release);
 
     /// <summary>An address that is never counted: an immortal symbol's, or null.</summary>
     static bool Uncounted(Node a) => a.Op == Opc.Const && a.Kind == VK.I32 && (a.X is IAddress { Immortal: true } || a.X == null && a.I == 0);
