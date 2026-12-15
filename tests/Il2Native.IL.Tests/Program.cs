@@ -129,8 +129,10 @@ static partial class NoDialogs
 ///   prog Programs|FrameworkPrograms|CyclePrograms|ThreadPrograms name   one program, as the serial run runs it
 ///   group name                                                            one group of checks that are no program
 ///   rt name                                                               one of RuntimePrograms (both builds), or r00 (the exports)
-/// Its output (stderr too) ends with "\u0001end passed failed ms peak-MB" (the process's peak working set so far); every 2 s
-/// a line "\u0001mem MB" (its working set) comes between, and at each step of a program a line "\u0001step name". The process's build is its environment's (IL2NATIVE_IL_CHECKED).</summary>
+/// Its output (stderr too) ends with "\u0001end passed failed ms peak-MB" (the process's peak working set so far, and its compiles'
+/// largest, AotCompiler); every 2 s a line "\u0001mem MB" (its working set and its running compile's) comes between, and at each step of
+/// a program a line "\u0001step name". The process's build is its environment's (IL2NATIVE_IL_CHECKED). A line "threads N" before a
+/// job: the compiler's workers in each compile of the jobs that follow (AotCompiler.Threads; the runner's --threads); no output.</summary>
 static class Worker
 {
     /// <summary>A group of checks that are no program: its name (the worker's "group name"), the filters that ask for it in the
@@ -161,16 +163,19 @@ static class Worker
     public static int Loop(TextReader jobs)
     {
         Console.SetError(Console.Out);
+        // (a compile, a node run or ilasm still going when the runner ends this worker (a job over its time limit) ends with it)
+        ChildrenEndWithWorker.Arm();
         // (the process's working set every 2 s, "\u0001mem MB", so that the runner knows what a running job has taken already)
         // (to the process's own stdout, never to Console.Out: the in-process oracle redirects that while .NET runs a program)
         var stdout = Console.Out;
-        using var memTimer = new System.Threading.Timer(_ => stdout.WriteLine($"\u0001mem {Environment.WorkingSet >> 20}"), null, 2000, 2000);
+        using var memTimer = new System.Threading.Timer(_ => stdout.WriteLine($"\u0001mem {(Environment.WorkingSet + AotCompiler.CurrentWorkingSet()) >> 20}"), null, 2000, 2000);
         // (each step of a program as it starts, "\u0001step name": what a job that times out was doing, the runner's record of it)
         EndToEnd.Step = s => stdout.WriteLine($"\u0001step {s}");
         string? line;
         while ((line = jobs.ReadLine()) != null)
         {
             if (line.Length == 0) continue;
+            if (line.StartsWith("threads ", StringComparison.Ordinal)) { AotCompiler.Threads = int.Parse(line[8..].Trim()); continue; }
             if (line == "list-groups") { Console.WriteLine(string.Join(" ", Groups.Select(g => g.Name)) + "\u0001end 0 0 0"); continue; }
             var w = line.Split(' ');
             var c = new Checks("");
@@ -201,12 +206,14 @@ static class Worker
             var gcClock = System.Diagnostics.Stopwatch.StartNew();
             // (the job's garbage handed back to the system, so that an idle worker holds little: the runner budgets by free memory)
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-            // (stat: job wall, CPU, GC pauses, gen0 and gen2 collections, the forced collection after it, C# compiles ms and count, node runs ms and count)
-            Console.WriteLine($"\u0001stat {jobMs} {(long)cpuJob.TotalMilliseconds} {(long)pauseJob.TotalMilliseconds} {g0} {g2} {gcClock.ElapsedMilliseconds} {JobStats.Ms(JobStats.CSharpTicks)} {JobStats.CSharpCount} {JobStats.Ms(JobStats.NodeTicks)} {JobStats.NodeCount}");
+            // (stat: job wall, CPU, GC pauses, gen0 and gen2 collections, the forced collection after it, C# compiles ms and count, node runs ms
+            // and count, the compiler's processes ms, count and CPU ms, the in-process compiles for the compiler's state ms and count)
+            Console.WriteLine($"\u0001stat {jobMs} {(long)cpuJob.TotalMilliseconds} {(long)pauseJob.TotalMilliseconds} {g0} {g2} {gcClock.ElapsedMilliseconds} {JobStats.Ms(JobStats.CSharpTicks)} {JobStats.CSharpCount} {JobStats.Ms(JobStats.NodeTicks)} {JobStats.NodeCount}"
+                + $" {JobStats.Ms(JobStats.CompilerTicks)} {JobStats.CompilerCount} {JobStats.CompilerCpuMs} {JobStats.Ms(JobStats.StateTicks)} {JobStats.StateCount}");
             if (EndToEnd.Times != default) Console.WriteLine($"\u0001time {EndToEnd.Times.Oracle} {EndToEnd.Times.Compile} {EndToEnd.Times.Run}");
             EndToEnd.Times = default;
             Console.Out.Flush();
-            Console.WriteLine($"\u0001end {c.Passed} {c.Failed} {clock.ElapsedMilliseconds} {System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 >> 20}");
+            Console.WriteLine($"\u0001end {c.Passed} {c.Failed} {clock.ElapsedMilliseconds} {(System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64 + AotCompiler.PeakWorkingSet) >> 20}");
             Console.Out.Flush();
         }
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_KEEP") != "1") try { Directory.Delete(Build.Dir, true); } catch { }

@@ -242,11 +242,13 @@ static class Build
 }
 
 /// <summary>What a worker's job spent its time on (Program.cs Worker reports it to tools/il-tests.mjs, which sums it over the run):
-/// the C# compiles (Roslyn, or ilasm for an IL program) and the module runs under node, with their counts.</summary>
+/// the C# compiles (Roslyn, or ilasm for an IL program), the module runs under node, the compiles by the compiler compiled ahead of time
+/// (AotCompiler: their wall and their processes' CPU) and the in-process compiles of the programs whose checks read the compiler's state
+/// (EndToEnd.RunProgram), with their counts.</summary>
 static class JobStats
 {
-    public static long CSharpTicks, CSharpCount, NodeTicks, NodeCount;
+    public static long CSharpTicks, CSharpCount, NodeTicks, NodeCount, CompilerTicks, CompilerCount, CompilerCpuMs, StateTicks, StateCount;
     public static void Add(ref long field, long t0) => System.Threading.Interlocked.Add(ref field, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
     public static long Ms(long ticks) => ticks * 1000 / System.Diagnostics.Stopwatch.Frequency;
-    public static void Reset() { CSharpTicks = CSharpCount = NodeTicks = NodeCount = 0; }
+    public static void Reset() { CSharpTicks = CSharpCount = NodeTicks = NodeCount = CompilerTicks = CompilerCount = CompilerCpuMs = StateTicks = StateCount = 0; }
 }

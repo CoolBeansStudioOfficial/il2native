@@ -180,16 +180,69 @@ static class EndToEnd
         return File.Exists(Path.Combine(d, "System.Private.CoreLib.dll")) ? d : null;
     }
 
-    /// <summary>A program against the framework (the real CoreLib): its module's bytes.</summary>
-    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects = false) => CompileOnFramework(dir, name, source, countObjects, out _);
+    /// <summary>The compiler's state a program's checks read (the module's types by header id, the program's own module, the thread
+    /// escape), from the in-process compile of the program (CompileInProcess); empty when the program has no such check.</summary>
+    public record struct CompileState(IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Native.IL.Memory.ThreadEscape? Escape)
+    {
+        public static readonly CompileState None = new(new Dictionary<int, Internal.TypeSystem.TypeDesc>(), null, null);
+    }
 
-    /// <summary>The same, with the module's types by header id and the program's own module (for the leak check).</summary>
-    public static byte[] CompileOnFramework(string dir, string name, string source, bool countObjects, out (IReadOnlyDictionary<int, Internal.TypeSystem.TypeDesc> Types, object? Program, Il2Native.IL.Memory.ThreadEscape? Escape) info)
+    /// <summary>The comments of a program whose check reads the compiler's state, which no module and no command line shows (RunProgram
+    /// below): such a program is compiled in process too, after the compiler compiled ahead of time made its module. A new comment of
+    /// that kind is added here.</summary>
+    static readonly string[] s_stateComments = ["// owners: ", "// idiom: ", "// decoder idiom: ", "// console text: ", "// typed holes: ", "// escape: ",
+        "// thread-class: ", "// monitor-local: ", "// groups: ", "// tokens: ", "// worker-statics: ", "// shared-fields: ", "// shared-addresses: ",
+        "// immortal-instances: ", "// atomic-counts: ", "// no-immortal-counts: ", "// worker-runs: "];
+
+    /// <summary>Whether a program's checks read the compiler's state: one of the comments above, or the objects left at exit counted by
+    /// type (a cycle or thread program's "// live: n", programTypes), whose type ids only the compile's type table names.</summary>
+    internal static bool NeedsState(IEnumerable<string> lines, bool programTypes, bool counted) =>
+        programTypes && (counted || Environment.GetEnvironmentVariable("IL2NATIVE_IL_COUNT_OBJECTS") == "1") || lines.Any(l => s_stateComments.Any(a => l.StartsWith(a, StringComparison.Ordinal)));
+
+    /// <summary>The program's references in the framework directory, CoreLib last (as Build.Compile is given them).</summary>
+    static string[] FrameworkReferences(string dir) => Directory.GetFiles(dir, "*.dll").Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray();
+
+    /// <summary>A program against the framework (the real CoreLib), compiled by the compiler compiled ahead of time (AotCompiler) as the
+    /// program's comments configure it; its module's bytes. With `state`, compiled in process as well (CompileInProcess), for the checks
+    /// that read the compiler's state: that compile's module must be the same, byte for byte (a check of its own).</summary>
+    internal static byte[] CompileOnFramework(Checks c, string dir, string name, string source, bool countObjects, bool state, out CompileState info)
+    {
+        Step?.Invoke("compile: C# to IL");
+        // (the assembly alone in a directory of its own: the command line takes every assembly next to the main one into the program)
+        var dll = Build.Compile(name, [source], FrameworkReferences(dir), dir: Path.Combine(Build.Dir, "prog", name));
+        Step?.Invoke("compile: il2native");
+        // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole, --keep-metadata)
+        var keep = source.Split('\n').Select(l => l.TrimEnd()).Where(l => l.StartsWith("// keep-metadata: ", StringComparison.Ordinal)).Select(l => l["// keep-metadata: ".Length..]).ToList();
+        // ("// gc-stress": the build counts each allocation as a collection, --gc-stress)
+        bool stress = source.Contains("// gc-stress", StringComparison.Ordinal);
+        // ("// no-threads": the build has one thread, --no-threads: timers and the pool's work run when it waits)
+        // ("// no-block": the same build, run on the host of a page's main thread, whose event loop drives it: RunPrograms)
+        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal) || source.Contains("// no-block", StringComparison.Ordinal);
+        var env = new Dictionary<string, string>();
+        // (the leak check: the objects counted, il2native_live (IlCompiler.CountObjects reads IL2NATIVE_IL_COUNT_OBJECTS); the module prints
+        // the heap report at exit, whose mark pass says which live objects the statics reach (Constants.MemStats, IL2NATIVE_MEMSTATS))
+        if (countObjects) env["IL2NATIVE_IL_COUNT_OBJECTS"] = "1";
+        if (LeakCheckOn) env["IL2NATIVE_MEMSTATS"] = "1";
+        // (the module beside the files the command line writes for it: a framework library's native side module, libSystem.IO.Compression.Native's Brotli)
+        var bytes = Dump("fw." + name, AotCompiler.Compile(dll, Path.Combine(Build.Dir, name + ".wasm"), dir, s_checked, noThreads, stress, keep, env));
+        info = CompileState.None;
+        if (state)
+        {
+            Step?.Invoke("compile: in process, the compiler's state");
+            long t0 = Stopwatch.GetTimestamp();
+            var again = CompileInProcess(dir, dll, name, source, countObjects, keep, stress, noThreads, out info);
+            JobStats.Add(ref JobStats.StateTicks, t0); Interlocked.Increment(ref JobStats.StateCount);
+            int diff = again.AsSpan().CommonPrefixLength(bytes);
+            c.True($"{name}: the in-process compile, whose state the checks read, made the same module ({again.Length} B against {bytes.Length} B{(diff < Math.Min(again.Length, bytes.Length) ? $", first difference at byte {diff}" : "")})", again.AsSpan().SequenceEqual(bytes));
+        }
+        return bytes;
+    }
+
+    /// <summary>The program's assembly compiled in this process, as the suite compiled every program before T2: its module's bytes, and the
+    /// compiler's state the checks read.</summary>
+    static byte[] CompileInProcess(string dir, string dll, string name, string source, bool countObjects, List<string> keep, bool stress, bool noThreads, out CompileState info)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
-        Step?.Invoke("compile: C# to IL");
-        var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
-        Step?.Invoke("compile: il2native");
         var ctx = new IlContext();
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
@@ -197,27 +250,20 @@ static class EndToEnd
         var entry = module.EntryPoint!;
         var comp = new IlCompiler(ctx) { Checked = s_checked, KeepEscape = true };
         if (countObjects) comp.CountObjects = true;
-        // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
-        foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
+        comp.KeepMetadata.AddRange(keep);
         if (File.Exists(Path.Combine(dir, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2native.natives.txt"));
-        // ("// gc-stress": the build counts each allocation as a collection, as --gc-stress does)
-        bool stress = source.Contains("// gc-stress", StringComparison.Ordinal);
         var oldStress = Environment.GetEnvironmentVariable("IL2NATIVE_GC_STRESS");
         if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", "1");
         byte[] bytes;
-        // ("// no-threads": the build has one thread, as IL2NATIVE_NO_THREADS=1: timers and the pool's work run when it waits)
-        // ("// no-block": the same build, run on the host of a page's main thread, whose event loop drives it: RunPrograms)
-        bool noThreads = source.Contains("// no-threads", StringComparison.Ordinal) || source.Contains("// no-block", StringComparison.Ordinal);
         bool oldNoThreads = IlCompiler.NoThreads;
         if (noThreads) IlCompiler.NoThreads = true;
-        // (the leak check: the module prints the heap report at exit, whose mark pass says which live objects the statics reach)
         bool oldMemStats = Il2Native.IL.Ir.Constants.MemStats;
         if (LeakCheckOn) Il2Native.IL.Ir.Constants.MemStats = true;
-        try { bytes = Dump("fw." + name, comp.Compile(entry)); }
+        try { bytes = comp.Compile(entry); }
         finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
-        info = (comp.FinalTypes, module, comp.FinalEscape);
-        comp.CopyNativeLibraries(Build.Dir); // (a framework library's native side module, beside the module the host runs: libSystem.IO.Compression.Native's Brotli)
+        // (not dumped: the module dumped is the compiler's compiled ahead of time; nor its lowered list, which the next dump would take)
+        IlCompiler.LastLowered = null;
+        info = new CompileState(comp.FinalTypes, module, comp.FinalEscape);
         return bytes;
     }
 
@@ -321,7 +367,9 @@ static class EndToEnd
             // ("// owners: shared A.f, B[]" and "// owners: unique C.g": uniqueness for keys by name, Memory/Owners.cs)
             Il2Native.IL.Memory.OwnerFacts.KeepLast = lines.Any(l => l.StartsWith("// owners: "));
             Il2Native.IL.Memory.OwnerFacts.Last = null;
-            var wasm = CompileOnFramework(fw, name, src, expectLive >= 0, out var info);
+            // (the compiler's state, for the checks that read it: NeedsState)
+            bool needState = NeedsState(lines, programTypes, expectLive >= 0);
+            var wasm = CompileOnFramework(c, fw, name, src, expectLive >= 0, needState, out var info);
             Times.Compile = clock.ElapsedMilliseconds; clock.Restart();
             Il2Native.IL.Memory.OwnerFacts.KeepLast = false;
             foreach (var ol in lines.Where(l => l.StartsWith("// owners: ")))
@@ -359,7 +407,7 @@ static class EndToEnd
                 var oldDs = Environment.GetEnvironmentVariable("IL2NATIVE_DROP_STATS");
                 Environment.SetEnvironmentVariable("IL2NATIVE_DROP_STATS", "1");
                 byte[] dsWasm;
-                try { dsWasm = CompileOnFramework(fw, name + "_dropstats", src, false); }
+                try { dsWasm = CompileOnFramework(c, fw, name + "_dropstats", src, false, false, out _); }
                 finally { Environment.SetEnvironmentVariable("IL2NATIVE_DROP_STATS", oldDs); }
                 Step?.Invoke("run (drop stats)");
                 var dsOut = Run(dsWasm, name + "_dropstats", live: false);
@@ -520,6 +568,7 @@ static class EndToEnd
             int at = actual.LastIndexOf("live: ", StringComparison.Ordinal);
             if (lt >= 0 && programTypes)
             {
+                if (!needState) throw new Exception("the module counted its objects by type, but the program was not compiled in process for the type table (EndToEnd.NeedsState)");
                 // (the objects of the program's own types: a type whose definition is in the program's module)
                 int end = actual.IndexOf('\n', lt);
                 var list = actual[(lt + 12)..(end < 0 ? actual.Length : end)].Trim();

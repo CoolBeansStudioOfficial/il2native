@@ -3,6 +3,13 @@
 // program, Programs, FrameworkPrograms, RuntimePrograms), cycles and threads, in the shipped and the checked build. Each job
 // (one program, or one group of checks) runs in a long-lived worker process (Il2Native.IL.Tests.dll worker, Program.cs), as the
 // serial run runs it; the jobs are handed out longest first by the times of the last run (tests/out/il-times.json).
+// T2 (docs/MIDDLE-END-REARCH.md section 5): every test program's compile to a module (FrameworkPrograms, CyclePrograms, ThreadPrograms,
+// RuntimePrograms, in both builds) is a process of the compiler compiled ahead of time against NativeAOT, artifacts/il2native-aot (the
+// worker's AotCompiler.cs); the runner checks before it starts that it is there and newer than the compiler's sources, and publishes it
+// unless --no-build (then a missing or stale one ends the run). What stays in the workers' process: the groups of checks that call the
+// compiler's API (they are no program compile), Programs (the stub CoreLib's programs, whose leak check needs a compiler hook no command
+// line has), and a second compile of a program whose checks read the compiler's state (EndToEnd.NeedsState), whose module must be the same.
+// The groups switched off are in OFF below, each with its reason, reported at the start and the end of the run.
 // The heavy programs (HEAVY below, and any job whose last run alone peaked past 1.5 GB: tests/out/il-peaks.json) each run
 // alone in a fresh process of their own with an 8 GB heap; every other worker's heap is capped at 2 GB (DOTNET_GCHeapHardLimit).
 // Memory: a job starts on a host only while the host's available memory, less what the jobs started there lately may still
@@ -21,7 +28,12 @@
 //   --remote host,dir,jobs,GB   also run up to `jobs` workers, in at most GB, on another machine over ssh (repeatable): its checkout at dir
 //                               must be this commit, built (dotnet build il2native.sln -c Release) with its framework
 //   --list                      print the jobs in their order and exit
-//   --no-build                  do not build the test project first
+//   --no-build                  do not build the test project (nor publish the compiler compiled ahead of time) first
+//   --threads N                 the compiler's workers in each compile (IL2NATIVE_PROCESSORS of its process; default THREADS below);
+//                               not when IL2NATIVE_PROCESSORS is set: then every compile has that
+//   --heavy-threads N           the same for a heavy job (default HEAVY_THREADS below); at the run's tail, once nothing is left to
+//                               start, a job gets at least its share of the cores the running jobs leave
+//   --with-off                  run the groups switched off (OFF below) as well
 //   --no-csharp-cache           compile every C# program again (default: kept in tests/out/csharp-cache)
 // .NET's output for each program is kept in tests/out/oracle-cache (by a hash of the program and the .NET version; IL2NATIVE_ORACLE_CACHE),
 // and each C# compile's assembly in tests/out/csharp-cache (by a hash of everything the compile reads; IL2NATIVE_CSHARP_CACHE, Build.Compile).
@@ -61,6 +73,11 @@ const listOnly = flag('--list');
 const noBuild = flag('--no-build');
 const remotes = []; for (let r; (r = opt('--remote', null)) != null;) remotes.push(r);
 const csharpCache = !flag('--no-csharp-cache');
+// (the compiler's thread pool per compile: measured on the homelab's 16 logical cores, docs/MIDDLE-END-REARCH.md section 5, "Built (T2)")
+const THREADS = 2, HEAVY_THREADS = 8;
+const threadsOpt = +opt('--threads', THREADS), heavyThreadsOpt = +opt('--heavy-threads', HEAVY_THREADS);
+const threadsCtl = !process.env.IL2NATIVE_PROCESSORS;
+const withOff = flag('--with-off');
 const prefixes = argv.filter((a) => !a.startsWith('--'));
 
 if (!noBuild) execFileSync('dotnet', ['build', testsDir, '-c', 'Release', '-v', 'q', '-nologo'], { stdio: ['ignore', 'inherit', 'inherit'], cwd: root });
@@ -69,6 +86,14 @@ if (!noBuild) execFileSync('dotnet', ['build', testsDir, '-c', 'Release', '-v', 
 const MB = 1 << 20;
 const peaks = existsSync(peaksFile) ? JSON.parse(readFileSync(peaksFile, 'utf8')) : {}; // (MB: the heavy jobs' fresh processes; worker: the normal workers' largest)
 const progs = (dir) => readdirSync(join(testsDir, dir)).filter((f) => f.endsWith('.cs') || f.endsWith('.il')).map((f) => f.slice(0, -3)).sort();
+// ---- switched off: groups of checks that cannot run against the compiler the suite compiles with, by name, with the reason. The one
+// place to turn one back on: take it out of OFF (or run with --with-off).
+const OFF = {
+  // (PluginChecks and PluginFeatureChecks load plugins, .NET libraries, into the compiler: NativeAOT loads none (src/Il2Native.Cli refuses
+  // --plugin); they come back with the self-hosted compiler. Also the gate chain's plugins step)
+  plugins: 'need the self-hosted compiler',
+};
+const offJobs = [];
 const groups = (() => {
   const out = execFileSync('dotnet', [dll, 'worker'], { input: 'list-groups\n', cwd: root, encoding: 'utf8' });
   return out.split('\u0001end')[0].trim().split(' ');
@@ -79,6 +104,7 @@ const add = (mode, suite, kind, a, b) => {
   if (prefixes.length && !prefixes.some((p) => name.startsWith(p))) return;
   const line = b === undefined ? `${kind} ${a}` : `${kind} ${a} ${b}`;
   const key = `${mode} ${line}`;
+  if (kind === 'group' && OFF[a] && !withOff) { offJobs.push({ key, why: OFF[a] }); return; }
   // (heavy: named below, or a job whose last run alone peaked past what a normal worker has room for)
   jobs.push({ mode, suite, line, name, key, heavy: HEAVY.some((h) => name.startsWith(h)) || (peaks[key] ?? 0) * MB > workerHeap * 0.75 });
 };
@@ -104,6 +130,38 @@ const guess = (j) => {
   return 8000 + (file && existsSync(file) ? statSync(file).size : 0);
 };
 for (const j of jobs) j.cost = guess(j);
+const offLine = () => [...new Set(offJobs.map((o) => o.why))].map((why) => { const os = offJobs.filter((o) => o.why === why); return `off: ${why}: ${os.length} jobs (${os.map((o) => o.key).join(', ')})`; }).join('\n');
+
+// ---- the compiler compiled ahead of time (T2): there, and newer than every source it is built from; published here unless --no-build
+const aotExe = join(root, 'artifacts', 'il2native-aot', process.platform === 'win32' ? 'il2native.exe' : 'il2native');
+const needsAot = jobs.some((j) => j.line.startsWith('rt ') || (j.line.startsWith('prog ') && !j.line.startsWith('prog Programs ')));
+function newestSource() {
+  let best = { t: 0, f: null };
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) { if (e.name !== 'bin' && e.name !== 'obj') walk(join(d, e.name)); continue; }
+      const f = join(d, e.name), t = statSync(f).mtimeMs;
+      if (t > best.t) best = { t, f };
+    }
+  };
+  walk(join(root, 'src', 'Il2Native')); walk(join(root, 'src', 'Il2Native.Cli'));
+  for (const f of ['Directory.Build.props', 'Directory.Build.targets', 'Directory.Packages.props']) if (existsSync(join(root, f))) { const t = statSync(join(root, f)).mtimeMs; if (t > best.t) best = { t, f: join(root, f) }; }
+  return best;
+}
+if (needsAot && !listOnly) {
+  const stale = () => { if (!existsSync(aotExe)) return 'it is not there'; const s = newestSource(); return statSync(aotExe).mtimeMs < s.t ? `it is older than ${s.f}` : null; };
+  let why = stale();
+  if (why && !noBuild) {
+    console.log(`the compiler compiled ahead of time (${aotExe}): ${why}; publishing it`);
+    const rid = `${process.platform === 'win32' ? 'win' : process.platform === 'darwin' ? 'osx' : 'linux'}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`;
+    execFileSync('dotnet', ['publish', join(root, 'src', 'Il2Native.Cli'), '-c', 'Release', '-r', rid, '-p:Aot=true', '-o', dirname(aotExe), '-v', 'q', '-nologo'], { stdio: ['ignore', 'inherit', 'inherit'], cwd: root });
+    why = stale();
+  }
+  if (why) {
+    console.error(`the compiler compiled ahead of time (${aotExe}): ${why}. The suite compiles its programs with it (no fallback to the in-process compiler): publish it,\n  dotnet publish src/Il2Native.Cli -c Release -r win-x64 -p:Aot=true -o artifacts/il2native-aot\nor run without --no-build`);
+    process.exit(2);
+  }
+}
 jobs.sort((a, b) => b.cost - a.cost);
 if (listOnly) { for (const j of jobs) console.log(`${(j.cost / 1000).toFixed(1).padStart(7)} s  ${j.heavy ? 'heavy ' : ''}${j.key}`); process.exit(0); }
 
@@ -116,18 +174,20 @@ const pendingMs = 20_000;
 // (the heavy jobs together take at most this much of what a host had, so that the others keep running beside them)
 const heavyShare = 0.7;
 let workerPeak = 0, ended = false;
-const vars = (mode, heap, oracleDir) => ({
+const vars = (mode, heap, oracleDir, local) => ({
   DOTNET_GCHeapHardLimit: '0x' + heap.toString(16),
   IL2NATIVE_IL_CHECKED: mode === 'checked' ? '1' : '0',
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   // (.NET's output for each program, asked once for both builds and kept for the next run: Build.Oracle)
   IL2NATIVE_ORACLE_CACHE: oracleDir,
+  // (the compiler the programs are compiled with, AotCompiler.cs; a remote worker takes its own checkout's)
+  ...(local ? { IL2NATIVE_TESTS_COMPILER: aotExe } : {}),
   // (each program's C# compile, kept by its inputs beside the oracle's (Build.Compile): unless --no-csharp-cache)
   ...(csharpCache ? { IL2NATIVE_CSHARP_CACHE: oracleDir.replace(/oracle-cache$/, 'csharp-cache') } : {}),
 });
 const host = (name, maxJobs, budget, launch, local) => ({ name, maxJobs, budget, launch, local, live: 0, heavyUsed: 0, workers: new Set(), avail: local ? freemem : null, idle: { shipped: [], checked: [] } });
 const hosts = [host('local', maxJobs, memBudget, (mode, heap) =>
-  spawn('dotnet', [dll, 'worker'], { cwd: root, env: { ...process.env, ...vars(mode, heap, process.env.IL2NATIVE_ORACLE_CACHE ?? join(root, 'tests', 'out', 'oracle-cache')) }, stdio: 'pipe' }), true)];
+  spawn('dotnet', [dll, 'worker'], { cwd: root, env: { ...process.env, ...vars(mode, heap, process.env.IL2NATIVE_ORACLE_CACHE ?? join(root, 'tests', 'out', 'oracle-cache'), true) }, stdio: 'pipe' }), true)];
 // (--remote ssh-host,dir,jobs,GB: more workers on another machine, through ssh; its checkout at dir is this commit, built, with
 // its framework. A Windows host (dir with a drive letter) runs them under cmd, any other under sh)
 for (const spec of remotes) {
@@ -137,7 +197,7 @@ for (const spec of remotes) {
   const rdll = [dir, 'tests', 'Il2Native.IL.Tests', 'bin', 'Release', 'net11.0', 'Il2Native.IL.Tests.dll'].join(sep);
   const oracle = [dir, 'tests', 'out', 'oracle-cache'].join(sep);
   hosts.push(host(sshHost, +jobs, +gb * GB, (mode, heap) => {
-    const v = Object.entries(vars(mode, heap, oracle));
+    const v = Object.entries(vars(mode, heap, oracle, false));
     const cmd = win
       ? `cmd /c "${v.map(([k, x]) => `set ${k}=${x}&& `).join('')}cd /d ${dir}&& dotnet ${rdll} worker"`
       : `cd '${dir}' && ${v.map(([k, x]) => `${k}='${x}'`).join(' ')} dotnet '${rdll}' worker`;
@@ -199,6 +259,14 @@ function run(w, job) {
   // (over its limit: the record of what it was doing (timeoutRecord), then the worker is ended; a job that ends while the record is
   // taken still counts as timed out)
   w.timer = setTimeout(() => { job.timedOut = true; timeoutRecord(w, job).catch(() => {}).finally(() => { if (w.job === job) w.p.kill(); }); }, timeoutMs);
+  if (threadsCtl) {
+    // (the compiler's workers in this job's compiles: the set number, a heavy job's its own; once nothing is left to start, at least
+    // its share of the cores the running jobs leave)
+    let n = job.heavy ? heavyThreadsOpt : threadsOpt;
+    if (!queue.some((q) => q !== job)) { const busy = hosts.reduce((k, h) => k + [...h.workers].filter((x) => x.job).length, 0); n = Math.max(n, Math.floor(cpus().length / Math.max(1, busy))); }
+    job.threads = Math.max(1, Math.min(16, n));
+    w.p.stdin.write(`threads ${job.threads}\n`);
+  }
   w.p.stdin.write(job.line + '\n');
 }
 
@@ -433,9 +501,11 @@ function end() {
   const tsum = all.filter((r) => r.times).reduce((s, r) => [s[0] + r.times[0], s[1] + r.times[1], s[2] + r.times[2]], [0, 0, 0]).map((x) => (x / 1000).toFixed(0));
   console.log(`  program steps in all: oracle ${tsum[0]} s, compile ${tsum[1]} s, run ${tsum[2]} s`);
   // (where the job-seconds went: Program.cs Worker's stat line of each job, summed; every job's in tests/out/il-tests/jobs.json)
-  const ss = all.filter((r) => r.stat).reduce((s, r) => s.map((x, i) => x + (r.stat[i] ?? 0)), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const ss = all.filter((r) => r.stat).reduce((s, r) => s.map((x, i) => x + (r.stat[i] ?? 0)), new Array(15).fill(0));
   const s1 = (ms) => (ms / 1000).toFixed(0);
   console.log(`  job time in all: wall ${s1(ss[0])} s, worker CPU ${s1(ss[1])} s (GC pauses ${s1(ss[2])} s, ${ss[3]} gen0 and ${ss[4]} gen2 collections), C# compiles ${s1(ss[6])} s (${ss[7]}), node runs ${s1(ss[8])} s (${ss[9]}), the collection after each job ${s1(ss[5])} s`);
+  console.log(`  compiles: il2native processes ${s1(ss[10])} s (${ss[11]}; their CPU ${s1(ss[12])} s), in process for the compiler's state ${s1(ss[13])} s (${ss[14]})`);
+  if (offJobs.length) console.log('  ' + offLine().replace(/\n/g, '\n  '));
   writeFileSync(join(outDir, 'jobs.json'), JSON.stringify({ wall, jobs: all.map((r) => ({ key: r.job.key, suite: r.job.suite, heavy: !!r.job.heavy, ms: r.ms, passed: r.passed, failed: r.failed, times: r.times, stat: r.stat, at: r.at, worker: r.worker })) }));
   console.log(`  normal workers' peak ${workerPeak} MB`);
   console.log(`  wall ${wall.toFixed(0)} s with up to ${hosts.map((h) => `${h.maxJobs} on ${h.name}`).join(', ')}; log: ${outDir}`);
@@ -443,4 +513,6 @@ function end() {
 }
 mkdirSync(outDir, { recursive: true });
 console.log(`${jobs.length} jobs (${modes.join(', ')}; ${suites.join(', ')}), workers: ${hosts.map((h) => `${h.maxJobs} on ${h.name} (${(h.budget / GB).toFixed(1)} GB)`).join(', ')}`);
+if (needsAot) console.log(`programs compiled by ${aotExe}, ${threadsCtl ? `${threadsOpt} threads a compile (a heavy one ${heavyThreadsOpt})` : `IL2NATIVE_PROCESSORS=${process.env.IL2NATIVE_PROCESSORS}`}`);
+if (offJobs.length) console.log(offLine());
 schedule();

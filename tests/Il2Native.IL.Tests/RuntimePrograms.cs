@@ -22,14 +22,22 @@ static class RuntimePrograms
         return File.Exists(Path.Combine(d, "System.Private.CoreLib.dll")) ? d : null;
     }
 
-    /// <summary>A program against the framework, to a module.</summary>
-    public static string Assembly(string dir, string name, string source)
+    /// <summary>A program against the framework, to its assembly (in `into`, else the tests' directory).</summary>
+    public static string Assembly(string dir, string name, string source, string? into = null)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
-        return Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
+        return Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray(), dir: into);
     }
 
-    /// <summary>A program's assembly (Assembly) to a module.</summary>
+    /// <summary>A program's assembly (Assembly, alone in its directory) to a module, by the compiler compiled ahead of time (AotCompiler),
+    /// as the suite compiles it.</summary>
+    public static byte[] CompileAot(string dir, string name, string dll, bool isChecked) =>
+        EndToEnd.Dump("rt." + name + (isChecked ? ".checked" : ""), AotCompiler.Compile(dll, Path.Combine(Build.Dir, name + (isChecked ? ".checked" : ".shipped") + ".wasm"), dir, isChecked));
+
+    /// <summary>The directory of a program's assembly alone (the command line takes every assembly next to the main one into the program).</summary>
+    static string Own(string name) => Path.Combine(Build.Dir, "prog", name);
+
+    /// <summary>A program's assembly (Assembly) to a module, in this process (CacheMode's compiles).</summary>
     public static byte[] Compile(string dir, string name, string dll, bool isChecked, List<string>? warnings = null)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
@@ -61,8 +69,8 @@ static class RuntimePrograms
     /// reported to the host (type, message, trace) and the export returns.</summary>
     static void Exports(Checks c, string dir)
     {
-        var dll = Assembly(dir, "r00_exports", ExportsProgram);
-        var wasm = Compile(dir, "r00_exports", dll, false);
+        var dll = Assembly(dir, "r00_exports", ExportsProgram, Own("r00_exports"));
+        var wasm = CompileAot(dir, "r00_exports", dll, false);
         var file = Path.Combine(Build.Dir, "r00_exports.wasm");
         File.WriteAllBytes(file, wasm);
         string RunExport(string export)
@@ -98,7 +106,7 @@ static class RuntimePrograms
             else try { expected = Build.Oracle(name, src); }
             catch (Exception e) { c.True($"{name}: the oracle ran ({e.Message})", false); continue; }
             string dll;
-            try { dll = Assembly(dir, name, src); }
+            try { dll = Assembly(dir, name, src, Own(name)); }
             catch (Exception e) { c.True($"{name}: compiles with Roslyn ({e.Message})", false); continue; }
             foreach (bool chk in new[] { false, true })
             {
@@ -106,7 +114,7 @@ static class RuntimePrograms
                 var mode = chk ? "checked" : "shipped";
                 try
                 {
-                    var wasm = Compile(dir, name, dll, chk);
+                    var wasm = CompileAot(dir, name, dll, chk);
                     actual = EndToEnd.Run(wasm, name + "." + mode, live: false);
                     c.Info($"{name} ({mode}): {wasm.Length} bytes");
                 }
