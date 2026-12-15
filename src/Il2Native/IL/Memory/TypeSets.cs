@@ -421,8 +421,10 @@ public sealed partial class ProgramSolution
         }
         var work = new Queue<MethodDesc>();
         var queued = new HashSet<MethodDesc>();
-        void Enqueue(MethodDesc m) { if (bodies.ContainsKey(m) && queued.Add(m)) work.Enqueue(m); }
+        var gen = new Dictionary<MethodDesc, int>(); int curGen = 0; var evalsByM = new Dictionary<MethodDesc, int>(); var perGen = new int[100000];
+        void Enqueue(MethodDesc m) { if (bodies.ContainsKey(m) && queued.Add(m)) { work.Enqueue(m); gen[m] = curGen + 1; } }
         foreach (var m in Methods.Items) Enqueue(m);
+        foreach (var m in Methods.Items) gen[m] = 0;
         int evaluations = 0;
         long setupMs = clock.ElapsedMilliseconds, firstTicks = 0, laterTicks = 0;
         while (work.Count > 0)
@@ -430,10 +432,19 @@ public sealed partial class ProgramSolution
             var m = work.Dequeue();
             queued.Remove(m);
             evaluations++;
+            curGen = gen[m]; perGen[curGen]++; evalsByM[m] = evalsByM.GetValueOrDefault(m) + 1;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             bool firstEval = !_methodStates.ContainsKey(m);
             Evaluate(m, bodies[m], st, Enqueue);
             if (firstEval) firstTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; else laterTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        }
+        if (s_typeSetsTrace)
+        {
+            int maxGen = 0; for (int g = 0; g < perGen.Length; g++) if (perGen[g] > 0) maxGen = g;
+            Console.Error.WriteLine($"typesets-probe: generations {maxGen + 1}: " + string.Join(" ", Enumerable.Range(0, Math.Min(maxGen + 1, 60)).Select(g => perGen[g])));
+            var hist = evalsByM.Values.GroupBy(x => Math.Min(x, 20)).OrderBy(g => g.Key).Select(g => g.Key + ":" + g.Count());
+            Console.Error.WriteLine("typesets-probe: evaluations per method: " + string.Join(" ", hist));
+            foreach (var (mm, c) in evalsByM.OrderByDescending(x => x.Value).Take(15)) Console.Error.WriteLine($"typesets-probe:   {c} {mm}");
         }
         _prebuilt.Clear();
         foreach (var (m, ms) in _methodStates) _methodTypes[m] = new MethodTypes { Dense = ms.Dense, Types = RealAll(ms.Local), Has = ms.Has, Targets = ms.Targets };
