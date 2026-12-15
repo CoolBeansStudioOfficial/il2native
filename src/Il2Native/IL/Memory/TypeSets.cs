@@ -96,7 +96,7 @@ public sealed partial class ProgramSolution
         if (t_fx is { } fx)
         {
             int h = Handle(st, fx, new Var(VarKind.Key, null, 0, own));
-            fx.Regs.Add(h); NoteRead(h); fx.ReadKeys.Add(h);
+            Reg(st, fx, h); NoteRead(h); RegKey(st, fx, h);
             IdSet? a0 = SetOfH(st, fx, h);
             foreach (int a in AliasesA(st, h, own))
             {
@@ -694,7 +694,15 @@ public sealed partial class ProgramSolution
     /// <summary>Grows a variable; its readers (and, for a slot-like key, the readers of the keys it aliases) run again.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Write(State st, Var v, IdSet? add, Action<MethodDesc> enqueue, FNode src = default)
     {
-        if (t_fx is { } fx) { fx.Ops.Add(new FxOp(FxKind.Write, v, add, LeafOk(add, src), 0)); return; }
+        if (t_fx is { } fx)
+        {
+            bool leafOk = LeafOk(add, src);
+            // (a write the round's state holds already changes nothing when applied: the variable's set then holds the round's, and a
+            // LeafTop variable keeps its bit for a leaf write. Kept only when it may change something, or makes the variable)
+            if (st.Ids.TryGetValue(v, out int wid) && (st.Sets[wid] is { } cur ? add is { } a && a.IsSubsetOf(cur) : leafOk || !st.LeafTop.Contains(wid))) return;
+            fx.Ops.Add(new FxOp(FxKind.Write, v, add, leafOk, 0));
+            return;
+        }
         WriteCore(st, v, add, enqueue, src, null);
     }
 
@@ -833,7 +841,7 @@ public sealed partial class ProgramSolution
             if (!st.Escaped.Add(id)) continue;
             // (it aliases the Slots now: its own alias list is made again, the Slots' writers' lists too, and it joins
             // the slot-like keys the Slot reads see; its readers and theirs run again)
-            if (_aliasesOf.TryGetValue(id, out var own)) { own.Ids.Clear(); own.Seen = 0; }
+            if (_aliasesOf.TryGetValue(id, out var own)) { own.Ids.Clear(); own.Seen = 0; _aliasesReset?.Add(id); }
             _aliasesOfWrite.Clear();
             st.SlotLike.Add(id);
             Notify(st, id, enqueue);
@@ -874,7 +882,7 @@ public sealed partial class ProgramSolution
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] IdSet? ReadVar(State st, Var v, MethodDesc reader)
     {
-        if (t_fx is { } fx) { int h = Handle(st, fx, v); fx.Regs.Add(h); NoteRead(h); return SetOfH(st, fx, h); }
+        if (t_fx is { } fx) { int h = Handle(st, fx, v); Reg(st, fx, h); NoteRead(h); return SetOfH(st, fx, h); }
         int id = VarId(st, v);
         st.Readers[id].Add(ReaderState(reader));
         NoteRead(id);
@@ -1026,7 +1034,7 @@ public sealed partial class ProgramSolution
         if (t_fx is { } fx)
         {
             int h = Handle(st, fx, new Var(VarKind.Key, null, 0, k));
-            fx.Regs.Add(h); NoteRead(h); fx.ReadKeys.Add(h);
+            Reg(st, fx, h); NoteRead(h); RegKey(st, fx, h);
             IdSet? a0 = SetOfH(st, fx, h);
             foreach (int s in AliasesA(st, h, k)) { if (a0 == null) break; a0 = Join(a0, st.Sets[s]); }
             return Filter(a0, staticType);
@@ -1459,7 +1467,12 @@ public sealed partial class ProgramSolution
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void WriteAddr(State st, Var v, IdSet? add, Action<MethodDesc> enqueue)
     {
-        if (t_fx is { } fx) { fx.Ops.Add(new FxOp(FxKind.WriteAddr, v, add, false, 0)); return; }
+        if (t_fx is { } fx)
+        {
+            if (st.Ids.TryGetValue(v, out int wid) && st.Sets[wid] is { } cur && add is { } a && a.IsSubsetOf(cur)) return;
+            fx.Ops.Add(new FxOp(FxKind.WriteAddr, v, add, false, 0));
+            return;
+        }
         int id = VarId(st, v);
         var old = st.Sets[id];
         // (into a parameter or a result whose addresses are unknown: what it gets goes where the solve cannot follow)

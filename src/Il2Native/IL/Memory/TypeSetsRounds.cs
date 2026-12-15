@@ -48,9 +48,10 @@ public sealed partial class ProgramSolution
         /// <summary>The variables read (handles): the method is their reader; and those read as keys (ReadKeys).</summary>
         public readonly List<int> Regs = [];
         public readonly List<int> ReadKeys = [];
+        public readonly HashSet<int> RegSeen = [], KeySeen = [];
         public readonly List<FxOp> Ops = [];
         public bool Failed;
-        public void Clear() { PendVars.Clear(); PendInit.Clear(); PendIx.Clear(); Regs.Clear(); ReadKeys.Clear(); Ops.Clear(); }
+        public void Clear() { PendVars.Clear(); PendInit.Clear(); PendIx.Clear(); Regs.Clear(); ReadKeys.Clear(); RegSeen.Clear(); KeySeen.Clear(); Ops.Clear(); }
     }
 
     enum FxKind : byte { Write, WriteAddr, Escape, WrittenThrough, SolvedThrough }
@@ -78,6 +79,23 @@ public sealed partial class ProgramSolution
         }
         return -1 - i;
     }
+
+    /// <summary>The method being evaluated reads the variable: kept once, unless it is its reader already.</summary>
+    static void Reg(State st, Effects fx, int h)
+    {
+        if (h >= 0 && st.Readers[h].Contains(_curState!)) return;
+        if (fx.RegSeen.Add(h)) fx.Regs.Add(h);
+    }
+
+    /// <summary>The variable is read as a key (ReadKeys): kept once, unless it is one already.</summary>
+    static void RegKey(State st, Effects fx, int h)
+    {
+        if (h >= 0 && st.ReadKeys.Contains(h)) return;
+        if (fx.KeySeen.Add(h)) fx.ReadKeys.Add(h);
+    }
+
+    /// <summary>The alias lists a key's escape made again (phase B), brought up to date after it.</summary>
+    List<int>? _aliasesReset;
 
     /// <summary>The set of a handle: the variable's, or InitOf's for a pending one (what VarId will give it).</summary>
     static IdSet? SetOfH(State st, Effects fx, int h) => h >= 0 ? st.Sets[h] : fx.PendInit[-1 - h];
@@ -118,6 +136,8 @@ public sealed partial class ProgramSolution
             _enqueueNow = EnqueueNext;
             int evaluations = 0, rounds = 0, fallbacks = 0;
             long ta = 0, tb = 0, tReg = 0, tApply = 0, tFall = 0;
+            int slotLikeSeen = -1, readKeysSeen = 0;
+            _aliasesReset = [];
             while (cur.Count > 0)
             {
                 rounds++;
@@ -142,8 +162,13 @@ public sealed partial class ProgramSolution
                     else Apply(st, list[k], fxs[k], EnqueueNext);
                 }
                 long b2 = System.Diagnostics.Stopwatch.GetTimestamp(); tApply += b2 - b1;
-                // (every read key's alias list brought up to date: the next round reads them without writing)
-                for (int i = 0; i < st.ReadKeyList.Count; i++) AliasesOf(st, st.ReadKeyList[i]);
+                // (every read key's alias list brought up to date: the next round reads them without writing. All of them when a slot-like
+                // key was added; else the keys read for the first time and those an escape made again)
+                int from = st.SlotLike.Count != slotLikeSeen ? 0 : readKeysSeen;
+                for (int i = from; i < st.ReadKeyList.Count; i++) AliasesOf(st, st.ReadKeyList[i]);
+                foreach (int id in _aliasesReset!) AliasesOf(st, id);
+                _aliasesReset.Clear();
+                slotLikeSeen = st.SlotLike.Count; readKeysSeen = st.ReadKeyList.Count;
                 tb += System.Diagnostics.Stopwatch.GetTimestamp() - b0;
                 next.Sort((x, y) => order[x].CompareTo(order[y]));
                 cur = next;
@@ -161,7 +186,7 @@ public sealed partial class ProgramSolution
         }
         finally
         {
-            _enqueueNow = null; _freshDefer = null;
+            _enqueueNow = null; _freshDefer = null; _aliasesReset = null;
             WorkerPools(false);
         }
     }
