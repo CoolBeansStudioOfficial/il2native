@@ -1,4 +1,5 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
 
 namespace Il2Native.IL.Ir;
@@ -13,60 +14,126 @@ public static class DataCompression
 {
     const int MinMatch = 4, Chain = 64;
 
+    /// <summary>The packed form of d. The parse is greedy with one byte of lazy look-ahead, each match the longest (the nearest of equal
+    /// length) among the last Chain earlier positions with the same four bytes. A step's decision is a function of its position alone (the
+    /// positions before it are its candidates, whatever the parse did), so the work goes on every core: the candidate chains by part,
+    /// linked across parts; then each segment parsed from its own start, and the one parse stitched from them on this thread:
+    /// where it enters a segment at a position that segment's own parse stepped on, the rest of that segment's steps are its own; before
+    /// that it steps itself. The output is the one parse from the start, as one thread makes it.</summary>
     public static byte[] Compress(byte[] d)
     {
-        var o = new List<byte>(d.Length / 3);
-        void U(int v) { while (v >= 0x80) { o.Add((byte)(v | 0x80)); v >>= 7; } o.Add((byte)v); }
-        var head = new Dictionary<int, int>();
-        var prev = new int[d.Length];
+        int n = d.Length;
+        // (positions with four bytes ahead have a key; prev: the nearest earlier position with the same key, or -1)
+        int m = n - MinMatch + 1;
+        var prev = new int[Math.Max(m, 0)];
         int Key(int i) => d[i] | d[i + 1] << 8 | d[i + 2] << 16 | d[i + 3] << 24;
-        void Insert(int i)
+        static void Each(int count, Action<int> item) { if (count == 1) item(0); else Work.Each(count, item, per: 1); }
+        int segs = Math.Max(1, Math.Min(Work.Workers * 4, n / SegmentBytes));
+        int SegStart(int k) => (int)((long)n * k / segs);
+        if (m > 0)
         {
-            if (i + MinMatch > d.Length) return;
-            int k = Key(i);
-            prev[i] = head.TryGetValue(k, out int p) ? p : -1;
-            head[k] = i;
+            // (the chains by part, one part per worker: a part's first position of a key looks the key up in the parts before it, nearest first)
+            int parts = Math.Max(1, Math.Min(Work.Workers, m / SegmentBytes));
+            int PartStart(int k) => (int)((long)m * k / parts);
+            var lasts = new Dictionary<int, int>[parts];
+            var firsts = new List<int>[parts];
+            Each(parts, k =>
+            {
+                int a = PartStart(k), b = PartStart(k + 1);
+                var last = new Dictionary<int, int>();
+                var first = new List<int>();
+                for (int i = a; i < b; i++)
+                {
+                    int key = Key(i);
+                    if (last.TryGetValue(key, out int p)) prev[i] = p;
+                    else { prev[i] = -1; first.Add(i); }
+                    last[key] = i;
+                }
+                lasts[k] = last; firsts[k] = first;
+            });
+            Each(parts, k =>
+            {
+                foreach (int i in firsts[k])
+                {
+                    int key = Key(i);
+                    for (int e = k - 1; e >= 0; e--) if (lasts[e].TryGetValue(key, out int p)) { prev[i] = p; break; }
+                }
+            });
         }
         (int len, int dist) Find(int i)
         {
-            if (i + MinMatch > d.Length || !head.TryGetValue(Key(i), out int j)) return (0, 0);
+            if (i >= m) return (0, 0);
             int best = 0, bd = 0;
-            for (int c = 0; j >= 0 && c < Chain; c++, j = prev[j])
+            var rest = d.AsSpan(i);
+            for (int c = 0, j = prev[i]; j >= 0 && c < Chain; c++, j = prev[j])
             {
-                int l = 0;
-                while (i + l < d.Length && d[j + l] == d[i + l]) l++;
+                int l = d.AsSpan(j, rest.Length).CommonPrefixLength(rest);
                 if (l > best) { best = l; bd = i - j; }
             }
             return (best, bd);
         }
-        static int Len(int v) { int n = 1; while (v >= 0x80) { v >>= 7; n++; } return n; }
-        int litStart = 0, pos = 0;
-        while (pos < d.Length)
+        static int Len(int v) { int k = 1; while (v >= 0x80) { v >>= 7; k++; } return k; }
+        // one step from pos: the next step's position, and the match it makes (len 0: literals only)
+        Step StepAt(int pos)
         {
+            int at = pos;
             var (len, dist) = Find(pos);
             if (len >= MinMatch)
             {
                 // lazy: a longer match one byte later is worth a literal
-                Insert(pos);
                 var (l2, d2) = Find(pos + 1);
-                if (l2 > len + 1) { pos++; len = l2; dist = d2; }
-                else { head[Key(pos)] = prev[pos]; if (prev[pos] < 0) head.Remove(Key(pos)); }
+                if (l2 > len + 1) { at = pos + 1; len = l2; dist = d2; }
             }
-            if (len >= MinMatch && Len(len - MinMatch) + Len(dist) < len)
-            {
-                U(pos - litStart);
-                for (int k = litStart; k < pos; k++) o.Add(d[k]);
-                U(len - MinMatch); U(dist);
-                for (int k = pos; k < pos + len; k++) Insert(k);
-                pos += len;
-                litStart = pos;
-            }
-            else { Insert(pos); pos++; }
+            if (len >= MinMatch && Len(len - MinMatch) + Len(dist) < len) return new Step(pos, at + len, at, len, dist);
+            return new Step(pos, at + 1, 0, 0, 0);
         }
-        U(d.Length - litStart);
-        for (int k = litStart; k < d.Length; k++) o.Add(d[k]);
+        var own = new List<Step>[segs];
+        var started = new bool[n];
+        Each(segs, k =>
+        {
+            int b = SegStart(k + 1);
+            var l = new List<Step>();
+            for (int pos = SegStart(k); pos < b;)
+            {
+                var st = StepAt(pos);
+                l.Add(st);
+                started[pos] = true;
+                pos = st.Next;
+            }
+            own[k] = l;
+        });
+        var o = new List<byte>(n / 3);
+        void U(int v) { while (v >= 0x80) { o.Add((byte)(v | 0x80)); v >>= 7; } o.Add((byte)v); }
+        int litStart = 0;
+        void Take(in Step st)
+        {
+            if (st.Len == 0) return;
+            U(st.At - litStart);
+            for (int k = litStart; k < st.At; k++) o.Add(d[k]);
+            U(st.Len - MinMatch); U(st.Dist);
+            litStart = st.At + st.Len;
+        }
+        int cur = 0;
+        for (int k = 0; k < segs; k++)
+        {
+            int b = SegStart(k + 1);
+            while (cur < b && !started[cur]) { var st = StepAt(cur); Take(st); cur = st.Next; }
+            if (cur >= b) continue;
+            var l = own[k];
+            int lo = 0, hi = l.Count - 1;
+            while (lo < hi) { int mid = (lo + hi) >> 1; if (l[mid].Pos < cur) lo = mid + 1; else hi = mid; }
+            for (int x = lo; x < l.Count; x++) Take(l[x]);
+            cur = l[^1].Next;
+        }
+        U(n - litStart);
+        for (int k = litStart; k < n; k++) o.Add(d[k]);
         return [.. o];
     }
+
+    const int SegmentBytes = 1 << 16;
+
+    /// <summary>A parse step: where it starts, where the next starts, and its match (Len 0: none) at At.</summary>
+    readonly record struct Step(int Pos, int Next, int At, int Len, int Dist);
 
     /// <summary>The expander, (src, dst, end): writes the bytes the compressed data at src stands for to dst..end.</summary>
     public static void EmitDecoder(LowBuilder e)
