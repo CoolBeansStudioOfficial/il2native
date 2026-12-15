@@ -164,10 +164,33 @@ public sealed partial class ProgramSolution
                 long b2 = System.Diagnostics.Stopwatch.GetTimestamp(); tApply += b2 - b1;
                 // (every read key's alias list brought up to date: the next round reads them without writing. All of them when a slot-like
                 // key was added; else the keys read for the first time and those an escape made again)
+                // (each list is its key's own, extended by KeysMayAlias, a pure function of the two keys and the escapes: on every core)
                 int from = st.SlotLike.Count != slotLikeSeen ? 0 : readKeysSeen;
-                for (int i = from; i < st.ReadKeyList.Count; i++) AliasesOf(st, st.ReadKeyList[i]);
-                foreach (int id in _aliasesReset!) AliasesOf(st, id);
+                var stale = new List<AliasList>();
+                var staleSeen = new HashSet<AliasList>(ReferenceEqualityComparer.Instance);
+                void Stale(int id)
+                {
+                    if (!_aliasesOf.TryGetValue(id, out var al)) _aliasesOf[id] = al = new AliasList { Key = id };
+                    if (al.Seen < st.SlotLike.Count && staleSeen.Add(al)) stale.Add(al);
+                }
+                for (int i = from; i < st.ReadKeyList.Count; i++) Stale(st.ReadKeyList[i]);
+                foreach (int id in _aliasesReset!) Stale(id);
                 _aliasesReset.Clear();
+                Work.Each(stale.Count, k =>
+                {
+                    int w = Work.WorkerIndex;
+                    var was = JobLayer.Use(w >= 0 && w < layers.Length ? layers[w] ??= JobLayer.NewLayer() : JobLayer.NewLayer());
+                    try
+                    {
+                        var al = stale[k];
+                        for (; al.Seen < st.SlotLike.Count; al.Seen++)
+                        {
+                            int sk = st.SlotLike[al.Seen];
+                            if (sk != al.Key && KeysMayAlias(st, al.Key, sk)) al.Ids.Add(sk);
+                        }
+                    }
+                    finally { JobLayer.Use(was); }
+                }, per: 64);
                 slotLikeSeen = st.SlotLike.Count; readKeysSeen = st.ReadKeyList.Count;
                 tb += System.Diagnostics.Stopwatch.GetTimestamp() - b0;
                 next.Sort((x, y) => order[x].CompareTo(order[y]));

@@ -647,7 +647,7 @@ public sealed partial class ProgramSolution
     }
 
     /// <summary>A key's alias list and how far into the candidate list (SlotLike or ReadKeyList) it is made.</summary>
-    sealed class AliasList { public readonly List<int> Ids = []; public int Seen; }
+    sealed class AliasList { public readonly List<int> Ids = []; public int Seen; public int Key = -1; }
 
     Dictionary<int, AliasList> _aliasesOf = new();
 
@@ -656,7 +656,7 @@ public sealed partial class ProgramSolution
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] List<int> AliasesOf(State st, int id)
     {
         if (InRoundEval) throw new SerialOnly();
-        if (!_aliasesOf.TryGetValue(id, out var r)) _aliasesOf[id] = r = new AliasList();
+        if (!_aliasesOf.TryGetValue(id, out var r)) _aliasesOf[id] = r = new AliasList { Key = id };
         for (; r.Seen < st.SlotLike.Count; r.Seen++)
         {
             int sk = st.SlotLike[r.Seen];
