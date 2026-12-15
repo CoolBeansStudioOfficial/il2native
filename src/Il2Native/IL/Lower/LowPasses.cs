@@ -64,8 +64,9 @@ static class LowPasses
             if (s_times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  low passes: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms, live {Live(m).Count})"); cpu = now; clock.Restart(); }
         }
         // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
+        // (the bodies' scans made in the walk that marks the dead: the steps below read them while the bodies are unchanged)
         Graph.TouchAll(m);
-        int dead = m.MarkDead();
+        int dead = m.MarkDead(keepScans: true);
         var live = Live(m);
         Step($"dead functions ({dead})");
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test

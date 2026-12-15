@@ -114,6 +114,8 @@ public sealed class LowFunction
     /// <summary>No pass calls it by its name (a specialization variant: lowering names it by its slot only), so its name does not make
     /// it a root of MarkDead (RuntimeRoot): it is live only when live code names it.</summary>
     public bool NotByName;
+    /// <summary>What the low passes look for in a callee by its name, found once (Opt/Roles.cs); 0 before.</summary>
+    public int RoleBits;
     /// <summary>The body taken away (a new one is built in its place).</summary>
     public void ResetBody() { Body = null; Builder = null; }
     /// <summary>The body given to another function of the same signature (this one gets a new body).</summary>
@@ -251,10 +253,10 @@ public sealed class LowModule
     /// functions and the table's roots; a live function's calls and function constants, and a forwarder's target, are live).
     /// Read right after lowering's join, before the passes: a dead function is not optimised; and again before the back end
     /// translates (a function a pass called since is live). Returns how many are dead.</summary>
-    public int MarkDead()
+    public int MarkDead(bool keepScans = false)
     {
         var fns = Functions;
-        var live = Reachable();
+        var live = Reachable(keepScans);
         int dead = 0;
         for (int i = 0; i < fns.Count; i++) { fns[i].Dead = !live[i] && !fns[i].IsImport; if (fns[i].Dead) dead++; }
         DeadMarked?.Invoke();
@@ -266,20 +268,30 @@ public sealed class LowModule
     public Action? DeadMarked;
 
     /// <summary>Which functions (by index in <see cref="Functions"/>) a root reaches, MarkDead's rule, without marking them.</summary>
-    public bool[] Reachable()
+    /// <summary>keepScans (the low passes' start): each body's scan (Graph.Scan: whether it throws, whom it calls) made in the same
+    /// walk and kept on its function (LowFunction.CallScan).</summary>
+    public bool[] Reachable(bool keepScans = false)
     {
         var fns = Functions;
         var refs = new List<LowFunction>?[fns.Count];
         Work.Each(fns.Count, i =>
         {
             if (fns[i].Body is not { } body) return;
-            List<LowFunction>? l = null;
+            List<LowFunction>? l = null, calls = null;
+            bool throws = fns[i].IsImport;
             foreach (var b in body.Blocks)
             {
                 foreach (var n in b.Phis) if (n.X is LowFunction g) (l ??= []).Add(g);
-                foreach (var n in b.Code) if (n.X is LowFunction g) (l ??= []).Add(g);
+                foreach (var n in b.Code)
+                {
+                    if (n.X is LowFunction g) (l ??= []).Add(g);
+                    // (Graph.Scan's rule)
+                    if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) throws = true;
+                    else if (n.Op == Opc.Call && n.X is LowFunction c) (calls ??= []).Add(c);
+                }
             }
             refs[i] = l;
+            if (keepScans) fns[i].CallScan = new LowCallScan(body, throws, calls == null ? [] : calls.ToArray());
         });
         var index = new Dictionary<LowFunction, int>(fns.Count);
         for (int i = 0; i < fns.Count; i++) index[fns[i]] = i;
