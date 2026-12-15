@@ -49,6 +49,12 @@ public sealed class PlanContext
     public bool FinalRound { get; init; } = true;
     /// <summary>The plan's values (OwnerFacts.Body), made on first ask: the plan's own, not a table shared between jobs.</summary>
     internal object? Owners;
+    /// <summary>The plan is an inliner prototype's (Ir/Inline.cs MakeProto): only its ownership facts (Own) and the variants its calls
+    /// take (Callees) are read, by the callers it is spliced into (Inline.SourceFactOf: a Guaranteed fact with a Val or Static root), and
+    /// its count nodes are stripped at once. So Plan.Build stops once the kinds are final (after the arm counts: no later step changes a
+    /// kind of a node of the body) and leaves the body as the whole plan leaves it after that strip (the take windows made, the edges
+    /// split; no count, keeper or reload node, no Moves bit).</summary>
+    public bool OwnOnly { get; init; }
 }
 
 /// <summary>One inlining step's result (Ir/Inline.cs): the call that was replaced and the blocks the callee's body

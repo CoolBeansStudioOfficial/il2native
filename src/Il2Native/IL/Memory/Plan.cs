@@ -64,6 +64,7 @@ public static class Plan
         Strip(ctx.Body);
         long t0 = s_slow > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var plan = new Planner(ctx).Run();
+        if (ctx.OwnOnly) { ctx.Body.Edited(); System.Threading.Interlocked.Increment(ref Plans); return plan; }
         // (the counts of values that can only be immortal instances: Memory/ImmortalInstances.cs)
         ImmortalInstances.ElideCounts(ctx, plan);
         // (a planned body is changed: its count nodes, its moves. Body.Version, unconditionally)
@@ -807,6 +808,7 @@ public static class Plan
             Variants(info);
             Validate();
             ArmCounts();
+            if (_ctx.OwnOnly) return OwnResult();
             InsertTakes();
             FindBases();
             Liveness();
@@ -1863,6 +1865,18 @@ public static class Plan
                 }
             foreach (var (slot, borrowedOnly) in stored)
                 if (borrowedOnly && !read.Contains(slot) && slot < _body.VarCount && _body.Var(slot).Kind == VK.Ref && _body.Var(slot).ArgIndex < 0) dead.Add(slot);
+        }
+
+        /// <summary>An inliner prototype's plan (PlanContext.OwnOnly): the kinds and the variants, as Result gives them. The reloads
+        /// InsertReloads put in the body are the only nodes it made; the prototype's strip takes them out (Inline.MakeProto), as it takes
+        /// out the count, keeper and reload nodes of a whole plan.</summary>
+        MethodPlan OwnResult()
+        {
+            var plan = new MethodPlan(_body, [], _phiMoves, _bases) { Entry = _ctx.Entry };
+            foreach (var (n, k) in _kind)
+                plan.Own[n] = k switch { OwnKind.Guaranteed => OwnFact.Borrowed(_path[n]), OwnKind.Trivial => OwnFact.Trivial, _ => OwnFact.Owned };
+            foreach (var (n, v) in _variant) if (v != Variant.Entry) plan.Callees[n] = v;
+            return plan;
         }
 
         MethodPlan Result()
