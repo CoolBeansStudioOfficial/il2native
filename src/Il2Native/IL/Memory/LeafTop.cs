@@ -118,12 +118,19 @@ public sealed partial class ProgramSolution
             foreach (int p in ps) if (p >= call.ArgCount || call.A[p].Kind != VK.Ref) { all = false; break; }
             if (all)
             {
-                if (!LeafOkVar(st, VarId(st, new Var(VarKind.Ret, target, 1, default)))) return false;
+                if (!LeafOkOf(st, new Var(VarKind.Ret, target, 1, default))) return false;
                 foreach (int p in ps) if (!valueOk(call.A[p])) return false;
                 return true;
             }
         }
-        return LeafOkVar(st, VarId(st, new Var(VarKind.Ret, target, 0, default)));
+        return LeafOkOf(st, new Var(VarKind.Ret, target, 0, default));
+    }
+
+    /// <summary>LeafOkVar of a variable (made if it is none; in a round's evaluation a pending one, Handle).</summary>
+    bool LeafOkOf(State st, Var v)
+    {
+        if (t_fx is { } fx) { int h = Handle(st, fx, v); return SetOfH(st, fx, h) is { } s ? AllLeaf(s) : h >= 0 && st.LeafTop.Contains(h); }
+        return LeafOkVar(st, VarId(st, v));
     }
 
     /// <summary>The root: Rt.Take&lt;object&gt;(Rt.AllocObject(...)) in RuntimeHelpers.InternalBoxValue.</summary>

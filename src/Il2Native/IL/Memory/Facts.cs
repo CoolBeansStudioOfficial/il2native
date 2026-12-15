@@ -112,6 +112,8 @@ public sealed class KeyTable
     {
         int id = _t.IdOf(k);
         if (id >= 0) return id;
+        // (a key the type sets' round evaluation would make: made on the compile thread instead, ProgramSolution.SerialOnly)
+        if (ProgramSolution.InRoundEval) throw new ProgramSolution.SerialOnly();
         return Local is { } l ? _frozen + l.Intern(k) : _t.Intern(k);
     }
     public int IdOf(MemKey k)
