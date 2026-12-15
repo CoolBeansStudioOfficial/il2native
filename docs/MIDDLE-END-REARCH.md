@@ -1010,6 +1010,33 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      distinct on every program; suite: f1001, f25, f670, fil06 (known). bytes-r419 saved. No run-time bench: no output changed.
    - Left: the oracle's cost (PureCalls' nested solves, the per-implementation return reads of virtual calls; a per-batch memo of a
      slot's meet would need the reads logged per reader), the walks.
+   Built (ME-R4.20): the stretches of the pooled phases where few workers are busy. No output byte changed.
+   - Why: per phase, f449's wall at 1 / 8 / 16 workers was engine 4,913 / 1,493 / 1,470 ms and low passes 4,073 / 1,464 / 1,698:
+     about 3x on 8 cores. A busy-worker sampler per step (local branch probe20, not merged) gave the low passes at 16 workers
+     1,765 ms with 869 ms serial: inline again 225 ms at 1.1 busy, share constants 452 at 3.3, forwarders/merge 167 at 5.3,
+     frame slots again 120 at 1.5, count pairs 114, loop/static loads 105.
+   - Low passes, built: count pairs' ZeroReleases keeps its states as words (114 -> 24-61 ms; loop loads 105 -> 14); MayThrow and
+     CallCounts find a function by a place number on it, not a dictionary (227-412 -> ~105 ms in all); ShareConstants.Slots compares
+     values in place before making a column, the plans' reads on the pool (74 -> ~40 ms). After: 1,100-1,150 ms at 16 workers,
+     serial 418; 1,153-1,247 at 8 (16 no longer slower than 8).
+   - Engine, found: the re-solves are the same at 1 and 16 workers (690 batches, 115,768 processings, 50,990 redone: the batches
+     are Jacobi), so no order avoids any. CPU 7.0 -> 12.7 s from 1 to 16 workers is ~1.6x per item on hyperthreads, GC pauses
+     stalling every busy worker, and the GC threads (2.0 -> 2.7 s). A batch waits for its longest node: 248 of 331 pooled batches
+     are bound by one node (570 ms in all), the reflection flow nodes processed again 25-34 times at up to ~30 ms each.
+   - Engine, built: the batches start their longest processings first (by the ticks of each node's last processing; the order
+     changes no context or merge) and a small batch with two long ones goes to the pool; GeneratorNeeds without its lock (its lazy
+     tables safe to fill from any thread; ~566 ms of waits in the JIT trace); the reflection flows' ByName sorts positions, not
+     tuples (670 of Flow's 1,012 ms). Engine + fixed points ~1,604 -> ~1,480 ms: the 1,200 goal not reached.
+   - Dropped (measured): small batches to the pool by total cost >= 1 ms (no gain); read count as the cost guess (does not track
+     time).
+   - Timed (AOT, alternating, medians of 10): f449 wall 7,340 -> 6,677 ms, CPU 46,859 -> 45,312; f179 949 -> 929; hello 179 -> 170.
+     f449 at 1/4/8/16 workers: 20,582 -> 20,060, 9,607 -> 8,726, 7,766 -> 7,306, 7,253 -> 6,713 ms.
+   - Gates on the final tree: closed 154 of 155 (f1001 only), also under IL2NATIVE_VALIDATE, bytes identical to bytes-r419 both
+     ways; workers PASS; plugins 33/33; AOT publish 0 warnings; stress 1 distinct on every program; suite: f1001, f670, fil06,
+     f25 (known). bytes-r420 saved.
+   - Left: the reflection flow nodes' repeated processing (process what changed, not the node whole); the fixed-point steps
+     (~110 ms serial); the per-round MayThrow; frame slots' thin rounds; share constants' serial 110 ms; GC pauses inside pooled
+     steps (allocation); lower, back end, groups, generate late and lower parts, which were not looked at here.
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
