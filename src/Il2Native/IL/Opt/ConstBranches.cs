@@ -17,6 +17,8 @@ public static class ConstBranches
     /// <summary>Returns whether the body changed.</summary>
     public static bool Run(Body body)
     {
+        // (a body with nothing any of the three could take, seen in one walk, is left as it is: the first round would change nothing)
+        if (!Foldable(body)) return false;
         bool any = false;
         for (int round = 0; round < 4; round++)
         {
@@ -31,7 +33,24 @@ public static class ConstBranches
         return any;
     }
 
-    static bool Plain(Node n) => n.Op == Opc.Const && n.X == null && n.Kind is VK.I32 or VK.I64;
+    /// <summary>Whether the body has what ConstLocals, Fold or FoldConstBranches start from: a store of a constant to a variable that is
+    /// not a parameter, a select on a constant or an operation on constants, a branch or switch on a constant.</summary>
+    static bool Foldable(Body body)
+    {
+        int np = body.Args.Length;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+                switch (n.Op)
+                {
+                    case Opc.VarSt when n.I >= np && n.A[0] is { Op: Opc.Const, X: null }: return true;
+                    case Opc.Select when Plain(n.A[2]): return true;
+                    case Opc.Lo when n.A.Length > 0 && Array.TrueForAll(n.A, Plain): return true;
+                    case Opc.BrIf or Opc.Switch when n.A[0] is { Op: Opc.Const, X: null }: return true;
+                }
+        return false;
+    }
+
+    internal static bool Plain(Node n) => n.Op == Opc.Const && n.X == null && n.Kind is VK.I32 or VK.I64;
 
     /// <summary>Each integer operation whose operands are constants (without a symbol) becomes its result; a select on a
     /// constant becomes the side it takes. Returns whether anything changed.</summary>

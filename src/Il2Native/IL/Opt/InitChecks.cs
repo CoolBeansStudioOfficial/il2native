@@ -55,8 +55,9 @@ public static class InitChecks
     public static bool Run(LowFunction f)
     {
         if (f.Body is not { } body || f.ForwardTo != null) return false;
+        // (no initializer called: nothing to do; the body's scan says so, kept or made and kept)
         bool any = false;
-        foreach (var n in body.Nodes()) if (n.Op == Opc.Call && n.X is LowFunction g && IsInit(g)) { any = true; break; }
+        foreach (var g in Graph.ScanOf(f).Calls) if (IsInit(g)) { any = true; break; }
         if (!any) return false;
         bool changed = false;
         // (a check moved before an inner loop may be the first of the loop around it: again, a few times)

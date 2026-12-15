@@ -47,12 +47,9 @@ public static class NullChecks
     public static bool Run(LowFunction f)
     {
         if (f.Body is not { } body || f.ForwardTo != null) return false;
+        // (no check and no throw of one: nothing to do; the body's scan says so, kept or made and kept)
         bool any = false;
-        foreach (var b in body.Blocks)
-        {
-            foreach (var n in b.Code) if (IsCheck(n) || n.Op == Opc.Call && n.X is LowFunction g && IsThrowNull(g)) { any = true; break; }
-            if (any) break;
-        }
+        foreach (var g in Graph.ScanOf(f).Calls) if (g.Name == "rt.nonnull" || IsThrowNull(g)) { any = true; break; }
         if (!any) return false;
 
         // Each value's canonical value: a variable's read is the value last stored to it in its block (or the block's first

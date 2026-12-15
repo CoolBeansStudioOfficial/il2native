@@ -144,12 +144,13 @@ static class LowPasses
         // null checks again sees null checks' when init checks again and small blocks changed nothing)
         Group(m, live, f =>
         {
-            bool any = ConstBranches.Run(f.Body!);
-            bool i1 = InitChecks.Run(f);
-            bool n1 = NullChecks.Run(f);
-            bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : InitChecks.Run(f);
-            bool sb = SmallBlocks.Run(f.Body!);
-            bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : NullChecks.Run(f);
+            // (init and null checks read the body's scan: a pass that changed the body lets it go at once, T)
+            bool any = T(f, ConstBranches.Run(f.Body!));
+            bool i1 = T(f, InitChecks.Run(f));
+            bool n1 = T(f, NullChecks.Run(f));
+            bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : T(f, InitChecks.Run(f));
+            bool sb = T(f, SmallBlocks.Run(f.Body!));
+            bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : T(f, NullChecks.Run(f));
             return any | i1 | n1 | i2 | sb | n2;
         });
         step("const branches, init checks, null checks, init checks again, small blocks, null checks again");
@@ -191,6 +192,9 @@ static class LowPasses
         }
         return changed;
     }
+
+    /// <summary>A pass's answer; a body it changed lets its scan go now (Graph.Touch), for a pass after it in the same group that reads it.</summary>
+    static bool T(LowFunction f, bool changed) { if (changed) Graph.Touch(f); return changed; }
 
     /// <summary>A pass skipped as it would change nothing (its last run on the same body changed nothing). IL2NATIVE_VALIDATE: run anyway,
     /// and a change is a problem.</summary>
