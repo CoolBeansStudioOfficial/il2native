@@ -180,5 +180,5 @@ public sealed partial class ProgramSolution
     /// <summary>(TypeSetsDump) a member of a set by its stable name: a pseudo-type as "D @ target".</summary>
     string PseudoName(int i) => IsPseudo(i)
         ? StableKey.Of(_all![_pseudo[i - _pseudoBase].D]) + " @ " + (_pseudo[i - _pseudoBase].T is int t and >= 0 ? StableKey.Of(_all[t]) : "none")
-        : StableKey.Of(_all![i]);
+        : i >= 0 && i < _all!.Length ? StableKey.Of(_all![i]) : "#" + i;
 }
