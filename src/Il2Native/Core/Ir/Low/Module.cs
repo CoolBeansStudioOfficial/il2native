@@ -415,16 +415,27 @@ public sealed class LowModule
     public void FinishBodies()
     {
         // (a function made and never given code is empty: it returns at once, as a body with no operations does)
-        // (the code closed here in the functions' order, on this thread: it makes nodes, whose hashes follow this thread's sequence; then
-        // the unreachable blocks pruned, each body alone on the pool (a prune makes no node and touches only its own body))
-        var made = new List<Body>();
-        foreach (var f in Functions)
+        // (each body closed and its unreachable blocks pruned alone on the pool: a builder writes its own function and body only. The
+        // nodes it makes take their hashes from the function's own seed (BodySeed), not from a thread's running sequence, so they are
+        // the same whichever worker closes the body)
+        var fns = Functions;
+        Work.Each(fns.Count, i =>
         {
-            if (f.Builder == null && f.Body == null && !f.IsImport && f.ForwardTo == null) new LowBuilder(f);
-            if (f.Builder is { } b && b.FinishCode()) made.Add(b.Body);
-        }
-        Work.Each(made.Count, i => LowBuilder.Prune(made[i]));
+            var f = fns[i];
+            if (f.Builder == null && (f.Body != null || f.IsImport || f.ForwardTo != null)) return;
+            int old = HashSeq.Seed(BodySeed(i, 0));
+            try
+            {
+                if (f.Builder == null) new LowBuilder(f);
+                if (f.Builder is { } b && b.FinishCode()) LowBuilder.Prune(b.Body);
+            }
+            finally { HashSeq.Restore(old); }
+        }, per: 64);
     }
+
+    /// <summary>The node-hash seed (HashSeq.Seed) of a step that makes nodes in the body of the function at <paramref name="index"/> on
+    /// any worker (FinishBodies, lowering's try exits' spill): a function of the function's place and the step alone, 2^15 nodes apart.</summary>
+    public static int BodySeed(int index, int step) => unchecked(((index + 1) << 16) + (step << 15) + 0x5bd1);
 
     /// <summary>Checks every body against the low stage's rules (Low/Verifier.cs); the problems are the build's errors.</summary>
     public void Verify(string when)
