@@ -263,7 +263,9 @@ static class LowPasses
         for (int i = 0; i < live.Count; i++) at[live[i]] = i;
         Group(m, live, f =>
         {
+            long _t = System.Diagnostics.Stopwatch.GetTimestamp();
             bool any = LoopLoads.Run(f) | StaticLoads.Run(f);
+            if (Il2Native.IL.Probe.On && Il2Native.IL.Probe.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _t) > 5) Il2Native.IL.Probe.Rec($"Y	loop+static loads {Il2Native.IL.Probe.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _t):F1}	{f.Name}");
             // (count pairs reads the body's scan: a body changed here lets it go now, not at the group's end)
             if (any) Graph.Touch(f);
             if (!any && clean[at[f]] is var c && c.Body != null && c.Body == f.Body && c.Edits == f.Edits)
