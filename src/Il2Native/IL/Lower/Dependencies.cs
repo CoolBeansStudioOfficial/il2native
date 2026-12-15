@@ -769,15 +769,24 @@ public sealed partial class IlCompiler
         // ---- the final view
         // (the marked instance methods no receiver reached, which the engine did not import but lowering lowers (their facts' Top read as
         // Bottom): their receiver unknown, so the engine reaches what their bodies call)
-        foreach (var n in live)
-            if (n is MethodNode { Method: var rm } && !rm.Signature.IsStatic && !rm.IsAbstract && !LoweredInline(rm) && r.Value(new Cell('a', rm, 0)).State == Val.S.Top && !NeverMade(rm, r))
-                Add(new ReceiverUnknownNode(rm), "at the fixed point: lowered with no receiver");
+        // (both rules' questions asked of each live method on every core: they read the fixed point's cells and marks, which nothing writes
+        // while the steps run; the nodes are added after, in the live list's order, receivers first, as one loop after the other added them)
+        var noReceiver = new bool[live.Count];
+        var noArgs = new List<int>?[live.Count];
+        Il2Native.IL.Ir.Work.Each(live.Count, j =>
+        {
+            if (live[j] is not MethodNode { Method: var m } || m.IsAbstract || LoweredInline(m)) return;
+            noReceiver[j] = !m.Signature.IsStatic && r.Value(new Cell('a', m, 0)).State == Val.S.Top && !NeverMade(m, r);
+            for (int i = m.Signature.IsStatic ? 0 : 1, k = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1); i < k; i++)
+                if (FinalView.ReadsAsBottom(r, new Cell('a', m, i))) (noArgs[j] ??= []).Add(i);
+        }, per: 256);
+        for (int j = 0; j < live.Count; j++)
+            if (noReceiver[j]) Add(new ReceiverUnknownNode(((MethodNode)live[j]).Method), "at the fixed point: lowered with no receiver");
         // (the marked methods lowered as bodies with an argument other than `this` no seen call passed, which lowering reads
         // as Bottom (FinalView.ReadsAsBottom): that argument unknown, so the engine reaches what the body calls with it, as lowering lowers it)
-        foreach (var n in live)
-            if (n is MethodNode { Method: var am } && !am.IsAbstract && !LoweredInline(am))
-                for (int i = am.Signature.IsStatic ? 0 : 1, k = am.Signature.Length + (am.Signature.IsStatic ? 0 : 1); i < k; i++)
-                    if (FinalView.ReadsAsBottom(r, new Cell('a', am, i))) Add(new ArgumentUnknownNode(am, i), "at the fixed point: lowered with an argument no call passed");
+        for (int j = 0; j < live.Count; j++)
+            if (noArgs[j] is { } ais)
+                foreach (int i in ais) Add(new ArgumentUnknownNode(((MethodNode)live[j]).Method, i), "at the fixed point: lowered with an argument no call passed");
         // (a dispatch the final body makes on an argument, or on another value (Arg -1: a field's, a call's), whose value its propagation has Top, which the import declared no slot
         // use for, is lowered as a dispatch, which asks for the slot's use (DispatchFor): declared where the receiver is still Top at the fixed
         // point (the site's cell, MethodSource.TopReceiverSlots) while the argument's own cell is not (lowering reads that Top as Bottom, and
