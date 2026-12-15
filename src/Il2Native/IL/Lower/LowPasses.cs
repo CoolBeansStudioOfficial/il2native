@@ -56,6 +56,7 @@ static class LowPasses
         var cpu = s_times ? Environment.CpuUsage.TotalTime : default;
         void Step(string what)
         {
+            Il2Native.IL.Probe.P("lp " + what);
             if (s_validate) Verify(m, what);
             if (s_dump != null)
                 foreach (var f in m.Functions)
@@ -65,7 +66,9 @@ static class LowPasses
         }
         // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
         // (the bodies' scans made in the walk that marks the dead: the steps below read them while the bodies are unchanged)
+        Il2Native.IL.Probe.P("lp start");
         Graph.TouchAll(m);
+        Il2Native.IL.Probe.P("lp touchall");
         int dead = m.MarkDead(keepScans: true);
         var live = Live(m);
         Step($"dead functions ({dead})");
