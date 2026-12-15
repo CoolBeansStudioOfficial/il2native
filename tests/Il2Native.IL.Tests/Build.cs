@@ -28,6 +28,13 @@ static class Build
     /// <summary>Compiles sources to Dir/name.dll (or another directory's, `dir`) with its portable PDB and returns the path.</summary>
     public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null)
     {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return CompileCore(name, sources, references, library, debug, dir); }
+        finally { JobStats.Add(ref JobStats.CSharpTicks, t0); System.Threading.Interlocked.Increment(ref JobStats.CSharpCount); }
+    }
+
+    static string CompileCore(string name, string[] sources, string[] references, bool library, bool debug, string? dir)
+    {
         dir ??= Dir;
         Directory.CreateDirectory(dir);
         if (sources.Length == 1 && IsIl(sources[0])) return IlAsm(name, sources[0], library, dir);
@@ -188,4 +195,14 @@ static class Build
         if (!p.WaitForExit(60_000)) { p.Kill(); throw new Exception("the .NET process did not end"); }
         return (stdout.Result.Replace("\r\n", "\n") + EndToEnd.WithoutStack(stderr.Result.Replace("\r\n", "\n")), p.ExitCode);
     }
+}
+
+/// <summary>What a worker's job spent its time on (Program.cs Worker reports it to tools/il-tests.mjs, which sums it over the run):
+/// the C# compiles (Roslyn, or ilasm for an IL program) and the module runs under node, with their counts.</summary>
+static class JobStats
+{
+    public static long CSharpTicks, CSharpCount, NodeTicks, NodeCount;
+    public static void Add(ref long field, long t0) => System.Threading.Interlocked.Add(ref field, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+    public static long Ms(long ticks) => ticks * 1000 / System.Diagnostics.Stopwatch.Frequency;
+    public static void Reset() { CSharpTicks = CSharpCount = NodeTicks = NodeCount = 0; }
 }

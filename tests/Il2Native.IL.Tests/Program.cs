@@ -175,6 +175,10 @@ static class Worker
             var w = line.Split(' ');
             var c = new Checks("");
             var clock = System.Diagnostics.Stopwatch.StartNew();
+            // (what the job spent: the process's CPU (every thread's), the GC's pauses, the C# compiles and node runs, JobStats)
+            var self = System.Diagnostics.Process.GetCurrentProcess();
+            var cpu0 = self.TotalProcessorTime; var pause0 = GC.GetTotalPauseDuration(); int gen0 = GC.CollectionCount(0), gen2 = GC.CollectionCount(2);
+            JobStats.Reset();
             try
             {
                 switch (w[0])
@@ -190,8 +194,15 @@ static class Worker
                 }
             }
             catch (Exception e) { c.True($"{line}: ran without an exception ({e.GetType().Name}: {e.Message})", false); Console.WriteLine(e.StackTrace); }
+            long jobMs = clock.ElapsedMilliseconds;
+            self.Refresh();
+            var cpuJob = self.TotalProcessorTime - cpu0; var pauseJob = GC.GetTotalPauseDuration() - pause0;
+            int g0 = GC.CollectionCount(0) - gen0, g2 = GC.CollectionCount(2) - gen2;
+            var gcClock = System.Diagnostics.Stopwatch.StartNew();
             // (the job's garbage handed back to the system, so that an idle worker holds little: the runner budgets by free memory)
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            // (stat: job wall, CPU, GC pauses, gen0 and gen2 collections, the forced collection after it, C# compiles ms and count, node runs ms and count)
+            Console.WriteLine($"\u0001stat {jobMs} {(long)cpuJob.TotalMilliseconds} {(long)pauseJob.TotalMilliseconds} {g0} {g2} {gcClock.ElapsedMilliseconds} {JobStats.Ms(JobStats.CSharpTicks)} {JobStats.CSharpCount} {JobStats.Ms(JobStats.NodeTicks)} {JobStats.NodeCount}");
             if (EndToEnd.Times != default) Console.WriteLine($"\u0001time {EndToEnd.Times.Oracle} {EndToEnd.Times.Compile} {EndToEnd.Times.Run}");
             EndToEnd.Times = default;
             Console.Out.Flush();
