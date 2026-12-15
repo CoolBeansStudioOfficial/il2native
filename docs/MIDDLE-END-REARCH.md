@@ -936,6 +936,46 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      - The request loop's member records (RequestMemberRecords 311 ms, 212 on the compile thread): MembersOf 117, ResolveMemberQueries
        59 (the flow solver's Resolve). As R4.15.
      - Frame slots: what is left of the step is the levels' barriers (one Work.Each a level and a round) and the ConstLocals group.
+
+   **Built (ME-R4.18): f449 allocates 1.58 GB less (11,122 -> 9,543 MB) and uses 2.7 s less CPU; the groups phase ~30 ms shorter,
+   not the 400 ms asked; no byte changed.** Measured with dotnet-trace gc-verbose on the JIT CLI (f449, 16 workers; the allocation
+   ticks summed by type, by the first compiler frames and inclusively under a frame, by a small TraceEvent tool) and with
+   IL2NATIVE_TIMES / IL2NATIVE_IL_PHASES (AOT CLI) for the steps and each phase's allocation.
+   - Groups (Solve's "groups" mark, serial; f449 ~700 ms). By step: OwnerFacts.Solve ~360 ms (body flows 146, their write replays
+     46, ParamProv 82, Shared 50), the method facts ~100, BuildGraph 60-100 (the immortal types' lazies ~45, PrepareDestroys ~40).
+     Built: ParamProv's worklist by component, callers first (77,536 dequeues -> 44,896), its unused callers table gone; Shared takes
+     a key once and makes no reason for a key already shared; AliasesByShape walks only the slot's own shape when another does not
+     alias; the method facts' release sets keyed by their arrays, not strings, sorted in a reused list, the solve's closure no
+     longer made on every Facts query; the reflection thunk test by type (it printed every method's name); the immortal instances
+     read a type's attributes once. The phase: 698 -> 667 ms wall, 466 -> 427 MB (medians of 5).
+   - Tried and dropped: the owners' components by call-graph level on the pool. Three things stop it as the solve stands. (1) 2,495
+     body flows read the summary of a callee outside the call graph's edges (delegate and virtual targets); 2,442 of them read a
+     later component at a lower level, 9 an earlier one at the same or a higher level, so a level is not a closed set (a snapshot at
+     the pass's start with deferred readers could order them). (2) The flows read the type sets before FreezeForJobs (after groups),
+     whose Holds/Exact memos and lazy variables are written on read: not safe on two threads. (3) The key and type interning would
+     need serial fallbacks, and a serial rerun moves the key ids (and with them the order of the answers). Not built.
+   - Allocation (f449, IL2NATIVE_IL_PHASES, medians of 5): lowering 3,307 -> 2,587 MB, low passes 1,910 -> 1,591, back end 1,687 ->
+     1,195, groups 466 -> 427; total 11,122 -> 9,543. The sites, each the same work with fewer objects: the live sets read in place
+     as bit rows (LiveMap; a HashSet per block before); Phis.Concat(Code) as a struct walk (22 sites); closures made at a method's
+     entry on every call moved into methods of their own (EmitOp's handler lookup, DebugInfo's stand-ins, Inline.StepCore's skip,
+     the planner's bases, NullChecks' per-block actions); tables presized (the planner's nodes and keeps, Moves, IfConversion's
+     users, NodeTable in one step); successors once each without Distinct; MayThrow's callers as flat arrays; ConstLocals gathers
+     only variables whose every store is a constant; CountPairs' states as bit rows; NullChecks' per-block tables from a thread
+     pool; Peephole, Locals and LowStructure build into the worker's list and copy the body out at its size (the body's list grown
+     by doublings was most of the emission's allocation); the slots' interference as bit rows in the thread's array.
+   - Timed on the final tree (b322e08c vs 1c83a8eb, AOT CLI, alternating, medians of 10): f449 wall 7,354 -> 7,414 ms, CPU 49,234
+     -> 46,547 ms, allocated 11,122 -> 9,543 MB, peak 2,534 -> 2,481 MB, GC pause 1,000 -> 924 ms; f179 988 -> 960 ms (1,490 ->
+     1,252 MB); hello 181 -> 179 ms. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 20,734 -> 20,509, 9,598 -> 9,530, 7,817 ->
+     7,658, 7,548 -> 7,538 ms. The phases' total wall 7,215 -> 7,216 ms (medians of 5). The wall does not follow the CPU: the cut
+     allocation is on the workers, and the wall is set by the serial stretches.
+   - Gates on the final tree: closed 154 of 155 (f1001 only), also under IL2NATIVE_VALIDATE, bytes identical to bytes-r417 (156
+     modules, 55,776,096 bytes) both ways; workers PASS; plugins 33/33 shipped and checked; AOT publish 0 warnings; stress 1
+     distinct on every program; suite: f1001, f670, fil06 (known), no flake. bytes-r418 saved. No run-time bench: no output
+     changed.
+   - Not done: the groups phase is still serial and ~670 ms. What is left: the owners' body flows (146 ms) need the type sets
+     frozen first (or reads that write nothing) and a level order that holds for the non-graph callees; the immortal types' lazies
+     and PrepareDestroys (~85 ms in the JIT trace) were not touched. Allocation: the low builder's Node and list growth, Stackify's
+     tuples and tables (~78 MB), CountUses' dictionaries (56 MB), StructLevel's GroupBy (~42 MB).
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
