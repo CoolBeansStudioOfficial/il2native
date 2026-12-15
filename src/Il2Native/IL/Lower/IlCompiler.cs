@@ -381,7 +381,9 @@ public sealed partial class IlCompiler
         AddProgramSections(); // (the version section and the project's and packages' sections: Sections.cs)
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIdMap = id => _finalIds[id];
-        Module.ValidateAlways = true;
+        // (the low verifier and the WASM validator check only when checking is asked for: a checked build, or IL2NATIVE_VALIDATE=1, which the
+        // back end and the passes read themselves; a normal compile does not verify what it made, ME-S1)
+        Module.ValidateAlways = Checked;
         if (MaxPages > 0) Module.MemoryMaxPages = MaxPages;
         Module.PosShown = p => p >= 0 && p < _positions.Count; // il-runtime: positions are the program's own (DebugInfo.cs)
         // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
@@ -411,6 +413,9 @@ public sealed partial class IlCompiler
         else { CheckDemand(Module.Reachable()); Il2Native.IL.Opt.FloatStores.Run(Module); }
         Module.AfterOptimize?.Invoke(Module.Functions);
         RcStats?.Instrument(Module.Functions);
+        // (a hook or the counts' instrumentation may change bodies without letting their scans go: the back end's mark walks them all
+        // again then, LowModule.MarkDeadAgain)
+        if (Module.AfterOptimize != null || RcStats != null) Il2Native.IL.Opt.Graph.TouchAll(Module);
         PhaseLog.Mark($"r{_round} low passes");
         // (IL2NATIVE_DUMP_LOW=name: the low stage of the functions whose name contains it, as the back end gets it)
         if (Environment.GetEnvironmentVariable("IL2NATIVE_DUMP_LOW") is { Length: > 0 } dl)

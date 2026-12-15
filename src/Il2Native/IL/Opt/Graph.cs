@@ -933,14 +933,20 @@ public static class Graph
         if (f.Body == null) return new LowCallScan(null, t, s_noCalls);
         // (one walk: the calls into the thread's list, copied out)
         var l = t_scanCalls ??= [];
+        // (and the functions named otherwise, a phi's or a constant's: LowCallScan.Others, MarkDead's rule with Calls)
+        List<LowFunction>? others = null;
         foreach (var b in f.Body.Blocks)
+        {
+            foreach (var n in b.Phis) if (n.X is LowFunction o) (others ??= []).Add(o);
             foreach (var n in b.Code)
-                if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) t = true;
+                if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) { t = true; if (n.X is LowFunction o) (others ??= []).Add(o); }
                 else if (n.Op == Opc.Call && n.X is LowFunction g) l.Add(g);
-        if (l.Count == 0) return new LowCallScan(f.Body, t, s_noCalls);
+                else if (n.X is LowFunction o) (others ??= []).Add(o);
+        }
+        if (l.Count == 0) return new LowCallScan(f.Body, t, s_noCalls, others?.ToArray());
         var calls = l.ToArray();
         l.Clear();
-        return new LowCallScan(f.Body, t, calls);
+        return new LowCallScan(f.Body, t, calls, others?.ToArray());
     }
 
     /// <summary>(IL2NATIVE_VALIDATE) Whether the function's kept scan and the facts kept on it are what its body gives now: a pass

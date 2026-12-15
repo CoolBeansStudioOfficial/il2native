@@ -129,6 +129,9 @@ internal sealed class WasmFunction
     public List<string> Exports = [];
     public int Index = -1;
     public int Order; // creation order, for reproducible tie-breaking
+    /// <summary>The body's own may-throw facts as the peephole pass left it (WasmModule.Encode: made in that pass's trip through the pool,
+    /// ComputeMayThrow's rule): it throws, rethrows or calls indirectly; the functions it calls, in its order.</summary>
+    internal bool ThrowsHere; internal WasmFunction[]? CallsHere;
     public bool InTable; public int TableIndex = -1;
     /// <summary>In the table because data refers to it (reflection thunks, attribute factories): always live.</summary>
     public bool TableRoot;

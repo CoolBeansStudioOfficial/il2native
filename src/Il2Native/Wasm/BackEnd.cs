@@ -43,7 +43,8 @@ public static class WasmBackEnd
         // pass called since is live and translated; the others are not translated, and the encoder drops them as before)
         bool anyDead = false;
         foreach (var f in m.Functions) if (f.Dead) { anyDead = true; break; }
-        if (anyDead) m.MarkDead();
+        // (ME-S1: the bodies whose kept scan is still theirs are not walked again: LowModule.MarkDeadAgain)
+        if (anyDead) m.MarkDeadAgain();
         if (times)
         {
             int live = 0, dead = 0, forwarded = 0;

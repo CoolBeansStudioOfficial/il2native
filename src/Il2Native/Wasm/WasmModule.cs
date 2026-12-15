@@ -124,8 +124,24 @@ internal sealed class WasmModule
         public List<WasmFunction> FunctionOrder = [];
     }
 
+    /// <summary>One body's own may-throw facts (ComputeMayThrow's rule), kept on the function: made right after the peephole pass, in the
+    /// same trip through the pool, so the whole module is not walked again for them (ME-S1).</summary>
+    static void ScanThrows(WasmFunction f)
+    {
+        bool t = f.IsImport;
+        List<WasmFunction>? calls = null;
+        foreach (var ins in f.Body)
+        {
+            if (ins.Op is Op.Throw or Op.ThrowRef or Op.CallIndirect) t = true;
+            else if (ins.Op == Op.Call && ins.Ref is WasmFunction g) (calls ??= []).Add(g);
+        }
+        f.ThrowsHere = t;
+        f.CallsHere = calls?.ToArray();
+    }
+
     /// <summary>The functions an exception can leave: those that throw (or rethrow), call indirectly, are imports
-    /// (the host may throw), or call one that can.</summary>
+    /// (the host may throw), or call one that can. Each body's own facts are the ones ScanThrows kept after the peephole pass (the bodies
+    /// have not changed since); an import's are its being one.</summary>
     HashSet<WasmFunction> ComputeMayThrow()
     {
         var may = new HashSet<WasmFunction>();
@@ -133,16 +149,13 @@ internal sealed class WasmModule
         var work = new Stack<WasmFunction>();
         foreach (var f in Functions)
         {
-            bool t = f.IsImport;
-            foreach (var ins in f.Body)
-            {
-                if (ins.Op is Op.Throw or Op.ThrowRef or Op.CallIndirect) t = true;
-                else if (ins.Op == Op.Call && ins.Ref is WasmFunction g)
+            bool t = f.IsImport || f.ThrowsHere;
+            if (f.CallsHere is { } cs0)
+                foreach (var g in cs0)
                 {
                     if (!callers.TryGetValue(g, out var l)) callers[g] = l = [];
                     l.Add(f);
                 }
-            }
             if (f.ForwardTo != null) { if (!callers.TryGetValue(f.ForwardTo, out var l)) callers[f.ForwardTo] = l = []; l.Add(f); }
             if (t && may.Add(f)) work.Push(f);
         }
@@ -232,7 +245,8 @@ internal sealed class WasmModule
             // (the forwarders, the merge of identical bodies, the inlining and the frame promotion are the middle end's:
             // IL/Opt, before the module is translated)
             // (the branches on constants are the middle end's too: IL/Opt/ConstBranches.cs)
-            EachFunction(f => Peephole.Run(f));
+            // (each body's may-throw facts made right after its peephole, in the same trip: ComputeMayThrow reads them, ScanThrows)
+            EachFunction(f => { Peephole.Run(f); ScanThrows(f); });
             Step("peephole");
             // (the checks of a type's initialization and the null checks that follow another are the middle end's:
             // IL/Opt/InitChecks.cs, NullChecks.cs)

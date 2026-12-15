@@ -144,11 +144,14 @@ public sealed class LowFunction
 /// (LowFunction.CallScan, this object) holds for as long as it stays so, since every pass that changes a body in place lets the scan
 /// go (Graph.Touch) and a body put in another's place is not the scan's (Body). Such facts are kept on the scan below and go with it.
 /// (IL2NATIVE_VALIDATE checks every kept one against the body after each step of the low passes: LowPasses.Verify.)</summary>
-public sealed class LowCallScan(Body? body, bool throws, LowFunction[] calls)
+public sealed class LowCallScan(Body? body, bool throws, LowFunction[] calls, LowFunction[]? others = null)
 {
     public readonly Body? Body = body;
     public readonly bool Throws = throws;
     public readonly LowFunction[] Calls = calls;
+    /// <summary>The functions the body names other than by the direct calls in Calls (a function's constant, a phi's; null: none): with
+    /// Calls, every function MarkDead's rule finds in the body (ME-S1: the back end's second mark reads the kept scans).</summary>
+    public readonly LowFunction[]? Others = others;
     /// <summary>Graph.LoopCalls' answer for the body (null: no call in a loop), once LoopCallsMade.</summary>
     public List<LowFunction>? LoopCalls;
     public bool LoopCallsMade;
@@ -260,10 +263,17 @@ public sealed class LowModule
     /// functions and the table's roots; a live function's calls and function constants, and a forwarder's target, are live).
     /// Read right after lowering's join, before the passes: a dead function is not optimised; and again before the back end
     /// translates (a function a pass called since is live). Returns how many are dead.</summary>
-    public int MarkDead(bool keepScans = false)
+    public int MarkDead(bool keepScans = false) => MarkDead(keepScans, false);
+
+    /// <summary>MarkDead again on the final bodies (the back end's mark, ME-S1): each body's references read from its kept scan when the
+    /// scan is the body's (LowFunction.CallScan: every pass that changes a body in place lets it go, Graph.Touch), so only the bodies changed
+    /// since their last scan are walked, and those keep their new scan.</summary>
+    public int MarkDeadAgain() => MarkDead(true, true);
+
+    int MarkDead(bool keepScans, bool reuse)
     {
         var fns = Functions;
-        var live = Reachable(keepScans);
+        var live = Reachable(keepScans, reuse);
         int dead = 0;
         for (int i = 0; i < fns.Count; i++) { fns[i].Dead = !live[i] && !fns[i].IsImport; if (fns[i].Dead) dead++; }
         DeadMarked?.Invoke();
@@ -277,28 +287,34 @@ public sealed class LowModule
     /// <summary>Which functions (by index in <see cref="Functions"/>) a root reaches, MarkDead's rule, without marking them.</summary>
     /// <summary>keepScans (the low passes' start): each body's scan (Graph.Scan: whether it throws, whom it calls) made in the same
     /// walk and kept on its function (LowFunction.CallScan).</summary>
-    public bool[] Reachable(bool keepScans = false)
+    public bool[] Reachable(bool keepScans = false) => Reachable(keepScans, false);
+
+    /// <summary>reuse: a body whose kept scan is its own (CallScan.Body) is not walked: its references are the scan's Calls and Others.</summary>
+    bool[] Reachable(bool keepScans, bool reuse)
     {
         var fns = Functions;
         var refs = new List<LowFunction>?[fns.Count];
+        var kept = reuse ? new LowCallScan?[fns.Count] : null;
         Work.Each(fns.Count, i =>
         {
             if (fns[i].Body is not { } body) return;
-            List<LowFunction>? l = null, calls = null;
+            if (kept != null && fns[i].CallScan is { } cs && cs.Body == body) { kept[i] = cs; return; }
+            List<LowFunction>? l = null, calls = null, others = null;
             bool throws = fns[i].IsImport;
             foreach (var b in body.Blocks)
             {
-                foreach (var n in b.Phis) if (n.X is LowFunction g) (l ??= []).Add(g);
+                foreach (var n in b.Phis) if (n.X is LowFunction g) { (l ??= []).Add(g); (others ??= []).Add(g); }
                 foreach (var n in b.Code)
                 {
                     if (n.X is LowFunction g) (l ??= []).Add(g);
                     // (Graph.Scan's rule)
-                    if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) throws = true;
+                    if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) { throws = true; if (n.X is LowFunction o) (others ??= []).Add(o); }
                     else if (n.Op == Opc.Call && n.X is LowFunction c) (calls ??= []).Add(c);
+                    else if (n.X is LowFunction o) (others ??= []).Add(o);
                 }
             }
             refs[i] = l;
-            if (keepScans) fns[i].CallScan = new LowCallScan(body, throws, calls == null ? [] : calls.ToArray());
+            if (keepScans) fns[i].CallScan = new LowCallScan(body, throws, calls == null ? [] : calls.ToArray(), others?.ToArray());
         });
         var index = new Dictionary<LowFunction, int>(fns.Count);
         for (int i = 0; i < fns.Count; i++) index[fns[i]] = i;
@@ -316,6 +332,11 @@ public sealed class LowModule
             int i = work.Pop();
             if (fns[i].ForwardTo is { } to) Reach(to);
             if (refs[i] is { } l) foreach (var g in l) Reach(g);
+            else if (kept?[i] is { } s)
+            {
+                foreach (var g in s.Calls) Reach(g);
+                if (s.Others is { } os) foreach (var g in os) Reach(g);
+            }
         }
         return live;
     }
