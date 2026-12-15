@@ -871,6 +871,7 @@ public sealed partial class IlCompiler
             // method's body): the job plans a copy of it (FBody.Thaw), the held body's for the owners' flow (HeldFrom). A variant's is a plain
             // copy: not the held body's for that flow (its entry is not the one the solve saw))
             var flat = u.Flat!.Thaw(held: !isVariant);
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             long ts = PhaseLog.Start();
             var tested = GuardedDevirt.Run(flat, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             IfConversion.Run(flat); // (a branch around a few number operations is a select; after the plugins read the branches)
@@ -884,6 +885,7 @@ public sealed partial class IlCompiler
             try { new FunctionLowering(this, flat, plan, tested, f).Run(); }
             finally { flat.Release(); }
             PhaseLog.End(PhaseLog.T.LowerCode, tl);
+            f.LowerTicks = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
         {

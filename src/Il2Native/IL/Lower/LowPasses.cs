@@ -69,6 +69,14 @@ static class LowPasses
         int dead = m.MarkDead(keepScans: true);
         var live = Live(m);
         Step($"dead functions ({dead})");
+        bool[]? before = null;
+        if (s_times) { before = new bool[m.Functions.Count]; for (int i = 0; i < before.Length; i++) before[i] = m.Functions[i].ForwardTo != null; }
+        // (bodies identical as lowering made them go to one before any pass reads them (ME-S1): the first group's simplification and
+        // every pass after it see only the class's one; the merge after the group finds those the simplification made identical)
+        Forwards.ResolveForwards(m);
+        int early = Forwards.MergeIdenticalBodies(m);
+        Forwards.ResolveForwards(m);
+        live = Live(m);
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test
         // ending its entry block, are then where they look)
         // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
@@ -77,10 +85,28 @@ static class LowPasses
         Forwards.ResolveForwards(m);
         Forwards.ForwardPureForwarders(m);
         // (identical bodies first: a merged function's call sites count as its callers)
-        Forwards.MergeIdenticalBodies(m);
+        int merged = Forwards.MergeIdenticalBodies(m);
         Forwards.ResolveForwards(m);
+        // (IL2NATIVE_TIMES: what lowering the functions merged here took, of all lowering: the most a merge of identical bodies before
+        // lowering could save of it, ME-S1)
+        if (before != null)
+        {
+            long all = 0, of = 0; int n = 0, lowered = 0, jobs = 0; var classes = new HashSet<LowFunction>(); var jobClasses = new HashSet<LowFunction>();
+            for (int i = 0; i < before.Length; i++)
+            {
+                var f = m.Functions[i];
+                if (f.LowerTicks > 0) { all += f.LowerTicks; lowered++; }
+                if (!before[i] && f.ForwardTo is { } to)
+                {
+                    n++; of += f.LowerTicks; classes.Add(to);
+                    if (f.LowerTicks > 0) { jobs++; jobClasses.Add(to); }
+                }
+            }
+            double ms(long t) => t * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Console.Error.WriteLine($"      low passes: identical bodies at the start: {early} merged before the first group, {merged} after; {n} functions forwarded into {classes.Count} classes; of them {jobs} lowered from IL (into {jobClasses.Count} classes), their lowering {ms(of):F0} ms of {ms(all):F0} ms ({lowered} functions lowered)");
+        }
         live = Live(m);
-        Step("forwarders, merge");
+        Step($"forwarders, merge ({early} + {merged})");
         Graph.Touch(Inliner.Run(m, Graph.MayThrow(m)));
         Step("inline");
         // (the releases that name their object's class: the count's test and the class's destruction, LeafReleases.cs)
@@ -113,9 +139,9 @@ static class LowPasses
         // (the counts' common case written out in loops: RcFastPaths.cs)
         if (m.CountFastPaths) Graph.Touch(RcFastPaths.Run(m, m.UsesThreads));
         Step("count fast paths");
-        Forwards.MergeIdenticalBodies(m);
+        int mergedAgain = Forwards.MergeIdenticalBodies(m);
         Forwards.ResolveForwards(m);
-        Step("merge again");
+        Step($"merge again ({mergedAgain})");
         if (ShareConstants.StatsOn) ShareConstants.Stats(m, Graph.MayThrow(m), false);
         // (bodies that differ only in constants and in which of such bodies they call: one, the constants its last
         // parameters, ShareConstants.cs. First the groups of one frame name; then, over what is left, those whose names

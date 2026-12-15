@@ -115,6 +115,9 @@ public sealed class LowFunction
     /// <summary>How many times the low passes let the body's scan go (Graph.Touch): a fact a pass made of the body holds while this and
     /// the body are what they were when it was made.</summary>
     public int Edits;
+    /// <summary>What lowering the function's method took (its shape, plan and code; Stopwatch ticks, 0: not lowered from IL): IL2NATIVE_TIMES
+    /// reports the share of it the functions merged as identical at the low passes' start had (LowPasses.Run).</summary>
+    public long LowerTicks;
     /// <summary>No root reaches the function at the low passes' start (LowModule.MarkDead, the back end's rule for which functions
     /// are live): the optimising passes leave it as lowering made it; the back end drops it unless a pass called it since.</summary>
     public bool Dead;
