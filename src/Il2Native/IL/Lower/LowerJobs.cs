@@ -338,17 +338,37 @@ public sealed partial class IlCompiler
         if (_flow != null)
             foreach (var n in _flow.LiveNodes)
                 if (n is Il2Native.IL.Reach.Dataflow.MethodNode mn) live.Add(mn.Method);
-        var order = live.Select((m, i) => (M: m, I: i, K: m.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).ThenBy(x => x.I).Select(x => x.M).ToList();
-        foreach (var m in order) if (!_functions.ContainsKey(m)) MakeFunction(m);
-        // (a slot for every variant the solve makes (Signatures.VariantsOf of each covered method, ChooseVariant's only candidates): which
-        // of them run is the demand's, LowerJobs)
-        if (Solution is { SignaturesComputed: true } sol && Il2Native.IL.Memory.Pipeline.Planned)
-            foreach (var m in order)
-            {
-                if (!sol.Covers(m) || !HasOwnIl(m) || Facts.Substitutions.Method(m) != null) continue;
-                foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
-                    if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v))) MakeVariant(m, v);
-            }
+        // (the names, the declarations and the variants' lists made on every core (each reads only the method, the frozen solution and the
+        // PDBs), then the functions added here one after the other in the order, as before: the order is the same stable sort, its keys
+        // made first)
+        var keys = new string[live.Count];
+        Il2Native.IL.Ir.Work.Each(live.Count, i => keys[i] = live[i].ToString()!, per: 64);
+        var at = new int[live.Count];
+        for (int i = 0; i < at.Length; i++) at[i] = i;
+        Array.Sort(at, (a, b) => string.CompareOrdinal(keys[a], keys[b]) is int c && c != 0 ? c : a.CompareTo(b));
+        var order = new List<MethodDesc>(at.Length);
+        foreach (int i in at) order.Add(live[i]);
+        var sol = Solution is { SignaturesComputed: true } s0 && Il2Native.IL.Memory.Pipeline.Planned ? s0 : null;
+        // (the solution's lazy parts (its facts, the signatures' state) made here, before the threads ask: the first covered method's variants)
+        if (sol != null) foreach (var m in order) if (sol.Covers(m)) { Il2Native.IL.Memory.Signatures.VariantsOf(sol, m); break; }
+        var declared = new LowFunction?[order.Count];
+        var variants = new List<(Il2Native.IL.Memory.Variant V, LowFunction F)>?[order.Count];
+        Il2Native.IL.Ir.Work.Each(order.Count, k =>
+        {
+            var m = order[k];
+            string name = keys[at[k]];
+            declared[k] = Declare(m, name, "");
+            // (a slot for every variant the solve makes (Signatures.VariantsOf of each covered method, ChooseVariant's only candidates):
+            // which of them run is the demand's, LowerJobs)
+            if (sol == null || !sol.Covers(m) || !HasOwnIl(m) || Facts.Substitutions.Method(m) != null) return;
+            foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
+                if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry) (variants[k] ??= []).Add((v, Declare(m, name + v.Suffix, v.Suffix)));
+        }, per: 64);
+        for (int k = 0; k < order.Count; k++) if (!_functions.ContainsKey(order[k])) MakeFunction(order[k], declared[k]);
+        for (int k = 0; k < order.Count; k++)
+            if (variants[k] is { } vs)
+                foreach (var (v, f) in vs)
+                    if (!_variantFns.ContainsKey((order[k], v))) MakeVariant(order[k], v, f);
         if (_flow != null) PreMake();
         // (what a job reads that is made on first ask, made here: the group facts, whether shared code is on (CanonActive notes it), the
         // thread runtime's state functions)
@@ -444,7 +464,7 @@ public sealed partial class IlCompiler
         long tm = PhaseLog.Start();
         if (_solver != null)
             foreach (var (m, f) in _jobs)
-                if (!_variantOf.ContainsKey(f) && _solver.Peek(m)?.Summary is { } sum) Facts.Merge(sum);
+                if (f.Variant == null && _solver.Peek(m)?.Summary is { } sum) Facts.Merge(sum);
         PhaseLog.End(PhaseLog.T.LowerMerge, tm);
         // (the inliner's prototypes, before any job changes its held body in place: the jobs only read them)
         MakeInlinePrototypes();
@@ -453,8 +473,8 @@ public sealed partial class IlCompiler
         _inJobs = true;
         // (the slots: every function a job may lower, made in PreCreate; a job's output names a slot by its function)
         int count = _jobs.Count;
-        var slotOf = new Dictionary<LowFunction, int>(count);
-        for (int i = 0; i < count; i++) slotOf[_jobs[i].F] = i;
+        // (a slot's number on its function: JobSlot)
+        for (int i = 0; i < count; i++) _jobs[i].F.JobSlot = i;
         var roots = JobRoots();
         Solution?.Jobs(true); // (the key table frozen (a job's new keys are its own), a set pool per worker while the jobs run)
         var jobs = new LowJob?[count];
@@ -470,7 +490,7 @@ public sealed partial class IlCompiler
             {
                 var j = jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
                 RunJob(j, view);
-                Demands(j, slotOf, demand);
+                Demands(j, demand);
             }, serial: count < SerialJobs);
             PhaseLog.End(PhaseLog.T.LowerJobs, tw);
             Solution?.Jobs(false);
@@ -481,7 +501,7 @@ public sealed partial class IlCompiler
             AddJobFunctions(ran);
             // (a slot no job demanded: a trap, which no live code reaches (CheckDemand))
             for (int i = 0; i < count; i++) if (jobs[i] == null) { var f = _jobs[i].F; f.ResetBody(); new LowBuilder(f).Unreachable(); }
-            if (s_jobTimes) JobTimes = Enumerable.Range(0, count).Select(i => (_jobs[i].F, _variantOf.ContainsKey(_jobs[i].F), jobs[i] is { } x ? x.Ticks : 0, jobs[i] is { } y ? y.Bytes : 0, jobs[i] != null)).ToArray();
+            if (s_jobTimes) JobTimes = Enumerable.Range(0, count).Select(i => (_jobs[i].F, _jobs[i].F.Variant != null, jobs[i] is { } x ? x.Ticks : 0, jobs[i] is { } y ? y.Bytes : 0, jobs[i] != null)).ToArray();
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
         }
         finally { _inJobs = false; Solution?.Jobs(false); }
@@ -507,7 +527,7 @@ public sealed partial class IlCompiler
         Il2Native.IL.Memory.JobLayer.Enter(); // (the solution's memos: read shared, filled in the job's own layer)
         // (the hashes of the nodes the job makes (its body's copy, its plan's, its lowering's) from the job's own seed, not from what the
         // worker ran before: HashSeq.Seed)
-        int seq = Il2Native.IL.Ir.HashSeq.Seed(unchecked(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(j.M) * 31 + (_variantOf.TryGetValue(j.F, out var jv) ? (int)jv.Kind * 65599 + (int)jv.Mask + 1 : 0)));
+        int seq = Il2Native.IL.Ir.HashSeq.Seed(unchecked(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(j.M) * 31 + (VariantOf(j.F, out var jv) ? (int)jv.Kind * 65599 + (int)jv.Mask + 1 : 0)));
         try { LowerJobCore(j.M, j.F); }
         finally
         {
@@ -548,21 +568,41 @@ public sealed partial class IlCompiler
         if (_flow != null)
         {
             var entryJob = new HashSet<MethodDesc>();
-            foreach (var (m, f) in _jobs) if (!_variantOf.ContainsKey(f)) entryJob.Add(m);
+            foreach (var (m, f) in _jobs) if (f.Variant == null) entryJob.Add(m);
             called = []; otherwise = [];
-            foreach (var (from, to, reason) in _flow.LiveEdges)
+            if (why != null)
+                foreach (var (from, to, reason) in _flow.LiveEdges)
+                    Edge(from, to, reason, called, otherwise);
+            else
+            {
+                // (the edges in parts on every core, each part's two sets its own, then the sets' union: only membership is read)
+                const int size = 2048;
+                int parts = _flow.LiveEdgeParts(size);
+                var partCalled = new HashSet<MethodDesc>[parts + 1];
+                var partOther = new HashSet<MethodDesc>[parts + 1];
+                Il2Native.IL.Ir.Work.Each(parts + 1, k =>
+                {
+                    HashSet<MethodDesc> c = [], o = [];
+                    _flow.LiveEdgesOf(k - 1, size, (from, to, reason) => Edge(from, to, reason, c, o));
+                    partCalled[k] = c; partOther[k] = o;
+                }, per: 1);
+                for (int k = 0; k <= parts; k++) { called.UnionWith(partCalled[k]); otherwise.UnionWith(partOther[k]); }
+            }
+            void Edge(Il2Native.IL.Reach.Dataflow.DepNode? from, Il2Native.IL.Reach.Dataflow.DepNode to, string reason, HashSet<MethodDesc> called, HashSet<MethodDesc> otherwise)
+            {
                 if (to is Il2Native.IL.Reach.Dataflow.MethodNode { Method: var tm })
                 {
                     if (from is Il2Native.IL.Reach.Dataflow.MethodNode { Method: var fm } && entryJob.Contains(fm) && reason is "call" or "call the facts introduced" or "fact-guarded replacement") called.Add(tm);
                     else if (otherwise.Add(tm) && why != null) firstWhy![tm] = ShortReason(reason);
                 }
+            }
             pointers = [];
             if (_solver != null) foreach (var sum in _solver.ReachedSummaries()) foreach (var fm in sum.FunctionPointers) pointers.Add(fm);
         }
         for (int i = 0; i < count; i++)
         {
             var (m, f) = _jobs[i];
-            if (_variantOf.ContainsKey(f)) continue;
+            if (f.Variant != null) continue;
             string? r =
                 called == null ? "no fixed point" :
                 f.Exports.Count > 0 ? "export" : f.TableRoot ? "table root" : Il2Native.IL.Ir.LowModule.RuntimeRoot(f.Name) ? "runtime name" :
@@ -588,7 +628,7 @@ public sealed partial class IlCompiler
 
     /// <summary>What a job demands: every slot its code names (its function's and its own functions' calls and function constants), as the
     /// join will leave them (a slot is PreCreate's object, never a stand-in).</summary>
-    static void Demands(LowJob j, Dictionary<LowFunction, int> slotOf, Action<int> demand)
+    static void Demands(LowJob j, Action<int> demand)
     {
         Scan(j.F);
         foreach (var f in j.Functions) Scan(f);
@@ -597,8 +637,8 @@ public sealed partial class IlCompiler
             if (f.Body is not { } b) return;
             foreach (var blk in b.Blocks)
             {
-                foreach (var n in blk.Phis) if (n.X is LowFunction g && slotOf.TryGetValue(g, out int k)) demand(k);
-                foreach (var n in blk.Code) if (n.X is LowFunction g && slotOf.TryGetValue(g, out int k)) demand(k);
+                foreach (var n in blk.Phis) if (n.X is LowFunction { JobSlot: >= 0 and var k }) demand(k);
+                foreach (var n in blk.Code) if (n.X is LowFunction { JobSlot: >= 0 and var k }) demand(k);
             }
         }
     }
@@ -761,7 +801,7 @@ public sealed partial class IlCompiler
             Console.Error.WriteLine($"why {m}:{WhyReached(m)}");
         // (the specialised body the load holds. A variant lowers a plain copy of it (below): the same body a specialised import of the method
         // gives, made once in Specialise (R1: no import after the freeze, counted at the join of CompileClosed))
-        bool isVariant = _variantOf.TryGetValue(f, out var variant);
+        bool isVariant = VariantOf(f, out var variant);
         // (a job takes only its own unit: read here (Peek), released at the join (Solver.Take, and its body let go), so the solver's tables and
         // the held body another job's reads see do not change while the jobs run)
         var u = _solver?.Peek(m);

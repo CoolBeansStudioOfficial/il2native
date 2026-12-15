@@ -66,6 +66,10 @@ public sealed class LowFunction
     /// <summary>(the module's walks over the call graph, Graph.Index: the function's place in the module's list when last
     /// numbered; read only after checking that place holds it)</summary>
     internal int Place = -1;
+    /// <summary>The lowering's own marks, read where a table keyed by the function was (an index on the object, not a lookup): the
+    /// specialization variant it is lowered for (null: its method's own entry), and its lowering job's slot (-1: none).</summary>
+    public object? Variant;
+    public int JobSlot = -1;
     /// <summary>In the module's function table (a delegate's, a virtual slot's or a function pointer's target): its index there.</summary>
     public bool InTable; public int TableIndex = -1;
     /// <summary>In the table because data refers to it (reflection thunks, attribute factories): always live.</summary>
@@ -392,10 +396,13 @@ public sealed class LowModule
         if (JobThread) throw new InvalidOperationException($"the module written in a lowering job ({what}{detail}): it is written at the join");
     }
 
-    public LowFunction AddFunction(string name, LowSig sig)
+    public LowFunction AddFunction(string name, LowSig sig) => AddFunction(new LowFunction(name, sig));
+
+    /// <summary>A function made beforehand (its declaration made on another thread) added to the module now, in this order.</summary>
+    public LowFunction AddFunction(LowFunction f)
     {
-        AssertNotInJob("function ", name);
-        var f = new LowFunction(name, sig) { Order = Functions.Count };
+        AssertNotInJob("function ", f.Name);
+        f.Order = Functions.Count;
         Functions.Add(f);
         return f;
     }
