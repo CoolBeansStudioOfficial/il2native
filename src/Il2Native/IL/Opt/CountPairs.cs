@@ -156,9 +156,9 @@ public static class CountPairs
         return true;
     }
 
-    [ThreadStatic] static bool[]? t_st, t_ever;
+    [ThreadStatic] static ulong[]? t_st, t_ever;
     [ThreadStatic] static HashSet<Node>? t_zero;
-    static bool[] Scratch(ref bool[]? a, int n) => a is { } x && x.Length >= n ? x : a = new bool[Math.Max(n, 64)];
+    static ulong[] Scratch(ref ulong[]? a, int n) => a is { } x && x.Length >= n ? x : a = new ulong[Math.Max(n, 16)];
 
     /// <summary>The releases of a variable that is zero wherever they are reached.</summary>
     static bool ZeroReleases(Body body)
@@ -166,6 +166,8 @@ public static class CountPairs
         int nv = body.Vars.Count, np = body.Args.Length;
         if (nv == 0) return false;
         // may-be-non-zero variables at each block's start (none: not reached), a bit per variable; the parameters hold their arguments
+        // (the states are words throughout: a merge, a load and the every-state's copy are a word at a time, not a variable at a time;
+        // a body of a thousand variables and thousands of blocks paid nv per block visit)
         int words = (nv + 63) >> 6;
         var inS = new Dictionary<Block, ulong[]>();
         var start = new ulong[words];
@@ -174,25 +176,24 @@ public static class CountPairs
         var work = new Stack<Block>();
         work.Push(body.Blocks[0]);
         var queued = new HashSet<Block> { body.Blocks[0] };
-        bool Merge(Block s, bool[] v)
+        bool Merge(Block s, ulong[] v)
         {
             bool made = !inS.TryGetValue(s, out var t);
             if (made) inS[s] = t = new ulong[words];
             bool ch = made;
-            for (int k = 0; k < nv; k++) if (v[k] && (t![k >> 6] & (1UL << k)) == 0) { t[k >> 6] |= 1UL << k; ch = true; }
+            for (int w = 0; w < words; w++) { ulong add = v[w] & ~t![w]; if (add != 0) { t[w] |= add; ch = true; } }
             return ch;
         }
-        void Load(ulong[] from, bool[] into) { for (int k = 0; k < nv; k++) into[k] = (from[k >> 6] & (1UL << k)) != 0; }
-        // (the walk's state and its every-state: the thread's scratch, copied into at each visit)
-        var st = Scratch(ref t_st, nv); var ever = Scratch(ref t_ever, nv);
+        // (the walk's state and its every-state: the thread's scratch, copied into at each visit; the bits past nv stay zero)
+        var st = Scratch(ref t_st, words); var ever = Scratch(ref t_ever, words);
         var zero = t_zero ??= [];
         while (work.Count > 0)
         {
             var b = work.Pop();
             queued.Remove(b);
-            Load(inS[b], st);
+            Array.Copy(inS[b], st, words);
             // (a handler is entered from anywhere in its try: every state the block has on the way)
-            Array.Copy(st, ever, nv);
+            Array.Copy(st, ever, words);
             Walk(b, st, ever, null, zero);
             foreach (var s in b.Succs) if (Merge(s, st) && queued.Add(s)) work.Push(s);
             for (var r = b.Region; r != null; r = r.Parent)
@@ -202,7 +203,7 @@ public static class CountPairs
         foreach (var b in body.Blocks)
         {
             if (!inS.TryGetValue(b, out var s0)) continue;
-            Load(s0, st);
+            Array.Copy(s0, st, words);
             Walk(b, st, null, gone, zero);
         }
         if (gone.Count == 0) return false;
@@ -210,17 +211,22 @@ public static class CountPairs
         return true;
     }
 
-    /// <summary>A block's nodes in order from a state of the variables that may be non-zero: a value is zero when it is
-    /// the constant or a read of a variable that is zero there (a copy of one); a store sets its variable's state.
+    /// <summary>A block's nodes in order from a state of the variables that may be non-zero (a bit each): a value is zero when it
+    /// is the constant or a read of a variable that is zero there (a copy of one); a store sets its variable's state.
     /// ever: each variable that may be non-zero somewhere in the block; gone: the releases of zero values.</summary>
-    static void Walk(Block b, bool[] st, bool[]? ever, HashSet<Node>? gone, HashSet<Node> zero)
+    static void Walk(Block b, ulong[] st, ulong[]? ever, HashSet<Node>? gone, HashSet<Node> zero)
     {
         zero.Clear();
         bool IsZero(Node v) => v is { Op: Opc.Const, X: null, I: 0 } || zero.Contains(v);
         foreach (var n in b.Code)
         {
-            if (n.Op == Opc.VarLd && !st[n.I]) zero.Add(n);
-            else if (n.Op == Opc.VarSt) { st[n.I] = !IsZero(n.A[0]); if (st[n.I] && ever != null) ever[n.I] = true; }
+            if (n.Op == Opc.VarLd && (st[n.I >> 6] & (1UL << (int)n.I)) == 0) zero.Add(n);
+            else if (n.Op == Opc.VarSt)
+            {
+                ulong bit = 1UL << (int)n.I;
+                if (IsZero(n.A[0])) st[n.I >> 6] &= ~bit;
+                else { st[n.I >> 6] |= bit; if (ever != null) ever[n.I >> 6] |= bit; }
+            }
             else if (gone != null && IsRelease(n) && IsZero(n.A[0])) gone.Add(n);
         }
     }
