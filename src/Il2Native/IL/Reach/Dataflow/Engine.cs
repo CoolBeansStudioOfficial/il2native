@@ -291,12 +291,28 @@ public sealed class Engine
         try
         {
             int count = ids.Length;
-            void One(int j) { int k = _o.ReverseOrder ? count - 1 - j : j; ctxs[k] = Buffered(ids[k]); }
-            if (!_parallel || count < s_parallelFrom) for (int j = 0; j < count; j++) One(j);
-            // (ranges are on in a processing, as on the engine's thread: Val.EngineThread, set on the pool's worker for the item)
-            else Il2Native.IL.Ir.Work.Each(count, j => { bool was = Val.EngineThread; Val.EngineThread = true; try { One(j); } finally { Val.EngineThread = was; } }, per: 1);
+            // (on the pool, the processings the last batch they were in found largest start first: a batch waits for its longest item,
+            // and one taken last made the others wait for it alone. Which worker runs a processing, and when, changes no context)
+            int[]? order = _parallel && !_o.ReverseOrder ? LargestFirst(ids) : null;
+            void One(int j) { int k = _o.ReverseOrder ? count - 1 - j : order != null ? order[j] : j; ctxs[k] = Buffered(ids[k]); }
+            if (!_parallel || count < s_parallelFrom && order == null) for (int j = 0; j < count; j++) One(j);
+            else
+            {
+                // (a failure is the first node's in batch order that failed, whatever order they ran in)
+                var failed = order != null ? new Exception?[count] : null;
+                // (ranges are on in a processing, as on the engine's thread: Val.EngineThread, set on the pool's worker for the item)
+                Il2Native.IL.Ir.Work.Each(count, j =>
+                {
+                    bool was = Val.EngineThread; Val.EngineThread = true;
+                    try { One(j); }
+                    catch (Exception x) when (failed != null) { failed[order![j]] = x; }
+                    finally { Val.EngineThread = was; }
+                }, per: 1);
+                if (failed != null) foreach (var x in failed) if (x != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(x).Throw();
+            }
         }
         finally { _o.BatchPhase?.Invoke(false); }
+        for (int k = 0; k < ids.Length; k++) if (ctxs[k] != null) SetCost(ids[k], ctxs[k].Ticks);
         for (int k = 0; k < ids.Length; k++) if (ctxs[k] == null) throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}");
         if (_shards > 1 && _depsOf == null && s_evaluations == null) MergeSharded(ids, ctxs);
         else
@@ -313,11 +329,36 @@ public sealed class Engine
         if (_o.Trace && Batches % EngineOptions.TraceEvery == 0) Console.Error.WriteLine($"dataflow: batch {Batches} at {Il2Native.IL.Lower.PhaseLog.Stamp} s: {ids.Length} nodes ({methods} imports, {_importsDone} in all), {_nodes.Count} marked, {_queue.Count} queued");
     }
 
+    /// <summary>Each node's time at its last processing, in stopwatch ticks (0: not processed yet). Read only to choose which processing a
+    /// worker takes first and whether a small batch goes to the pool: neither changes a context or the merge, so the result does not
+    /// depend on these times.</summary>
+    readonly List<long> _cost = [];
+    void SetCost(int id, long ticks) { while (_cost.Count <= id) _cost.Add(0); _cost[id] = ticks; }
+    long CostOf(int id) => id < _cost.Count ? _cost[id] : 0;
+    /// <summary>A processing that took this long at its last (2 ms) is worth a worker of its own: a batch with two is run on the pool however
+    /// few its nodes (the late batches of f449's first round are a few nodes each, two or three of them the large Type flows).</summary>
+    static readonly long s_large = Stopwatch.Frequency / 500;
+
+    /// <summary>The batch's positions, the longest at their last processing first (ties and the never processed in batch order); null when
+    /// the batch is small and has fewer than two long processings (it runs on this thread).</summary>
+    int[]? LargestFirst(int[] ids)
+    {
+        int count = ids.Length, large = 0;
+        var size = new long[count];
+        for (int k = 0; k < count; k++) { size[k] = CostOf(ids[k]); if (size[k] >= s_large) large++; }
+        if (count < s_parallelFrom && large < 2) return null;
+        var order = new int[count];
+        for (int k = 0; k < count; k++) order[k] = k;
+        Array.Sort(order, (a, b) => size[a] != size[b] ? size[b].CompareTo(size[a]) : a.CompareTo(b));
+        return order;
+    }
+
     /// <summary>Every source that handles the node, in source order, run against the cells as they stand with one context
     /// (one processing per node; its reads and sink calls recorded).</summary>
     Ctx Buffered(int id)
     {
         var n = _nodes[id];
+        long started = Stopwatch.GetTimestamp();
         var ctx = new Ctx(this, id);
         Interlocked.Increment(ref Processed);
         long t0 = PL.Start();
@@ -333,6 +374,7 @@ public sealed class Engine
         else { Bucket(ctx, seen, cells); PrepareMarks(ctx); }
         ctx.Cells = cells;
         PL.End(n is MethodNode ? PL.T.EngineMethod : PL.T.EngineOther, t0);
+        ctx.Ticks = Stopwatch.GetTimestamp() - started;
         return ctx;
     }
 
@@ -1061,6 +1103,8 @@ public sealed class Engine
         public ReadOnlySpan<Read> Reads => new(_reads, _readOff, _readLen);
         public ref readonly Read ReadAt(int index) => ref _reads[_readOff + index];
         public int ReadCount => _readLen;
+        /// <summary>How long the processing took (LargestFirst's guess for the next).</summary>
+        public long Ticks;
         public List<Cell>? Cells;
         /// <summary>With shards (Bucket): the reads' indices in shard order and each shard's start; the contributions' and additions'
         /// likewise; each distinct cell's shard.</summary>
