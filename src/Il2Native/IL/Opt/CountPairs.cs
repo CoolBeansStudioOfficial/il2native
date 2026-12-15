@@ -39,15 +39,26 @@ public static class CountPairs
         bool any = false;
         if (Counts(Graph.ScanOf(f)))
         {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             any = Pairs(body);
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             any |= Transfers(body);
+            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
             any |= ZeroReleases(body);
+            long t3 = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!threads) any |= Borrows(body);
+            long t4 = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (Il2Native.IL.Probe.On && Il2Native.IL.Probe.Ms(t4 - t0) > 5) Il2Native.IL.Probe.Rec($"Y	pairs {Il2Native.IL.Probe.Ms(t1 - t0):F1} transfers {Il2Native.IL.Probe.Ms(t2 - t1):F1} zero {Il2Native.IL.Probe.Ms(t3 - t2):F1} borrows {Il2Native.IL.Probe.Ms(t4 - t3):F1} vars {body.Vars.Count} blocks {body.Blocks.Count}	{f.Name}");
         }
+        long t5 = System.Diagnostics.Stopwatch.GetTimestamp();
         // (the reads the releases that went leave are taken out first: a handler is empty only without them)
         if (any) Graph.RemoveDead(body);
+        long t6 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (EmptyCleanups(body)) any = true;
+        long t7 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (any) { Graph.Simplify(body); Graph.RemoveDead(body); }
+        long t8 = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (Il2Native.IL.Probe.On && Il2Native.IL.Probe.Ms(t8 - t5) > 5) Il2Native.IL.Probe.Rec($"Y	dead {Il2Native.IL.Probe.Ms(t6 - t5):F1} cleanups {Il2Native.IL.Probe.Ms(t7 - t6):F1} simplify+dead {Il2Native.IL.Probe.Ms(t8 - t7):F1}	{f.Name}");
         return any;
     }
 
