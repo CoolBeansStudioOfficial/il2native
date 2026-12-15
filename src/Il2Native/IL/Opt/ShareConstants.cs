@@ -136,9 +136,9 @@ public static class ShareConstants
 
     static (ulong, ulong) Hash(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, Action<LowFunction>? callee = null)
     {
-        ulong a = 14695981039346656037UL, b = 0x9E3779B97F4A7C15UL;
-        Key(f, cls, mayThrow, posShown, lend, symbols, v => Mix(ref a, ref b, v), callee);
-        return (a, b);
+        var o = new BodyKey.HashSink();
+        Key(f, cls, mayThrow, posShown, lend, symbols, ref o, callee);
+        return (o.A, o.B);
     }
 
     static void Mix(ref ulong a, ref ulong b, long v)
@@ -149,9 +149,9 @@ public static class ShareConstants
 
     static List<long> Stream(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols)
     {
-        var l = new List<long>();
-        Key(f, cls, mayThrow, posShown, lend, symbols, l.Add);
-        return l;
+        var o = new BodyKey.ListSink(new List<long>());
+        Key(f, cls, mayThrow, posShown, lend, symbols, ref o);
+        return o.L;
     }
 
     /// <summary>A function's key: its graph as BodyKey writes it, but its i32 constants masked, each call naming its
@@ -161,61 +161,61 @@ public static class ShareConstants
     /// may read at offsets that differ (a thread static's place in the thread's block: the offset a hidden parameter
     /// added to the address).</summary>
     /// <summary>(callee: each call of a member writes its mark only and hands the member to callee, in the key's order.)</summary>
-    static void Key(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, Action<long> o, Action<LowFunction>? callee = null)
+    static void Key<T>(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, ref T o, Action<LowFunction>? callee = null) where T : struct, BodyKey.ISink
     {
         var body = f.Body!;
-        o(-1); foreach (var p in f.Sig.Params) o((long)p);
-        o(-2); foreach (var r in f.Sig.Results) o((long)r);
-        o(-3); foreach (var v in body.Vars) o((long)v.Kind);
+        o.Add(-1); foreach (var p in f.Sig.Params) o.Add((long)p);
+        o.Add(-2); foreach (var r in f.Sig.Results) o.Add((long)r);
+        o.Add(-3); foreach (var v in body.Vars) o.Add((long)v.Kind);
         bool framed = f.FrameName != null && mayThrow.Contains(f);
-        if (framed) { o(-4); if (!lend) o(symbols.Name(f.FrameName!)); }
-        if (f.Exports.Count > 0) { o(-5); o(f.Order); }
+        if (framed) { o.Add(-4); if (!lend) o.Add(symbols.Name(f.FrameName!)); }
+        if (f.Exports.Count > 0) { o.Add(-5); o.Add(f.Order); }
         bool fam = f.Family != null;
-        if (fam) { o(-6); o(symbols.Name(f.Family!)); }
+        if (fam) { o.Add(-6); o.Add(symbols.Name(f.Family!)); }
         var ri = BodyKey.RentRegionPlaces(body.Regions.Count);
         foreach (var r in body.Regions) ri[r] = ri.Count;
         var bi = BodyKey.RentBlockPlaces(body.Blocks.Count);
         foreach (var b in body.Blocks) bi[b] = bi.Count;
-        o(-7);
+        o.Add(-7);
         foreach (var r in body.Regions)
         {
-            o((long)r.Kind); o(r.Parent == null ? -1 : ri[r.Parent]); o(r.Try == null ? -1 : ri[r.Try]);
-            o(r.Tag == null ? -1 : symbols.Of(r.Tag)); o(r.CatchRef ? 1 : 0);
-            o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
+            o.Add((long)r.Kind); o.Add(r.Parent == null ? -1 : ri[r.Parent]); o.Add(r.Try == null ? -1 : ri[r.Try]);
+            o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
+            o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
         var order = Order(f);
         var ni = BodyKey.RentNodePlaces(body.ValueCount);
         foreach (var n in order) ni.Place(n);
         foreach (var b in body.Blocks)
         {
-            o(-8); o(ri[b.Region]);
-            foreach (var p in b.Preds) o(bi[p]);
-            o(-9);
-            foreach (var s in b.Succs) o(bi[s]);
-            foreach (var n in b.Phis) Node(n);
-            foreach (var n in b.Code) Node(n);
+            o.Add(-8); o.Add(ri[b.Region]);
+            foreach (var p in b.Preds) o.Add(bi[p]);
+            o.Add(-9);
+            foreach (var s in b.Succs) o.Add(bi[s]);
+            foreach (var n in b.Phis) Node(ref o, n, cls, posShown, symbols, framed, fam, ni, callee);
+            foreach (var n in b.Code) Node(ref o, n, cls, posShown, symbols, framed, fam, ni, callee);
         }
 
-        void Node(Node n)
+        static void Node(ref T o, Node n, Dictionary<LowFunction, int> cls, Func<int, bool>? posShown, BodyKey.Symbols symbols, bool framed, bool fam, BodyKey.NodePlaces ni, Action<LowFunction>? callee)
         {
-            o(-10); o((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
-            foreach (var a in n.A) o(ni.Get(a, -11));
-            if (n.Scope != 0) { o(-12); o(n.Scope); }
-            if (n.Probes != 0) { o(-13); o(n.Probes); }
-            if (framed && n.Pos >= 0 && (posShown == null || posShown(n.Pos))) { o(-14); o(n.Pos); }
+            o.Add(-10); o.Add((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
+            foreach (var a in n.A) o.Add(ni.Get(a, -11));
+            if (n.Scope != 0) { o.Add(-12); o.Add(n.Scope); }
+            if (n.Probes != 0) { o.Add(-13); o.Add(n.Probes); }
+            if (framed && n.Pos >= 0 && (posShown == null || posShown(n.Pos))) { o.Add(-14); o.Add(n.Pos); }
             if (n.Op == Opc.Const && n.Kind == VK.I32) return;
             if (fam && IsLoad(n)) return;
-            o(n.I); o(BitConverter.DoubleToInt64Bits(n.D));
+            o.Add(n.I); o.Add(BitConverter.DoubleToInt64Bits(n.D));
             switch (n.X)
             {
-                case null: o(0); break;
+                case null: o.Add(0); break;
                 case LowFunction g when n.Op == Opc.Call && fam:
-                    o(-15); foreach (var p in g.Sig.Params) o((long)p); o(-16); foreach (var r in g.Sig.Results) o((long)r);
+                    o.Add(-15); foreach (var p in g.Sig.Params) o.Add((long)p); o.Add(-16); foreach (var r in g.Sig.Results) o.Add((long)r);
                     break;
                 case LowFunction g when n.Op == Opc.Call:
-                    if (cls.TryGetValue(g, out int c)) { o(-17); if (callee != null) callee(g); else o(c); } else { o(-18); o(symbols.Of(g)); }
+                    if (cls.TryGetValue(g, out int c)) { o.Add(-17); if (callee != null) callee(g); else o.Add(c); } else { o.Add(-18); o.Add(symbols.Of(g)); }
                     break;
-                default: o(symbols.Of(n.X)); break;
+                default: o.Add(symbols.Of(n.X)); break;
             }
         }
     }

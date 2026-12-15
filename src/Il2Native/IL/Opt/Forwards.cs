@@ -344,63 +344,82 @@ public static class BodyKey
         Il2Native.IL.Ir.Work.Each(n, body);
     }
 
+    /// <summary>Where a key's numbers go: a value type, so the numbers of a key (a hundred thousand a body and more) are no delegate's
+    /// calls (ShareConstants' key alike).</summary>
+    public interface ISink { void Add(long v); }
+
+    /// <summary>A key's hash, two words.</summary>
+    public struct HashSink : ISink
+    {
+        public ulong A, B;
+        public HashSink() { A = 14695981039346656037UL; B = 0x9E3779B97F4A7C15UL; }
+        public void Add(long v)
+        {
+            A = (A ^ (ulong)v) * 1099511628211UL;
+            B = (B + (ulong)v) * 0xC2B2AE3D27D4EB4FUL; B ^= B >> 29;
+        }
+    }
+
+    /// <summary>A key's numbers in a list.</summary>
+    public struct ListSink(List<long> l) : ISink
+    {
+        public readonly List<long> L = l;
+        public readonly void Add(long v) => L.Add(v);
+    }
+
     public static List<long> Stream(LowFunction f, bool framed, Symbols symbols)
     {
-        var l = new List<long>();
-        Walk(f, framed, symbols, l.Add);
-        return l;
+        var o = new ListSink(new List<long>());
+        Walk(f, framed, symbols, ref o);
+        return o.L;
     }
 
     public static (ulong, ulong) Hash(LowFunction f, bool framed, Symbols symbols)
     {
-        ulong a = 14695981039346656037UL, b = 0x9E3779B97F4A7C15UL;
-        Walk(f, framed, symbols, v =>
-        {
-            a = (a ^ (ulong)v) * 1099511628211UL;
-            b = (b + (ulong)v) * 0xC2B2AE3D27D4EB4FUL; b ^= b >> 29;
-        });
-        return (a, b);
+        var o = new HashSink();
+        Walk(f, framed, symbols, ref o);
+        return (o.A, o.B);
     }
 
-    public static void Walk(LowFunction f, bool framed, Symbols symbols, Action<long> o)
+    public static void Walk<T>(LowFunction f, bool framed, Symbols symbols, ref T o) where T : struct, ISink
     {
         var body = f.Body!;
-        o(-1); foreach (var p in f.Sig.Params) o((long)p);
-        o(-2); foreach (var r in f.Sig.Results) o((long)r);
-        o(-3); foreach (var v in body.Vars) o((long)v.Kind);
-        if (framed) { o(-4); o(symbols.Name(f.FrameName!)); }
+        o.Add(-1); foreach (var p in f.Sig.Params) o.Add((long)p);
+        o.Add(-2); foreach (var r in f.Sig.Results) o.Add((long)r);
+        o.Add(-3); foreach (var v in body.Vars) o.Add((long)v.Kind);
+        if (framed) { o.Add(-4); o.Add(symbols.Name(f.FrameName!)); }
         var ri = RentRegionPlaces(body.Regions.Count);
         foreach (var r in body.Regions) ri[r] = ri.Count;
         var bi = RentBlockPlaces(body.Blocks.Count);
         foreach (var b in body.Blocks) bi[b] = bi.Count;
-        o(-5);
+        o.Add(-5);
         foreach (var r in body.Regions)
         {
-            o((long)r.Kind); o(r.Parent == null ? -1 : ri[r.Parent]); o(r.Try == null ? -1 : ri[r.Try]);
-            o(r.Tag == null ? -1 : symbols.Of(r.Tag)); o(r.CatchRef ? 1 : 0);
-            o(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
+            o.Add((long)r.Kind); o.Add(r.Parent == null ? -1 : ri[r.Parent]); o.Add(r.Try == null ? -1 : ri[r.Try]);
+            o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
+            o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
         var ni = RentNodePlaces(body.ValueCount);
         foreach (var a in body.Args) ni.Place(a);
         foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         foreach (var b in body.Blocks)
         {
-            o(-6); o(ri[b.Region]);
-            foreach (var p in b.Preds) o(bi[p]);
-            o(-7);
-            foreach (var s in b.Succs) o(bi[s]);
-            foreach (var n in b.Phis) Node(n);
-            foreach (var n in b.Code) Node(n);
+            o.Add(-6); o.Add(ri[b.Region]);
+            foreach (var p in b.Preds) o.Add(bi[p]);
+            o.Add(-7);
+            foreach (var s in b.Succs) o.Add(bi[s]);
+            foreach (var n in b.Phis) Node(ref o, n, ni, symbols, framed);
+            foreach (var n in b.Code) Node(ref o, n, ni, symbols, framed);
         }
 
-        void Node(Node n)
+        static void Node(ref T o, Node n, NodePlaces ni, Symbols symbols, bool framed)
         {
-            o(-8); o((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
-            o(n.I); o(BitConverter.DoubleToInt64Bits(n.D));
-            o(n.X == null ? 0 : symbols.Of(n.X));
-            if (n.Scope != 0) { o(-9); o(n.Scope); }
-            if (framed && n.Pos >= 0) { o(-10); o(n.Pos); }
-            foreach (var a in n.A) o(ni.Get(a, -11));
+            o.Add(-8); o.Add((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
+            o.Add(n.I); o.Add(BitConverter.DoubleToInt64Bits(n.D));
+            o.Add(n.X == null ? 0 : symbols.Of(n.X));
+            if (n.Scope != 0) { o.Add(-9); o.Add(n.Scope); }
+            if (framed && n.Pos >= 0) { o.Add(-10); o.Add(n.Pos); }
+            foreach (var a in n.A) o.Add(ni.Get(a, -11));
         }
     }
 }
