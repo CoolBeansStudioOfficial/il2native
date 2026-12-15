@@ -291,7 +291,9 @@ public sealed partial class IlCompiler
             _liveOnly = liveOnly;
             if (_typeMembersKey.TryGetValue(t, out var old) && old == key) continue;
             _typeMembersKey[t] = key;
+            long pm = Il2Native.IL.Probe.T0();
             var members = MembersOf(t, list);
+            Il2Native.IL.Probe.A("membersof", pm);
             _liveOnly = null;
             // (nested types: the table of a type lists those a query can find; they get names and Type objects)
             if (NestedOf(t, list) is { Count: > 0 } nested) { _nested[t] = nested; any = true; } else _nested.Remove(t);
@@ -743,6 +745,10 @@ public sealed partial class IlCompiler
 
     FieldRecord MakeField(FieldDesc f, EcmaField ef)
     {
+        long pmk = Il2Native.IL.Probe.T0(); try { return MakeField0(f, ef); } finally { Il2Native.IL.Probe.A("make", pmk); }
+    }
+    FieldRecord MakeField0(FieldDesc f, EcmaField ef)
+    {
         Reflectable(RecordedFieldType(f)); Reflectable(f.OwningType);
         if (!_fieldThunks.TryGetValue(f, out var thunk))
         {
@@ -786,6 +792,10 @@ public sealed partial class IlCompiler
     }
 
     MethodRecord MakeMethod(MethodDesc m, EcmaMethod em)
+    {
+        long pmk = Il2Native.IL.Probe.T0(); try { return MakeMethod0(m, em); } finally { Il2Native.IL.Probe.A("make", pmk); }
+    }
+    MethodRecord MakeMethod0(MethodDesc m, EcmaMethod em)
     {
         foreach (var rt in RecordedTypes(m)) Reflectable(rt);
         var ret = OpenOf(m, RecordedSignature(m).ReturnType);
@@ -866,6 +876,10 @@ public sealed partial class IlCompiler
         => f.OwningType.IsGenericDefinition || !ReflectionThunk.CanAccess(f) ? null : ReflectionThunk.ForField(f);
 
     CtorRecord MakeCtor(MethodDesc c, EcmaMethod em)
+    {
+        long pmk = Il2Native.IL.Probe.T0(); try { return MakeCtor0(c, em); } finally { Il2Native.IL.Probe.A("make", pmk); }
+    }
+    CtorRecord MakeCtor0(MethodDesc c, EcmaMethod em)
     {
         foreach (var rt in RecordedTypes(c)) Reflectable(rt);
         var pi = ParamInfoOf(c);
