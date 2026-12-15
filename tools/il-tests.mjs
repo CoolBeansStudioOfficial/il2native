@@ -21,7 +21,7 @@
 // options:
 //   --modes shipped,checked     the builds (default both; checked = IL2NATIVE_IL_CHECKED=1)
 //   --suites default,cycles,threads   (default all three)
-//   --jobs N                    worker processes at once (default: logical cores)
+//   --jobs N                    worker processes at once (default: half the logical cores, JOBS_SHARE below)
 //   --mem GB                    the memory this machine's workers may take (default: what is available at the start)
 //   --worker-heap GB            each normal worker's heap cap (default 2; a job that runs out of it is run again alone)
 //   --timeout S                 one job's limit in seconds (default 1200)
@@ -61,7 +61,10 @@ const opt = (name, def) => { const i = argv.indexOf(name); if (i < 0) return def
 const flag = (name) => { const i = argv.indexOf(name); if (i < 0) return false; argv.splice(i, 1); return true; };
 const modes = opt('--modes', 'shipped,checked').split(',').filter(Boolean);
 const suites = opt('--suites', 'default,cycles,threads').split(',').filter(Boolean);
-const maxJobs = +opt('--jobs', cpus().length);
+// (T2: with the compiles in processes of their own, 8 workers of 2 threads each on 16 logical cores ran the suite as fast as 16 and in
+// 60% of the job-seconds: docs/MIDDLE-END-REARCH.md section 5, "Built (T2)")
+const JOBS_SHARE = 0.5;
+const maxJobs = +opt('--jobs', Math.max(1, Math.round(cpus().length * JOBS_SHARE)));
 const GB = 1 << 30;
 const memBudget = +opt('--mem', (freemem() / GB).toFixed(1)) * GB;
 const workerHeap = +opt('--worker-heap', 2) * GB;
