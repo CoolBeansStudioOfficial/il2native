@@ -46,6 +46,13 @@ static class EndToEnd
     /// module, Boundary/EventLoop.cs).</summary>
     public static string Run(byte[] wasm, string name, bool live = true, bool noBlock = false)
     {
+        long t0 = Stopwatch.GetTimestamp();
+        try { return RunCore(wasm, name, live, noBlock); }
+        finally { JobStats.Add(ref JobStats.NodeTicks, t0); System.Threading.Interlocked.Increment(ref JobStats.NodeCount); }
+    }
+
+    static string RunCore(byte[] wasm, string name, bool live, bool noBlock)
+    {
         var file = Path.Combine(Build.Dir, name + ".wasm");
         File.WriteAllBytes(file, wasm);
         // (UTF-8 both ways: the host writes UTF-8, and a program's text beyond ASCII is compared as the oracle has it)

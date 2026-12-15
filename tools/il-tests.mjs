@@ -22,7 +22,9 @@
 //                               must be this commit, built (dotnet build il2native.sln -c Release) with its framework
 //   --list                      print the jobs in their order and exit
 //   --no-build                  do not build the test project first
-// .NET's output for each program is kept in tests/out/oracle-cache (by a hash of the program and the .NET version; IL2NATIVE_ORACLE_CACHE).
+//   --no-csharp-cache           compile every C# program again (default: kept in tests/out/csharp-cache)
+// .NET's output for each program is kept in tests/out/oracle-cache (by a hash of the program and the .NET version; IL2NATIVE_ORACLE_CACHE),
+// and each C# compile's assembly in tests/out/csharp-cache (by a hash of everything the compile reads; IL2NATIVE_CSHARP_CACHE, Build.Compile).
 // name prefixes: only the programs (or groups) whose name starts with one of them.
 // The full log is tests/out/il-tests/<mode>.log (every job's output, in name order); failures are printed at the end.
 // Exit status 1 when anything failed.
@@ -58,6 +60,7 @@ const timeoutMs = +opt('--timeout', 1200) * 1000;
 const listOnly = flag('--list');
 const noBuild = flag('--no-build');
 const remotes = []; for (let r; (r = opt('--remote', null)) != null;) remotes.push(r);
+const csharpCache = !flag('--no-csharp-cache');
 const prefixes = argv.filter((a) => !a.startsWith('--'));
 
 if (!noBuild) execFileSync('dotnet', ['build', testsDir, '-c', 'Release', '-v', 'q', '-nologo'], { stdio: ['ignore', 'inherit', 'inherit'], cwd: root });
@@ -119,6 +122,8 @@ const vars = (mode, heap, oracleDir) => ({
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   // (.NET's output for each program, asked once for both builds and kept for the next run: Build.Oracle)
   IL2NATIVE_ORACLE_CACHE: oracleDir,
+  // (each program's C# compile, kept by its inputs beside the oracle's (Build.Compile): unless --no-csharp-cache)
+  ...(csharpCache ? { IL2NATIVE_CSHARP_CACHE: oracleDir.replace(/oracle-cache$/, 'csharp-cache') } : {}),
 });
 const host = (name, maxJobs, budget, launch, local) => ({ name, maxJobs, budget, launch, local, live: 0, heavyUsed: 0, workers: new Set(), avail: local ? freemem : null, idle: { shipped: [], checked: [] } });
 const hosts = [host('local', maxJobs, memBudget, (mode, heap) =>
@@ -324,7 +329,10 @@ function finish(w, r) {
     r.ms ??= Date.now() - job.start;
     const tm = /\u0001time (\d+) (\d+) (\d+)/.exec(r.text);
     r.text = r.text.replace(/\u0001time .*\n/, '');
-    results.set(job.key, { ...r, job, times: tm ? tm.slice(1).map(Number) : null });
+    // (what the job spent, Program.cs Worker: wall, CPU, GC pauses, gen0, gen2, the forced collection after it, C# ms and count, node ms and count)
+    const st = /\u0001stat ([\d ]+)\r?\n/.exec(r.text);
+    r.text = r.text.replace(/\u0001stat .*\n/, '');
+    results.set(job.key, { ...r, job, times: tm ? tm.slice(1).map(Number) : null, stat: st ? st[1].trim().split(' ').map(Number) : null, at: [job.start - t0, Date.now() - t0], worker: w.p.pid });
     if (r.failed > 0) console.log(`  FAIL ${job.key} (${job.host}): ${r.text.split('\n').filter((l) => l.startsWith('   FAIL ')).map((l) => l.slice(8)).join(' | ').slice(0, 300)}`);
     done++;
   }
@@ -424,6 +432,11 @@ function end() {
   console.log(`  slowest: ${slow.join(', ')}`);
   const tsum = all.filter((r) => r.times).reduce((s, r) => [s[0] + r.times[0], s[1] + r.times[1], s[2] + r.times[2]], [0, 0, 0]).map((x) => (x / 1000).toFixed(0));
   console.log(`  program steps in all: oracle ${tsum[0]} s, compile ${tsum[1]} s, run ${tsum[2]} s`);
+  // (where the job-seconds went: Program.cs Worker's stat line of each job, summed; every job's in tests/out/il-tests/jobs.json)
+  const ss = all.filter((r) => r.stat).reduce((s, r) => s.map((x, i) => x + (r.stat[i] ?? 0)), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const s1 = (ms) => (ms / 1000).toFixed(0);
+  console.log(`  job time in all: wall ${s1(ss[0])} s, worker CPU ${s1(ss[1])} s (GC pauses ${s1(ss[2])} s, ${ss[3]} gen0 and ${ss[4]} gen2 collections), C# compiles ${s1(ss[6])} s (${ss[7]}), node runs ${s1(ss[8])} s (${ss[9]}), the collection after each job ${s1(ss[5])} s`);
+  writeFileSync(join(outDir, 'jobs.json'), JSON.stringify({ wall, jobs: all.map((r) => ({ key: r.job.key, suite: r.job.suite, heavy: !!r.job.heavy, ms: r.ms, passed: r.passed, failed: r.failed, times: r.times, stat: r.stat, at: r.at, worker: r.worker })) }));
   console.log(`  normal workers' peak ${workerPeak} MB`);
   console.log(`  wall ${wall.toFixed(0)} s with up to ${hosts.map((h) => `${h.maxJobs} on ${h.name}`).join(', ')}; log: ${outDir}`);
   process.exit(failed.length ? 1 : 0);

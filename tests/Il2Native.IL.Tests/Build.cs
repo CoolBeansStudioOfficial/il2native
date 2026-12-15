@@ -28,16 +28,31 @@ static class Build
     /// <summary>Compiles sources to Dir/name.dll (or another directory's, `dir`) with its portable PDB and returns the path.</summary>
     public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null)
     {
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return CompileCore(name, sources, references, library, debug, dir); }
+        finally { JobStats.Add(ref JobStats.CSharpTicks, t0); System.Threading.Interlocked.Increment(ref JobStats.CSharpCount); }
+    }
+
+    static string CompileCore(string name, string[] sources, string[] references, bool library, bool debug, string? dir)
+    {
         dir ??= Dir;
         Directory.CreateDirectory(dir);
         if (sources.Length == 1 && IsIl(sources[0])) return IlAsm(name, sources[0], library, dir);
+        var dll = Path.Combine(dir, name + ".dll");
+        var pdb = Path.Combine(dir, name + ".pdb");
+        // (the compile kept by its inputs, IL2NATIVE_CSHARP_CACHE: the same dll and pdb, copied in)
+        string? key = s_csharpCache != null ? CSharpKey(name, sources, references, library, debug) : null;
+        if (key != null && File.Exists(Path.Combine(s_csharpCache!, key + ".dll")) && File.Exists(Path.Combine(s_csharpCache!, key + ".pdb")))
+        {
+            CopyIn(Path.Combine(s_csharpCache!, key + ".dll"), dll);
+            CopyIn(Path.Combine(s_csharpCache!, key + ".pdb"), pdb);
+            return dll;
+        }
         var trees = sources.Select((s, i) => CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(s, System.Text.Encoding.UTF8), s_parse, path: $"{name}{i}.cs")).ToArray();
         var refs = references.Select(r => (MetadataReference)MetadataReference.CreateFromFile(r)).ToList();
         var opts = new CSharpCompilationOptions(library ? OutputKind.DynamicallyLinkedLibrary : OutputKind.ConsoleApplication,
             allowUnsafe: true, optimizationLevel: debug ? OptimizationLevel.Debug : OptimizationLevel.Release, deterministic: true, nullableContextOptions: NullableContextOptions.Disable);
         var c = CSharpCompilation.Create(name, trees, refs, opts);
-        var dll = Path.Combine(dir, name + ".dll");
-        var pdb = Path.Combine(dir, name + ".pdb");
         using (var ds = CreateFile(dll))
         using (var ps = CreateFile(pdb))
         {
@@ -45,7 +60,43 @@ static class Build
             var errors = r.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
             if (errors.Count > 0) throw new Exception($"{name} does not compile:\n" + string.Join("\n", errors.Take(20)));
         }
+        if (key != null) { StoreOut(dll, Path.Combine(s_csharpCache!, key + ".dll")); StoreOut(pdb, Path.Combine(s_csharpCache!, key + ".pdb")); }
         return dll;
+    }
+
+    /// <summary>IL2NATIVE_CSHARP_CACHE=dir (the parallel runner sets it, tools/il-tests.mjs): a C# compile's dll and pdb kept by a hash of
+    /// everything the compile reads (the name, the sources, the options, Roslyn's version, and each reference's file name and contents), so
+    /// that the shipped and the checked build (and the next run) compile a program once. The compile is deterministic: what is kept is
+    /// byte for byte what the compile would write again.</summary>
+    static readonly string? s_csharpCache = Environment.GetEnvironmentVariable("IL2NATIVE_CSHARP_CACHE") is { Length: > 0 } cc ? cc : null;
+    // (a reference's contents by a hash, once per file, its size and write time: build-corelib writes the framework again between runs)
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, long, DateTime), string> s_refHash = new();
+    static string CSharpKey(string name, string[] sources, string[] references, bool library, bool debug)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append("1\0").Append(typeof(CSharpCompilation).Assembly.GetName().Version).Append('\0').Append(typeof(CSharpCompilation).Assembly.ManifestModule.ModuleVersionId)
+          .Append('\0').Append(name).Append('\0').Append(library).Append('\0').Append(debug).Append('\0').Append(sources.Length);
+        foreach (var s in sources) sb.Append('\0').Append(s.Length).Append('\0').Append(s);
+        foreach (var r in references)
+        {
+            var fi = new FileInfo(r);
+            var h = s_refHash.GetOrAdd((fi.FullName, fi.Length, fi.LastWriteTimeUtc), _ => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(r))));
+            sb.Append('\0').Append(Path.GetFileName(r)).Append('\0').Append(h);
+        }
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sb.ToString())))[..40];
+    }
+    static void CopyIn(string from, string to)
+    {
+        var bytes = File.ReadAllBytes(from);
+        using var f = CreateFile(to);
+        f.Write(bytes);
+    }
+    static void StoreOut(string from, string to)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+        var tmp = to + "." + Environment.ProcessId + ".tmp";
+        File.Copy(from, tmp, overwrite: true);
+        File.Move(tmp, to, overwrite: true);
     }
 
     /// <summary>An IL program (FrameworkPrograms/*.il: what C# cannot write, as jmp, ckfinite or a vararg call): a line that
@@ -188,4 +239,14 @@ static class Build
         if (!p.WaitForExit(60_000)) { p.Kill(); throw new Exception("the .NET process did not end"); }
         return (stdout.Result.Replace("\r\n", "\n") + EndToEnd.WithoutStack(stderr.Result.Replace("\r\n", "\n")), p.ExitCode);
     }
+}
+
+/// <summary>What a worker's job spent its time on (Program.cs Worker reports it to tools/il-tests.mjs, which sums it over the run):
+/// the C# compiles (Roslyn, or ilasm for an IL program) and the module runs under node, with their counts.</summary>
+static class JobStats
+{
+    public static long CSharpTicks, CSharpCount, NodeTicks, NodeCount;
+    public static void Add(ref long field, long t0) => System.Threading.Interlocked.Add(ref field, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+    public static long Ms(long ticks) => ticks * 1000 / System.Diagnostics.Stopwatch.Frequency;
+    public static void Reset() { CSharpTicks = CSharpCount = NodeTicks = NodeCount = 0; }
 }
