@@ -269,6 +269,14 @@ public sealed class Engine
 
     void RunBatch()
     {
+        double pt0 = Il2Native.IL.Probe.On ? Il2Native.IL.Probe.Now : 0, pt1 = 0;
+        try { RunBatch(ref pt1); }
+        finally { if (Il2Native.IL.Probe.On) Il2Native.IL.Probe.Rec($"B	{pt0:F2}	{pt1:F2}	{Il2Native.IL.Probe.Now:F2}	{_lastBatchCount}	{_lastBatchMethods}	{_queue.Count}"); }
+    }
+    int _lastBatchCount, _lastBatchMethods;
+
+    void RunBatch(ref double pt1)
+    {
         Batches++;
         int[] ids;
         if (_o.FreshFirst && _queue.Count > 0)
@@ -313,6 +321,7 @@ public sealed class Engine
         }
         finally { _o.BatchPhase?.Invoke(false); }
         for (int k = 0; k < ids.Length; k++) if (ctxs[k] != null) SetCost(ids[k], ctxs[k].Ticks);
+        pt1 = Il2Native.IL.Probe.On ? Il2Native.IL.Probe.Now : 0; _lastBatchCount = ids.Length; _lastBatchMethods = methods;
         for (int k = 0; k < ids.Length; k++) if (ctxs[k] == null) throw new InvalidOperationException($"dataflow: the executor did not run {_nodes[ids[k]]}");
         if (_shards > 1 && _depsOf == null && s_evaluations == null) MergeSharded(ids, ctxs);
         else

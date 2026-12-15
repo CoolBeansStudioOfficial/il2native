@@ -19,11 +19,14 @@ public static class Work
     /// <summary>item(0..count-1) on the pool, at most <see cref="Workers"/> at once (fewer for a short list: one per 16 items, or
     /// per <paramref name="per"/>); returns when every item is done. One worker takes the items in list order (rule 7). Called from
     /// a worker of the pool (a nested list), the caller takes items too, so a nested list never waits on a full pool.</summary>
-    public static void Each(int count, Action<int> item, int per = 16)
+    public static void Each(int count, Action<int> item, int per = 16, [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
         if (count == 0) return;
         int limit = Math.Min(Workers, Math.Max(1, count / Math.Max(1, per)));
-        Pool.Instance.Run(new Job(item, count, limit));
+        double t0 = Il2Native.IL.Probe.On ? Il2Native.IL.Probe.Now : 0;
+        var job = new Job(item, count, limit);
+        Pool.Instance.Run(job);
+        if (Il2Native.IL.Probe.On) Il2Native.IL.Probe.Job(t0, Il2Native.IL.Probe.Now, count, limit, job.Sum, job.Max, job.Distinct, System.IO.Path.GetFileNameWithoutExtension(file) + ":" + line);
     }
 
     /// <summary>The order to start a list's items in when a few are much longer than the rest: the items of at least
@@ -149,21 +152,34 @@ public static class Work
     {
         public readonly Action<int> Item = item;
         public readonly int Count = count, Limit = limit;
-        public int Next = -1, Done, Takers, FailedAt = int.MaxValue;
+        public int Next = -1, Done, Takers, FailedAt = int.MaxValue, Distinct;
+        public long Sum, Max;
         public Exception? Failure;
         public readonly ManualResetEventSlim Finished = new(false);
 
         /// <summary>Takes items until none is left; each index is taken once, an index past a failure counted and not run.</summary>
         public void Drain()
         {
+            bool probe = Il2Native.IL.Probe.On;
+            int slot = (Pool.t_worker ? Pool.t_index + 1 : 0) * 16;
+            bool any2 = false;
             for (; ; )
             {
                 int i = Interlocked.Increment(ref Next);
-                if (i >= Count) return;
+                if (i >= Count) break;
+                long t0 = probe ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                if (probe) Il2Native.IL.Probe.Busy[slot]++;
                 if (i <= Volatile.Read(ref FailedAt))
                 {
                     try { Item(i); }
                     catch (Exception e) { lock (this) if (i < FailedAt) { FailedAt = i; Failure = e; } }
+                }
+                if (probe)
+                {
+                    Il2Native.IL.Probe.Busy[slot]--; long d = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                    Interlocked.Add(ref Sum, d);
+                    long m; while ((m = Volatile.Read(ref Max)) < d && Interlocked.CompareExchange(ref Max, d, m) != m) { }
+                    if (!any2) { any2 = true; Interlocked.Increment(ref Distinct); }
                 }
                 if (Interlocked.Increment(ref Done) == Count) Finished.Set();
             }
