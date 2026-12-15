@@ -173,11 +173,35 @@ public static class Inline
         // (a late import is outside the solution: nothing is known of its calls)
         if (ctx.Summary is not { } own) return null;
         StepClock.Start();
-        try { return StepCore(ctx, plan, callee, own); }
+        try { return StepCore(ctx, (State)(plan.InlineState ??= new State()), callee, own, whole: false); }
         finally { StepClock.Stop(); }
     }
 
-    static InlineSite? StepCore(PlanContext ctx, MethodPlan plan, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, MethodSummary own)
+    /// <summary>The step on the caller's body before it is planned, taken only when it is the step <see cref="Step"/> takes on the planned
+    /// body: there are sites, and every candidate fits the growth cap of the body as it is (a plan adds nodes, so the planned body's cap is
+    /// no smaller: its count and keeper nodes, its reloads). Then the caller plans the spliced body once (Phases.PlanMethod), where it
+    /// planned the body, threw that plan away at the splice and planned the spliced body again; the plan it makes takes the returned
+    /// state (<see cref="Adopt"/>), and Step on it returns null. Null when not taken: nothing is changed.</summary>
+    public static InlineSite? StepBeforePlan(PlanContext ctx, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, out object? state)
+    {
+        state = null;
+        if (ctx.Summary is not { } own) return null;
+        StepClock.Start();
+        try
+        {
+            var st = new State();
+            var site = StepCore(ctx, st, callee, own, whole: true);
+            if (site != null) state = st;
+            return site;
+        }
+        finally { StepClock.Stop(); }
+    }
+
+    /// <summary>The plan made after <see cref="StepBeforePlan"/> takes its state: what was inlined, and the step done.</summary>
+    public static void Adopt(MethodPlan plan, object state) => plan.InlineState = (State)state;
+
+    /// <summary>One step; <paramref name="whole"/>: only when every candidate fits (else null, the body unchanged and the state not done).</summary>
+    static InlineSite? StepCore(PlanContext ctx, State st, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, MethodSummary own, bool whole)
     {
         // (a type initializer runs once: nothing to gain, and TimerQueue..cctor with CreateTimerQueues inlined leaves the timer
         // queues' objects live at the end of c127_everything_is_freed (a group-runtime path the call does not take): IL2NATIVE_INLINE_CCTOR=1 inlines in them)
@@ -185,9 +209,8 @@ public static class Inline
         // (shared canonical code: a body whose lookups name `this` and the instance it runs for is not spliced into another; nor is another into it, where the lookups would read the wrong context)
         if ((ctx.Method.OwningType.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any) || ctx.Method is Il2Native.IL.Lower.ReflectionThunk { Ctor: { } rtm } && rtm.IsCanonicalMethod(Internal.TypeSystem.CanonicalFormKind.Any))) return null;
         var body = ctx.Body;
-        var st = (State)(plan.InlineState ??= new State());
         if (st.Done) return null;
-        st.Done = true;
+        if (!whole) st.Done = true;
         var sites = new List<(FNode Call, MethodDesc Target, Proto P)>();
         int growth = 0, cap = Math.Max(MinGrowth, Size(body));
         foreach (var blk in body.Blocks)
@@ -196,6 +219,7 @@ public static class Inline
             foreach (var n in blk.Code)
             {
                 if (Candidate(ctx.Solution, own, ctx.Method, n, callee) is not { } c) continue;
+                if (whole && (growth + c.P.Size > cap || s_limit != int.MaxValue || s_skip != null)) return null;
                 if (growth + c.P.Size > cap) continue;
                 if (SitesInlined + sites.Count >= s_limit) continue;
                 if (s_skip != null && s_skip.Any(k => $"{ctx.Method} <- {c.Target}".Contains(k))) continue;
@@ -204,6 +228,7 @@ public static class Inline
             }
         }
         if (sites.Count == 0) return null;
+        st.Done = true;
         if (s_trace) Console.Error.WriteLine($"strip: {ctx.Method} counts {body.Blocks.Sum(x => x.Code.Count(n => n.Op is Opc.Retain or Opc.Release))}");
         Strip(body);
         var facts = body.SideOrNew<SourceFacts>();

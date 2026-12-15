@@ -157,15 +157,27 @@ public sealed partial class IlCompiler : IReachHost
             var naive = MethodPlan.Naive(body, info0); naive.Entry = entry; return naive;
         }
         var ctx = new PlanContext(m, body, Solution, entry) { FinalRound = FinalRound };
-        var plan = Plan.Build(ctx);
-        plan.Entry = entry;
-        if (Pipeline.Planned && ctx.FinalRound)
+        MethodPlan plan;
+        if (ctx.FinalRound)
         {
             // (set around the inliner only: a closure left in the thread static held this whole compiler, and with it the round's
             // lowering, through the next round's reach and solve (f449: ~0.3 GB more live per round))
             Inline.PreinitedType = t => Preinit(t) != null;
             try
             {
+                // (the step taken before the plan when it is the one the planned body would take: the spliced body is then planned once,
+                // not planned, stripped at the splice and planned again: Inline.StepBeforePlan)
+                if (Inline.StepBeforePlan(ctx, CalleeForInline, out var state) is { } site0)
+                {
+                    body.Edited();
+                    Inline.CanonClock.Start();
+                    plan = Plan.Build(ctx);
+                    Inline.CanonClock.Stop();
+                    plan.Entry = entry;
+                    Inline.Adopt(plan, state!);
+                    if (Pipeline.Verify) Verify.Check(ctx, plan);
+                }
+                else { plan = Plan.Build(ctx); plan.Entry = entry; }
                 for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
                 {
                     body.Edited();
@@ -188,6 +200,7 @@ public sealed partial class IlCompiler : IReachHost
                 if (Solution.Summary(c) is { } s)
                     Later(() => { Facts.Merge(s); Facts.AddDirectCallees(m, s.Direct); });
         }
+        else { plan = Plan.Build(ctx); plan.Entry = entry; }
         if (Pipeline.Verify) Verify.Check(ctx, plan);
         return plan;
     }
