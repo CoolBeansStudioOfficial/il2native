@@ -313,8 +313,9 @@ public sealed partial class IlCompiler
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes)
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
-        while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestMemberTokens() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
-            while (ResolveDispatch()) _compiling = null;
+        static bool PR(string n, Func<bool> f) { long t = Il2Native.IL.Probe.T0(); bool r = f(); Il2Native.IL.Probe.A("rq " + n, t); return r; }
+        while (PR("RequestBoxedElements", RequestBoxedElements) | PR("RequestArrayTypes", RequestArrayTypes) | PR("RequestAttributeData", RequestAttributeData) | PR("RequestAssemblyRecords", RequestAssemblyRecords) | PR("RequestDelegateThunks", RequestDelegateThunks) | PR("RequestProgramTypes", RequestProgramTypes) | PR("RequestMemberTokens", RequestMemberTokens) | PR("RequestTypeAttributes", RequestTypeAttributes) | PR("RequestMarshalRecords", RequestMarshalRecords) | PR("RequestMemberRecords", RequestMemberRecords))
+        { long tr = Il2Native.IL.Probe.T0(); while (ResolveDispatch()) _compiling = null; Il2Native.IL.Probe.A("rq resolve", tr); }
             Il2Native.IL.Probe.P("lo request loop");
         _compiling = null;
         // A module with no Main is embedded by a host, which calls its exports (Packages.cs): the host also gets the
