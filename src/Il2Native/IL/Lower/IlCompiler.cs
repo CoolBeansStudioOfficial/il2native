@@ -377,7 +377,18 @@ public sealed partial class IlCompiler
         Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH") is not { Length: > 0 };
         Module.FinishBodies();
         // (values the high stage carried past a leave go through variables: SSA in the low stage's own terms, Graph.SpillTryExits)
-        foreach (var f in Module.Functions) if (!f.IsImport && f.ForwardTo == null && f.Body != null) Il2Native.IL.Opt.Graph.SpillTryExits(f.Body);
+        // (each body alone on the pool, its new nodes' hashes from the function's own seed: LowModule.BodySeed)
+        {
+            var fns = Module.Functions;
+            Work.Each(fns.Count, i =>
+            {
+                var f = fns[i];
+                if (f.IsImport || f.ForwardTo != null || f.Body == null) return;
+                int old = HashSeq.Seed(LowModule.BodySeed(i, 1));
+                try { Il2Native.IL.Opt.Graph.SpillTryExits(f.Body); }
+                finally { HashSeq.Restore(old); }
+            }, per: 64);
+        }
         bool optimize = Environment.GetEnvironmentVariable("IL2NATIVE_IL_NO_OPT") != "1";
         // the middle end's passes over the whole program in the low stage (LowPasses.cs), then the target's back end
         // (no function live at the passes' start, or when the back end marks the dead again after them, is a slot whose job did not
