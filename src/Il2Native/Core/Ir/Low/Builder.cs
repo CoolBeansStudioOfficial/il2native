@@ -192,14 +192,17 @@ public sealed class LowBuilder
                 int j = a.Id - next;
                 return (uint)j < (uint)span && who![j] == a ? place![j] : a;
             }
+            t.Nodes.Capacity = order.Count;
             foreach (var n in order)
             {
-                var ops = new List<object>();
-                foreach (var a in n.A) ops.Add(Ref(a));
-                if (n.IsTerminator) foreach (var sb in n.Block.Succs) ops.Add(bix.TryGetValue(sb, out int bi) ? 1_000_000 + bi : sb);
+                // (the operands, then a terminator's targets, sized once)
+                var ops = new object[n.A.Length + (n.IsTerminator ? n.Block.Succs.Count : 0)];
+                int o = 0;
+                foreach (var a in n.A) ops[o++] = Ref(a);
+                if (n.IsTerminator) foreach (var sb in n.Block.Succs) ops[o++] = bix.TryGetValue(sb, out int bi) ? 1_000_000 + bi : sb;
                 long ii = n.I;
                 if (n.Op is Opc.VarLd or Opc.VarSt && n.I >= vars) ii = -1000 - (n.I - vars);
-                t.Nodes.Add((n.Op, n.L, n.Kind, ii, BitConverter.DoubleToInt64Bits(n.D), n.Sub, n.Pos, n.Scope, n.X, ops.ToArray()));
+                t.Nodes.Add((n.Op, n.L, n.Kind, ii, BitConverter.DoubleToInt64Bits(n.D), n.Sub, n.Pos, n.Scope, n.X, ops));
             }
             for (int i = vars; i < Body.Vars.Count; i++) t.Vars.Add(Body.Vars[i].Kind);
             t.Seal();
