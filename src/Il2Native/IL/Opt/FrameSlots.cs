@@ -50,8 +50,7 @@ public static class FrameSlots
         var changed = new HashSet<LowFunction>();
         if (m.StackPointer == null) return changed;
         // (a function inlines callees given its frame's address, and what they call in turn, as this pass leaves them: by
-        // levels of the call graph, callees first, each level on every core (Inliner.ByLevels); a recursion's functions
-        // one after the other in list order)
+        // levels of the call graph, callees first, each level on every core; a recursion's functions in rounds, below)
         var fns = Graph.Scans(m);
         var fs = new List<LowFunction>(fns.Count);
         foreach (var f in fns) if (!(f.Body == null || f.ForwardTo != null || f.IsImport || f.Dead)) fs.Add(f);
@@ -64,19 +63,76 @@ public static class FrameSlots
             foreach (var g in fs[i].CallScan!.Calls) if (at.TryGetValue(g, out int k) && !l.Contains(k)) l.Add(k);
             deps[i] = l;
         }
-        var did = Inliner.ByLevels(m, fs.Count, i => fs[i], Graph.Levels(fs.Count, i => deps[i]), i =>
+        var did = new bool[fs.Count];
+        var logs = new LowModule.ScopeLog?[fs.Count];
+        var busy = new HashSet<LowFunction>();
+        var run = new List<int>();
+        var pending = new List<int>();
+        var waiting = new HashSet<int>();
+        foreach (var level in Graph.Levels(fs.Count, i => deps[i]))
         {
-            var f = fs[i];
-            try { return Promote(m, f, mayThrow); }
-            catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"frame slots of {f.Name}: {e.Message}", e); }
-        });
+            // A level's functions on every core, in rounds: each alone (a unit of one) in the first, and the members of its
+            // recursions that have a frame (the others this pass leaves as they are) each in the first round after every
+            // fellow with a frame it calls has run: it reads them as they leave this pass, as it would after them one after
+            // the other. Where such fellows call each other round, the first of them in list order runs alone and reads the
+            // others as they are (with their frames: none can be inlined), as it did when it ran first. In a round no member
+            // reads one running in it (busy); the others do not change in it. Every round's inline scopes are made the
+            // module's in list order after it.
+            run.Clear();
+            pending.Clear();
+            waiting.Clear();
+            foreach (var u in level) if (u.Length == 1) run.Add(u[0]);
+            foreach (var u in level)
+                if (u.Length > 1)
+                    foreach (int i in u) if (Framed(m, fs[i])) { pending.Add(i); waiting.Add(i); }
+            while (true)
+            {
+                busy.Clear();
+                int before = run.Count;
+                foreach (int i in pending)
+                {
+                    bool ready = true;
+                    foreach (int k in deps[i]) if (k != i && waiting.Contains(k)) { ready = false; break; }
+                    if (ready) run.Add(i);
+                }
+                if (run.Count == before && pending.Count > 0) run.Add(pending[0]);
+                for (int k = before; k < run.Count; k++) { busy.Add(fs[run[k]]); waiting.Remove(run[k]); }
+                pending.RemoveAll(i => !waiting.Contains(i));
+                if (run.Count == 0) break;
+                Round(m, fs, run, busy, did, logs, mayThrow);
+                run.Clear();
+            }
+        }
         for (int i = 0; i < fs.Count; i++) if (did[i]) changed.Add(fs[i]);
         return changed;
     }
 
+    /// <summary>A function this pass may change: one with frame slots to promote.</summary>
+    static bool Framed(LowModule m, LowFunction f) => !f.NoFramePromotion && f.FrameSlots is { Count: > 0 } && m.StackPointer != null;
+
+    static bool CanInline(LowFunction g, HashSet<LowFunction> mayThrow) =>
+        !g.IsImport && g.ForwardTo == null && g.Body != null && Inliner.Size(g.Body) <= MaxInlinedBody
+        && (!mayThrow.Contains(g) && Inliner.Inlinable(g, mayThrow) || g.InlineHint && Inliner.InlinableHinted(g));
+
+    /// <summary>One round: the functions of run, each against the bodies as the round starts (none of busy read), on every
+    /// core; their new inline scopes made the module's in run's order after.</summary>
+    static void Round(LowModule m, List<LowFunction> fs, List<int> run, HashSet<LowFunction> busy, bool[] did, LowModule.ScopeLog?[] logs, HashSet<LowFunction> mayThrow)
+    {
+        bool Job(int i)
+        {
+            var f = fs[i];
+            try { return Promote(m, f, mayThrow, busy); }
+            catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"frame slots of {f.Name}: {e.Message}", e); }
+        }
+        if (run.Count == 1) { int i = run[0]; did[i] |= Job(i); return; }
+        Work.Each(run.Count, k => { int i = run[k]; logs[i] = LowModule.WithLocalScopes(() => { if (Job(i)) did[i] = true; }); }, 1);
+        foreach (int i in run)
+            if (logs[i] is { } log) { m.ResolveScopes(fs[i].Body!, log); logs[i] = null; }
+    }
+
     /// <summary>One function's frame: its callees given a frame address inlined (three rounds at most), then its slots
     /// promoted. Returns whether the function changed.</summary>
-    public static bool Promote(LowModule m, LowFunction f, HashSet<LowFunction> mayThrow)
+    public static bool Promote(LowModule m, LowFunction f, HashSet<LowFunction> mayThrow, HashSet<LowFunction>? busy = null)
     {
         if (f.NoFramePromotion || f.FrameSlots == null || f.FrameSlots.Count == 0 || m.StackPointer == null) return false;
         var body = f.Body!;
@@ -87,7 +143,7 @@ public static class FrameSlots
             if (FindPrologue(body, m.StackPointer) is not { } pro) return any;
             // (the frame's addresses as values: the variables lowering keeps them in read as what they hold)
             if (Graph.ForwardStores(body) | Graph.SingleStores(body)) { Graph.RemoveDead(body); any = true; }
-            var scan = ScanFrame(f, pro, mayThrow);
+            var scan = ScanFrame(f, pro, mayThrow, busy);
             if (scan.Bail) return any;
             if (scan.InlineSites.Count > 0 && round < 3)
             {
@@ -140,7 +196,7 @@ public static class FrameSlots
         _ => (0, false), // (a 64-bit access of part of a word, an atomic: the slot stays in memory)
     };
 
-    static Scan ScanFrame(LowFunction f, Prologue pro, HashSet<LowFunction> mayThrow)
+    static Scan ScanFrame(LowFunction f, Prologue pro, HashSet<LowFunction> mayThrow, HashSet<LowFunction>? busy)
     {
         var body = f.Body!;
         var scan = new Scan();
@@ -198,8 +254,8 @@ public static class FrameSlots
                         continue;
                     }
                     scan.Escaped.Add(k);
-                    if (n.Op == Opc.Call && n.X is LowFunction g && g != f && !g.IsImport && g.ForwardTo == null && g.Body != null && Inliner.Size(g.Body) <= MaxInlinedBody
-                        && (!mayThrow.Contains(g) && Inliner.Inlinable(g, mayThrow) || g.InlineHint && Inliner.InlinableHinted(g)) && sites.Add(n))
+                    // (a fellow running in the same round is not read: Run)
+                    if (n.Op == Opc.Call && n.X is LowFunction g && g != f && !(busy != null && busy.Contains(g)) && CanInline(g, mayThrow) && sites.Add(n))
                         scan.InlineSites.Add((n, g));
                 }
             }
