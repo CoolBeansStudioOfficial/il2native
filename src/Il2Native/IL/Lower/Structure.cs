@@ -51,13 +51,24 @@ sealed class Level
             var n = work.Pop();
             if (n is XNode) continue;
             Nodes.Add(n);
-            IEnumerable<FBlock> targets = n switch { BNode b => b.B.Succs, TNode t => t.Exits, _ => [] };
-            foreach (var tb in targets.Distinct())
+            // (a target met again does nothing (its node is in Succs, and seen): no Distinct, and a block's successors by index)
+            if (n is BNode bn)
             {
-                var s = Map(tb);
-                if (!n.Succs.Contains(s)) { n.Succs.Add(s); s.Preds.Add(n); }
-                if (seen.Add(s)) work.Push(s);
+                var ss = bn.B.Succs;
+                for (int q = 0; q < ss.Count; q++)
+                {
+                    var s = Map(ss[q]);
+                    if (!n.Succs.Contains(s)) { n.Succs.Add(s); s.Preds.Add(n); }
+                    if (seen.Add(s)) work.Push(s);
+                }
             }
+            else if (n is TNode tn)
+                foreach (var tb in tn.Exits)
+                {
+                    var s = Map(tb);
+                    if (!n.Succs.Contains(s)) { n.Succs.Add(s); s.Preds.Add(n); }
+                    if (seen.Add(s)) work.Push(s);
+                }
         }
         Order();
     }

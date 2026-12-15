@@ -101,12 +101,16 @@ public sealed partial class IlCompiler
     /// and its lines shown.</summary>
     bool IsProgramMethod(MethodDesc m) => m.GetTypicalMethodDefinition() is EcmaMethod em && PdbOf(em.Module) != null;
 
+    // (the stand-ins' closures in methods of their own: a closure over a method's parameters is made at its entry, on every call)
+    int PositionStandIn(MethodDesc m, int ilOffset) => StandInt(("position", m, ilOffset), () => PositionOf(m, ilOffset));
+    int ScopeStandIn(Il2Native.IL.Ir.InlineFrame f, MethodDesc bodyMethod) => StandInt(("scope", f, bodyMethod), () => InlineScopeOf(f, bodyMethod));
+
     /// <summary>The position (an index into the line table) of an IL offset of a method, or -1.</summary>
     internal int PositionOf(MethodDesc m, int ilOffset)
     {
         // (in a job: a method whose lines PreCreate did not read (an inlined callee that is no job's) gets a stand-in position, the line
         // read and numbered at the join)
-        if (InJob && !_seqPoints.ContainsKey(m)) return StandInt(("position", m, ilOffset), () => PositionOf(m, ilOffset));
+        if (InJob && !_seqPoints.ContainsKey(m)) return PositionStandIn(m, ilOffset);
         if (!_seqPoints.TryGetValue(m, out var sp))
         {
             AssertNotInJob("positions");
@@ -165,7 +169,7 @@ public sealed partial class IlCompiler
         if (f == null) return 0;
         if (_inlineScopes.TryGetValue((f, bodyMethod), out int s)) return s;
         // (in a job: a stand-in scope, the scope (its parents', its holder, its call's position) made at the join in the job's order)
-        if (InJob) return StandInt(("scope", f, bodyMethod), () => InlineScopeOf(f, bodyMethod));
+        if (InJob) return ScopeStandIn(f, bodyMethod);
         int parent = InlineScopeOf(f.Parent, bodyMethod);
         if (!_frameHolders.TryGetValue(f.Method, out var holder))
         {

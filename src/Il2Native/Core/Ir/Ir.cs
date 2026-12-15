@@ -220,7 +220,36 @@ public sealed class Block
     public readonly List<Block> Succs = [];
     public readonly List<Block> Preds = [];
     public Node? Term => Code.Count > 0 && Code[^1].IsTerminator ? Code[^1] : null;
+    /// <summary>The phis, then the code: Phis.Concat(Code) as a value (no iterator object).</summary>
+    public BlockNodes PhisThenCode() => new(this);
     public override string ToString() => "b" + Id;
+}
+
+/// <summary>A block's phis, then its code (Block.PhisThenCode): each list's enumerator taken when the walk reaches it, as Concat's.</summary>
+public readonly struct BlockNodes
+{
+    readonly Block _b;
+    internal BlockNodes(Block b) => _b = b;
+    public Enumerator GetEnumerator() => new(_b);
+
+    public struct Enumerator
+    {
+        readonly Block _b;
+        List<Node>.Enumerator _inner;
+        int _phase; // (0: not started; 1: the phis; 2: the code)
+        internal Enumerator(Block b) { _b = b; _inner = default; _phase = 0; }
+        public Node Current => _inner.Current;
+        public bool MoveNext()
+        {
+            if (_phase == 0) { _inner = _b.Phis.GetEnumerator(); _phase = 1; }
+            if (_phase == 1)
+            {
+                if (_inner.MoveNext()) return true;
+                _inner = _b.Code.GetEnumerator(); _phase = 2;
+            }
+            return _inner.MoveNext();
+        }
+    }
 }
 
 /// <summary>A method's body in the IR: SSA values in blocks, with explicit exception regions.</summary>

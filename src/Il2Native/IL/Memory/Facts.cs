@@ -574,17 +574,18 @@ public sealed class NodeTable<T>
     readonly T _default;
     public NodeTable(T bottom = default!) { _default = bottom; }
     public bool IsEmpty => _a == null;
-    public T this[FNode n] { get => Get(n.Id); set => Set(n.Id, value); }
+    public T this[FNode n] { get => Get(n.Id); set => Set(n.Id, value, n.Body?.ValueCount ?? 0); }
 
     T Get(int id) => _a != null && id < _a.Length ? _a[id] : _default;
 
-    void Set(int id, T value)
+    void Set(int id, T value, int values)
     {
         if (_a == null) { _a = new T[Math.Max(16, id + 1)]; if (!EqualityComparer<T>.Default.Equals(_default, default!)) Array.Fill(_a, _default); }
         else if (id >= _a.Length)
         {
+            // (grown once to the body's values when they are more: not by doublings, each a copy)
             int old = _a.Length;
-            Array.Resize(ref _a, Math.Max(id + 1, old * 2));
+            Array.Resize(ref _a, Math.Max(Math.Max(id + 1, old * 2), values));
             if (!EqualityComparer<T>.Default.Equals(_default, default!)) Array.Fill(_a, _default, old, _a.Length - old);
         }
         _a[id] = value;

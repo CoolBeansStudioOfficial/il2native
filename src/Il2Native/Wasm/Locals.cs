@@ -285,6 +285,8 @@ static partial class Locals
             foreach (var s in fl.Exc(k)) if (Has(fl.LiveIn(Math.Min(s, n)), x)) return true;
             return false;
         }
+        // (one delegate for the round: the method group passed in the loop was a new one per store)
+        Func<int, int, bool> excReads = ExcReads;
         for (int i = 0; i < n; i++)
         {
             var ins = b[i];
@@ -297,7 +299,7 @@ static partial class Locals
                 any = true;
                 continue;
             }
-            if (i > 0 && Propagate(b, fl, i, ExcReads)) { any = true; continue; }
+            if (i > 0 && Propagate(b, fl, i, excReads)) { any = true; continue; }
             if (ins.Op != Op.LocalSet) continue;
             // the next access to x, within straight-line code that leaves the value where it is on the stack
             int h = 0;
@@ -322,18 +324,20 @@ static partial class Locals
             }
         }
         if (!any) return false;
-        // compact: no nops; a removed instruction's source position moves to the next one
-        var outl = new List<Instr>(n);
-        int carry = -1;
-        foreach (var ins in b)
+        // compact: no nops; a removed instruction's source position moves to the next one (in place: each kept instruction moves
+        // to an index no later than its own)
+        int carry = -1, kept = 0;
+        for (int r = 0; r < b.Count; r++)
         {
+            var ins = b[r];
             if (ins.Op == Op.Nop) { if (ins.Pos >= 0 && carry < 0) carry = ins.Pos; continue; }
             var z = ins;
             if (carry >= 0 && z.Pos < 0) z.Pos = carry;
             carry = -1;
-            outl.Add(z);
+            b[kept++] = z;
         }
-        f.Body = outl;
+        b.RemoveRange(kept, b.Count - kept);
+        f.Body = b;
         Peephole.Run(f);
         return true;
     }

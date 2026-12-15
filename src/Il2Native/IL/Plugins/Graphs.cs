@@ -229,7 +229,7 @@ public sealed class DefUse : ISlotUses<Node>
     {
         Body = body;
         foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
             {
                 foreach (var a in n.A) { if (!_uses.TryGetValue(a, out var l)) _uses[a] = l = []; if (!l.Contains(n)) l.Add(n); }
                 var d = n.Op switch { Opc.VarSt => _stores, Opc.VarLd => _loads, Opc.LocA => _addresses, _ => null };

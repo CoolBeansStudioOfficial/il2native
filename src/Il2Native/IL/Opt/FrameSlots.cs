@@ -222,7 +222,7 @@ public static class FrameSlots
         if (scan.Bail) return scan;
         var sites = new HashSet<Node>();
         foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
             {
                 if (n == pro.SetSp || n == pro.Fill) continue;
                 for (int i = 0; i < n.A.Length; i++)

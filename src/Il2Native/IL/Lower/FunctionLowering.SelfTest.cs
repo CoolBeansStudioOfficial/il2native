@@ -77,7 +77,7 @@ sealed partial class FunctionLowering
     {
         var uses = new Dictionary<FNode, List<(FNode, int)>>();
         foreach (var b in _body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
                 for (int i = 0; i < n.A.Count; i++)
                 {
                     if (!uses.TryGetValue(n.A[i], out var l)) uses[n.A[i]] = l = [];

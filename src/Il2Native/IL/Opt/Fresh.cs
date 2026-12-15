@@ -101,7 +101,7 @@ public static class Fresh
             else if (n.Op == Opc.VarLd && n.I == 0) p.Add(n);
         bool checks = false;
         foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
                 for (int i = 0; i < n.A.Length; i++)
                 {
                     if (!p.Contains(n.A[i])) continue;
@@ -116,7 +116,7 @@ public static class Fresh
         // (a check's value found after its uses were looked at: they are looked at again; none found, nothing to look at)
         if (!checks) return l;
         foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
                 for (int i = 0; i < n.A.Length; i++)
                 {
                     if (!(p.Contains(n.A[i]) && IsNonNull(n.A[i]))) continue;

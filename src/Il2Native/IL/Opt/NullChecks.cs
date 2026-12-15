@@ -55,9 +55,12 @@ public static class NullChecks
         var canon = new Dictionary<Node, Node>();
         Node Canon(Node n) => canon.TryGetValue(n, out var c) ? c : n;
         // each block's variables at its end, by the value they hold (only those its code reads or stores)
-        var holdsAtEnd = new Dictionary<Block, Dictionary<int, Node>>();
+        var holdsAtEnd = new Dictionary<Block, Dictionary<int, Node>>(body.Blocks.Count);
         // each block's first read of each variable (the value the variable held at its start)
-        var entryRead = new Dictionary<Block, Dictionary<int, Node>>();
+        var entryRead = new Dictionary<Block, Dictionary<int, Node>>(body.Blocks.Count);
+        // (the per-block tables from the thread's pool, given back when the facts are found)
+        var tables = t_tables ??= new Stack<Dictionary<int, Node>>();
+        Dictionary<int, Node> NewTable() => tables.Count > 0 ? tables.Pop() : new();
         foreach (var b in body.Blocks)
         {
             // (a block that reads and stores no variable shares one empty table, never written)
@@ -68,9 +71,9 @@ public static class NullChecks
                 {
                     int x = (int)n.I;
                     if (holds != null && holds.TryGetValue(x, out var h)) canon[n] = h;
-                    else { (holds ??= new())[x] = n; (first ??= new())[x] = n; }
+                    else { (holds ??= NewTable())[x] = n; (first ??= NewTable())[x] = n; }
                 }
-                else if (n.Op == Opc.VarSt) (holds ??= new())[(int)n.I] = Canon(n.A[0]);
+                else if (n.Op == Opc.VarSt) (holds ??= NewTable())[(int)n.I] = Canon(n.A[0]);
                 else if (IsCheck(n)) canon[n] = Canon(n.A[0]);
             }
             holdsAtEnd[b] = holds ?? s_none;
@@ -191,13 +194,27 @@ public static class NullChecks
 
         var remove = new Dictionary<Node, Node>();
         var folds = new List<Block>();
+        // (the two actions made once, the block they speak of in a variable they share: not two delegates per block)
+        Block? at = null;
+        Action<Node, bool> onCheck = (n, k) => { if (k) remove[n] = n.A[0]; };
+        Action<bool> onWritten = k => { if (k) folds.Add(at!); };
         foreach (var b in order)
         {
             // (a check written out of a value known here: the branch goes)
-            Return(Transfer(b, In(b), (n, k) => { if (k) remove[n] = n.A[0]; }, k => { if (k) folds.Add(b); }, out _));
+            at = b;
+            Return(Transfer(b, In(b), onCheck, onWritten, out _));
         }
         foreach (var (_, fo) in outs) if (fo != null) Return(fo);
         outs.Clear();
+        // (the tables are read no more: back to the thread's pool, cleared; a large one let go)
+        foreach (var d in holdsAtEnd.Values) GiveBack(d);
+        foreach (var d in entryRead.Values) GiveBack(d);
+        void GiveBack(Dictionary<int, Node> d)
+        {
+            if (ReferenceEquals(d, s_none) || tables.Count >= 4096 || d.Count > 256) return;
+            d.Clear();
+            tables.Push(d);
+        }
         if (remove.Count == 0 && folds.Count == 0) return false;
         foreach (var b in body.Blocks) b.Code.RemoveAll(remove.ContainsKey);
         Graph.ReplaceUses(body, remove);
@@ -213,6 +230,7 @@ public static class NullChecks
 
     static readonly Dictionary<int, Node> s_none = new();
     [ThreadStatic] static Stack<Facts>? t_pool;
+    [ThreadStatic] static Stack<Dictionary<int, Node>>? t_tables;
     static readonly Predicate<Node> s_isVarLd = n => n.Op == Opc.VarLd;
 
     static bool Zero(Node n) => n is { Op: Opc.Const, X: null, I: 0 };

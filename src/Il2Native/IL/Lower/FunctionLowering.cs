@@ -60,7 +60,7 @@ sealed partial class FunctionLowering
         }
         // struct values: a copy each in the frame (and one per struct argument of a call, the callee's to change)
         foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
             {
                 if (n.Kind == VK.Struct) _slot[n] = Reserve(n.Type!);
                 // (a primitive made by its constructor, new IntPtr(v): made in a frame slot, then read)
@@ -499,7 +499,7 @@ sealed partial class FunctionLowering
     /// <summary>The phis of the one successor get their values (a parallel copy: all are read before any is set).</summary>
     void PhiCopies(FBlock b)
     {
-        if (b.Succs.Count == 0 || b.Succs.Distinct().Count() != 1) return;
+        if (!Ownership.OneSuccessor(b)) return;
         var s = b.Succs[0];
         if (s.Phis.Count == 0) return;
         int pi = s.Preds.IndexOf(b);
@@ -776,6 +776,10 @@ sealed partial class FunctionLowering
     /// function of the same signature (the moving wrapper at a MoveTake site). Without an implementation nothing changes.</summary>
     partial void HandoffCallee(FNode n, MethodDesc m, ref LowFunction f);
 
+    /// <summary>The handler a catch's value is taken in (EmitOp's CatchVal; a method of its own: a closure over EmitOp's node was made
+    /// on every node it emitted).</summary>
+    FRegion CatchRegionOf(FNode n) => _body.Regions.First(r => r.Entry == n.Block && (r.Kind is RegionKind.Catch or RegionKind.Filter) && _handlerLocals.ContainsKey(r));
+
     void EmitOp(FNode n)
     {
         if (_gcRegions.Count > 0) RegisterGcRegion(n);
@@ -812,7 +816,7 @@ sealed partial class FunctionLowering
                 Rc(n, RcCategory.Naive); Get(n.A[0]); E.Call(ReleaseFn(n.A[0])); E.I32(0); E.Set(L(n.A[0])); return;
             case Opc.CatchVal:
             {
-                var h = _body.Regions.First(r => r.Entry == n.Block && (r.Kind is RegionKind.Catch or RegionKind.Filter) && _handlerLocals.ContainsKey(r));
+                var h = CatchRegionOf(n);
                 E.Get(_handlerLocals[h].obj);
                 // (a filter's value is its own count: the exception in flight keeps one)
                 // (the value is a count of its own: the exception in flight keeps one, which the try's obj local holds

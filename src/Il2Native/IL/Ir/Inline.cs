@@ -201,6 +201,9 @@ public static class Inline
     public static void Adopt(MethodPlan plan, object state) => plan.InlineState = (State)state;
 
     /// <summary>One step; <paramref name="whole"/>: only when every candidate fits (else null, the body unchanged and the state not done).</summary>
+    // (a method of its own: the closure over the site was made for every node StepCore looked at)
+    static bool Skipped(MethodDesc caller, MethodDesc target) => s_skip!.Any(k => $"{caller} <- {target}".Contains(k));
+
     static InlineSite? StepCore(PlanContext ctx, State st, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, MethodSummary own, bool whole)
     {
         // (a type initializer runs once: nothing to gain, and TimerQueue..cctor with CreateTimerQueues inlined leaves the timer
@@ -222,7 +225,7 @@ public static class Inline
                 if (whole && (growth + c.P.Size > cap || s_limit != int.MaxValue || s_skip != null)) return null;
                 if (growth + c.P.Size > cap) continue;
                 if (SitesInlined + sites.Count >= s_limit) continue;
-                if (s_skip != null && s_skip.Any(k => $"{ctx.Method} <- {c.Target}".Contains(k))) continue;
+                if (s_skip != null && Skipped(ctx.Method, c.Target)) continue;
                 growth += c.P.Size;
                 sites.Add((n, c.Target, c.P));
             }
@@ -518,7 +521,7 @@ public static class Inline
         p.Size = Size(body);
         FNode? thisArg = !m.Signature.IsStatic && body.Args.Count > 0 && body.Args[0].Kind == VK.Ref ? body.Args[0] : null;
         foreach (var blk in body.Blocks)
-            foreach (var n in blk.Phis.Concat(blk.Code))
+            foreach (var n in blk.PhisThenCode())
             {
                 if (n.Op is Opc.CatchVal or Opc.Leave or Opc.EndFinally or Opc.EndFilter or Opc.LocAlloc or Opc.Rethrow) return null;
                 // (the returned value is the call's: of the return type's kind)
@@ -569,7 +572,7 @@ public static class Inline
         }
         // (each use of a variable: read whole, or its address the base of an ldfld and nothing else)
         foreach (var x in b.Blocks)
-            foreach (var n in x.Phis.Concat(x.Code))
+            foreach (var n in x.PhisThenCode())
             {
                 if (n.Op == Opc.VarSt) return false;
                 for (int k = 0; k < n.ArgCount; k++)
@@ -697,7 +700,7 @@ public static class Inline
         for (int i = at + 1; i < blk.Code.Count; i++) { var ci = blk.Code[i]; ci.Block = tail; tail.Code.Add(ci); }
         blk.Code.RemoveRange(at, blk.Code.Count - at);
         tail.Succs.AddRange(blk.Succs.ToArray());
-        foreach (var s in blk.Succs.Distinct()) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == blk) s.Preds.Set(i, tail);
+        foreach (var s in Ownership.DistinctSuccs(blk)) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == blk) s.Preds.Set(i, tail);
         blk.Succs.Clear();
         // the callee's blocks, in the call's region; its arguments are the call's operands
         var subst = new Dictionary<FNode, FNode>();
@@ -713,7 +716,7 @@ public static class Inline
             x.Id = body.Blocks.Count; x.ILStart = -1; x.Region = region;
             region.Blocks.Add(x); body.Blocks.Add(x);
             x.Code.RemoveAll(n => n.Op == Opc.Arg || gone.Contains(n));
-            foreach (var n in x.Phis.Concat(x.Code))
+            foreach (var n in x.PhisThenCode())
             {
                 n.Id = body.NextId();
                 if (frame == null) { n.ILOffset = call.ILOffset; n.Inl = call.Inl; }
@@ -775,7 +778,7 @@ public static class Inline
             a.Code.RemoveAt(a.Code.Count - 1);
             foreach (var n in b.Code) { n.Block = a; a.Code.Add(n); }
             a.Succs.Clear(); a.Succs.AddRange(b.Succs.ToArray());
-            foreach (var s in b.Succs.Distinct()) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == b) s.Preds.Set(i, a);
+            foreach (var s in Ownership.DistinctSuccs(b)) for (int i = 0; i < s.Preds.Count; i++) if (s.Preds[i] == b) s.Preds.Set(i, a);
             gone.Add(b); b.Region.Blocks.Remove(b);
         }
     }
@@ -825,7 +828,7 @@ public static class Inline
         var nmap = new Dictionary<FNode, FNode>();
         int tmp = 0;
         foreach (var x in src.Blocks)
-            foreach (var n in x.Phis.Concat(x.Code))
+            foreach (var n in x.PhisThenCode())
             {
                 var c = dst.NewNode(n.Op, n.Kind, n.SType, n.Type, n.X, n.ArgCount);
                 c.I = n.I; c.D = n.D; c.Sub = n.Sub; c.Ovf = n.Ovf; c.Unsigned = n.Unsigned; c.Small = n.Small; c.Volatile = n.Volatile;

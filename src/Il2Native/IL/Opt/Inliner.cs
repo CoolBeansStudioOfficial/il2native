@@ -397,7 +397,7 @@ public static class Inliner
             {
                 bool handler = false;
                 for (var r = x.Region; r != null && !handler; r = r.Parent) handler = r.IsHandler;
-                if (handler) foreach (var n in x.Phis.Concat(x.Code)) foreach (var a in n.A) used.Add(a);
+                if (handler) foreach (var n in x.PhisThenCode()) foreach (var a in n.A) used.Add(a);
             }
             HandlerUses[body] = used;
         }

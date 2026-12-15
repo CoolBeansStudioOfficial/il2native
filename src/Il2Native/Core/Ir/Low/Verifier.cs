@@ -92,7 +92,7 @@ public static class LowVerifier
 
         // the operations
         foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
             {
                 if (!LOps.IsLowKind(n.Kind)) Fail($"a value of kind {n.Kind}", n);
                 foreach (var a in n.A) if (!nodes.Contains(a)) Fail($"operand {a} is not a node of the body", n);

@@ -261,13 +261,29 @@ internal sealed partial class LowStructure
         _inside = StructLevel.BlocksInside(B);
         Stackify();
         AllocateLocals();
-        var root = new StructLevel(B, B.Root, B.Blocks[0], _inside);
-        EmitLevel(root, new Ctx { Level = root });
-        // (the end of the body is reached by no path: every block ends in a branch, a return or a throw)
-        if (!EndsUnreachable()) Emit(Op.Unreachable);
-        // (a value copied to a variable that shares its local: nothing to copy)
-        W.Body.RemoveAll(NoCopy());
+        // (the code is emitted into the pool worker's list, grown once to the largest body it emitted, and copied into the body's own
+        // list at its size: the body's list grown by doublings was most of what the emission allocated)
+        var own = W.Body;
+        var into = s_emitScratch.Get();
+        into.Clear();
+        into.AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(own));
+        W.Body = into;
+        try
+        {
+            var root = new StructLevel(B, B.Root, B.Blocks[0], _inside);
+            EmitLevel(root, new Ctx { Level = root });
+            // (the end of the body is reached by no path: every block ends in a branch, a return or a throw)
+            if (!EndsUnreachable()) Emit(Op.Unreachable);
+            // (a value copied to a variable that shares its local: nothing to copy)
+            W.Body.RemoveAll(NoCopy());
+            own.Clear();
+            own.EnsureCapacity(into.Count);
+            own.AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(into));
+        }
+        finally { W.Body = own; into.Clear(); }
     }
+
+    static readonly Work.PerWorker<List<Instr>> s_emitScratch = new(() => []);
 
     Predicate<Instr> NoCopy()
     {

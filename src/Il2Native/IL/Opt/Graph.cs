@@ -648,15 +648,34 @@ public static class Graph
     /// constants a generic method's locals hold once its type arguments are known, and the zero an inlined callee's
     /// variables start with before the value it is given (ConstBranches.ConstLocals' idea). Returns whether anything
     /// changed.</summary>
+    [ThreadStatic] static byte[]? t_constState;
+
     public static bool ConstLocals(Body body)
     {
         int np = body.Args.Length;
+        // (first the variables every store of which is a constant without a symbol: only theirs are gathered, most variables have
+        // another store and none of their lists was ever read)
+        // (per variable: 0 no store, 1 every store a constant, 2 another store)
+        var state = t_constState is { } ts && ts.Length >= body.Vars.Count ? ts : t_constState = new byte[Math.Max(body.Vars.Count, 256)];
+        Array.Clear(state, 0, body.Vars.Count);
+        bool anyConst = false;
+        foreach (var b in body.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.VarSt && n.I >= np)
+                {
+                    bool c = n.A[0] is { Op: Opc.Const, X: null };
+                    ref byte st = ref state[n.I];
+                    st = st == 2 || !c ? (byte)2 : (byte)1;
+                    anyConst |= c;
+                }
+        bool Candidate(long v) => state[v] == 1;
+        if (!anyConst) return false;
         var stores = new Dictionary<long, List<Node>>();
         var loads = new Dictionary<long, List<Node>>();
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
-                if (n.Op == Opc.VarSt && n.I >= np) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
-                else if (n.Op == Opc.VarLd && n.I >= np) { if (!loads.TryGetValue(n.I, out var l)) loads[n.I] = l = []; l.Add(n); }
+                if (n.Op == Opc.VarSt && n.I >= np && Candidate(n.I)) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
+                else if (n.Op == Opc.VarLd && n.I >= np && Candidate(n.I)) { if (!loads.TryGetValue(n.I, out var l)) loads[n.I] = l = []; l.Add(n); }
         Dominance? idom = null;
         var repl = new Dictionary<Node, Node>();
         bool any = false;
@@ -723,7 +742,7 @@ public static class Graph
         foreach (var b in src.Blocks)
         {
             var nb = blocks[b];
-            foreach (var x in b.Phis.Concat(b.Code))
+            foreach (var x in b.PhisThenCode())
             {
                 var c = new Node
                 {
@@ -751,21 +770,37 @@ public static class Graph
         // propagation over the callers, linear, each time: a fact may also go away when a body changes)
         var fns = Scans(m);
         var may = new HashSet<LowFunction>();
-        var callers = new Dictionary<LowFunction, List<LowFunction>>(fns.Count);
-        var work = new Stack<LowFunction>();
-        void Edge(LowFunction callee, LowFunction caller) { if (!callers.TryGetValue(callee, out var l)) callers[callee] = l = []; l.Add(caller); }
+        // (the callers of each function as one array of caller indices by callee, each callee's in the order the calls were met: counted,
+        // then placed, no list per callee)
+        var index = new Dictionary<LowFunction, int>(fns.Count);
+        for (int i = 0; i < fns.Count; i++) index.TryAdd(fns[i], i);
+        int Ix(LowFunction g) => index.TryGetValue(g, out int x) ? x : -1;
+        var start = new int[fns.Count + 1];
+        for (int i = 0; i < fns.Count; i++)
+        {
+            var f = fns[i];
+            if (f.Dead) continue;
+            foreach (var g in f.CallScan!.Calls) if (Ix(g) is int x and >= 0) start[x + 1]++;
+            if (f.ForwardTo != null && Ix(f.ForwardTo) is int y and >= 0) start[y + 1]++;
+        }
+        for (int i = 0; i < fns.Count; i++) start[i + 1] += start[i];
+        var callers = new int[start[fns.Count]];
+        var fill = new int[fns.Count];
+        var work = new Stack<int>();
         for (int i = 0; i < fns.Count; i++)
         {
             var f = fns[i];
             if (f.Dead) continue;
             var s = f.CallScan!;
-            foreach (var g in s.Calls) Edge(g, f);
-            if (f.ForwardTo != null) Edge(f.ForwardTo, f);
-            if (s.Throws && may.Add(f)) work.Push(f);
+            foreach (var g in s.Calls) if (Ix(g) is int x and >= 0) callers[start[x] + fill[x]++] = i;
+            if (f.ForwardTo != null && Ix(f.ForwardTo) is int y and >= 0) callers[start[y] + fill[y]++] = i;
+            if (s.Throws && may.Add(f)) work.Push(Ix(f));
         }
         while (work.Count > 0)
-            if (callers.TryGetValue(work.Pop(), out var cs))
-                foreach (var c in cs) if (may.Add(c)) work.Push(c);
+        {
+            int x = work.Pop();
+            for (int k = start[x]; k < start[x + 1]; k++) { var c = fns[callers[k]]; if (may.Add(c)) work.Push(Ix(c)); }
+        }
         return may;
     }
 

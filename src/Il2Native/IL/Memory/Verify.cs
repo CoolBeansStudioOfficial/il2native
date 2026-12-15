@@ -76,7 +76,7 @@ public static class Verify
         {
             Checked++;
             foreach (var b in _body.Blocks)
-                foreach (var n in b.Phis.Concat(b.Code))
+                foreach (var n in b.PhisThenCode())
                 {
                     _byId[n.Id] = n;
                     if (Owned(n)) { _index[n] = _owned.Count; _owned.Add(n); }

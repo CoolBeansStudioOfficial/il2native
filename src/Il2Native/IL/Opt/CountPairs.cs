@@ -118,12 +118,15 @@ public static class CountPairs
                 }
                 if (set == null) continue;
                 long p = set.I;
-                if (code.Skip(i + 1).Take(k - i - 1).Any(y => IsRelease(y) && !(y.A[0].Op == Opc.VarLd && y.A[0].I == p))) continue;
-                var reads = new List<Node>();
+                bool other = false;
+                for (int q = i + 1; q < k && !other; q++) { var y = code[q]; other = IsRelease(y) && !(y.A[0].Op == Opc.VarLd && y.A[0].I == p); }
+                if (other) continue;
+                // (the reads of n after the store: only whether each is the release's own operand is asked)
+                Node? read1 = null; bool manyReads = false;
                 for (int q = k + 1; q < code.Count; q++)
                 {
                     var y = code[q];
-                    if (y.Op == Opc.VarLd) { if (y.I == n) reads.Add(y); continue; }
+                    if (y.Op == Opc.VarLd) { if (y.I == n) { if (read1 == null) read1 = y; else if (read1 != y) manyReads = true; } continue; }
                     if (y.Op == Opc.VarSt) { if (y.I == n || y.I == p) break; continue; }
                     if (IsRelease(y))
                     {
@@ -133,7 +136,7 @@ public static class CountPairs
                             // (n written right after: its old value's count is p's now)
                             int w = q + 1;
                             while (w < code.Count && code[w].Op == Opc.Const) w++;
-                            if (w < code.Count && code[w] is { Op: Opc.VarSt } st && st.I == n && reads.All(x => x == a) && !gone.Contains(y))
+                            if (w < code.Count && code[w] is { Op: Opc.VarSt } st && st.I == n && !manyReads && (read1 == null || read1 == a) && !gone.Contains(y))
                             {
                                 repl[r] = r.A[0]; gone.Add(r); gone.Add(y);
                             }
@@ -162,21 +165,24 @@ public static class CountPairs
     {
         int nv = body.Vars.Count, np = body.Args.Length;
         if (nv == 0) return false;
-        // may-be-non-zero variables at each block's start (null: not reached); the parameters hold their arguments
-        var inS = new Dictionary<Block, bool[]>();
-        var start = new bool[nv];
-        for (int p = 0; p < np && p < nv; p++) start[p] = true;
+        // may-be-non-zero variables at each block's start (none: not reached), a bit per variable; the parameters hold their arguments
+        int words = (nv + 63) >> 6;
+        var inS = new Dictionary<Block, ulong[]>();
+        var start = new ulong[words];
+        for (int p = 0; p < np && p < nv; p++) start[p >> 6] |= 1UL << p;
         inS[body.Blocks[0]] = start;
         var work = new Stack<Block>();
         work.Push(body.Blocks[0]);
         var queued = new HashSet<Block> { body.Blocks[0] };
         bool Merge(Block s, bool[] v)
         {
-            if (!inS.TryGetValue(s, out var t)) { inS[s] = v.AsSpan(0, nv).ToArray(); return true; }
-            bool ch = false;
-            for (int k = 0; k < nv; k++) if (v[k] && !t[k]) { t[k] = true; ch = true; }
+            bool made = !inS.TryGetValue(s, out var t);
+            if (made) inS[s] = t = new ulong[words];
+            bool ch = made;
+            for (int k = 0; k < nv; k++) if (v[k] && (t![k >> 6] & (1UL << k)) == 0) { t[k >> 6] |= 1UL << k; ch = true; }
             return ch;
         }
+        void Load(ulong[] from, bool[] into) { for (int k = 0; k < nv; k++) into[k] = (from[k >> 6] & (1UL << k)) != 0; }
         // (the walk's state and its every-state: the thread's scratch, copied into at each visit)
         var st = Scratch(ref t_st, nv); var ever = Scratch(ref t_ever, nv);
         var zero = t_zero ??= [];
@@ -184,7 +190,7 @@ public static class CountPairs
         {
             var b = work.Pop();
             queued.Remove(b);
-            Array.Copy(inS[b], st, nv);
+            Load(inS[b], st);
             // (a handler is entered from anywhere in its try: every state the block has on the way)
             Array.Copy(st, ever, nv);
             Walk(b, st, ever, null, zero);
@@ -196,7 +202,7 @@ public static class CountPairs
         foreach (var b in body.Blocks)
         {
             if (!inS.TryGetValue(b, out var s0)) continue;
-            Array.Copy(s0, st, nv);
+            Load(s0, st);
             Walk(b, st, null, gone, zero);
         }
         if (gone.Count == 0) return false;

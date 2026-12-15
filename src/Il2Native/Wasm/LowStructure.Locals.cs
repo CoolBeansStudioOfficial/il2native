@@ -59,20 +59,30 @@ internal sealed partial class LowStructure
         // (each slot's neighbours, read as a set only (Greedy): the sets from the thread's pool, cleared and given back after)
         var inter = new HashSet<int>?[ns];
         var pool = t_interPool ??= new Stack<HashSet<int>>();
+        int words = (ns + 63) >> 6;
+        // (a function of modest size: the neighbours as a bit row per slot, in the thread's array, cleared; Greedy reads only which
+        // they are)
+        ulong[]? rows = null;
+        if ((long)ns * words <= 1 << 16)
+        {
+            rows = t_interRows is { } tr && tr.Length >= ns * words ? tr : t_interRows = new ulong[Math.Max(ns * words, 1024)];
+            Array.Clear(rows, 0, ns * words);
+        }
         void Edge(int a, int c)
         {
             if (a == c) return;
+            if (rows != null) { rows[a * words + (c >> 6)] |= 1UL << (c & 63); rows[c * words + (a >> 6)] |= 1UL << (a & 63); return; }
             (inter[a] ??= pool.Count > 0 ? pool.Pop() : []).Add(c);
             (inter[c] ??= pool.Count > 0 ? pool.Pop() : []).Add(a);
         }
-        int words = (ns + 63) >> 6;
         if ((long)B.Blocks.Count * words <= 1 << 18) DenseInterference(ns, words, events, handlerOf, Edge);
         else SparseInterference(events, handlerOf, Edge);
-        Greedy(ns, inter);
+        Greedy(ns, inter, rows, words);
         foreach (var set in inter)
             if (set != null && pool.Count < 4096 && set.EnsureCapacity(0) <= 1024) { set.Clear(); pool.Push(set); }
     }
     [ThreadStatic] static Stack<HashSet<int>>? t_interPool;
+    [ThreadStatic] static ulong[]? t_interRows;
 
     /// <summary>The liveness and interference of the slots, over sets per block.</summary>
     void SparseInterference(Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge)
@@ -215,7 +225,7 @@ internal sealed partial class LowStructure
     }
 
     /// <summary>The slots' locals from their interference and copies.</summary>
-    void Greedy(int ns, HashSet<int>?[] inter)
+    void Greedy(int ns, HashSet<int>?[] inter, ulong[]? rows, int words)
     {
 
         // copies: a slot takes the local of one it is copied from or to, when it can
@@ -246,7 +256,16 @@ internal sealed partial class LowStructure
         for (int x = 0; x < ns; x++)
         {
             taken.Clear();
-            if (inter[x] != null) foreach (var y in inter[x]!) if (local[y] >= 0) taken.Add(local[y]);
+            if (rows != null)
+            {
+                for (int k = 0; k < words; k++)
+                    for (ulong bits = rows[x * words + k]; bits != 0; bits &= bits - 1)
+                    {
+                        int y = k * 64 + System.Numerics.BitOperations.TrailingZeroCount(bits);
+                        if (local[y] >= 0) taken.Add(local[y]);
+                    }
+            }
+            else if (inter[x] != null) foreach (var y in inter[x]!) if (local[y] >= 0) taken.Add(local[y]);
             int pick = -1;
             if (affinity.TryGetValue(x, out var aff))
                 foreach (var y in aff)

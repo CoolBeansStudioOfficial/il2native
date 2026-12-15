@@ -44,6 +44,7 @@ static class IfConversion
     public static void Run(FBody body)
     {
         var st = new State();
+        st.Users.EnsureCapacity(body.ValueCount);
         foreach (var b in body.Blocks)
         {
             foreach (var n in b.Phis) st.Use(n);

@@ -18,7 +18,7 @@ public static class Ownership
 {
     public sealed class Info
     {
-        public readonly Dictionary<FBlock, HashSet<FNode>> LiveIn = new(), LiveOut = new();
+        public readonly LiveMap LiveIn = new(), LiveOut = new();
         /// <summary>Phi operands (phi, index) whose count moves into the phi; the others are counted again.</summary>
         public readonly HashSet<(FNode, int)> PhiMoves = [];
         /// <summary>All reference values of the body (each one's local is released when an exception leaves).</summary>
@@ -229,8 +229,9 @@ public static class Ownership
     {
         foreach (var p in body.Blocks.ToList())
         {
-            if (p.Succs.Distinct().Count() < 2) continue;
-            foreach (var s in p.Succs.Distinct().ToList())
+            // (one successor, or none: nothing to split; a block's successors once each, in their first place)
+            if (p.Succs.Count == 0 || OneSuccessor(p)) continue;
+            foreach (var s in DistinctSuccs(p))
             {
                 if (s.Phis.Count == 0) continue;
                 var e = body.NewBlock(body.Blocks.Count, s.ILStart, s.Region.Contains(p.Region) ? s.Region : p.Region);
@@ -243,6 +244,15 @@ public static class Ownership
                 body.Edited();
             }
         }
+    }
+
+    /// <summary>b.Succs.Distinct().ToList(), written out (a block has few successors).</summary>
+    internal static List<FBlock> DistinctSuccs(FBlock b)
+    {
+        var s = b.Succs;
+        var r = new List<FBlock>(s.Count);
+        for (int i = 0; i < s.Count; i++) if (!r.Contains(s[i])) r.Add(s[i]);
+        return r;
     }
 
     /// <summary>b.Succs.Distinct().Count() == 1: one successor, perhaps on several edges.</summary>
@@ -293,7 +303,7 @@ public static class Ownership
     internal static void Liveness(FBody body, Info info)
     {
         var ends = FinallyEnds(body);
-        var exc = body.Blocks.ToDictionary(b => b, b => ExceptionSuccs(b).ToList());
+        var exc = body.Blocks.ToDictionary(b => b, b => ExceptionSuccs(b));   // (a new list each: no copy of it)
         var none = System.Array.Empty<FNode>();
         var one = new Dictionary<FNode, IReadOnlyList<FNode>>();
         LiveSets.Solve(body, ends, exc, a => IsRef(a) ? (one.TryGetValue(a, out var l) ? l : one[a] = [a]) : info.Bases.TryGetValue(a, out var bs) ? bs : none, null, info.LiveIn, info.LiveOut);
@@ -303,13 +313,13 @@ public static class Ownership
 
     static void Insert(FBody body, FBlock b, Info info)
     {
-        var live = new HashSet<FNode>(info.LiveOut[b]);
+        var live = info.LiveOut[b].ToHashSet();
         // the phi copies at the block's end (one successor, SplitEdges): a count moves unless the value lives on
         if (OneSuccessor(b) && b.Succs[0].Phis.Count > 0)
         {
             var s = b.Succs[0];
             int pi = s.Preds.IndexOf(b);
-            var liveOn = new HashSet<FNode>(info.LiveIn[s]);
+            var liveOn = info.LiveIn[s].ToHashSet();
             foreach (var phi in s.Phis)
             {
                 var v = phi.A[pi];
@@ -390,9 +400,9 @@ public static class Ownership
                     foreach (var tb in BlocksWithin(r.Try).Concat(!r.Filter.IsNull && r.Filter != r ? BlocksWithin(r.Filter) : []))
                     {
                         foreach (var v in info.LiveIn[tb]) dead.Add(v);
-                        foreach (var n in tb.Phis.Concat(tb.Code)) if (IsRef(n)) dead.Add(n);
+                        foreach (var n in tb.PhisThenCode()) if (IsRef(n)) dead.Add(n);
                     }
-        dead.ExceptWith(info.LiveIn[b]);
+        foreach (var v in info.LiveIn[b]) dead.Remove(v);
         foreach (var phi in b.Phis) dead.Remove(phi);
         // (a phi nothing uses: its count, moved or copied in, goes at once, or it is lost on every pass)
         foreach (var phi in b.Phis) if (IsRef(phi) && !live.Contains(phi)) dead.Add(phi);

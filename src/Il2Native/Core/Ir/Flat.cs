@@ -692,6 +692,8 @@ public readonly struct FBlock : IFHandle<FBlock>, IEquatable<FBlock>
     public FList<FNode> Code => new(Body, R.Code, false);
     public FList<FBlock> Succs => new(Body, R.Succs, true);
     public FList<FBlock> Preds => new(Body, R.Preds, true);
+    /// <summary>The phis, then the code: Phis.Concat(Code) as a value (no box of either list, no iterator object).</summary>
+    public FBlockNodes PhisThenCode() => new(this);
     /// <summary>The last node of the code when it is a terminator (default: none).</summary>
     public FNode Term { get { var c = Code; return c.Count > 0 && c[^1].IsTerminator ? c[^1] : default; } }
     /// <summary>Term as Node.Term gives it: null when the code ends in no terminator.</summary>
@@ -936,6 +938,33 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
     }
 }
 
+/// <summary>A block's phis, then its code (FBlock.PhisThenCode): each list's enumerator taken when the walk reaches it, as Concat's.</summary>
+public readonly struct FBlockNodes
+{
+    readonly FBlock _b;
+    internal FBlockNodes(FBlock b) => _b = b;
+    public Enumerator GetEnumerator() => new(_b);
+
+    public struct Enumerator
+    {
+        readonly FBlock _b;
+        FList<FNode>.Enumerator _inner;
+        int _phase; // (0: not started; 1: the phis; 2: the code)
+        internal Enumerator(FBlock b) { _b = b; _inner = default; _phase = 0; }
+        public FNode Current => _inner.Current;
+        public bool MoveNext()
+        {
+            if (_phase == 0) { _inner = _b.Phis.GetEnumerator(); _phase = 1; }
+            if (_phase == 1)
+            {
+                if (_inner.MoveNext()) return true;
+                _inner = _b.Code.GetEnumerator(); _phase = 2;
+            }
+            return _inner.MoveNext();
+        }
+    }
+}
+
 /// <summary>FBody.Nodes as a value: the nested foreach of NodesIterator written out as a struct enumerator (the same lists' enumerators,
 /// taken at the same points: each reads its list as it is at each step).</summary>
 public readonly struct FNodeWalk : IEnumerable<FNode>
@@ -1089,6 +1118,9 @@ public static class FNodeSeq
 {
     public static FNode? FirstOrNull(this IEnumerable<FNode> xs, Func<FNode, bool> f) { foreach (var x in xs) if (f(x)) return x; return null; }
     public static FNode? FirstOrNull(this IEnumerable<FNode> xs) { foreach (var x in xs) return x; return null; }
+    // (the same over a block's list, walked by its own enumerator: no box)
+    public static FNode? FirstOrNull(this FList<FNode> xs, Func<FNode, bool> f) { foreach (var x in xs) if (f(x)) return x; return null; }
+    public static FNode? LastOrNull(this FList<FNode> xs, Func<FNode, bool> f) { FNode? r = null; foreach (var x in xs) if (f(x)) r = x; return r; }
     public static FNode? LastOrNull(this IEnumerable<FNode> xs, Func<FNode, bool> f) { FNode? r = null; foreach (var x in xs) if (f(x)) r = x; return r; }
     public static FNode? ElementAtOrNull(this FList<FNode> xs, int i) => i >= 0 && i < xs.Count ? xs[i] : null;
     /// <summary>GetValueOrDefault of a table of nodes, null for none (the default handle is no null).</summary>

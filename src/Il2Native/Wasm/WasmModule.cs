@@ -426,6 +426,8 @@ internal sealed class WasmModule
         // (each body encoded alone, on every core, into its own buffer: the indices and types are given above; the buffers
         // are then written in index order, with each body's lines and inlined calls moved to its place)
         int TypeIndex(FuncType t) => typeIdx.TryGetValue(t, out var i) ? i : throw new InvalidOperationException("internal: type not in the type section");
+        // (one delegate for every instruction: a method group passed in the loop was a new delegate per instruction)
+        Func<FuncType, int> typeOf = TypeIndex;
         var encoded = new byte[defined.Count][];
         var encLines = new List<(int off, int pos)>[defined.Count];
         var encInlines = new List<(int off, int scope)>?[defined.Count];
@@ -444,7 +446,7 @@ internal sealed class WasmModule
             {
                 if (ins.Pos >= 0 && ins.Pos != lastPos) { bodyLines.Add((body.Length, ins.Pos)); lastPos = ins.Pos; }
                 if (ins.Inl != 0 && ins.Op is Op.Call or Op.CallIndirect or Op.Throw or Op.ThrowRef) (bodyInlines ??= []).Add((body.Length, ins.Inl));
-                try { EncodeInstr(body, ins, TypeIndex); } catch (Exception ex) when (ex.Message.StartsWith("internal: type")) { throw new Exception(ex.Message + " (in " + f.Name + WhyLive(f) + ")"); }
+                try { EncodeInstr(body, ins, typeOf); } catch (Exception ex) when (ex.Message.StartsWith("internal: type")) { throw new Exception(ex.Message + " (in " + f.Name + WhyLive(f) + ")"); }
             }
             body.Byte(0x0B);
             encoded[k] = body.ToArray(); encLines[k] = bodyLines; encInlines[k] = bodyInlines;

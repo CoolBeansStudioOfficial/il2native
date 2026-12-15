@@ -288,9 +288,9 @@ public static class Moves
 
     static Dictionary<FNode, int> Uses(FBody body)
     {
-        var u = new Dictionary<FNode, int>();
+        var u = new Dictionary<FNode, int>(body.ValueCount);
         foreach (var b in body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
                 foreach (var a in n.A) u[a] = u.GetValueOrDefault(a) + 1;
         return u;
     }

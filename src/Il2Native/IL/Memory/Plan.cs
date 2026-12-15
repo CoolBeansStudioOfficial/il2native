@@ -776,7 +776,7 @@ public static class Plan
         readonly Dictionary<FNode, BorrowPath> _path = new();
         readonly Dictionary<int, FNode> _byId = new();
         readonly Dictionary<FNode, List<FNode>> _bases = new();
-        readonly Dictionary<FBlock, HashSet<FNode>> _liveIn = new(), _liveOut = new();
+        readonly LiveMap _liveIn = new(), _liveOut = new();
         readonly HashSet<(FNode, int)> _phiMoves = [];
         readonly Dictionary<FNode, Variant> _variant = new();
         readonly Dictionary<FNode, ArgConv[]> _args = new();
@@ -802,6 +802,7 @@ public static class Plan
             _keeper = KeeperCalls(_ctx.Method.Context);
             _mayKeep = _keeper != null && MayKeep(_ctx.Solution, _ctx.Method, _ctx.Entry);
             _outKeeps = _keeper != null ? OutKeeps(_ctx.Solution, _ctx.Method) : [];
+            _byId.EnsureCapacity(_body.ValueCount);
             foreach (var b in _body.Blocks) { foreach (var n in b.Phis) _byId[n.Id] = n; foreach (var n in b.Code) _byId[n.Id] = n; }
             Kinds(info, borrows);
             SlotTakes();
@@ -959,7 +960,7 @@ public static class Plan
             {
                 _useCounts = new();
                 foreach (var b in _body.Blocks)
-                    foreach (var n in b.Phis.Concat(b.Code))
+                    foreach (var n in b.PhisThenCode())
                         foreach (var a in n.A) _useCounts[a] = _useCounts.GetValueOrDefault(a) + 1;
             }
             return _useCounts.GetValueOrDefault(v);
@@ -983,7 +984,7 @@ public static class Plan
                     {
                         uses = [];
                         foreach (var c in _body.Blocks)
-                            foreach (var n in c.Phis.Concat(c.Code))
+                            foreach (var n in c.PhisThenCode())
                                 foreach (var x in n.A) uses[x] = uses.TryGetValue(x, out int k) ? k + 1 : 1;
                     }
                     if (!uses.TryGetValue(v, out int count) || count != 1 || !StoreOf(v)) continue;
@@ -1139,7 +1140,7 @@ public static class Plan
             {
                 // (the naive last uses: a superset of the planned ones' order, enough for the mask; a value that turns
                 // out to live on after the call is kept alive instead of handed over)
-                var live = new HashSet<FNode>(info.LiveOut[b]);
+                var live = info.LiveOut[b].ToHashSet();
                 if (Ownership.OneSuccessor(b) && b.Succs[0].Phis.Count > 0)
                 {
                     int pi = b.Succs[0].Preds.IndexOf(b);
@@ -1405,7 +1406,7 @@ public static class Plan
                         // not in it, and a release of it here would release a value never made, BigInteger's span ctor)
                         // (an out parameter's take is not a base of a read before it in its own block: the call's own
                         // operand, the address it is taken with)
-                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = vb.Where(x => (x.Block.IsNull || Reaches(x.Block, b)) && !(x.Block == b && IsOutTake(x) && b.Code.IndexOf(x) > b.Code.IndexOf(n))).OrderBy(x => x.Id).ToList(); }
+                        if (n.Op is Opc.LocA or Opc.VarLd) { if (varBases.TryGetValue((int)n.I, out var vb)) l = VarBasesAt(vb, n, b); }
                         else if (Ownership.Derives(n) && !IsInserted(n))
                             foreach (var a in n.A)
                             {
@@ -1421,6 +1422,25 @@ public static class Plan
                     }
                 }
             }
+        }
+
+        /// <summary>The variable's bases a read of it at n in b has, by id (FindBases): written out, no closure per node of each pass.</summary>
+        List<FNode> VarBasesAt(HashSet<FNode> vb, FNode n, FBlock b)
+        {
+            var r = new List<FNode>();
+            int at = -2;
+            foreach (var x in vb)
+            {
+                if (!(x.Block.IsNull || Reaches(x.Block, b))) continue;
+                if (x.Block == b && IsOutTake(x))
+                {
+                    if (at == -2) at = b.Code.IndexOf(n);
+                    if (b.Code.IndexOf(x) > at) continue;
+                }
+                r.Add(x);
+            }
+            r.Sort(static (x, y) => x.Id.CompareTo(y.Id));
+            return r;
         }
 
         // the blocks from which a block can be reached (control flow, a finally's end to its leave targets, a try's
@@ -1463,9 +1483,10 @@ public static class Plan
         void Liveness()
         {
             var ends = Ownership.FinallyEnds(_body);
-            var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b).ToList());
-            var keepOf = new Dictionary<FNode, List<FNode>>();
-            List<FNode> K(FNode a) => keepOf.TryGetValue(a, out var l) ? l : keepOf[a] = Keep(a).ToList();
+            var exc = _body.Blocks.ToDictionary(b => b, b => Ownership.ExceptionSuccs(b));   // (a new list each: no copy of it)
+            var keepOf = new Dictionary<FNode, List<FNode>>(_body.ValueCount);
+            // (Keep's own list kept as it is: no copy of it)
+            List<FNode> K(FNode a) { if (keepOf.TryGetValue(a, out var l)) return l; var ks = Keep(a); return keepOf[a] = ks as List<FNode> ?? ks.ToList(); }
             LiveSets.Solve(_body, ends, exc, K, Skip, _liveIn, _liveOut);
         }
 
@@ -1534,13 +1555,13 @@ public static class Plan
         {
             sc.Start(b.Code.Count);
             var live = sc.Live;
-            live.AddAll(_liveOut[b]);
+            foreach (var v in _liveOut[b]) live.Add(v);
             if (Ownership.OneSuccessor(b) && b.Succs[0].Phis.Count > 0)
             {
                 var s = b.Succs[0];
                 int pi = s.Preds.IndexOf(b);
                 var liveOn = sc.LiveOn;
-                liveOn.AddAll(_liveIn[s]);
+                foreach (var v in _liveIn[s]) liveOn.Add(v);
                 foreach (var phi in s.Phis)
                 {
                     var v = phi.A[pi];
@@ -1705,10 +1726,10 @@ public static class Plan
                         foreach (var tb in Ownership.BlocksWithin(r.Try).Concat(!r.Filter.IsNull && r.Filter != r ? Ownership.BlocksWithin(r.Filter) : []))
                         {
                             foreach (var v in _liveIn[tb]) dead.Add(v);
-                            foreach (var n in tb.Phis.Concat(tb.Code)) if (Owned(n)) dead.Add(n);
+                            foreach (var n in tb.PhisThenCode()) if (Owned(n)) dead.Add(n);
                         }
                     }
-            dead.ExceptWith(_liveIn[b]);
+            foreach (var v in _liveIn[b]) dead.Remove(v);
             foreach (var phi in b.Phis) dead.Remove(phi);
             // (a phi nothing uses: its count, moved or copied in, goes at once; the naive plan left it, a leak per pass)
             foreach (var phi in b.Phis) if (Owned(phi) && !live.Contains(phi)) dead.Add(phi);
@@ -1850,7 +1871,7 @@ public static class Plan
             var read = new HashSet<int>();
             var stored = new Dictionary<int, bool>();
             foreach (var b in _body.Blocks)
-                foreach (var n in b.Phis.Concat(b.Code))
+                foreach (var n in b.PhisThenCode())
                 {
                     if (n.Op is Opc.VarLd or Opc.LocA) read.Add((int)n.I);
                     else if (n.Op == Opc.VarSt && n.ArgCount > 0)

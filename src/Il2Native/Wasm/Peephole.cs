@@ -5,10 +5,31 @@ namespace Il2Native.Wasm;
 /// middle end's (IL/Opt: ConstBranches, CountConstants).</summary>
 static class Peephole
 {
+    /// <summary>The pool worker's list a pass builds a body into, copied back into the body's own list after: no list made per
+    /// function per pass (the body's list already has the room, the new body is never longer).</summary>
+    static readonly Il2Native.IL.Ir.Work.PerWorker<List<Instr>> s_scratch = new(() => []);
+
+    static List<Instr> Scratch(int n)
+    {
+        var l = s_scratch.Get();
+        l.Clear();
+        l.EnsureCapacity(n);
+        return l;
+    }
+
+    /// <summary>The body's list holds what the pass built (into the scratch), and the scratch lets go of it.</summary>
+    static void Keep(WasmFunction f, List<Instr> into, List<Instr> built)
+    {
+        into.Clear();
+        into.AddRange(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(built));
+        built.Clear();
+        f.Body = into;
+    }
+
     public static void Run(WasmFunction f)
     {
         var src = f.Body;
-        var dst = new List<Instr>(src.Count);
+        var dst = Scratch(src.Count);
         foreach (var ins in src)
         {
             if (dst.Count > 0)
@@ -69,7 +90,7 @@ static class Peephole
             }
         }
         dst.RemoveRange(w, dst.Count - w);
-        f.Body = dst;
+        Keep(f, src, dst);
     }
 
     /// <summary>The last tidying, on the final bodies (WasmModule, before frames are taken): `i32.const 0 ; i32.ne`
@@ -81,7 +102,7 @@ static class Peephole
     public static void FinalTidy(WasmFunction f)
     {
         var b = f.Body;
-        var o = new List<Instr>(b.Count);
+        var o = Scratch(b.Count);
         foreach (var ins in b)
         {
             if (ins.Op is Op.If or Op.BrIf && o.Count >= 2 && o[^1].Op == Op.I32Ne && o[^2].Op == Op.I32Const && o[^2].Imm == 0 && o[^2].Ref == null)
@@ -130,7 +151,7 @@ static class Peephole
         if (o.Count > 0 && o[^1].Op == Op.Return) o.RemoveAt(o.Count - 1);
         // (not `call thrower; unreachable` at a block's end without its unreachable: fewer bytes, but in the engine's
         // baseline tier the code after the block then merges with the throwing arm's state: micro 6% slower)
-        f.Body = o;
+        Keep(f, b, o);
     }
 
     /// <summary>`br 0` as the last instruction of a block or an if (an inlined body's return): the branch goes to where

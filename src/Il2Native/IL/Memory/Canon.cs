@@ -50,7 +50,7 @@ public static class Canon
         to.Bases.Clear(); foreach (var (k, v) in from.Bases) to.Bases[k] = v;
         to.Entry = from.Entry;
         foreach (var b in to.Body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
             {
                 Copy(from.Own, to.Own, n);
                 Copy(from.Counts, to.Counts, n);
