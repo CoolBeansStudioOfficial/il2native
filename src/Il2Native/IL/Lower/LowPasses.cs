@@ -240,6 +240,8 @@ static class LowPasses
         Group(m, live, f =>
         {
             bool any = LoopLoads.Run(f) | StaticLoads.Run(f);
+            // (count pairs reads the body's scan: a body changed here lets it go now, not at the group's end)
+            if (any) Graph.Touch(f);
             if (!any && clean[at[f]] is var c && c.Body != null && c.Body == f.Body && c.Edits == f.Edits)
                 return Unchanged(m, f, "count pairs again", () => CountPairs.Run(f, threads));
             return CountPairs.Run(f, threads) | any;

@@ -52,9 +52,16 @@ public static class Fresh
         // (the summaries are final: each body is rewritten from them alone, on every core)
         var bodies = m.Functions.Where(f => f.Body != null && f.ForwardTo == null && !f.Dead).ToList();
         var did = new bool[bodies.Count];
-        BodyKey.Each(bodies.Count, i => did[i] = Rewrite(bodies[i].Body!, alloc, WritesOf));
+        // (a body whose scan names no allocation has nothing to rewrite: the scan kept, or made and kept for the steps after)
+        BodyKey.Each(bodies.Count, i => did[i] = Allocates(Graph.ScanOf(bodies[i]), alloc) && Rewrite(bodies[i].Body!, alloc, WritesOf));
         for (int i = 0; i < bodies.Count; i++) if (did[i]) changed.Add(bodies[i]);
         return changed;
+    }
+
+    static bool Allocates(LowCallScan s, LowFunction alloc)
+    {
+        foreach (var g in s.Calls) if (g == alloc || g.IsObjectAlloc) return true;
+        return false;
     }
 
     static int Width(LOp op) => LOps.AccessSize(op);
@@ -87,10 +94,12 @@ public static class Fresh
         var l = new Local();
         // the first parameter's values: its argument, the reads of its variable (stored only from the argument), what
         // the null check hands on
+        // (one walk for both: a store of another value bails whatever was read; the reads are only kept)
         var p = new HashSet<Node> { body.Args[0] };
         foreach (var n in body.Nodes())
             if (n.Op == Opc.VarSt && n.I == 0 && n.A[0] != body.Args[0]) { l.Bail = true; return l; }
-        foreach (var n in body.Nodes()) if (n.Op == Opc.VarLd && n.I == 0) p.Add(n);
+            else if (n.Op == Opc.VarLd && n.I == 0) p.Add(n);
+        bool checks = false;
         foreach (var b in body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
                 for (int i = 0; i < n.A.Length; i++)
@@ -100,11 +109,12 @@ public static class Fresh
                     if (n.Op == Opc.Lo && LOps.IsLoad(n.L) && i == 0) continue;
                     if (n.Op == Opc.Lo && LOps.IsStore(n.L) && i == 0) { for (int k = 0; k < Width(n.L); k++) l.W.Add((int)n.I + k); continue; }
                     if (n is { Op: Opc.Lo, L: LOp.I32Eqz }) continue;
-                    if (IsNonNull(n)) { p.Add(n); continue; }
+                    if (IsNonNull(n)) { p.Add(n); checks = true; continue; }
                     if (n.Op == Opc.Call && n.X is LowFunction g && i == 0) { l.Calls.Add(g); continue; }
                     l.Bail = true; return l;
                 }
-        // (a check's value found after its uses were looked at: they are looked at again)
+        // (a check's value found after its uses were looked at: they are looked at again; none found, nothing to look at)
+        if (!checks) return l;
         foreach (var b in body.Blocks)
             foreach (var n in b.Phis.Concat(b.Code))
                 for (int i = 0; i < n.A.Length; i++)
@@ -119,7 +129,8 @@ public static class Fresh
 
     static bool Rewrite(Body body, LowFunction alloc, Func<LowFunction, HashSet<int>?> writesOf)
     {
-        var uses = Graph.Uses(body);
+        // (the uses counted once an allocation is found: most bodies make none)
+        Graph.UseCounts? uses0 = null;
         var drop = new HashSet<Node>();
         var replace = new Dictionary<Node, Node>();
         foreach (var b in body.Blocks)
@@ -129,6 +140,7 @@ public static class Fresh
             {
                 var x = code[i];
                 if (x.Op != Opc.Call || x.X != alloc && x.X is not LowFunction { IsObjectAlloc: true }) continue;
+                var uses = uses0 ??= Graph.Uses(body);
                 // the values that are the object, the variables that hold it, and its bytes that may have been written
                 var obj = new HashSet<Node> { x };
                 var vars = new HashSet<long>();

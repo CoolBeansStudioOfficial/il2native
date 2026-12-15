@@ -24,15 +24,28 @@ public static class CountPairs
     static bool IsRetain(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.retain" or "rt.retain_plain" || g.Name.StartsWith("count Retain ", StringComparison.Ordinal)) && n.A.Length == 1 && n.Kind == VK.I32;
     static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && (g.Name is "rt.release" or "rt.release_plain" || g.Name.StartsWith("count Release ", StringComparison.Ordinal)) && n.A.Length == 1;
 
-    /// <summary>Returns whether the function changed.</summary>
+    static bool Counts(LowCallScan s)
+    {
+        foreach (var g in s.Calls)
+            if (g.Name is "rt.retain" or "rt.retain_plain" or "rt.release" or "rt.release_plain"
+                || g.Name.StartsWith("count Retain ", StringComparison.Ordinal) || g.Name.StartsWith("count Release ", StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    /// <summary>Returns whether the function changed. (In a group, a pass before it that changed the body has let the scan go: Graph.Touch.)</summary>
     public static bool Run(LowFunction f, bool threads)
     {
         if (f.Body == null || f.ForwardTo != null) return false;
         var body = f.Body;
-        bool any = Pairs(body);
-        any |= Transfers(body);
-        any |= ZeroReleases(body);
-        if (!threads) any |= Borrows(body);
+        // (a body that calls no count function has no pair, transfer, zero release or borrow: its scan says so, kept or made and kept)
+        bool any = false;
+        if (Counts(Graph.ScanOf(f)))
+        {
+            any = Pairs(body);
+            any |= Transfers(body);
+            any |= ZeroReleases(body);
+            if (!threads) any |= Borrows(body);
+        }
         // (the reads the releases that went leave are taken out first: a handler is empty only without them)
         if (any) Graph.RemoveDead(body);
         if (EmptyCleanups(body)) any = true;
