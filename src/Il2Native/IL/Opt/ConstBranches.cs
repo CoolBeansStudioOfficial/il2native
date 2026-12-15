@@ -15,10 +15,13 @@ namespace Il2Native.IL.Opt;
 public static class ConstBranches
 {
     /// <summary>Returns whether the body changed.</summary>
-    public static bool Run(Body body)
+    public static bool Run(Body body) => Run(body, out _);
+
+    /// <summary>copies: whether the body as it came had a memory copy or fill (SmallBlocks' start; this pass makes none).</summary>
+    public static bool Run(Body body, out bool copies)
     {
         // (a body with nothing any of the three could take, seen in one walk, is left as it is: the first round would change nothing)
-        if (!Foldable(body)) return false;
+        if (!Foldable(body, out copies)) return false;
         bool any = false;
         for (int round = 0; round < 4; round++)
         {
@@ -37,8 +40,9 @@ public static class ConstBranches
     /// not a parameter, a select on a constant or an operation on constants, a branch or switch on a constant.</summary>
     /// <summary>(ConstLocals' start: a variable that is read, and stored only constants, one at least.)</summary>
     [ThreadStatic] static byte[]? t_vars;
-    static bool Foldable(Body body)
+    static bool Foldable(Body body, out bool copies)
     {
+        copies = false;
         int np = body.Args.Length, nv = body.Vars.Count;
         if (t_vars == null || t_vars.Length < nv) t_vars = new byte[Math.Max(nv, 256)];
         var v = t_vars;
@@ -53,10 +57,11 @@ public static class ConstBranches
                     case Opc.VarLd when n.I >= np && n.I < nv: v[n.I] |= 4; break;
                     case Opc.VarSt or Opc.VarLd when n.I >= np: found = true; break;
                     case Opc.Select when Plain(n.A[2]): found = true; break;
+                    case Opc.Lo when n.L is LOp.MemoryCopy or LOp.MemoryFill: copies = true; break;
                     case Opc.Lo when n.A.Length > 0 && Array.TrueForAll(n.A, Plain): found = true; break;
                     case Opc.BrIf or Opc.Switch when n.A[0] is { Op: Opc.Const, X: null }: found = true; break;
                 }
-            if (found) break;
+            if (found && copies) break;
         }
         for (int i = np; i < nv; i++) { if (v[i] == 5) found = true; v[i] = 0; }
         return found;

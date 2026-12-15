@@ -146,11 +146,13 @@ static class LowPasses
         Group(m, live, f =>
         {
             // (init and null checks read the body's scan: a pass that changed the body lets it go at once, T)
-            bool any = T(f, ConstBranches.Run(f.Body!));
+            bool any = T(f, ConstBranches.Run(f.Body!, out bool copies));
             bool i1 = T(f, InitChecks.Run(f));
             bool n1 = T(f, NullChecks.Run(f));
             bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : T(f, InitChecks.Run(f));
-            bool sb = T(f, SmallBlocks.Run(f.Body!));
+            // (small blocks starts from a memory copy or fill: const branches saw whether the body had one, and none of the passes between
+            // makes one)
+            bool sb = copies ? T(f, SmallBlocks.Run(f.Body!)) : Unchanged(m, f, "small blocks", () => SmallBlocks.Run(f.Body!));
             bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : T(f, NullChecks.Run(f));
             return any | i1 | n1 | i2 | sb | n2;
         });
