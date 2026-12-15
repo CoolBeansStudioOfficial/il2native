@@ -707,10 +707,11 @@ public sealed partial class IlCompiler
         _joining = j;
         try
         {
-            foreach (var (write, compiling, pos, why) in j.Writes)
+            // (read in place: no copy of each entry, as the list's enumerator made)
+            foreach (ref readonly var w in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(j.Writes))
             {
-                j.Compiling = compiling; j.LoweringPos = j.RInt(pos); j.DispatchWhy = why;
-                write();
+                j.Compiling = w.Compiling; j.LoweringPos = j.RInt(w.Pos); j.DispatchWhy = w.Why;
+                w.Write();
             }
         }
         finally { _joining = null; }

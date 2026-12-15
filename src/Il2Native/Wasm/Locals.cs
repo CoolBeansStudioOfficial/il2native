@@ -99,6 +99,8 @@ static partial class Locals
         public int[] SuccAt = [], SuccTo = [];  // normal successors of i: SuccTo[SuccAt[i]..SuccAt[i + 1]] (N = exit)
         public int[] ExcAt = [], ExcTo = [];    // where an exception thrown at i goes, likewise
         public ulong[] In = [], Out = [];   // live sets, Words each: before instruction i (and N: the exit), after instruction i
+        public int[] PredAt = [], PredTo = [], Fill = [], Work = []; // the instructions that go to i (normally or by an exception), and the liveness's work list
+        public bool[] Queued = [];
         public ReadOnlySpan<int> Succ(int i) => SuccTo.AsSpan(SuccAt[i], SuccAt[i + 1] - SuccAt[i]);
         public ReadOnlySpan<int> Exc(int i) => ExcTo.AsSpan(ExcAt[i], ExcAt[i + 1] - ExcAt[i]);
         public Span<ulong> LiveIn(int i) => In.AsSpan(i * Words, Words);
@@ -193,25 +195,48 @@ static partial class Locals
         Fit(ref fl.In, (n + 1) * w); Fit(ref fl.Out, n * w);
         // (every instruction's live-out is written before it is read; the live-ins start empty)
         Array.Clear(fl.In, 0, (n + 1) * w);
-        bool changed = true;
         Span<ulong> tmp = w <= 64 ? stackalloc ulong[w] : new ulong[w];
-        while (changed)
+        // (the instructions to look at again: all at first, the last on top; then the predecessors of one whose live-in changed, the
+        // least fixed point as the sweeps over every instruction found it, without sweeping the code its change did not reach: a large
+        // function's sweeps were most of its time in this pass)
+        Fit(ref fl.PredAt, n + 1);
+        Array.Clear(fl.PredAt, 0, n + 1);
+        for (int i = 0; i < n; i++)
         {
-            changed = false;
-            for (int i = n - 1; i >= 0; i--)
-            {
-                tmp.Clear();
-                foreach (var s in fl.Succ(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
-                foreach (var s in fl.Exc(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
-                tmp.CopyTo(fl.LiveOut(i));
-                var ins = b[i];
-                if (ins.Op is Op.LocalSet or Op.LocalTee) Clear(tmp, (int)ins.Imm);
-                if (ins.Op == Op.LocalGet) Set(tmp, (int)ins.Imm);
-                // (an exception leaves before the instruction's own store: what the catch reads is live before it too)
-                foreach (var s in fl.Exc(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
-                var into = fl.LiveIn(i);
-                if (!tmp.SequenceEqual(into)) { tmp.CopyTo(into); changed = true; }
-            }
+            foreach (var s in fl.Succ(i)) if (s < n) fl.PredAt[s + 1]++;
+            foreach (var s in fl.Exc(i)) if (s < n) fl.PredAt[s + 1]++;
+        }
+        for (int i = 0; i < n; i++) fl.PredAt[i + 1] += fl.PredAt[i];
+        Fit(ref fl.PredTo, fl.PredAt[n]);
+        Fit(ref fl.Fill, n);
+        Array.Copy(fl.PredAt, fl.Fill, n);
+        for (int i = 0; i < n; i++)
+        {
+            foreach (var s in fl.Succ(i)) if (s < n) fl.PredTo[fl.Fill[s]++] = i;
+            foreach (var s in fl.Exc(i)) if (s < n) fl.PredTo[fl.Fill[s]++] = i;
+        }
+        Fit(ref fl.Work, n);
+        var queued = fl.Queued.Length >= n ? fl.Queued : fl.Queued = new bool[Math.Max(n, fl.Queued.Length * 2)];
+        int top = 0;
+        for (int i = 0; i < n; i++) { fl.Work[top++] = i; queued[i] = true; }
+        while (top > 0)
+        {
+            int i = fl.Work[--top];
+            queued[i] = false;
+            tmp.Clear();
+            foreach (var s in fl.Succ(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
+            foreach (var s in fl.Exc(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
+            tmp.CopyTo(fl.LiveOut(i));
+            var ins = b[i];
+            if (ins.Op is Op.LocalSet or Op.LocalTee) Clear(tmp, (int)ins.Imm);
+            if (ins.Op == Op.LocalGet) Set(tmp, (int)ins.Imm);
+            // (an exception leaves before the instruction's own store: what the catch reads is live before it too)
+            foreach (var s in fl.Exc(i)) Or(tmp, fl.LiveIn(Math.Min(s, n)));
+            var into = fl.LiveIn(i);
+            if (tmp.SequenceEqual(into)) continue;
+            tmp.CopyTo(into);
+            for (int k = fl.PredAt[i], e = fl.PredAt[i + 1]; k < e; k++)
+                if (fl.PredTo[k] is int p && !queued[p]) { queued[p] = true; fl.Work[top++] = p; }
         }
         return fl;
     }

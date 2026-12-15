@@ -290,13 +290,14 @@ internal sealed partial class LowStructure
     {
 
         // copies: a slot takes the local of one it is copied from or to, when it can
-        var affinity = new Dictionary<int, List<int>>();
+        // (by slot: an array, not a table)
+        var affinity = new List<int>?[ns];
         void Affine(int a, int c)
         {
             if (a < 0 || c < 0 || a == c) return;
-            if (!affinity.TryGetValue(a, out var la)) affinity[a] = la = [];
+            var la = affinity[a] ??= [];
             la.Add(c);
-            if (!affinity.TryGetValue(c, out var lc)) affinity[c] = lc = [];
+            var lc = affinity[c] ??= [];
             lc.Add(a);
         }
         foreach (var b in B.Blocks)
@@ -328,7 +329,7 @@ internal sealed partial class LowStructure
             }
             else if (inter[x] != null) foreach (var y in inter[x]!) if (local[y] >= 0) taken.Add(local[y]);
             int pick = -1;
-            if (affinity.TryGetValue(x, out var aff))
+            if (affinity[x] is { } aff)
                 foreach (var y in aff)
                     if (local[y] >= 0 && !taken.Contains(local[y]) && kindOf[local[y]] == _slotKind[x]) { pick = local[y]; break; }
             if (pick < 0)

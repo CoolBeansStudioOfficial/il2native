@@ -846,6 +846,8 @@ internal sealed partial class LowStructure
         var groups = new List<(Block target, List<(Node phi, Node value)> copies)>();
         var caseGroup = new int[b.Succs.Count];
         var seenOf = new Dictionary<Block, int>();
+        // (the groups of each target, in the groups' order: the first that matches is the first of the list that does)
+        var groupsOf = new Dictionary<Block, List<int>>();
         for (int k = 0; k < b.Succs.Count; k++)
         {
             var s = b.Succs[k];
@@ -853,8 +855,11 @@ internal sealed partial class LowStructure
             int rank = seenOf.GetValueOrDefault(s);
             seenOf[s] = rank + 1;
             var copies = EdgeCopies(s, PredIndex(b, s, rank));
-            int g = groups.FindIndex(e => e.target == s && e.copies.Count == copies.Count && e.copies.Zip(copies).All(z => z.First == z.Second));
-            if (g < 0) { g = groups.Count; groups.Add((s, copies)); }
+            if (!groupsOf.TryGetValue(s, out var of)) groupsOf[s] = of = [];
+            int g = -1;
+            foreach (int c in of)
+                if (groups[c].copies.Count == copies.Count && groups[c].copies.Zip(copies).All(z => z.First == z.Second)) { g = c; break; }
+            if (g < 0) { g = groups.Count; groups.Add((s, copies)); of.Add(g); }
             caseGroup[k] = g;
         }
         var direct = groups.Select(g => g.copies.Count == 0 ? DirectLabel(ctx, x, g.target) : null).ToArray();
