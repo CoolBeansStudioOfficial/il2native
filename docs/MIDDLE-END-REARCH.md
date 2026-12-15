@@ -696,7 +696,8 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
        not measured inside.
    - Timed (at 12b2b526 vs 51c7dd7d, AOT CLI, alternating, medians of 10): f449 wall 8,372 -> 8,139 ms, CPU 47.9 -> 47.3 s, allocated
      11,096 -> 11,238 MB (the packer's step lists and the released step's second walk; the two last commits, 2a06960a the packer's
-     segments keeping their matches only and e6db0727 the recording walks sorting nothing, cut them), peak 2,525 -> 2,577 MB; f179 1,105 ->
+     segments keeping their matches only and e6db0727 the recording walks sorting nothing, halve it: at e6db0727, medians of 10,
+     f449 wall 8,380 -> 8,223 ms, CPU 47,984 -> 47,750 ms, allocated 11,097 -> 11,160 MB, peak 2,595 -> 2,571 MB), peak 2,525 -> 2,577 MB; f179 1,105 ->
      1,056; hello 185 -> 182. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 21,323 -> 21,700, 10,636 -> 10,379, 9,031 -> 8,491, 8,628 ->
      8,464. Phases (medians of 5): released 134 -> 50 ms, signatures 109 -> 53, layout 198 -> 35. GC pause unchanged (1.0 s).
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
