@@ -877,7 +877,66 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      taken in method order. It measured slower: f449 JIT, Shared 329-359 ms against 127-158 serial (ParamProv 120-133 both). Why was
      not measured (the merge of the requests is serial, and a method that fails is done again serially). It was dropped. The components level by level need the
      freeze's parts before the groups step, as R4.15 says; that was not started.
-6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
+   **Built (ME-R4.17): frame slots' recursions in rounds on every core and one quadratic step gone (f449's frame slots 366-392 ->
+   96-166 ms, again 81-98 -> 44-56); the arenas' per-type bodies and dispatchers on every core; 92 modules' bytes changed, the total
+   55,781,639 -> 55,776,096 (-5,543).** Measured with dotnet-trace (sampling, JIT CLI, f449, 16 workers; a speedscope file read by a
+   small script for the inclusive time under a frame on every thread) and IL2NATIVE_TIMES / IL2NATIVE_IL_PHASES (AOT CLI).
+   - Frame slots, first attempt: rounds against the round's start. Each framed member of a recursion ran on the pool, the members
+     running in the round (busy) never read, its new body its own; a member whose frame went in a round could be inlined in the next
+     by a fellow that still had a frame and called it, which ran again. Faster (the step 229-300 ms against 287-392), but +2,417 bytes
+     over 92 modules: a member that ran before the fellow it would inline promoted its other slots first, and its second run inlined
+     the fellow into a body whose copies were already loads and stores of whole words, which then overlapped the copy's cells and kept
+     the slot in memory (CompareInfo.IsPrefix kept its 64-byte frame). Dropped.
+   - Frame slots, as built (FrameSlots.Run): a level's functions in rounds, each round on every core. The units of one run in the
+     first. A framed member of a recursion (one this pass may change; the others it leaves as they are) runs in the first round after
+     every framed fellow it calls has run, so it reads them as they leave the pass, as it did serially when they came before it in
+     the list; where framed fellows call each other round, the first of them in list order runs alone and reads the others as they
+     are (with their frames, none can be inlined), as it did serially when it came first. No member reads one running in its round;
+     the others do not change in it. Each round's inline scopes are made the module's in list order after it. Same output at every
+     worker count: the rounds follow from the list order, the call graph and the framed flags as the pass starts; stress passes.
+   - The bytes (all from the order, none from the rounds' parallelism): a member now inlines a framed fellow that came after it in
+     the list (serially it read that fellow with its frame). f449 -506 bytes, one function fewer (WriteUInt64BigEndian inlined at
+     every site and gone; Exception.ToString -204, GetEnvironmentVariableCore -111); the ArrayPool<T> static constructors trade
+     sizes (+210, -251, +129, -124, +86, -75: which instance keeps the shared body); f179 -135 (3 functions). The 92 modules that
+     changed share some of the CoreLib functions in those recursions (DateTimeFormatInfo.GetFormat -20, MissingMemberException's -4).
+   - The quadratic step. The trace put one worker at 420 ms in one member's Rewrite: In(from, to), the cells a copy covers, walked
+     every cell of the frame per call (SortedDictionary.Values, Where, ToList) inside the loops over the copies. A cell is at most
+     8 bytes, so those reaching into [from, to) start in [from - 7, to): found by offset (the walk kept for a copy wider than four
+     times the cells). The same list in the same order: no byte changed.
+   - The arenas' per-type functions (EmitGroupsLate; the trace: 161 ms, the visit bodies 75 and the five dispatchers 65). The loop
+     makes every function in its order as before; a type's visit and is_slot bodies, which ask for no function to be made (their
+     runtime helpers, Rt.ArenaVisit and ArenaVisitElement, are made before and looked up as they are), are written after the loop on
+     every core, each into its own functions under a seeded hash sequence, and the asks they would have made are made after, in
+     the types' order. Universal, universal-array and rank-generic layouts stay in the loop, and every type when a helper is not made
+     yet or the count notes are on. The five dispatchers (clear, free, visit, finalize, is_slot), each its own function reading the
+     per-type functions, are written on every core. No byte changed. The phase tool cannot see it through the noise (generate late
+     521 -> 493 ms, medians of 5).
+   - Timed on the final tree (86fc2fb6 vs 0e3d87e4, AOT CLI, alternating, medians of 10): f449 wall 7,549 -> 7,306 ms, CPU 47,453 ->
+     48,062 ms, allocated 11,131 -> 11,121 MB, peak 2,530 -> 2,511 MB, GC pause 992 -> 1,005 ms; f179 1,016 -> 993 ms; hello 184 ->
+     182 ms. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 21,132 -> 21,173, 9,824 -> 9,372, 7,880 -> 7,680, 7,650 -> 7,403 ms. Phases
+     (medians of 5): low passes 1,599 -> 1,511 ms, total 7,573 -> 7,283. The steps (IL2NATIVE_TIMES, f449 16 workers): frame slots
+     287-392 -> 96-166 ms, frame slots again 81-98 -> 44-56 ms.
+   - Run time (tools/bench's nine programs, bench-ab built by each tree, two alternations of 5 rounds, best ms): base / mine within
+     0.5% each way (dictionary 6.50-6.54 / 6.52-6.53, list_sort 30.20 / 30.27-30.50, linq 24.76-25.08 / 24.41-25.05, tree 12.55-12.56
+     / 12.56-12.72, nbody 1.81-1.84 / 1.81-1.84); the bench module is 319,504 bytes on both sides: its code has no recursion whose
+     inlining the order changed, so this shows no regression, not a gain. The changed functions are CoreLib's (exception text, dates
+     and time zones, the array pools' static constructors), most of them smaller.
+   - Gates on the final tree: closed 154 of 155 (f1001 only), also under IL2NATIVE_VALIDATE (its bytes the same); workers PASS;
+     plugins 33/33 shipped and checked; AOT publish 0 warnings; stress 1 distinct on every program; suite: f1001, f670, fil06 (known)
+     and t631 shipped (passed alone 3 times). bytes-r417 saved.
+   - Not done, with what the trace shows (JIT CLI, compile thread, inclusive; Array.Copy under List growth is mostly the GC's pauses
+     landing on the allocating frame, not copying):
+     - The destroy switch (112 ms): SameCases emits every case into rt.destroy's own builder to compare it (51 ms) and the first of each
+       class again; the cases' bodies make functions on first ask (rt.release_struct, the ranges, the held-field releases), so the
+       trials cannot leave the one builder before those asks are known. The pattern above (a case that asks for nothing new written
+       elsewhere, the asks replayed in order) applies once the case bodies take their builder as an argument.
+     - Pre-create (172 ms in the trace, 142-155 AOT): MakeFunction 59, MakeVariant 41 (almost all the variant map's first identity
+       hashes), the sort by name 31, PreMake 27. The order is already a stable sort of the keys; the functions' declarations could be
+       made on the pool and added in that order, not tried.
+     - The request loop's member records (RequestMemberRecords 311 ms, 212 on the compile thread): MembersOf 117, ResolveMemberQueries
+       59 (the flow solver's Resolve). As R4.15.
+     - Frame slots: what is left of the step is the levels' barriers (one Work.Each a level and a round) and the ConstLocals group.
+ once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
 
