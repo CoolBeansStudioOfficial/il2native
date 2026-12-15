@@ -635,6 +635,70 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      read, and the planner's after the takes) could share their gen/def scans but not their result; the kinds' 5-6 walks fused;
      the plan made before redundant loads instead of again after them (the loads it merges across a keeper's take would be
      wrong); the prototype's owner flow (a plan of its own) built from the callee's held flow.
+
+   **Built (ME-R4.13): the serial stretches measured on a wall timeline; the released types, the signatures' local facts and the
+   data packer on every core.** No byte changed: the 156 closed modules are bytes-r412 at every commit.
+   - The timeline. A local probe (never landed: a sampler thread every 1 ms reading the process's CPU time, the compile thread's and
+     the GC's total pause, with end-of-stretch marks at the phase marks, the low passes' and back end's steps and about 40 more
+     points; AOT CLI, f449, 16 workers, 3 runs each, medians). Windows moves CPU times in 15.6 ms ticks, so "busy" is taken over a
+     60 ms window. Of the 8.15 s wall, 1.00 s is GC pause and 3.59 s is wall with fewer than 4 cores busy outside a pause (after:
+     7.93 s, 1.00 s and 3.34 s). By stretch, wall ms / cores busy, before -> after (a stretch ends at its mark):
+
+     | stretch | before | after | why serial |
+     |---|---|---|---|
+     | type sets' walk | 451 / 2.0 | 452 / 2.5 | one worklist over shared state, variable ids in visit order |
+     | groups: ScanBodies' proofs | 330 / 1.0 | 321 / 1.0 | BodyScan per body writes the builder's hubs, sites and closings in order |
+     | groups: owners' components | 268 / 2.6 | 261 / 1.7 | interns keys, writes shared memos (R4.11) |
+     | groups: owners' ParamProv + SolveShared (2 passes) | 124 / 1.0 | 124 / 1.0 | worklists over the solve's tables |
+     | groups: graph and the rest | 157 | 153 | the hub graph is built in order |
+     | low: frame slots (+ again) | 438 / 2.1 | 440 / 3.5 | one recursion's members in list order (R4.10, R4.11) |
+     | lower parts: request loop | 272 / 2.6 | 256 / 2.8 | MembersOf makes functions on demand; their order is the output's |
+     | engine: fixed point steps (4) | 186 / 1.0 | 234 / 1.0 | FixedPointSteps: the final view's rules and the records' flow over the live set |
+     | layout (data packing in it) | 149 / 1.0 | 35 / 1.1 (packing 16 / 15) | the packer: one parse with hash chains |
+     | low: finish bodies, spill exits | 170 / 3.8 | 158 / 1.1 | FinishCode makes nodes, whose hashes follow the thread's sequence |
+     | released | 136 / 2.8 | 60 / 9.8 | done below |
+     | signatures | 124 / 1.0 | 54 / 0.9 | done below; left: the two call-graph fixed points |
+     | pre-create | 123 / 2.9 | 130 / 3.1 | functions and variants made in the live list's order |
+     | late: groups late | 122 / 0.9 | 122 / 1.0 | the arenas' per-type functions (86 ms) and their dispatch: made on demand |
+     | late: destroy switch and the rest | 91 / 1.0 | 100 / 0.9 | its cases' bodies make module functions on first ask |
+     | r1 reach | 68 / 2.3 | 90 / 1.0 | |
+     | lower parts: dispatch, finish | 65 / 1.2 | 66 / 1.9 | |
+     | merge again; back end's live, indices; debug sections; write | 139 | 134 | |
+
+     The numbers move by 10-50 ms between runs (the fixed point steps' 186 -> 234 is noise: no commit touches the engine).
+   - The released types (Solver.Solve, 136 -> 60 ms). ReleasedTypes asks the type sets what a field or an element type holds
+     (FieldHolds, ElementsHold), and before the freeze such an ask makes the key's variable when no operation named it, so the asks'
+     order is the solve's. Now each body's walks run on every core recording their asks (the answers are not read to decide what is
+     asked next), the asks are answered on this thread in the order the bodies one after the other made them, and the walks run again
+     on every core reading their answers (ProgramSolution.HoldsAsk; a replay that asks a different number of answers throws). The
+     released sets are set in method order as before.
+   - The signatures (124 -> 54 ms). Each body's local facts (Signatures.Analyze) on every core; the borrowed return (ReturnPath, which
+     interns its keys) after, on this thread in MethodId order. The two fixed points over the call graph are as they were.
+   - The data packer (DataCompression.Compress: layout's 3.0 MB data segment 126 ms -> 16-18 ms; the debug sections' and the
+     assemblies' records use it too). A step of its parse (greedy, one byte of lazy look-ahead, the longest of the last 64 candidates
+     with the same four bytes) is a function of its position alone: its candidates are every earlier position with the key, whatever
+     the parse did. So the chains are made by parts on every core (a part's first position of a key looks it up in the parts before
+     it), every 64 KB segment is parsed from its own start on every core, and the one parse is stitched on this thread: where it enters
+     a segment at a position that segment's parse stepped on, the rest of that segment's steps are its own; before that it steps itself.
+     The match length is Span.CommonPrefixLength. The output is the one parse from the start, byte for byte.
+   - Not done, with why:
+     - Type sets (452 ms), the owners' components (261 ms) and ScanBodies' proofs (321 ms): not attempted in this slice's time. ScanBodies'
+       BodyScan.Run writes the group builder's hubs, sites and closings as it walks; a split into a per-body proof on the pool (what
+       OwnedStores answers) and an in-order apply needs the proofs' reads audited against the owners' solve, which runs lazily inside the
+       first body's scan.
+     - Frame slots (440 ms): as R4.11.
+     - The late per-type functions (groups late 122 ms, destroy 100 ms, type tables 44 ms, array functions 21 ms) and pre-create's
+       functions and variants (130 ms): each makes module functions on demand, and the functions' order is the module's. Making them
+       first in order and writing their bodies on the pool needs every on-demand ask a body makes known beforehand.
+     - Finish bodies and the try exits' spill (158 ms): FinishCode makes nodes whose hashes follow the thread's sequence; per-body seeds
+       (as the type tests' HashSeq.Seed) would change the hashes, which the merges' buckets read.
+     - The engine's fixed point steps (4 x 50-60 ms): FixedPointSteps' loops over the live set and the records' flow resolution;
+       not measured inside.
+   - Timed (at 12b2b526 vs 51c7dd7d, AOT CLI, alternating, medians of 10): f449 wall 8,372 -> 8,139 ms, CPU 47.9 -> 47.3 s, allocated
+     11,096 -> 11,238 MB (the packer's step lists and the released step's second walk; the two last commits, 2a06960a the packer's
+     segments keeping their matches only and e6db0727 the recording walks sorting nothing, cut them), peak 2,525 -> 2,577 MB; f179 1,105 ->
+     1,056; hello 185 -> 182. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 21,323 -> 21,700, 10,636 -> 10,379, 9,031 -> 8,491, 8,628 ->
+     8,464. Phases (medians of 5): released 134 -> 50 ms, signatures 109 -> 53, layout 198 -> 35. GC pause unchanged (1.0 s).
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
