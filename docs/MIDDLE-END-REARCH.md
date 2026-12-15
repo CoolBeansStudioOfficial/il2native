@@ -848,6 +848,35 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      CPU 34.3 -> 33.1, 36.3 -> 36.8, 38.1 -> 39.4, 46.2 -> 48.0 s. Phases (medians of 5, wall): the fixed point steps 239 -> 130 ms,
      groups 898 -> 738, low passes 1,808 -> 1,672 (the finish and spill before them), total 7,882 -> 7,541. The serial part left is
      about 1.9-2.3 s: the type sets, the owners, frame slots and the late on-demand functions above.
+   **Built (ME-R4.16): the type-set solve in rounds on every core; one module's bytes changed (f176 -478).** Measured first (a
+   probe branch): f449's serial worklist made 44,705 evaluations of 19,665 bodies in 406 ms (setup 79, first evaluations 173, later
+   ones 140), and taken in FIFO generations it has only 13 (19,665, 7,045, 6,971, 5,859, 3,713, 730, ... 2): few enough for rounds.
+   - The rounds (Memory/TypeSetsRounds.cs). Phase A, on the pool: each queued method is evaluated against the round's starting
+     state; it writes nothing shared. Its joins and writes go to its own Effects; a variable that is none yet gets a pending handle
+     with InitOf's set; the lazy caches it fills are its worker's layer (JobLayer). Phase B, on the compile thread, in the methods'
+     order: every read registered first (the pending variables made in the order asked, the readers and read keys noted), then the
+     changes applied in order. A method whose evaluation needed something only the compile thread may make (a new key, pseudo id or
+     address site: those throw SerialOnly in phase A) is evaluated again whole at its place. Then the read keys' alias lists are
+     brought up to date on the pool. The next round is the methods notified, in the methods' order. Before the rounds, the lazy
+     tables are made, and the keys the bodies name (addresses, taken frame variables, array data references) are interned in the
+     methods' order.
+   - Same result at every worker count: phase A reads only the round's state and writes only its own buffers, and phase B runs in one
+     fixed order. The cap is checked on the union, so it does not depend on the order of the joins. VarId now notifies the readers of
+     the keys a slot-like key aliases when that key is made with something in it. Without that, a read made before the key existed
+     missed its contents, and the result depended on order.
+   - The byte change. ReadElemsOf reads a key with all its aliases while its receivers' set is still empty, which is wider than the
+     read once the receivers are known. In the serial order, DynTypes.ContextFor first copied s_contexts' elements when Elem string
+     already held a string, so Elem object kept {DynContext, string}. In the rounds, Elem string is still empty at that point, and
+     Elem object is {DynContext}; s_contexts only ever holds DynContexts. The Type[] stores whose reads alias Elem object now see
+     only immortal types, so f176 loses five old-element loads and releases. Both results are fixed points of every method's
+     evaluation; the new one is the smaller of the two.
+   - f449 (AOT): type sets 406 -> about 270-285 ms. 15 rounds and 57,154 evaluations, against 44,705 serially: a round's method sees
+     the others' changes only in the next round. 155 methods are evaluated again on the compile thread: 73 address sites, 59 pseudo
+     ids, 23 new keys. Prepare takes 22 ms and the pool 77-90 ms. Phase B: register 20, apply 45-59, again 4, alias lists 5 ms.
+   - Not done: the owners' solve. A first step moved SolveShared's rules 1-3 onto the pool, each method's Share requests recorded and
+     taken in method order. It measured slower: f449 JIT, Shared 329-359 ms against 127-158 serial (ParamProv 120-133 both). Why was
+     not measured (the merge of the requests is serial, and a method that fails is done again serially). It was dropped. The components level by level need the
+     freeze's parts before the groups step, as R4.15 says; that was not started.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
