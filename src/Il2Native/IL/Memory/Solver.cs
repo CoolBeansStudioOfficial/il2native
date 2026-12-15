@@ -159,15 +159,50 @@ public sealed partial class Solver
         // (the released types before the groups: the groups' proofs (OwnedStores, through the owners' body flows) ask
         // for the solved facts, whose release effects are made from them once; asked before, every method released
         // anything and the facts stayed Wild for the round. They read only the type sets, solved above)
-        foreach (var m in _order)
-            if (_units[m] is { Summary: { } } u)
+        // (each body's released types on every core, in three steps: its walks record what they ask of the type sets (FieldHolds,
+        // ElementsHold: a key no operation named gets its variable then, so the asks are made here on this thread, in the order the
+        // bodies one after the other made them), the answers are made in that order, and the walks run again reading their answers)
+        var rel = new List<(MethodDesc M, ImportedMethod U)>();
+        foreach (var m in _order) if (_units[m] is { Summary: { } } u) rel.Add((m, u));
+        var asks = new List<(FieldDesc? F, TypeDesc? E)>?[rel.Count];
+        var answers = new List<IEnumerable<TypeDesc>?>?[rel.Count];
+        var released = new TypeDesc[]?[rel.Count];
+        var returning = new (TypeDesc, int, FieldDesc?, MethodDesc?)[]?[rel.Count];
+        Func<FNode, IEnumerable<TypeDesc>?>? Exact(MethodDesc m) => sol.TypeSetsSolved ? n => sol.ExactTypesById(m, n.Id) : null;
+        Il2Native.IL.Ir.Work.Each(rel.Count, k =>
+        {
+            if (rel[k].U.Flat is not { } b) return;
+            var l = new List<(FieldDesc? F, TypeDesc? E)>();
+            ProgramSolution.HoldsAsk record = (f, e) => { l.Add((f, e)); return null; };
+            var exact = Exact(rel[k].M);
+            ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol, ask: record);
+            ProgramSolution.ReleasedOnReturn(b, skip, NeverReturns, exact, sol, record);
+            if (l.Count > 0) asks[k] = l;
+        }, per: 16);
+        for (int k = 0; k < rel.Count; k++)
+            if (asks[k] is { } l)
             {
-                Func<FNode, IEnumerable<TypeDesc>?>? exact = sol.TypeSetsSolved ? n => sol.ExactTypesById(m, n.Id) : null;
-                sol.SetReleased(m, u.Flat is { } b ? ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol) : u.Flat == null && (u.Il == null || u.Substituted) ? [] : null,
-                    u.Flat is { } rb ? ProgramSolution.ReleasedOnReturn(rb, skip, NeverReturns, exact, sol) : u.Flat == null && (u.Il == null || u.Substituted) ? [] : null);
-                if (s_verify && u.Flat is { } vb && ProgramSolution.ReleaseViolations(vb, skip, exact) is { Count: > 0 } bad)
-                    throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
+                var a = answers[k] = new List<IEnumerable<TypeDesc>?>(l.Count);
+                foreach (var (f, e) in l) a.Add(f != null ? sol.FieldHolds(f) : sol.ElementsHold(e!));
             }
+        Il2Native.IL.Ir.Work.Each(rel.Count, k =>
+        {
+            var u = rel[k].U;
+            int next = 0;
+            var a = answers[k];
+            ProgramSolution.HoldsAsk replay = (f, e) => a![next++];
+            var exact = Exact(rel[k].M);
+            released[k] = u.Flat is { } b ? ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol, ask: replay) : u.Flat == null && (u.Il == null || u.Substituted) ? [] : null;
+            returning[k] = u.Flat is { } rb ? ProgramSolution.ReleasedOnReturn(rb, skip, NeverReturns, exact, sol, replay) : u.Flat == null && (u.Il == null || u.Substituted) ? [] : null;
+            if (next != (a?.Count ?? 0)) throw new InvalidOperationException($"released types: {rel[k].M}: the replay asked {next} of {a?.Count ?? 0} answers");
+        }, per: 16);
+        for (int k = 0; k < rel.Count; k++)
+        {
+            var (m, u) = rel[k];
+            sol.SetReleased(m, released[k], returning[k]);
+            if (s_verify && u.Flat is { } vb && ProgramSolution.ReleaseViolations(vb, skip, Exact(m)) is { Count: > 0 } bad)
+                throw new InvalidOperationException("release effects: " + m + ": " + string.Join("; ", bad));
+        }
         Il2Native.IL.Lower.PhaseLog.Mark("   released");
         sol.ReleasedSet = true;
         // (stage 1 of the memory solve (ME-B.3): the call graph once, and each held body's local flow once, on all cores; the groups,
@@ -376,9 +411,9 @@ public sealed partial class ProgramSolution
     /// none; a struct with references) and every counted slot it stores (the old value goes).</summary>
     /// <summary>The types released on the runs that return (ReleasedTypes over the blocks that can still return), each
     /// with the parameter it is the value of (an Arg, or a cast of one), or -1.</summary>
-    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(FBody body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
+    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(FBody body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null, HoldsAsk? ask = null)
     {
-        var all = ReleasedTypes(body, skipDependents, onlyReturning: true, argsApart: true, neverReturns: neverReturns, exact: exact, holds: holds);
+        var all = ReleasedTypes(body, skipDependents, onlyReturning: true, argsApart: true, neverReturns: neverReturns, exact: exact, holds: holds, ask: ask);
         var r = new List<(TypeDesc, int, FieldDesc?, MethodDesc?)>();
         foreach (var t in all) r.Add((t, -1, null, null));
         var obj = body.Method.Context.GetWellKnownType(WellKnownType.Object);
@@ -622,7 +657,11 @@ public sealed partial class ProgramSolution
     static bool IsForward<T>(T n) where T : IIrNode<T> => n.Op is Il2Native.IL.Ir.Opc.CastClass or Il2Native.IL.Ir.Opc.IsInst
         || n.Op == Il2Native.IL.Ir.Opc.Call && n.ArgCount == 1 && n.X is MethodDesc m && m.GetName() == "As" && m.OwningType is MetadataType t && t.GetName() == "Unsafe";
 
-    internal static TypeDesc[] ReleasedTypes(FBody body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null)
+    /// <summary>What a field (or, field null, the elements of arrays of an element type) holds, as ReleasedTypes asks it of the type sets
+    /// (FieldHolds, ElementsHold): the released step's record and replay of the asks (Solver.Solve).</summary>
+    internal delegate IEnumerable<TypeDesc>? HoldsAsk(FieldDesc? field, TypeDesc? elementType);
+
+    internal static TypeDesc[] ReleasedTypes(FBody body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null, HoldsAsk? ask = null)
     {
         // (holds: the solution whose type sets say what a field or an element can hold, for the old value a store of a
         // reference into one releases; not solved: the declared type's cone)
@@ -699,13 +738,13 @@ public sealed partial class ProgramSolution
                 switch (n.Op)
                 {
                     case Il2Native.IL.Ir.Opc.StFld or Il2Native.IL.Ir.Opc.StSFld when n.X is FieldDesc f:
-                        if (holds != null && !f.FieldType.IsValueType && Il2Native.IL.Ir.Kinds.Of(f.FieldType) == Il2Native.IL.Ir.VK.Ref && holds.FieldHolds(f) is { } fh) foreach (var h in fh) set.Add(h);
+                        if (holds != null && !f.FieldType.IsValueType && Il2Native.IL.Ir.Kinds.Of(f.FieldType) == Il2Native.IL.Ir.VK.Ref && (ask != null ? ask(f, null) : holds.FieldHolds(f)) is { } fh) foreach (var h in fh) set.Add(h);
                         else Slot(f.FieldType);
                         break;
                     case Il2Native.IL.Ir.Opc.StElem:
                     {
                         var et = n.Arg(0).Type is ArrayType at ? at.ElementType : n.Arg(2).Type;
-                        if (holds != null && et is { IsValueType: false } && Il2Native.IL.Ir.Kinds.Of(et) == Il2Native.IL.Ir.VK.Ref && n.Arg(0).Type is ArrayType && holds.ElementsHold(et) is { } eh) foreach (var h in eh) set.Add(h);
+                        if (holds != null && et is { IsValueType: false } && Il2Native.IL.Ir.Kinds.Of(et) == Il2Native.IL.Ir.VK.Ref && n.Arg(0).Type is ArrayType && (ask != null ? ask(null, et) : holds.ElementsHold(et)) is { } eh) foreach (var h in eh) set.Add(h);
                         else Slot(et);
                         break;
                     }
