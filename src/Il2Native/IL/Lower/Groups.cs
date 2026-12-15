@@ -48,6 +48,14 @@ public sealed partial class IlCompiler
 
     LowFunction ArenaRt(string name) => FunctionFor(CoreMethod("Il2Native.Runtime", "Rt", name));
 
+    /// <summary>Rt's method's function when it is made already, looked up with no ask noted (ArenaRt notes the ask).</summary>
+    LowFunction? PeekRt(string name)
+    {
+        var t = _ctx.SystemModule.GetType(System.Text.Encoding.UTF8.GetBytes("Il2Native.Runtime"), System.Text.Encoding.UTF8.GetBytes("Rt"), throwIfNotFound: false);
+        var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
+        return r != null && _functions.TryGetValue(r, out var f) ? f : null;
+    }
+
     /// <summary>Rt.ArenaLink(value, container, slot) -> value and Rt.ArenaUnlink(old, container, slot).</summary>
     internal LowFunction ArenaLinkFn => ArenaRt("ArenaLink");
     /// <summary>IL2NATIVE_MEMSTATS=1: the sites of the links, numbered, for the report of the arena merges (Rt.LinkSite); the compiler
@@ -219,6 +227,14 @@ public sealed partial class IlCompiler
         var visit = new Dictionary<TypeDesc, LowFunction>();
         var fin = new Dictionary<TypeDesc, LowFunction>();
         var isSlot = new Dictionary<TypeDesc, LowFunction>();
+        // (a type's visit and is_slot bodies ask for no function to be made (their runtime helpers are made before, and looked up
+        // here as they are): written on every core after the loop, each into its own functions, which the loop makes in its order
+        // as before; the asks they would have made are made after, in the types' order. A universal or rank-generic layout's, and
+        // every one where a helper is not made yet or the count notes are on, in the loop as before)
+        var visitRt = new Dictionary<string, LowFunction>();
+        foreach (var n in new[] { "ArenaVisit", "ArenaVisitElement" }) if (PeekRt(n) is { } rf) visitRt[n] = rf;
+        bool defer = visitRt.Count == 2 && !(CountRc.On || CountRc.Sites != null);
+        var deferred = new List<(TypeDesc X, LowFunction Visit, LowFunction IsSlot)>();
         foreach (var x in cycle)
         {
             var name = TypeName(x);
@@ -235,12 +251,35 @@ public sealed partial class IlCompiler
             { var e = new LowBuilder(fr); e.Get(0); EmitObjectSize(e, x); e.Call(ArenaRt("FreeObjectArena")); }
             free[x] = fr;
             var v = Module.AddFunction("arena.visit " + name, s_i_v);
-            EmitArenaVisit(new LowBuilder(v), x, g);
             visit[x] = v;
+            if (defer && !IlContext.IsUniversalTemplate(x) && !IsUnivArray(x) && !(x is ArrayType ra && RankGeneric(ra)))
+            {
+                var ds = Module.AddFunction("arena.is_slot " + name, s_ii_i);
+                isSlot[x] = ds;
+                deferred.Add((x, v, ds));
+                continue;
+            }
+            EmitArenaVisit(new LowBuilder(v), x, g);
             var s = Module.AddFunction("arena.is_slot " + name, s_ii_i);
             EmitArenaIsSlot(new LowBuilder(s), x, g);
             isSlot[x] = s;
         }
+        var asked = new List<string>?[deferred.Count];
+        Work.Each(deferred.Count, k =>
+        {
+            var (x, v, s) = deferred[k];
+            int old = HashSeq.Seed(0x40000000 + (k << 8));
+            try
+            {
+                EmitArenaVisit(new LowBuilder(v), x, g, n => { (asked[k] ??= []).Add(n); return visitRt[n]; });
+                EmitArenaIsSlot(new LowBuilder(s), x, g);
+            }
+            finally { HashSeq.Restore(old); }
+        }, per: 8);
+        for (int k = 0; k < deferred.Count; k++)
+            if (asked[k] is { } names)
+                foreach (var n in names)
+                    if (ArenaRt(n) != visitRt[n]) throw new InvalidOperationException($"groups late: {n} is not the function looked up for {deferred[k].X}");
         void Dispatch(LowFunction? fn, Dictionary<TypeDesc, LowFunction> per, bool withOffset = false)
         {
             if (fn == null) return;
@@ -269,11 +308,16 @@ public sealed partial class IlCompiler
             EmitIdSwitch(e, tid, cases, fn.Name);
             if (withOffset) e.I32(0);
         }
-        Dispatch(_clearDisp, clear);
-        Dispatch(_freeDisp, free);
-        Dispatch(_visitDisp, visit);
-        Dispatch(_finDisp, fin);
-        Dispatch(_isSlotDisp, isSlot, withOffset: true);
+        // (the five dispatchers, each its own function, on every core: each reads the per-type functions above, made and written)
+        var disps = new (LowFunction? Fn, Dictionary<TypeDesc, LowFunction> Per, bool Off)[]
+            { (_clearDisp, clear, false), (_freeDisp, free, false), (_visitDisp, visit, false), (_finDisp, fin, false), (_isSlotDisp, isSlot, true) };
+        if (CountRc.On || CountRc.Sites != null) foreach (var (fn, per, off) in disps) Dispatch(fn, per, off);
+        else Work.Each(disps.Length, k =>
+        {
+            int old = HashSeq.Seed(0x50000000 + (k << 20));
+            try { Dispatch(disps[k].Fn, disps[k].Per, disps[k].Off); }
+            finally { HashSeq.Restore(old); }
+        }, per: 1);
         IdTable(_sccOfFn, idCount, final, cycle, x => g.SccOf(x));
         if (_localTypeFn != null) { var localOf = LocalGroupComponents(g, cycle); IdTable(_localTypeFn, idCount, final, cycle, x => localOf.Contains(g.SccOf(x)) ? 1 : 0); }
         IdTable(_finTypeFn, idCount, final, cycle, x => fin.ContainsKey(x) ? 1 : 0);
@@ -598,8 +642,9 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>arena.visit: Rt.ArenaVisit on each Inside slot (Rt.ArenaVisitElement on each element of an array).</summary>
-    void EmitArenaVisit(LowBuilder e, TypeDesc x, IGroupFacts g)
+    void EmitArenaVisit(LowBuilder e, TypeDesc x, IGroupFacts g, Func<string, LowFunction>? rt = null)
     {
+        LowFunction ArenaRt(string n) => rt != null ? rt(n) : this.ArenaRt(n);
         if (UniversalArena(1, e, x, g)) return;
         // (the universal array: each element's references by its descriptor, Lower/UniversalArrays.cs)
         if (IsUnivArray(x)) { EmitUnivArrayArenaVisit(e); EmitVisitDependents(e, x, g); return; }
