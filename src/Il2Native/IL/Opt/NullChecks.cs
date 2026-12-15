@@ -268,10 +268,14 @@ public static class NullChecks
     public static bool Expand(LowFunction f, LowFunction throwNull, bool whole = false)
     {
         if (f.Body is not { } body || f.ForwardTo != null || f.Name == "rt.nonnull") return false;
+        // (no check called: nothing to write out, in a loop or anywhere; the body's scan says so, kept or made and kept)
+        bool has = false;
+        foreach (var g in Graph.ScanOf(f).Calls) if (Roles.Is(g, Roles.NonNull)) { has = true; break; }
+        if (!has) return false;
         HashSet<Block>? inLoop = null;
         if (!whole)
         {
-            bool has = false;
+            has = false;
             foreach (var b in body.Blocks) { foreach (var n in b.Code) if (IsCheck(n)) { has = true; break; } if (has) break; }
             if (!has) return false;
             inLoop = Graph.LoopBlocks(body);
