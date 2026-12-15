@@ -73,6 +73,7 @@ public static class Graph
     /// merged with it (in one region, no phis). Returns whether anything changed.</summary>
     public static bool Simplify(Body body)
     {
+        using var _p = Il2Native.IL.Ir.Probe.Of("h: simplify");
         int before = body.Blocks.Count;
         LowBuilder.Prune(body);
         // (each block takes in the chain of blocks it falls into, one pass over the list: a block taken in is not
@@ -142,7 +143,7 @@ public static class Graph
         UseCounts(int[] count, Node?[] node) { _count = count; _node = node; }
         UseCounts(Dictionary<Node, int> dict) => _dict = dict;
 
-        public static UseCounts Of(Body body) => Of(body, new int[body.ValueCount], new Node?[body.ValueCount]);
+        public static UseCounts Of(Body body) { using var _p = Il2Native.IL.Ir.Probe.Of("h: use counts"); return Of(body, new int[body.ValueCount], new Node?[body.ValueCount]); }
 
         /// <summary>The thread's arrays for counts read and dropped before the thread counts again (RemoveDead), all null and zero
         /// between uses (Release).</summary>
@@ -247,6 +248,7 @@ public static class Graph
     [ThreadStatic] static HashSet<long>? t_loaded;
     public static bool RemoveDead(Body body)
     {
+        using var _p = Il2Native.IL.Ir.Probe.Of("h: remove dead");
         bool any = false;
         var loaded = t_loaded ??= new HashSet<long>();
         for (bool again = true; again;)
@@ -344,6 +346,7 @@ public static class Graph
     /// <summary>Every operand that names from names to instead.</summary>
     public static void ReplaceUses(Body body, Node from, Node to)
     {
+        using var _p = Il2Native.IL.Ir.Probe.Of("h: replace use");
         foreach (var n in body.Nodes())
             for (int i = 0; i < n.A.Length; i++)
                 if (n.A[i] == from) n.A[i] = to;
@@ -354,6 +357,7 @@ public static class Graph
     public static void ReplaceUses(Body body, Dictionary<Node, Node> map)
     {
         if (map.Count == 0) return;
+        using var _p = Il2Native.IL.Ir.Probe.Of("h: replace uses");
         foreach (var n in body.Nodes())
             for (int i = 0; i < n.A.Length; i++)
                 if (map.TryGetValue(n.A[i], out var to))
@@ -422,7 +426,7 @@ public static class Graph
         return false;
     }
 
-    public static Dominance Dominators(Body body) => LowVerifier.Dominators(body);
+    public static Dominance Dominators(Body body) { using var _p = Il2Native.IL.Ir.Probe.Of("h: dominators"); return LowVerifier.Dominators(body); }
 
     public static bool Dominates(Dominance idom, Block a, Block b) => idom.Dominates(a, b);
 
@@ -439,6 +443,7 @@ public static class Graph
     /// <summary>The natural loops (one per header, its back edges' bodies merged), innermost last.</summary>
     public static List<Loop> Loops(Body body, Dominance? idom = null)
     {
+        using var _p = Il2Native.IL.Ir.Probe.Of("h: loops");
         idom ??= Dominators(body);
         var byHeader = new Dictionary<Block, Loop>();
         foreach (var b in body.Blocks)
@@ -550,6 +555,7 @@ public static class Graph
     /// changed.</summary>
     public static bool ConstLocals(Body body)
     {
+        using var _p = Il2Native.IL.Ir.Probe.Of("h: const locals");
         int np = body.Args.Length;
         var stores = new Dictionary<long, List<Node>>();
         var loads = new Dictionary<long, List<Node>>();
@@ -697,6 +703,7 @@ public static class Graph
     /// <summary>One body's scan: whether it throws itself and whom it calls, in its order.</summary>
     public static LowCallScan Scan(LowFunction f)
     {
+        using var _p = Il2Native.IL.Ir.Probe.Of("h: call scan");
         bool t = f.IsImport;
         if (f.Body == null) return new LowCallScan(null, t, s_noCalls);
         int count = 0;
