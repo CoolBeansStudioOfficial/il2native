@@ -169,6 +169,7 @@ public sealed partial class ProgramSolution
     int PseudoId(int d, int t)
     {
         if (_pseudoIds.TryGetValue((d, t), out int id)) return id;
+        if (InRoundEval) throw new SerialOnly();
         id = _pseudoBase + _pseudo.Count;
         _pseudo.Add((d, t));
         _pseudoIds[(d, t)] = id;

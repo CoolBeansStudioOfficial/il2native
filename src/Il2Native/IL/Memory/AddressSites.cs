@@ -121,7 +121,10 @@ public sealed partial class ProgramSolution
     public AddressSite AddressSiteOf(MethodDesc m, int index)
     {
         if (_addrCallers == null) return AddressSite.None;
-        return _addrSites.TryGetValue((m, index), out var s) ? s : _addrSites.GetOrAdd((m, index), k => Site(k.Item1, k.Item2, 0, []));
+        if (_addrSites.TryGetValue((m, index), out var s)) return s;
+        // (a site is made on the compile thread, in the order the solve asks: its callers' depth decides Uses' memo)
+        if (InRoundEval) throw new SerialOnly();
+        return _addrSites.GetOrAdd((m, index), k => Site(k.Item1, k.Item2, 0, []));
     }
 
     AddressSite Site(MethodDesc m, int index, int up, HashSet<(MethodDesc, int)> seen)

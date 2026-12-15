@@ -93,6 +93,19 @@ public sealed partial class ProgramSolution
     IdSet? ReadElemsExact(State st, TypeDesc e, MethodDesc reader)
     {
         var own = MemKey.Elem(e);
+        if (t_fx is { } fx)
+        {
+            int h = Handle(st, fx, new Var(VarKind.Key, null, 0, own));
+            fx.Regs.Add(h); NoteRead(h); fx.ReadKeys.Add(h);
+            IdSet? a0 = SetOfH(st, fx, h);
+            foreach (int a in AliasesA(st, h, own))
+            {
+                if (a0 == null) break;
+                if (!ViewOfExactElements(e, own, st.Vars[a].Key)) continue;
+                a0 = Join(a0, st.Sets[a]);
+            }
+            return Filter(a0, e);
+        }
         int id = VarId(st, new Var(VarKind.Key, null, 0, own));
         st.Readers[id].Add(ReaderState(reader));
         NoteRead(id);
@@ -422,9 +435,16 @@ public sealed partial class ProgramSolution
         var work = new Queue<MethodDesc>();
         var queued = new HashSet<MethodDesc>();
         void Enqueue(MethodDesc m) { if (bodies.ContainsKey(m) && queued.Add(m)) work.Enqueue(m); }
-        foreach (var m in Methods.Items) Enqueue(m);
         int evaluations = 0;
         long setupMs = clock.ElapsedMilliseconds, firstTicks = 0, laterTicks = 0;
+        // (the type solve in rounds on every core (TypeSetsRounds.cs); the site-token solve and the diagnoses that follow one write as it
+        // is made, one method after the other)
+        if (!_tokMode && !s_topRoots && s_whyTop == null) evaluations = SolveRounds(st, bodies);
+        else
+        {
+            _enqueueNow = Enqueue;
+            foreach (var m in Methods.Items) Enqueue(m);
+        }
         while (work.Count > 0)
         {
             var m = work.Dequeue();
@@ -435,11 +455,13 @@ public sealed partial class ProgramSolution
             Evaluate(m, bodies[m], st, Enqueue);
             if (firstEval) firstTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; else laterTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }
+        _enqueueNow = null;
         _prebuilt.Clear();
         foreach (var (m, ms) in _methodStates) _methodTypes[m] = new MethodTypes { Dense = ms.Dense, Types = RealAll(ms.Local), Has = ms.Has, Targets = ms.Targets };
         _methodStates.Clear();
         static long Ms(long t) => t * 1000 / System.Diagnostics.Stopwatch.Frequency;
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: evaluate: build {Ms(_tBuild)}, loop {Ms(_tLoop - _tBuild)} ({_nVisits} visits, {_nValue} values, {_nTargets} targets), sinks {Ms(_tSinks)} ({_nSinks}) ms, ids {_nIds}");
+        if (s_typeSetsTrace && TypeSetsRounds.Rounds > 0) Console.Error.WriteLine($"typesets: rounds {TypeSetsRounds.Rounds}, evaluated again on the compile thread {TypeSetsRounds.Fallbacks}, prepare {Ms(TypeSetsRounds.Prepare)} ms, evaluations on the pool {Ms(TypeSetsRounds.A)} ms, applied {Ms(TypeSetsRounds.B)} ms");
         if (s_typeSetsTrace) Console.Error.WriteLine($"typesets: phases: setup {setupMs} ms (index {idxMs}, bodies {bodiesMs}, callees {irMs}), first evaluations {firstTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms, later {laterTicks * 1000 / System.Diagnostics.Stopwatch.Frequency} ms");
         TypeSetsSolved = true;
         TypeSetsTime = (clock.ElapsedMilliseconds, bodies.Count, evaluations, st.Vars.Count, st.Sets.Count(x => x == null));
@@ -465,6 +487,7 @@ public sealed partial class ProgramSolution
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] int VarId(State st, Var v)
     {
         if (st.Ids.TryGetValue(v, out int id)) return id;
+        if (InRoundEval) throw new SerialOnly();
         id = st.Vars.Count;
         st.Ids[v] = id;
         st.Vars.Add(v);
@@ -472,7 +495,18 @@ public sealed partial class ProgramSolution
         st.Sets.Add(init);
         if (s_topRoots && init == null) _varTop[id] = NewCause("init", v.Kind + " " + (v.Method != null ? v.Method.ToString() : "") + (v.Kind == VarKind.Key ? v.Key.ToString() : "") + " " + (v.Kind == VarKind.Param ? (_externalParams!.Contains(v.Method!) ? "(external parameter)" : "") : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Field && ((FieldDesc)v.Key.Target!).OwningType is MetadataType { } dft && IsDelegateBase(dft) ? "(a delegate field)" : v.Kind == VarKind.Key && v.Key.Kind == KeyKind.Slot ? "(raw ref store)" : "(not covered)"));
         st.Readers.Add([]);
-        if (v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Slot or KeyKind.Elem) st.SlotLike.Add(id);
+        if (v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Slot or KeyKind.Elem)
+        {
+            st.SlotLike.Add(id);
+            // (a slot-like key made with something in it (InitOf: a compile-time static constructor's data, a raw store's Top) is a
+            // change of what the keys it may alias read: their readers run again, as for a write. Without it a read made before the
+            // key was would miss its contents, and the result would depend on the order the methods ran in)
+            if (init is not { IsEmpty: true })
+            {
+                if (_freshDefer != null) _freshDefer.Add(id);
+                else if (_enqueueNow != null) Changed(st, v, id, _enqueueNow);
+            }
+        }
         return id;
     }
 
@@ -621,6 +655,7 @@ public sealed partial class ProgramSolution
     /// the keys that appeared since it was last asked for.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] List<int> AliasesOf(State st, int id)
     {
+        if (InRoundEval) throw new SerialOnly();
         if (!_aliasesOf.TryGetValue(id, out var r)) _aliasesOf[id] = r = new AliasList();
         for (; r.Seen < st.SlotLike.Count; r.Seen++)
         {
@@ -635,6 +670,7 @@ public sealed partial class ProgramSolution
     /// <summary>The read keys a write to slot-like key id may reach (other than itself), brought up to date the same way.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] List<int> ReadersOfWrite(State st, int id)
     {
+        if (InRoundEval) throw new SerialOnly();
         if (!_aliasesOfWrite.TryGetValue(id, out var r)) _aliasesOfWrite[id] = r = new AliasList();
         for (; r.Seen < st.ReadKeyList.Count; r.Seen++)
         {
@@ -658,20 +694,27 @@ public sealed partial class ProgramSolution
     /// <summary>Grows a variable; its readers (and, for a slot-like key, the readers of the keys it aliases) run again.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Write(State st, Var v, IdSet? add, Action<MethodDesc> enqueue, FNode src = default)
     {
+        if (t_fx is { } fx) { fx.Ops.Add(new FxOp(FxKind.Write, v, add, LeafOk(add, src), 0)); return; }
+        WriteCore(st, v, add, enqueue, src, null);
+    }
+
+    /// <summary>Write, in place; leafOk: LeafOk(add, src) as the evaluation that made the write saw it (null: asked now).</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void WriteCore(State st, Var v, IdSet? add, Action<MethodDesc> enqueue, FNode src, bool? leafOk)
+    {
         if (_tokMode && s_siteHeap > 0 && !_inSiteStore && v.Kind == VarKind.Key && v.Key.Kind is KeyKind.Field or KeyKind.Elem && SiteKeyWorthy(v.Key)) WriteSite(st, v.Key, -1, add, enqueue);
         int id = VarId(st, v);
         var old = st.Sets[id];
         if (old == null)
         {
             // leaf-top: a LeafTop variable given a value that is not a leaf box becomes Top (src: the node moved, if any)
-            if (st.LeafTop.Count > 0 && st.LeafTop.Contains(id) && !LeafOk(add, src)) { st.LeafTop.Remove(id); Changed(st, v, id, enqueue); }
+            if (st.LeafTop.Count > 0 && st.LeafTop.Contains(id) && !(leafOk ?? LeafOk(add, src))) { st.LeafTop.Remove(id); Changed(st, v, id, enqueue); }
             return;
         }
         if (s_topRoots) _capped = false;
         var nw = Join(old, add);
         if (nw is { } ns && old is { } os && ns.Equals(os)) return;
         // leaf-top: the fall to Top of leaves and LeafTop values is LeafTop
-        if (nw == null && LeafTopOn && AllLeaf(old.Value) && LeafOk(add, src)) st.LeafTop.Add(id);
+        if (nw == null && LeafTopOn && AllLeaf(old.Value) && (leafOk ?? LeafOk(add, src))) st.LeafTop.Add(id);
         if (nw == null && s_whyTop != null && v.Key.ToString() is { } kn && kn.Contains(s_whyTop)) Console.Error.WriteLine($"typesets: {v.Kind} {kn} became unknown in {_curMethod} at {CurOp} {CurX} ({(add == null ? "the value is unknown" : add.Value.Count + " types joined to " + ((IdSet)old).Count)})");
         if (s_topRoots && nw == null && !_varTop.ContainsKey(id))
         {
@@ -776,6 +819,7 @@ public sealed partial class ProgramSolution
     void EscapeKeys(State st, IdSet? keys, Action<MethodDesc> enqueue)
     {
         if (keys is not { } ks) return;
+        if (t_fx is { } fx) { fx.Ops.Add(new FxOp(FxKind.Escape, default, ks, false, 0)); return; }
         ks = EscapeSiblings(ks);
         foreach (int k in ks.Items)
         {
@@ -830,6 +874,7 @@ public sealed partial class ProgramSolution
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] IdSet? ReadVar(State st, Var v, MethodDesc reader)
     {
+        if (t_fx is { } fx) { int h = Handle(st, fx, v); fx.Regs.Add(h); NoteRead(h); return SetOfH(st, fx, h); }
         int id = VarId(st, v);
         st.Readers[id].Add(ReaderState(reader));
         NoteRead(id);
@@ -978,6 +1023,14 @@ public sealed partial class ProgramSolution
     /// read's static type admits.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] IdSet? ReadKey(State st, MemKey k, TypeDesc? staticType, MethodDesc reader)
     {
+        if (t_fx is { } fx)
+        {
+            int h = Handle(st, fx, new Var(VarKind.Key, null, 0, k));
+            fx.Regs.Add(h); NoteRead(h); fx.ReadKeys.Add(h);
+            IdSet? a0 = SetOfH(st, fx, h);
+            foreach (int s in AliasesA(st, h, k)) { if (a0 == null) break; a0 = Join(a0, st.Sets[s]); }
+            return Filter(a0, staticType);
+        }
         int id = VarId(st, new Var(VarKind.Key, null, 0, k));
         st.Readers[id].Add(ReaderState(reader));
         NoteRead(id);
@@ -1071,13 +1124,21 @@ public sealed partial class ProgramSolution
     (FieldDesc F, int P)[] ParamStores(MethodDesc m)
     {
         if (_paramStores.TryGetValue(m, out var r)) return r;
+        // (a method the solve does not cover has none: nothing to keep)
+        if (!Covers(m)) return [];
         JobLayer.AssertShared("TypeSets.ParamStores"); // (the solve's and the groups' solve's: never in a job)
+        return _paramStores[m] = ParamStores0(m);
+    }
+
+    /// <summary>ParamStores made (the body and the split fields alone: a pure function of the method).</summary>
+    (FieldDesc F, int P)[] ParamStores0(MethodDesc m)
+    {
         var l = new List<(FieldDesc, int)>();
         if (!m.Signature.IsStatic && !m.OwningType.IsValueType && Covers(m) && FlatBody(m) is { } body)
             foreach (var b in body.Blocks)
                 foreach (var n in b.Code)
                     if (IsParamStore(n) is { } ps && InitPatternField(ps.F) && !l.Contains(ps)) l.Add(ps);
-        return _paramStores[m] = [.. l];
+        return [.. l];
     }
 
     /// <summary>(Groups.cs's setter sites) The method's parameter stores are applied at its calls: something outside the IR
@@ -1267,7 +1328,7 @@ public sealed partial class ProgramSolution
     {
         int id = Keys.Intern(new MemKey(KeyKind.Var, m, slot));
         // (in a lowering job the key may be the job's own (KeyTable), its id another job's too: the entry is the job's own, JobLayer)
-        if (!_localTypes.Has(id)) _localTypes.Put(id, type);
+        if (!_localTypes.Has(id)) { if (InRoundEval) throw new SerialOnly(); _localTypes.Put(id, type); }
         return id;
     }
 
@@ -1392,13 +1453,13 @@ public sealed partial class ProgramSolution
     }
 
     // (the address sets a phi lost to an unknown address while a method was evaluated: escaped after its sinks)
-    readonly List<IdSet> _lostAddrs = [];
 
     /// <summary>The join of address sets (no cap: keys are few).</summary>
     IdSet? JoinAddr(IdSet? a, IdSet? b) => a is { } x && b is { } y ? Pool.Join(x, y) : null;
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void WriteAddr(State st, Var v, IdSet? add, Action<MethodDesc> enqueue)
     {
+        if (t_fx is { } fx) { fx.Ops.Add(new FxOp(FxKind.WriteAddr, v, add, false, 0)); return; }
         int id = VarId(st, v);
         var old = st.Sets[id];
         // (into a parameter or a result whose addresses are unknown: what it gets goes where the solve cannot follow)
@@ -1418,6 +1479,7 @@ public sealed partial class ProgramSolution
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Notify(State st, int id, Action<MethodDesc> enqueue)
     {
         // (a reader with a variable changed already is queued: a method's Changed is emptied only when it runs)
+        if (InRoundEval) throw new SerialOnly();
         foreach (var rs in st.Readers[id])
             if (rs.Changed.Add(id) && rs.Changed.Count == 1) enqueue(rs.Method);
     }
@@ -1478,6 +1540,12 @@ public sealed partial class ProgramSolution
 
     /// <summary>A store of a reference through an address wrote key variable id (placed: through a parameter address sites
     /// place, whose stores the callers' hubs take).</summary>
+    void WrittenThroughVar(State st, Var v, bool placed)
+    {
+        if (t_fx is { } fx) fx.Ops.Add(new FxOp(FxKind.WrittenThrough, v, null, placed, 0));
+        else AddWrittenThrough(st, VarId(st, v), placed);
+    }
+
     static void AddWrittenThrough(State st, int id, bool placed)
     {
         st.WrittenThrough.Add(id);
@@ -1496,8 +1564,13 @@ public sealed partial class ProgramSolution
             bool placed = cls.Kind == AddrKind.Param && AddressSiteOf(m, (int)cls.At.I).Placed;
             // (an address of unknown origin whose solved set Groups can place: not unplaced until SettleSolvedPlacement says
             // the final set doesn't qualify)
-            if (!placed && cls.Kind == AddrKind.Unknown) { st.SolvedThrough[(m, addr.Id)] = keys; placed = true; }
-            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); AddWrittenThrough(st, VarId(st, new Var(VarKind.Key, null, 0, Keys[k])), placed); }
+            if (!placed && cls.Kind == AddrKind.Unknown)
+            {
+                if (t_fx is { } fx) fx.Ops.Add(new FxOp(FxKind.SolvedThrough, default, keys, false, addr.Id));
+                else st.SolvedThrough[(m, addr.Id)] = keys;
+                placed = true;
+            }
+            foreach (int k in keys.Items) if (k != LocalKey) { Write(st, new Var(VarKind.Key, null, 0, Keys[k]), of(value), enqueue); WrittenThroughVar(st, new Var(VarKind.Key, null, 0, Keys[k]), placed); }
             return;
         }
         // (a method's [RawStores] contract, the trust boundary: "frame", a caller's frame variable whose address it was
@@ -1506,7 +1579,7 @@ public sealed partial class ProgramSolution
         if (into == "frame" && !s_noLocalKeys) { Write(st, new Var(VarKind.Key, null, 0, Keys[FrameKey]), of(value), enqueue); return; }
         if (into is "frame" or "modeled") return;
         if (s_slotsTrace && addr.Type is ByRefType sb && of(value) == null) Console.Error.WriteLine($"typesets: unknown into {(into == "elements" ? "Elem" : "Slot")} {sb.ParameterType} from {m} (address {addr.Op} {addr.X})");
-        if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); AddWrittenThrough(st, VarId(st, wk), false); }
+        if (addr.Type is ByRefType br) { var wk = new Var(VarKind.Key, null, 0, into == "elements" ? MemKey.Elem(br.ParameterType) : MemKey.Slot(br.ParameterType)); Write(st, wk, of(value), enqueue); WrittenThroughVar(st, wk, false); }
         // (a raw pointer: RawRefStore made every slot unknown)
     }
 
@@ -1548,6 +1621,8 @@ public sealed partial class ProgramSolution
         public HashSet<MethodDesc>? Intrinsics;
         public MethodDesc Method = null!;
         public FBody Body = null!;
+        /// <summary>Evaluated once; Full: the next evaluation is of the whole body (a round's evaluation of it failed).</summary>
+        public bool Evaluated, Full;
 
         /// <summary>A method's state before its first evaluation: its reachable blocks, its reference values' slots and their users
         /// (the body and its summary alone).</summary>
@@ -1601,19 +1676,46 @@ public sealed partial class ProgramSolution
 
     readonly Dictionary<MethodDesc, MethodState> _methodStates = new();
     readonly Dictionary<MethodDesc, MethodState> _prebuilt = new();
-    // (an evaluation's scratch, kept between them: the flags are cleared as they are used)
-    readonly Dictionary<int, IdSet?> _addrs = new();
-    readonly Queue<FNode> _work = new();
-    readonly List<FNode> _sinks = [];
-    bool[] _queued = [], _isSink = [];
+    // (an evaluation's scratch, kept between them on its thread: each worker of the rounds has its own. The flags are cleared as they
+    // are used; an evaluation that failed lets its thread's scratch go)
+    sealed class EvalScratch
+    {
+        public readonly Dictionary<int, IdSet?> Addrs = new();
+        public readonly Queue<FNode> Work = new();
+        public readonly List<FNode> Sinks = [];
+        public bool[] Queued = [], IsSink = [];
+        public MethodState? CurState;
+        public MethodDesc? CurMethod;
+        public FNode CurNode;
+        // (the variables each memoised address read, and the addresses being worked out)
+        public readonly Dictionary<int, List<int>> AddrDeps = new();
+        public readonly List<List<int>> AddrCollect = [];
+        // (the address sets a phi lost to an unknown address while a method was evaluated: escaped after its sinks)
+        public readonly List<IdSet> LostAddrs = [];
+        /// <summary>A round's evaluation runs on this thread (phase A): its changes of the shared state are kept here.</summary>
+        public Effects? Fx;
+    }
+    [ThreadStatic] static EvalScratch? t_scratch;
+    static EvalScratch Scr => t_scratch ??= new();
+    static Dictionary<int, IdSet?> _addrs => Scr.Addrs;
+    static Queue<FNode> _work => Scr.Work;
+    static List<FNode> _sinks => Scr.Sinks;
+    static bool[] _queued { get => Scr.Queued; set => Scr.Queued = value; }
+    static bool[] _isSink { get => Scr.IsSink; set => Scr.IsSink = value; }
+    static MethodState? _curState { get => Scr.CurState; set => Scr.CurState = value; }
+    static MethodDesc? _curMethod { get => Scr.CurMethod; set => Scr.CurMethod = value; }
+    static FNode _curNode { get => Scr.CurNode; set => Scr.CurNode = value; }
+    static Dictionary<int, List<int>> _addrDeps => Scr.AddrDeps;
+    static List<List<int>> _addrCollect => Scr.AddrCollect;
+    static List<IdSet> _lostAddrs => Scr.LostAddrs;
+    /// <summary>The round's evaluation on this thread keeps its changes (null: they are made in place).</summary>
+    static Effects? t_fx => t_scratch?.Fx;
+    /// <summary>A round's evaluation runs on this thread: no new key, pseudo-type, local key or address site may be made here (the
+    /// evaluation is then made again on the compile thread, SerialOnly).</summary>
+    internal static bool InRoundEval => t_scratch?.Fx != null;
     long _tBuild, _tLoop, _tSinks, _nValue, _nTargets, _nVisits, _nSinks, _nIds;
-    MethodState? _curState;
-    FNode _curNode;
     object? CurOp => _curNode.IsNull ? null : _curNode.Op;
     object? CurX => _curNode.IsNull ? null : _curNode.X;
-    // (the variables each memoised address read, and the addresses being worked out)
-    readonly Dictionary<int, List<int>> _addrDeps = new();
-    readonly List<List<int>> _addrCollect = [];
     static readonly bool s_slotsTrace = s_typeSetsTrace && Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_SLOTS") == "1";
     static readonly string? s_bodyDump = s_typeSetsTrace && Environment.GetEnvironmentVariable("IL2NATIVE_TYPESETS_DUMP") is { Length: > 0 } d ? d : null;
 
@@ -1623,7 +1725,6 @@ public sealed partial class ProgramSolution
         if (_curState is { } cs && _curMethod == m) return cs.Intrinsics?.Contains(cm) ?? cs.Summary?.Intrinsics.Contains(cm) ?? false;
         return Summary(m)?.Intrinsics.Contains(cm) ?? false;
     }
-    MethodDesc? _curMethod;
 
     /// <summary>The state of a method that reads a variable (the one being evaluated).</summary>
     MethodState ReaderState(MethodDesc reader) => _curState is { } cs && _curMethod == reader ? cs : _methodStates[reader];
@@ -1643,11 +1744,14 @@ public sealed partial class ProgramSolution
     /// then only the nodes that read a variable that grew, what uses their values, and the sinks among them.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)] void Evaluate(MethodDesc m, FBody body, State st, Action<MethodDesc> enqueue)
     {
-        bool first = !_methodStates.TryGetValue(m, out var ms);
+        _methodStates.TryGetValue(m, out var ms);
+        // (the whole body the first time, or after an evaluation of a round failed: Full)
+        bool first = ms == null || !ms.Evaluated || ms.Full;
         long tq0 = System.Diagnostics.Stopwatch.GetTimestamp();
         int count = body.ValueCount + 1;
         _nIds += count;
-        if (first) ms = _methodStates[m] = _prebuilt.Remove(m, out var pre) ? pre : MethodState.Of(m, body, Summary(m));
+        if (ms == null) ms = _methodStates[m] = _prebuilt.Remove(m, out var pre) ? pre : MethodState.Of(m, body, Summary(m));
+        ms.Evaluated = true; ms.Full = false;
         _tBuild += System.Diagnostics.Stopwatch.GetTimestamp() - tq0;
         var local = ms!.Local;
         var has = ms.Has;
@@ -1887,8 +1991,15 @@ public sealed partial class ProgramSolution
     int[]? PassThrough(MethodDesc m)
     {
         if (_passThrough.TryGetValue(m, out var r)) return r;
+        if (!Covers(m)) return null;
         JobLayer.AssertShared("TypeSets.PassThrough"); // (the solve's flow, the leaf tops and the clones': never in a job)
-        r = null;
+        return _passThrough[m] = PassThrough0(m);
+    }
+
+    /// <summary>PassThrough made (the body alone).</summary>
+    int[]? PassThrough0(MethodDesc m)
+    {
+        int[]? r = null;
         if (Covers(m) && FlatBody(m) is { } body)
         {
             var ps = new SortedSet<int>();
@@ -1902,7 +2013,7 @@ public sealed partial class ProgramSolution
                     }
             if (refs && ps.Count > 0) r = [.. ps];
         }
-        return _passThrough[m] = r;
+        return r;
     }
 
     static void CollectArgs(FNode v, SortedSet<int> ps, bool[] seen)
@@ -2179,7 +2290,7 @@ public sealed partial class ProgramSolution
         {
             var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
             Write(st, k, Filter(v, e), enqueue);
-            AddWrittenThrough(st, VarId(st, k), false);
+            WrittenThroughVar(st, k, false);
         }
         if (Real(arrays) is not { } set) { Put(_all![0].Context.GetWellKnownType(WellKnownType.Object), value); return; }
         foreach (int i in set.Items)
@@ -2210,7 +2321,7 @@ public sealed partial class ProgramSolution
         {
             var k = new Var(VarKind.Key, null, 0, MemKey.Elem(e));
             Write(st, k, Filter(v, e), enqueue);
-            AddWrittenThrough(st, VarId(st, k), false);
+            WrittenThroughVar(st, k, false);
         }
         if (Real(from) is not { } src || Real(to) is not { } dst) { Put(obj, null); return; }
         // (each source's elements once, joined, then one write per destination element type: a write is a join and Filter keeps

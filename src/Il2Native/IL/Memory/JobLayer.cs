@@ -19,6 +19,13 @@ public static class JobLayer
     /// <summary>A lowering job runs on this thread: the solution's shared memos are read, never written.</summary>
     public static bool InJob => t_own != null;
 
+    /// <summary>Puts a layer of its own on this thread (null: none) and returns the one it had: the type sets' rounds keep one per
+    /// worker for the whole solve (ProgramSolution.SolveRounds), each entry a pure function of what it reads.</summary>
+    public static Dictionary<object, object>? Use(Dictionary<object, object>? own) { var was = t_own; t_own = own; return was; }
+
+    /// <summary>A new, empty layer for <see cref="Use"/>.</summary>
+    public static Dictionary<object, object> NewLayer() => new(ReferenceEqualityComparer.Instance);
+
     /// <summary>A job starts on this thread (its tables empty).</summary>
     public static void Enter() => t_own = new Dictionary<object, object>(ReferenceEqualityComparer.Instance);
 
