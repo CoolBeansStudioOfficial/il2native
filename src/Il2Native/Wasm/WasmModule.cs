@@ -184,7 +184,7 @@ internal sealed class WasmModule
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
     readonly System.Diagnostics.Stopwatch _encClock = new();
     /// <summary>IL2NATIVE_TIMES=1: the encoder's own steps, milliseconds since the last.</summary>
-    void Step(string what) { if (!s_times) return; var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {_encClock.ElapsedMilliseconds,6} ms  encode: {what}  (cpu {(now - _encCpu).TotalMilliseconds:F0} ms)"); _encCpu = now; _encClock.Restart(); }
+    void Step(string what) { Il2Native.IL.Probe.P("enc " + what); if (!s_times) return; var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {_encClock.ElapsedMilliseconds,6} ms  encode: {what}  (cpu {(now - _encCpu).TotalMilliseconds:F0} ms)"); _encCpu = now; _encClock.Restart(); }
     TimeSpan _encCpu;
 
     /// <summary>From how many functions such a pass runs on several threads (IL2NATIVE_PARALLEL_FROM; 1 to check that a

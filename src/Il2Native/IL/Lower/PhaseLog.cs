@@ -66,6 +66,7 @@ public static class PhaseLog
     /// <summary>The end of a phase (a no-op unless IL2NATIVE_IL_PHASES is set).</summary>
     public static void Mark(string phase)
     {
+        Il2Native.IL.Probe.P("ph " + phase.Trim());
         if (s_level == 0) return;
         long now = s_clock.ElapsedMilliseconds;
         long live = s_level >= 2 ? GC.GetTotalMemory(true) >> 20 : -1;

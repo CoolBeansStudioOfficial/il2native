@@ -937,6 +937,7 @@ public sealed partial class ProgramSolution
             var indexes = new BodyIndex[held.Count];
             Il2Native.IL.Ir.Work.Each(held.Count, k => indexes[k] = new BodyIndex(held[k].B), per: 16);
             for (int k = 0; k < held.Count; k++) _bodyIndex[held[k].M] = indexes[k];
+            Il2Native.IL.Probe.P("g scan pre+index");
             foreach (var m in S.Methods.Items)
             {
                 if (S.FlatBody(m) is not { } body) continue;
@@ -3026,9 +3027,12 @@ public sealed partial class ProgramSolution
             if (Environment.GetEnvironmentVariable("IL2NATIVE_GROUPS_CUT") is { Length: > 0 } cut)
                 foreach (var h in _hubs) if (cut.Split(';').Any(c => h.Name.Contains(c, StringComparison.Ordinal))) { _edges -= _adj[h.Node].Count; _adj[h.Node].Clear(); }
             long graphMs = clock.ElapsedMilliseconds;
+            Il2Native.IL.Probe.P("g graph");
             ScanBodies();
+            Il2Native.IL.Probe.P("g scanbodies");
             CloseFromSites();
             SealOwnedArrays();
+            Il2Native.IL.Probe.P("g close+seal");
             long scanMs = clock.ElapsedMilliseconds - graphMs;
             Components();
             UnsealCapable();
@@ -3036,6 +3040,7 @@ public sealed partial class ProgramSolution
             DetectParts();
             DetectPartLists();
             if (Groups.Trace != null) MeasureUp();
+            Il2Native.IL.Probe.P("g comps+parts");
             long sccMs = clock.ElapsedMilliseconds - graphMs - scanMs;
             // (the groups numbered by their smallest type id: the numbers do not depend on the order the search met them)
             var capableComps = UnionByType(Enumerable.Range(0, _members.Count).Where(c => _capable[c])
