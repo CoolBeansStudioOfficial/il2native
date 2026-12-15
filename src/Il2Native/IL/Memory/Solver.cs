@@ -1069,9 +1069,15 @@ public sealed partial class ProgramSolution
 
     /// <summary>Mods, release effects, throw/return and lifetime observation over the call graph: Tarjan's strongly
     /// connected components, callees first, each component joined to its fixed point.</summary>
+    // (the solve in a method of its own: its closures are made at its entry, and SolveFacts is asked by every Facts query)
     void SolveFacts()
     {
         if (_facts != null) return;
+        SolveFactsNow();
+    }
+
+    void SolveFactsNow()
+    {
         JobLayer.AssertShared("the method facts (made in the freeze stage)");
         if (!_frozen) throw new InvalidOperationException("the solution is asked for facts before the reach phase ended");
         if (!ReleasedSet) throw new InvalidOperationException("the solution is asked for facts before its released types are set");
@@ -1080,7 +1086,7 @@ public sealed partial class ProgramSolution
         // (3.6: a release runs the destroys of the value's types, the finalizers below them and the marks' hooks. Each
         // distinct set of such targets is one node of the graph (a release node, ids from n), so a method's releases
         // are a few edges to release nodes and each set's effects are joined once)
-        var setIds = new Dictionary<string, int>();
+        var setIds = new Dictionary<int[], int>(new BodyFlow.KeysComparer());
         var sets = new List<int[]>();
         var setOfType = new Dictionary<TypeDesc, int>();
         int SetOf(TypeDesc t)
@@ -1090,19 +1096,25 @@ public sealed partial class ProgramSolution
             if (targets.Length == 0) id = -1;
             else
             {
-                var key = string.Join(",", targets);
-                if (!setIds.TryGetValue(key, out id)) { id = sets.Count; setIds[key] = id; sets.Add(targets); }
+                if (!setIds.TryGetValue(targets, out id)) { id = sets.Count; setIds[targets] = id; sets.Add(targets); }
             }
             setOfType[t] = id;
             return id;
         }
         var relOf = new int[n][];
+        var relScratch = new List<int>();
         for (int i = 0; i < n; i++)
         {
             var types = _released.GetValueOrDefault(Methods[i]) ?? [Object];
-            var l = new SortedSet<int>();
-            foreach (var t in types) if (SetOf(t) is int sid and >= 0) l.Add(n + sid);
-            relOf[i] = [.. l];
+            relScratch.Clear();
+            foreach (var t in types) if (SetOf(t) is int sid and >= 0) relScratch.Add(n + sid);
+            // (sorted, each once)
+            relScratch.Sort();
+            int w = 0;
+            for (int r = 0; r < relScratch.Count; r++) if (w == 0 || relScratch[r] != relScratch[w - 1]) relScratch[w++] = relScratch[r];
+            int[] ra = w == 0 ? [] : new int[w];
+            relScratch.CopyTo(0, ra, 0, w);
+            relOf[i] = ra;
         }
         long tRelease = clock.ElapsedMilliseconds;
         int total = n + sets.Count;

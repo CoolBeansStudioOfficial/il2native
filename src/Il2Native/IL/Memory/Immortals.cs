@@ -112,7 +112,7 @@ public sealed partial class ProgramSolution
 
     /// <summary>A reflection thunk (a member record's constructor or method called by reflection): an instance it makes is a plain object of an
     /// excluded type, held by whoever has it, never in a cycle search: a leak of its cycles at worst, with no finalizer to tell.</summary>
-    static bool IsReflectionThunk(MethodDesc m) => m.ToString()!.StartsWith("reflect ", StringComparison.Ordinal);
+    static bool IsReflectionThunk(MethodDesc m) => m is Il2Native.IL.Lower.ReflectionThunk;
 
     /// <summary>The method's kept raw body (read only: IReachHost.RawBody).</summary>
     FBody? ImportBody(MethodDesc m) => RawBody(m);

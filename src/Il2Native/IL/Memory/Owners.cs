@@ -601,21 +601,25 @@ public sealed partial class OwnerFacts
         if (own != null) Extend(own, _sol.Keys.Count);
         MemKey CanonOf(int k) => k < _shapes.UpTo ? _shapes.Canon[k] : own!.Canon[k - own.First];
         var slotCanon = slotKey >= 0 && slotKey < _sol.Keys.Count ? CanonOf(slotKey) : default;
+        // (a key whose canonical form is the slot's has the slot's shape (a shape is of the canonical form): a shape that does not alias
+        // adds keys only when it is the slot's own, so the others' keys are not walked)
+        AliasShape? slotShape = slotKey >= 0 && slotKey < _sol.Keys.Count && slotCanon.Kind is KeyKind.Field or KeyKind.Static or KeyKind.Elem or KeyKind.Slot ? ShapeOf(slotCanon) : null;
         var r = new List<int>();
-        void Shape(List<int> keys, List<int>? more)
+        void Shape(AliasShape sh, List<int> keys, List<int>? more)
         {
             int rep = -1;
             foreach (int k in keys) if (k != slotKey && CanonOf(k) != slotCanon) { rep = k; break; }
             if (rep < 0 && more != null) foreach (int k in more) if (k != slotKey && CanonOf(k) != slotCanon) { rep = k; break; }
             bool shapeAliases = rep >= 0 && KeysMayAlias(rep, slotKey);
+            if (!shapeAliases && !(slotShape is { } ss && ss.Equals(sh))) return;
             foreach (int k in keys)
                 if (k != slotKey && (shapeAliases || CanonOf(k) == slotCanon)) r.Add(k);
             if (more != null)
                 foreach (int k in more)
                     if (k != slotKey && (shapeAliases || CanonOf(k) == slotCanon)) r.Add(k);
         }
-        foreach (var (sh, keys) in _shapes.ByShape) Shape(keys, own != null && own.ByShape.TryGetValue(sh, out var m) ? m : null);
-        if (own != null) foreach (var (sh, keys) in own.ByShape) if (!_shapes.ByShape.ContainsKey(sh)) Shape(keys, null);
+        foreach (var (sh, keys) in _shapes.ByShape) Shape(sh, keys, own != null && own.ByShape.TryGetValue(sh, out var m) ? m : null);
+        if (own != null) foreach (var (sh, keys) in own.ByShape) if (!_shapes.ByShape.ContainsKey(sh)) Shape(sh, keys, null);
         r.Sort();
         r.Insert(0, slotKey);
         return [.. r];
@@ -893,16 +897,15 @@ public sealed partial class OwnerFacts
                 int np = m.Signature.Length + (m.Signature.IsStatic ? 0 : 1);
                 mo.ParamProv = Filled(External(m) || !_flows.ContainsKey(m) && mo.StoredParams == ~0u ? Prov.Top : Prov.Detached, np);
             }
-        var callersOf = new Dictionary<MethodDesc, List<MethodDesc>>();
-        foreach (var (m, f) in _flows)
-            foreach (var p in f.Passes)
-                foreach (var t in p.Callees)
-                {
-                    if (!callersOf.TryGetValue(t, out var l)) callersOf[t] = l = [];
-                    if (l.Count == 0 || l[^1] != m) l.Add(m);
-                }
-        var work = new Queue<MethodDesc>(_flows.Keys);
-        var queued = new HashSet<MethodDesc>(_flows.Keys);
+        // (the least fixed point of joins, so any order of the work reaches it: callers before their callees (the call graph's components
+        // from the last, which calls the others, to the first) takes most methods once, where a first-in-first-out queue took each several
+        // times. The order is a priority, not a pass: a pass to a method already taken brings it back)
+        var ids = _sol.Methods;
+        var comp = _sol.CallGraph.ComponentOf;
+        var work = new PriorityQueue<MethodDesc, int>();
+        var queued = new HashSet<MethodDesc>();
+        int Prio(MethodDesc m) => ids.IdOf(m) is int id and >= 0 && id < comp.Length ? -comp[id] : 1;
+        foreach (var m in _flows.Keys) { queued.Add(m); work.Enqueue(m, Prio(m)); }
         while (work.Count > 0)
         {
             var m = work.Dequeue(); queued.Remove(m);
@@ -918,7 +921,7 @@ public sealed partial class OwnerFacts
                     var nw = old.Join(ap, pool);
                     if (nw.Equals(old)) continue;
                     to.ParamProv[p.Param] = nw;
-                    if (_flows.ContainsKey(t) && queued.Add(t)) work.Enqueue(t);
+                    if (_flows.ContainsKey(t) && queued.Add(t)) work.Enqueue(t, Prio(t));
                 }
             }
         }
@@ -947,10 +950,15 @@ public sealed partial class OwnerFacts
             if (why[k] != null || IsInlineKey(S.Keys[k])) return;
             why[k] = reason;
         }
+        // (a key ShareStored took once: every key it shares has its reason then, so taking it again changes nothing)
+        var storedDone = new List<bool>();
+        bool StoredDone(int k) => k < 0 || k < storedDone.Count && storedDone[k];
         void ShareStored(int k, Why reason)
         {
             // (a struct key's references are its inner keys'; a Slot key is every key a ref of its type may name)
-            if (k < 0) return;
+            if (StoredDone(k)) return;
+            while (storedDone.Count <= k) storedDone.Add(false);
+            storedDone[k] = true;
             var mk = S.Keys[k];
             // (an element store may be into an array of a narrower element type viewed as this one: covariance)
             if (mk.Kind is KeyKind.Slot or KeyKind.Elem) { foreach (int a in AliasesOf(k)) ShareOne(a, reason); return; }
@@ -971,16 +979,20 @@ public sealed partial class OwnerFacts
                 if (st.Value == null) continue;
                 var p = Resolve(st.Prov, mine);
                 if (p.Keys.IsEmpty && !p.Unknown) continue;
+                bool all = true;
+                foreach (int k in st.Keys) if (!StoredDone(k)) { all = false; break; }
+                if (all) foreach (int j in p.Keys.Items) if (!StoredDone(j)) { all = false; break; }
+                if (all) continue;
                 var reason = new Why(p.Unknown ? "copy of an unknown value at " : "copy at ", m, st.Site);
                 foreach (int k in st.Keys) ShareStored(k, reason);
                 foreach (int j in p.Keys.Items) ShareStored(j, reason);
             }
             // rule 2: one object stored twice (two store sites of one class, or one that may run twice for one value)
-            foreach (var (k, site) in f.DoubleStores) ShareStored(k, new Why("stored twice at ", m, site));
+            foreach (var (k, site) in f.DoubleStores) if (!StoredDone(k)) ShareStored(k, new Why("stored twice at ", m, site));
             // rule 3: a block copy of references between live arrays
             foreach (var (k, site) in f.Copies)
             {
-                if (k >= 0) { ShareStored(k, new Why("block copy at ", m, site)); continue; }
+                if (k >= 0) { if (!StoredDone(k)) ShareStored(k, new Why("block copy at ", m, site)); continue; }
                 // (an Array the copy's types do not name: every element key)
                 var aw = new Why("block copy of an Array at ", m, site);
                 for (int e = 0; e < S.Keys.Count; e++) if (S.Keys[e].Kind == KeyKind.Elem) ShareOne(e, aw);
@@ -1531,6 +1543,9 @@ internal sealed class BodyFlow
 
     AccessPath Base(FNode x) => x.Id < _path.Length && _path[x.Id] is { } p ? p : Own(x);
 
+    // (a method of its own: a closure over EvalPath's node was made on every path it evaluated)
+    AccessPath SubstituteArgs(AccessPath rp, FNode n) => rp.Substitute(i => i < n.ArgCount && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
+
     AccessPath? EvalPath(FNode n, bool wide)
     {
         switch (n.Op)
@@ -1572,7 +1587,7 @@ internal sealed class BodyFlow
                     var mo = Callee(t);
                     if (mo == null) continue;
                     if (mo.ResultPath is not { } rp) return Own(n);
-                    var sp = rp.Substitute(i => i < n.ArgCount && n.A[i].Kind == VK.Ref ? Base(n.A[i]) : null);
+                    var sp = SubstituteArgs(rp, n);
                     if (one == null) one = sp; else if (!one.Equals(sp)) return Own(n);
                 }
                 return one == null ? Own(n) : n.Id < _path.Length && one.Equals(_path[n.Id]) ? _path[n.Id] : one;

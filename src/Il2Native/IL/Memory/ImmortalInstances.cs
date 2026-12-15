@@ -179,7 +179,7 @@ public static class ImmortalInstances
         bool Value(FNode v) => v.Kind == VK.Ref && Only(sol.ExactTypes(ctx.Method, v));
         int elided = 0;
         foreach (var b in ctx.Body.Blocks)
-            foreach (var n in b.Phis.Concat(b.Code))
+            foreach (var n in b.PhisThenCode())
             {
                 bool e = n.Op switch
                 {
@@ -250,9 +250,11 @@ public sealed partial class ProgramSolution
             // so a subclass's objects would be mortal while the type sets' cone of the marked class ("unknown RuntimeType") reads as immortal.
             // The build fails naming it: any class the program constructs, or has a method of, whose base chain holds a marked class.
             var subclasses = new SortedSet<string>(StringComparer.Ordinal);
+            // (each type looked at once: the methods share their owning types, and Marked reads the metadata's attributes)
+            var noted = new HashSet<TypeDesc>();
             void NoteSubclass(TypeDesc? t)
             {
-                if (t is not DefType d || ImmortalInstances.Marked(d)) return;
+                if (t is not DefType d || !noted.Add(d) || ImmortalInstances.Marked(d)) return;
                 for (var bt = d.BaseType; bt != null; bt = bt.BaseType)
                     if (ImmortalInstances.Marked(bt)) { subclasses.Add("[ImmortalInstances] " + d + " derives from the marked class " + bt + ": a marked class can have no subclass"); return; }
             }
