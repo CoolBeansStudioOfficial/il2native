@@ -522,7 +522,82 @@ public static class Graph
         return false;
     }
 
-    public static Dominance Dominators(Body body) => LowVerifier.Dominators(body);
+    /// <summary>The body's dominators: those made last for it while its graph is the one they were made of (DomMemo), else made (and
+    /// kept). What they are made of (LowVerifier.Dominators) is compared whole, not trusted to a stamp: the list of blocks, each one's
+    /// number, region and successors, and the regions' kinds, parents and handlers' entries; any difference makes them again.</summary>
+    public static Dominance Dominators(Body body)
+    {
+        if (body.DomMemo is DomMemo d && d.Matches(body)) return d.Dom;
+        var dom = LowVerifier.Dominators(body);
+        body.DomMemo = DomMemo.Of(body, dom);
+        return dom;
+    }
+
+    /// <summary>What a body's dominators were made of, and they.</summary>
+    sealed class DomMemo
+    {
+        public required Dominance Dom;
+        public required Block[] Blocks;
+        public required int[] Ids, SuccEnd, HandlerEnd;
+        public required Region[] BlockRegions, Regions;
+        public required Block[] Succs, HandlerEntries;
+        public required Region?[] Parents;
+        public required RegionKind[] Kinds;
+
+        /// <summary>Null when a block's number is not its place in the list (the arrays' Dominance numbers them so), a block's region
+        /// (or one above it) is not among the body's regions, or a successor or a handler's entry is not among its blocks (their regions
+        /// would not be compared): such a graph is not kept.</summary>
+        public static DomMemo? Of(Body body, Dominance dom)
+        {
+            var bl = body.Blocks;
+            int n = bl.Count, edges = 0;
+            for (int i = 0; i < n; i++) { if (bl[i].Id != i) return null; edges += bl[i].Succs.Count; }
+            bool In(Block x) => (uint)x.Id < (uint)n && bl[x.Id] == x;
+            var regions = body.Regions.ToArray();
+            HashSet<Region>? known = regions.Length > 8 ? new HashSet<Region>(regions) : null;
+            bool Known(Region r) => known != null ? known.Contains(r) : Array.IndexOf(regions, r) >= 0;
+            var blocks = new Block[n]; var ids = new int[n]; var brs = new Region[n]; var succEnd = new int[n];
+            var succs = new Block[edges];
+            for (int i = 0, k = 0; i < n; i++)
+            {
+                var b = bl[i];
+                blocks[i] = b; ids[i] = i; brs[i] = b.Region;
+                if (b.Region != (i > 0 ? brs[i - 1] : null)) for (var r = b.Region; r != null; r = r.Parent) if (!Known(r)) return null;
+                foreach (var x in b.Succs) { if (!In(x)) return null; succs[k++] = x; }
+                succEnd[i] = k;
+            }
+            var kinds = new RegionKind[regions.Length]; var parents = new Region?[regions.Length]; var hEnd = new int[regions.Length];
+            List<Block>? hs = null;
+            for (int i = 0; i < regions.Length; i++)
+            {
+                var r = regions[i];
+                kinds[i] = r.Kind; parents[i] = r.Parent;
+                if (r.Parent != null && !Known(r.Parent)) return null;
+                foreach (var h in r.Handlers) { if (!In(h.Entry)) return null; (hs ??= []).Add(h.Entry); }
+                hEnd[i] = hs?.Count ?? 0;
+            }
+            return new DomMemo { Dom = dom, Blocks = blocks, Ids = ids, SuccEnd = succEnd, BlockRegions = brs, Succs = succs, Regions = regions, Kinds = kinds, Parents = parents, HandlerEnd = hEnd, HandlerEntries = hs == null ? [] : [.. hs] };
+        }
+
+        public bool Matches(Body body)
+        {
+            var bl = body.Blocks;
+            if (bl.Count != Blocks.Length || body.Regions.Count != Regions.Length) return false;
+            for (int i = 0, k = 0; i < Blocks.Length; i++)
+            {
+                var b = bl[i];
+                if (b != Blocks[i] || b.Id != Ids[i] || b.Region != BlockRegions[i] || b.Succs.Count != SuccEnd[i] - k) return false;
+                foreach (var s in b.Succs) if (s != Succs[k++]) return false;
+            }
+            for (int i = 0, k = 0; i < Regions.Length; i++)
+            {
+                var r = body.Regions[i];
+                if (r != Regions[i] || r.Kind != Kinds[i] || r.Parent != Parents[i] || r.Handlers.Count != HandlerEnd[i] - k) return false;
+                foreach (var h in r.Handlers) if (h.Entry != HandlerEntries[k++]) return false;
+            }
+            return true;
+        }
+    }
 
     public static bool Dominates(Dominance idom, Block a, Block b) => idom.Dominates(a, b);
 

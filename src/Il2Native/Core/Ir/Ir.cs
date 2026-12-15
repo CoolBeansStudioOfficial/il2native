@@ -278,6 +278,9 @@ public sealed class Body : IIrVars
     /// <summary>il-runtime: a filter reads a struct argument (the caller's copy, which a filter's own function cannot
     /// reach): the method's filters run where their handler is reached, after the inner finally blocks (one pass).</summary>
     public bool FiltersOnePass;
+    /// <summary>(Graph.Dominators) the dominators last made for the body, with the graph they were made of: used again while the
+    /// graph is that one.</summary>
+    internal object? DomMemo;
     int _nextId;
     public int NextId() => _nextId++;
     /// <summary>(FlatToNodes) the next id the Node form gives, its flat source's.</summary>
