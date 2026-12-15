@@ -104,12 +104,18 @@ public static class Signatures
         if (st.Computed) return;
         st.Computed = true;
         int n = solution.Methods.Count;
-        // local facts, one pass per body (in MethodId order: deterministic)
+        // local facts, one pass per body, on every core (a function of the body and of what the solve left read only); the borrowed
+        // returns after, on this thread in MethodId order (ReturnPath interns its keys: their ids are the order they are met in)
+        var locals = new Local?[n];
+        var bodies = new FBody?[n];
+        for (int id = 0; id < n; id++) bodies[id] = solution.FlatBody(solution.Methods[id]);
+        Il2Native.IL.Ir.Work.Each(n, id => { if (bodies[id] is { } body) locals[id] = Analyze(solution, st, solution.Methods[id], body); }, per: 32);
         for (int id = 0; id < n; id++)
         {
+            if (locals[id] is not { } l) continue;
             var m = solution.Methods[id];
-            if (solution.FlatBody(m) is not { } body) continue;
-            st.Locals[m] = Analyze(solution, st, m, body);
+            l.ReturnBorrow = ReturnPath(solution, m, bodies[id]!);
+            st.Locals[m] = l;
         }
         // (both fixed points below read only callees: bottom-up over the shared call graph's components, CallGraph.Propagate, each
         // component to its own fixed point reading its callees' finished answers; a read the graph does not have runs its reader's
@@ -433,7 +439,7 @@ public static class Signatures
             }
         }
         for (int i = 0; i < np; i++) l.DeadCalls[i] = l.DeadCalls[i].Distinct().ToList();
-        l.ReturnBorrow = ReturnPath(sol, m, body);
+        // (the borrowed return, ReturnPath, is the caller's: Compute makes it in MethodId order)
         return l;
     }
 
