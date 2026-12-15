@@ -237,7 +237,7 @@ public sealed class Body : IIrVars
     public Stage Stage;
     /// <summary>The low stage: the function the body is (its signature, name and facts).</summary>
     public LowFunction? Function;
-    public readonly List<Block> Blocks = [];
+    public readonly BlockList Blocks = new();
     public Region Root = null!;
     public readonly List<Region> Regions = [];
     public Node[] Args = [];

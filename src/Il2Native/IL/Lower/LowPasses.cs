@@ -54,8 +54,11 @@ static class LowPasses
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var cpu = s_times ? Environment.CpuUsage.TotalTime : default;
+        Il2Native.IL.Ir.Probe.Report("before low passes");
+        long walks0 = Il2Native.IL.Ir.Probe.Walks();
         void Step(string what)
         {
+            if (Il2Native.IL.Ir.Probe.On) { long w1 = Il2Native.IL.Ir.Probe.Walks(); Console.Error.WriteLine($"probe	low: {what}	STEP	walks={w1 - walks0}	live={Live(m).Count}"); Il2Native.IL.Ir.Probe.Report("low: " + what); walks0 = Il2Native.IL.Ir.Probe.Walks(); }
             if (s_validate) Verify(m, what);
             if (s_dump != null)
                 foreach (var f in m.Functions)
@@ -147,13 +150,13 @@ static class LowPasses
         {
             // (init and null checks read the body's scan: a pass that changed the body lets it go at once, T)
             bool any = T(f, ConstBranches.Run(f.Body!, out bool copies));
-            bool i1 = T(f, InitChecks.Run(f));
-            bool n1 = T(f, NullChecks.Run(f));
-            bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : T(f, InitChecks.Run(f));
+            bool i1 = T(f, Il2Native.IL.Ir.Probe.Sc("pf: init checks", () => InitChecks.Run(f)));
+            bool n1 = T(f, Il2Native.IL.Ir.Probe.Sc("pf: null checks", () => NullChecks.Run(f)));
+            bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : T(f, Il2Native.IL.Ir.Probe.Sc("pf: init checks again", () => InitChecks.Run(f)));
             // (small blocks starts from a memory copy or fill: const branches saw whether the body had one, and none of the passes between
             // makes one)
-            bool sb = copies ? T(f, SmallBlocks.Run(f.Body!)) : Unchanged(m, f, "small blocks", () => SmallBlocks.Run(f.Body!));
-            bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : T(f, NullChecks.Run(f));
+            bool sb = copies ? T(f, Il2Native.IL.Ir.Probe.Sc("pf: small blocks", () => SmallBlocks.Run(f.Body!))) : Unchanged(m, f, "small blocks", () => SmallBlocks.Run(f.Body!));
+            bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : T(f, Il2Native.IL.Ir.Probe.Sc("pf: null checks again", () => NullChecks.Run(f)));
             return any | i1 | n1 | i2 | sb | n2;
         });
         step("const branches, init checks, null checks, init checks again, small blocks, null checks again");
@@ -164,14 +167,14 @@ static class LowPasses
         // (after the NaN tests are in: the float a store stored is what a load there reads back)
         FloatStores.Run(m);
         step("float stores");
-        Group(m, live, f => SameBaseLoads.Run(f, floats: true));
+        Group(m, live, f => Il2Native.IL.Ir.Probe.Sc("pf: same base loads", () => SameBaseLoads.Run(f, floats: true)));
         step("same base loads");
         // the calls that never come back end their blocks (on the final bodies: what inlining and the checks left)
         NoReturn.Run(m);
         step("no return");
         // the counts of immortal objects and of null, and the constants the passes since made, computed; a conditional
         // step without a branch
-        Group(m, live, f => CountConstants.Run(f.Body!) | IfConvert.Run(f.Body!));
+        Group(m, live, f => Il2Native.IL.Ir.Probe.Sc("pf: count constants", () => CountConstants.Run(f.Body!)) | Il2Native.IL.Ir.Probe.Sc("pf: if convert", () => IfConvert.Run(f.Body!)));
         step("count constants, if convert");
     }
 
@@ -230,7 +233,7 @@ static class LowPasses
         // frames are gone, a handler that only put the stack pointer back may be such; each body alone: of the other
         // functions it reads only the names)
         bool threads = m.UsesThreads;
-        var paired = Group(m, live, f => CountPairs.Run(f, threads));
+        var paired = Group(m, live, f => Il2Native.IL.Ir.Probe.Sc("pf: count pairs", () => CountPairs.Run(f, threads)));
         // (the bodies count pairs left alone, as they are now: the second round skips one still so, Graph.Touch never having let it
         // go since)
         var clean = new (Body? Body, int Edits)[live.Count];
@@ -246,12 +249,12 @@ static class LowPasses
         for (int i = 0; i < live.Count; i++) at[live[i]] = i;
         Group(m, live, f =>
         {
-            bool any = LoopLoads.Run(f) | StaticLoads.Run(f);
+            bool any = Il2Native.IL.Ir.Probe.Sc("pf: loop loads", () => LoopLoads.Run(f)) | Il2Native.IL.Ir.Probe.Sc("pf: static loads", () => StaticLoads.Run(f));
             // (count pairs reads the body's scan: a body changed here lets it go now, not at the group's end)
             if (any) Graph.Touch(f);
             if (!any && clean[at[f]] is var c && c.Body != null && c.Body == f.Body && c.Edits == f.Edits)
                 return Unchanged(m, f, "count pairs again", () => CountPairs.Run(f, threads));
-            return CountPairs.Run(f, threads) | any;
+            return Il2Native.IL.Ir.Probe.Sc("pf: count pairs again", () => CountPairs.Run(f, threads)) | any;
         });
         step("loop loads, static loads, count pairs again");
         return live;
