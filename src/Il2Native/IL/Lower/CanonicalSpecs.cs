@@ -588,6 +588,15 @@ public sealed partial class IlCompiler
         // (the answer kept per slot and brought up to date with the types constructed and the templates made since: both lists only
         // grow, and each one's part of the answer is its own, in the lists' order. Asked for every slot in each ResolveDispatch and
         // twice more per stub in the late generation, the walk over every constructed type was 85 ms of f449's lower parts)
+        // (the late generation asks from its pooled stub jobs: the memo table and each answer's growth under one lock, and the answer
+        // handed out as a copy taken under it)
+        (TypeDesc Template, MethodDesc Slot, TypeDesc[]? MethodArgs)[] answer;
+        lock (_templateDispatch) answer = TemplateDispatchNow(slot, owner);
+        foreach (var x in answer) yield return x;
+    }
+
+    (TypeDesc Template, MethodDesc Slot, TypeDesc[]? MethodArgs)[] TemplateDispatchNow(MethodDesc slot, InstantiatedType owner)
+    {
         if (!_templateDispatch.TryGetValue(slot, out var memo))
         {
             memo = new TemplateDispatchMemo();
@@ -610,13 +619,13 @@ public sealed partial class IlCompiler
             }
             _templateDispatch[slot] = memo;
         }
-        if (memo.None) yield break;
+        if (memo.None) return [];
         var list = memo.List;
         if (memo.Canonical)
         {
             // (a slot of a canonical interface or base (ICollection<__Canon>.Count), called by shared code: its receiver may be an object of an exact type the program makes (a Person[], a
             // List<Person>), whose interface (ICollection<Person>) has the canonical form of the slot's owner: that type's implementation of the exact slot is a case of the stub)
-            if (slot.HasInstantiation) yield break;
+            if (slot.HasInstantiation) return [];
             for (int n = _constructedOrder.Count; memo.UpTo < n; memo.UpTo++)
             {
                 var x = _constructedOrder[memo.UpTo];
@@ -629,9 +638,8 @@ public sealed partial class IlCompiler
         else
             for (int n = _canonTemplateList.Count; memo.UpTo < n; memo.UpTo++)
                 if (_canonTemplateList[memo.UpTo] is var t && t.CanCastTo(memo.CanonOwner!)) list.Add((t, memo.CanonSlot!, memo.MethodArgs));
-        // (the answer as it stands at the first step of the walk: what is added to it while the caller walks is not seen, as the copy of the
-        // lists was not)
-        for (int i = 0, c = list.Count; i < c; i++) yield return list[i];
+        // (the answer as it stands when asked: what is added to it while the caller walks is not seen, as the copy of the lists was not)
+        return list.ToArray();
     }
 
     sealed class TemplateDispatchMemo
