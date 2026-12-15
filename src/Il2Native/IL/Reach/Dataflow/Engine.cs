@@ -820,24 +820,54 @@ public sealed class Engine
     /// only makes the facts weaker, so the result is still sound.</summary>
     internal HashSet<int> Live(HashSet<int>? withdrawn = null)
     {
-        var live = new HashSet<int>();
-        var work = new Stack<int>();
-        var waiting = new Dictionary<int, List<int>>();
-        void Reach(int i) { if (i >= 0 && (withdrawn == null || !withdrawn.Contains(i)) && live.Add(i)) { work.Push(i); if (waiting.Remove(i, out var w)) foreach (var x in w) Reach(x); } }
-        foreach (var (r, _) in _roots) Reach(IdOf(r));
-        while (work.Count > 0)
+        // (the least set holding the roots and closed under the edges, a conditional one once its condition is in it: one set whatever the
+        // order the edges are followed in. So it is grown a frontier at a time, each frontier's nodes on every core (the graph is only read
+        // here: the steps run at the fixed point), a node claimed by one atomic change; a conditional edge whose condition is not in yet is
+        // kept, and those kept are looked at again whenever the frontiers run out, until none adds a node)
+        int count = _nodes.Count;
+        var mark = new int[count];
+        bool Claim(int i) => i >= 0 && i < count && (withdrawn == null || !withdrawn.Contains(i)) && Interlocked.CompareExchange(ref mark[i], 1, 0) == 0;
+        var frontier = new List<int>();
+        foreach (var (r, _) in _roots) { int ri = IdOf(r); if (Claim(ri)) frontier.Add(ri); }
+        var pending = new List<(int C, int T)>();
+        while (frontier.Count > 0)
         {
-            int i = work.Pop();
-            if (!_lastDeps.TryGetValue(i, out var deps)) continue;
-            foreach (var (t, c, _) in deps)
+            int parts = Math.Max(1, Math.Min(frontier.Count / 64, 4 * Il2Native.IL.Ir.Work.Workers));
+            var next = new List<int>[parts];
+            var held = new List<(int C, int T)>[parts];
+            var cur = frontier;
+            Il2Native.IL.Ir.Work.Each(parts, p =>
             {
-                int ti = IdOf(t);
-                if (c == null) { Reach(ti); continue; }
-                int ci = IdOf(c);
-                if (ci >= 0 && live.Contains(ci)) Reach(ti);
-                else if (ci >= 0) { if (!waiting.TryGetValue(ci, out var l)) waiting[ci] = l = []; l.Add(ti); }
+                var nx = next[p] = [];
+                var hd = held[p] = [];
+                for (int k = p; k < cur.Count; k += parts)
+                {
+                    if (!_lastDeps.TryGetValue(cur[k], out var deps)) continue;
+                    foreach (var (t, c, _) in deps)
+                    {
+                        int ti = IdOf(t);
+                        if (c == null) { if (Claim(ti)) nx.Add(ti); continue; }
+                        int ci = IdOf(c);
+                        if (ci < 0) continue;
+                        if (Volatile.Read(ref mark[ci]) == 1) { if (Claim(ti)) nx.Add(ti); }
+                        else hd.Add((ci, ti));
+                    }
+                }
+            }, per: 1);
+            frontier = [];
+            for (int p = 0; p < parts; p++) { frontier.AddRange(next[p]); pending.AddRange(held[p]); }
+            if (frontier.Count == 0 && pending.Count > 0)
+            {
+                // (the conditional edges kept: those whose condition came in since fire now, the others wait on)
+                var still = new List<(int C, int T)>();
+                foreach (var (ci, ti) in pending)
+                    if (mark[ci] == 1) { if (Claim(ti)) frontier.Add(ti); }
+                    else if (mark[ti] == 0) still.Add((ci, ti));
+                pending = still;
             }
         }
+        var live = new HashSet<int>();
+        for (int i = 0; i < count; i++) if (mark[i] == 1) live.Add(i);
         return live;
     }
 
