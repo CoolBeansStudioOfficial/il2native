@@ -976,6 +976,39 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      frozen first (or reads that write nothing) and a level order that holds for the non-graph callees; the immortal types' lazies
      and PrepareDestroys (~85 ms in the JIT trace) were not touched. Allocation: the low builder's Node and list growth, Stackify's
      tuples and tables (~78 MB), CountUses' dictionaries (56 MB), StructLevel's GroupBy (~42 MB).
+
+   **Built (ME-R4.19): the engine's lock contention mostly gone (f449: 14,368 -> 2,265 contentions), a solve answered by the one
+   before when its questions get the same answers, the low passes' dominators kept while the graph is the same; no byte changed.
+   The goals (engine CPU -3 s, wall -250 ms, low passes -2.5 s, ~30 walks per function) were not reached: the wall is flat (f449
+   7,161 -> 7,210 ms, medians of 10; 7,572 -> 7,292 in the other set of 5).** Measured on the JIT CLI (dotnet-trace sampling and
+   contention events) and the AOT CLI (IL2NATIVE_TIMES, IL2NATIVE_IL_PHASES; a thread-cycle probe and a block-walk probe, not kept).
+   - Why Sccp runs 69,650 times for ~33,000 methods: 32,539 + 14,851 + 2,596 + 12 engine solves over the rounds and 19,665 in the
+     specialisation. Of the 36,612 engine re-solves, 8,397 ask the same questions and get the same answers (the rest: an argument
+     changed 8,134, a call's value 10,471, an instance field 2,668, a static 550); the specialisation's 19,664 all do. A solve's own
+     steps are small: most of its time is its oracle's (ProgramFacts.Call ~64% of Sccp.Solve in the JIT trace: PureCalls' nested
+     solves and raw imports, and a virtual call's walk over every implementation's return: 2.85 M Return reads in round 2 alone).
+     Built: Sccp.Replay (the recorded questions asked again in order; the solve taken when every answer is the same: it is then the
+     solve that would be made); the specialisation replays the engine's last solve. The replay asks the same oracle questions, so
+     it saves the solve's own steps only; Sccp time did not fall measurably.
+   - Contention (JIT trace, round 1: 17,627 contentions, 2,284 ms waited): the work pool's lock 12,999 / 878 ms, MethodSource.Slot's
+     constructed-types lock 1,388 / 443 ms, then ImplementationOn, PreinitManager.StaticValue, ShareConstants.Order, GeneratorNeeds,
+     KeptBodies' lazies. Built: the pool lock-free for workers (jobs published copy-on-write, claimed by a count, one wake per
+     worker); Slot extends the index under the lock only when the published count is short and reads the candidates outside it
+     (DispatchIndex.Synced). AOT f449 contentions 14,368 -> 2,265; round 1 7,715 -> 1,188. CPU unchanged within noise.
+   - Low passes: 1,129,314 block walks for ~20,561 live functions (~55 each); share constants 11.15, forwarders/merge 8.09, the check
+     group 5.63, inline 4.78, frame slots 4.34. Built: share constants keeps the first run's node orders for the second and skips the
+     call rewrite in bodies whose scan calls no shared member (11.15 -> 9.45); Graph.Dominators kept on the body with a copy of the
+     graph it read and used again while the graph is exactly that one (95,765 -> 32,202 made). Low passes alloc 1,590 -> 1,455 MB;
+     CPU within noise. Not built: check-pass fusion, more changed-since stamps (count pairs has one already), a CFG version stamp
+     (the successor lists are written in too many places to trust one: the memo compares instead).
+   - Timed (AOT, alternating, medians of 10): f449 wall 7,161 -> 7,210 ms, CPU 47,000 -> 46,422, allocated 9,539 -> 9,409 MB, GC
+     pause 972 -> 1,038 ms; f179 972 -> 952 ms; hello 178 -> 186 ms. f449 at 1/4/8/16 workers: 20,018 -> 20,021, 9,322 -> 9,061,
+     7,482 -> 7,746, 7,567 -> 7,365 ms.
+   - Gates on the final tree: closed 154 of 155 (f1001 only), also under IL2NATIVE_VALIDATE, bytes identical to bytes-r418 (156
+     modules, 55,776,096 bytes) both ways; workers PASS; plugins 33/33 shipped and checked; AOT publish 0 warnings; stress 1
+     distinct on every program; suite: f1001, f25, f670, fil06 (known). bytes-r419 saved. No run-time bench: no output changed.
+   - Left: the oracle's cost (PureCalls' nested solves, the per-implementation return reads of virtual calls; a per-batch memo of a
+     slot's meet would need the reads logged per reader), the engine's allocation (the replay's records add ~50 MB), the walks.
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
