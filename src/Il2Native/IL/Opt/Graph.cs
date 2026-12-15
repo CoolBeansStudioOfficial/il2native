@@ -244,8 +244,108 @@ public static class Graph
 
     /// <summary>The pure nodes no one uses taken out, and the stores of variables nothing loads, until none is left.
     /// Returns whether anything changed.</summary>
+    /// <summary>(The rounds' result made in one count and one cut: a node dead in a body stays dead once others go (they only take uses and
+    /// loads away), so whatever order the dead go in, the same set goes. The uses and the variables' loads counted once, each node that
+    /// goes takes its operands' uses (and a load its variable's) away, and what reaches nothing then goes too. A body whose nodes do not
+    /// have ids of their own (two share one, or one is out of range) runs the rounds.)</summary>
     [ThreadStatic] static HashSet<long>? t_loaded;
+    [ThreadStatic] static int[]? t_rdCount, t_rdLoads;
+    [ThreadStatic] static Node?[]? t_rdNode;
+    [ThreadStatic] static bool[]? t_rdCode, t_rdDead;
+    [ThreadStatic] static Stack<Node>? t_rdWork;
     public static bool RemoveDead(Body body)
+    {
+        int n = body.ValueCount, nv = body.Vars.Count;
+        if (t_rdNode == null || t_rdNode.Length < n)
+        {
+            int k = Math.Max(n, 1024);
+            t_rdCount = new int[k]; t_rdNode = new Node?[k]; t_rdCode = new bool[k]; t_rdDead = new bool[k];
+        }
+        if (t_rdLoads == null || t_rdLoads.Length < nv) t_rdLoads = new int[Math.Max(nv, 256)];
+        var count = t_rdCount!; var node = t_rdNode; var code = t_rdCode!; var dead = t_rdDead!; var loads = t_rdLoads;
+        var work = t_rdWork ??= new Stack<Node>();
+        bool ok = true;
+        try
+        {
+            // (one walk: the uses of each node, which nodes are code (not phis), and each variable's loads)
+            bool Use(Node x)
+            {
+                foreach (var a in x.A)
+                {
+                    int id = a.Id;
+                    if ((uint)id >= (uint)n) return false;
+                    var at = node[id];
+                    if (at == null) { node[id] = a; count[id] = 1; }
+                    else if (at == a) count[id]++;
+                    else return false;
+                }
+                return true;
+            }
+            foreach (var b in body.Blocks)
+            {
+                foreach (var x in b.Phis) if (!Use(x) || x.Op == Opc.VarLd) { ok = false; break; }
+                if (!ok) break;
+                foreach (var x in b.Code)
+                {
+                    int id = x.Id;
+                    if (!Use(x) || (uint)id >= (uint)n || code[id] || node[id] != null && node[id] != x) { ok = false; break; }
+                    node[id] = x; code[id] = true;
+                    if (x.Op == Opc.VarLd) { if ((ulong)x.I >= (ulong)nv) { ok = false; break; } loads[x.I]++; }
+                    else if (x.Op == Opc.VarSt && (ulong)x.I >= (ulong)nv) { ok = false; break; }
+                }
+                if (!ok) break;
+            }
+            if (ok)
+            {
+                bool Dead(Node x) => !x.IsTerminator && (IsPure(x) && x.Op != Opc.Phi && count[x.Id] == 0 || x.Op == Opc.VarSt && loads[x.I] == 0);
+                int gone = 0;
+                foreach (var b in body.Blocks)
+                    foreach (var x in b.Code)
+                        if (Dead(x)) { dead[x.Id] = true; work.Push(x); }
+                List<Node>?[]? storesOf = null;
+                while (work.Count > 0)
+                {
+                    var x = work.Pop();
+                    gone++;
+                    foreach (var a in x.A)
+                    {
+                        int id = a.Id;
+                        if (--count[id] == 0 && code[id] && !dead[id] && Dead(a)) { dead[id] = true; work.Push(a); }
+                    }
+                    if (x.Op == Opc.VarLd && --loads[x.I] == 0)
+                    {
+                        // (the variable read nowhere now: its stores go; found by one more walk, the first time)
+                        if (storesOf == null)
+                        {
+                            storesOf = new List<Node>?[nv];
+                            foreach (var b in body.Blocks)
+                                foreach (var y in b.Code) if (y.Op == Opc.VarSt) (storesOf[y.I] ??= []).Add(y);
+                        }
+                        if (storesOf[x.I] is { } ss) foreach (var s in ss) if (!dead[s.Id] && !s.IsTerminator) { dead[s.Id] = true; work.Push(s); }
+                    }
+                }
+                if (gone == 0) return false;
+                foreach (var b in body.Blocks)
+                {
+                    var c = b.Code;
+                    int w = 0;
+                    for (int i = 0; i < c.Count; i++) if (!dead[c[i].Id]) c[w++] = c[i];
+                    c.RemoveRange(w, c.Count - w);
+                }
+                return true;
+            }
+        }
+        finally
+        {
+            int m = Math.Min(n, node.Length);
+            Array.Clear(node, 0, m); Array.Clear(count, 0, m); Array.Clear(code, 0, m); Array.Clear(dead, 0, m);
+            Array.Clear(loads, 0, Math.Min(nv, loads.Length));
+            work.Clear();
+        }
+        return RemoveDeadRounds(body);
+    }
+
+    static bool RemoveDeadRounds(Body body)
     {
         bool any = false;
         var loaded = t_loaded ??= new HashSet<long>();
@@ -681,6 +781,7 @@ public static class Graph
     }
 
     static readonly LowFunction[] s_noCalls = [];
+    [ThreadStatic] static List<LowFunction>? t_scanCalls;
 
     /// <summary>The module's functions, each but the dead with its scan (LowFunction.CallScan) made for its body as it is now: the ones
     /// missing or made of another body read on every core, each body on its own.</summary>
@@ -699,17 +800,15 @@ public static class Graph
     {
         bool t = f.IsImport;
         if (f.Body == null) return new LowCallScan(null, t, s_noCalls);
-        int count = 0;
+        // (one walk: the calls into the thread's list, copied out)
+        var l = t_scanCalls ??= [];
         foreach (var b in f.Body.Blocks)
             foreach (var n in b.Code)
                 if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) t = true;
-                else if (n.Op == Opc.Call && n.X is LowFunction) count++;
-        if (count == 0) return new LowCallScan(f.Body, t, s_noCalls);
-        var calls = new LowFunction[count];
-        int k = 0;
-        foreach (var b in f.Body.Blocks)
-            foreach (var n in b.Code)
-                if (n.Op == Opc.Call && n.X is LowFunction g) calls[k++] = g;
+                else if (n.Op == Opc.Call && n.X is LowFunction g) l.Add(g);
+        if (l.Count == 0) return new LowCallScan(f.Body, t, s_noCalls);
+        var calls = l.ToArray();
+        l.Clear();
         return new LowCallScan(f.Body, t, calls);
     }
 
