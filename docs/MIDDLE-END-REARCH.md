@@ -700,6 +700,88 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      f449 wall 8,380 -> 8,223 ms, CPU 47,984 -> 47,750 ms, allocated 11,097 -> 11,160 MB, peak 2,595 -> 2,571 MB), peak 2,525 -> 2,577 MB; f179 1,105 ->
      1,056; hello 185 -> 182. f449 at 1 / 4 / 8 / 16 workers (medians of 3): 21,323 -> 21,700, 10,636 -> 10,379, 9,031 -> 8,491, 8,628 ->
      8,464. Phases (medians of 5): released 134 -> 50 ms, signatures 109 -> 53, layout 198 -> 35. GC pause unchanged (1.0 s).
+   **Built (ME-R4.14): the low passes' walks cut by a third, no byte changed.** Measured with the R4.9 probe again (a local branch, never
+   landed: every enumeration of a low body's block list a walk, exclusive thread time per named scope; JIT CLI, f449, 16 workers). The
+   156 closed modules are bytes-r412 at every commit, also under IL2NATIVE_VALIDATE (which checks the kept scans and runs every skipped
+   pass to show it would change nothing).
+   - *Inventory, before (827a03af) -> after (e176851b)*, walks (per live function):
+
+     | step | before | after |
+     |---|---|---|
+     | dead functions | 45,536 (1.4) | 45,536 (1.4) |
+     | forwarders, merge | 266,245 (13.5) | 160,246 (8.1) |
+     | inline | 106,676 (5.4) | 94,576 (4.8) |
+     | inline again | 56,082 (2.8) | 42,742 (2.2) |
+     | count fast paths | 31,226 | 31,226 |
+     | merge again | 12,137 | 7,786 |
+     | share constants | 241,167 (11.7) | 229,187 (11.1) |
+     | frame slots | 116,816 (5.7) | 86,903 (4.2) |
+     | count pairs | 132,031 (6.4) | 53,101 (2.6) |
+     | fresh | 112,133 (5.5) | 43,373 (2.1) |
+     | frame slots again | 48,060 | 35,262 |
+     | loop loads, static loads, count pairs again | 35,792 | 33,421 |
+     | the checks group | 223,968 (10.9) | 106,660 (5.2) |
+     | null checks expanded | 40,517 | 33,166 |
+     | float stores | 34,904 | 34,904 |
+     | same base loads | 20,957 | 20,957 |
+     | no return | 50,088 | 37,856 |
+     | count constants, if convert | 41,164 (2.0) | 20,649 (1.0) |
+     | all | 1,615,499 (79) | 1,117,551 (54) |
+
+     By helper, all steps: remove dead 169,959 -> 71,617 walks (25,368 calls: 6.7 -> 2.8 a call), call scans 149,178 -> 70,145, use counts
+     48,866 -> 14,686, const locals 30,383 -> 19,868; by pass: count pairs 95,543 -> 34,623, const branches 51,776 -> 41,685 (its
+     look included), count constants 41,122 -> 20,640, null checks 26,674 -> 7,121, small blocks 20,561 -> 2,290, init checks 20,561 -> 0
+     (the scan answers; a scan made there counts under call scans). Loops (79,036) and simplify (45,768) are unchanged.
+   - What was done, each byte-identical:
+     1. RemoveDead (Graph.cs) counts the uses and each variable's loads in one walk, then takes out what is dead with a worklist: a node
+        that goes takes one use from each operand (and a load from its variable), and what reaches zero goes too; one more walk cuts the
+        code lists. The rounds it replaces found the same set: a node dead in a body stays dead as others go (they only take uses and
+        loads away), so the order in which the dead go does not change what goes. A body whose nodes share an id, or whose code holds
+        a node twice, runs the rounds as before.
+     2. The body's scan (Graph.Scan) is one walk (it was two for a body that calls), and the walk that marks the dead functions at the
+        passes' start (LowModule.Reachable) makes every body's scan as it goes (it walked every body already).
+     3. Passes that start only from a call ask the body's scan instead of walking: count pairs (a retain or a release), fresh's rewrite
+        (an allocation), init checks (an initializer), null checks and their expansion (a check, or the null exception's helper). In a
+        per-function group a pass that changed the body now lets its scan go at once (LowPasses.T, and the loop loads' group), so a later
+        pass of the same group never reads a scan of the body as it was; the group's Touch at its end is as before.
+     4. Looks before walks: const branches walks once for what any of its three steps could start from (a variable that is read and
+        stored only constants, a select or operation on constants, a branch on one) before its three walks and the rounds' dominators;
+        the same walk sees whether the body has a memory copy or fill, without which small blocks is not run (none of the passes between
+        makes one); count constants sees in its own walk whether the fold has anything to start from.
+     5. Fresh: the use counts made only when a body allocates; its local facts in three walks (the first two were one condition and a
+        collection), the fourth only when a null check's value was found.
+     6. A callee's roles by name (retain, release, null check, null throw, initializer, allocation) are found once per function
+        (Opt/Roles.cs, LowFunction.RoleBits; a function's name does not change): count pairs, null checks and count constants asked
+        StartsWith/EndsWith of every call node they visited, null checks' transfer once per block per fixed-point turn.
+     7. The merge's and the sharing's keys (BodyKey.Walk, ShareConstants.Key) write their numbers into a value-type sink (a hash or a
+        list) instead of a delegate call per number; the merge's key numbers the blocks and places the nodes in one walk.
+   - Not done, and what blocks going lower than 54 (the brief's goal was 30):
+     - Share constants (229,187 walks, about 11 a function, and the most CPU of any step: about 2.7 s of the JIT CLI's 16 s low-pass CPU
+       sum): two runs, each a key of every live body (three walks: blocks, node order, the key), the members' keys again for the class
+       compare, the loop calls (79,036 loop computations over all steps, 30,780 here, each with its dominators). The plan's item 3 (one
+       canonical key per body version shared by the merge and the sharing, the constants and callees as holes) is the way; it needs the
+       two keys' rules made one and its equality shown, more than this slice had.
+     - Loops and dominators (79,036 + the dominators, which LowVerifier.Dominators computes with index loops the probe does not count):
+       every pass that wants them makes them. Keeping them on the scan would be exact by the scan's contract, but the Loop objects are
+       mutable sets that passes extend (a preheader goes into its loop), so sharing them needs copy-on-write or a read-only form first.
+     - The inliner's rounds (inline 94,576, inline again 42,742), frame slots (86,903 + 35,262) and no return (37,856): their rewrites by
+       call-graph level; each is about one walk a body a round now, plus their RemoveDead, simplify and const locals.
+     - Count pairs (34,623 walks where a body has counts, and about 0.7 s of thread time): its four rewrites (pairs, transfers, zero
+       releases, borrows) each see the one before applied; fusing them into one walk changes what each sees, to be shown per rewrite.
+     - The checks group's must-analyses (null checks 0.8 s of thread time in the bodies that have checks, init checks): the fused
+       forward walk of the plan's item 4 may change bytes and needs the numbers gate.
+     - Simplify (45,768) and the per-body groups' own first walks: each a pass that rewrites in place.
+     The walks counted are the block list's enumerations; an index loop over the blocks (the dominators, the expansions' splitting
+     loops) is not counted, as in R4.9.
+   - Timed on the final tree (e176851b vs 827a03af, AOT CLI, alternating, medians of 10): f449 wall 8,182 -> 8,247 ms (noise: the phase
+     tool's medians of 5 give 8,145 -> 7,943), CPU 47,703 -> 46,516 ms, allocated 11,163 -> 11,028 MB, peak 2,550 -> 2,558 MB, GCs
+     56/27/13 -> 54/26/12, pause 1,001 -> 1,005 ms; the low passes' CPU 10,906 -> 9,936 ms (phase tool: wall 1,899 -> 1,811 ms, CPU
+     11,562 -> 11,016 ms, allocated 2,087 -> 1,947 MB); f179 1,054 -> 1,032 ms (CPU 4,938 -> 4,500); hello 183 -> 185. f449 at 1 / 4 / 8 /
+     16 workers (medians of 3): wall 20,978 -> 20,629, 10,377 -> 10,022, 8,563 -> 8,448, 8,385 -> 8,407 ms; CPU 34.0 -> 33.0, 36.7 -> 36.9,
+     39.5 -> 40.1, 47.3 -> 46.0 s. A third of the walks is about 1 s of CPU, a tenth of the step: the walks left are the expensive ones
+     (the share and merge keys, the must-analyses, the inliner's rewrites), and the step's CPU is a third GC-thread time (3.5 of 11.0 s).
+     Going to 30 walks will not by itself bring the low passes near the 2 s of CPU the 20 s budget leaves them: the cost per walk of the
+     keys and the dataflows (allocation, dictionaries of nodes) is the larger part.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
