@@ -176,8 +176,7 @@ public sealed partial class ProgramSolution
         try { Evaluate(m, body, st, s_noEnqueue); }
         catch (Exception e)
         {
-            if (s_typeSetsTrace) lock (_fallbackWhy) { string why = e is SerialOnly ? (e.StackTrace ?? "").Split('
-').Skip(1).FirstOrDefault()?.Trim() ?? "" : e.GetType().Name + ": " + e.Message; _fallbackWhy[why] = _fallbackWhy.GetValueOrDefault(why) + 1; }
+            if (s_typeSetsTrace) lock (_fallbackWhy) { string why = e is SerialOnly ? (e.StackTrace ?? "").Split((char)10).Skip(1).FirstOrDefault()?.Trim() ?? "" : e.GetType().Name + ": " + e.Message; _fallbackWhy[why] = _fallbackWhy.GetValueOrDefault(why) + 1; }
             fx.Clear();
             fx.Failed = true;
             t_scratch = null; // (its flags and lists as the failure left them)
