@@ -944,7 +944,9 @@ public sealed partial class ProgramSolution
                 _bodies++;
                 S_Analyzed.Add(m);
                 _nodeCounts[m] = body.ValueCount;
+                long pt0 = Il2Native.IL.Probe.T0();
                 new BodyScan(this, m, body, ctorCalls).Run();
+                Il2Native.IL.Probe.A("scan body", pt0);
             }
             foreach (var t in _wildStructTypes)
                 foreach (var h in _hubs)
@@ -1353,6 +1355,7 @@ public sealed partial class ProgramSolution
 
             public void Run()
             {
+                long pt = Il2Native.IL.Probe.T0();
                 foreach (var bl in B.Blocks)
                     foreach (var n in bl.Code)
                     {
@@ -1391,8 +1394,13 @@ public sealed partial class ProgramSolution
                             if (G.OriginOf(n) is { Kind: Origin.Heap } o && Escapes(n, 0))
                                 foreach (var h in o.Hubs) h.AddressEscaped = true;
                     }
+                Il2Native.IL.Probe.A("scan walk", pt);
+                pt = Il2Native.IL.Probe.T0();
                 Prove();
+                Il2Native.IL.Probe.A("scan prove", pt);
+                pt = Il2Native.IL.Probe.T0();
                 OwnedArrays();
+                Il2Native.IL.Probe.A("scan ownedarrays", pt);
             }
 
             /// <summary>(setter sites) A direct call or newobj of a plain setter: a site for each of its parameter stores, with
@@ -1584,8 +1592,10 @@ public sealed partial class ProgramSolution
                 var inPhi = new HashSet<FNode>();
                 foreach (var bl in B.Blocks) foreach (var p in bl.Phis) foreach (var a in p.A) if (a.Op == Opc.Arg) inPhi.Add(a);
                 FNode? self = null;
+                long pe = Il2Native.IL.Probe.T0();
                 if (G.EntryFresh(M, _calls) && B.Args.FirstOrNull(a => a.I == 0) is { } a0 && !inPhi.Contains(a0)) self = a0;
                 var entry = EntrySet(inPhi, self);
+                Il2Native.IL.Probe.A("prove entry", pe);
                 foreach (var (_, bo, v) in _local)
                 {
                     if (bo is { } b0 && Trackable(b0) && !inPhi.Contains(b0)) tracked.Add(b0);
@@ -1596,9 +1606,10 @@ public sealed partial class ProgramSolution
                 if (tracked.Count > 0)
                 {
                     if ((long)B.Blocks.Count * tracked.Count > 20_000) G._skippedBodies++;
-                    else atSite = Flow(tracked, entry);
+                    else { pe = Il2Native.IL.Probe.T0(); atSite = Flow(tracked, entry); Il2Native.IL.Probe.A("prove flow", pe); }
                 }
                 _atSite = atSite;
+                pe = Il2Native.IL.Probe.T0();
                 foreach (var (s, bo, v) in _local)
                 {
                     s.Base = bo; s.Value = v;
@@ -1634,6 +1645,7 @@ public sealed partial class ProgramSolution
                     // the detached root, the depth)
                     if (ownedOk && OwnedSteps(s, bo, v, atSite) is var by2 and not OwnedBy.None) { s.Reason = StoreReason.Owned; s.Owned = by2; continue; }
                 }
+                Il2Native.IL.Probe.A("prove sites", pe);
             }
 
             /// <summary>(c) A list reversed in place, `for (n = head; n != null;) { next = n.F; n.F = prev; prev = n; n = next; }` with
@@ -1694,7 +1706,8 @@ public sealed partial class ProgramSolution
                 var tracked = new HashSet<FNode>(entry);
                 foreach (var bl in B.Blocks) foreach (var n in bl.Code) if (Trackable(n)) tracked.Add(n);
                 if (tracked.Count == 0 || (long)B.Blocks.Count * tracked.Count > 20_000) return null;
-                return Flow(tracked, entry);
+                long pf = Il2Native.IL.Probe.T0();
+                try { return Flow(tracked, entry); } finally { Il2Native.IL.Probe.A("fullflow flow", pf); }
             }
 
             bool Trackable(FNode n) => n.Op switch

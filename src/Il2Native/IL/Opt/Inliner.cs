@@ -363,12 +363,14 @@ public static class Inliner
         {
             singles.Clear();
             foreach (var u in level) if (u.Length == 1) singles.Add(u[0]);
+            long pq = Il2Native.IL.Probe.T0();
             if (singles.Count > 1) Work.Each(singles.Count, k => { int i = singles[k]; logs[i] = LowModule.WithLocalScopes(() => did[i] = job(i)); }, 1);
             else foreach (int i in singles) did[i] = job(i);
             foreach (int i in singles)
                 if (logs[i] is { } log) { m.ResolveScopes(fn(i).Body!, log); logs[i] = null; }
+            Il2Native.IL.Probe.A("level singles", pq);
             foreach (var u in level)
-                if (u.Length > 1) foreach (int i in u) did[i] = job(i);
+                if (u.Length > 1) foreach (int i in u) { long pt = Il2Native.IL.Probe.T0(); did[i] = job(i); Il2Native.IL.Probe.A("unit job " + (u.Length > 100 ? "big" : "small") + (did[i] ? " did" : ""), pt); }
         }
         return did;
     }

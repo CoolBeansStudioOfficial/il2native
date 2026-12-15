@@ -57,6 +57,18 @@ public static class Probe
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Dump();
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long[]> s_acc = new();
+    /// <summary>A timestamp (0 when off).</summary>
+    public static long T0() => s_file == null ? 0 : Stopwatch.GetTimestamp();
+    /// <summary>Adds the time since t0 to the accumulator name.</summary>
+    public static void A(string name, long t0)
+    {
+        if (s_file == null) return;
+        var a = s_acc.GetOrAdd(name, _ => new long[2]);
+        Interlocked.Add(ref a[0], Stopwatch.GetTimestamp() - t0);
+        Interlocked.Increment(ref a[1]);
+    }
+
     static bool s_dumped;
     public static void Dump()
     {
@@ -65,6 +77,7 @@ public static class Probe
         var sb = new System.Text.StringBuilder();
         lock (s_samples) foreach (var s in s_samples) sb.Append($"S\t{s.T:F2}\t{s.Cpu:F2}\t{s.Main:F2}\t{s.Pause:F2}\n");
         lock (s_marks) foreach (var m in s_marks) sb.Append($"M\t{m.T:F2}\t{m.Name}\n");
+        foreach (var (k, a) in s_acc) sb.Append($"A\t{k}\t{a[0] * 1000.0 / Stopwatch.Frequency:F1}\t{a[1]}\n");
         System.IO.File.WriteAllText(s_file, sb.ToString());
     }
 }

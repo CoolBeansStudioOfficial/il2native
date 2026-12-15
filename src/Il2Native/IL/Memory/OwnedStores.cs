@@ -87,7 +87,7 @@ public sealed partial class ProgramSolution
         {
             BodyOwners? _bodyOwners;
 
-            BodyOwners BodyFacts() => _bodyOwners ??= G.Owners.Body(new PlanContext(M, B, G.S, Variant.Entry));
+            BodyOwners BodyFacts() { if (_bodyOwners != null) return _bodyOwners; long pt = Il2Native.IL.Probe.T0(); _bodyOwners = G.Owners.Body(new PlanContext(M, B, G.S, Variant.Entry)); Il2Native.IL.Probe.A("bodyfacts", pt); return _bodyOwners; }
 
             /// <summary>The detached cases (Container, Construction, Parameter, Isolated): the old Fresh, Construction,
             /// FreshParameter and Iso, from the body's fresh flow.</summary>
