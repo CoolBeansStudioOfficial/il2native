@@ -67,7 +67,7 @@ public static class LowVerifier
         foreach (var a in body.Args) nodes.Add(a);
 
         // the graph
-        Dictionary<Block, Dictionary<Block, int>>? manyPreds = null;
+        Dictionary<Block, Dictionary<Block, int>>? manyPreds = null, manySuccs = null;
         foreach (var b in body.Blocks)
         {
             if (b.Code.Count == 0) Fail($"{b} is empty");
@@ -81,12 +81,11 @@ public static class LowVerifier
             foreach (var s in b.Succs)
             {
                 if (!inBody.Contains(s)) Fail($"{b}'s successor {s} is not in the body");
-                // (a block with many predecessors: its list counted once, PredTimes; a count of the list per edge was quadratic in a block many
-                // branch to, f449's interpreter loop)
-                int inPreds = s.Preds.Count <= 16 ? Count(s.Preds, b) : PredTimes(ref manyPreds, s).GetValueOrDefault(b);
-                if (inPreds != Count(b.Succs, s)) Fail($"{s}'s predecessors do not mirror {b}'s successors");
+                // (a long list counted once, Times; a count of the list per edge was quadratic in a block many branch to, or one that
+                // branches to many, f449's interpreter loop and its switch)
+                if (Times(ref manyPreds, s, s.Preds, b) != Times(ref manySuccs, b, b.Succs, s)) Fail($"{s}'s predecessors do not mirror {b}'s successors");
             }
-            foreach (var p in b.Preds) if (!inBody.Contains(p) || !p.Succs.Contains(b)) Fail($"{b}'s predecessor {p} does not branch to it");
+            foreach (var p in b.Preds) if (!inBody.Contains(p) || Times(ref manySuccs, p, p.Succs, b) == 0) Fail($"{b}'s predecessor {p} does not branch to it");
             foreach (var p in b.Phis)
             {
                 if (p.Op != Opc.Phi) Fail("a phi list holds another operation", p);
@@ -132,14 +131,19 @@ public static class LowVerifier
 
     static int Count(List<Block> l, Block x) { int n = 0; foreach (var y in l) if (y == x) n++; return n; }
 
-    /// <summary>How often each block is in b's predecessors, counted once per block (b one of many predecessors).</summary>
-    static Dictionary<Block, int> PredTimes(ref Dictionary<Block, Dictionary<Block, int>>? memo, Block b)
+    /// <summary>How often x is in <paramref name="list"/> (b's predecessors or successors): a short list counted, a long one's counts made
+    /// once per block (<paramref name="memo"/>).</summary>
+    static int Times(ref Dictionary<Block, Dictionary<Block, int>>? memo, Block b, List<Block> list, Block x)
     {
+        if (list.Count <= 16) return Count(list, x);
         memo ??= new();
-        if (memo.TryGetValue(b, out var times)) return times;
-        times = new Dictionary<Block, int>(b.Preds.Count);
-        foreach (var p in b.Preds) times[p] = times.GetValueOrDefault(p) + 1;
-        return memo[b] = times;
+        if (!memo.TryGetValue(b, out var times))
+        {
+            times = new Dictionary<Block, int>(list.Count);
+            foreach (var y in list) times[y] = times.GetValueOrDefault(y) + 1;
+            memo[b] = times;
+        }
+        return times.GetValueOrDefault(x);
     }
 
     [ThreadStatic] static HashSet<Block>? t_inBody, t_inRegion;

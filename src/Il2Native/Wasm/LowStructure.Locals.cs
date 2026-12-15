@@ -169,37 +169,78 @@ internal sealed partial class LowStructure
         var defs = new ulong[nb * w]; var passOut = new ulong[nb * w];
         static bool Has(ulong[] a, int row, int w, int x) => (a[row * w + (x >> 6)] & (1UL << (x & 63))) != 0;
         static bool Add(ulong[] a, int row, int w, int x) { ref ulong v = ref a[row * w + (x >> 6)]; ulong bit = 1UL << (x & 63); if ((v & bit) != 0) return false; v |= bit; return true; }
-        var work = new Stack<(Block b, int slot)>();
+        // (the slots a block's phis set: phiOf as in the sparse walk, the last block with a phi of the slot)
         var phiOf = new Dictionary<int, Block>();
         foreach (var b in B.Blocks) foreach (var p in b.Phis) if (SlotOf(p) is int ps and >= 0) phiOf[ps] = b;
+        var phis = new ulong[nb * w];
+        foreach (var (ps, pb) in phiOf) Add(phis, bix[pb], w, ps);
+        // (the slots new in a block's live-in not yet carried to its predecessors (and, a handler's entry, to its try's blocks): all of a
+        // block's at once, a word at a time, where the sparse walk carried each slot alone; the same sets at the end, as each slot's
+        // walk is the others' and only adds)
+        var pending = new ulong[nb * w];
+        var queued = new bool[nb];
+        var queue = new Queue<int>();
+        var preds = new int[nb][];
+        var inside = new int[nb][];
+        for (int i = 0; i < nb; i++)
+        {
+            var b = B.Blocks[i];
+            var pr = preds[i] = new int[b.Preds.Count];
+            for (int k = 0; k < pr.Length; k++) pr[k] = bix[b.Preds[k]];
+            if (handlerOf.TryGetValue(b, out var h) && _inside.GetValueOrDefault(h.Try!) is { } xs)
+            {
+                var ins = inside[i] = new int[xs.Count];
+                int n = 0;
+                foreach (var x in xs) ins[n++] = bix[x];
+            }
+        }
         for (int i = 0; i < nb; i++)
         {
             var b = B.Blocks[i];
             foreach (var (slot, a) in events[b])
             {
                 if (a == Access.Def) Add(defs, i, w, slot);
-                else if (a == Access.Use && !Has(defs, i, w, slot) && Add(liveIn, i, w, slot)) work.Push((b, slot));
+                else if (a == Access.Use && !Has(defs, i, w, slot) && Add(liveIn, i, w, slot)) Add(pending, i, w, slot);
             }
+            if (!queued[i]) for (int k = 0; k < w; k++) if (pending[i * w + k] != 0) { queued[i] = true; queue.Enqueue(i); break; }
         }
-        while (work.Count > 0)
+        var d = new ulong[w];
+        while (queue.Count > 0)
         {
-            var (b, slot) = work.Pop();
-            bool phi = phiOf.TryGetValue(slot, out var pb) && pb == b;
-            foreach (var p in b.Preds)
+            int bi = queue.Dequeue();
+            queued[bi] = false;
+            for (int k = 0; k < w; k++) { d[k] = pending[bi * w + k]; pending[bi * w + k] = 0; }
+            foreach (int pi in preds[bi])
             {
-                int pi = bix[p];
-                Add(liveOut, pi, w, slot);
-                if (phi) continue;
-                Add(passOut, pi, w, slot);
-                if (!Has(defs, pi, w, slot) && Add(liveIn, pi, w, slot)) work.Push((p, slot));
-            }
-            if (handlerOf.TryGetValue(b, out var h))
-                foreach (var x in _inside.GetValueOrDefault(h.Try!) ?? [])
+                bool more = false;
+                for (int k = 0; k < w; k++)
                 {
-                    int xi = bix[x];
-                    Add(liveOut, xi, w, slot);
-                    Add(throughout, xi, w, slot);
-                    if (Add(liveIn, xi, w, slot)) work.Push((x, slot));
+                    ulong x = d[k];
+                    if (x == 0) continue;
+                    liveOut[pi * w + k] |= x;
+                    x &= ~phis[bi * w + k];
+                    passOut[pi * w + k] |= x;
+                    ulong add = x & ~defs[pi * w + k] & ~liveIn[pi * w + k];
+                    if (add == 0) continue;
+                    liveIn[pi * w + k] |= add; pending[pi * w + k] |= add; more = true;
+                }
+                if (more && !queued[pi]) { queued[pi] = true; queue.Enqueue(pi); }
+            }
+            if (inside[bi] is { } ins)
+                foreach (int xi in ins)
+                {
+                    bool more = false;
+                    for (int k = 0; k < w; k++)
+                    {
+                        ulong x = d[k];
+                        if (x == 0) continue;
+                        liveOut[xi * w + k] |= x;
+                        throughout[xi * w + k] |= x;
+                        ulong add = x & ~liveIn[xi * w + k];
+                        if (add == 0) continue;
+                        liveIn[xi * w + k] |= add; pending[xi * w + k] |= add; more = true;
+                    }
+                    if (more && !queued[xi]) { queued[xi] = true; queue.Enqueue(xi); }
                 }
         }
         var live = new ulong[w];
