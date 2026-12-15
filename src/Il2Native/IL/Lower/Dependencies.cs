@@ -762,6 +762,7 @@ public sealed partial class IlCompiler
     /// No step reads the solve. The host compiler runs them (this one: its rules' tables), over the Result it is given.</summary>
     internal List<(DepNode Node, string Why)> FixedPointSteps(Result r)
     {
+        long pq = Il2Native.IL.Probe.T0();
         var roots = new List<(DepNode, string)>();
         var seen = new HashSet<DepNode>();
         void Add(DepNode n, string why) { if (!r.IsMarked(n) && seen.Add(n)) roots.Add((n, why)); }
@@ -799,6 +800,7 @@ public sealed partial class IlCompiler
                     && r.Value(new Cell('x', site)).State == Val.S.Top && (ta < 0 || !FinalView.ReadsAsBottom(r, new Cell('a', tm, ta))))
                     Add(MethodSource.SlotUse(ts), "at the fixed point: a dispatch on a receiver the engine has none of");
         }
+        Il2Native.IL.Probe.A("fp finalview", pq); pq = Il2Native.IL.Probe.T0();
         // ---- the records' flow
         var summaries = new List<Il2Native.IL.Memory.MethodSummary>();
         foreach (var n in live) if (n is MethodNode { Method: var lm } && r.Summary(lm) is { } ls) summaries.Add(ls);
@@ -816,6 +818,7 @@ public sealed partial class IlCompiler
         var indirect = new HashSet<MethodDesc>();
         foreach (var s in summaries) { if (s.Flow != null) scanFlow.Add(s.Flow); foreach (var fm in s.FunctionPointers) indirect.Add(fm); }
         WireFlow(scanFlow);
+        Il2Native.IL.Probe.A("fp flow build", pq); pq = Il2Native.IL.Probe.T0();
         // (no solve: an object's types are its static type's constructed cone (FlowSolver.Merge's fallback), a superset of the type sets')
         scanFlow.ExactTypes = (_, _) => null; scanFlow.TypeSetsReady = () => true;
         IEnumerable<TypeDesc> derived(TypeDesc st)
@@ -824,6 +827,7 @@ public sealed partial class IlCompiler
                 if (t == st || t is not ParameterizedType && !t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !t.IsCanonicalSubtype(CanonicalFormKind.Any) && st is not ParameterizedType && t.CanCastTo(st)) yield return t;
         }
         var scanQueries = scanFlow.Resolve(m => indirect.Contains(m) || Facts.IsIndirect(m), FlowSolver.Annotation, derived, _ => { });
+        Il2Native.IL.Probe.A("fp resolve", pq); pq = Il2Native.IL.Probe.T0();
         // (every query the records will answer, reflected by the engine as its own flow's are: the bodies, thunks and records it needs)
         foreach (var q in scanQueries.Distinct())
         {
@@ -912,6 +916,7 @@ public sealed partial class IlCompiler
                 }
             }
         }
+        Il2Native.IL.Probe.A("fp rest", pq);
         return roots;
     }
 
