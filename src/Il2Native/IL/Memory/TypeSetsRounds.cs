@@ -96,6 +96,7 @@ public sealed partial class ProgramSolution
         return l;
     }
 
+    readonly Dictionary<string, int> _fallbackWhy = new();
     static readonly Action<MethodDesc> s_noEnqueue = _ => throw new SerialOnly();
 
     /// <summary>The rounds (see the file's header). Returns the evaluations made.</summary>
@@ -116,7 +117,7 @@ public sealed partial class ProgramSolution
             void EnqueueNext(MethodDesc m) { if (order.ContainsKey(m) && inNext.Add(m)) next.Add(m); }
             _enqueueNow = EnqueueNext;
             int evaluations = 0, rounds = 0, fallbacks = 0;
-            long ta = 0, tb = 0;
+            long ta = 0, tb = 0, tReg = 0, tApply = 0, tFall = 0;
             while (cur.Count > 0)
             {
                 rounds++;
@@ -133,12 +134,14 @@ public sealed partial class ProgramSolution
                 var fresh = _freshDefer;
                 _freshDefer = null;
                 foreach (int id in fresh) Changed(st, st.Vars[id], id, EnqueueNext);
+                long b1 = System.Diagnostics.Stopwatch.GetTimestamp(); tReg += b1 - b0;
                 // (then the changes, in the methods' order; a failed evaluation made again here, whole)
                 for (int k = 0; k < list.Count; k++)
                 {
-                    if (fxs[k].Failed) { fallbacks++; Evaluate(list[k], bodies[list[k]], st, EnqueueNext); }
+                    if (fxs[k].Failed) { long f0 = System.Diagnostics.Stopwatch.GetTimestamp(); fallbacks++; Evaluate(list[k], bodies[list[k]], st, EnqueueNext); tFall += System.Diagnostics.Stopwatch.GetTimestamp() - f0; }
                     else Apply(st, list[k], fxs[k], EnqueueNext);
                 }
+                long b2 = System.Diagnostics.Stopwatch.GetTimestamp(); tApply += b2 - b1;
                 // (every read key's alias list brought up to date: the next round reads them without writing)
                 for (int i = 0; i < st.ReadKeyList.Count; i++) AliasesOf(st, st.ReadKeyList[i]);
                 tb += System.Diagnostics.Stopwatch.GetTimestamp() - b0;
@@ -148,6 +151,12 @@ public sealed partial class ProgramSolution
                 inNext.Clear();
             }
             TypeSetsRounds = (rounds, fallbacks, tPrep - t0, ta, tb);
+            if (s_typeSetsTrace)
+            {
+                static long Ms(long t) => t * 1000 / System.Diagnostics.Stopwatch.Frequency;
+                Console.Error.WriteLine($"typesets: phase B: register {Ms(tReg)} ms, apply {Ms(tApply - tFall)} ms, again on the compile thread {Ms(tFall)} ms, alias lists {Ms(tb - tReg - tApply)} ms");
+                foreach (var (why, c) in _fallbackWhy.OrderByDescending(x => x.Value).Take(12)) Console.Error.WriteLine($"typesets:   again {c}: {why}");
+            }
             return evaluations;
         }
         finally
@@ -165,8 +174,10 @@ public sealed partial class ProgramSolution
         var was = JobLayer.Use(w >= 0 && w < layers.Length ? layers[w] ??= JobLayer.NewLayer() : JobLayer.NewLayer());
         Scr.Fx = fx;
         try { Evaluate(m, body, st, s_noEnqueue); }
-        catch (Exception)
+        catch (Exception e)
         {
+            if (s_typeSetsTrace) lock (_fallbackWhy) { string why = e is SerialOnly ? (e.StackTrace ?? "").Split('
+').Skip(1).FirstOrDefault()?.Trim() ?? "" : e.GetType().Name + ": " + e.Message; _fallbackWhy[why] = _fallbackWhy.GetValueOrDefault(why) + 1; }
             fx.Clear();
             fx.Failed = true;
             t_scratch = null; // (its flags and lists as the failure left them)
