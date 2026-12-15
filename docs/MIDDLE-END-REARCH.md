@@ -1037,6 +1037,21 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    - Left: the reflection flow nodes' repeated processing (process what changed, not the node whole); the fixed-point steps
      (~110 ms serial); the per-round MayThrow; frame slots' thin rounds; share constants' serial 110 ms; GC pauses inside pooled
      steps (allocation); lower, back end, groups, generate late and lower parts, which were not looked at here.
+   Built (ME-R4.21, stopped early by the owner for other priorities; three commits landed): no output byte changed.
+   - Lower parts: the core methods, the template dispatch and the member records' query walks looked up once; the records' plans
+     on the pool. Pre-create: the declarations and the variants' lists on the pool; the variant and job slot marks kept on the
+     function; the job roots' edges on the pool. Back end: the verifier's edge check linear, its scratch sets sized to the
+     function; large functions' locals over bit rows; the large bodies first in the pooled steps.
+   - Timed (AOT, alternating, medians of 10): f449 wall 6,806 -> 6,327 ms, CPU 45,969 -> 45,984, allocated 9,318 -> 9,177 MB;
+     f179 928 -> 895; hello 167 -> 167. f449 at 1/4/8/16 workers (medians of 3): 19,723 -> 18,786, 8,733 -> 8,179,
+     7,246 -> 6,661, 6,956 -> 6,178 ms.
+   - Gates: closed 154 of 155 (f1001 only), also under IL2NATIVE_VALIDATE, bytes identical to bytes-r420; workers PASS; plugins
+     33/33; AOT publish 0 warnings; stress 1 distinct on every program; suite: f1001, f670, fil06 (known) and checked
+     f69_weak_idiom once under load (3 of 3 passes alone: a load flake, new to the list).
+   - Not done: the destroy switch on the pool, lower's own timeline, a per-step timeline of the back end; an uncommitted
+     CanonicalSpecs change was left in a stash.
+   - From here the measure is wall at 1, 2, 4 and 8 workers (16 as a check), not 16 alone: a slice may not be worse at any
+     count, and the low counts weigh most. Timings and the suite's program compiles use the NativeAOT-published compiler.
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
