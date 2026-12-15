@@ -368,6 +368,7 @@ public sealed class Engine
     {
         var n = _nodes[id];
         long started = Stopwatch.GetTimestamp();
+        long _pt = started;
         var ctx = new Ctx(this, id);
         Interlocked.Increment(ref Processed);
         long t0 = PL.Start();
@@ -384,6 +385,7 @@ public sealed class Engine
         ctx.Cells = cells;
         PL.End(n is MethodNode ? PL.T.EngineMethod : PL.T.EngineOther, t0);
         ctx.Ticks = Stopwatch.GetTimestamp() - started;
+        if (Il2Native.IL.Probe.On) { double ms = Il2Native.IL.Probe.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _pt); if (ms > 2) Il2Native.IL.Probe.Rec($"N	{ms:F2}	{id}	{Batches}	{ctx.ReadCount}	{n}"); }
         return ctx;
     }
 
