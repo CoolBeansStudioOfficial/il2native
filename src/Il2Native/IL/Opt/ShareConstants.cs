@@ -269,14 +269,16 @@ public static class ShareConstants
         }
         var all = plans.Values.Distinct().ToList();
         var calls = Graph.CallCounts(m);
-        foreach (var pl in all)
+        // (each plan's on every core: the bodies and the plans' map are only read here; a plan's reads are a set, read in no order)
+        Il2Native.IL.Ir.Work.Each(all.Count, k =>
         {
+            var pl = all[k];
             var reads = new HashSet<Plan> { pl };
             foreach (var x in pl.Members)
                 foreach (var n in Order(x))
                     if (n.Op == Opc.Call && n.X is LowFunction g && plans.TryGetValue(g, out var cp)) reads.Add(cp);
             pl.Reads = [.. reads];
-        }
+        }, per: 16);
         int clock = 0;
         // (a family's group that called a group given up calls it through the table instead: the slots again, until
         // no group is given up)
@@ -527,20 +529,30 @@ public static class ShareConstants
             var ri = ro[i];
             if (ri.Op == Opc.Const && ri.Kind == VK.I32)
             {
-                var col = orders.Select(o => new Val(o[i].I, o[i].X)).ToArray();
-                if (col.All(v => v.Same(col[0]))) continue;
+                // (the members' constants looked at in place first: most places are the same in every member)
+                var v0 = new Val(ri.I, ri.X);
+                int d = 1;
+                while (d < orders.Count && new Val(orders[d][i].I, orders[d][i].X).Same(v0)) d++;
+                if (d == orders.Count) continue;
+                var col = new Val[orders.Count];
+                for (int x = 0; x < col.Length; x++) col[x] = new Val(orders[x][i].I, orders[x][i].X);
                 constSlot[i] = SlotOf(col);
             }
             else if (IsLoad(ri))
             {
-                if (orders.All(o => o[i].I == ri.I)) continue;
+                int d = 1;
+                while (d < orders.Count && orders[d][i].I == ri.I) d++;
+                if (d == orders.Count) continue;
                 if (r.Family == null || orders.Any(o => o[i].I < 0)) return false;
                 offsetSlot[i] = SlotOf([.. orders.Select(o => new Val(o[i].I, null))]);
             }
             else if (ri.Op == Opc.Call && ri.X is LowFunction)
             {
-                var targets = orders.Select(o => (LowFunction)o[i].X!).ToArray();
-                if (targets.All(t => t == targets[0])) continue;
+                int d = 1;
+                while (d < orders.Count && orders[d][i].X == ri.X) d++;
+                if (d == orders.Count) continue;
+                var targets = new LowFunction[orders.Count];
+                for (int x = 0; x < targets.Length; x++) targets[x] = (LowFunction)orders[x][i].X!;
                 // (a frame that lends is called through its stub, which differs here; the group calling itself: each
                 // member itself, its slots passed on as they are)
                 if (!plans.TryGetValue(targets[0], out var cp) || cp.Dead || targets.Any(t => !plans.TryGetValue(t, out var tp) || tp != cp)
