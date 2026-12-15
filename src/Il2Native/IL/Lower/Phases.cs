@@ -94,7 +94,8 @@ public sealed partial class IlCompiler : IReachHost
         int seq = Il2Native.IL.Ir.HashSeq.Seed(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(m));
         try
         {
-            Facts.Specialise(m, il, raw, this, out var summary, out u.Facts, out u.Flat);
+            // (the engine's last evaluation of the method, its solve under the final cells: taken, so its arrays go once read, KeptBody.TakeLast)
+            Facts.Specialise(m, il, raw, this, k.TakeLast(), Kept, out var summary, out u.Facts, out u.Flat);
             u.Summary = summary;
         }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); }

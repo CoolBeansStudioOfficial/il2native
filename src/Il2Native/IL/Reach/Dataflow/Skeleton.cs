@@ -39,6 +39,18 @@ public sealed class KeptBody
     Skeleton? _skeleton;
     public KeptBody(MethodDesc m) { Method = m; }
 
+    /// <summary>The engine's last evaluation of the method (ME-S1): its constant propagation and the decisions it gave (Sccp.Facts), kept
+    /// until the specialisation takes it (TakeLast). The engine evaluates a method again whenever a fact its evaluation read changes (a
+    /// read cell descends, or a coarse question's answer changes: Engine.Changed), and its run ends only with nothing queued
+    /// (Engine.Run), so at the fixed point this is the evaluation made under the final cells: the solve the specialisation would make
+    /// under the same view (ProgramFacts.SpecialiseCells, the engine's Result). Written by the one worker processing the method's node
+    /// (a node is in a batch once, batches one after the other); read after the run.</summary>
+    KeptEvaluation? _last;
+    internal void SetLast(Sccp sccp, ImportFacts? facts) => Volatile.Write(ref _last, new KeptEvaluation(sccp, facts));
+    /// <summary>The last evaluation, taken (null after: its arrays are let go once the specialisation has read them); null: none (the
+    /// engine never evaluated the method: no receiver yet, an intrinsic lowered where it is called).</summary>
+    internal KeptEvaluation? TakeLast() => Interlocked.Exchange(ref _last, null);
+
     /// <summary>The skeleton of the raw body (made by the first evaluation that asks; thread-safe: one is kept).</summary>
     public Skeleton? SkeletonOf(IReachHost host)
     {
@@ -49,17 +61,36 @@ public sealed class KeptBody
     }
 }
 
+/// <summary>An evaluation's constant propagation and its decisions for the import (KeptBody.SetLast).</summary>
+public sealed class KeptEvaluation(Sccp sccp, ImportFacts? facts)
+{
+    public readonly Sccp Sccp = sccp;
+    public readonly ImportFacts? Facts = facts;
+}
+
 /// <summary>The compile's kept raw bodies (R1: a method is imported raw once, and specialised once after the freeze). Thread-safe
 /// get-or-import: the engine's evaluations (ME-B.4: on all cores) and the specialisation on all cores ask at once.</summary>
 public sealed class KeptBodies
 {
     readonly ConcurrentDictionary<MethodDesc, Lazy<KeptBody>> _bodies = new();
-    int _raw, _specialised;
+    int _raw, _specialised, _solves, _imports;
     /// <summary>The raw imports made (one per method asked for).</summary>
     public int RawImports => Volatile.Read(ref _raw);
-    /// <summary>The specialised imports made (the solver's load, and the inliner's callees: Lower/Phases.cs).</summary>
+    /// <summary>The specialisations made (the solver's load, and the inliner's callees: Lower/Phases.cs).</summary>
     public int Specialised => Volatile.Read(ref _specialised);
     internal void CountSpecialised() => Interlocked.Increment(ref _specialised);
+    /// <summary>Of the specialisations, those that solved the raw body again (no evaluation of the engine's kept, ME-S1) and those that
+    /// imported the IL a second time (the decisions change the body: ProgramFacts.Specialise).</summary>
+    public int SpecialiseSolves => Volatile.Read(ref _solves);
+    public int SpecialiseImports => Volatile.Read(ref _imports);
+    internal void CountSolve() => Interlocked.Increment(ref _solves);
+    internal void CountImport() => Interlocked.Increment(ref _imports);
+
+    /// <summary>The engine's evaluations not taken by the specialisation (methods it marked that are not live) let go.</summary>
+    public void DropEvaluations()
+    {
+        foreach (var (_, l) in _bodies) if (l.IsValueCreated) l.Value.TakeLast();
+    }
 
     public KeptBody Get(MethodDesc m, Func<MethodDesc, KeptBody> import) =>
         _bodies.GetOrAdd(m, k => new Lazy<KeptBody>(() => { Interlocked.Increment(ref _raw); return import(k); })).Value;

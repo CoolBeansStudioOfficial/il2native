@@ -44,7 +44,7 @@ public sealed partial class IlCompiler
         var r = e.Run();
         PhaseLog.Mark("r0 engine");
         IlCompiler? loweringCompiler = null;
-        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {x.Kept.RawImports} raw imports, {x.Kept.Specialised} specialised imports, {src.Evaluations} evaluations, {e.Redone} redone, {e.Batches} batches, {e.FixedPointSteps} steps at the fixed point{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
+        void Report(string what) => Console.Error.WriteLine($"dataflow: {what}: {CountOf<MethodNode>(r.Nodes)} methods ({CountOf<MethodNode>(r.LiveNodes)} live), {CountOf<ConstructedNode>(r.Nodes)} constructed types, {CountOf<SlotUseNode>(r.Nodes)} slots; {x.Kept.RawImports} raw imports, {x.Kept.Specialised} specialised ({x.Kept.SpecialiseSolves} solved again, {x.Kept.SpecialiseImports} imported again), {src.Evaluations} evaluations, {e.Redone} redone, {e.Batches} batches, {e.FixedPointSteps} steps at the fixed point{(o.Check ? $", {e.ViolationsOf.Count} not monotone" : "")}; at {sw.ElapsedMilliseconds} ms");
         if (trace) Report("fixed point");
 
         var before = RoundFacts.Current;
@@ -121,6 +121,7 @@ public sealed partial class IlCompiler
             if (n is MethodNode mn) methods.Add(mn.Method);
             else if (n is ConstructedNode cn) types.Add(cn.Type);
         var units = Specialise(methods);
+        Kept.DropEvaluations();
         // (the specialisation is the scan's last step: the speed gate counts it as the scan's, tools/middle-gate.mjs)
         PhaseLog.Mark("r0 specialise");
         // (the methods code outside the IR calls, the type sets' unknown parameters: the compile's roots (the entry, the exports, the

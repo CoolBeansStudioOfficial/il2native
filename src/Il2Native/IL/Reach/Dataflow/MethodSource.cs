@@ -183,6 +183,8 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (one evaluation: the constant propagation over the raw body under the facts as they stand, and the skeleton in the blocks it found
         // executable with the site rules: what the import directed by these facts would make, without making it (ME-B.2))
         var ev = Evaluation.Run(m, sk, _host.ProgramFacts, _view);
+        // (the evaluation kept, replacing the one before: the last one is the specialisation's solve, KeptBody.SetLast)
+        kept.SetLast(ev.Sccp, ev.Facts);
         var s = ev.Summary;
         long tf = PL.Start();
         foreach (var f in Facets) f.Imported(m, ev, s, facts, sink);

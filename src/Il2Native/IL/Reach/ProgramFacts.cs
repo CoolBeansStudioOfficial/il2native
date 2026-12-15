@@ -123,26 +123,61 @@ public sealed class ProgramFacts : ISccpOracle
     /// the one import directed by them, with the idioms: the body lowering lowers. Its summary: the propagation's constant facts of the
     /// raw body and the reach edges and memory facts of the specialised one (as the first and the final import gave them before). A pure
     /// function of the method and the final facts: the solver's load makes them on all cores.</summary>
-    public void Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts, out FBody kept)
+    /// <para>ME-S1: nothing of this is done twice. The solve is the engine's last evaluation of the method (<paramref name="last"/>,
+    /// KeptBody.SetLast: made under the final cells, through the same view, so the same solve), and only a method the engine never
+    /// evaluated is solved here. The import directed by the decisions is made only when there are decisions for it to take
+    /// (ImportFacts.IsEmpty false) or an idiom's fact-guarded rule holds at one of the body's calls: otherwise it would be the raw import
+    /// again (the same importer with no facts, the same hooks, the fact-free idiom; ConsoleIdiom.Apply differs from the raw's only by
+    /// SiteRule's rewrites), so the kept raw body is the specialised body.</para>
+    public void Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, Il2Native.IL.Reach.Dataflow.KeptEvaluation? last,
+        Il2Native.IL.Reach.Dataflow.KeptBodies? counts, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts, out FBody kept)
     {
         using var view = Specialising();
         Sccp s;
-        long ts = PL.Start();
-        try { s = Sccp.Solve(raw, this); }
-        finally { PL.End(PL.T.Sccp, ts); }
+        if (last != null && ReferenceEquals(last.Sccp.Body, raw)) { s = last.Sccp; facts = last.Facts; }
+        else
+        {
+            counts?.CountSolve();
+            long ts = PL.Start();
+            try { s = Sccp.Solve(raw, this); }
+            finally { PL.End(PL.T.Sccp, ts); }
+            facts = null;
+            last = null;
+        }
         long tu = PL.Start();
         summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, s);
-        facts = Sccp.Facts(s);
+        if (last == null) facts = Sccp.Facts(s);
         PL.End(PL.T.Summary, tu);
-        var flat = DirectedFlat(m, il, facts);
+        FBody flat;
+        if (SameAsRaw(raw, facts)) flat = raw;
+        else
+        {
+            counts?.CountImport();
+            flat = DirectedFlat(m, il, facts);
+        }
         tu = PL.Start();
         // (the reach edges and the memory facts from the flat body)
         try { summary.AddReach(flat, host); summary.AddMemory(flat, host); }
-        catch { flat.Release(); throw; }
+        catch { if (flat != raw) flat.Release(); throw; }
         PL.End(PL.T.Summary, tu);
         // (the flat body kept, frozen, for the whole compile: the solve, the plans, the inliner and each lowering job's copy read it)
         flat.Freeze();
         kept = flat;
+    }
+
+    /// <summary>The import directed by these decisions would be the kept raw body, node for node (ME-S1): no decision the importer reads
+    /// (ImportFacts.IsEmpty: the branches, folded calls and objects, the format calls, the casts, the devirtualized calls), no plugin hook
+    /// (it is applied to both, but may read what it likes), and no call where an idiom's fact-guarded rule holds under the specialisation's
+    /// view (the one difference between ConsoleIdiom.Apply with facts and the raw import's, which runs only TypeNameIdiom, the same in
+    /// both and before the rules). Read in the specialisation's scope (Previous is its view).</summary>
+    bool SameAsRaw(FBody raw, ImportFacts? facts)
+    {
+        if (facts is { IsEmpty: false } || Rewrite != null) return false;
+        if (NoIdioms || Previous is not { } v) return true;
+        foreach (var b in raw.Blocks)
+            foreach (var n in b.Code)
+                if (n.Op == Opc.Call && Il2Native.IL.Lower.ConsoleIdiom.SiteRule(n, v) != null) return false;
+        return true;
     }
 
     /// <summary>The specialised import, hooks and idioms, flat.</summary>
