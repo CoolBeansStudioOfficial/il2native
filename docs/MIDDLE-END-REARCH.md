@@ -1052,6 +1052,41 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      CanonicalSpecs change was left in a stash.
    - From here the measure is wall at 1, 2, 4 and 8 workers (16 as a check), not 16 alone: a slice may not be worse at any
      count, and the low counts weigh most. Timings and the suite's program compiles use the NativeAOT-published compiler.
+   Built (T2): the IL suite's program compiles go through the compiler compiled ahead of time against NativeAOT (the
+   apples-to-apples build, until the self-hosted compiler exists). A harness change: no compiler source changed, no module byte.
+   - Commands: `node tools/il-tests.mjs [--modes shipped,checked] [--jobs N] [--threads N] [--heavy-threads N] [--with-off]
+     [--no-csharp-cache] [prefixes]` (the chain's suite step: `--no-build --modes shipped,checked`). It needs
+     artifacts/il2native-aot/il2native.exe newer than src/Il2Native and src/Il2Native.Cli (`dotnet publish src/Il2Native.Cli -c
+     Release -r win-x64 -p:Aot=true -o artifacts/il2native-aot`); without --no-build it publishes it, with --no-build a missing
+     or stale one ends the run: there is no fallback to the in-process compiler. Homelab chain: tests/out/middle/all422.ps1
+     (build, AOT publish first, the closed set under IL2NATIVE_VALIDATE, chain422: base AOT, closed set + bytes vs bytes-r420,
+     workers, plugins off, stress, A/B, f449 at 1/2/4/8/16 workers, gc, phases; suite422; then t422: 10-run A/B f449, f179 and
+     hello 5, phases).
+   - What runs where: a process of il2native.exe (tests/Il2Native.IL.Tests/AotCompiler.cs) for every program compiled to a
+     module: FrameworkPrograms, CyclePrograms, ThreadPrograms, RuntimePrograms and the exports program, both builds; the
+     assembly alone in its directory; --checked, --no-threads, --gc-stress, --keep-metadata from the program's comments, the
+     leak check's IL2NATIVE_IL_COUNT_OBJECTS and IL2NATIVE_MEMSTATS in its environment. No CLI option was added. In the workers'
+     process: the groups of checks that call the compiler's API (types ... lowfold, determinism, platform, size, speedswitches),
+     Programs (the stub CoreLib's 9: their leak counter, IlCompiler.LiveCounter, is a test hook no command line has), and a
+     second compile of the 255 programs whose checks read the compiler's state (EndToEnd.NeedsState: the type table behind a
+     cycle or thread program's "// live: n", the escape, owners, idiom, groups, tokens ... comments); that compile's module must
+     equal the AOT one (a check of its own). Byte identity: closed set through the new runner 156 of 156 identical to
+     bytes-r420 (55,776,096 bytes); checked build, the same 156 against the in-process compiler's (53,568,757 bytes).
+   - Off: the plugins group (PluginChecks, PluginFeatureChecks, 33 checks a build; NativeAOT loads no plugin): tools/il-tests.mjs
+     OFF, reported as "off: need the self-hosted compiler: 2 jobs"; take it out of OFF, or --with-off, to run it.
+   - Kept from the stopped T1 work: the C# compile cache (IL2NATIVE_CSHARP_CACHE, tests/out/csharp-cache) and each job's time
+     report ("job time in all", "compiles:", tests/out/il-tests/jobs.json). Not kept: its JIT settings and experiments.
+   - Concurrency (homelab, 16 logical cores, full suite both builds; jobs x threads a compile, wall, job-seconds): 16x1 861 s,
+     10,299; 16x2 870 s, 10,785; 8x2 809 s, 6,337; 8x4 811 s, 6,258. Default 8x2 (half the cores; a heavy job 8 threads; at the
+     tail a job gets the cores the running ones leave). The machine is CPU-bound: of 6,362 job-seconds, 3,465 are il2native
+     processes and 2,116 the in-process compiles for the compiler's state.
+   - Suite, before -> after: wall 1,899 -> 821 s, job-seconds 23,365 -> 6,362, C# compiles 4,038 -> 61 s (cached).
+   - A broken compiler is still caught: Rt.Checked's signed remainder lowered as a division (homelab only, never committed)
+     failed f166 and f168 in both builds and t021 by its byte check; reverted, all passed.
+   - Gates (final tree): closed 154 of 155 (f1001), also under IL2NATIVE_VALIDATE, bytes identical to bytes-r420; workers
+     PASS; AOT publish 0 warnings; stress 1 distinct on every program; plugins off; suite: f1001, f670, fil06 (known) in
+     both builds. f449 base vs mine at 1/2/4/8/16 workers (medians of 3): 18,934/18,805, 12,184/12,016, 8,191/8,244,
+     6,747/6,546, 6,334/6,280 ms (one compiler: noise).
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
