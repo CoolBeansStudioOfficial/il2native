@@ -491,7 +491,7 @@ public sealed partial class IlCompiler
 
     /// <summary>Makes the function of a method of the frozen program (PreCreate): its declaration, signature and stable name, and its
     /// job when it is lowered from its own body. No ask is recorded: asks are FunctionFor's.</summary>
-    LowFunction MakeFunction(MethodDesc m)
+    LowFunction MakeFunction(MethodDesc m, LowFunction? declared = null)
     {
         LowFunction? f;
         if (m is ArrayMethod am) return MdArrayMethod(am);
@@ -548,19 +548,35 @@ public sealed partial class IlCompiler
             _functions[m] = native;
             return native;
         }
-        f = Module.AddFunction(m.ToString(), Sig(m));
-        SetFrame(f, m); // il-runtime: its frame in traces (DebugInfo.cs)
-        SetFamilyHook(f, m, "");
+        f = declared != null ? Module.AddFunction(declared) : Declare(m, m.ToString()!, "", Module.AddFunction(m.ToString(), Sig(m)));
         _functions[m] = f;
         LateRequest(m);
         _jobs.Add((m, f));
         return f;
     }
 
+    /// <summary>A method's function's declaration (its frame in traces, DebugInfo.cs, and its family): what MakeFunction and MakeVariant
+    /// give the function they add. Reads only the method and the PDBs (read under their lock), so PreCreate makes the declarations on
+    /// every core and adds them in its order.</summary>
+    LowFunction Declare(MethodDesc m, string name, string suffix, LowFunction? f = null)
+    {
+        f ??= new LowFunction(name, Sig(m));
+        SetFrame(f, m); // il-runtime: its frame in traces (DebugInfo.cs)
+        SetFamilyHook(f, m, suffix);
+        return f;
+    }
+
+    /// <summary>The variant a function is lowered for (MakeVariant's mark on it), or false: its method's own entry.</summary>
+    static bool VariantOf(LowFunction f, out Il2Native.IL.Memory.Variant v)
+    {
+        if (f.Variant is Il2Native.IL.Memory.Variant x) { v = x; return true; }
+        v = default;
+        return false;
+    }
+
     // ------------------------------------------------------------------ the variant queue
 
     readonly Dictionary<(MethodDesc, Il2Native.IL.Memory.Variant), LowFunction> _variantFns = new();
-    readonly Dictionary<LowFunction, Il2Native.IL.Memory.Variant> _variantOf = new();
     readonly HashSet<(MethodDesc, Il2Native.IL.Memory.Variant)> _variantAsked = [];
 
     /// <summary>A specialization variant of a method (an owned entry, a borrowed-return entry: Signatures.VariantsOf),
@@ -613,14 +629,12 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>Makes a variant's function and its job (PreCreate).</summary>
-    LowFunction MakeVariant(MethodDesc m, Il2Native.IL.Memory.Variant v)
+    LowFunction MakeVariant(MethodDesc m, Il2Native.IL.Memory.Variant v, LowFunction? declared = null)
     {
-        var f = Module.AddFunction(m.ToString() + v.Suffix, Sig(m));
+        var f = declared != null ? Module.AddFunction(declared) : Declare(m, m.ToString() + v.Suffix, v.Suffix, Module.AddFunction(m.ToString() + v.Suffix, Sig(m)));
         f.NotByName = true; // (a variant is named by its slot alone: live only when live code calls it, LowModule.Reachable)
-        SetFrame(f, m);
-        SetFamilyHook(f, m, v.Suffix);
         _variantFns[(m, v)] = f;
-        _variantOf[f] = v;
+        f.Variant = v; // (the variant's mark on the function: read as VariantOf)
         LateRequest(m);
         _jobs.Add((m, f));
         return f;
