@@ -504,12 +504,8 @@ public sealed partial class IlCompiler
                 var j = jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
                 long _pt = Il2Native.IL.Probe.T0();
                 RunJob(j, view);
-<<<<<<< HEAD
-                Demands(j, demand);
-=======
                 if (_pt != 0 && Il2Native.IL.Probe.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _pt) is var _pms && _pms > 10) Il2Native.IL.Probe.Rec($"LJ	{Il2Native.IL.Probe.Now:F1}	{_pms:F1}	{i}	{j.Writes.Count}	{_jobs[i].M}");
-                Demands(j, slotOf, demand);
->>>>>>> 2c83ccb0 (PROBE: R4.21 marks: pre-create, lower, lower parts, generate late, back end; the demand list's busy workers)
+                Demands(j, demand);
             }, serial: count < SerialJobs);
             PhaseLog.End(PhaseLog.T.LowerJobs, tw);
             Il2Native.IL.Probe.P("lw demand");
