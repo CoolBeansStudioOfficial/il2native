@@ -30,7 +30,8 @@ public sealed partial class IlCompiler
     readonly Dictionary<string, int> _fileIndex = new();
     List<SourcePos> _positions => Module.Positions;
     readonly Dictionary<(int, int), int> _posIndex = new();
-    readonly Dictionary<EcmaModule, MetadataReader?> _pdbs = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<EcmaModule, MetadataReader?> _pdbs = new();
+    readonly object _pdbLock = new();
     readonly List<MetadataReaderProvider> _pdbProviders = [];
     readonly Dictionary<MethodDesc, (int[] offsets, int[] pos)?> _seqPoints = new();
     LowFunction? _onCatch;
@@ -38,9 +39,15 @@ public sealed partial class IlCompiler
     MetadataReader? PdbOf(EcmaModule m)
     {
         if (_pdbs.TryGetValue(m, out var r)) return r;
-        // (every module loaded is read before the jobs, ReadPdbs: a job only looks its module up, the table being no concurrent one)
+        // (every module loaded is read before the jobs, ReadPdbs: a job only looks its module up)
         if (InJob) throw new InvalidOperationException("the PDB of " + m + ", a module loaded after the lowering jobs began, asked in a job");
-        r = null;
+        // (the engine's threads ask too (the frames' rule, GeneratorNeeds.cs): one reads a module's PDB)
+        lock (_pdbLock) return _pdbs.TryGetValue(m, out r) ? r : ReadPdb(m);
+    }
+
+    MetadataReader? ReadPdb(EcmaModule m)
+    {
+        MetadataReader? r = null;
         // (the core library's lines are not shown, as .NET shows none for its own)
         if (m != _ctx.SystemModule)
         {

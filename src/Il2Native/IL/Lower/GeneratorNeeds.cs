@@ -56,9 +56,6 @@ public sealed partial class IlCompiler
     internal static KeyNode CanonNode => new(CanonKey);
     static DepNode Gen(GenKind k, object key) => new GeneratedNode(k, key);
 
-    /// <summary>The MethodNode rules read lowering's lazy tables (TokenMembersOf, CreatorSites, the Enumerable type): methods are processed on
-    /// several threads (Engine.RunBatch's executor), the other nodes one after the other.</summary>
-    readonly object _genLock = new();
 
     /// <summary>The import's facts a generator reads, each a node of its own (the rules below): (condition or null, node, why), which the
     /// facet (ShapeFacet) unions over every import of the method, so that a later import under weaker facts takes none away.</summary>
@@ -110,7 +107,10 @@ public sealed partial class IlCompiler
             case SlotUseNode { Slot: var slot }: SlotNeeds(slot, facts, sink); break;
             case GvmUseNode { Slot: var def, Inst: var inst }: SlotNeeds(_ctx.GetInstantiatedMethod(def, inst), facts, sink); break;
             case KeyNode { Key: var key }: KeyNeeds(key, sink); break;
-            case MethodNode { Method: var m }: lock (_genLock) MethodGeneratorNeeds(m, sink); break;
+            // (on several threads at once: the engine processes a batch's methods on every core, Engine.RunBatch. The lazy tables the rules
+            // read (TokenMembersOf, CreatorSites, ArrayCreators, the Enumerable type, PdbOf) are each a function of its key, safe to fill
+            // from any thread; before ME-R4.20 one lock over the rules, every method's processing in turn: f449's most contended lock)
+            case MethodNode { Method: var m }: MethodGeneratorNeeds(m, sink); break;
         }
     }
 
@@ -648,7 +648,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the methods
 
-    /// <summary>The rules of a marked method (under _genLock).</summary>
+    /// <summary>The rules of a marked method (any thread).</summary>
     void MethodGeneratorNeeds(MethodDesc m, IDepSink sink)
     {
         // (a site that makes an object of a type given as a type object: the box-from-id closure is wanted, Memory/BoxesFromIds.cs)

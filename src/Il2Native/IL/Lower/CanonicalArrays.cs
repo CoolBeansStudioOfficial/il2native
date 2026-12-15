@@ -198,7 +198,7 @@ public sealed partial class IlCompiler
     }
 
     static readonly bool s_traceCreatorSites = Environment.GetEnvironmentVariable("IL2NATIVE_TRACE_ARRAY_CREATORS") == "1";
-    readonly Dictionary<EcmaMethod, int[]> _creatorSites = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<EcmaMethod, int[]> _creatorSites = new();
 
     /// <summary>A creator whose rank is an argument: Array.CreateInstance with lengths as arrays or as two or three ints, Type.MakeArrayType(int)
     /// (any override); CreateInstance(Type, int) makes a vector and CreateInstanceFromArrayType's rank is its array type's (made by one of these).</summary>
@@ -322,7 +322,7 @@ public sealed partial class IlCompiler
                 rd.Skip(op);
             }
         }
-        return _creatorSites[em] = list.ToArray();
+        return _creatorSites.GetOrAdd(em, list.ToArray());
     }
 
     List<MethodDesc>? _arrayCreators;
@@ -330,15 +330,16 @@ public sealed partial class IlCompiler
     /// <summary>Array.CreateInstance, Array.CreateInstanceFromArrayType, RuntimeType.MakeArrayType and Type.GetType(string, ...), every overload.</summary>
     IEnumerable<MethodDesc> ArrayCreators()
     {
-        if (_arrayCreators != null) return _arrayCreators;
-        _arrayCreators = [];
+        if (System.Threading.Volatile.Read(ref _arrayCreators) is { } made) return made;
+        // (made whole, then published: the engine's threads may ask at once, and each makes the same list)
+        var l = new List<MethodDesc>();
         if (_ctx.SystemModule.GetType("System"u8, "Array"u8, throwIfNotFound: false) is MetadataType arr)
-            foreach (var m in arr.GetMethods()) if (m.GetName() is "CreateInstance" or "CreateInstanceFromArrayType") _arrayCreators.Add(m);
+            foreach (var m in arr.GetMethods()) if (m.GetName() is "CreateInstance" or "CreateInstanceFromArrayType") l.Add(m);
         if (_ctx.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false) is MetadataType rt)
-            foreach (var m in rt.GetMethods()) if (m.GetName() == "MakeArrayType") _arrayCreators.Add(m);
+            foreach (var m in rt.GetMethods()) if (m.GetName() == "MakeArrayType") l.Add(m);
         if (_ctx.SystemModule.GetType("System"u8, "Type"u8, throwIfNotFound: false) is MetadataType ty)
-            foreach (var m in ty.GetMethods()) if (IsTypeGetType(m)) _arrayCreators.Add(m);
-        return _arrayCreators;
+            foreach (var m in ty.GetMethods()) if (IsTypeGetType(m)) l.Add(m);
+        return System.Threading.Interlocked.CompareExchange(ref _arrayCreators, l, null) ?? l;
     }
 
     /// <summary>A round step (Assemblies.cs RequestArrayTypes): the arrays that are not vectors reflection can make. With canonical code, the

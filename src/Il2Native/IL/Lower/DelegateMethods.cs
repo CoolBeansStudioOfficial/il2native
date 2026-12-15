@@ -87,7 +87,7 @@ public sealed partial class IlCompiler
         return owner;
     }
 
-    readonly Dictionary<MethodDesc, List<object>> _scanTokens = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<MethodDesc, List<object>> _scanTokens = new();
 
     /// <summary>TokenMembersOfIl of a method's own body (its IL, instantiated), once per method; none for a method with no IL of its own.</summary>
     List<object> TokenMembersOf(MethodDesc m)
@@ -99,7 +99,7 @@ public sealed partial class IlCompiler
             if (m != typical) il = new Internal.IL.InstantiatedMethodIL(m, il);
             try { TokenMembersOfIl(il, l.Add); } catch (TypeSystemException) { }
         }
-        return _scanTokens[m] = l;
+        return _scanTokens.GetOrAdd(m, l);
     }
 
     /// <summary>The members a method's code takes the handle of, as its import makes them LdToken nodes (Ir/Importer.cs ldtoken): every ldtoken

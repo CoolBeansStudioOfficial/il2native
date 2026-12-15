@@ -208,10 +208,15 @@ public sealed partial class IlCompiler
         {
             if (!m.HasInstantiation || m.IsGenericMethodDefinition || m.OwningType is not MetadataType { } q || q.GetName() != "Queryable" || q.GetNamespace() != "System.Linq"
                 || (m.OwningType.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || Enumerable.Range(0, m.Instantiation.Length).Any(i => m.Instantiation[i].ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true))) || m.IsCanonicalMethod(CanonicalFormKind.Any)) continue;
-            if (_enumerableType == null)
+            if (System.Threading.Volatile.Read(ref _enumerableType) == null)
             {
-                try { _enumerableType = _ctx.ResolveAssembly(System.Reflection.Metadata.AssemblyNameInfo.Parse("System.Linq"), false)?.GetType("System.Linq"u8, "Enumerable"u8, throwIfNotFound: false) as MetadataType; }
-                catch (Exception) { }
+                // (the engine's threads may ask at once: one resolves)
+                lock (_enumerableLock)
+                    if (_enumerableType == null)
+                    {
+                        try { _enumerableType = _ctx.ResolveAssembly(System.Reflection.Metadata.AssemblyNameInfo.Parse("System.Linq"), false)?.GetType("System.Linq"u8, "Enumerable"u8, throwIfNotFound: false) as MetadataType; }
+                        catch (Exception) { }
+                    }
                 if (_enumerableType == null) return made;
             }
             foreach (var cand in _enumerableType.GetMethods())
@@ -227,6 +232,7 @@ public sealed partial class IlCompiler
     }
 
     MetadataType? _enumerableType;
+    readonly object _enumerableLock = new();
 
     /// <summary>A generic instance over __Canon alone (Repo&lt;__Canon&gt;): the type whose code every reference-type instance made at run time shares.</summary>
     internal static bool IsCanonTemplate(TypeDesc t) => IlContext.IsCanonTemplate(t);
