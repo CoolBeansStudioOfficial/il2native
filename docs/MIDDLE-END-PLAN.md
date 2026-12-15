@@ -23,12 +23,12 @@ What changed from the fifth revision:
 
 | Program | NativeAOT total | Ours, 16 workers | 8 | 4 | 2 | 1 |
 |---|---|---|---|---|---|---|
-| `hello` | 0.63 s | 0.18 s | | | | |
-| `f179` | 1.09 s | 0.96 s | | | | |
-| `f449` | 1.57 s | 6.3 s | 6.5 s | 8.2 s | 12.0 s | 18.8 s |
+| `hello` | 0.63 s | 0.17 s | | | | |
+| `f179` | 1.09 s | 0.88 s | | | | |
+| `f449` | 1.57 s | 6.2 s | 6.4 s | 7.9 s | 11.6 s | 18.3 s |
 | Roslyn (`tools/selfhost-il/Csc`) | 21.5 s | not measured | | | | |
 
-Ours: the NativeAOT-published `il2native.exe`, homelab (8 cores, 16 threads), medians, at d341edf7.
+Ours: the NativeAOT-published `il2native.exe`, homelab (8 cores, 16 threads), medians, at 371ac7ce (after S1).
 
 - `hello` and `f179` are met at 16 workers. `f449` is 4 times short; it has about 18,000 bodies and is the program
   the stages are measured on.
@@ -52,13 +52,13 @@ budget, and pay for it with what WebAssembly does not need (register allocation,
 | Stage | CPU | What is wrong with it (COMPILER-COMPARISON section 3) |
 |---|---|---|
 | Engine scan | about 7 s | whole method solves repeated to a fixed point: 69,650 solves for 33,000 methods; reflection nodes reprocessed 25 to 34 times |
-| Specialise, type sets, groups | about 3 s | the solve and the import repeated per method; receivers and constructed types computed three times; ownership flows rebuilt per analysis |
+| Specialise, type sets, groups | about 2.5 s | (S1: specialise reuses the engine's solve and imports again only 1,664 of 19,665 methods, about 0.2 s) receivers and constructed types computed three times; ownership flows rebuilt per analysis |
 | Lowering jobs | about 7 s | 31,268 memory plans for 17,991 jobs at about 44 walks each; prototypes planned, stripped, planned again |
 | Late generation | about 2 s | mostly serial; a second fixed point of requests |
 | Low passes | about 6.5 s | about 55 walks per function over an object graph; passes run two and three times |
-| Back end | 3 to 4 s | the module copied into a second model; verifier always on; optimiser run twice |
+| Back end | about 3.5 s | the module copied into a second model; optimiser run twice (S1: verifier and validator only when checking) |
 
-Across all of them: 11,723 functions are compiled and then found identical to another; about 3,500 are optimised and
+Across all of them: 11,714 functions are compiled and then found identical to another (2,965 of them lowered from IL, about 5% of lowering); about 3,500 are optimised and
 then dropped; about 9 GB is allocated.
 
 Budget for `f449` at one worker, to be checked and corrected at the end of each stage (none of it is measured):
@@ -66,7 +66,7 @@ Budget for `f449` at one worker, to be checked and corrected at the end of each 
 | | Now | After its stage |
 |---|---|---|
 | Scan | 7 s | 2 s |
-| Solve (value facts, type sets, owners, groups, threads) | 3 s | 1.5 s |
+| Solve (value facts, type sets, owners, groups, threads) | 2.5 s | 1.5 s |
 | Per body: import, plan, lower | 9 s | 3 s |
 | Optimise | 6.5 s | 2 s |
 | Back end | 3.5 s | 1.5 s |
@@ -114,7 +114,7 @@ The CPU figures are what the stage is expected to leave for `f449` at one worker
 - **M4.** How many of the 18,000 bodies are instantiations that end identical, and why the rest differ.
 - **M5.** Whether both inliners (before the plan, after lowering) earn their place.
 
-### S1. Nothing done twice, nothing done and thrown away (running)
+### S1. Nothing done twice, nothing done and thrown away (built)
 
 1. One solve and one import per method: specialise uses the engine's last evaluation; the specialised body is derived
    from the kept one; variants and inline callees reuse it.
@@ -123,7 +123,8 @@ The CPU figures are what the stage is expected to leave for `f449` at one worker
 3. Identical bodies are recognised before they are planned and lowered, by a key over everything the rest of the
    pipeline reads; one representative is compiled and the others forward to it. Exact generics stay.
 
-Expected: about 30 s to about 22 s.
+Measured: f449 at one worker 30.9 s to 30.6 s of CPU (wall 19.1 s to 18.3 s). Items 1 and 2 built; item 3 not built: no
+sound key over what lowering reads, and at most about 5% of lowering's CPU to gain (MIDDLE-END-REARCH, Built (ME-S1)).
 
 ### S2. The optimiser: a few walks on a flat body
 

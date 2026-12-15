@@ -57,14 +57,16 @@ Each is a place where the norm is right and we differ by accident or history.
    about 16 times. The value knowledge of section 2.3 does not require this shape. It can be had from a once-per-method
    scan that records dependencies and a summary, followed by one propagation over call-graph components.
 2. **Computing the same fact in several stages.** Constant propagation in the engine and again in specialise (all
-   19,664 specialise solves reproduce an answer the engine already had). Reflection flow resolved three times.
+   19,664 specialise solves reproduced an answer the engine already had; since ME-S1 specialise takes the engine's last
+   evaluation and solves 1). Reflection flow resolved three times.
    Constructed types and receivers computed three times (engine cells, type sets, site tokens). Lowering's needs
    declared in the engine, then rediscovered by lowering's own request/dispatch fixed point. May-throw computed about
    three times in the middle end and again in the back end. SPEC 2.1 already calls a second copy a defect.
 3. **Importing a body more than once.** Twice for every method, three times for variants, with nine or more walks per
-   import. SPEC 2.1 says exactly once.
+   import. SPEC 2.1 says exactly once. (Since ME-S1: 1,664 of 19,665 methods on f449 are imported a second time, those
+   whose decisions change the body; variants read the kept body.)
 4. **Doing work and then discovering it was unnecessary.** 11,723 function bodies compiled and then forwarded as
-   identical; 9,031 share stubs made after the fact; about 3,500 functions optimised and then dropped; inline
+   identical (ME-S1 measured 11,714; only 2,965 of them are lowered from IL, about 5% of lowering's CPU); 9,031 share stubs made after the fact; about 3,500 functions optimised and then dropped; inline
    prototypes cloned, planned, stripped and re-planned at each call site; 31,268 plan builds for 17,991 jobs.
 5. **An optimiser organised as many passes over an object graph.** About 55 block walks per function in the low
    passes; forwards and merge three times, share constants twice, frame slots twice, count pairs twice, checks twice,
@@ -83,6 +85,8 @@ Each is a place where the norm is right and we differ by accident or history.
    inputs frozen beforehand and sorts once before emission.
 9. **Verifying in the shipping path.** The low verifier is always on in emit and the WASM validator runs before and
    after optimisation; the verifier was measured at 22.8 % of the back end. A verifier belongs in a checked build.
+   (Since ME-S1 both run only in a checked build or under IL2NATIVE_VALIDATE; f449's back end at one worker 1,951 ->
+   1,596 ms.)
 10. **Switches the spec says do not exist**: IL2NATIVE_MEM_NAIVE, IL2NATIVE_IL_NO_OPT, IL2NATIVE_PARALLEL_FROM,
     RcFastPaths modes, WasmOptions.Optimize.
 11. **Reflection analysis on every method.** ilc runs its reflection dataflow only on methods flagged as touching

@@ -1087,6 +1087,44 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      PASS; AOT publish 0 warnings; stress 1 distinct on every program; plugins off; suite: f1001, f670, fil06 (known) in
      both builds. f449 base vs mine at 1/2/4/8/16 workers (medians of 3): 18,934/18,805, 12,184/12,016, 8,191/8,244,
      6,747/6,546, 6,334/6,280 ms (one compiler: noise).
+   Built (ME-S1, no-test period: build, AOT publish, compiles of hello/f179/f449 and timings only). No module byte changed:
+   hello 18,040, f179 626,352, f449 4,266,942 bytes before and after, each identical to the base's.
+   - One solve per method. The engine keeps each method's last evaluation (its Sccp and import decisions:
+     KeptBody.SetLast in MethodSource.Method); ProgramFacts.Specialise takes it (KeptBody.TakeLast) instead of solving the raw
+     body again. Invariant: a method's node is evaluated again whenever a cell it read descends or a coarse question it asked
+     changes answer (Engine.Changed/Wake), and Engine.Run returns only with nothing queued, so the last evaluation was made
+     under the final cells through the same Optimistic view the specialisation sets (SpecialiseCells = the engine's Result).
+     Only a method the engine never evaluated is solved again (f449: 1). Specialisation solves: 19,665 -> 1. Sccp solves in
+     all: 69,663 -> 49,999.
+   - At most one more import. The directed import is made only when it can differ from the raw one: decisions the importer reads
+     (ImportFacts not IsEmpty: decided branches and NoWay, folded calls and objects, devirtualized calls, proven casts,
+     fact-directed format calls), a plugin Rewrite hook, or a call where ConsoleIdiom.SiteRule holds; otherwise the frozen raw
+     body is the specialised body (ProgramFacts.SameAsRaw). Those constructs keep the re-import because Importer.Run reshapes the
+     pruned graph (trivial phis, bool threading, foreach lists, memory idioms) and numbers it anew. IL imports on f449:
+     19,851 raw + 19,666 specialised -> 19,851 + 1,664 (hello 73, f179 362 of the specialisations). Variants and inline callees
+     already read the kept body (R1, ClosedPath's check); nothing changed there.
+   - Verification out of the shipping path: Module.ValidateAlways = Checked; the low verifier (17,025 calls on f449) and the
+     WASM validator's two module walks run only in a checked build or under IL2NATIVE_VALIDATE. The back end's second MarkDead
+     reads each body's kept LowCallScan (now with Others: functions named other than by a call) and walks only the bodies
+     changed since (LowModule.MarkDeadAgain; invariant: every pass that changes a body in place calls Graph.Touch, checked by
+     Graph.CheckKept under IL2NATIVE_VALIDATE; AfterOptimize hooks and RcStats touch all). The encoder's may-throw facts are
+     made per body in the peephole pass's trip through the pool (WasmModule.ScanThrows), so ComputeMayThrow no longer walks
+     the module.
+   - Identical bodies before lowering: not built. No key over what lowering reads is known sound: FunctionLowering and its
+     plan (about 11,000 lines) read the frozen facts by method and node id (solution types, exact types, callees' functions by
+     name, type ids, statics, frame names and positions). Measured instead (IL2NATIVE_TIMES line at the low passes' first
+     merge): 11,714 functions merged into 798 classes, of which 2,965 were lowered from IL (400 classes); their lowering was
+     about 5% of lowering's CPU (324 to 499 ms of 8.2 to 9.6 s at 16 workers). That is the most such a key could save. Tried
+     and taken back: merging before the first low-pass group (it found 11,726 of the 11,740) cost 669 to 759 ms at one
+     worker against 534 to 564 ms. MergeIdenticalBodies still forwards 11,714, plus 5 after the inliner.
+   - Timed (AOT, homelab, base c47e6fcd = d341edf7's compiler). f449 at 1/2/4/8/16 workers, wall (medians of 3):
+     19,112 -> 18,299, 12,266 -> 11,567, 8,291 -> 7,949, 6,624 -> 6,434, 6,396 -> 6,175 ms; CPU 30,922 -> 30,594,
+     32,922 -> 31,781, 33,469 -> 33,234, 36,250 -> 36,656, 44,953 -> 43,375 ms. A/B at 16 (medians of 10): wall 6,379 ->
+     6,211 ms, CPU 45,701 -> 43,720 ms, allocated 9,172 -> 8,846 MB, GC pause 993 -> 963 ms. f179 912 -> 876 ms, hello 172 ->
+     166 ms. One worker, per phase (one run each): specialise 835 -> under 40 ms wall; back end 1,951 -> 1,596 ms.
+   - Left: the expected cut (30 s to 22 s of CPU) did not come: the specialisation and the verifier were about 1.5 s of
+     30 s at one worker. The large items are the engine (about 7 s), lowering's plan (about 5.5 s of lowering's 8 s CPU at
+     16 workers) and the low passes (about 6 s).
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
