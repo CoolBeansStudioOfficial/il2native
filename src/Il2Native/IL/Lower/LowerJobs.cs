@@ -339,7 +339,9 @@ public sealed partial class IlCompiler
             foreach (var n in _flow.LiveNodes)
                 if (n is Il2Native.IL.Reach.Dataflow.MethodNode mn) live.Add(mn.Method);
         var order = live.Select((m, i) => (M: m, I: i, K: m.ToString()!)).OrderBy(x => x.K, StringComparer.Ordinal).ThenBy(x => x.I).Select(x => x.M).ToList();
+        Il2Native.IL.Probe.P("pc order");
         foreach (var m in order) if (!_functions.ContainsKey(m)) MakeFunction(m);
+        Il2Native.IL.Probe.P("pc makefunction");
         // (a slot for every variant the solve makes (Signatures.VariantsOf of each covered method, ChooseVariant's only candidates): which
         // of them run is the demand's, LowerJobs)
         if (Solution is { SignaturesComputed: true } sol && Il2Native.IL.Memory.Pipeline.Planned)
@@ -349,7 +351,9 @@ public sealed partial class IlCompiler
                 foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
                     if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry && !_variantFns.ContainsKey((m, v))) MakeVariant(m, v);
             }
+        Il2Native.IL.Probe.P("pc variants");
         if (_flow != null) PreMake();
+        Il2Native.IL.Probe.P("pc premake");
         // (what a job reads that is made on first ask, made here: the group facts, whether shared code is on (CanonActive notes it), the
         // thread runtime's state functions)
         _ = Groups;
@@ -357,7 +361,9 @@ public sealed partial class IlCompiler
         if (WantsState && ThreadBuild) StateFns();
         // (each job's method's lines read and numbered, in the list's order: a job reads them; an inlined callee's that is no job's is
         // numbered at the join, PositionOf)
+        Il2Native.IL.Probe.P("pc groups,canon,state");
         ReadPdbs();
+        Il2Native.IL.Probe.P("pc readpdbs");
         foreach (var (m, _) in _jobs) PositionOf(m, 0);
         // (the fat signatures are the scan's: a job reads them, CanonicalSpecs.cs)
         lock (CanonShared.Lock) CanonShared.Frozen = true;

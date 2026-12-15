@@ -66,7 +66,9 @@ static class LowPasses
         }
         // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
         Graph.TouchAll(m);
+        Il2Native.IL.Probe.P("lp0 touchall");
         int dead = m.MarkDead();
+        Il2Native.IL.Probe.P("lp0 markdead");
         var live = Live(m);
         Step($"dead functions ({dead})");
         // (the chains of blocks lowering leaves, one block each: the shapes the passes look for, a fast path's test
