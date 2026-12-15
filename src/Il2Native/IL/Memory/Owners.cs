@@ -352,7 +352,7 @@ public sealed partial class OwnerFacts
         // (a job's copy of the held body (FBody.Thaw, HeldFrom) is the held body's for the node-id facts (CallTargetsOf, ExactTypes,
         // AddrParamKeys: a copy keeps the ids); its flow is its own, made from a local part of its own)
         if (!held && hl != null && c.Body.HeldFrom == hl.B) held = true;
-        return new BodyFlow(new FlowLocal(this, c.Method, c.Body, held: held), solving: false);
+        return new BodyFlow(new FlowLocal(this, c.Method, c.Body, held: held), solving: false, queryOnly: true);
     }
 
     /// <summary>The freeze stage (ProgramSolution.FreezeForJobs): solved, and the shared shape index complete over the keys so far.</summary>
@@ -1255,6 +1255,11 @@ internal sealed class BodyFlow
     public readonly MethodDesc M;
     public readonly FBody B;
     readonly bool _held, _solving, _wide;
+    /// <summary>A plan's flow (OwnerFacts.PlanFlow): its queries (ProvOf, PathOf, the classes, the store events EffProv and DetachedAt read,
+    /// TakeOverwrite) only. Its own Writes, Stores, Passes, DoubleStores and Copies are the solve's (Summarize and the sharing
+    /// rules read them, for the flows the solve makes) and are not made: every key they would intern is still interned, in the same
+    /// order (FieldKey, ElemKey, Stored, AddrKeys are asked as before), and the events are the same.</summary>
+    readonly bool _queryOnly;
     readonly HashSet<int> _takesShared;
     readonly FNode?[] _byId;
     readonly Prov[] _prov;
@@ -1282,6 +1287,7 @@ internal sealed class BodyFlow
 
     void AddWrite(AccessPath container, int key, bool own = true)
     {
+        if (_queryOnly) return;
         if (own && _writeLog != null) _writeLog.Add(new WriteStep(container, key, null, null));
         if (_writeKeys != null) { _writeKeys.Add(key); return; }
         if (_writes.Add(new SlotRef(container, key)) && _writes.Count > 64)
@@ -1311,9 +1317,10 @@ internal sealed class BodyFlow
     /// <summary>The flow of a body over its local part (made once per body: FlowLocal), under the callees' summaries as they are now
     /// (<paramref name="solving"/>: a covered callee with none yet is its bottom) and these take keys taken as copies. <paramref name="recycle"/>:
     /// the flow this one replaces (the same body's, in the solve's iteration), whose per-value arrays it clears and takes over.</summary>
-    public BodyFlow(FlowLocal local, bool solving, HashSet<int>? takesShared = null, bool wide = false, BodyFlow? recycle = null)
+    public BodyFlow(FlowLocal local, bool solving, HashSet<int>? takesShared = null, bool wide = false, BodyFlow? recycle = null, bool queryOnly = false)
     {
         L = local; F = local.F; S = F.Solution; M = local.M; B = local.B; _held = local.Held; _solving = solving; _wide = wide;
+        _queryOnly = queryOnly && !solving;
         if (solving) _writeLog = recycle?.L == local && recycle._writeLog is { } wl ? wl : [];
         _writeLog?.Clear();
         _takesShared = takesShared ?? F.FinalTakesShared ?? s_none;
@@ -1723,7 +1730,7 @@ internal sealed class BodyFlow
     void Store(FNode site, int[] keys, AccessPath? container, FNode? value)
     {
         if (value is { } v0 && (!Tracked(v0) || v0.Op == Opc.LdNull || Frozen(v0, 0))) value = null;
-        Stores.Add(new StoreEv(site, keys, container, value, value is { } v1 ? P(v1) : Prov.Detached));
+        if (!_queryOnly) Stores.Add(new StoreEv(site, keys, container, value, value is { } v1 ? P(v1) : Prov.Detached));
         if (value is { } v2) Event(v2, site, S.Pool.Of(keys), false);
     }
 
@@ -1737,7 +1744,11 @@ internal sealed class BodyFlow
         _ => false,
     };
 
-    void Write(AccessPath? container, int key) => AddWrite(container == null ? AccessPath.AnyRoot : container.InSummaryRoots(), key);
+    void Write(AccessPath? container, int key) { if (!_queryOnly) AddWrite(container == null ? AccessPath.AnyRoot : container.InSummaryRoots(), key); }
+
+    void AddPass(FNode call, MethodDesc[] callees, int param, FNode arg) { if (!_queryOnly) Passes.Add(new PassEv(call, callees, param, arg, P(arg))); }
+
+    void AddCopy(int key, FNode site) { if (!_queryOnly) Copies.Add((key, site)); }
 
     /// <summary>The keys a store of a value of type <paramref name="actual"/> into a slot of the key writes references to.</summary>
     int[] Stored(int key, TypeDesc? actual) => OwnerFacts.IsStructType(actual) ? F.InnerKeys(actual!) : [key];
@@ -1785,10 +1796,10 @@ internal sealed class BodyFlow
                     // (the returned values are the local part's, FlowLocal.Rets)
                     case Opc.NewObj when n.X is MethodDesc ctor: NewObj(n, ctor); break;
                     case Opc.Call when n.X is MethodDesc cm: Call(n, cm); break;
-                    case Opc.CallI: foreach (var a in n.A) if (Tracked(a)) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); } break;
+                    case Opc.CallI: foreach (var a in n.A) if (Tracked(a)) { AddPass(n, [], 0, a); Event(a, n, IdSet.Empty, true); } break;
                 }
             }
-        DoubleStoresOf();
+        if (!_queryOnly) DoubleStoresOf();
     }
 
     void AddressStore(FNode site, FNode addr, FNode? value, TypeDesc? type)
@@ -1856,7 +1867,7 @@ internal sealed class BodyFlow
             }
             return;
         }
-        if (Targets(n) is not { } ts) { foreach (var a in n.A) if (Tracked(a)) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); } return; }
+        if (Targets(n) is not { } ts) { foreach (var a in n.A) if (Tracked(a)) { AddPass(n, [], 0, a); Event(a, n, IdSet.Empty, true); } return; }
         // (parameter 0 is the new object, a reference type's; a struct's is the address of its temporary)
         for (int i = 0; i < n.ArgCount; i++) Pass(n, ts, i + 1, n.A[i]);
         if (!t.IsValueType) Pass(n, ts, 0, n);
@@ -1876,7 +1887,7 @@ internal sealed class BodyFlow
     void Pass(FNode call, MethodDesc[] callees, int param, FNode arg)
     {
         if (!Tracked(arg) || arg.Op == Opc.LdNull) return;
-        Passes.Add(new PassEv(call, callees, param, arg, P(arg)));
+        AddPass(call, callees, param, arg);
         bool stored = false, unknown = false; var keys = IdSet.Empty;
         foreach (var t in callees)
         {
@@ -1913,6 +1924,7 @@ internal sealed class BodyFlow
 
     void CalleeWrites(FNode call, MethodDesc[] callees, Func<int, AccessPath?> argPath)
     {
+        if (_queryOnly) return;
         _writeLog?.Add(new WriteStep(null, 0, callees, argPath));
         JoinCalleeWrites(callees, argPath);
     }
@@ -1948,19 +1960,19 @@ internal sealed class BodyFlow
             // the runtime's moves, Rt.MoveRange and MoveRotated, move)
             if (ns == "System" && name == "Array" && mn is "Copy" or "ConstrainedCopy" && cm.Signature.IsStatic)
             {
-                foreach (var a in n.A) if (a.Type is ArrayType at && OwnerFacts.Counted(at.ElementType)) foreach (int k in Stored(ElemKey(at.ElementType), at.ElementType)) Copies.Add((k, n));
-                if (n.A.Any(a => a.Kind == VK.Ref && a.Type is not ArrayType)) Copies.Add((-2, n));   // (an Array: any element key)
+                foreach (var a in n.A) if (a.Type is ArrayType at && OwnerFacts.Counted(at.ElementType)) foreach (int k in Stored(ElemKey(at.ElementType), at.ElementType)) AddCopy(k, n);
+                if (n.A.Any(a => a.Kind == VK.Ref && a.Type is not ArrayType)) AddCopy(-2, n);   // (an Array: any element key)
             }
             else if (ns == "System" && name == "Buffer" && mn == "Memmove" && cm.HasInstantiation && OwnerFacts.Counted(cm.Instantiation[0]) && !InsideMemmove())
             {
                 for (int ai = 0; ai < n.ArgCount && ai < 2; ai++)
                 {
                     var a = n.A[ai];
-                    if (AddrKeys(a) is { } ks) { if (!ks.Frame) foreach (int k in ks.Keys.Items) foreach (int sk in Stored(k, cm.Instantiation[0])) Copies.Add((sk, n)); }
-                    else Copies.Add((S.Keys.Intern(MemKey.Slot(cm.Instantiation[0])), n));
+                    if (AddrKeys(a) is { } ks) { if (!ks.Frame) foreach (int k in ks.Keys.Items) foreach (int sk in Stored(k, cm.Instantiation[0])) AddCopy(sk, n); }
+                    else AddCopy(S.Keys.Intern(MemKey.Slot(cm.Instantiation[0])), n);
                 }
             }
-            else if (ns == "Il2Native.Runtime" && name == "Rt" && mn == "MoveRefs" && !InsideMemmove()) Copies.Add((-2, n));
+            else if (ns == "Il2Native.Runtime" && name == "Rt" && mn == "MoveRefs" && !InsideMemmove()) AddCopy(-2, n);
         }
         // (a call of a method whose raw store is "modeled" (Il2NativeArrays.SetBoxed: Array.SetValue): a store of its value into
         // an element of the array, of each array type the type sets say it can be; any element when they do not know)
@@ -1978,7 +1990,7 @@ internal sealed class BodyFlow
         {
             // (an intrinsic that writes no program key keeps nothing; any other unknown call may keep what it is given)
             bool keeps = !(S.LoweredInline(cm) && !S.Covers(cm) && IntrinsicSignatures.Of(cm).Writes is IntrinsicWrites.None or IntrinsicWrites.Chars or IntrinsicWrites.TypeTable or IntrinsicWrites.NoReferences or IntrinsicWrites.RefSlot);
-            if (keeps) foreach (var a in n.A) if (Tracked(a) && a.Op != Opc.LdNull) { Passes.Add(new PassEv(n, [], 0, a, P(a))); Event(a, n, IdSet.Empty, true); }
+            if (keeps) foreach (var a in n.A) if (Tracked(a) && a.Op != Opc.LdNull) { AddPass(n, [], 0, a); Event(a, n, IdSet.Empty, true); }
             return;
         }
         for (int i = 0; i < n.ArgCount; i++) Pass(n, ts, i, n.A[i]);
