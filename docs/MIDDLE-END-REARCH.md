@@ -987,9 +987,10 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      changed 8,134, a call's value 10,471, an instance field 2,668, a static 550); the specialisation's 19,664 all do. A solve's own
      steps are small: most of its time is its oracle's (ProgramFacts.Call ~64% of Sccp.Solve in the JIT trace: PureCalls' nested
      solves and raw imports, and a virtual call's walk over every implementation's return: 2.85 M Return reads in round 2 alone).
-     Built: Sccp.Replay (the recorded questions asked again in order; the solve taken when every answer is the same: it is then the
-     solve that would be made); the specialisation replays the engine's last solve. The replay asks the same oracle questions, so
-     it saves the solve's own steps only; Sccp time did not fall measurably.
+     Built and taken out again: Sccp.Replay (the recorded questions asked again in order; the solve taken when every answer is the
+     same: it is then the solve that would be made; the specialisation replaying the engine's last solve). The replay asks the same
+     oracle questions, so it saved the solve's own steps only: Sccp time did not fall measurably, its records added ~50 MB and the
+     engine's CPU read slightly higher. A memo is worth it only where it answers without asking (the oracle's answers versioned).
    - Contention (JIT trace, round 1: 17,627 contentions, 2,284 ms waited): the work pool's lock 12,999 / 878 ms, MethodSource.Slot's
      constructed-types lock 1,388 / 443 ms, then ImplementationOn, PreinitManager.StaticValue, ShareConstants.Order, GeneratorNeeds,
      KeptBodies' lazies. Built: the pool lock-free for workers (jobs published copy-on-write, claimed by a count, one wake per
@@ -1008,7 +1009,7 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      modules, 55,776,096 bytes) both ways; workers PASS; plugins 33/33 shipped and checked; AOT publish 0 warnings; stress 1
      distinct on every program; suite: f1001, f25, f670, fil06 (known). bytes-r419 saved. No run-time bench: no output changed.
    - Left: the oracle's cost (PureCalls' nested solves, the per-implementation return reads of virtual calls; a per-batch memo of a
-     slot's meet would need the reads logged per reader), the engine's allocation (the replay's records add ~50 MB), the walks.
+     slot's meet would need the reads logged per reader), the walks.
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
