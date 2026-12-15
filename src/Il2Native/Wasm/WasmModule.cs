@@ -184,7 +184,7 @@ internal sealed class WasmModule
     static readonly bool s_times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
     readonly System.Diagnostics.Stopwatch _encClock = new();
     /// <summary>IL2NATIVE_TIMES=1: the encoder's own steps, milliseconds since the last.</summary>
-    void Step(string what) { if (!s_times) return; var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {_encClock.ElapsedMilliseconds,6} ms  encode: {what}  (cpu {(now - _encCpu).TotalMilliseconds:F0} ms)"); _encCpu = now; _encClock.Restart(); }
+    void Step(string what) { Il2Native.IL.Probe.P("en " + what); if (!s_times) return; var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {_encClock.ElapsedMilliseconds,6} ms  encode: {what}  (cpu {(now - _encCpu).TotalMilliseconds:F0} ms)"); _encCpu = now; _encClock.Restart(); }
     TimeSpan _encCpu;
 
     /// <summary>From how many functions such a pass runs on several threads (IL2NATIVE_PARALLEL_FROM; 1 to check that a
@@ -227,6 +227,7 @@ internal sealed class WasmModule
         if (s_times) _encCpu = Environment.CpuUsage.TotalTime;
         bool validate = ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
         if (validate) Validate("before optimization");
+        Il2Native.IL.Probe.P("en validate before");
         if (optimize)
         {
             // (the forwarders, the merge of identical bodies, the inlining and the frame promotion are the middle end's:
@@ -478,6 +479,7 @@ internal sealed class WasmModule
         int codeStart = w.Length;
         w.Bytes(code.ToArray());
         Step("code");
+        Il2Native.IL.Probe.P("en code");
         foreach (var l in relLines) result.Lines.Add(new LineEntry(codeStart + l.Offset, l.Pos));
         foreach (var (off, scope) in relInlines) result.Inlines.Add((codeStart + off, scope));
 
@@ -515,6 +517,7 @@ internal sealed class WasmModule
             names.Byte(11); names.U32(tn.Length); names.Bytes(tn.ToArray());
         }
         w.Byte(0); w.U32(names.Length); w.Bytes(names.ToArray());
+        Il2Native.IL.Probe.P("en data names");
 
         foreach (var cs in CustomSections)
         {
@@ -523,6 +526,7 @@ internal sealed class WasmModule
             w.Byte(0); w.U32(s.Length); w.Bytes(s.ToArray());
         }
         result.Bytes = w.ToArray();
+        Il2Native.IL.Probe.P("en custom");
         return result;
     }
 

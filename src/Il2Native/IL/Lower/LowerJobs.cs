@@ -348,6 +348,7 @@ public sealed partial class IlCompiler
         Array.Sort(at, (a, b) => string.CompareOrdinal(keys[a], keys[b]) is int c && c != 0 ? c : a.CompareTo(b));
         var order = new List<MethodDesc>(at.Length);
         foreach (int i in at) order.Add(live[i]);
+        Il2Native.IL.Probe.P("pc sort");
         var sol = Solution is { SignaturesComputed: true } s0 && Il2Native.IL.Memory.Pipeline.Planned ? s0 : null;
         // (the solution's lazy parts (its facts, the signatures' state) made here, before the threads ask: the first covered method's variants)
         if (sol != null) foreach (var m in order) if (sol.Covers(m)) { Il2Native.IL.Memory.Signatures.VariantsOf(sol, m); break; }
@@ -364,21 +365,28 @@ public sealed partial class IlCompiler
             foreach (var v in Il2Native.IL.Memory.Signatures.VariantsOf(sol, m).OrderBy(v => v.Suffix, StringComparer.Ordinal))
                 if (v.Kind != Il2Native.IL.Memory.VariantKind.Entry) (variants[k] ??= []).Add((v, Declare(m, name + v.Suffix, v.Suffix)));
         }, per: 64);
+        Il2Native.IL.Probe.P("pc declare");
         for (int k = 0; k < order.Count; k++) if (!_functions.ContainsKey(order[k])) MakeFunction(order[k], declared[k]);
+        Il2Native.IL.Probe.P("pc makefunction");
         for (int k = 0; k < order.Count; k++)
             if (variants[k] is { } vs)
                 foreach (var (v, f) in vs)
                     if (!_variantFns.ContainsKey((order[k], v))) MakeVariant(order[k], v, f);
+        Il2Native.IL.Probe.P("pc variants");
         if (_flow != null) PreMake();
+        Il2Native.IL.Probe.P("pc premake");
         // (what a job reads that is made on first ask, made here: the group facts, whether shared code is on (CanonActive notes it), the
         // thread runtime's state functions)
         _ = Groups;
         _ = CanonActive;
         if (WantsState && ThreadBuild) StateFns();
+        Il2Native.IL.Probe.P("pc groups canon state");
         // (each job's method's lines read and numbered, in the list's order: a job reads them; an inlined callee's that is no job's is
         // numbered at the join, PositionOf)
         ReadPdbs();
+        Il2Native.IL.Probe.P("pc readpdbs");
         foreach (var (m, _) in _jobs) PositionOf(m, 0);
+        Il2Native.IL.Probe.P("pc positions");
         // (the fat signatures are the scan's: a job reads them, CanonicalSpecs.cs)
         lock (CanonShared.Lock) CanonShared.Frozen = true;
         _jobsFixed = true;
@@ -466,20 +474,25 @@ public sealed partial class IlCompiler
             foreach (var (m, f) in _jobs)
                 if (f.Variant == null && _solver.Peek(m)?.Summary is { } sum) Facts.Merge(sum);
         PhaseLog.End(PhaseLog.T.LowerMerge, tm);
+        Il2Native.IL.Probe.P("lw merge");
         // (the inliner's prototypes, before any job changes its held body in place: the jobs only read them)
         MakeInlinePrototypes();
+        Il2Native.IL.Probe.P("lw prototypes");
         // (RuntimeType's layout, which typeof(T) asks (PreallocatedType): made here, not by the first job that asks)
         _ = RtLayout();
+        Il2Native.IL.Probe.P("lw rtlayout");
         _inJobs = true;
         // (the slots: every function a job may lower, made in PreCreate; a job's output names a slot by its function)
         int count = _jobs.Count;
         // (a slot's number on its function: JobSlot)
         for (int i = 0; i < count; i++) _jobs[i].F.JobSlot = i;
         var roots = JobRoots();
+        Il2Native.IL.Probe.P("lw roots");
         Solution?.Jobs(true); // (the key table frozen (a job's new keys are its own), a set pool per worker while the jobs run)
         var jobs = new LowJob?[count];
         try
         {
+            Il2Native.IL.Probe.P("lw jobs on");
             var view = Il2Native.IL.Reach.RoundFacts.Current;
             long tw = PhaseLog.Start();
             // (demand-driven: the roots run, and each job demands the slots its code names (Demands); the jobs that run are the least set
@@ -489,20 +502,30 @@ public sealed partial class IlCompiler
             _jobRan = Il2Native.IL.Ir.Work.Demand(count, roots, (i, demand) =>
             {
                 var j = jobs[i] = new LowJob(i, _jobs[i].M, _jobs[i].F);
+                long _pt = Il2Native.IL.Probe.T0();
                 RunJob(j, view);
+<<<<<<< HEAD
                 Demands(j, demand);
+=======
+                if (_pt != 0 && Il2Native.IL.Probe.Ms(System.Diagnostics.Stopwatch.GetTimestamp() - _pt) is var _pms && _pms > 10) Il2Native.IL.Probe.Rec($"LJ	{Il2Native.IL.Probe.Now:F1}	{_pms:F1}	{i}	{j.Writes.Count}	{_jobs[i].M}");
+                Demands(j, slotOf, demand);
+>>>>>>> 2c83ccb0 (PROBE: R4.21 marks: pre-create, lower, lower parts, generate late, back end; the demand list's busy workers)
             }, serial: count < SerialJobs);
             PhaseLog.End(PhaseLog.T.LowerJobs, tw);
+            Il2Native.IL.Probe.P("lw demand");
             Solution?.Jobs(false);
             // (the join: one thread, the jobs that ran in list order, each job's writes in the order it asked)
             long tj = PhaseLog.Start();
             var ran = new List<LowJob>(count);
             foreach (var j in jobs) if (j != null) { Join(j); ran.Add(j); }
+            Il2Native.IL.Probe.P("lw join");
             AddJobFunctions(ran);
+            Il2Native.IL.Probe.P("lw addjobfns");
             // (a slot no job demanded: a trap, which no live code reaches (CheckDemand))
             for (int i = 0; i < count; i++) if (jobs[i] == null) { var f = _jobs[i].F; f.ResetBody(); new LowBuilder(f).Unreachable(); }
             if (s_jobTimes) JobTimes = Enumerable.Range(0, count).Select(i => (_jobs[i].F, _jobs[i].F.Variant != null, jobs[i] is { } x ? x.Ticks : 0, jobs[i] is { } y ? y.Bytes : 0, jobs[i] != null)).ToArray();
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
+            Il2Native.IL.Probe.P("lw traps");
         }
         finally { _inJobs = false; Solution?.Jobs(false); }
         // (the join: the types whose Type object the jobs made, in key order, not the order the jobs asked in (a set's adds; the

@@ -60,7 +60,7 @@ public static class Work
         foreach (int r in roots) d.Push(r);
         if (d.Empty) { }
         else if (serial || Workers == 1) d.Serial();
-        else Each(Workers, _ => d.Drain(), per: 1);
+        else { double pt0 = Il2Native.IL.Probe.On ? Il2Native.IL.Probe.Now : 0; Each(Workers, _ => d.Drain(), per: 1); if (Il2Native.IL.Probe.On) Il2Native.IL.Probe.Rec($"J	{pt0:F2}	{Il2Native.IL.Probe.Now:F2}	{d.Items}	{Workers}	{Il2Native.IL.Probe.Ms(d.Sum):F2}	{Il2Native.IL.Probe.Ms(d.Max):F2}	{Workers}	Demand items"); }
         if (d.Failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(d.Failure).Throw();
         var ran = new bool[count];
         for (int i = 0; i < count; i++) ran[i] = d.Claimed(i);
@@ -94,10 +94,13 @@ public static class Work
             if (Volatile.Read(ref _sleepers) > 0) _wake.Release();
         }
 
+        public long Sum, Max; public int Items;
         void Run(int k)
         {
+            long pt = Il2Native.IL.Probe.T0();
             try { _item(k, _push ??= Push); }
             catch (Exception e) { lock (this) if (k < _failedAt) { _failedAt = k; Failure = e; } }
+            if (pt != 0) { long dd = System.Diagnostics.Stopwatch.GetTimestamp() - pt; Interlocked.Add(ref Sum, dd); Interlocked.Increment(ref Items); long mm; while ((mm = Volatile.Read(ref Max)) < dd && Interlocked.CompareExchange(ref Max, dd, mm) != mm) { } if (Il2Native.IL.Probe.Ms(dd) > 15) Il2Native.IL.Probe.Rec($"DX	{Il2Native.IL.Probe.Now:F1}	{Il2Native.IL.Probe.Ms(dd):F1}	{k}"); }
             if (Interlocked.Decrement(ref _pending) == 0) { _done = true; _wake.Release(Math.Max(1, PoolSize + 1)); }
         }
 
@@ -112,9 +115,12 @@ public static class Work
         public void Drain()
         {
             var spin = new SpinWait();
+            int pslot = (Pool.t_worker ? Pool.t_index + 1 : 0) * 16; bool idle = false;
+            try {
             for (; ; )
             {
-                if (_queue.TryDequeue(out int k)) { spin.Reset(); Run(k); continue; }
+                if (_queue.TryDequeue(out int k)) { if (idle) { idle = false; Il2Native.IL.Probe.Busy[pslot]++; } spin.Reset(); Run(k); continue; }
+                if (!idle && Il2Native.IL.Probe.On) { idle = true; Il2Native.IL.Probe.Busy[pslot]--; }
                 if (_done) return;
                 if (!spin.NextSpinWillYield) { spin.SpinOnce(); continue; }
                 // (park: counted first, then the queue looked at again, so a push either sees the sleeper or its item is seen here)
@@ -124,6 +130,7 @@ public static class Work
                 Interlocked.Decrement(ref _sleepers);
                 spin.Reset();
             }
+            } finally { if (idle) Il2Native.IL.Probe.Busy[pslot]++; }
         }
     }
 
