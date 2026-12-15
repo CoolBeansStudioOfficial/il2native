@@ -782,6 +782,72 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      (the share and merge keys, the must-analyses, the inliner's rewrites), and the step's CPU is a third GC-thread time (3.5 of 11.0 s).
      Going to 30 walks will not by itself bring the low passes near the 2 s of CPU the 20 s budget leaves them: the cost per walk of the
      keys and the dataflows (allocation, dictionaries of nodes) is the larger part.
+
+   **Built (ME-R4.15): four serial stretches off the compile thread, about 0.6 s of f449's wall; no byte changed.** The 156 closed
+   modules are bytes-r412 at every commit, also under IL2NATIVE_VALIDATE. Measured with R4.13's wall-timeline sampler (a local branch,
+   never landed) plus per-scope thread-time accumulators (AOT CLI, f449, 16 workers, 3 runs each, medians).
+   - The serial table, wall ms / cores busy, before (2976758b) -> after (f52812a8):
+
+     | stretch | before | after | what was done |
+     |---|---|---|---|
+     | engine: fixed point steps (4) | 236 / 1.1 | 132 / 4.9 | the final view's questions and the live set on every core (below) |
+     | groups: ScanBodies' proofs | 342 / 2.2 | 165 / 1.1 | the body facts made for 12 bodies, not 1,135 (below) |
+     | finish bodies, spill exits (in "touchall") | 147 / 2.7 | 30 / 15.9 | on the pool, seeded hashes (below) |
+     | type sets' walk | 467 / 1.6 | 439 / 1.7 | not done |
+     | groups: owners' components | 231 / 1.0 | 261 / 2.4 | not done |
+     | groups: ParamProv + SolveShared | 129 | 131 | not done |
+     | groups: graph | 84 | 83 | not done |
+     | low: frame slots (+ again) | 292 + 113 | 285 + 91 | not done |
+     | lower parts: request loop | 296 / 3.2 | 294 / 3.8 | not done |
+     | late: destroy switch; groups late's per-type functions | 93; 86 | 99; 87 | not done |
+     | r1 reach; pre-create's functions | 63; 41 | 76; 42 | not done |
+     | all stretches under 2.5 cores busy (smp.mjs) | 2,232-3,155 | 1,910-2,349 | |
+     | sampler's total wall / wall under 4 cores | 8,037 / 3,244 | 7,460 / 2,997 | |
+
+   - ScanBodies' proofs. The accumulators split the stretch: the scans' own walks 24 ms, their fresh flows 45 ms, the owned arrays 3 ms,
+     and the body facts (OwnerFacts.Body: a query flow over the held body, under the owners' lock) 263 ms for 1,135 bodies. OwnedSteps
+     made them before its first two cases, which read none of them: Tree (the call targets' method facts) and BackBelow (the type
+     graph's back keys). Asked after those, 12 bodies need them (the other 1,123 stores were decided by Tree or refused by BackBelow).
+     The facts are a memo, the same flow whenever made, so every store's reason is the same; the keys those flows would have interned
+     are interned later or not at all, which moved no id any closed module reads. What is left in the stretch is the 12 flows (about
+     130 ms, a few large bodies) and the scans themselves.
+   - Finish bodies and the try exits' spill. LowModule.FinishBodies closed each open body (FinishCode) on the compile thread in the
+     functions' order because the nodes it makes took their hashes from that thread's running sequence; the spill (Graph.SpillTryExits)
+     ran after it the same way. Each touches only its own function and body. Both run on the pool now, each body under
+     HashSeq.Seed(LowModule.BodySeed(index, step)): its new nodes' hashes are a function of the function's place and the step, whatever
+     worker runs it. No order the later passes keep reads a node's hash (the spill's own table is insertion-ordered), so no byte moved.
+   - The fixed point steps. Each step's final view (the receivers and arguments no way in passed) spent about 33 ms, most of it in
+     Result.LiveNodes: Engine.Live, a depth-first walk of the last dependencies on one thread. The live set is the least set holding the
+     roots and closed under the edges (a conditional edge once its condition is in): it does not depend on the order the edges are
+     followed in. It is now grown a frontier at a time on the pool, a node claimed by one atomic change, a conditional edge whose
+     condition is not yet in kept and looked at again whenever the frontiers run out until none adds a node; every reader asks
+     membership or walks the nodes in id order. The two rules' questions (cells and marks, which nothing writes at the fixed point) are
+     asked per live method on the pool and the nodes added after in the live list's order, as before. 134 -> 45 ms over the four steps.
+   - Not done, each with what blocks it:
+     - Type sets (439 ms). One worklist over shared state: Evaluate writes the State in place (VarId interning, Write's joins, Notify,
+       the readers' lists, alias lists, slot-like keys, the escape keys, the per-method states it keeps between evaluations). A round of
+       Jacobi-style evaluations into per-method buffers, merged in method order, would reach the same least fixed point where the system
+       is monotone, but every write of the 2,400-line solver has to become a buffered one first, and the reads of keys with no variable
+       (InitOf) with them; not started in this slice's time.
+     - The owners' components (261 ms) and ScanBodies' last body facts. A body flow (BodyFlow) can be made under the JobLayer only after
+       the freeze: before it the type sets' reads still make variables and slot-like keys, the key table is not frozen (a new key's id
+       would be the race's), the set pools are not per worker and the held local part (FlowLocal) fills itself lazily with keys. Making
+       them early on the pool needs the freeze's parts (FreezeReads, Keys.FreezeForJobs, WorkerPools) moved before the groups step and
+       shown not to change the answers, the audit R4.11 named.
+     - Frame slots (285 + 91 ms). The time is in the one large strongly connected unit (1,804 member runs that changed a body, 263 ms;
+       10,053 that did not, 16 ms). A member reads a fellow's body when it inlines it, as that fellow is at that moment, so the members'
+       order is part of the result; an exact parallel schedule needs each member's reads known before it runs (they follow from its own
+       rounds of inlining), and a snapshot schedule changes the code (R4.11).
+     - The request loop's member records (187 ms of the loop's 294). MembersOf took 124 ms of it, of which the records' makers (thunks,
+       type ids, attributes) 74 ms, which must stay in order; the rest, the member selection, reads the live functions the makers add to
+       (WantedMethod's Live), so it can run ahead only with its asks recorded and checked at the in-order replay: about 50 ms to win.
+     - The destroy switch, groups late's per-type functions, the graph, r1 reach, pre-create (each 40-100 ms): not measured inside.
+   - Timed on the final tree (f52812a8 vs 2976758b, AOT CLI, alternating, medians of 10): f449 wall 8,229 -> 7,718 ms, CPU 47,969 ->
+     46,422 ms, allocated 11,026 -> 10,976 MB, peak 2,572 -> 2,511 MB, GC pause 1,016 -> 961 ms; f179 1,049 -> 1,033 ms; hello 186 ->
+     182 ms. f449 at 1 / 4 / 8 / 16 workers (medians of 3): wall 21,194 -> 20,593, 10,230 -> 9,887, 8,553 -> 8,153, 8,301 -> 7,793 ms;
+     CPU 34.3 -> 33.1, 36.3 -> 36.8, 38.1 -> 39.4, 46.2 -> 48.0 s. Phases (medians of 5, wall): the fixed point steps 239 -> 130 ms,
+     groups 898 -> 738, low passes 1,808 -> 1,672 (the finish and spill before them), total 7,882 -> 7,541. The serial part left is
+     about 1.9-2.3 s: the type sets, the owners, frame slots and the late on-demand functions above.
 6. Roslyn as the benchmark once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
