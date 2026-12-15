@@ -31,7 +31,7 @@ public static class SmallBlocks
             for (int i = 0; i < b.Code.Count; i++)
             {
                 var n = b.Code[i];
-                if (n.Op != Opc.Lo) continue;
+                if (n.Op != Opc.Lo || n.L is not (LOp.MemoryCopy or LOp.MemoryFill)) continue;
                 var add = new List<Node>();
                 Node New(Opc op, VK kind, params Node[] a) { var x = new Node { Op = op, Kind = kind, A = a, Block = b, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope }; add.Add(x); return x; }
                 Node Lo(LOp l, VK kind, long offset, params Node[] a) { var x = New(Opc.Lo, kind, a); x.L = l; x.I = offset; x.Sub = (byte)LOps.NaturalAlign(l); return x; }

@@ -24,10 +24,14 @@ public static class CountConstants
     public static bool Run(Body body)
     {
         Dictionary<Node, Node>? repl = null;
+        // (whether Fold has anything to start from, seen in the same walk: the releases and the retains with no value taken out change
+        // no operand, so only a retain replaced by its address can give it more)
+        bool foldable = false;
         foreach (var b in body.Blocks)
             for (int i = 0; i < b.Code.Count; i++)
             {
                 var n = b.Code[i];
+                if (!foldable && (n.Op == Opc.Select && ConstBranches.Plain(n.A[2]) || n.Op == Opc.Lo && n.A.Length > 0 && Array.TrueForAll(n.A, ConstBranches.Plain))) foldable = true;
                 if (n.Op != Opc.Call || n.X is not LowFunction g || n.A.Length != 1 || !Uncounted(n.A[0])) continue;
                 bool retain = IsRetain(g);
                 if (!retain && !IsRelease(g)) continue;
@@ -35,7 +39,7 @@ public static class CountConstants
                 b.Code.RemoveAt(i--);
             }
         if (repl != null) Graph.ReplaceUses(body, repl);
-        bool folded = ConstBranches.Fold(body);
+        bool folded = (foldable || repl != null) && ConstBranches.Fold(body);
         if (folded) Graph.RemoveDead(body);
         return repl != null || folded;
     }
