@@ -847,9 +847,9 @@ public static class Graph
         var may = new HashSet<LowFunction>();
         // (the callers of each function as one array of caller indices by callee, each callee's in the order the calls were met: counted,
         // then placed, no list per callee)
-        var index = new Dictionary<LowFunction, int>(fns.Count);
-        for (int i = 0; i < fns.Count; i++) index.TryAdd(fns[i], i);
-        int Ix(LowFunction g) => index.TryGetValue(g, out int x) ? x : -1;
+        Number(fns);
+        int n = fns.Count;
+        int Ix(LowFunction g) => g.Place is int x && (uint)x < (uint)n && fns[x] == g ? x : -1;
         var start = new int[fns.Count + 1];
         for (int i = 0; i < fns.Count; i++)
         {
@@ -879,14 +879,35 @@ public static class Graph
         return may;
     }
 
-    /// <summary>How many calls name each function.</summary>
+    /// <summary>Each function's place in the list (LowFunction.Place), the first where one is in it twice. A place is read only
+    /// where it holds the function (Ix above): a function of another list, or numbered before the list changed, has none.
+    /// (The call graph's walks over the module looked every callee up in a table of the module's functions, 45,000 in f449,
+    /// a few hundred thousand times each: f449 spent 230-410 ms of the low passes' wall in them on the compile thread.)</summary>
+    static void Number(List<LowFunction> fns)
+    {
+        for (int i = fns.Count - 1; i >= 0; i--) fns[i].Place = i;
+    }
+
+    /// <summary>How many calls name each function (in the order the calls are first met, as one count at a time made it).</summary>
     public static Dictionary<LowFunction, int> CallCounts(LowModule m)
     {
         var fns = Scans(m);
-        var calls = new Dictionary<LowFunction, int>(fns.Count);
+        Number(fns);
+        int n = fns.Count;
+        var count = new int[n];
+        int distinct = 0;
         foreach (var f in fns)
             if (!f.Dead)
-                foreach (var g in f.CallScan!.Calls) calls[g] = calls.GetValueOrDefault(g) + 1;
+                foreach (var g in f.CallScan!.Calls)
+                    if (g.Place is int x && (uint)x < (uint)n && fns[x] == g) { if (count[x]++ == 0) distinct++; }
+                    else distinct++;
+        var calls = new Dictionary<LowFunction, int>(distinct);
+        // (each callee put in when its first call is met, with its count; one outside the list counted as it comes)
+        foreach (var f in fns)
+            if (!f.Dead)
+                foreach (var g in f.CallScan!.Calls)
+                    if (g.Place is int x && (uint)x < (uint)n && fns[x] == g) { if (count[x] != 0) { calls[g] = count[x]; count[x] = 0; } }
+                    else calls[g] = calls.GetValueOrDefault(g) + 1;
         return calls;
     }
 

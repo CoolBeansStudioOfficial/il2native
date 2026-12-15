@@ -63,6 +63,9 @@ public sealed class LowFunction
     public List<string> Exports = [];
     /// <summary>Creation order, for reproducible tie-breaking.</summary>
     public int Order;
+    /// <summary>(the module's walks over the call graph, Graph.Index: the function's place in the module's list when last
+    /// numbered; read only after checking that place holds it)</summary>
+    internal int Place = -1;
     /// <summary>In the module's function table (a delegate's, a virtual slot's or a function pointer's target): its index there.</summary>
     public bool InTable; public int TableIndex = -1;
     /// <summary>In the table because data refers to it (reflection thunks, attribute factories): always live.</summary>
