@@ -162,13 +162,23 @@ public static class Work
         [ThreadStatic] internal static bool t_worker;
 
         readonly Thread[] _threads;
-        readonly List<Job> _jobs = [];
-        readonly SemaphoreSlim _wake = new(0);
+        // (ME-R4.19: no lock a worker takes. The jobs with items left are published whole, oldest first: the workers read the array
+        // as it stands, a caller that adds or takes out a job writes a new one (under _write, which only the callers take). A job's
+        // takers are counted by atomic changes. Each worker parks on its own semaphore and says so in _parked; a caller wakes the
+        // parked ones it needs, each through its own semaphore. Before, one lock over the job list (every Take and every finish) and
+        // one semaphore every worker waited on: f449's most contended locks, 13,000 waits.)
+        Job[] _jobs = [];
+        readonly object _write = new();
+        readonly SemaphoreSlim[] _wake;
+        readonly int[] _parked;
         public int Size => _threads.Length;
 
         Pool(int size)
         {
             _threads = new Thread[size];
+            _wake = new SemaphoreSlim[size];
+            _parked = new int[size];
+            for (int t = 0; t < size; t++) _wake[t] = new SemaphoreSlim(0);
             for (int t = 0; t < size; t++)
             {
                 int index = t;
@@ -182,36 +192,74 @@ public static class Work
             t_worker = true; t_index = index;
             for (; ; )
             {
-                _wake.Wait();
                 while (Take() is { } job)
                 {
                     job.Drain();
-                    lock (_jobs) job.Takers--;
+                    Interlocked.Decrement(ref job.Takers);
                 }
+                // (parked: said first, then the jobs looked at again, so a caller that adds one either sees this worker parked and wakes
+                // it, or its job is seen here. A wake that came after the look is taken by the wait at once)
+                Interlocked.Exchange(ref _parked[index], 1);
+                if (HasWork() && Interlocked.CompareExchange(ref _parked[index], 0, 1) == 1) continue;
+                _wake[index].Wait();
             }
         }
 
         /// <summary>A job with items left and room for one more worker (the oldest first), counted as taken.</summary>
         Job? Take()
         {
-            lock (_jobs)
+            foreach (var j in Volatile.Read(ref _jobs))
             {
-                foreach (var j in _jobs)
-                    if (j.Takers < j.Limit && Volatile.Read(ref j.Next) + 1 < j.Count) { j.Takers++; return j; }
-                return null;
+                if (Volatile.Read(ref j.Next) + 1 >= j.Count || Volatile.Read(ref j.Takers) >= j.Limit) continue;
+                if (Interlocked.Increment(ref j.Takers) <= j.Limit) return j;
+                Interlocked.Decrement(ref j.Takers);
             }
+            return null;
+        }
+
+        /// <summary>A job a worker could take now.</summary>
+        bool HasWork()
+        {
+            foreach (var j in Volatile.Read(ref _jobs))
+                if (Volatile.Read(ref j.Next) + 1 < j.Count && Volatile.Read(ref j.Takers) < j.Limit) return true;
+            return false;
+        }
+
+        /// <summary>Up to n parked workers woken, each through its own semaphore.</summary>
+        void Wake(int n)
+        {
+            for (int t = 0; t < _parked.Length && n > 0; t++)
+                if (Volatile.Read(ref _parked[t]) == 1 && Interlocked.CompareExchange(ref _parked[t], 0, 1) == 1) { _wake[t].Release(); n--; }
         }
 
         public void Run(Job job)
         {
             bool nested = t_worker;
-            lock (_jobs) { _jobs.Add(job); if (nested) job.Takers++; }
+            if (nested) Interlocked.Increment(ref job.Takers);
+            lock (_write)
+            {
+                var a = _jobs;
+                var b = new Job[a.Length + 1];
+                a.CopyTo(b, 0);
+                b[a.Length] = job;
+                Volatile.Write(ref _jobs, b);
+            }
+            // (the job is seen before the parked workers are read: Loop's order mirrored)
+            Interlocked.MemoryBarrier();
             // (a worker that asks takes items itself, counted as one of the job's; the others are woken)
             int wake = Math.Min(_threads.Length, nested ? job.Limit - 1 : job.Limit);
-            if (wake > 0) _wake.Release(wake);
-            if (nested) { job.Drain(); lock (_jobs) job.Takers--; }
+            if (wake > 0) Wake(wake);
+            if (nested) { job.Drain(); Interlocked.Decrement(ref job.Takers); }
             job.Finished.Wait();
-            lock (_jobs) _jobs.Remove(job);
+            lock (_write)
+            {
+                var a = _jobs;
+                int at = Array.IndexOf(a, job);
+                var b = new Job[a.Length - 1];
+                Array.Copy(a, 0, b, 0, at);
+                Array.Copy(a, at + 1, b, at, a.Length - at - 1);
+                Volatile.Write(ref _jobs, b);
+            }
             job.Finished.Dispose();
             if (job.Failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(job.Failure).Throw();
         }
