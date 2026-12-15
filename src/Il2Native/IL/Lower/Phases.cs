@@ -94,7 +94,11 @@ public sealed partial class IlCompiler : IReachHost
         int seq = Il2Native.IL.Ir.HashSeq.Seed(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(m));
         try
         {
-            Facts.Specialise(m, il, raw, this, out var summary, out u.Facts, out u.Flat);
+            // (the engine's last solve of the body, given to the specialisation and let go: Sccp.Replay)
+            var sk = k.Made;
+            var before = sk?.LastSolve;
+            if (sk != null) sk.LastSolve = null;
+            Facts.Specialise(m, il, raw, this, out var summary, out u.Facts, out u.Flat, before);
             u.Summary = summary;
         }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); }

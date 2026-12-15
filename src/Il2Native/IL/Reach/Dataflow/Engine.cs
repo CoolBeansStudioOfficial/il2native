@@ -1165,6 +1165,7 @@ public sealed class Engine
             l.O[l.ON++] = o;
         }
 
+        public bool RepeatsFree => !e._keepReads;
         public Val Value(Cell c) { var v = e.ValueOf(c); AddRead(new(c, ReadKind.Value, null, Value: v)); return v; }
         public TypeSet Types(Cell c) { var t = e.TypesOf(c); AddRead(new(c, ReadKind.Types, t)); return t; }
         public IReadOnlyCollection<object> Set(Cell c) { var s = e.SetOf(c); AddRead(new(c, ReadKind.Set, null, s.Count)); return s; }

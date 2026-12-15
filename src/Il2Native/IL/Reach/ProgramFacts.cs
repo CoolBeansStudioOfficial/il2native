@@ -123,12 +123,19 @@ public sealed class ProgramFacts : ISccpOracle
     /// the one import directed by them, with the idioms: the body lowering lowers. Its summary: the propagation's constant facts of the
     /// raw body and the reach edges and memory facts of the specialised one (as the first and the final import gave them before). A pure
     /// function of the method and the final facts: the solver's load makes them on all cores.</summary>
-    public void Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts, out FBody kept)
+    /// <summary>before: the engine's last solve of the raw body (Skeleton.LastSolve), taken when every question it asked has the same answer
+    /// under the specialisation's view (Sccp.Replay: then it is the solve this view gives).</summary>
+    public void Specialise(MethodDesc m, MethodIL il, FBody raw, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary summary, out ImportFacts? facts, out FBody kept, Sccp? before = null)
     {
         using var view = Specialising();
         Sccp s;
         long ts = PL.Start();
-        try { s = Sccp.Solve(raw, this); }
+        try
+        {
+            var again = Sccp.Replay(before, raw, this);
+            if (again != null) System.Threading.Interlocked.Increment(ref Sccp.ReplayedSpecialised);
+            s = again ?? Sccp.Solve(raw, this);
+        }
         finally { PL.End(PL.T.Sccp, ts); }
         long tu = PL.Start();
         summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, s);
