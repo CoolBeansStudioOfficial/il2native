@@ -64,9 +64,13 @@ const extraEnv = {}; for (let e; (e = opt('--env', null)) != null;) { const i = 
 // (--threads N: the compiler's workers in each job (IL2NATIVE_PROCESSORS), told to the worker before the job; --heavy-threads N the same
 // for a heavy job; at the run's tail, with nothing left to start, a job gets the cores the running jobs leave. Not when
 // IL2NATIVE_PROCESSORS is set in the environment: then every job has that, as before)
-const threadsOpt = opt('--threads', null), heavyThreadsOpt = opt('--heavy-threads', null);
+// (T1 (docs/MIDDLE-END-REARCH.md, "The test suite's speed"): 16 workers each with the compiler's 16 threads kept 16 cores at 100% with a run
+// queue of 58; two threads a job (still a parallel compile, every job) and four for a heavy job, which runs nearly alone, cut the suite's CPU)
+const threadsOpt = opt('--threads', '2'), heavyThreadsOpt = opt('--heavy-threads', '4');
+// (--plain-workers: the workers as before T1, the runtime's defaults (tiered PGO, tiered JIT, background GC); else the settings below)
+const plainWorkers = flag('--plain-workers');
 const csharpCache = !flag('--no-csharp-cache');
-const threadsCtl = threadsOpt != null && !process.env.IL2NATIVE_PROCESSORS;
+const threadsCtl = threadsOpt != null && !process.env.IL2NATIVE_PROCESSORS && !plainWorkers;
 const prefixes = argv.filter((a) => !a.startsWith('--'));
 
 if (!noBuild) execFileSync('dotnet', ['build', testsDir, '-c', 'Release', '-v', 'q', '-nologo'], { stdio: ['ignore', 'inherit', 'inherit'], cwd: root });
@@ -110,7 +114,8 @@ const guess = (j) => {
   return 8000 + (file && existsSync(file) ? statSync(file).size : 0);
 };
 for (const j of jobs) j.cost = guess(j);
-jobs.sort((a, b) => b.cost - a.cost);
+// (the heavy jobs first: they wait for memory, and one left for the end is the run's tail; then longest first)
+jobs.sort((a, b) => (b.heavy - a.heavy) || b.cost - a.cost);
 if (listOnly) { for (const j of jobs) console.log(`${(j.cost / 1000).toFixed(1).padStart(7)} s  ${j.heavy ? 'heavy ' : ''}${j.key}`); process.exit(0); }
 
 // ---- the hosts and their workers
@@ -126,6 +131,10 @@ const vars = (mode, heap, oracleDir) => ({
   DOTNET_GCHeapHardLimit: '0x' + heap.toString(16),
   IL2NATIVE_IL_CHECKED: mode === 'checked' ? '1' : '0',
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
+  // (the worker's own runtime, a harness setting (the compiler's defaults are src/Il2Native.Cli's and unchanged): no instrumented tier and
+  // no tiering, every method JIT-compiled once, optimized (a worker lives for hundreds of jobs: the cycles suite 212 s -> 96 s with the
+  // threads above), and no background collector beside the job's own thread)
+  ...(plainWorkers ? {} : { DOTNET_TieredPGO: '0', DOTNET_TieredCompilation: '0', DOTNET_gcConcurrent: '0' }),
   // (.NET's output for each program, asked once for both builds and kept for the next run: Build.Oracle)
   IL2NATIVE_ORACLE_CACHE: oracleDir,
   // (each program's C# compile, kept by its inputs beside the oracle's (Build.Compile): unless --no-csharp-cache)

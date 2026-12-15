@@ -35,6 +35,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { cpus } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -338,13 +339,13 @@ if (cmd === 'closed') {
 if (cmd === 'workers') {
   const runsEach = +opt('--runs', 3);
   const dirs = [];
-  for (const [label, extra] of [['one', { IL2NATIVE_PROCESSORS: '1' }], ['all', {}]]) {
+  // (all: the compiler's default, the cores up to 16, named here: the suite runner gives each job 2 when it is not set, tools/il-tests.mjs --threads)
+  for (const [label, extra] of [['one', { IL2NATIVE_PROCESSORS: '1' }], ['all', { IL2NATIVE_PROCESSORS: String(Math.min(cpus().length, 16)) }]]) {
     for (let i = 0; i < runsEach; i++) {
       const dir = join(outDir, `bytes-workers-${label}-${i}`);
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
       const e = { ...env, ...extra, IL2NATIVE_IL_TESTS_DUMP: dir };
-      if (!('IL2NATIVE_PROCESSORS' in extra)) delete e.IL2NATIVE_PROCESSORS;
       const r = spawnSync(process.execPath, [join(root, 'tools', 'il-tests.mjs'), '--no-build', '--modes', 'shipped', ...QUICK], { encoding: 'utf8', maxBuffer: 1 << 30, env: e });
       writeFileSync(join(outDir, `workers-${label}-${i}.log`), (r.stdout ?? '') + (r.stderr ?? ''));
       dirs.push(dir);
