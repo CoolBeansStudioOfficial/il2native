@@ -38,8 +38,8 @@ public static class LowVerifier
         if (body.Function != f) Fail("the body's function is another");
         if (body.Blocks.Count == 0) Fail("no blocks");
         // (the sets are the thread's, cleared here and used again by its next function: one grown past the usual is let go)
-        var inBody = Scratch(ref t_inBody); foreach (var b in body.Blocks) inBody.Add(b);
-        var nodes = Scratch(ref t_nodes);
+        var inBody = Scratch(ref t_inBody, body.Blocks.Count); foreach (var b in body.Blocks) inBody.Add(b);
+        var nodes = Scratch(ref t_nodes, body.ValueCount);
         foreach (var v in body.Vars) if (!LOps.IsLowKind(v.Kind) || v.Kind == VK.Void) Fail($"a variable of kind {v.Kind}");
         if (body.Args.Length != f.Sig.Params.Length) Fail($"{body.Args.Length} argument nodes for {f.Sig.Params.Length} parameters");
         for (int i = 0; i < body.Args.Length; i++)
@@ -53,8 +53,8 @@ public static class LowVerifier
         }
         // (the blocks in their region's list: each region's list read once, where a search of it per block was quadratic in
         // a large function's root region)
-        var inRegion = Scratch(ref t_inRegion);
-        var regionsRead = Scratch(ref t_regionsRead);
+        var inRegion = Scratch(ref t_inRegion, body.Blocks.Count);
+        var regionsRead = Scratch(ref t_regionsRead, body.Regions.Count);
         foreach (var b in body.Blocks)
             if (regionsRead.Add(b.Region))
                 foreach (var x in b.Region.Blocks) if (x.Region == b.Region) inRegion.Add(x);
@@ -67,6 +67,7 @@ public static class LowVerifier
         foreach (var a in body.Args) nodes.Add(a);
 
         // the graph
+        Dictionary<Block, Dictionary<Block, int>>? manyPreds = null;
         foreach (var b in body.Blocks)
         {
             if (b.Code.Count == 0) Fail($"{b} is empty");
@@ -80,7 +81,10 @@ public static class LowVerifier
             foreach (var s in b.Succs)
             {
                 if (!inBody.Contains(s)) Fail($"{b}'s successor {s} is not in the body");
-                if (s.Preds.Count(p => p == b) != b.Succs.Count(x => x == s)) Fail($"{s}'s predecessors do not mirror {b}'s successors");
+                // (a block with many predecessors: its list counted once, PredTimes; a count of the list per edge was quadratic in a block many
+                // branch to, f449's interpreter loop)
+                int inPreds = s.Preds.Count <= 16 ? Count(s.Preds, b) : PredTimes(ref manyPreds, s).GetValueOrDefault(b);
+                if (inPreds != Count(b.Succs, s)) Fail($"{s}'s predecessors do not mirror {b}'s successors");
             }
             foreach (var p in b.Preds) if (!inBody.Contains(p) || !p.Succs.Contains(b)) Fail($"{b}'s predecessor {p} does not branch to it");
             foreach (var p in b.Phis)
@@ -102,7 +106,7 @@ public static class LowVerifier
         // SSA: a definition dominates its uses
         var idom = Dominators(body);
         var order = t_order ??= new Dictionary<Node, int>();
-        if (order.EnsureCapacity(0) > 1 << 14) order = t_order = new Dictionary<Node, int>(); else order.Clear();
+        if (order.EnsureCapacity(0) is var ocap && (ocap > 1 << 14 || ocap > 1024 && ocap > 8 * body.ValueCount)) order = t_order = new Dictionary<Node, int>(); else order.Clear();
         foreach (var b in body.Blocks) for (int i = 0; i < b.Code.Count; i++) order[b.Code[i]] = i;
         bool Dominates(Block a, Block x) => idom.Dominates(a, x);
         foreach (var b in body.Blocks)
@@ -126,15 +130,28 @@ public static class LowVerifier
         }
     }
 
+    static int Count(List<Block> l, Block x) { int n = 0; foreach (var y in l) if (y == x) n++; return n; }
+
+    /// <summary>How often each block is in b's predecessors, counted once per block (b one of many predecessors).</summary>
+    static Dictionary<Block, int> PredTimes(ref Dictionary<Block, Dictionary<Block, int>>? memo, Block b)
+    {
+        memo ??= new();
+        if (memo.TryGetValue(b, out var times)) return times;
+        times = new Dictionary<Block, int>(b.Preds.Count);
+        foreach (var p in b.Preds) times[p] = times.GetValueOrDefault(p) + 1;
+        return memo[b] = times;
+    }
+
     [ThreadStatic] static HashSet<Block>? t_inBody, t_inRegion;
     [ThreadStatic] static HashSet<Node>? t_nodes;
     [ThreadStatic] static HashSet<Region>? t_regionsRead;
     [ThreadStatic] static Dictionary<Node, int>? t_order;
 
-    static HashSet<T> Scratch<T>(ref HashSet<T>? slot)
+    static HashSet<T> Scratch<T>(ref HashSet<T>? slot, int size)
     {
         var s = slot;
-        if (s == null || s.EnsureCapacity(0) > 1 << 14) return slot = new HashSet<T>();
+        // (a set grown by a large function is let go before a much smaller one: a clear costs its whole capacity)
+        if (s == null || s.EnsureCapacity(0) is var cap && (cap > 1 << 14 || cap > 1024 && cap > 8 * size)) return slot = new HashSet<T>();
         s.Clear();
         return s;
     }

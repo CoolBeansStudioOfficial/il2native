@@ -136,8 +136,7 @@ public sealed partial class IlCompiler
     internal MethodDesc CoreMethod(string ns, string type, string name)
     {
         CheckLoweringCall(ns, type, name);
-        var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: true);
-        var r = t.GetMethods().FirstOrDefault(m => m.GetName() == name) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
+        var r = FindCoreMethod(ns, type, name, true) ?? throw new InvalidOperationException($"CoreLib has no {ns}.{type}.{name}");
         // (the generated code calls it with arguments of its own)
         CoreIndirect(r);
         return r;
@@ -146,11 +145,24 @@ public sealed partial class IlCompiler
     MethodDesc? TryCoreMethod(string ns, string type, string name)
     {
         CheckLoweringCall(ns, type, name);
-        var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: false);
-        var r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
+        var r = FindCoreMethod(ns, type, name, false);
         if (r != null) CoreIndirect(r);
         return r;
     }
+
+    /// <summary>CoreLib's first method of the name on the type (null: none, or no such type when <paramref name="mustExist"/> is off),
+    /// looked up once per name: a walk of the type's methods per ask was 50 ms of f449's late generation (the arenas' Rt helpers,
+    /// ArenaRt). Concurrent: the jobs and the late generation's pooled bodies ask too.</summary>
+    internal MethodDesc? FindCoreMethod(string ns, string type, string name, bool mustExist)
+    {
+        if (_coreMethods.TryGetValue((ns, type, name), out var r)) return r;
+        var t = _ctx.SystemModule.GetType(Encoding.UTF8.GetBytes(ns), Encoding.UTF8.GetBytes(type), throwIfNotFound: mustExist);
+        r = t?.GetMethods().FirstOrDefault(m => m.GetName() == name);
+        // (a missing type is not kept: an ask that must find it throws above)
+        if (t != null) _coreMethods.TryAdd((ns, type, name), r);
+        return r;
+    }
+    readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string, string), MethodDesc?> _coreMethods = new();
 
     /// <summary>A core method lowering calls by itself is a worker's root in a threaded build (Memory/LoweringCalls.cs): one that is
     /// not listed there fails the build, so the thread escape analysis cannot miss it.</summary>

@@ -915,6 +915,19 @@ public sealed class Engine
 
     /// <summary>The live part of the graph: the roots' edges, then each live node's last dependencies in id order (a conditional one
     /// once its condition is live too), each with its reason.</summary>
+    internal IEnumerable<(int From, int To, string Reason)> LiveRootEdges(HashSet<int> live)
+    {
+        foreach (var (r, why) in _roots) if (live.Contains(IdOf(r))) yield return (-1, IdOf(r), why);
+    }
+
+    /// <summary>Node i's part of LiveEdges (nothing when it is not live): reads only, so any number of threads may ask.</summary>
+    internal void LiveEdgesFrom(HashSet<int> live, int i, Action<int, string> visit)
+    {
+        if (live.Contains(i) && _lastDeps.TryGetValue(i, out var deps))
+            foreach (var (t, c, why) in deps)
+                if ((c == null || live.Contains(IdOf(c))) && live.Contains(IdOf(t))) visit(IdOf(t), why);
+    }
+
     internal IEnumerable<(int From, int To, string Reason)> LiveEdges(HashSet<int> live)
     {
         foreach (var (r, why) in _roots) if (live.Contains(IdOf(r))) yield return (-1, IdOf(r), why);

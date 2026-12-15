@@ -57,7 +57,8 @@ public static class WasmBackEnd
         if (validate)
         {
             var found = new string?[m.Functions.Count];
-            Work.Each(found.Length, i => { var f = m.Functions[i]; if (!f.IsImport && !f.Dead && f.Body != null) found[i] = LowVerifier.Check(f, m); });
+            var heavy = HeavyBodiesFirst(m);
+            Work.Each(found.Length, k => { int i = heavy?[k] ?? k; var f = m.Functions[i]; if (!f.IsImport && !f.Dead && f.Body != null) found[i] = LowVerifier.Check(f, m); });
             int n = 0;
             foreach (var problem in found) if (problem != null && n++ < 60) output.ValidationProblems.Add("invalid low code (back end): " + problem);
             if (output.ValidationProblems.Count > 0) return output;
@@ -75,6 +76,14 @@ public static class WasmBackEnd
         output.ValidationProblems.AddRange(w.ValidationProblems);
         return output;
     }
+
+    /// <summary>The low functions' order for a pooled step: the large bodies first (Work.HeavyFirst; a body's value count, of the live
+    /// ones), null when none is large.</summary>
+    internal static int[]? HeavyBodiesFirst(LowModule m) =>
+        Work.HeavyFirst(m.Functions.Count, i => m.Functions[i] is { IsImport: false, Dead: false, Body: { } b } ? b.ValueCount : 0, HeavyBody);
+
+    /// <summary>A body this large (values, or instructions) starts first in a pooled step: f449 has a handful.</summary>
+    internal const int HeavyBody = 4096;
 }
 
 /// <summary>The low module as a WASM module: each function, global, exception kind, data segment and section one to
@@ -202,9 +211,10 @@ internal sealed class LowTranslation
 
         // the bodies, each from its own low body into its own function, on every core (threads of a large stack: the
         // structuring recurses along the dominator tree)
-        Work.Each(m.Functions.Count, i =>
+        var heavy = WasmBackEnd.HeavyBodiesFirst(m);
+        Work.Each(m.Functions.Count, k =>
         {
-            var f = m.Functions[i];
+            var f = m.Functions[heavy?[k] ?? k];
             if (f.IsImport) return;
             var wf = t.Fn(f);
             if (f.Dead) wf.Body.Add(new Instr { Op = Op.Unreachable, Pos = -1 });

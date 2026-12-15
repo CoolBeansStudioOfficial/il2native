@@ -26,6 +26,25 @@ public static class Work
         Pool.Instance.Run(new Job(item, count, limit));
     }
 
+    /// <summary>The order to start a list's items in when a few are much longer than the rest: the items of at least
+    /// <paramref name="threshold"/> weight (a size: the result never depends on it) first, heaviest first (ties in list order), then
+    /// the others in list order; null when no item is that heavy. A pooled step waits for its last item: one large function begun
+    /// late was most of the back end's steps (f449's IlInterpreter.Execute). Each item writes only its own, so the order changes
+    /// no result.</summary>
+    public static int[]? HeavyFirst(int count, Func<int, int> weight, int threshold)
+    {
+        List<(int W, int I)>? heavy = null;
+        for (int i = 0; i < count; i++) if (weight(i) is int w && w >= threshold) (heavy ??= []).Add((w, i));
+        if (heavy == null) return null;
+        heavy.Sort((a, b) => a.W != b.W ? b.W.CompareTo(a.W) : a.I.CompareTo(b.I));
+        var order = new int[count];
+        var first = new bool[count];
+        int k = 0;
+        foreach (var (_, i) in heavy) { order[k++] = i; first[i] = true; }
+        for (int i = 0; i < count; i++) if (!first[i]) order[k++] = i;
+        return order;
+    }
+
     /// <summary>A work list that grows while it runs (lowering's demand-driven jobs, IL/Lower/LowerJobs.cs): items 0..count-1, each run
     /// at most once; <paramref name="roots"/> are claimed first, and an item demands others with the action it is given (claimed by an
     /// atomic change of the item's state, queued if it was unclaimed). Returns which items ran, the least set closed under the demands

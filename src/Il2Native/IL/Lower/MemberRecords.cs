@@ -552,20 +552,54 @@ public sealed partial class IlCompiler
         return n;
     }
 
-    /// <summary>Wanted, where a live-only query (LiveOnlyTarget) counts only for a live method.</summary>
-    bool WantedMethod(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, MethodDesc m, int paramCount = -1)
+    /// <summary>Wanted, where a live-only query (LiveOnlyTarget) counts only for a live method (<paramref name="strong"/>: the queries
+    /// that are not live-only, null when none is).</summary>
+    bool WantedMethod(QueryIndex qs, QueryIndex? strong, QKind kind, string name, bool isStatic, bool isPublic, MethodDesc m, int paramCount = -1)
     {
-        if (_liveOnly == null) return Wanted(qs, kind, name, isStatic, isPublic, paramCount, m);
-        var strong = new List<MemberQuery>(qs.Count);
-        foreach (var q in qs) if (!_liveOnly.Contains(q)) strong.Add(q);
-        if (Wanted(strong, kind, name, isStatic, isPublic, paramCount, m)) return true;
-        return Live(m) && Wanted(qs, kind, name, isStatic, isPublic, paramCount, m);
+        if (strong == null) return qs.Wanted(kind, name, isStatic, isPublic, paramCount, m);
+        if (strong.Wanted(kind, name, isStatic, isPublic, paramCount, m)) return true;
+        return Live(m) && qs.Wanted(kind, name, isStatic, isPublic, paramCount, m);
+    }
+
+    /// <summary>A type's record queries by the kind of member they can ask for, those of one exact name by that name: Wanted over the
+    /// queries that can match, which is the same answer (any query that matches), without walking every query of the type for each of
+    /// its members (f449's records: 80 ms of the walks).</summary>
+    sealed class QueryIndex
+    {
+        readonly List<MemberQuery>?[] _loose = new List<MemberQuery>?[(int)QKind.Event + 1];
+        readonly Dictionary<string, List<MemberQuery>>?[] _named = new Dictionary<string, List<MemberQuery>>?[(int)QKind.Event + 1];
+        static readonly QKind[] s_memberKinds = [QKind.Field, QKind.Property, QKind.Method, QKind.Ctor, QKind.Event];
+
+        public QueryIndex(List<MemberQuery> qs, HashSet<MemberQuery>? skip)
+        {
+            foreach (var q in qs)
+            {
+                if (skip != null && skip.Contains(q)) continue;
+                if (q.Kind == QKind.Member) foreach (var k in s_memberKinds) Put(k, q);
+                else if (q.Kind <= QKind.Event) Put(q.Kind, q);
+            }
+        }
+
+        void Put(QKind k, MemberQuery q)
+        {
+            if (q.Name != null && (q.Scope & QIgnoreCase) == 0)
+            {
+                var d = _named[(int)k] ??= new(StringComparer.Ordinal);
+                if (!d.TryGetValue(q.Name, out var l)) d[q.Name] = l = [];
+                l.Add(q);
+            }
+            else (_loose[(int)k] ??= []).Add(q);
+        }
+
+        public bool Wanted(QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1, MethodDesc? m = null) =>
+            _loose[(int)kind] is { } loose && IlCompiler.Wanted(loose, kind, name, isStatic, isPublic, paramCount, m)
+            || _named[(int)kind] is { } named && named.TryGetValue(name, out var byName) && IlCompiler.Wanted(byName, kind, name, isStatic, isPublic, paramCount, m);
     }
 
     // ------------------------------------------------------------------------------------------------ what a type keeps
 
     /// <summary>Whether a query asks for a member (<paramref name="m"/>: the method or constructor, which an exact query (MemberQuery.Exact) names alone).</summary>
-    static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1, MethodDesc? m = null)
+    internal static bool Wanted(List<MemberQuery> qs, QKind kind, string name, bool isStatic, bool isPublic, int paramCount = -1, MethodDesc? m = null)
     {
         foreach (var q in qs)
         {
@@ -582,9 +616,11 @@ public sealed partial class IlCompiler
     static bool IsPublicAccess(System.Reflection.MethodAttributes a) => (a & System.Reflection.MethodAttributes.MemberAccessMask) == System.Reflection.MethodAttributes.Public;
     static bool IsPrivateAccess(System.Reflection.MethodAttributes a) => (a & System.Reflection.MethodAttributes.MemberAccessMask) is System.Reflection.MethodAttributes.Private or 0;
 
-    TypeMembers MembersOf(TypeDesc t, List<MemberQuery> qs)
+    TypeMembers MembersOf(TypeDesc t, List<MemberQuery> list)
     {
         var r = new TypeMembers();
+        var qs = new QueryIndex(list, null);
+        var strong = _liveOnly != null ? new QueryIndex(list, _liveOnly) : null;
         // (a virtual member a derived one overrides is not listed again: its slot is taken; a hiding non-virtual one is)
         var overriddenMethods = new HashSet<string>(StringComparer.Ordinal);
         var seenProps = new HashSet<string>(StringComparer.Ordinal);
@@ -601,7 +637,7 @@ public sealed partial class IlCompiler
                 var fa = ef.Attributes;
                 bool isPublic = (fa & System.Reflection.FieldAttributes.FieldAccessMask) == System.Reflection.FieldAttributes.Public;
                 if (inherited && (fa & System.Reflection.FieldAttributes.FieldAccessMask) is System.Reflection.FieldAttributes.Private or 0) continue;
-                if (!Wanted(qs, QKind.Field, f.GetName(), f.IsStatic, isPublic)) continue;
+                if (!qs.Wanted(QKind.Field, f.GetName(), f.IsStatic, isPublic)) continue;
                 declared.Add(MakeField(f, ef));
             }
             r.Fields.AddRange(declared.Where(x => !x.Field.IsStatic));
@@ -628,8 +664,8 @@ public sealed partial class IlCompiler
                     string pkey = name + "(" + string.Join(",", indexTypes) + ")";
                     bool virt = get != null && get.IsVirtual || set != null && set.IsVirtual;
                     if (inherited && virt && seenProps.Contains(pkey)) continue;
-                    if (!(_liveOnly == null ? Wanted(qs, QKind.Property, name, isStatic, isPublic)
-                        : get != null && WantedMethod(qs, QKind.Property, name, isStatic, isPublic, get) || set != null && WantedMethod(qs, QKind.Property, name, isStatic, isPublic, set))) continue;
+                    if (!(_liveOnly == null ? qs.Wanted(QKind.Property, name, isStatic, isPublic)
+                        : get != null && WantedMethod(qs, strong, QKind.Property, name, isStatic, isPublic, get) || set != null && WantedMethod(qs, strong, QKind.Property, name, isStatic, isPublic, set))) continue;
                     declaredProps.Add(pkey);
                     var ptype = get != null ? get.Signature.ReturnType : set!.Signature[set.Signature.Length - 1];
                     int pflags = (isStatic ? 1 : 0) | AccessBits((EcmaMethod)(get ?? set!).GetTypicalMethodDefinition()) | (get != null && IsPublic(get) ? 256 : 0) | (set != null && IsPublic(set) ? 512 : 0);
@@ -646,7 +682,7 @@ public sealed partial class IlCompiler
                     MethodDesc? add = acc.Adder.IsNil ? null : AccessorOf(b, acc.Adder), rem = acc.Remover.IsNil ? null : AccessorOf(b, acc.Remover);
                     var any = add ?? rem;
                     if (any == null) continue;
-                    if (!Wanted(qs, QKind.Event, md.GetString(ed.Name), any.Signature.IsStatic, IsPublic(any))) continue;
+                    if (!qs.Wanted(QKind.Event, md.GetString(ed.Name), any.Signature.IsStatic, IsPublic(any))) continue;
                     if (add != null) propMethods.Add(add);
                     if (rem != null) propMethods.Add(rem);
                 }
@@ -663,7 +699,7 @@ public sealed partial class IlCompiler
                 {
                     // (a generic definition's constructors: only a frame's method, FrameMethods.cs; without a thunk, as .NET cannot invoke them either)
                     if (inherited || b.IsGenericDefinition && !_frameOwners.Contains(b)) continue;
-                    if (!m.IsStaticConstructor && !Wanted(qs, QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length, m)) continue;
+                    if (!m.IsStaticConstructor && !qs.Wanted(QKind.Ctor, ".ctor", false, isPublic, m.Signature.Length, m)) continue;
                     r.Ctors.Add(MakeCtor(m, em));
                     continue;
                 }
@@ -672,7 +708,7 @@ public sealed partial class IlCompiler
                 // (an override takes its slot from the base's method: declared in the derived type, virtual and not a new slot)
                 if (m.IsVirtual && !m.IsNewSlot) declaredVirtual.Add(sigKey);
                 if (inherited && m.IsVirtual && overriddenMethods.Contains(sigKey)) continue;
-                bool wanted = WantedMethod(qs, QKind.Method, m.GetName(), m.Signature.IsStatic, isPublic, m) || propMethods.Contains(m);
+                bool wanted = WantedMethod(qs, strong, QKind.Method, m.GetName(), m.Signature.IsStatic, isPublic, m) || propMethods.Contains(m);
                 if (!wanted) continue;
                 if (!Listable(m)) continue;
                 r.Methods.Add(MakeMethod(m, em));

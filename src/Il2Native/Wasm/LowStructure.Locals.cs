@@ -62,12 +62,15 @@ internal sealed partial class LowStructure
         int words = (ns + 63) >> 6;
         // (a function of modest size: the neighbours as a bit row per slot, in the thread's array, cleared; Greedy reads only which
         // they are)
+        // (a large one too, in an array of its own up to 32 MB: its sets of neighbours were most of the back end's longest item, f449's
+        // IlInterpreter.Execute)
         ulong[]? rows = null;
         if ((long)ns * words <= 1 << 16)
         {
             rows = t_interRows is { } tr && tr.Length >= ns * words ? tr : t_interRows = new ulong[Math.Max(ns * words, 1024)];
             Array.Clear(rows, 0, ns * words);
         }
+        else if ((long)ns * words <= 1 << 22) rows = new ulong[ns * words];
         void Edge(int a, int c)
         {
             if (a == c) return;
@@ -75,7 +78,7 @@ internal sealed partial class LowStructure
             (inter[a] ??= pool.Count > 0 ? pool.Pop() : []).Add(c);
             (inter[c] ??= pool.Count > 0 ? pool.Pop() : []).Add(a);
         }
-        if ((long)B.Blocks.Count * words <= 1 << 18) DenseInterference(ns, words, events, handlerOf, Edge);
+        if ((long)B.Blocks.Count * words <= 1 << 18) DenseInterference(ns, words, events, handlerOf, Edge, rows);
         else SparseInterference(events, handlerOf, Edge);
         Greedy(ns, inter, rows, words);
         foreach (var set in inter)
@@ -155,7 +158,9 @@ internal sealed partial class LowStructure
 
     /// <summary>SparseInterference's liveness and interference over bit rows (a row of words per block, indexed by the block's place
     /// in the body): the same sets, so the same edges (only the edges' set matters).</summary>
-    void DenseInterference(int ns, int w, Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge)
+    /// <remarks>With the neighbours as bit rows (<paramref name="rows"/>), a slot set takes the live row into its own row whole, and the rows
+    /// are made symmetric after: the same edges as Edge's, a word at a time.</remarks>
+    void DenseInterference(int ns, int w, Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge, ulong[]? rows)
     {
         int nb = B.Blocks.Count;
         var bix = new Dictionary<Block, int>(nb);
@@ -207,9 +212,11 @@ internal sealed partial class LowStructure
             {
                 var (slot, a) = ev[e];
                 if (a == Access.Use) { live[slot >> 6] |= 1UL << (slot & 63); continue; }
-                for (int k = 0; k < w; k++)
-                    for (ulong bits = live[k]; bits != 0; bits &= bits - 1)
-                        Edge(slot, k * 64 + System.Numerics.BitOperations.TrailingZeroCount(bits));
+                if (rows != null) { int at = slot * w; for (int k = 0; k < w; k++) rows[at + k] |= live[k]; }
+                else
+                    for (int k = 0; k < w; k++)
+                        for (ulong bits = live[k]; bits != 0; bits &= bits - 1)
+                            Edge(slot, k * 64 + System.Numerics.BitOperations.TrailingZeroCount(bits));
                 if (Has(throughout, i, w, slot) || a == Access.EdgeDef && Has(passOut, i, w, slot)) continue;
                 live[slot >> 6] &= ~(1UL << (slot & 63));
             }
@@ -219,9 +226,22 @@ internal sealed partial class LowStructure
             for (ulong bits = liveIn[k]; bits != 0; bits &= bits - 1)
             {
                 int a = k * 64 + System.Numerics.BitOperations.TrailingZeroCount(bits);
+                if (rows != null) { int at = a * w; for (int k2 = 0; k2 < w; k2++) rows[at + k2] |= liveIn[k2]; continue; }
                 for (int k2 = 0; k2 < w; k2++)
                     for (ulong b2 = liveIn[k2]; b2 != 0; b2 &= b2 - 1) Edge(a, k2 * 64 + System.Numerics.BitOperations.TrailingZeroCount(b2));
             }
+        if (rows == null) return;
+        // (symmetric, and no slot its own neighbour: Edge's rows)
+        for (int a = 0; a < ns; a++)
+        {
+            rows[a * w + (a >> 6)] &= ~(1UL << (a & 63));
+            for (int k = 0; k < w; k++)
+                for (ulong bits = rows[a * w + k]; bits != 0; bits &= bits - 1)
+                {
+                    int c = k * 64 + System.Numerics.BitOperations.TrailingZeroCount(bits);
+                    rows[c * w + (a >> 6)] |= 1UL << (a & 63);
+                }
+        }
     }
 
     /// <summary>The slots' locals from their interference and copies.</summary>

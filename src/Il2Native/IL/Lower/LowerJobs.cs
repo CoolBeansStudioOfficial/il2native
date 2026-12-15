@@ -550,12 +550,32 @@ public sealed partial class IlCompiler
             var entryJob = new HashSet<MethodDesc>();
             foreach (var (m, f) in _jobs) if (!_variantOf.ContainsKey(f)) entryJob.Add(m);
             called = []; otherwise = [];
-            foreach (var (from, to, reason) in _flow.LiveEdges)
+            if (why != null)
+                foreach (var (from, to, reason) in _flow.LiveEdges)
+                    Edge(from, to, reason, called, otherwise);
+            else
+            {
+                // (the edges in parts on every core, each part's two sets its own, then the sets' union: only membership is read)
+                const int size = 2048;
+                int parts = _flow.LiveEdgeParts(size);
+                var partCalled = new HashSet<MethodDesc>[parts + 1];
+                var partOther = new HashSet<MethodDesc>[parts + 1];
+                Il2Native.IL.Ir.Work.Each(parts + 1, k =>
+                {
+                    HashSet<MethodDesc> c = [], o = [];
+                    _flow.LiveEdgesOf(k - 1, size, (from, to, reason) => Edge(from, to, reason, c, o));
+                    partCalled[k] = c; partOther[k] = o;
+                }, per: 1);
+                for (int k = 0; k <= parts; k++) { called.UnionWith(partCalled[k]); otherwise.UnionWith(partOther[k]); }
+            }
+            void Edge(Il2Native.IL.Reach.Dataflow.DepNode? from, Il2Native.IL.Reach.Dataflow.DepNode to, string reason, HashSet<MethodDesc> called, HashSet<MethodDesc> otherwise)
+            {
                 if (to is Il2Native.IL.Reach.Dataflow.MethodNode { Method: var tm })
                 {
                     if (from is Il2Native.IL.Reach.Dataflow.MethodNode { Method: var fm } && entryJob.Contains(fm) && reason is "call" or "call the facts introduced" or "fact-guarded replacement") called.Add(tm);
                     else if (otherwise.Add(tm) && why != null) firstWhy![tm] = ShortReason(reason);
                 }
+            }
             pointers = [];
             if (_solver != null) foreach (var sum in _solver.ReachedSummaries()) foreach (var fm in sum.FunctionPointers) pointers.Add(fm);
         }
