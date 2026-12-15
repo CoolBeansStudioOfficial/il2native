@@ -292,7 +292,16 @@ public static class FrameSlots
             return null;
         }
         bool Free(int off, int width) { for (int k = off; k < off + width; k++) if (At(k) != null) return false; return true; }
-        List<Cell> In(int from, int to) => cells.Values.Where(c => c.Off + c.Width > from && c.Off < to).ToList();
+        // (a cell is at most 8 bytes wide: those that reach into [from, to) start in [from - 7, to); found by offset, in
+        // offset order, not by a walk of every cell, which made a frame of many slots and copies quadratic)
+        List<Cell> In(int from, int to)
+        {
+            if ((long)to - from + 7 > 4L * cells.Count) return cells.Values.Where(c => c.Off + c.Width > from && c.Off < to).ToList();
+            var l = new List<Cell>();
+            for (int k = from - 7; k < to; k++)
+                if (cells.TryGetValue(k, out var c) && c.Off + c.Width > from) l.Add(c);
+            return l;
+        }
 
         while (again)
         {
