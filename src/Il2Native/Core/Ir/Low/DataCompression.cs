@@ -87,20 +87,22 @@ public static class DataCompression
             if (len >= MinMatch && Len(len - MinMatch) + Len(dist) < len) return new Step(pos, at + len, at, len, dist);
             return new Step(pos, at + 1, 0, 0, 0);
         }
+        // (a segment keeps its matches and where its last step ends; the positions its steps start at are marked)
         var own = new List<Step>[segs];
+        var ends = new int[segs];
         var started = new bool[n];
         Each(segs, k =>
         {
-            int b = SegStart(k + 1);
+            int b = SegStart(k + 1), pos = SegStart(k);
             var l = new List<Step>();
-            for (int pos = SegStart(k); pos < b;)
+            while (pos < b)
             {
                 var st = StepAt(pos);
-                l.Add(st);
+                if (st.Len > 0) l.Add(st);
                 started[pos] = true;
                 pos = st.Next;
             }
-            own[k] = l;
+            own[k] = l; ends[k] = pos;
         });
         var o = new List<byte>(n / 3);
         void U(int v) { while (v >= 0x80) { o.Add((byte)(v | 0x80)); v >>= 7; } o.Add((byte)v); }
@@ -119,11 +121,12 @@ public static class DataCompression
             int b = SegStart(k + 1);
             while (cur < b && !started[cur]) { var st = StepAt(cur); Take(st); cur = st.Next; }
             if (cur >= b) continue;
+            // (from cur on, the segment's steps are the parse's: its matches that start a step at cur or after; one before ends by cur)
             var l = own[k];
-            int lo = 0, hi = l.Count - 1;
+            int lo = 0, hi = l.Count;
             while (lo < hi) { int mid = (lo + hi) >> 1; if (l[mid].Pos < cur) lo = mid + 1; else hi = mid; }
             for (int x = lo; x < l.Count; x++) Take(l[x]);
-            cur = l[^1].Next;
+            cur = ends[k];
         }
         U(n - litStart);
         for (int k = litStart; k < n; k++) o.Add(d[k]);
