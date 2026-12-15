@@ -69,6 +69,7 @@ public static class FrameSlots
         var run = new List<int>();
         var pending = new List<int>();
         var waiting = new HashSet<int>();
+        Il2Native.IL.Probe.Count("fs runs");
         foreach (var level in Graph.Levels(fs.Count, i => deps[i]))
         {
             // A level's functions on every core, in rounds: each alone (a unit of one) in the first, and the members of its
@@ -124,10 +125,13 @@ public static class FrameSlots
             try { return Promote(m, f, mayThrow, busy); }
             catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"frame slots of {f.Name}: {e.Message}", e); }
         }
-        if (run.Count == 1) { int i = run[0]; did[i] |= Job(i); return; }
+        long _p = Il2Native.IL.Probe.T0();
+        if (run.Count == 1) { int i = run[0]; did[i] |= Job(i); Il2Native.IL.Probe.A("fs round 1", _p); return; }
+        try {
         Work.Each(run.Count, k => { int i = run[k]; logs[i] = LowModule.WithLocalScopes(() => { if (Job(i)) did[i] = true; }); }, 1);
         foreach (int i in run)
             if (logs[i] is { } log) { m.ResolveScopes(fs[i].Body!, log); logs[i] = null; }
+        } finally { Il2Native.IL.Probe.A(run.Count < 16 ? "fs round <16" : "fs round", _p); }
     }
 
     /// <summary>One function's frame: its callees given a frame address inlined (three rounds at most), then its slots
