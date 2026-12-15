@@ -116,9 +116,10 @@ public sealed partial class ProgramSolution
                 if (o.IsTop) return OwnedBy.None;
                 int k = StoreKey(s.N);
                 if (k < 0 || o.Edge(k) == KeyEdge.Back) return OwnedBy.None;
-                var bf = BodyFacts();
+                // (the body's facts made only for a store the cases that read them are left to decide: Tree and the back edges read none)
                 if (TreeValue(s.N, vv, o)) return OwnedBy.Tree;
                 if (G.BackBelow(vv.Type)) return OwnedBy.None;
+                var bf = BodyFacts();
                 bool detached = bf.DetachedAt(vv, s.N) || atSite != null && atSite.TryGetValue((s.N, vv), out var vf) && vf.Fresh;
                 if (detached && DetachedRoot(s.N, b, vv, o, bf, atSite)) return OwnedBy.Root;
                 if (DepthStore(s.N, b, vv, o, bf)) return OwnedBy.Depth;
