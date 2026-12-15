@@ -52,8 +52,7 @@ public sealed class PlanContext
     /// <summary>The plan is an inliner prototype's (Ir/Inline.cs MakeProto): only its ownership facts (Own) and the variants its calls
     /// take (Callees) are read, by the callers it is spliced into (Inline.SourceFactOf: a Guaranteed fact with a Val or Static root), and
     /// its count nodes are stripped at once. So Plan.Build stops once the kinds are final (after the arm counts: no later step changes a
-    /// kind of a node of the body) and leaves the body as the whole plan leaves it after that strip (the take windows made, the edges
-    /// split; no count, keeper or reload node, no Moves bit).</summary>
+    /// kind of a node of the body: the later steps add count, take and keeper nodes and move releases, all of which the strip takes out).</summary>
     public bool OwnOnly { get; init; }
 }
 
