@@ -321,6 +321,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     // (the constructed list's copy and the dispatch index over it, shared by every slot node: a cache of a function of the set's prefix, under
     // _constructed's lock; every worker of a batch asks with the same prefix (the cells do not change in a batch))
     readonly List<TypeDesc> _constructed = [];
+    int _constructedCount;
     Il2Native.IL.Lower.DispatchIndex? _index;
 
     static readonly bool s_noCanonSlots = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CANON_SLOTS") == "1";
@@ -388,17 +389,23 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         int n = all.Count;
         if (st.UpTo < n)
         {
-            List<int> candidates;
-            lock (_constructed)
-            {
-                if (_constructed.Count < n)
+            // (the copy and its index brought up to n once, under the lock, by the first processing of the batch that asks; the others of
+            // the batch ask with the same n (the cells do not change in a batch) and read them without the lock: the index's reads
+            // (DispatchIndex.Synced) write nothing. Before (ME-R4.19), every slot's candidates were found under the lock, f449's second
+            // most contended lock)
+            if (System.Threading.Volatile.Read(ref _constructedCount) < n)
+                lock (_constructed)
                 {
-                    int skip = _constructed.Count, k = 0;
-                    foreach (TypeDesc t in all) { if (k >= n) break; if (k++ >= skip) _constructed.Add(t); }
+                    if (_constructed.Count < n)
+                    {
+                        int skip = _constructed.Count, k = 0;
+                        foreach (TypeDesc t in all) { if (k >= n) break; if (k++ >= skip) _constructed.Add(t); }
+                    }
+                    _index ??= new Il2Native.IL.Lower.DispatchIndex(_host.DispatchDefs);
+                    _index.Complete(_constructed);
+                    System.Threading.Volatile.Write(ref _constructedCount, _constructed.Count);
                 }
-                _index ??= new Il2Native.IL.Lower.DispatchIndex(_host.DispatchDefs);
-                candidates = [.. _index.Candidates(_constructed, slot.OwningType, st.UpTo, n)];
-            }
+            var candidates = _index!.Synced(_constructed, slot.OwningType, st.UpTo, n);
             HashSet<TypeDesc>? found = null;
             foreach (int i in candidates)
                 if (_host.Resolve(_constructed[i], slot) is { } impl) { st.Impls.Add((_constructed[i], impl)); (found ??= []).Add(_constructed[i]); }

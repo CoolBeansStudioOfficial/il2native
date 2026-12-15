@@ -127,6 +127,26 @@ public sealed class DispatchIndex
         return got;
     }
 
+    /// <summary><see cref="Candidates"/> over a list <see cref="Complete"/> indexed up to <paramref name="to"/> at least: the same positions in
+    /// the same order (Related's per-owner list is the candidates Find gives that cast), made without writing anything, so that any number of
+    /// threads may ask at once while nothing indexes more (the engine's slot processings of one batch, ME-R4.19).</summary>
+    public List<int> Synced(List<TypeDesc> constructed, TypeDesc owner, int from, int to)
+    {
+        if (_synced < to) throw new InvalidOperationException("dispatch index: Synced over a list not indexed that far (Complete)");
+        var r = new List<int>();
+        bool all = EverythingCasts(owner);
+        foreach (int i in Find(constructed, owner, from, to))
+            if (all || _defs.CanCast(constructed[i], owner)) r.Add(i);
+        if (Verify && !all)
+        {
+            var set = new HashSet<int>(r);
+            for (int i = from; i < to; i++)
+                if (!set.Contains(i) && constructed[i].CanCastTo(owner))
+                    throw new InvalidOperationException($"dispatch index: {constructed[i]} casts to {owner} but is not a candidate of it");
+        }
+        return r;
+    }
+
     /// <summary>Every type of the list indexed now: <see cref="CastsAmong"/> then only reads the index (a list that no longer grows, the solve's
     /// constructed types, asked from the lowering jobs at once).</summary>
     public void Complete(List<TypeDesc> constructed) => Sync(constructed);
