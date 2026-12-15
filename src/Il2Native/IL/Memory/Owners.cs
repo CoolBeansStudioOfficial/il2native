@@ -661,7 +661,6 @@ public sealed partial class OwnerFacts
         var cappedNow = new List<int>();
         int cappedCount = 0;
         var rank = new int[n];
-        long tParamProv = 0, tShared = 0;
         for (; ; )
         {
             iterations++;
@@ -734,11 +733,8 @@ public sealed partial class OwnerFacts
                 }
                 cappedNow.Clear();
             }
-            long tp0 = System.Diagnostics.Stopwatch.GetTimestamp();
             SolveParamProv(methods);
-            long tp1 = System.Diagnostics.Stopwatch.GetTimestamp();
             var shared = SolveShared(methods, bodies);
-            tParamProv += tp1 - tp0; tShared += System.Diagnostics.Stopwatch.GetTimestamp() - tp1;
             _sharedWhy = shared;
             // (a take of a key now Shared is no take: again with it Key(k), until no take key changes; from the fourth pass
             // every take key is taken as a copy)
@@ -764,7 +760,7 @@ public sealed partial class OwnerFacts
         foreach (var (m, b) in bodies) LocalOf(m, b);
         _flows.Clear();
         _flows.TrimExcess();
-        if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores, {cappedCount} capped runs; ParamProv {tParamProv * 1000 / System.Diagnostics.Stopwatch.Frequency} ms, Shared {tShared * 1000 / System.Diagnostics.Stopwatch.Frequency} ms; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
+        if (s_trace) Console.Error.WriteLine($"owners: {Stats.Bodies} bodies, {Stats.Flows} body flows, {Stats.Iterations} take passes, {Stats.Keys} keys ({Stats.Shared} Shared, {Stats.Keys - Stats.Shared} Unique), {Stats.Stores} heap stores, {cappedCount} capped runs; {Stats.Ms} ms, {Stats.Bytes >> 20} MB allocated, peak working set {Stats.PeakMb} MB");
     }
 
     /// <summary>The members of a component in the order a depth-first walk over its calls finishes them (callees before their
@@ -944,22 +940,30 @@ public sealed partial class OwnerFacts
     {
         var S = _sol;
         var why = new List<Why?>();
-        void ShareStored(int k, Why reason, List<(int K, Why R)>? rec = null)
+        void Share(int k, Why reason)
+        {
+            if (k < 0) return;
+            while (why.Count <= k) why.Add(null);
+            if (why[k] != null || IsInlineKey(S.Keys[k])) return;
+            why[k] = reason;
+        }
+        void ShareStored(int k, Why reason)
         {
             // (a struct key's references are its inner keys'; a Slot key is every key a ref of its type may name)
             if (k < 0) return;
             var mk = S.Keys[k];
             // (an element store may be into an array of a narrower element type viewed as this one: covariance)
-            if (mk.Kind is KeyKind.Slot or KeyKind.Elem) { foreach (int a in AliasesOf(k)) ShareOne(a, reason, rec); return; }
-            ShareOne(k, reason, rec);
+            if (mk.Kind is KeyKind.Slot or KeyKind.Elem) { foreach (int a in AliasesOf(k)) ShareOne(a, reason); return; }
+            ShareOne(k, reason);
         }
-        void ShareOne(int k, Why reason, List<(int K, Why R)>? rec)
+        void ShareOne(int k, Why reason)
         {
-            if (KeyType(S.Keys[k]) is { } t && IsStructType(t)) { foreach (int ik in InnerKeys(t)) Share(ik, reason, rec); return; }
-            Share(k, reason, rec);
+            if (KeyType(S.Keys[k]) is { } t && IsStructType(t)) { foreach (int ik in InnerKeys(t)) Share(ik, reason); return; }
+            Share(k, reason);
         }
-        void Rules(MethodDesc m, BodyFlow f, List<(int K, Why R)>? rec)
+        foreach (var m in methods)
         {
+            if (!_flows.TryGetValue(m, out var f)) continue;
             var mine = _methods[m].ParamProv;
             // rule 1: a store of an object still held elsewhere (Arg atoms through ParamProv), and every key it is held under
             foreach (var st in f.Stores)
@@ -968,57 +972,19 @@ public sealed partial class OwnerFacts
                 var p = Resolve(st.Prov, mine);
                 if (p.Keys.IsEmpty && !p.Unknown) continue;
                 var reason = new Why(p.Unknown ? "copy of an unknown value at " : "copy at ", m, st.Site);
-                foreach (int k in st.Keys) ShareStored(k, reason, rec);
-                foreach (int j in p.Keys.Items) ShareStored(j, reason, rec);
+                foreach (int k in st.Keys) ShareStored(k, reason);
+                foreach (int j in p.Keys.Items) ShareStored(j, reason);
             }
             // rule 2: one object stored twice (two store sites of one class, or one that may run twice for one value)
-            foreach (var (k, site) in f.DoubleStores) ShareStored(k, new Why("stored twice at ", m, site), rec);
+            foreach (var (k, site) in f.DoubleStores) ShareStored(k, new Why("stored twice at ", m, site));
             // rule 3: a block copy of references between live arrays
             foreach (var (k, site) in f.Copies)
             {
-                if (k >= 0) { ShareStored(k, new Why("block copy at ", m, site), rec); continue; }
+                if (k >= 0) { ShareStored(k, new Why("block copy at ", m, site)); continue; }
                 // (an Array the copy's types do not name: every element key)
                 var aw = new Why("block copy of an Array at ", m, site);
-                for (int e = 0; e < S.Keys.Count; e++) if (S.Keys[e].Kind == KeyKind.Elem) ShareOne(e, aw, rec);
+                for (int e = 0; e < S.Keys.Count; e++) if (S.Keys[e].Kind == KeyKind.Elem) ShareOne(e, aw);
             }
-        }
-        // (rules 1-3 per method on every core (ME-R4.16): each method's Share asks, in the order its loop makes them, recorded, then
-        // taken on this thread in the methods' order, so each key's reason is the first in that order, as one loop made it. A method's
-        // asks read the solved provenances, the alias and inner-key answers (memos: in the worker's layer) and make no key: one that
-        // would (an inner key no store named yet) is asked on this thread instead, at its place)
-        var asks = new List<(int K, Why R)>?[methods.Count];
-        void Share(int k, Why reason, List<(int K, Why R)>? rec = null)
-        {
-            if (k < 0) return;
-            if (rec != null) { rec.Add((k, reason)); return; }
-            while (why.Count <= k) why.Add(null);
-            if (why[k] != null || IsInlineKey(S.Keys[k])) return;
-            why[k] = reason;
-        }
-        Extend(_shapes, S.Keys.Count);
-        var layers = new Dictionary<object, object>?[Math.Max(1, Work.PoolSize)];
-        S.WorkerPools(true);
-        try
-        {
-            Work.Each(methods.Count, i =>
-            {
-                if (!_flows.TryGetValue(methods[i], out var f)) return;
-                int w = Work.WorkerIndex;
-                var was = JobLayer.Use(w >= 0 && w < layers.Length ? layers[w] ??= JobLayer.NewLayer() : JobLayer.NewLayer());
-                ProgramSolution.NoNewShared = true;
-                var l = new List<(int K, Why R)>();
-                try { Rules(methods[i], f, l); asks[i] = l; }
-                catch (Exception) { asks[i] = null; }
-                finally { ProgramSolution.NoNewShared = false; JobLayer.Use(was); }
-            }, per: 16);
-        }
-        finally { S.WorkerPools(false); }
-        for (int i = 0; i < methods.Count; i++)
-        {
-            var m = methods[i];
-            if (!_flows.TryGetValue(m, out var f)) continue;
-            if (asks[i] is { } l) { foreach (var (k, r) in l) Share(k, r); }
-            else Rules(m, f, null);
         }
         // rule 5: what the solve cannot place
         var rawWhy = new Why("a reference stored through a raw pointer");

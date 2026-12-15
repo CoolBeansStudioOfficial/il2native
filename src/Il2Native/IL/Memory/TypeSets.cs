@@ -1725,10 +1725,7 @@ public sealed partial class ProgramSolution
     static Effects? t_fx => t_scratch?.Fx;
     /// <summary>A round's evaluation runs on this thread: no new key, pseudo-type, local key or address site may be made here (the
     /// evaluation is then made again on the compile thread, SerialOnly).</summary>
-    internal static bool InRoundEval => t_noNewShared || t_scratch?.Fx != null;
-    [ThreadStatic] static bool t_noNewShared;
-    /// <summary>Work on this thread may make no shared key, variable or memo entry outside its layer (it throws SerialOnly instead).</summary>
-    internal static bool NoNewShared { get => t_noNewShared; set => t_noNewShared = value; }
+    internal static bool InRoundEval => t_scratch?.Fx != null;
     long _tBuild, _tLoop, _tSinks, _nValue, _nTargets, _nVisits, _nSinks, _nIds;
     object? CurOp => _curNode.IsNull ? null : _curNode.Op;
     object? CurX => _curNode.IsNull ? null : _curNode.X;
