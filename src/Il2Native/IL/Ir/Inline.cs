@@ -460,7 +460,8 @@ public static class Inline
         {
             if (!Shaped(held) || Size(held) > limit) return null;
             body = Clone(held);
-            plan = Memory.Plan.Build(new PlanContext(m, body, sol, Variant.Entry));
+            // (only its ownership facts are read, by the callers it is spliced into: PlanContext.OwnOnly)
+            plan = Memory.Plan.Build(new PlanContext(m, body, sol, Variant.Entry) { OwnOnly = true });
         }
         else
         {
