@@ -175,8 +175,8 @@ public sealed partial class Solver
             var l = new List<(FieldDesc? F, TypeDesc? E)>();
             ProgramSolution.HoldsAsk record = (f, e) => { l.Add((f, e)); return null; };
             var exact = Exact(rel[k].M);
-            ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol, ask: record);
-            ProgramSolution.ReleasedOnReturn(b, skip, NeverReturns, exact, sol, record);
+            ProgramSolution.ReleasedTypes(b, skip, exact: exact, holds: sol, ask: record, asksOnly: true);
+            ProgramSolution.ReleasedOnReturn(b, skip, NeverReturns, exact, sol, record, asksOnly: true);
             if (l.Count > 0) asks[k] = l;
         }, per: 16);
         for (int k = 0; k < rel.Count; k++)
@@ -411,9 +411,10 @@ public sealed partial class ProgramSolution
     /// none; a struct with references) and every counted slot it stores (the old value goes).</summary>
     /// <summary>The types released on the runs that return (ReleasedTypes over the blocks that can still return), each
     /// with the parameter it is the value of (an Arg, or a cast of one), or -1.</summary>
-    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(FBody body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null, HoldsAsk? ask = null)
+    internal static (TypeDesc, int, FieldDesc?, MethodDesc?)[] ReleasedOnReturn(FBody body, bool skipDependents, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null, HoldsAsk? ask = null, bool asksOnly = false)
     {
-        var all = ReleasedTypes(body, skipDependents, onlyReturning: true, argsApart: true, neverReturns: neverReturns, exact: exact, holds: holds, ask: ask);
+        var all = ReleasedTypes(body, skipDependents, onlyReturning: true, argsApart: true, neverReturns: neverReturns, exact: exact, holds: holds, ask: ask, asksOnly: asksOnly);
+        if (asksOnly) return [];
         var r = new List<(TypeDesc, int, FieldDesc?, MethodDesc?)>();
         foreach (var t in all) r.Add((t, -1, null, null));
         var obj = body.Method.Context.GetWellKnownType(WellKnownType.Object);
@@ -661,8 +662,9 @@ public sealed partial class ProgramSolution
     /// (FieldHolds, ElementsHold): the released step's record and replay of the asks (Solver.Solve).</summary>
     internal delegate IEnumerable<TypeDesc>? HoldsAsk(FieldDesc? field, TypeDesc? elementType);
 
-    internal static TypeDesc[] ReleasedTypes(FBody body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null, HoldsAsk? ask = null)
+    internal static TypeDesc[] ReleasedTypes(FBody body, bool skipDependents = false, bool onlyReturning = false, bool argsApart = false, Func<MethodDesc, bool>? neverReturns = null, Func<FNode, IEnumerable<TypeDesc>?>? exact = null, ProgramSolution? holds = null, HoldsAsk? ask = null, bool asksOnly = false)
     {
+        // (asksOnly: only the walk, for its asks of the type sets (ask); the set is not sorted and nothing is returned)
         // (holds: the solution whose type sets say what a field or an element can hold, for the old value a store of a
         // reference into one releases; not solved: the declared type's cone)
         if (holds is { TypeSetsSolved: false }) holds = null;
@@ -714,6 +716,7 @@ public sealed partial class ProgramSolution
             foreach (var n in b.Phis) One(n);
             foreach (var n in b.Code) One(n);
         }
+        if (asksOnly) return [];
         return set.OrderBy(t => StableKey.Of(t), StringComparer.Ordinal).ToArray();
 
         void One(FNode n)
