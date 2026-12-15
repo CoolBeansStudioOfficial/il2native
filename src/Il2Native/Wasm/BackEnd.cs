@@ -37,7 +37,7 @@ public static class WasmBackEnd
         var clock = System.Diagnostics.Stopwatch.StartNew();
         bool times = Environment.GetEnvironmentVariable("IL2NATIVE_TIMES") == "1";
         var cpu = times ? Environment.CpuUsage.TotalTime : default;
-        void Step(string what) { if (times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  back end: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms)"); cpu = now; clock.Restart(); } }
+        void Step(string what) { Il2Native.IL.Probe.P("be " + what); if (times) { var now = Environment.CpuUsage.TotalTime; Console.Error.WriteLine($"      {clock.ElapsedMilliseconds,6} ms  back end: {what}  (cpu {(now - cpu).TotalMilliseconds:F0} ms)"); cpu = now; clock.Restart(); } }
         bool validate = o.ValidateAlways || m.ValidateAlways || Environment.GetEnvironmentVariable("IL2NATIVE_VALIDATE") == "1";
         // (the functions the low passes left unoptimised as dead (LowModule.MarkDead), marked again on the final bodies: one a
         // pass called since is live and translated; the others are not translated, and the encoder drops them as before)

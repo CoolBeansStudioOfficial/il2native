@@ -56,6 +56,7 @@ static class LowPasses
         var cpu = s_times ? Environment.CpuUsage.TotalTime : default;
         void Step(string what)
         {
+            Il2Native.IL.Probe.P("lp " + what);
             if (s_validate) Verify(m, what);
             if (s_dump != null)
                 foreach (var f in m.Functions)

@@ -633,6 +633,7 @@ public sealed partial class OwnerFacts
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         long bytes0 = GC.GetAllocatedBytesForCurrentThread();
+        Il2Native.IL.Probe.P("own before solve");
         var S = _sol;
         var methods = S.Methods.Items;
         foreach (var m in methods) if (S.OwnersExternal(m)) _external.Add(m);
@@ -733,8 +734,11 @@ public sealed partial class OwnerFacts
                 }
                 cappedNow.Clear();
             }
+            Il2Native.IL.Probe.P("own comps");
             SolveParamProv(methods);
+            Il2Native.IL.Probe.P("own paramprov");
             var shared = SolveShared(methods, bodies);
+            Il2Native.IL.Probe.P("own shared");
             _sharedWhy = shared;
             // (a take of a key now Shared is no take: again with it Key(k), until no take key changes; from the fourth pass
             // every take key is taken as a copy)
@@ -745,6 +749,7 @@ public sealed partial class OwnerFacts
             for (int i = 0; i < n; i++) if (_flows.TryGetValue(methods[i], out var f) && f.TakeKeys.Any(nowShared.Contains)) dirty.Add(i);
             if (iterations > 5) break;
         }
+        Il2Native.IL.Probe.P("own takes");
         FinalTakesShared = takesShared;
         _wildJoins.Clear();
         _wildJoins.TrimExcess();

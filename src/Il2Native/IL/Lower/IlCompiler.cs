@@ -302,15 +302,18 @@ public sealed partial class IlCompiler
         // (one job per method of the fixed list, once: LowerJobs.cs. The generated parts below only take functions already made)
         LowerJobs();
         while (ResolveDispatch()) { }
+        Il2Native.IL.Probe.P("lo jobs resolve1");
         // the runtime's whole-program functions
         _compiling = null;
         Finish(main, entry);
         while (ResolveDispatch()) { }
+        Il2Native.IL.Probe.P("lo finish");
         // the reflection records the code reads (Assemblies.cs: assemblies' attributes)
         _compiling = null;
         _programModule = entry?.OwningType is MetadataType emt ? emt.Module as EcmaModule : ProgramModule;
         while (RequestBoxedElements() | RequestArrayTypes() | RequestAttributeData() | RequestAssemblyRecords() | RequestDelegateThunks() | RequestProgramTypes() | RequestMemberTokens() | RequestTypeAttributes() | RequestMarshalRecords() | RequestMemberRecords())
             while (ResolveDispatch()) _compiling = null;
+            Il2Native.IL.Probe.P("lo request loop");
         _compiling = null;
         // A module with no Main is embedded by a host, which calls its exports (Packages.cs): the host also gets the
         // function table, to call the function pointers the program hands it and to hand the program its own (a
@@ -1580,11 +1583,13 @@ public sealed partial class IlCompiler
         // Rt.AllocObject's start, which count it as any)
         if (_groups is { Any: true }) PrefixAlloc();
         AllocClasses();
+        Il2Native.IL.Probe.P("gl eh+prefix+allocclasses");
         RcStats?.EmitLate();
         // type ids: 1 is string's (CoreLib's contract); the others in a preorder of the class hierarchy from 2
         CloseTypeIds();
         CheckBoxesFromIds();
         foreach (var t in _types.ToList()) if (IsReflectable(t)) StringLiteral(TypeName(t));
+        Il2Native.IL.Probe.P("gl closeids+names");
         var order = new List<TypeDesc>();
         var children = new Dictionary<TypeDesc, List<TypeDesc>>();
         var roots = new List<TypeDesc>();
@@ -1609,6 +1614,7 @@ public sealed partial class IlCompiler
         // (what the stubs, the guards' last cases and the type tests read of the final constructed list: each one's types and
         // implementations, on every core (the dispatch index complete, read only; Implementation's memo is concurrent), in the
         // list's order as RelatedConstructed gives them; the functions are then written here, one after the other, as before)
+        Il2Native.IL.Probe.P("gl order");
         int constructedFinal = _constructedOrder.Count;
         var stubList = _stubs.ToList();
         var stubCandidates = new List<(TypeDesc type, MethodDesc impl)>[stubList.Count];
@@ -1632,6 +1638,7 @@ public sealed partial class IlCompiler
         }
         var hookedAll = new IReadOnlyList<(int[] typeIds, LowFunction fn, bool box)>?[stubList.Count];
         DispatchCasesAllHook(stubsAll, hookedAll);
+        Il2Native.IL.Probe.P("gl stub cases");
         // dispatch stubs: a switch on the receiver's type id over the constructed types
         for (int sk = 0; sk < stubList.Count; sk++)
         {
@@ -1716,6 +1723,7 @@ public sealed partial class IlCompiler
             e.Unreachable();
         }
         // the guarded devirtualizations' last cases (GuardFallback)
+        Il2Native.IL.Probe.P("gl stubs written");
         var guardList = _guardFallbacks.Values.ToList();
         var guardReachable = new bool[guardList.Count];
         Late(guardList.Count, k =>
@@ -1747,6 +1755,7 @@ public sealed partial class IlCompiler
             EmitIdTest(e, tid, ids);
         }
         // type tests: the constructed types that cast to the target (an unbox test: the boxes of the same element type)
+        Il2Native.IL.Probe.P("gl guards+overridden");
         var typeTests = new List<(TypeDesc, LowFunction, bool)>();
         foreach (var p in _isinst) typeTests.Add((p.Key, p.Value, false));
         foreach (var p in _unboxTest) typeTests.Add((p.Key, p.Value, true));
@@ -1812,10 +1821,12 @@ public sealed partial class IlCompiler
         // (IL2NATIVE_COUNT_RC's notes of calls are one table: one after the other then)
         if (CountRc.On || CountRc.Sites != null) for (int tk = 0; tk < typeTests.Count; tk++) TypeTest(tk);
         else Work.Each(typeTests.Count, tk => { int old = HashSeq.Seed(tk << 12); try { TypeTest(tk); } finally { HashSeq.Restore(old); } }, per: 8);
+        Il2Native.IL.Probe.P("gl typetests");
         // (the lists read above on every core were final: no stub, guard or test made a type)
         if (_constructedOrder.Count != constructedFinal) throw new InvalidOperationException($"late generation: {_constructedOrder.Count - constructedFinal} types constructed while the stubs and type tests were written");
         EmitDynamicCasts(Final);
         EmitDynamicStoreCheck(Final);
+        Il2Native.IL.Probe.P("gl dyncasts");
         // destroy: each constructed type's references released, then its memory freed, inside the depth queue's
         // prologue and epilogue (DestroyDepth.cs)
         {
@@ -1932,29 +1943,38 @@ public sealed partial class IlCompiler
             EmitIdCases(e, tid, cases);
         }
         // the type name table, in final id order
+        Il2Native.IL.Probe.P("gl destroy etc");
         _typeNamesByFinal = new string[_types.Count + 2];
         foreach (var t in _types) { if (IsReflectable(t)) _typeNamesByFinal[Final(t)] = TypeName(t); byFinal[Final(t)] = t; }
         FillCanonInfo(Final, _types.Count + 2);
         FillUnivInfoHook(Final);
+        Il2Native.IL.Probe.P("gl canon/univ info");
         EmitExactTid(Final);
         EmitCanonStoreCheck(Final);
         EmitStaticsSupport(Final);
+        Il2Native.IL.Probe.P("gl exacttid,storecheck,statics");
         EmitTypeTables(Final, _types.Count + 2, byFinal);
+        Il2Native.IL.Probe.P("gl typetables");
         EmitFieldPlans(Final);
+        Il2Native.IL.Probe.P("gl fieldplans");
         EmitArrayFns(Final);
+        Il2Native.IL.Probe.P("gl arrayfns");
         EmitUnivArrayStubs();
         // (the cycle groups' fallback: only when some type is cycle-capable, Lower/Groups.cs)
         EmitGroupsLate(Final, _types.Count + 2);
         EmitPartsLate(Final, _types.Count + 2);
         EmitThreadsLate(); // (the threaded build: atomic counts, Threads.cs)
+        Il2Native.IL.Probe.P("gl groups/parts/threads late");
         EmitDelegateSupport();
         EmitDelegateMethods();
         EmitMethodPointers(); // (MethodHandle.GetFunctionPointer: MethodPointers.cs)
         EmitFrameTables();
+        Il2Native.IL.Probe.P("gl delegates,methodptrs,frametables");
         EmitCreateInstance(Final);
         EmitAssemblyTables(Final);
         EmitInternTable(); // (string.Intern's literal table, when the runtime asks for it: InternTable.cs)
         EmitFinSwapLate(); // (the finalizer thread's statics, once every block of thread statics is known: Finalizers.cs)
+        Il2Native.IL.Probe.P("gl createinst,asm,intern,finswap");
     }
 
     string?[] _typeNamesByFinal = [];
@@ -2022,7 +2042,9 @@ public sealed partial class IlCompiler
         // the preinitialized objects and statics (Preinit/Emit.cs), then the blobs (field data, type tables), then their
         // addresses patched in
         BuildPreinitData();
+        Il2Native.IL.Probe.P("lay literals+preinit");
         BuildRtEntries(); // (typeof's type objects, RtPrealloc.cs)
+        Il2Native.IL.Probe.P("lay rtentries");
         foreach (var b in _blobs)
         {
             Align(Math.Max(1, b.Align));

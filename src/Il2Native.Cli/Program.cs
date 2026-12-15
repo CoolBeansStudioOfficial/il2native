@@ -110,6 +110,7 @@ static int Run(string[] args)
     }
     try
     {
+        Il2Native.IL.Probe.P("cli args");
         var assembly = ProjectBuild.MainAssembly(input, configuration!, properties, noBuild);
         if (assembly == null) return 1;
         // (the project's Il2NativeKeepMetadata, and --keep-metadata)
@@ -119,12 +120,14 @@ static int Run(string[] args)
             MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
             StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl, WebBinding = webBinding!,
         });
+        Il2Native.IL.Probe.P("compile returned");
         foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
         if (!result.Success) return 1;
         var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;
         Directory.CreateDirectory(outDir);
         File.WriteAllBytes(output, result.Module);
         if (result.SourceMap != null) File.WriteAllText(output + ".map", result.SourceMap, new System.Text.UTF8Encoding(false));
+        Il2Native.IL.Probe.P("cli wrote");
         foreach (var f in result.Files)
         {
             var to = Path.Combine(outDir, Path.GetFileName(f));
