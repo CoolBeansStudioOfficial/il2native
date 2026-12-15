@@ -185,6 +185,7 @@ public static class Inliner
     public static HashSet<LowFunction> Run(LowModule m, HashSet<LowFunction> mayThrow, bool tiny = false, bool fastPaths = false)
     {
         var changed = new HashSet<LowFunction>();
+        long _p = Il2Native.IL.Probe.T0();
         var callers = Graph.CallCounts(m);
         // (a generic family's members are counted alike, by the most called of them: the rules that look at the
         // number of callers then decide the same for each)
@@ -226,6 +227,7 @@ public static class Inliner
             if ((dec[i] & 4) != 0) framed.Add(fns[i]);
             if (fps[i] is { } fp) { fast[fns[i]] = fp; if (s_inlineDebug) Console.Error.WriteLine($"fast path {fns[i].Name}"); }
         }
+        Il2Native.IL.Probe.A("inl decide", _p); _p = Il2Native.IL.Probe.T0();
         if (candidates.Count == 0 && inLoops.Count == 0 && fast.Count == 0) return changed;
         // the call sites of each caller, on every core (a body's own: what is inlined into it changes only it)
         var fs = new List<LowFunction>(fns.Count);
@@ -260,6 +262,7 @@ public static class Inliner
             foreach (var x in sites[jobs[k]]!) if (job.TryGetValue((LowFunction)x.X!, out int c) && !l.Contains(c)) l.Add(c);
             deps[k] = l;
         }
+        Il2Native.IL.Probe.A("inl sites+deps", _p); _p = Il2Native.IL.Probe.T0();
         var did = ByLevels(m, jobs.Count, i => fs[jobs[i]], Graph.Levels(jobs.Count, k => deps[k]), k =>
         {
             var f = fs[jobs[k]];
@@ -291,6 +294,7 @@ public static class Inliner
             return true;
         });
         for (int k = 0; k < jobs.Count; k++) if (did[k]) changed.Add(fs[jobs[k]]);
+        Il2Native.IL.Probe.A("inl bylevels", _p);
         return changed;
     }
 
@@ -363,12 +367,17 @@ public static class Inliner
         {
             singles.Clear();
             foreach (var u in level) if (u.Length == 1) singles.Add(u[0]);
+            long _p = Il2Native.IL.Probe.T0();
             if (singles.Count > 1) Work.Each(singles.Count, k => { int i = singles[k]; logs[i] = LowModule.WithLocalScopes(() => did[i] = job(i)); }, 1);
             else foreach (int i in singles) did[i] = job(i);
+            Il2Native.IL.Probe.A(singles.Count > 1 ? "bl level pool" : "bl level 1", _p); _p = Il2Native.IL.Probe.T0();
             foreach (int i in singles)
                 if (logs[i] is { } log) { m.ResolveScopes(fn(i).Body!, log); logs[i] = null; }
+            Il2Native.IL.Probe.A("bl resolve", _p); _p = Il2Native.IL.Probe.T0();
+            int _n = 0;
             foreach (var u in level)
-                if (u.Length > 1) foreach (int i in u) did[i] = job(i);
+                if (u.Length > 1) { _n += u.Length; foreach (int i in u) did[i] = job(i); }
+            if (_n > 0) { Il2Native.IL.Probe.A("bl recursions", _p); Il2Native.IL.Probe.Count("bl recursion fns", _n); }
         }
         return did;
     }

@@ -77,14 +77,20 @@ static class LowPasses
         // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
         // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.)
         Group(m, live, f => { bool any = Graph.Simplify(f.Body!); if (f.Body!.Regions.Count > 1) any |= CountPairs.EmptyCleanups(f.Body!); return any; });
+        Il2Native.IL.Probe.P("lq simplify group");
         Forwards.ResolveForwards(m);
+        Il2Native.IL.Probe.P("lq resolve");
         Forwards.ForwardPureForwarders(m);
+        Il2Native.IL.Probe.P("lq pure forwarders");
         // (identical bodies first: a merged function's call sites count as its callers)
         Forwards.MergeIdenticalBodies(m);
+        Il2Native.IL.Probe.P("lq merge");
         Forwards.ResolveForwards(m);
         live = Live(m);
         Step("forwarders, merge");
-        Graph.Touch(Inliner.Run(m, Graph.MayThrow(m)));
+        var _mt = Graph.MayThrow(m);
+        Il2Native.IL.Probe.P("lq maythrow");
+        Graph.Touch(Inliner.Run(m, _mt));
         Step("inline");
         // (the releases that name their object's class: the count's test and the class's destruction, LeafReleases.cs)
         Graph.Touch(LeafReleases.Run(m));
@@ -95,8 +101,10 @@ static class LowPasses
         // folded to a constant once what it called went in (Unsafe.SizeOf<T>, merged with another function that
         // returns the same constant), and a branch on it then folds (ConstLocals); the helper may throw no more.
         var mayThrow = Graph.MayThrow(m);
+        Il2Native.IL.Probe.P("lq maythrow");
         var again = Inliner.Run(m, mayThrow, tiny: true, fastPaths: true);
         Graph.Touch(again);
+        Il2Native.IL.Probe.P("lq inline tiny+fast");
         for (int round = 0, n = again.Count; round < 2 && n > 0; round++)
         {
             // (each body alone, on every core; the set of what changed is not ordered, and each body's fold is its own)
@@ -106,9 +114,12 @@ static class LowPasses
             Work.Each(list.Count, i => { var b = list[i].Body!; if (Graph.ConstLocals(b)) { Graph.FoldConstBranches(b); Inliner.Tidy(b); did[i] = true; } });
             bool folded = false;
             for (int i = 0; i < list.Count; i++) if (did[i]) { Graph.Touch(list[i]); folded = true; }
+            Il2Native.IL.Probe.P("lq fold");
             if (folded) mayThrow = Graph.MayThrow(m);
+            Il2Native.IL.Probe.P("lq maythrow");
             var more = Inliner.Run(m, mayThrow, tiny: true);
             Graph.Touch(more);
+            Il2Native.IL.Probe.P("lq inline tiny");
             n = more.Count;
             again.UnionWith(more);
         }
@@ -123,7 +134,9 @@ static class LowPasses
         // (bodies that differ only in constants and in which of such bodies they call: one, the constants its last
         // parameters, ShareConstants.cs. First the groups of one frame name; then, over what is left, those whose names
         // differ: their members stay frames, which would keep a group of one name from going to its shared body directly)
+        Il2Native.IL.Probe.P("lq share pre");
         int shared = ShareConstants.Run(m, Graph.MayThrow(m), false);
+        Il2Native.IL.Probe.P("lq share 1");
         int lent = ShareConstants.Run(m, Graph.MayThrow(m), true);
         if (ShareConstants.StatsOn) Console.Error.WriteLine($"share: {shared} functions now call a shared body, then {lent} lend");
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
@@ -226,6 +239,7 @@ static class LowPasses
     {
         var promoted = new List<LowFunction>(FrameSlots.Run(m, Graph.MayThrow(m)));
         Graph.Touch(promoted);
+        Il2Native.IL.Probe.P("lq frame slots run");
         // (the constants a struct's fields hold once they are variables: the compares on them fold)
         Group(m, promoted, f => { if (!Graph.ConstLocals(f.Body!)) return false; Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); return true; });
         step("frame slots");

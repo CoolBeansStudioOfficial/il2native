@@ -134,6 +134,7 @@ public static class Forwards
         var symbols = s_symbols.GetValue(m, _ => new BodyKey.Symbols());
         for (int round = 0; round < 4; round++)
         {
+            long _p0 = Il2Native.IL.Probe.T0();
             var may = Graph.MayThrow(m);
             int merged = 0;
             var cands = new List<LowFunction>(m.Functions.Count);
@@ -181,8 +182,11 @@ public static class Forwards
                 else bucket.Add((f, key));
             }
             total += merged;
+            Il2Native.IL.Probe.A("merge round", _p0);
             if (merged == 0) break;
+            long _p1 = Il2Native.IL.Probe.T0();
             ResolveForwards(m, null);
+            Il2Native.IL.Probe.A("merge resolve", _p1);
         }
         return total;
     }
