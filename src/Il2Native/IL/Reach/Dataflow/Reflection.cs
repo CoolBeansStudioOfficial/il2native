@@ -282,31 +282,40 @@ public sealed class ReflectionSource : IDependencySource, IImportFacet
     }
 
     /// <summary>The types by name, a stable sort: equal names keep the set's order, as OrderBy keeps them. A type's name is made once
-    /// (_names; ToString of a type is a function of the type), the sort's keys in the thread's array (cleared after).</summary>
+    /// (_names; ToString of a type is a function of the type). The sort moves the positions (ints) and compares the names they
+    /// index: a sort of (name, position, type) tuples wrote two references a move, and the flows of the large Type sets (f449's
+    /// Dictionary<Type, Type>.AddRange, EnumerableRewriter) sorted them at every processing, the engine's longest items at its
+    /// end. The same order: names, then positions.</summary>
     List<TypeDesc> ByName(ICollection<TypeDesc> types)
     {
         int n = types.Count;
         if (n == 0) return [];
         if (n == 1) { foreach (var t in types) return [t]; }
-        var keyed = t_keyed is { } kk && kk.Length >= n ? kk : new (string Name, int Pos, TypeDesc T)[Math.Max(n, 64)];
-        t_keyed = null;
+        var s = t_byName ??= new ByNameScratch();
+        if (s.Pos.Length < n) { s.Pos = new int[Math.Max(n, 64)]; s.Names = new string[s.Pos.Length]; s.Types = new TypeDesc[s.Pos.Length]; }
         int i = 0;
-        foreach (var t in types) { keyed[i] = (_names.GetOrAdd(t, s_typeName), i, t); i++; }
-        Array.Sort(keyed, 0, i, s_byName);
+        foreach (var t in types) { s.Names[i] = _names.GetOrAdd(t, s_typeName); s.Types[i] = t; s.Pos[i] = i; i++; }
+        Array.Sort(s.Pos, 0, i, s);
         var l = new List<TypeDesc>(i);
-        for (int k = 0; k < i; k++) l.Add(keyed[k].T);
-        Array.Clear(keyed, 0, i);
-        t_keyed = keyed;
+        for (int k = 0; k < i; k++) l.Add(s.Types[s.Pos[k]]);
+        Array.Clear(s.Names, 0, i); Array.Clear(s.Types, 0, i);
         return l;
     }
+
+    /// <summary>The thread's arrays of ByName, and its order of positions: by name, then by position.</summary>
+    sealed class ByNameScratch : IComparer<int>
+    {
+        public int[] Pos = [];
+        public string[] Names = [];
+        public TypeDesc[] Types = [];
+        public int Compare(int a, int b) => string.CompareOrdinal(Names[a], Names[b]) is var c && c != 0 ? c : a.CompareTo(b);
+    }
+    [ThreadStatic] static ByNameScratch? t_byName;
     readonly ConcurrentDictionary<TypeDesc, string> _names = new();
     /// <summary>An annotated place's reason, "annotated " and its owner, made once per owner.</summary>
     readonly ConcurrentDictionary<object, string> _annotated = new();
     static readonly Func<object, string> s_annotated = static o => "annotated " + o;
     static readonly Func<TypeDesc, string> s_typeName = static t => t.ToString()!;
-    [ThreadStatic] static (string Name, int Pos, TypeDesc T)[]? t_keyed;
-    static readonly IComparer<(string Name, int Pos, TypeDesc T)> s_byName = Comparer<(string Name, int Pos, TypeDesc T)>.Create(
-        static (a, b) => string.CompareOrdinal(a.Name, b.Name) is var c && c != 0 ? c : a.Pos.CompareTo(b.Pos));
 
     /// <summary>The trace's text of a make's arguments.</summary>
     string ArgsText(FlowExpr[] args, IFactView f)
