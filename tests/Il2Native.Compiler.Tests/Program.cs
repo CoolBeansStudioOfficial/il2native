@@ -37,8 +37,13 @@ node.ArgumentList.Add("""
 using var process = Process.Start(node)!;
 process.StandardInput.BaseStream.Write(bytes);
 process.StandardInput.Close();
-var output = process.StandardOutput.ReadToEnd();
-process.WaitForExit();
+var read = process.StandardOutput.ReadToEndAsync();
+if (!process.WaitForExit(5000))
+{
+    process.Kill();
+    throw new TimeoutException("WASM fixture did not terminate");
+}
+var output = read.GetAwaiter().GetResult();
 if (process.ExitCode != 0 || !int.TryParse(output, out int result) || result != Fixture.Main())
     throw new Exception($"Expected {Fixture.Main()}, received {output}");
 Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identical bytes across nine compilations.");

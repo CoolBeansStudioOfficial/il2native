@@ -4,13 +4,18 @@ namespace Il2Native.Compiler;
 
 // Local to a compilation of one module. Definition IDs are stable across discovery orders.
 internal readonly record struct Definition(int Row);
-internal enum Op { Argument, Constant, Call, Add, Subtract, Multiply }
+internal enum Op { Parameter, Constant, Call, Add, Subtract, Multiply,
+    Equal, NotEqual, Less, LessUnsigned, Greater, GreaterUnsigned, AtLeast, AtLeastUnsigned, AtMost, AtMostUnsigned }
 
 // A row defines one i32 SSA value. Operands name earlier rows in the same template.
 internal readonly record struct Operation(Op Kind, int Offset, int Left = -1, int Right = -1,
     int Constant = 0, Definition Callee = default);
+// Successors receive the same outgoing frame, ordered by argument, local, then stack bottom to top.
+// A negative Taken denotes return. A negative Other denotes an unconditional transfer.
+internal readonly record struct Block(int Offset, int First, int Parameters, int End,
+    int Value, int Taken, int Other, int Frame);
 internal sealed record Template(Definition Id, int Arity, ImmutableArray<Operation> Operations,
-    ImmutableArray<int> CallOperands, int Result);
+    ImmutableArray<int> Operands, ImmutableArray<Block> Blocks);
 internal sealed record FrozenProgram(Definition Entry, ImmutableArray<Template> Bodies);
 
 internal static class Scan

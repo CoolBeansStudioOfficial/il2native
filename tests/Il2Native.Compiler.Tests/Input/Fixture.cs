@@ -13,7 +13,21 @@ public static class Fixture
         return Difference(saved, changed) + value * initial;
     }
 
-    public static int Main() => Mix(First(), Shared(), 64, int.MinValue, Second())
+    static int Rotate(int a, int b, int n)
+    {
+        if (n < 0) return -1;
+        while (n > 0)
+        {
+            (a, b) = (b, a);
+            n--;
+        }
+        return Difference(a, b);
+    }
+
+    static int Choose(int a, int b) => Difference(a, (uint)a < (uint)b ? First() : Second());
+
+    public static int Main() => Rotate(27, 4, 3) + Rotate(27, 4, 0) * 2 + Rotate(1, 2, -3)
+        + Choose(-1, 1) + Choose(2, 4) + Mix(First(), Shared(), 64, int.MinValue, Second())
         + Difference(int.MaxValue, -1) + Reassign(Shared());
 
     // The importer must never visit an unreachable body.
