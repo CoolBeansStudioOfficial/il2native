@@ -48,8 +48,8 @@ internal static class Import
         foreach (var export in NamedExports.Read(modules.Root, primary.GetMetadataReader()))
         {
             var signature = GetSignature(export.Method);
-            if (signature.Parameters.Any(p => p is not (Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64)) ||
-                signature.Result is not (Scalar.Void or Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64))
+            if (signature.Parameters.Any(p => p is not (Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64 or Scalar.F32 or Scalar.F64)) ||
+                signature.Result is not (Scalar.Void or Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64 or Scalar.F32 or Scalar.F64))
                 throw new NotSupportedException($"Unsupported export ABI for '{export.Name}'");
             roots.Add(export);
         }
@@ -61,6 +61,7 @@ internal static class Import
             2 => Scalar.Boolean, 3 => Scalar.Char, 4 => Scalar.I8, 5 => Scalar.U8,
             6 => Scalar.I16, 7 => Scalar.U16,
             8 => Scalar.I32, 9 => Scalar.U32, 10 => Scalar.I64, 11 => Scalar.U64,
+            12 => Scalar.F32, 13 => Scalar.F64,
             var code => throw new NotSupportedException($"Unsupported signature element 0x{code:X2}")
         };
 
@@ -184,6 +185,7 @@ internal static class Import
             // storage boundaries and preserve the extension required on the next load.
             int Narrow(int value, Scalar type, int offset)
             {
+                if (ops[value].Type.IsFloat()) throw new NotSupportedException("Float to integer conversion");
                 Op kind = type switch
                 {
                     Scalar.I8 => Op.SignedByte, Scalar.U8 or Scalar.Boolean => Op.UnsignedByte,
@@ -283,7 +285,11 @@ internal static class Import
                     if (code is >= 0x2b and <= 0x37)
                     {
                         int condition = -1;
-                        if (code is 0x2c or 0x2d) condition = Pop();
+                        if (code is 0x2c or 0x2d)
+                        {
+                            condition = Pop();
+                            if (ops[condition].Type.IsFloat()) throw new BadImageFormatException("Floating branch condition");
+                        }
                         if (code >= 0x2e) condition = Compare(BranchComparison(code));
                         int taken = Target(operand);
                         int other = code == 0x2b ? -1 : Target(next);
@@ -327,6 +333,23 @@ internal static class Import
                         case 0x21:
                             op = new(Op.Constant, offset, Constant: instruction.Wide, Type: Scalar.I64);
                             break;
+                        case 0x22 or 0x23:
+                            op = new(Op.Constant, offset, Constant: code == 0x22 ? operand : instruction.Wide,
+                                Type: code == 0x22 ? Scalar.F32 : Scalar.F64);
+                            break;
+                        case 0x6b or 0x6c or 0x76:
+                            int input = Pop();
+                            var precision = code == 0x6b ? Scalar.F32 : Scalar.F64;
+                            if (code == 0x76 && ops[input].Type.IsFloat())
+                                throw new BadImageFormatException("Expected integer for conv.r.un");
+                            if (ops[input].Type == precision)
+                            {
+                                Push(input);
+                                continue;
+                            }
+                            op = new(code == 0x76 ? Op.FloatConvertUnsigned : Op.FloatConvert, offset, input,
+                                Type: precision);
+                            break;
                         case 0x67 or 0x68 or 0xd1 or 0xd2:
                             Push(Narrow(Pop(), code switch
                             {
@@ -335,6 +358,7 @@ internal static class Import
                             continue;
                         case 0x69 or 0x6d or 0x6a or 0x6e:
                             int source = Pop();
+                            if (ops[source].Type.IsFloat()) throw new NotSupportedException("Float to integer conversion");
                             var targetType = code is 0x69 or 0x6d ? Scalar.I32 : Scalar.I64;
                             if (ops[source].Type == targetType)
                             {
@@ -377,12 +401,14 @@ internal static class Import
                                 0x62 => Op.ShiftLeft, 0x63 => Op.ShiftRight, _ => Op.ShiftRightUnsigned
                             }, offset, shifted, shift, Type: ops[shifted].Type);
                             break;
-                        case 0x58 or 0x59 or 0x5a or 0x5f or 0x60 or 0x61:
+                        case 0x58 or 0x59 or 0x5a or 0x5b or 0x5f or 0x60 or 0x61:
                             int right = Pop(), left = Expect(ops[right].Type);
+                            if (code == 0x5b && !ops[left].Type.IsFloat())
+                                throw new NotSupportedException("Integer division requires exceptional control flow");
                             op = new(code switch
                             {
                                 0x58 => Op.Add, 0x59 => Op.Subtract, 0x5a => Op.Multiply,
-                                0x5f => Op.And, 0x60 => Op.Or, _ => Op.Xor
+                                0x5b => Op.FloatDivide, 0x5f => Op.And, 0x60 => Op.Or, _ => Op.Xor
                             }, offset, left, right, Type: ops[left].Type);
                             break;
                         default:
@@ -415,7 +441,7 @@ internal static class Import
             int offset = reader.Offset;
             int code = reader.ReadByte();
             if (code == 0xfe) code = 0xfe00 | reader.ReadByte();
-            if (code == 0x21)
+            if (code is 0x21 or 0x23)
             {
                 long bits = reader.ReadInt64();
                 result.Add(offset, new(code, 0, reader.Offset, Wide: bits));
@@ -447,9 +473,9 @@ internal static class Import
                 0x0e or 0x10 or 0x11 or 0x13 => reader.ReadByte(),
                 0xfe09 or 0xfe0b or 0xfe0c or 0xfe0e => reader.ReadUInt16(),
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
-                0x20 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
-                0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x5a
-                    or >= 0x5f and <= 0x6a or 0x6d or 0x6e or 0xd1 or 0xd2 or >= 0xfe01 and <= 0xfe05 => 0,
+                0x20 or 0x22 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
+                0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x5b
+                    or >= 0x5f and <= 0x6e or 0x76 or 0xd1 or 0xd2 or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
             };
             if (code is >= 0x2b and <= 0x44)

@@ -108,9 +108,9 @@ using (var modules = new AssemblySet(root, [bridge, leaf]))
     var program = Import.Read(modules);
     var solution = Solution.Solve(program);
     var plan = EmissionPlan.Create(solution);
-    if (!solution.InitialValues.Values.Order().SequenceEqual(new long[] { long.MinValue + 123, -321, 41 }))
+    if (!solution.InitialValues.Values.Order().SequenceEqual(new long[] { long.MinValue + 123, -321, 41, BitConverter.SingleToInt32Bits(1.25f) }))
         throw new Exception("Unexpected static initial values");
-    if (program.Bodies.Count(b => b.IsInitializer) != 4 || plan.Jobs.Count(j => j.Body.IsInitializer) != 3)
+    if (program.Bodies.Count(b => b.IsInitializer) != 5 || plan.Jobs.Count(j => j.Body.IsInitializer) != 3)
         throw new Exception("Expected only the constant initializer to be eliminated");
 }
 Parallel.For(0, 8, i =>
@@ -147,16 +147,43 @@ var steps = new[] { 0, 1, -1, 32768, 65535, int.MinValue, int.MaxValue, 17, 0 }
     .Select(delta => new { delta, expected = Multi.Step(delta).ToString() }).ToArray();
 var initialization = new[] { 0, 5, 1, 2, 1, 2, 0, 3, 3, 0, 5 }
     .Select(stage => new { stage, expected = Multi.Init(stage).ToString() }).ToArray();
+static string Bits64(double x) => (double.IsNaN(x) ? 0x7ff8000000000000L : BitConverter.DoubleToInt64Bits(x)).ToString("x16");
+static string Bits32(float x) => (float.IsNaN(x) ? 0x7fc00000 : BitConverter.SingleToInt32Bits(x)).ToString("x8");
+double[] samples = [0.0, -0.0, 1, -1, 1.125, Math.PI, double.Epsilon, float.Epsilon,
+    double.MaxValue, float.MaxValue, double.NegativeInfinity, double.PositiveInfinity, double.NaN];
+var floats = (from x in samples from y in samples select new
+{
+    x = Bits64(x), y = Bits64(y), single = Bits32(Multi.Single((float)x, (float)y)),
+    ratio = Bits64(Multi.Ratio(x, y)), order = Multi.Order(x, y)
+}).ToArray();
+var conversions = from x in new[] { long.MinValue, -1, 0, 123456789, long.MaxValue }
+                  from y in samples
+                  select new { x = x.ToString(), y = Bits64(y), expected = Bits64(Multi.ConvertWidths(x, y)) };
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
-    const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions } =
+        JSON.parse(require('fs').readFileSync(0, 'utf8'));
     const load = data => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(data, 'base64'))).exports;
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['evaluate', 'init', 'reset', 'step']);
+    assert.deepEqual(Object.keys(multi), ['convert', 'evaluate', 'init', 'order', 'ratio', 'reset', 'single', 'step']);
+    const value = hex => Buffer.from(hex, 'hex').readDoubleBE();
+    const bits = Buffer.alloc(8);
+    for (const test of floats) {
+        const x = value(test.x), y = value(test.y);
+        bits.writeFloatBE(multi.single(x,y));
+        assert.equal(bits.toString('hex',0,4), test.single);
+        bits.writeDoubleBE(multi.ratio(x,y));
+        assert.equal(bits.toString('hex'), test.ratio);
+        assert.equal(multi.order(x,y), test.order);
+    }
+    for (const test of conversions) {
+        bits.writeDoubleBE(multi.convert(BigInt(test.x), value(test.y)));
+        assert.equal(bits.toString('hex'), test.expected);
+    }
     const other = load(multiBytes);
     for (const {stage, expected} of initialization)
         assert.equal(multi.init(stage), BigInt(expected), 'initialization step ' + stage);
@@ -188,7 +215,7 @@ node.ArgumentList.Add("""
     """);
 using var process = Process.Start(node)!;
 System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream,
-    new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization });
+    new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))
@@ -202,3 +229,4 @@ if (process.ExitCode != 0 || !int.TryParse(output, out int result) || result != 
 Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identical bytes across nine compilations.");
 Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on executable and library.");
 Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
+Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count()} floating-point comparisons.");

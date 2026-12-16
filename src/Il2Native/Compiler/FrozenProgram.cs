@@ -73,7 +73,8 @@ internal sealed class FrozenProgram
             {
                 var op = body.Operations[i];
                 offset = op.Offset;
-                if (op.Type is not (Scalar.I32 or Scalar.I64) && !(op.Kind is Op.Call or Op.StoreStatic && op.Type == Scalar.Void))
+                if (op.Type is not (Scalar.I32 or Scalar.I64 or Scalar.F32 or Scalar.F64) &&
+                    !(op.Kind is Op.Call or Op.StoreStatic && op.Type == Scalar.Void))
                     throw Invalid("Invalid evaluation stack type");
                 if ((op.Kind == Op.Parameter) != (i < block.First + block.Parameters))
                     throw Invalid("Block parameters must precede instructions");
@@ -116,12 +117,16 @@ internal sealed class FrozenProgram
                 {
                     Op.Wrap when left == Scalar.I64 => Scalar.I32,
                     Op.Extend or Op.ExtendUnsigned when left == Scalar.I32 => Scalar.I64,
-                    Op.Negate or Op.Complement => left,
-                    Op.SignedByte or Op.UnsignedByte or Op.SignedShort or Op.UnsignedShort => Scalar.I32,
+                    Op.FloatConvert when op.Type.IsFloat() && op.Type != left => op.Type,
+                    Op.FloatConvertUnsigned when op.Type.IsFloat() && !left.IsFloat() => op.Type,
+                    Op.FloatDivide when left.IsFloat() && Read(op.Right, i) == left => left,
+                    Op.Negate => left,
+                    Op.Complement when !left.IsFloat() => left,
+                    Op.SignedByte or Op.UnsignedByte or Op.SignedShort or Op.UnsignedShort when !left.IsFloat() => Scalar.I32,
                     Op.ShiftLeft or Op.ShiftRight or Op.ShiftRightUnsigned
-                        when Read(op.Right, i) == Scalar.I32 => left,
-                    Op.Add or Op.Subtract or Op.Multiply or Op.And or Op.Or or Op.Xor
-                        when Read(op.Right, i) == left => left,
+                        when !left.IsFloat() && Read(op.Right, i) == Scalar.I32 => left,
+                    Op.Add or Op.Subtract or Op.Multiply when Read(op.Right, i) == left => left,
+                    Op.And or Op.Or or Op.Xor when !left.IsFloat() && Read(op.Right, i) == left => left,
                     Op.Equal or Op.NotEqual or Op.Less or Op.LessUnsigned or Op.Greater or Op.GreaterUnsigned
                         or Op.AtLeast or Op.AtLeastUnsigned or Op.AtMost or Op.AtMostUnsigned
                         when Read(op.Right, i) == left => Scalar.I32,

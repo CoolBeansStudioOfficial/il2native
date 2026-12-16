@@ -3,6 +3,35 @@ using Samples;
 
 public static class Multi
 {
+    private static float scale = 1.25f;
+    private static double stored;
+
+    [UnmanagedCallersOnly(EntryPoint = "single")]
+    public static float ExportSingle(float x, float y) => Single(x, y);
+
+    public static float Single(float x, float y) => -(x / y) * scale;
+
+    [UnmanagedCallersOnly(EntryPoint = "ratio")]
+    public static double ExportRatio(double x, double y) => Ratio(x, y);
+
+    public static double Ratio(double x, double y)
+    {
+        stored = x / y;
+        return stored;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "convert")]
+    public static double ExportConvert(long x, double y) => ConvertWidths(x, y);
+
+    public static double ConvertWidths(long x, double y) => (double)(float)y + (double)(ulong)x - x * 0.25;
+
+    [UnmanagedCallersOnly(EntryPoint = "order")]
+    public static int ExportOrder(double x, double y) => Order(x, y);
+
+    public static int Order(double x, double y) =>
+        (x < y ? 1 : 0) | (x <= y ? 2 : 0) | (x > y ? 4 : 0) |
+        (x >= y ? 8 : 0) | (x == y ? 16 : 0) | (x != y ? 32 : 0);
+
     [UnmanagedCallersOnly(EntryPoint = "init")]
     public static long ExportInit(int stage) => Init(stage);
 

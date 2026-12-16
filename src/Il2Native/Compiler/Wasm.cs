@@ -8,7 +8,8 @@ internal static class Wasm
         var module = new Bytes { 0, 97, 115, 109, 1, 0, 0, 0 };
         static byte Encoding(Scalar type) => type.StackType() switch
         {
-            Scalar.I32 => 0x7f, Scalar.I64 => 0x7e, _ => throw new InvalidOperationException()
+            Scalar.I32 => 0x7f, Scalar.I64 => 0x7e, Scalar.F32 => 0x7d, Scalar.F64 => 0x7c,
+            _ => throw new InvalidOperationException()
         };
         var signatures = new Dictionary<string, int>(StringComparer.Ordinal);
         var signatureIds = new List<int>();
@@ -44,8 +45,7 @@ internal static class Wasm
             globals.Add(field.Id, globals.Count);
             storage.Add(Encoding(field.Type));
             storage.Add(1);
-            storage.Add(field.Type.StackType() == Scalar.I64 ? (byte)0x42 : (byte)0x41);
-            storage.Number(initialValue, signed: true);
+            storage.Constant(field.Type.StackType(), initialValue);
             storage.Add(0x0b);
         }
         for (int i = 0; i < initializerCount; i++)
@@ -67,24 +67,30 @@ internal static class Wasm
             int arity = body.Signature.Parameters.Length;
             int fixedCount = body.Blocks[0].Parameters;
             var local = new int[body.Operations.Length];
-            int narrow = 0, wide = 0;
+            Scalar[] kinds = [Scalar.I32, Scalar.I64, Scalar.F32, Scalar.F64];
+            int Bucket(Scalar type) => 0x7f - Encoding(type);
+            var counts = new int[kinds.Length];
+            var peak = new int[kinds.Length];
             foreach (var block in body.Blocks)
             {
-                int n = 0, w = 0;
+                Array.Clear(counts);
                 for (int i = block.First; i < block.End; i++)
                 {
                     if (i - block.First < fixedCount) local[i] = i - block.First;
-                    else if (!demanded[i]) continue;
-                    else if (body.Operations[i].Type == Scalar.I64) local[i] = ~w++;
-                    else if (body.Operations[i].Type == Scalar.I32) local[i] = fixedCount + n++;
+                    else if (demanded[i] && body.Operations[i].Type != Scalar.Void)
+                        local[i] = counts[Bucket(body.Operations[i].Type)]++;
                 }
-                narrow = Math.Max(narrow, n);
-                wide = Math.Max(wide, w);
+                for (int k = 0; k < kinds.Length; k++) peak[k] = Math.Max(peak[k], counts[k]);
             }
-            int pc = fixedCount + narrow;
-            if (dispatch) narrow++;
-            for (int i = 0; i < local.Length; i++)
-                if (local[i] < 0) local[i] = fixedCount + narrow + ~local[i];
+            int pc = fixedCount + peak[0];
+            if (dispatch) peak[0]++;
+            var bases = new int[kinds.Length];
+            bases[0] = fixedCount;
+            for (int k = 1; k < kinds.Length; k++) bases[k] = bases[k - 1] + peak[k - 1];
+            foreach (var block in body.Blocks)
+                for (int i = block.First + fixedCount; i < block.End; i++)
+                    if (demanded[i] && body.Operations[i].Type != Scalar.Void)
+                        local[i] += bases[Bucket(body.Operations[i].Type)];
             var groups = new List<(byte Type, int Count)>();
             void Declare(Scalar type, int count)
             {
@@ -95,8 +101,7 @@ internal static class Wasm
                 else groups.Add((encoding, count));
             }
             for (int i = arity; i < fixedCount; i++) Declare(body.Operations[i].Type, 1);
-            Declare(Scalar.I32, narrow);
-            Declare(Scalar.I64, wide);
+            for (int k = 0; k < kinds.Length; k++) Declare(kinds[k], peak[k]);
             bytes.Number(groups.Count);
             foreach (var group in groups)
             {
@@ -133,6 +138,18 @@ internal static class Wasm
                     bytes.Add(0x20);
                     bytes.Number(Local(value));
                 }
+                void Observable(int value)
+                {
+                    Load(value);
+                    var type = body.Operations[value].Type;
+                    if (!type.IsFloat()) return;
+                    // select(x, canonicalNaN, x == x) preserves both zero signs.
+                    bytes.Constant(type, type == Scalar.F32 ? 0x7fc00000 : 0x7ff8000000000000L);
+                    Load(value);
+                    Load(value);
+                    bytes.Add(type == Scalar.F32 ? (byte)0x5b : (byte)0x61);
+                    bytes.Add(0x1b);
+                }
                 if (dispatch) bytes.Add(0x0b);
                 for (int i = block.First + block.Parameters; i < block.End; i++)
                 {
@@ -141,8 +158,22 @@ internal static class Wasm
                     switch (op.Kind)
                     {
                         case Op.Constant:
-                            bytes.Add(op.Type == Scalar.I64 ? (byte)0x42 : (byte)0x41);
-                            bytes.Number(op.Constant, signed: true);
+                            bytes.Constant(op.Type, op.Constant);
+                            break;
+                        case Op.FloatConvert or Op.FloatConvertUnsigned:
+                            Load(op.Left);
+                            int conversion = body.Operations[op.Left].Type switch
+                            {
+                                Scalar.F32 => 0xbb, Scalar.F64 => 0xb6,
+                                Scalar.I32 => op.Type == Scalar.F32 ? 0xb2 : 0xb7,
+                                Scalar.I64 => op.Type == Scalar.F32 ? 0xb4 : 0xb9,
+                                _ => throw new InvalidOperationException()
+                            };
+                            bytes.Add((byte)(conversion + (op.Kind == Op.FloatConvertUnsigned ? 1 : 0)));
+                            break;
+                        case Op.Negate when op.Type.IsFloat():
+                            Load(op.Left);
+                            bytes.Add(op.Type == Scalar.F32 ? (byte)0x8c : (byte)0x9a);
                             break;
                         case Op.SignedByte or Op.UnsignedByte or Op.SignedShort or Op.UnsignedShort:
                             Load(op.Left);
@@ -176,7 +207,7 @@ internal static class Wasm
                             bytes.Number(globals[op.Field.Id]);
                             break;
                         case Op.StoreStatic:
-                            Load(op.Left);
+                            Observable(op.Left);
                             bytes.Add(0x24);
                             bytes.Number(globals[op.Field.Id]);
                             break;
@@ -188,6 +219,11 @@ internal static class Wasm
                         default:
                             Load(op.Left);
                             Load(op.Right);
+                            if (body.Operations[op.Left].Type.IsFloat())
+                            {
+                                bytes.FloatBinary(op.Kind, body.Operations[op.Left].Type);
+                                break;
+                            }
                             // IL shift counts are i32 even when the shifted operand is i64.
                             if (op.Type == Scalar.I64 && op.Kind is Op.ShiftLeft or Op.ShiftRight or Op.ShiftRightUnsigned)
                                 bytes.Add(0xad);
@@ -230,7 +266,7 @@ internal static class Wasm
                 }
                 if (block.Taken < 0)
                 {
-                    if (block.Value >= 0) Load(block.Value);
+                    if (block.Value >= 0) Observable(block.Value);
                     bytes.Add(0x0f);
                     continue;
                 }
@@ -292,6 +328,39 @@ internal static class Wasm
 
     private sealed class Bytes : List<byte>
     {
+        internal void Constant(Scalar type, long bits)
+        {
+            if (!type.IsFloat())
+            {
+                Add(type == Scalar.I64 ? (byte)0x42 : (byte)0x41);
+                Number(bits, signed: true);
+                return;
+            }
+            bool single = type == Scalar.F32;
+            Add(single ? (byte)0x43 : (byte)0x44);
+            if (single && float.IsNaN(BitConverter.Int32BitsToSingle((int)bits))) bits = 0x7fc00000;
+            if (!single && double.IsNaN(BitConverter.Int64BitsToDouble(bits))) bits = 0x7ff8000000000000L;
+            for (int i = 0; i < (single ? 4 : 8); i++) Add((byte)(bits >> (8 * i)));
+        }
+
+        internal void FloatBinary(Op kind, Scalar type)
+        {
+            // For floats the IL .un predicates include unordered pairs. Invert the
+            // complementary ordered comparison rather than swapping the operands.
+            int code = kind switch
+            {
+                Op.Equal => 0x5b, Op.NotEqual => 0x5c,
+                Op.Less or Op.AtLeastUnsigned => 0x5d, Op.Greater or Op.AtMostUnsigned => 0x5e,
+                Op.AtMost or Op.GreaterUnsigned => 0x5f, Op.AtLeast or Op.LessUnsigned => 0x60,
+                Op.Add => 0x92, Op.Subtract => 0x93, Op.Multiply => 0x94, Op.FloatDivide => 0x95,
+                _ => throw new InvalidOperationException()
+            };
+            if (type == Scalar.F64) code += code < 0x92 ? 6 : 14;
+            Add((byte)code);
+            if (kind is Op.AtLeastUnsigned or Op.AtMostUnsigned or Op.GreaterUnsigned or Op.LessUnsigned)
+                Add(0x45);
+        }
+
         internal void Section(byte id, Bytes data)
         {
             Add(id);

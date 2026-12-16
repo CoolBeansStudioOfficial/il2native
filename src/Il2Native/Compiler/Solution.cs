@@ -104,6 +104,7 @@ internal sealed class Solution
 
     // Ordinary scalar reads in the absence of initializers have no observable side effects.
     internal static bool Pure(Op op) => op is Op.LoadStatic or Op.Parameter or Op.Constant or Op.Wrap or Op.Extend
+        or Op.FloatDivide or Op.FloatConvert or Op.FloatConvertUnsigned
         or Op.ExtendUnsigned or Op.Add or Op.Subtract or Op.Multiply or Op.And or Op.Or or Op.Xor
         or Op.ShiftLeft or Op.ShiftRight or Op.ShiftRightUnsigned or Op.Negate or Op.Complement
         or Op.SignedByte or Op.UnsignedByte or Op.SignedShort or Op.UnsignedShort or Op.Equal
