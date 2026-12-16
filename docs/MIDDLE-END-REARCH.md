@@ -1125,6 +1125,35 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    - Left: the expected cut (30 s to 22 s of CPU) did not come: the specialisation and the verifier were about 1.5 s of
      30 s at one worker. The large items are the engine (about 7 s), lowering's plan (about 5.5 s of lowering's 8 s CPU at
      16 workers) and the low passes (about 6 s).
+   Built (ME-S2, no-test period; partly: point 1 of the stage and parts of 2 and 4). No module byte changed: hello 18,040, f179
+   626,352, f449 4,266,942 bytes, each identical to the base's (cebddbc4) at every step.
+   - The low body is flat. LowBuilder writes an FBody (Core/Ir/Flat.cs) directly: nodes, blocks and regions are rows, lists are
+     segments of one int pool, and handles (FNode, FBlock, FRegion) are a body and a row index. The low fields (position, inline
+     scope, count cause and probes, LOp) are in the node row; a region carries its tag and CatchRef. Every low pass, the inliner,
+     LowVerifier, the low text form and LowStructure read and edit it. The low Node form is deleted (Node.L/Pos/Scope/Cause/
+     Probes, Region.Tag/CatchRef, Body.Function, Body.DomMemo). A low body has its own small arrays, not a thread's arena: about
+     46,000 bodies live from lowering to the back end. Invariants: a row is never reused, so a handle is one node for the body's
+     life (a trial's rows stay, in no list: a trial key that names a construct's end by identity stays distinct, as the Node
+     form's new objects were; truncating them changed rt.destroy's switch classes, f179 -25,894 bytes, and was taken out); every
+     list and block edit checks the handle's body; a null compare of a handle is a compile error (CS0472, CS8073).
+   - Dominators are cached on the body's shape version (FBody.LowDominance); every edit of a region, a block's region, a region
+     list or the root bumps it. The whole-graph compare (DomMemo) is gone.
+   - Per-node tables by row: Graph.UseCounts, and LowStructure's locals, users, use counts, stack marks, skips, slots (with the
+     slotted nodes kept in insertion order, which fixes the order locals are made), pre-pushes and code positions. A branch's
+     operands are copied into one list per function. FList is an ICollection (a List of it is one copy). CloneBody's body is made
+     at the source's size.
+   - Timed (AOT, homelab, base cebddbc4). f449 at 1/2/4/8/16 workers, wall (medians of 3): 17,829 -> 17,163, 11,570 -> 11,310,
+     7,972 -> 7,684, 6,554 -> 6,309, 6,298 -> 5,656 ms; CPU 30,125 -> 25,625, 31,297 -> 27,484, 32,703 -> 28,531, 34,578 ->
+     31,062, 43,844 -> 36,266 ms. A/B at 16 (medians of 10): wall 6,173 -> 5,834 ms, CPU 43,234 -> 38,188 ms, allocated 8,844 ->
+     9,437 MB, GC pause 960 -> 732 ms. f179 866 -> 851 ms (allocated 1,146 -> 1,230 MB), hello 166 -> 166 ms. One worker, per
+     phase (one run each, wall/CPU): low passes 3,788/6,422 -> 3,425/4,625 ms; back end 1,591/2,797 -> 1,361/1,797 ms (translate
+     883 -> 651 ms); lower 3,606/6,641 -> 3,614/5,062 ms.
+   - Allocation rose by about 600 MB on f449: a handle is 16 bytes where a reference was 8 (every dictionary and list of nodes
+     doubles), a body's rows and pool grow by doubling and keep the old segments, and a trial's rows stay. CPU fell anyway: fewer
+     objects to trace, so less GC CPU and pause.
+   - Not built: the passes fused (still about 55 walks per function; no walk count or dominator-build count was measured), loops,
+     liveness and may-throw kept valid across passes, one canonical key for merge and share, the back end reading the flat body
+     without its Wasm Instr copy (Peephole and Locals still run twice), and per-node dictionaries in about 25 pass files.
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
