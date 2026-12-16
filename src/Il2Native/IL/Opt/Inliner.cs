@@ -95,11 +95,108 @@ public static class Inliner
     {
         var m = MeasuresOf(g);
         if (m != null && m.CleanSize >= 0) return (m.CleanSize, m.CleanLocals);
-        var cb = Cleaned(g);
-        var r = (Size(cb), Locals(cb));
+        var r = CleanedMeasure(g);
         if (m != null) (m.CleanSize, m.CleanLocals) = r;
         return r;
     }
+
+    /// <summary>Size and Locals of Cleaned(g), read off g's body with no copy of it (ME-S2b): what Graph.ForwardStores would take out (a
+    /// variable's read after its store in the block, its uses then the value stored, through chains as ReplaceUses follows them), what
+    /// Graph.RemoveDead would then take out (a pure node of the code no one uses, a store of a variable no read is left of, until none is
+    /// left: the same set in any order), and the variables Graph.CompactVars would keep (the parameters' and those a node left names).
+    /// IL2NATIVE_VALIDATE compares the kept measures with the copy's (CheckMeasures).</summary>
+    static (int Size, int Locals) CleanedMeasure(LowFunction g)
+    {
+        var b = g.Body!;
+        int nn = b.NodeCount, nv = b.VarCount, np = g.Sig.Params.Length;
+        var fwd = Scratch(ref t_cmFwd, nn); var count = Scratch(ref t_cmCount, nn); var state = Scratch(ref t_cmState, nn);
+        var last = Scratch(ref t_cmLast, nv); var turn = Scratch(ref t_cmTurn, nv); var loads = Scratch(ref t_cmLoads, nv);
+        Dictionary<long, int>? far = null;
+        try
+        {
+            // ForwardStores: fwd[row] = the row it stands for + 1; state 1: a read taken out
+            bool any = false;
+            int stamp = 0;
+            foreach (var bk in b.Blocks)
+            {
+                stamp++; far?.Clear();
+                foreach (var x in bk.Code)
+                {
+                    if (x.Op == Opc.VarSt)
+                    {
+                        if ((ulong)x.I < (ulong)nv) { last[x.I] = x.A.Ixs[0]; turn[x.I] = stamp; }
+                        else (far ??= [])[x.I] = x.A.Ixs[0];
+                    }
+                    else if (x.Op == Opc.VarLd)
+                    {
+                        int to = (ulong)x.I < (ulong)nv ? turn[x.I] == stamp ? last[x.I] : -1 : far != null && far.TryGetValue(x.I, out int fv) ? fv : -1;
+                        if (to >= 0) { fwd[x.Ix] = to + 1; state[x.Ix] = 1; any = true; }
+                    }
+                }
+            }
+            if (!any) return (Size(b), b.Vars.Count - np);
+            int Res(int r) { for (int guard = 0; r >= 0 && fwd[r] != 0 && guard < 1 << 20; guard++) r = fwd[r] - 1; return r; }
+            // RemoveDead: the uses of what is left (phis and code), its variables' loads; state 2: in the code, 3: gone
+            foreach (var bk in b.Blocks)
+            {
+                foreach (var x in bk.Phis) { foreach (int a in x.A.Ixs) { int r = Res(a); if (r >= 0) count[r]++; } if (x.Op == Opc.VarLd && (ulong)x.I < (ulong)nv) loads[x.I]++; }
+                foreach (var x in bk.Code)
+                {
+                    if (state[x.Ix] == 1) continue;
+                    state[x.Ix] = 2;
+                    foreach (int a in x.A.Ixs) { int r = Res(a); if (r >= 0) count[r]++; }
+                    if (x.Op == Opc.VarLd && (ulong)x.I < (ulong)nv) loads[x.I]++;
+                }
+            }
+            bool Dead(FNode x) => !x.IsTerminator && (Graph.IsPure(x) && x.Op != Opc.Phi && count[x.Ix] == 0 || x.Op == Opc.VarSt && (ulong)x.I < (ulong)nv && loads[x.I] == 0);
+            var work = new Stack<FNode>();
+            foreach (var bk in b.Blocks) foreach (var x in bk.Code) if (state[x.Ix] == 2 && Dead(x)) { state[x.Ix] = 3; work.Push(x); }
+            while (work.Count > 0)
+            {
+                var x = work.Pop();
+                foreach (int a in x.A.Ixs)
+                {
+                    int r = Res(a);
+                    if (r >= 0 && --count[r] == 0 && state[r] == 2 && Dead(b.Node(r))) { state[r] = 3; work.Push(b.Node(r)); }
+                }
+                if (x.Op == Opc.VarLd && (ulong)x.I < (ulong)nv && --loads[x.I] == 0)
+                    foreach (var bk in b.Blocks)
+                        foreach (var y in bk.Code)
+                            if (y.Op == Opc.VarSt && y.I == x.I && state[y.Ix] == 2 && !y.IsTerminator) { state[y.Ix] = 3; work.Push(y); }
+            }
+            // Size over the code left (Size's rule, the parameter's store read through the forwarding); the variables named by what is left
+            int size = 0;
+            var used = new bool[nv];
+            for (int i = 0; i < np && i < nv; i++) used[i] = true;
+            foreach (var bk in b.Blocks)
+            {
+                foreach (var x in bk.Phis) if (x.Op is Opc.VarLd or Opc.VarSt) used[x.I] = true;
+                foreach (var x in bk.Code)
+                {
+                    if (state[x.Ix] != 2) continue;
+                    if (x.Op is Opc.VarLd or Opc.VarSt) used[x.I] = true;
+                    size += x.Op switch
+                    {
+                        Opc.Br => 0,
+                        Opc.VarSt when b.Node(Res(x.A.Ixs[0])) is { Op: Opc.Arg } a0 && a0.I == x.I => 0,
+                        Opc.BrIf => 2,
+                        Opc.Switch => 1 + bk.Succs.Count,
+                        _ => 1,
+                    };
+                }
+            }
+            int kept = 0;
+            foreach (bool u in used) if (u) kept++;
+            return (size, kept - np);
+        }
+        finally
+        {
+            Array.Clear(fwd, 0, nn); Array.Clear(count, 0, nn); Array.Clear(state, 0, nn);
+            Array.Clear(turn, 0, nv); Array.Clear(loads, 0, nv);
+        }
+    }
+    [ThreadStatic] static int[]? t_cmFwd, t_cmCount, t_cmState, t_cmLast, t_cmTurn, t_cmLoads;
+    static int[] Scratch(ref int[]? a, int n) => a is { } x && x.Length >= n ? x : a = new int[Math.Max(n, 256)];
 
     static bool Leaf(FBody body) => !body.Nodes().Any(x => x.Op is Opc.Call or Opc.CallI);
 
