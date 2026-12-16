@@ -30,22 +30,13 @@ internal static class Wasm
             functions.Number(Array.BinarySearch(arities, body.Arity));
             var bytes = new Bytes { 1 };
             bool dispatch = body.Blocks.Length > 1 || body.Blocks[0].Taken >= 0;
-            int pc = body.Arity + body.Operations.Length;
-            bytes.Number(body.Operations.Length + (dispatch ? 1 : 0));
+            var demanded = BlockDemand.Parameters(body);
+            // Only one block executes at a time. Every block can use the same frame and scratch
+            // locals provided that edge assignments are simultaneous.
+            int frameSize = body.Blocks.Max(block => block.Parameters);
+            int pc = frameSize + body.Blocks.Max(block => block.End - block.First - block.Parameters);
+            bytes.Number(pc - body.Arity + (dispatch ? 1 : 0));
             bytes.Add(0x7f);
-            void Load(int value)
-            {
-                bytes.Add(0x20);
-                bytes.Number(body.Arity + value);
-            }
-            // Parameters of block zero start as the arguments followed by zero-initialized locals.
-            for (int i = 0; i < body.Arity; i++)
-            {
-                bytes.Add(0x20);
-                bytes.Number(i);
-                bytes.Add(0x21);
-                bytes.Number(body.Arity + i);
-            }
             if (dispatch)
             {
                 bytes.AddRange([0x03, 0x40]); // loop
@@ -60,6 +51,16 @@ internal static class Wasm
             for (int b = 0; b < body.Blocks.Length; b++)
             {
                 var block = body.Blocks[b];
+                int Local(int value)
+                {
+                    int index = value - block.First;
+                    return index < block.Parameters ? index : frameSize + index - block.Parameters;
+                }
+                void Load(int value)
+                {
+                    bytes.Add(0x20);
+                    bytes.Number(Local(value));
+                }
                 if (dispatch) bytes.Add(0x0b);
                 for (int i = block.First + block.Parameters; i < block.End; i++)
                 {
@@ -89,17 +90,20 @@ internal static class Wasm
                             break;
                     }
                     bytes.Add(0x21);
-                    bytes.Number(body.Arity + i);
+                    bytes.Number(Local(i));
                 }
                 void Jump(int target)
                 {
                     var dest = body.Blocks[target];
                     // Load every source before writing any destination, including on a self-edge.
-                    foreach (int value in body.Operands.AsSpan(block.Frame, dest.Parameters)) Load(value);
+                    bool Copy(int slot) => demanded[dest.First + slot] && Local(body.Operands[block.Frame + slot]) != slot;
+                    for (int j = 0; j < dest.Parameters; j++)
+                        if (Copy(j)) Load(body.Operands[block.Frame + j]);
                     for (int j = dest.Parameters - 1; j >= 0; j--)
                     {
+                        if (!Copy(j)) continue;
                         bytes.Add(0x21);
-                        bytes.Number(body.Arity + dest.First + j);
+                        bytes.Number(j);
                     }
                     bytes.Add(0x41);
                     bytes.Number(target, signed: true);
