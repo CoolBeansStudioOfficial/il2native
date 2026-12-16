@@ -167,17 +167,60 @@ var boundaries = from exponent in new[] { 7, 8, 15, 16, 31, 32, 63, 64 }
 var truncations = (from x in samples.Concat(boundaries)
                    from mode in Enumerable.Range(0, 12)
                    select new { x = Bits64(x), mode, expected = Multi.Truncate(x, mode).ToString() }).ToArray();
+var integerMethod = typeof(Multi).GetMethod(nameof(Multi.Integer))!;
+var integerRow = integerMethod.MetadataToken & 0xffffff;
+var integerIL = integerMethod.GetMethodBody()!.GetILAsByteArray();
+var divisions = new List<object>();
+foreach (long x in new long[] { long.MinValue, int.MinValue, -17, 0, 17, long.MaxValue })
+foreach (long y in new long[] { -1, 0, 3, 1L << 32, long.MinValue })
+for (int mode = 0; mode < 8; mode++)
+{
+    long quotient = 0;
+    ArithmeticException? fault = null;
+    try { quotient = Multi.Integer(x, y, mode); }
+    catch (ArithmeticException ex) { fault = ex; }
+    divisions.Add(new { x = x.ToString(), y = y.ToString(), mode, expected = quotient.ToString(),
+        type = fault?.GetType().FullName });
+}
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
-    const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations } =
+    const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations,
+            divisions, integerRow, integerIL } =
         JSON.parse(require('fs').readFileSync(0, 'utf8'));
-    const load = data => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(data, 'base64'))).exports;
+    const reports = [];
+    const load = data => {
+        const mod = new WebAssembly.Module(Buffer.from(data, 'base64'));
+        const sections = WebAssembly.Module.customSections(mod, 'il2native.exceptions');
+        if (data !== multiBytes) assert.deepEqual(WebAssembly.Module.imports(mod), []);
+        const sites = sections.length ? JSON.parse(Buffer.from(sections[0]).toString()) : [];
+        return new WebAssembly.Instance(mod, {il2native: {report_exception(id) { reports.push(sites[id]); }}}).exports;
+    };
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['convert', 'evaluate', 'init', 'order', 'ratio', 'reset', 'single', 'step', 'truncate']);
+    assert.deepEqual(Object.keys(multi), ['attempt', 'convert', 'evaluate', 'init', 'integer', 'order', 'progress', 'ratio', 'reset', 'single', 'step', 'truncate']);
+    const il = Buffer.from(integerIL, 'base64');
+    for (const {x, y, mode, expected, type} of divisions) {
+        assert.equal(multi.integer(BigInt(x), BigInt(y), mode), BigInt(expected));
+        assert.equal(reports.length, type ? 1 : 0);
+        if (type) {
+            const site = reports.pop();
+            assert.equal(site.Type, type);
+            assert.equal(site.Message, type === 'System.DivideByZeroException'
+                ? 'Attempted to divide by zero.' : 'Arithmetic operation resulted in an overflow.');
+            assert.equal(site.Method, integerRow);
+            assert.equal(il[site.Offset], [0x5b, 0x5d, 0x5c, 0x5e][mode % 4]);
+        }
+    }
+    multi.attempt(0);
+    assert.equal(multi.progress(), 1);
+    assert.equal(reports.length, 1);
+    assert.equal(reports.pop().Type, 'System.DivideByZeroException');
+    multi.attempt(2);
+    assert.equal(multi.progress(), 2);
+    assert.equal(reports.length, 0);
     const value = hex => Buffer.from(hex, 'hex').readDoubleBE();
     const bits = Buffer.alloc(8);
     for (const {x, mode, expected} of truncations)
@@ -225,7 +268,8 @@ node.ArgumentList.Add("""
     """);
 using var process = Process.Start(node)!;
 System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream,
-    new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations });
+    new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations,
+        divisions, integerRow, integerIL });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))
@@ -239,4 +283,5 @@ if (process.ExitCode != 0 || !int.TryParse(output, out int result) || result != 
 Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identical bytes across nine compilations.");
 Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on executable and library.");
 Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
+Console.WriteLine($"PASS: {divisions.Count} division and remainder cases, including exception sites and recovery.");
 Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count() + truncations.Length} floating-point comparisons.");

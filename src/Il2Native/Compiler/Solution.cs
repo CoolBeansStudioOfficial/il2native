@@ -8,16 +8,18 @@ internal sealed class Solution
 {
     internal FrozenProgram Program { get; }
     internal ImmutableArray<bool> CanDiscardCall { get; }
+    internal ImmutableArray<bool> MayThrow { get; }
 
     internal ImmutableArray<ImmutableArray<FieldId>> StaticWrites { get; }
 
     internal ImmutableDictionary<FieldId, long> InitialValues { get; }
 
-    private Solution(FrozenProgram program, bool[] discardable, ImmutableArray<FieldId>[] writes,
+    private Solution(FrozenProgram program, bool[] discardable, bool[] mayThrow, ImmutableArray<FieldId>[] writes,
         Dictionary<FieldId, long> initialValues)
     {
         Program = program;
         CanDiscardCall = [.. discardable];
+        MayThrow = [.. mayThrow];
         StaticWrites = [.. writes];
         InitialValues = initialValues.ToImmutableDictionary();
     }
@@ -26,6 +28,7 @@ internal sealed class Solution
     {
         int count = program.Bodies.Length;
         var proven = new bool[count];
+        var mayThrow = new bool[count];
         var writes = new ImmutableArray<FieldId>[count];
         var active = new bool[count];
         var initialValues = new Dictionary<FieldId, long>();
@@ -42,6 +45,7 @@ internal sealed class Solution
                 continue;
             }
             bool safe = component.Length == 1 && Acyclic(program.Bodies[first]);
+            bool exceptional = false;
             foreach (int id in component) active[id] = true;
             foreach (int id in component)
             foreach (var op in program.Bodies[id].Operations)
@@ -53,6 +57,12 @@ internal sealed class Solution
                     if (writes[callee].IsDefault) throw new InvalidOperationException("Unsolved callee");
                     fields.UnionWith(writes[callee]);
                     safe &= proven[callee];
+                    exceptional |= mayThrow[callee];
+                }
+                else if (op.Kind is Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned)
+                {
+                    exceptional = true;
+                    safe = false;
                 }
                 else if (op.Kind == Op.StoreStatic)
                 {
@@ -67,10 +77,11 @@ internal sealed class Solution
             {
                 writes[id] = summary;
                 proven[id] = safe;
+                mayThrow[id] = exceptional;
                 active[id] = false;
             }
         }
-        return new(program, proven, writes, initialValues);
+        return new(program, proven, mayThrow, writes, initialValues);
     }
 
     // Commit only after proving the entire body has no calls, reads, exceptional

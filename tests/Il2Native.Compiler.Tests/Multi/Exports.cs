@@ -3,6 +3,30 @@ using Samples;
 
 public static class Multi
 {
+    [UnmanagedCallersOnly(EntryPoint = "integer")]
+    public static long ExportInteger(long x, long y, int mode) => Integer(x, y, mode);
+
+    public static long Integer(long x, long y, int mode) => mode switch
+    {
+        0 => (int)x / (int)y, 1 => (int)x % (int)y,
+        2 => (uint)x / (uint)y, 3 => (uint)x % (uint)y,
+        4 => x / y, 5 => x % y,
+        6 => (long)((ulong)x / (ulong)y), _ => (long)((ulong)x % (ulong)y)
+    };
+
+    private static int progress;
+
+    [UnmanagedCallersOnly(EntryPoint = "attempt")]
+    public static void Attempt(int y)
+    {
+        progress = 1;
+        Integer(17, y, 0);
+        progress = 2;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "progress")]
+    public static int Progress() => progress;
+
     [UnmanagedCallersOnly(EntryPoint = "truncate")]
     public static long ExportTruncate(double input, int mode) => Truncate(input, mode);
 

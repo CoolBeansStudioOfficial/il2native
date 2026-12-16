@@ -5,6 +5,9 @@ internal static class Wasm
     internal static byte[] Emit(EmissionPlan plan)
     {
         var indices = new Dictionary<Definition, int>();
+        var sites = new List<FaultSite>();
+        int imports = plan.Jobs.Any(job => job.MayThrow) ? 1 : 0;
+        var wrapped = new Dictionary<Definition, int>();
         var module = new Bytes { 0, 97, 115, 109, 1, 0, 0, 0 };
         static byte Encoding(Scalar type) => type.StackType() switch
         {
@@ -32,10 +35,23 @@ internal static class Wasm
             if (signatures.TryAdd(key, signatures.Count)) records.AddRange(record);
             signatureIds.Add(signatures[key]);
         }
+        foreach (var export in plan.Exports)
+            if (plan.Jobs[indices[export.Method]].MayThrow)
+                wrapped.TryAdd(export.Method, imports + indices.Count + wrapped.Count);
         var types = new Bytes();
-        types.Number(signatures.Count);
+        types.Number(signatures.Count + imports);
         types.AddRange(records);
+        if (imports != 0) types.AddRange([0x60, 1, 0x7f, 0]); // tag and report_exception(i32 site)
         module.Section(1, types);
+        if (imports != 0)
+        {
+            var host = new Bytes { 1 };
+            host.Name("il2native");
+            host.Name("report_exception");
+            host.Add(0);
+            host.Number(signatures.Count);
+            module.Section(2, host);
+        }
         var globals = new Dictionary<FieldId, int>();
         var storage = new Bytes();
         int initializerCount = plan.Jobs.Count(job => job.Body.IsInitializer);
@@ -52,9 +68,9 @@ internal static class Wasm
             storage.AddRange([0x7f, 1, 0x41, 0, 0x0b]);
         int nextGuard = plan.Statics.Length;
         var functions = new Bytes();
-        functions.Number(indices.Count);
+        functions.Number(indices.Count + wrapped.Count);
         var code = new Bytes();
-        code.Number(indices.Count);
+        code.Number(indices.Count + wrapped.Count);
         foreach (var job in plan.Jobs)
         {
             var body = job.Body;
@@ -110,6 +126,8 @@ internal static class Wasm
             }
             if (body.IsInitializer)
             {
+                if (job.MayThrow)
+                    throw new NotSupportedException("Throwing initializer requires cached TypeInitializationException");
                 // Single-threaded, nonthrowing subset. Recursive access observes the
                 // partially initialized values instead of invoking the body again.
                 int guard = nextGuard++;
@@ -218,7 +236,10 @@ internal static class Wasm
                         case Op.Call:
                             foreach (int operand in body.Operands.AsSpan(op.Left, op.Right)) Load(operand);
                             bytes.Add(0x10);
-                            bytes.Number(indices[op.Callee]);
+                            bytes.Number(imports + indices[op.Callee]);
+                            break;
+                        case Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned:
+                            bytes.IntegerDivision(op, Local(op.Left), Local(op.Right), body.Id, sites);
                             break;
                         default:
                             Load(op.Left);
@@ -313,25 +334,107 @@ internal static class Wasm
             bytes.Add(0x0b);
             code.Payload(bytes);
         }
+        foreach (var wrapper in wrapped.OrderBy(entry => entry.Value))
+        {
+            int method = indices[wrapper.Key];
+            var signature = plan.Jobs[method].Body.Signature;
+            functions.Number(signatureIds[method]);
+            // A matching catch branches to the outer block with the site ID. A
+            // normal return bypasses the host entirely, including for void exports.
+            var bytes = new Bytes { 0, 0x02, 0x7f, 0x1f, 0x40, 1, 0, 0, 0 };
+            for (int i = 0; i < signature.Parameters.Length; i++)
+            {
+                bytes.Add(0x20);
+                bytes.Number(i);
+            }
+            bytes.Add(0x10);
+            bytes.Number(imports + method);
+            bytes.AddRange([0x0f, 0x0b, 0x00, 0x0b, 0x10, 0]);
+            if (signature.Result != Scalar.Void) bytes.Constant(signature.Result.StackType(), 0);
+            bytes.Add(0x0b);
+            code.Payload(bytes);
+        }
         module.Section(3, functions);
+        if (imports != 0)
+        {
+            var tags = new Bytes { 1, 0 };
+            tags.Number(signatures.Count);
+            module.Section(13, tags);
+        }
         if (globals.Count + initializerCount > 0) module.Section(6, storage);
         var exports = new Bytes();
         exports.Number(plan.Exports.Length);
         foreach (var export in plan.Exports)
         {
-            var name = System.Text.Encoding.UTF8.GetBytes(export.Name);
-            exports.Number(name.Length);
-            exports.AddRange(name);
+            exports.Name(export.Name);
             exports.Add(0);
-            exports.Number(indices[export.Method]);
+            exports.Number(wrapped.GetValueOrDefault(export.Method, imports + indices[export.Method]));
         }
         module.Section(7, exports);
         module.Section(10, code);
+        if (sites.Count > 0)
+        {
+            var table = new Bytes();
+            table.Name("il2native.exceptions");
+            table.AddRange(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(sites));
+            module.Section(0, table);
+        }
         return module.ToArray();
     }
 
+    private readonly record struct FaultSite(string Type, string Message, int Module, int Method, int Offset);
+
     private sealed class Bytes : List<byte>
     {
+        internal void Name(string name)
+        {
+            var encoded = System.Text.Encoding.UTF8.GetBytes(name);
+            Number(encoded.Length);
+            AddRange(encoded);
+        }
+
+        internal void IntegerDivision(Operation op, int left, int right, Definition method, List<FaultSite> sites)
+        {
+            bool wide = op.Type == Scalar.I64;
+            void Get(int local)
+            {
+                Add(0x20);
+                Number(local);
+            }
+            void ThrowIf(string type, string message)
+            {
+                AddRange([0x04, 0x40]);
+                Constant(Scalar.I32, sites.Count);
+                sites.Add(new(type, message, method.Module, method.Row, op.Offset));
+                AddRange([0x08, 0, 0x0b]);
+            }
+            Get(right);
+            Add(wide ? (byte)0x50 : (byte)0x45);
+            ThrowIf("System.DivideByZeroException", "Attempted to divide by zero.");
+            if (op.Kind is Op.Divide or Op.Remainder)
+            {
+                // WASM rem_s would silently return zero on this pair, while the CLR throws.
+                byte equal = wide ? (byte)0x51 : (byte)0x46;
+                Get(left);
+                Constant(op.Type, wide ? long.MinValue : int.MinValue);
+                Add(equal);
+                Get(right);
+                Constant(op.Type, -1);
+                Add(equal);
+                Add(0x71);
+                ThrowIf("System.OverflowException", "Arithmetic operation resulted in an overflow.");
+            }
+            Get(left);
+            Get(right);
+            int opcode = op.Kind switch
+            {
+                Op.Divide => 0x6d, Op.DivideUnsigned => 0x6e,
+                Op.Remainder => 0x6f, Op.RemainderUnsigned => 0x70,
+                _ => throw new InvalidOperationException()
+            };
+            Add((byte)(opcode + (wide ? 0x12 : 0)));
+        }
+
         // Keep trapping truncation inside the proven-safe branch. The upper bounds
         // are exclusive powers of two, exactly representable even at i64 precision.
         internal void Truncate(int source, Scalar input, Scalar output, Op kind)

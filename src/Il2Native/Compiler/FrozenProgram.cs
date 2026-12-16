@@ -128,6 +128,8 @@ internal sealed class FrozenProgram
                     Op.ShiftLeft or Op.ShiftRight or Op.ShiftRightUnsigned
                         when !left.IsFloat() && Read(op.Right, i) == Scalar.I32 => left,
                     Op.Add or Op.Subtract or Op.Multiply when Read(op.Right, i) == left => left,
+                    Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned
+                        when !left.IsFloat() && Read(op.Right, i) == left => left,
                     Op.And or Op.Or or Op.Xor when !left.IsFloat() && Read(op.Right, i) == left => left,
                     Op.Equal or Op.NotEqual or Op.Less or Op.LessUnsigned or Op.Greater or Op.GreaterUnsigned
                         or Op.AtLeast or Op.AtLeastUnsigned or Op.AtMost or Op.AtMostUnsigned

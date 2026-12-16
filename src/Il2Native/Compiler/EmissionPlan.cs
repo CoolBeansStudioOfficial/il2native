@@ -5,7 +5,7 @@ namespace Il2Native.Compiler;
 internal readonly record struct DemandReason(string? Export, Definition Caller, int CallOffset);
 internal readonly record struct StaticSlot(StaticField Field, long InitialValue);
 internal sealed record BodyJob(Template Body, ImmutableArray<bool> Live, DemandReason Reason,
-    ImmutableArray<int> Replacements)
+    ImmutableArray<int> Replacements, bool MayThrow)
 {
     internal int Source(int value) => Replacements.IsEmpty ? value : Replacements[value];
 }
@@ -32,7 +32,7 @@ internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArr
             var body = program.Bodies[item.Id];
             var replacements = ForwardStaticLoads(body, solution);
             var live = BlockDemand.Compute(body, solution, replacements);
-            jobs[item.Id] = new(body, live, item.Reason, replacements);
+            jobs[item.Id] = new(body, live, item.Reason, replacements, solution.MayThrow[item.Id]);
             for (int i = 0; i < body.Operations.Length; i++)
             {
                 var op = body.Operations[i];
