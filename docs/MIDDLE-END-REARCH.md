@@ -1125,6 +1125,28 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    - Left: the expected cut (30 s to 22 s of CPU) did not come: the specialisation and the verifier were about 1.5 s of
      30 s at one worker. The large items are the engine (about 7 s), lowering's plan (about 5.5 s of lowering's 8 s CPU at
      16 workers) and the low passes (about 6 s).
+
+   Built (ME-S4, before S2; no-test period). No module byte changed: hello 18,040, f179 626,352, f449 4,266,942, each
+   identical to cebddbc4's (file compare).
+   - One build per job. Inline.StepBeforePlan reports whether it refused (a candidate past the unplanned body's cap). Not refused,
+     the body is final as to inlining and PlanMethod runs SlotPromotion, Moves.Prepare and RedundantLoads.BeforePlan before the
+     one Plan.Build. RedundantLoads reads the keeper takes InsertTakes will put after calls (Plan.TakeSites; their effects by
+     ProgramBorrows.DirectCallEffects); the plan's other nodes kill nothing in that pass. Fallback to the old order when a take
+     depends on the entry chosen (NeedsTakeAnyEntry) or when the step on the planned body found nothing. The refused path cleans
+     up between its step and Canon.Run. f449 builds: job 11,416, after-step 6,575, canon 208, replan-promote 130 -> 0,
+     replan-loads 1,189 -> 26, prototypes 11,750.
+   - One flow per plan: BlockFlow (Ir/LiveSets.cs), made after SplitEdges and shared by both liveness solves, Planner.Reaches
+     (bit sets) and Borrows' handler question; Solve's scratch sets per thread; Kinds' five passes found in one walk; the
+     planner's node-by-id table an array. Walks of a body's block list per build 44 -> 34 (prototypes 32 -> 25). Planning
+     allocates 1,132 -> 961 MB in jobs, 296 -> 287 MB in prototypes (probe, JIT, one worker).
+   - Not built: one liveness solve per plan (the planner's solve is over Keep, which reads the borrow decisions made from the
+     first solve; 2 per job build remain, 1 per prototype); prototypes spliced with their plan (the caller's liveness, borrows
+     and owner flow are whole-body questions; no exact incremental form); Verify per Canon step was already checked-only.
+   - Timed (AOT, homelab, base cebddbc4). f449 wall at 1/2/4/8/16 (medians of 3): 17,844 -> 18,045, 11,605 -> 11,494,
+     8,059 -> 7,952, 6,486 -> 6,451, 6,246 -> 6,185 ms; CPU 30,281 -> 30,422, 31,562 -> 31,016, 31,922 -> 32,656,
+     36,078 -> 35,547, 43,203 -> 43,047 ms; plan phase CPU 2,119 -> 1,929, 2,412 -> 2,234, 2,723 -> 2,560, 3,509 -> 3,411,
+     5,788 -> 5,115 ms. A/B at 16 (medians of 10): wall 6,173 -> 6,286, CPU 44,484 -> 42,828, allocated 8,844 -> 8,645 MB,
+     GC pause 970 -> 994 ms. f179 878 -> 895 ms, hello 167 -> 169 ms.
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points

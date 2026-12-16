@@ -24,11 +24,11 @@ What changed from the fifth revision:
 | Program | NativeAOT total | Ours, 16 workers | 8 | 4 | 2 | 1 |
 |---|---|---|---|---|---|---|
 | `hello` | 0.63 s | 0.17 s | | | | |
-| `f179` | 1.09 s | 0.88 s | | | | |
-| `f449` | 1.57 s | 6.2 s | 6.4 s | 7.9 s | 11.6 s | 18.3 s |
+| `f179` | 1.09 s | 0.90 s | | | | |
+| `f449` | 1.57 s | 6.2 s | 6.5 s | 8.0 s | 11.5 s | 18.0 s |
 | Roslyn (`tools/selfhost-il/Csc`) | 21.5 s | not measured | | | | |
 
-Ours: the NativeAOT-published `il2native.exe`, homelab (8 cores, 16 threads), medians, at 371ac7ce (after S1).
+Ours: the NativeAOT-published `il2native.exe`, homelab (8 cores, 16 threads), medians, at 8bbf1fb7 (after S1 and S4).
 
 - `hello` and `f179` are met at 16 workers. `f449` is 4 times short; it has about 18,000 bodies and is the program
   the stages are measured on.
@@ -53,7 +53,7 @@ budget, and pay for it with what WebAssembly does not need (register allocation,
 |---|---|---|
 | Engine scan | about 7 s | whole method solves repeated to a fixed point: 69,650 solves for 33,000 methods; reflection nodes reprocessed 25 to 34 times |
 | Specialise, type sets, groups | about 2.5 s | (S1: specialise reuses the engine's solve and imports again only 1,664 of 19,665 methods, about 0.2 s) receivers and constructed types computed three times; ownership flows rebuilt per analysis |
-| Lowering jobs | about 7 s | 31,268 memory plans for 17,991 jobs at about 44 walks each; prototypes planned, stripped, planned again |
+| Lowering jobs | about 7 s | (S4: 29,975 memory plans for 17,991 jobs at about 34 walks each, 26 replans left; plan phase 2.1 -> 1.9 s) two liveness solves per plan; prototypes planned, stripped, planned again |
 | Late generation | about 2 s | mostly serial; a second fixed point of requests |
 | Low passes | about 6.5 s | about 55 walks per function over an object graph; passes run two and three times |
 | Back end | about 3.5 s | the module copied into a second model; optimiser run twice (S1: verifier and validator only when checking) |
@@ -151,7 +151,7 @@ Expected: about 22 s to about 16 s.
 
 Expected: about 16 s to about 11 s. M3 sets how rich the summaries must be.
 
-### S4. The memory plan: once per body
+### S4. The memory plan: once per body (built, before S2)
 
 - Ownership flows are built once per body and shared by the owners analysis, the groups and the plan.
 - One plan per job: no re-plan after each inline step, slot promotion or load elimination; the plan is updated
@@ -160,6 +160,13 @@ Expected: about 16 s to about 11 s. M3 sets how rich the summaries must be.
 - The owners' solve runs by call-graph level on the pool.
 
 Expected: about 11 s to about 9 s.
+
+Built (ME-S4, taken before S2; MIDDLE-END-REARCH, Built (ME-S4)). No module byte changed. f449 at one worker: plan phase CPU
+2,119 -> 1,929 ms (1/2/4/8/16 workers: 2,119/2,412/2,723/3,509/5,788 -> 1,929/2,234/2,560/3,411/5,115 ms); whole compile wall and
+CPU within noise at 1 to 8 workers; allocated about 200 MB less. Plan builds 31,268 -> 29,975 (replans 1,319 -> 26), walks per build
+44 -> 34. Built: one build per job for every job but 26 (promotion and load elimination before the plan); one flow per plan; kinds in
+one walk. Not built: one liveness solve per plan (the planner's solve reads borrow decisions made from the first); prototypes keeping
+their plan (the caller's analyses are whole-body); the owners' solve by levels and flows shared with the owners analysis (not tried).
 
 ### S5. A target-neutral low IR; the back ends below it
 
