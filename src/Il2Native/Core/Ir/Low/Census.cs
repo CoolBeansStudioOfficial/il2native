@@ -73,7 +73,6 @@ public sealed class LowCensus
 
     LowCensus(FBody body)
     {
-        WalkCount.Extra("[census]");
         _lops = new ulong[s_lopWords];
         var calls = t_calls ??= [];
         calls.Clear();

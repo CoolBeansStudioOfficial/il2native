@@ -567,7 +567,6 @@ public static class Graph
 
     static List<Loop> LoopsOf(FBody body)
     {
-        WalkCount.Extra("[loops]");
         var idom = Dominators(body);
         var byHeader = new Dictionary<FBlock, Loop>();
         foreach (var b in body.Blocks)

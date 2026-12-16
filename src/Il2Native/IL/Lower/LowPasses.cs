@@ -65,8 +65,6 @@ static class LowPasses
         }
         // (the functions no root reaches are not optimised: the back end drops them, LowModule.MarkDead)
         // (the bodies' scans made in the walk that marks the dead: the steps below read them while the bodies are unchanged)
-        WalkCount.On = WalkCount.Enabled;
-        WalkCount.Step = "mark dead";
         Graph.TouchAll(m);
         int dead = m.MarkDead(keepScans: true);
         var live = Live(m);
@@ -77,15 +75,11 @@ static class LowPasses
         // ending its entry block, are then where they look)
         // (a try whose handler only throws again, a cleanup lowering left with nothing to clean, goes before the inliner
         // looks: a body with a handler is not inlined, and GenericEqualityComparer<int>.Equals is `x == y` but for it.)
-        WalkCount.Step = "simplify, empty cleanups";
         Group(m, live, f => { bool any = Graph.Simplify(f.Body!); if (f.Body!.Regions.Count > 1) any |= CountPairs.EmptyCleanups(f.Body!); return any; });
-        WalkCount.Step = "forwards, pure forwarders";
         Forwards.ResolveForwards(m);
         Forwards.ForwardPureForwarders(m);
         // (identical bodies first: a merged function's call sites count as its callers)
-        WalkCount.Step = "merge";
         int merged = Forwards.MergeIdenticalBodies(m);
-        WalkCount.Step = "forwards";
         Forwards.ResolveForwards(m);
         // (IL2NATIVE_TIMES: what lowering the functions merged here took, of all lowering: the most a merge of identical bodies before
         // lowering could save of it, ME-S1)
@@ -106,15 +100,10 @@ static class LowPasses
             Console.Error.WriteLine($"      low passes: identical bodies at the start: {merged} merged; {n} functions forwarded into {classes.Count} classes; of them {jobs} lowered from IL (into {jobClasses.Count} classes), their lowering {ms(of):F0} ms of {ms(all):F0} ms ({lowered} functions lowered)");
         }
         live = Live(m);
-        int walkFns = live.Count;
         Step($"forwarders, merge ({merged})");
-        WalkCount.Step = "may throw";
-        var mt0 = Graph.MayThrow(m);
-        WalkCount.Step = "inline";
-        Graph.Touch(Inliner.Run(m, mt0));
+        Graph.Touch(Inliner.Run(m, Graph.MayThrow(m)));
         Step("inline");
         // (the releases that name their object's class: the count's test and the class's destruction, LeafReleases.cs)
-        WalkCount.Step = "leaf releases";
         Graph.Touch(LeafReleases.Run(m));
         Step("leaf releases");
         // Once more: a getter is a load and a return once its variable traffic is gone (the later rounds measure it so),
@@ -122,9 +111,7 @@ static class LowPasses
         // went into a function may itself call one small enough now, a getter that forwards to a helper whose body
         // folded to a constant once what it called went in (Unsafe.SizeOf<T>, merged with another function that
         // returns the same constant), and a branch on it then folds (ConstLocals); the helper may throw no more.
-        WalkCount.Step = "may throw";
         var mayThrow = Graph.MayThrow(m);
-        WalkCount.Step = "inline again";
         var again = Inliner.Run(m, mayThrow, tiny: true, fastPaths: true);
         Graph.Touch(again);
         for (int round = 0, n = again.Count; round < 2 && n > 0; round++)
@@ -133,13 +120,10 @@ static class LowPasses
             var list = new List<LowFunction>(again.Count);
             foreach (var f in again) if (f.Body != null) list.Add(f);
             var did = new bool[list.Count];
-            WalkCount.Step = "inline again: const locals, folds, tidy";
             Work.Each(list.Count, i => { var b = list[i].Body!; if (Graph.ConstLocals(b)) { Graph.FoldConstBranches(b); Inliner.Tidy(b); did[i] = true; } });
-            WalkCount.Step = "may throw";
             bool folded = false;
             for (int i = 0; i < list.Count; i++) if (did[i]) { Graph.Touch(list[i]); folded = true; }
             if (folded) mayThrow = Graph.MayThrow(m);
-            WalkCount.Step = "inline again";
             var more = Inliner.Run(m, mayThrow, tiny: true);
             Graph.Touch(more);
             n = more.Count;
@@ -147,9 +131,7 @@ static class LowPasses
         }
         Step("inline again");
         // (the counts' common case written out in loops: RcFastPaths.cs)
-        WalkCount.Step = "count fast paths";
         if (m.CountFastPaths) Graph.Touch(RcFastPaths.Run(m, m.UsesThreads));
-        WalkCount.Step = "merge again";
         Step("count fast paths");
         int mergedAgain = Forwards.MergeIdenticalBodies(m);
         Forwards.ResolveForwards(m);
@@ -158,14 +140,8 @@ static class LowPasses
         // (bodies that differ only in constants and in which of such bodies they call: one, the constants its last
         // parameters, ShareConstants.cs. First the groups of one frame name; then, over what is left, those whose names
         // differ: their members stay frames, which would keep a group of one name from going to its shared body directly)
-        WalkCount.Step = "may throw";
-        var mt1 = Graph.MayThrow(m);
-        WalkCount.Step = "share constants";
-        int shared = ShareConstants.Run(m, mt1, false);
-        WalkCount.Step = "may throw";
-        var mt2 = Graph.MayThrow(m);
-        WalkCount.Step = "share constants (lend)";
-        int lent = ShareConstants.Run(m, mt2, true);
+        int shared = ShareConstants.Run(m, Graph.MayThrow(m), false);
+        int lent = ShareConstants.Run(m, Graph.MayThrow(m), true);
         if (ShareConstants.StatsOn) Console.Error.WriteLine($"share: {shared} functions now call a shared body, then {lent} lend");
         if (ShareConstants.WhyOn) ShareConstants.Why(m);
         live = Live(m);
@@ -174,7 +150,6 @@ static class LowPasses
         // (the branches on what the passes above made constants: Rt.SingleThreaded, a size once T is known, a field
         // promoted to a variable; the code only the other side ran goes before the checks look at what is left)
         Checks(m, live, Step);
-        if (WalkCount.On) { WalkCount.On = false; WalkCount.Report(walkFns); }
     }
 
     /// <summary>The checks the code has already made, taken out (in the order the back end ran them on its instructions
@@ -191,37 +166,32 @@ static class LowPasses
         Group(m, live, f =>
         {
             // (init and null checks read the body's scan: a pass that changed the body lets it go at once, T)
-            bool copies = false;
-            bool any = T(f, WalkCount.In("checks: const branches", () => ConstBranches.Run(f.Body!, out copies)));
-            bool i1 = T(f, WalkCount.In("checks: init checks", () => InitChecks.Run(f)));
-            bool n1 = T(f, WalkCount.In("checks: null checks", () => NullChecks.Run(f)));
-            bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : T(f, WalkCount.In("checks: init checks again", () => InitChecks.Run(f)));
+            bool any = T(f, ConstBranches.Run(f.Body!, out bool copies));
+            bool i1 = T(f, InitChecks.Run(f));
+            bool n1 = T(f, NullChecks.Run(f));
+            bool i2 = !i1 && !n1 ? Unchanged(m, f, "init checks again", () => InitChecks.Run(f)) : T(f, InitChecks.Run(f));
             // (small blocks starts from a memory copy or fill: const branches saw whether the body had one, and none of the passes between
             // makes one)
-            bool sb = copies ? T(f, WalkCount.In("checks: small blocks", () => SmallBlocks.Run(f.Body!))) : Unchanged(m, f, "small blocks", () => SmallBlocks.Run(f.Body!));
-            bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : T(f, WalkCount.In("checks: null checks again", () => NullChecks.Run(f)));
+            bool sb = copies ? T(f, SmallBlocks.Run(f.Body!)) : Unchanged(m, f, "small blocks", () => SmallBlocks.Run(f.Body!));
+            bool n2 = !n1 && !i2 && !sb ? Unchanged(m, f, "null checks again", () => NullChecks.Run(f)) : T(f, NullChecks.Run(f));
             return any | i1 | n1 | i2 | sb | n2;
         });
         step("const branches, init checks, null checks, init checks again, small blocks, null checks again");
         // the checks left, written out where they run often
-        WalkCount.Step = "null checks expanded";
         NullChecks.ExpandAll(m);
         step("null checks expanded");
         // the stores of floats .NET's NaN (SPEC 8), then a load repeated across stores to other bytes of the same object
         // (after the NaN tests are in: the float a store stored is what a load there reads back)
-        WalkCount.Step = "float stores";
         FloatStores.Run(m);
-        WalkCount.Step = "same base loads";
         step("float stores");
         Group(m, live, f => SameBaseLoads.Run(f, floats: true));
         step("same base loads");
         // the calls that never come back end their blocks (on the final bodies: what inlining and the checks left)
-        WalkCount.Step = "no return";
         NoReturn.Run(m);
         step("no return");
         // the counts of immortal objects and of null, and the constants the passes since made, computed; a conditional
         // step without a branch
-        Group(m, live, f => WalkCount.In("count constants", () => CountConstants.Run(f.Body!)) | WalkCount.In("if convert", () => IfConvert.Run(f.Body!)));
+        Group(m, live, f => CountConstants.Run(f.Body!) | IfConvert.Run(f.Body!));
         step("count constants, if convert");
     }
 
@@ -271,12 +241,8 @@ static class LowPasses
     /// into a function in the first round may now go into its callers, and their struct values stay in variables in turn).</summary>
     static List<LowFunction> MemoryAndLoops(LowModule m, List<LowFunction> live, Action<string> step)
     {
-        WalkCount.Step = "may throw";
-        var mt3 = Graph.MayThrow(m);
-        WalkCount.Step = "frame slots";
-        var promoted = new List<LowFunction>(FrameSlots.Run(m, mt3));
+        var promoted = new List<LowFunction>(FrameSlots.Run(m, Graph.MayThrow(m)));
         Graph.Touch(promoted);
-        WalkCount.Step = "frame slots: const locals, folds, tidy";
         // (the constants a struct's fields hold once they are variables: the compares on them fold)
         Group(m, promoted, f => { if (!Graph.ConstLocals(f.Body!)) return false; Graph.FoldConstBranches(f.Body!); Inliner.Tidy(f.Body!); return true; });
         step("frame slots");
@@ -284,20 +250,15 @@ static class LowPasses
         // frames are gone, a handler that only put the stack pointer back may be such; each body alone: of the other
         // functions it reads only the names)
         bool threads = m.UsesThreads;
-        WalkCount.Step = "count pairs";
         var paired = Group(m, live, f => CountPairs.Run(f, threads));
         // (the bodies count pairs left alone, as they are now: the second round skips one still so, Graph.Touch never having let it
         // go since)
         var clean = new (FBody? Body, int Edits)[live.Count];
         for (int i = 0; i < live.Count; i++) if (!paired[i]) clean[i] = (live[i].Body, live[i].Edits);
         step("count pairs");
-        WalkCount.Step = "fresh";
         Graph.Touch(Fresh.Run(m));
         step("fresh");
-        WalkCount.Step = "may throw";
-        var mt4 = Graph.MayThrow(m);
-        WalkCount.Step = "frame slots again";
-        Graph.Touch(FrameSlots.Run(m, mt4));
+        Graph.Touch(FrameSlots.Run(m, Graph.MayThrow(m)));
         step("frame slots again");
         // the loads a loop repeats (on the final bodies: the structs are in variables, the small helpers inlined), then a
         // static's reference read once before a loop that nothing in it can store to, then the count pairs once more
@@ -305,12 +266,12 @@ static class LowPasses
         for (int i = 0; i < live.Count; i++) at[live[i]] = i;
         Group(m, live, f =>
         {
-            bool any = WalkCount.In("loop loads", () => LoopLoads.Run(f)) | WalkCount.In("static loads", () => StaticLoads.Run(f));
+            bool any = LoopLoads.Run(f) | StaticLoads.Run(f);
             // (count pairs reads the body's scan: a body changed here lets it go now, not at the group's end)
             if (any) Graph.Touch(f);
             if (!any && clean[at[f]] is var c && c.Body != null && c.Body == f.Body && c.Edits == f.Edits)
                 return Unchanged(m, f, "count pairs again", () => CountPairs.Run(f, threads));
-            return WalkCount.In("count pairs again", () => CountPairs.Run(f, threads)) | any;
+            return CountPairs.Run(f, threads) | any;
         });
         step("loop loads, static loads, count pairs again");
         return live;
