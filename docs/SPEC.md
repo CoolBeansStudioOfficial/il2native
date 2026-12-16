@@ -1,14 +1,16 @@
-# IL2Native: specification
+# IL2Native specification
 
 IL2Native is a compiler that takes **.NET IL assemblies** (ECMA-335, from any language compiler that produces them)
-and compiles them ahead of time to a small, fast program with **no garbage collector and no .NET runtime**. Its first
-and main target is one WebAssembly module; native executables are targets of the same compiler, planned for V2
-(section 13.1). The compiler knows IL, never a source language or a project format.
+and compiles them ahead of time to a small, fast program with **no garbage collector and no .NET runtime**. WebAssembly
+is the main target. V1 also produces native executables and libraries through LLVM (section 13.1).
+The compiler knows IL, never a source language or a project format.
+
+This specification defines a ground-up implementation. Existing compiler internals and plugin interfaces
+do not constrain the design. Section 5.3 states a required result whose general proof remains open.
 
 **This document is the single source of truth for what IL2Native is supposed to be.** The code is the source of truth
-for what it currently is. There are no other design, plan or state documents: requirements and binding design rules
-live here, explanations of mechanisms live in code comments next to the code, and history lives in git. Only the owner
-changes this document.
+for what it currently is. This specification supersedes earlier plans and review drafts. Binding design rules live here.
+Explain mechanisms in code comments and keep history in git. Changes require owner approval.
 
 **Licence:** MIT.
 
@@ -16,7 +18,8 @@ Words used throughout:
 
 - **the compiler**: IL2Native;
 - **the program**: the IL assemblies being compiled, with every assembly they reference (package assemblies included);
-- **a target**: what a back end emits (the WASM module; later a native executable or library);
+- **a target**: the architecture, platform, ABI and features for which the compiler produces output.
+- **a back end**: the implementation that emits code for a target. Several back ends may serve the same target.
 - **the output**: the compiler's result for one target;
 - **the host**: whatever loads and calls a WASM module (a browser page, a WASM runtime, an application's loader);
 - **a native library**: code that is not .NET (a C library, a game engine built as a library), shipped for the target;
@@ -54,8 +57,9 @@ The five requirements. Each is a bar the output is measured against, not an aspi
 | Topic | Decision |
 |---|---|
 | Input | **IL assemblies** (ECMA-335): the program's assemblies and every assembly they reference, with their metadata and portable PDBs where present. The compiler is language-agnostic: it never reads source code or project files. Producing the assemblies (a language compiler, MSBuild, NuGet restore) happens before the compiler and is not part of it |
-| Targets | **WASM is the main and first back end:** one 32-bit core WebAssembly module (plus the native libraries' WASM it links), not a component, not WasmGC. **Native executables and libraries are V2** back ends (Windows x64, Linux x64, macOS arm64, Linux and Windows arm64); V1 has the WASM back end only (section 13.1) |
-| Pipeline | IL2Native compiles IL to the target. No other compiler in the path for .NET code (no LLVM, no C) |
+| Targets | V1 includes configurable core WASM (wasm32 and wasm64) and native executables and shared libraries. V2 adds optimized back ends for each supported platform. |
+| Execution | One executor runs the complete pipeline (section 2.2). Selection depends on the build host and whole-build cost. |
+| Pipeline | IL2Native owns IL semantics, whole-program analysis, optimization and memory management. Its in-house WASM back end emits directly. The V1 native back end translates the final IR to LLVM IR for machine code generation. |
 | Architecture | A compiler cleanly separated into a front end, a middle end and back ends (section 2) |
 | Correctness | The same observable behaviour as the program under .NET (section 4) |
 | Memory | Compile-time reference counting after Lobster (section 5) |
@@ -86,12 +90,11 @@ IL assemblies + portable PDBs
    ──> IL2Native
        front end:  load the assemblies and the compiler's core library (section 10); IL to the IR (stack to SSA,
                    exception regions, value types, generics); source facts from IL patterns and PDBs
-       middle end: reachability (a dataflow fixed point from the roots); whole-program analyses (call graph,
-                   ownership and aliasing, cycles, thread escape, def-use, closed forms); plugin passes; the memory
-                   plan; specialization and every target-independent optimization
+       middle end: scan with plugin declarations, freeze, solve effects and ownership, validate plugin choices,
+                   plan demanded implementations, optimize and lower to target-neutral operations
        back end:   lowering of the optimized IR to the target, target-specific code generation and cleanup, debug
                    information, linking of native libraries, the output file
-   ──> output (module.wasm + native libraries' WASM + loader + source map + diagnostics; later an executable)
+   ──> output (module.wasm + native libraries' WASM + loader + source map + diagnostics, or a native executable or library)
 ```
 
 - **Three parts, cleanly separated.**
@@ -137,56 +140,169 @@ IL assemblies + portable PDBs
 
 ### 2.1 The middle end
 
-The middle end runs four stages in a fixed order. Each stage is a function of the frozen result of the stage before
-it. Nothing runs twice, and no stage sends work back to an earlier one.
+A compilation builds one semantic program. Three questions have distinct answers. The scan determines which
+behaviours are possible. The solve establishes which transformations are sound. The plan decides which bodies
+must actually be emitted.
 
+```text
+scan ──> freeze ──> solve ──> plan, lower, encode and link
 ```
-scan ──> freeze ──> solve ──> plan, lower, encode
+
+Each stage runs once per attempt (section 2.2). A stage may iterate its own equations to convergence. No stage can restart a predecessor.
+This applies to builds with plugins, to libraries without a Main and to the self-hosted compiler.
+
+#### 2.1.1 Representation and state
+
+- One compilation owns its identities, features, facts, queues and storage. There is no mutable static compiler
+  state. A worker receives its context explicitly. Concurrent builds in one process cannot affect one another.
+- A **definition** identifies an IL body by its assembly, module, member and version. A **template** holds the
+  immutable meaning of that body. An **instance** binds type and method arguments, constraints and layout to
+  the template. Distinct instances can share implementation work without sharing observable identity.
+- Method bodies use flat arrays addressed by local ids. Blocks name operation ranges, arguments, successors and
+  exception regions. A storage location records its base, projections, possible overlap and lifetime. A byref
+  keeps the identity of its backing storage. An operation's origin survives edits, inlining and specialization.
+  Generated operations identify the generating rule and the operations that caused them.
+- The same IR progresses from typed SSA through bound operations and explicit ownership to target-neutral low
+  operations. Each transformation edits private rows. Facts keyed to an old row apply to a new one only through
+  a checked mapping of their premises. Release scratch after its last consumer. A shared template is never edited.
+
+#### 2.1.2 Scan
+
+1. Start with the entry point if present, exports, initializers, native callbacks, reflection obligations and
+   plugin declarations (section 12). Import a reached IL definition exactly once through the front end. Import
+   depends only on IL and the type system. It cannot consult build features, optimization choices or value facts.
+   Keep generic operations symbolic where their meaning depends on a substitution. Import can run on every core.
+2. Derive each template's guarded dependencies and local transfer rules once. Instantiate the relevant rules for
+   each context. Bind a rule to the facts it reads. A new subscriber sees the current value and every later
+   change. Reevaluate affected uses or blocks when those inputs change, without decoding IL again.
+3. Reachability and the facts that affect it form one fixed point. These include constructed types, receivers,
+   constant statics, preinitialization, feature switches, threads, generations, first-chance handlers and frames.
+   Purely local range, null and bounds facts wait until planning unless they affect closure.
+4. A call site and a compatible receiver can arrive in either order. A provisional singleton can widen. Retain
+   the general rule until closure. Large sets saturate deterministically to unknown, which includes every
+   compatible possibility. A possible dispatch target or a metadata record does not establish construction.
+5. A single rule declares the alternatives an operation can need and selects among them later. This covers
+   runtime helpers, initialization, dispatch, generated records, thunks, interpreter boundaries and plugin code.
+   Helpers may be over-marked. Constructed types require a real construction witness. An unused helper must not
+   introduce a fictitious receiver. Preserve guarded alternatives or resolve the choice before closure.
+6. Describe open-ended generic or interpreted behaviour through validated families with declared operations
+   and effects. A limit on analysis must never discard possible behaviour. Opaque operations carry conservative
+   contracts for mutation, capture, callbacks, exceptions and scheduling.
+
+#### 2.1.3 Freeze
+
+Close the program when no producer or fact change remains outstanding. Resolve guards from justified roots.
+Freeze methods, types, slots, construction witnesses, feature facts, target sets, summaries and alternatives.
+Assign dense ids by stable semantic keys including module identity, token, substitution and generated origin.
+Work completion order and object hashes cannot decide an id.
+
+The resulting **Program** has no dependency on the scanner's mutable state. Subsequent selection can only
+narrow the possibilities it describes. An undeclared request is a compiler error. Report the missing item,
+the originating operation and the responsible declaration rule. Never resume compilation from the miss.
+
+#### 2.1.4 Solve
+
+Compute one **Solution** over Program. Register intrinsic and external effects before using them. Build local
+summaries in parallel. Index reads, writes, aliases, calls, escapes, returns, exceptions, releases and possible
+callbacks. Prefer the cheapest proof that settles each question.
+
+1. Solve signatures and per-method ownership, including borrowing, transfer, dispatch groups, exceptional
+   continuations and the observable effects of release.
+2. Establish whole-program type relations, possible cycles, thread publication and shared state.
+3. Prove the remaining obligations at individual allocations, calls and stores. This layer is required.
+   Losing a proof to save compilation time does not meet section 5.
+
+Use bottom-up call components for callee effects. Include reverse dependencies for demands and publication.
+Where layers depend on one another, solve the mutually dependent facts together before exposing an answer.
+A tentative proof cannot remove its own counterexample. The complete solution is published once, including
+signatures and every fact needed by jobs. Optional queries may cache answers entailed by that solution.
+Their order must not change any answer. Templates and summaries may be reused across builds only when all
+semantic inputs of the reused computation match.
+
+#### 2.1.5 Plan, lower, encode and link
+
+- Validate plugin selections and select guarded dependencies. Distinguish metadata, invocation, standalone
+  callable code and address identity. Trace selected edges from roots. A cycle of calls without a root does
+  not demand code. Every emitted body has a reason.
+- Choose ownership variants and inline sites using summaries and stable costs. Bound recursive inlining.
+  An inlined callee passes its obligations to its caller. Its own entry survives if any independent use remains.
+  Do not build and discard an ownership plan to estimate an inline.
+- Share compilation when equality of all relevant inputs is established. Check layout, dispatch, conventions,
+  ownership, exceptions, initialization, substitutions and instrumentation. Hashes identify candidates only.
+  Symbolic relocations may differ when they cannot alter decisions. Preserve observable identity, statics,
+  reflection and debug information. Compile independently where equivalence is unknown.
+- Commit an ordered job list. In parallel, specialize the retained IR, optimize and inline, finish local
+  lifetime analysis, place ownership operations once, verify and lower. Jobs may drop work. They cannot
+  discover new semantic dependencies. The back end encodes fragments with symbolic references.
+- Link in deterministic order, then finish maps and diagnostics. Scheduling and available memory may affect
+  concurrency only. For a given compiler version the same inputs yield the same bytes on every machine and
+  at every worker count. Different versions need not emit identical bytes.
+- Measure each middle-end change against the previous compiler on the benchmarks and frames programs using
+  section 15. Tests alone cannot establish that an optimization preserved the memory proofs.
+
+### 2.2 One pipeline, one executor
+
+Select one executor before IL import and keep it through final emission and linking. Each stage computes
+its output from the state handed to it by its predecessor. That state includes unchanged inputs, stable
+identities and earlier facts still needed downstream. Stages can share storage, iterate to convergence,
+run independent jobs concurrently and reclaim storage after its last use.
+
+```text
+immutable inputs and configuration
+    → select one eligible executor
+    → import IL → scan → freeze → solve → validate selections
+    → plan → lower → encode → link → publish artifacts and diagnostics
 ```
 
-- **Scan: the program is built once.**
-  - Each method is imported from IL to the IR exactly once. Import depends only on the IL and the type system, never
-    on a fact, a feature or a build mode, so it runs on every core and its result can be kept between builds.
-  - Reachability and the facts that change it are one fixed point, after NativeAOT's dependency analysis, Dart's type
-    flow analysis and GraalVM Native Image's points-to analysis. A method is evaluated again when a fact it read
-    changes; the evaluation walks its kept IR and never returns to the IL.
-  - Only facts that change what is reached are in this fixed point: constructed types, exact receivers, constant
-    statics, feature switches, preinitialized values. Large sets saturate to "unknown" instead of growing.
-  - A feature of the build (threads, generations, first-chance handlers, frames) is a fact of this fixed point. It is
-    never a global setting found late, and it never restarts a compile.
-  - Everything a later stage may ask for is declared here, by the same code that later asks for it: one function
-    decides a need, and both the scan and lowering call it. A second, approximate copy of lowering's rules is a defect.
-- **Freeze: the program is closed.**
-  - After the scan the set of methods, types and dispatch slots is immutable, with dense ids in a stable order
-    (by name and token, never by the order work finished in).
-  - After the freeze the program only shrinks. A later stage may find code dead; it may never find code, a type or a
-    helper the scan did not mark. A request for something unmarked is a compiler bug that fails the build. It is
-    never a resume, a round or a restart.
-  - **Helpers may be over-marked; constructed types never.** Where the scan cannot know which runtime helper the
-    memory plan will pick, it marks the candidates, with their argument facts declared by the compiler. Only what
-    lowering asks for is emitted, so an unused helper costs no output. A constructed type is declared exactly: an
-    extra one adds dispatch cases, defeats devirtualization and weakens the memory proofs.
-- **Solve: the memory model, once.** Section 5 defines what is proved. The solve is layered, cheapest first, and each
-  layer works only on what the layers before it left open:
-  1. signatures and per-method ownership (after Lobster and Lean 4: owned or borrowed, per parameter and result);
-  2. type-level facts for the whole program (which types can form a cycle, which can reach another thread);
-  3. site-level proofs for what remains. This layer is required: the goal of section 5 is not traded for build time.
+**Selection.** The preference order for the complete pipeline is:
 
-  The whole-program part reads per-method summaries, bottom-up over the call graph's components (after Go's escape
-  analysis and LLVM's ThinLTO), so summaries are made in parallel and can be kept between builds.
-- **Plan, lower, encode: per method.** A method's plan, its optimization and its lowering are a function of its IR
-  and the frozen solution. Methods are processed on every core, and their output is placed by id. Facts that cannot
-  change reachability (ranges, null facts, bounds) are computed here, after the freeze.
-- **State.** One compilation object owns all state of a compile. The compiler has no mutable static state; a stage
-  hands the next one frozen data. This is what makes the stages parallel, and what lets two compiles share a process.
-- **Storage.** Method bodies are flat arrays addressed by ids, not object graphs with back-pointers (after Zig and
-  Cranelift): less build memory, frozen data shared across threads without copying, and a compiler that its own
-  memory model compiles well (section 14).
-- **Gates.** A change to the middle end is measured on the benchmarks and the frames programs against the compiler
-  before it: the share of count operations removed, peak memory, the worst frame, output size, and build time and
-  build memory. A change that passes the tests and loses a proof is not done.
-- **Determinism (section 8) is of one compiler version:** the same inputs and the same compiler give the same bytes,
-  on every machine and with any number of threads. Two versions of the compiler need not give the same bytes.
+1. GPU
+2. Multicore SIMD
+3. Single-core SIMD
+4. Scalar
+
+Eligibility requires support for the entire build, including its plugins, back end, operations, address
+ranges and storage. Choose automatically using estimated whole-build latency on the host. Use the preference
+order when estimates are unavailable or indistinguishable. Include input size, cold or cached setup,
+worker availability, memory pressure, transfers, synchronization and result delivery. Estimates can use
+input metadata and prior measurements without a preliminary program analysis. No stage revisits the choice.
+There is no public optimization switch for placement.
+
+Build execution is independent of the output target. A scalar host can emit SIMD instructions, and GPU
+compilation can produce a scalar program. The application acquires no dependency on the build executor.
+Scalar implements the complete pipeline and serves as the reference for differential tests. It uses the
+same dataflow even where a scalar-specific algorithm would be faster.
+
+**Residency.** On GPU, transfer inputs once at entry. Keep all intermediate program data, decisions, work
+queues, proof records and output fragments on the device through completion. Return final artifacts and
+diagnostics at publication. The host may prepare resources, submit commands and receive completion or
+failure signals. It cannot inspect intermediate facts, compute the next worklist, decide convergence or run
+a compiler pass on behalf of the GPU. Multiple dispatches and device-side synchronization are permitted.
+
+All required plugin operations, code generation and linking must run on the selected executor. A build
+requiring a host-only LLVM invocation cannot select GPU for its earlier stages. A plugin requiring a host
+callback to inspect intermediate facts likewise excludes GPU. The host may supply declarations before
+entry and deliver completed files afterward. Moving a compiler pass outside this boundary is forbidden.
+
+**Shared rules.** Express transfers over typed, numbered facts with explicit dependencies, joins and
+termination conditions. Use compact sparse rows or packed dense ranges. Avoid a global value-by-type matrix.
+Share equivalent questions only when all premises, constraints, costs and tie-breaks match. Map answers back
+to the original identities, source locations and witnesses. Collapse recursive components to one answer only
+when the transfers justify that equality. Substitution and conditional effects may require distinct answers.
+
+Independent candidates may be evaluated together. Validate each against the frozen program and observable
+ordering constraints. Choose among legal candidates by deterministic cost and stable tie-breaks. Speculation
+cannot publish effects. A component is complete only when every contribution has been applied and no fact
+can change. Use checked indexing and exact set operations. Arrival order, vector width, resource limits and
+worker scheduling cannot change widening, proof choices or diagnostics.
+
+**Failure and publication.** All intermediate state is private to the attempt. On device loss or exhaustion
+of executor capacity, abandon the attempt and retry from the original immutable inputs on another eligible
+executor. Never resume a partial compilation on another device. Each attempt obeys section 2.1. If no
+eligible mode remains, report failure without publishing partial output. An invariant violation, invalid
+kernel or disagreement between executors is a compiler defect and must be reported. Successful attempts
+with the same inputs, target and back end agree on the solution, proofs, diagnostics, manifests, source
+maps and output bytes. No process-wide mutable semantic state is shared between compilations.
 
 ---
 
@@ -232,8 +348,9 @@ the compiler recognises the shapes the C# compiler produces where that lets it d
 - **Integer and floating-point semantics** are the CLR's: wrapping and checked arithmetic, division by zero throws,
   IEEE 754. Determinism rules are in section 8.
 - **Pointer size and layout are the target's.**
-  - On WASM pointers are 32-bit: `IntPtr.Size` and `sizeof(nint)` are 4, as on 32-bit .NET, and where output depends on
-    the pointer size the oracle is 32-bit .NET (x86).
+  - On wasm32, pointers, `nint` and `IntPtr` are four bytes. On wasm64 they are eight. Select layout before
+    binding generic instances or folding size-dependent expressions. Compare pointer-dependent behaviour with
+    .NET of the corresponding width, accounting for the target ABI's explicit layout rules.
   - On WASM, fields of 8-byte types (`long`, `ulong`, `double`) are 8-byte aligned in classes and structs, as in
     NativeAOT's WASM build and 32-bit ARM .NET, because WASM atomics need natural alignment. Where a struct's size or
     field offsets are observable, the expected value is that layout's.
@@ -297,6 +414,12 @@ The model is copied from the Lobster compiler: <https://aardappel.github.io/lobs
 - **A verifier and a checked build.** Every method's ownership plan passes a pairing verifier before lowering. A
   checked build (freed memory poisoned, counts verified at run time) is available for testing.
 
+A borrow must stay protected through normal and exceptional uses, including filters before unwind. A store
+establishes new support before losing old support and preserves the required order of visible effects. Handle
+failed atomic updates, overlapping copies and returned old values according to their IL semantics. A release
+can invoke user code. Final placement follows transformations that change liveness. The pairing verifier checks
+every path before lowering in every build. Later edits must preserve the proof and recheck affected paths.
+
 ### 5.2 Values
 
 - Structs are inline values, stored in their parent, copied on assignment and mutable, as the CLR defines them.
@@ -305,27 +428,49 @@ The model is copied from the Lobster compiler: <https://aardappel.github.io/lobs
 
 ### 5.3 Cycles
 
-- The compiler builds the graph of which types can hold references to which. **Types on a cycle in that graph are
-  cycle-capable**; others never pay for cycle handling.
-- **Groups.** Objects of cycle-capable types join groups when stored into each other.
-  - References inside a group follow the ownership structure: an owner chain, with references back up it uncounted.
-  - So a subtree cut from a living structure is destroyed **at the store that cuts it**, and a group nothing outside
-    refers to goes whole.
-- **Nothing is freed later than the statement that makes it unreachable.** There is no run-time walk of the heap, no
-  deferred free and no work moved to a later time.
-- **The proofs are the core.** Compile-time proofs take types or stores out of the group machinery where they hold: a
-  back reference to the owner, an exclusive part, a store that goes down a structure, a static hand-off.
-- **The run-time group structure is the fallback** where the proofs do not hold. It keeps:
-  - the drop check, which is all-or-nothing: a merged group is never partly dropped, and merged groups get a static
-    fix instead;
-  - the owner-chain search, bounded at 8 steps.
+The compiler builds the graph of which types can hold references to which. Types on a cycle are cycle-capable.
+Other types pay nothing for cycle handling. A type cycle establishes possibility. Actual reclamation depends on
+the references between objects.
 
-  No other run-time scheme, and no regions.
-- **The fallback is measured.** No run-time scheme can free an arbitrary cut-off mutable cycle at the cutting statement
-  in bounded work (Sotoudeh 2025). So the proofs carry the design. How many stores they cover, and what the fallback
-  costs, are measured on the self-hosted compiler and the largest test programs. The cases left are brought to the owner with those
-  numbers before any other rule is adopted for them.
-- **Persistent static graphs** are never freed, and their finalizers never run, as under .NET.
+**The reclamation rule.** At the statement that removes the last path to an object, the runtime must account
+for its death and all resulting losses of support. A subtree cut from a living structure dies at the cut.
+An independent reference to a descendant keeps everything reachable through it alive. Section 5.4 governs
+weak references, finalization and resurrection. No whole-heap scan, deferred release or background work.
+
+**Proofs first.** Prove properties of types, allocations and individual stores. These include fresh construction,
+exclusive parts, downward stores, references to an owner, chain reversal, persistent roots and static handoff.
+Every omitted count has a keeper or equivalent proof with explicit invalidation conditions. A new alias,
+ownership change or publication must preserve the proof or establish replacement support before it fails.
+Removing an old reference is an obligation even when the new value is null.
+
+**Groups.** Objects of cycle-capable types can join groups when stored into each other. Within a group the
+owner chain supports uncounted references to ancestors where the lifetime proof holds. Count or otherwise
+protect the necessary ancestors when a descendant acquires outside support.
+
+- An arena tracks membership. Membership alone cannot prove that all its members die together.
+- A drop check is all-or-nothing for the set it proves dead. A living member elsewhere in the arena need not
+  prevent the check. An inseparable merge requires a static proof that no permitted cut needs to separate
+  those members, or a static transformation that avoids such a merge.
+- The check must account for every incoming strong reference, including references whose physical counts
+  were omitted. Internal counts do not establish outside support. A failed check on a larger set does not
+  establish that every subset is live.
+- Runtime owner-chain lookup is limited to eight steps. This limit does not bound a drop check or the work
+  of destroying objects proved dead. No other runtime scheme and no regions.
+
+**Single-cut correctness criterion.** Consider a quiescent, initially live graph of strong references, with no
+callbacks, finalizers or dependent handles. After one edge or root to an object is removed, its target dies
+exactly when the target's new strongly connected component has no incoming reference from outside and no root.
+Every newly dead object is reachable from the target, but some reachable descendants may still be live. Apply
+the resulting losses of support transitively. This criterion defines an offline oracle. It does not authorize
+a graph traversal of the heap at runtime.
+
+**Open proof obligation.** The rules above do not establish that the permitted fallback recognizes every
+required cut in arbitrary mutable graphs. Measure proof coverage, unsuccessful checks, members visited,
+hold repairs, destruction work and worst frame on the self-hosted compiler and the largest programs. Bring
+unresolved cases and measured costs to the owner before adopting any other rule. A missed death, premature
+free or rejection of difficult IL cannot count as a solution.
+
+Persistent static graphs remain live and their finalizers never run, as under .NET.
 
 ### 5.4 Finalizers and weak references
 
@@ -355,7 +500,7 @@ The model is copied from the Lobster compiler: <https://aardappel.github.io/lobs
 Threads are how a program gets the most out of a device, so programs have real ones.
 
 - **Real threads on every target.**
-  - On WASM, each thread is a Web Worker running an instance of the module on the same shared memory (WASM threads
+  - In a browser, each WASM thread is a Web Worker running an instance of the module on the same shared memory (WASM threads
     with `SharedArrayBuffer`; the page must be cross-origin isolated).
   - On a native target, threads are the OS's.
   - `Thread`, the thread pool, `Task.Run` and `Parallel` run on a pool sized to the device's cores.
@@ -401,7 +546,7 @@ Threads are how a program gets the most out of a device, so programs have real o
   - ordering functions and globals by use;
   - packing data.
 
-  No external optimizer is required. On WASM, the engine's optimizing tier does register allocation.
+  The direct WASM path requires no external optimizer. On WASM, the engine's optimizing tier does register allocation.
 - **Size matters as much as speed:** users download every module, so only what the roots reach is emitted.
 - **Optimizations have no switches of their own.** The compiler's switches are its build options (section 13) and
   diagnostics (traces, dumps, statistics). An optimization is tested by programs whose behaviour or measured numbers
@@ -506,13 +651,37 @@ The rules, in the default mode:
 
 ## 11. Back ends
 
+The target description fixes architecture, pointer and index widths, platform ABI, data layout, host services,
+feature policy and output kind. The library, CLI and build integration resolve the same description. It is a
+semantic input to the build. Never infer emitted features from the machine compiling the program. A portable
+default and named profiles provide starting points. Explicit settings refine them reproducibly.
+
+Every back end consumes the same verified, target-neutral low IR with explicit ownership operations. The target
+description supplies layout and capability queries. No middle-end operation depends on LLVM or WASM syntax.
+
 ### 11.1 WASM (the main back end)
 
 #### 11.1.1 The module
 
-- **The module itself:** 32-bit core WASM; native WASM exception handling (`exnref`); threads with atomics.
-- **Memory:** imported from the host, shared when the program has threads, and started large, because growing memory is
-  slow in browsers. A module built without threads (`--no-threads`) has unshared memory.
+- The in-house back end emits one core WebAssembly module plus the native WASM libraries it links. The default
+  is wasm32. Selecting wasm64 uses memory64 for the program's linear memory. The host ABI is a separate choice.
+  A target triple alone does not specify the full configuration.
+- Each supported optional feature can be required, permitted or forbidden. Required features form a minimum
+  host contract. Permitted features may be selected when useful. Forbidden features must be absent. These
+  are target capabilities, independent of the optimization policy in section 7. Record the resolved ABI,
+  address width, required capabilities and actual feature use alongside the output.
+- Resolve dependencies against the host, linked libraries, determinism rules and program. For example, a
+  scalar implementation may replace optional SIMD. A program needing real threads needs shared memory and
+  atomics. Declaring atomics available does not add them to a threadless program. The default exception
+  implementation uses native WASM exception handling (`exnref`). A profile excluding it needs a supported
+  equivalent lowering when required. Report incompatible settings with the dependency that requires them.
+  Never silently change target, weaken semantics or use a forbidden instruction.
+- Memory is imported from the host by default. Initial and maximum sizes are configurable and checked against
+  the selected address width, layout and host limits. A module built without threads has unshared memory.
+- Carry pointer width through allocator metadata, stack and heap arithmetic, marshalling, exports, imports,
+  callbacks, native libraries, snapshots and debug information. Keep fixed-width values at their declared
+  widths. Table index widths follow the table ABI. Host bindings must round-trip addresses without loss.
+  Require ABI-compatible libraries for direct memory access. Explicit copying needs a checked conversion.
 - **Imports:** the host's functions and the native libraries' exports, nothing else.
 - **Roots:** `Main` when the program has one, otherwise the exported entry points. Objects live between calls; a host or
   a native library holds some of them through handles.
@@ -532,7 +701,7 @@ The rules, in the default mode:
 
 - **Everything a module instance knows lives in its linear memory and its mutable globals.** Nothing lives in
   JavaScript, in WasmGC objects, or in tables that change after start-up.
-- **So a host can snapshot an instance** by copying its memory, and restore it by copying it back (section 12.2).
+- **So a host can snapshot an instance** by saving and restoring both memory and mutable globals (section 12.2).
 - **Keep the heap compact** (reuse freed space): a snapshot costs in proportion to the memory in use.
 
 #### 11.1.4 Unsafe code
@@ -546,16 +715,31 @@ The rules, in the default mode:
 - A hello-world module is smaller than NetWasm's: under 25,691 bytes raw (its Console.WriteLine(42), 2026-12-08).
 - Size gains come from structural changes, never from shrinking defaults (stack size, memory) to hit a number.
 
-### 11.2 Native back ends (V2)
+### 11.2 Native executables and shared libraries
 
-- **Outputs:** executables and shared libraries for Windows x64, Linux x64, macOS arm64, and Linux and Windows arm64.
-- **Same compiler, new back end:** each uses the same front end, middle end and target-independent runtime, and adds
-  its own code generation, platform layer (the full .NET platform, section 10), and binary and debug formats.
-- **Bars:** the output must beat NativeAOT's native executable of the same program in speed, size and peak memory,
-  with no spikes. It must be as deterministic as section 8 requires.
-- **How machine code is generated is decided when the first native back end is built.** It must keep the pipeline free
-  of other compilers, keep self-hosting, compile speed and determinism, and port solved back-end work (RyuJIT, MIT)
-  where it fits.
+V1 native targets are Windows x64 and arm64, Linux x64 and arm64, and macOS arm64. Each target supplies
+its platform layer (section 10), calling and exception conventions, object format, linking and debug information.
+The same performance, memory, correctness and determinism requirements apply in both versions.
+
+#### 11.2.1 V1 LLVM back end
+
+Translate the final low IR directly to LLVM IR. Set the target triple and data layout explicitly. Map calls,
+exceptions, atomics, arithmetic, memory effects and source origins to their target representations. Emit
+objects and link them with the platform runtime and native dependencies. Pin the code generator, linker
+and effective options as reproducible build inputs. Include both generation and linking in build measurements.
+
+Keep the translation small. LLVM receives the ownership decisions and runtime operations already made by
+IL2Native. It must preserve observable releases, null checks, overflow, floating-point rules and ordering.
+Only assert LLVM optimization preconditions proved by the compiler. No LLVM dependency is required to build
+WASM output or run the self-hosted compiler when targeting WASM.
+
+#### 11.2.2 V2 optimized platform back ends
+
+Each supported platform gets an optimized back end. Publish the low IR contract, target integration points,
+text fixtures and conformance harness so contributors can implement a back end independently. A platform
+implementation may share architecture-specific machinery across operating systems. It must pass the same
+semantic, ABI, reproducibility and performance checks as the LLVM path. Adding one requires no redesign of
+the front end, whole-program analyses, plugins or memory model.
 
 ---
 
@@ -563,43 +747,54 @@ The rules, in the default mode:
 
 ### 12.1 Plugin passes
 
-Some libraries and platforms need a whole-program analysis of the kind the compiler already does (section 19 has an
-example). Doing that as a separate tool would repeat the analysis and lose the compiler's precise aliasing. So the
-compiler has a **plugin pass interface** and stays general-purpose; such a platform ships its plugin as a .NET library.
+A plugin is a .NET library using a versioned interface. It runs in process and is compiled into the toolchain
+module when self-hosted. The compiler supplies general program facts. The plugin defines the platform's
+semantics. A plugin build uses the same scan and solve as any other build.
 
-A plugin pass runs after the whole-program analyses and before specialization and optimization. It can:
+**Declare during scan.** Register roots, host readers, typed functions, hooks, value replacements, clones,
+imports, exports and alternatives. Declarations may respond to newly reached operations. They cannot rely on
+a provisional absence. The compiler checks the operations and their possible effects, including mutation,
+capture, initialization, allocation, exceptions, callbacks, release and thread publication. A clone suppressing
+an import accounts for its results and exceptional paths. Distinct construction effects must be settled before
+freeze or represented by sound guarded alternatives.
 
-- **read the analyses:**
-  - the call graph, with devirtualized targets;
-  - reachability;
-  - ownership and aliasing;
-  - thread escape and scheduling-dependent values;
-  - def-use chains and control-flow graphs per method;
-  - closed forms of loop-carried values;
-- **map everything back to source:** every IR operation knows the IL instruction, member and source location it came
-  from, so a plugin reports in the developer's terms;
-- **change the program:**
-  - instrument chosen operations;
-  - add functions, which may be exported;
-  - clone a method with calls to chosen imports suppressed;
-  - emit custom sections and diagnostics.
+**Inspect after solve.** The plugin can query immutable indexed views of the program and solution.
 
-Plugins are .NET libraries written against the compiler's versioned plugin interface. They are loaded in-process, and
-compiled into the toolchain module when the compiler is self-hosted.
+- Reachability, call sites, possible targets, exact receivers and devirtualization.
+- Ownership, possible and definite aliasing, field and indexed storage paths, and escape.
+- Control flow, exceptional continuations, def-use chains, access conditions and creation sites.
+- Thread publication, scheduling-dependent values, recurrences and closed forms of loop-carried values.
+- Member, IL operation and source origins, including the causes of generated operations and uncertainty.
+
+Distinguish missing bodies, unknown facts and compiler failures. A recognized algebraic formula is an exact
+substitution only when it preserves overflow, rounding, exceptions, intermediate observations and the first
+event tick. Otherwise retain exact execution. Platform-defined time semantics must be explicit.
+
+**Select before planning.** Bind data, select declared transformations, emit diagnostics and custom sections,
+and refer to declared functions by stable identity. Validate the combined choices in deterministic order.
+Every choice must preserve the premises used to select it. A hook that stores an argument cannot use a proof
+that the argument does not escape unless that proof remains valid with the hook. Preserve declared observation
+points through optimization.
+
+A plugin cannot submit arbitrary new source after solving. General source generation producing assemblies
+belongs before IL2Native. Within the compiler, generated code uses typed templates and verified bindings.
+Report an invalid plugin contract at its declaration with the failed premise. Never run a second compiler to
+repair an invalid declaration.
 
 ### 12.2 Snapshot, restore and partial runs (WASM)
 
-- **A module's whole state** is its memory plus its mutable globals. The compiler exports what a host needs to save and
-  restore an instance completely.
-- **A host may re-run code** from a restored state and discard the result.
-- **With threads running,** a snapshot of live memory happens only with worker threads parked. The module supports
-  parking every worker at a safe point on the host's request, and resuming them.
+- A snapshot contains the complete instance memory and mutable globals at a safe point. Park all workers.
+  No active frame, pending continuation, queue or mutable table may contain required state outside the image.
+  Resume workers only after the snapshot or restore is consistent.
+- The host may rerun from a saved image and discard speculative results. External resources and effects
+  require a host contract. Restoring the module cannot undo a file write, network send or external mutation.
+  Suppress, record or reconcile such effects explicitly when running speculative code.
 
 ---
 
 ## 13. Using it
 
-- **What a user needs:** the .NET SDK (the version the repository's `global.json` pins) and Node.
+- **What a user needs:** the .NET SDK (the version the repository's `global.json` pins) and, for the Node WASM host, Node.
 - **Compiling:** `il2native <assemblies> -o out.wasm` compiles assemblies already built.
 - **From a .NET project:** the build integration (section 2) makes `dotnet publish` build the project and call the
   compiler, as `PublishAot` does for NativeAOT.
@@ -608,33 +803,39 @@ compiled into the toolchain module when the compiler is self-hosted.
 
 ### 13.1 Versions
 
-- **V1:** everything in this document except sections 11.2 and 13.2, with the WASM back end as the only back end. The NuGet package (section 2's
-  build integration) makes `dotnet publish` produce the WASM output.
-- **V2:** the native back ends (section 11.2) and the one-click speed boost below.
+- **V1** ships the configurable in-house WASM back end, LLVM-based native output and the one-package
+  publishing experience below.
+- **V2** adds optimized platform back ends behind the same target and publishing interfaces.
 
-### 13.2 The V2 product: one package
+### 13.2 One package from V1
 
-**The goal of V2:** a developer finds IL2Native on NuGet, installs it into an existing .NET project, and the next
-`dotnet publish` produces output that is faster, smaller and uses less memory than before, with no other change to the
-project and no code changes. That is the demo.
+A developer installs IL2Native from NuGet into an existing .NET project. The next `dotnet publish` produces
+native output for the project's target without source changes or manual toolchain setup. An explicit WASM
+target selects the in-house emitter. Both paths use the same project integration.
 
-- The package carries the compiler, the build integration (section 2) and the native back end for the project's
-  platform; installing it is the whole setup.
+- The package resolves the compiler, build integration, selected back end and required tools for the build
+  host and target. A WASM build does not need LLVM. A native publish needs no separate LLVM installation.
 - It works on any project, as requirement 1 demands, and the result beats NativeAOT for the same target, as
   requirement 4 demands. An install that makes a project slower, larger or broken is a bug.
-- Defaults need no configuration. Options (the target, `--no-determinism`, keeping metadata) are MSBuild properties.
+- Defaults need no configuration. Options (the target, WASM profile, feature policy, determinism and metadata) are MSBuild properties.
 
 ---
 
 ## 14. Hosting and self-hosting
 
-- **In the browser.** A whole .NET toolchain runs in a Web Worker as WASM, fetched on the first build and cached. It
+- **In the browser.** A whole .NET toolchain for WASM output runs in a Web Worker as WASM, fetched on the first build and cached. It
   covers, each as a separate program compiled by IL2Native:
   - MSBuild's restore and build of a project, with NuGet fetching and caching packages;
   - the language compiler, source generators and analyzers;
   - IL2Native itself.
 
   Users of a built program never download the toolchain.
+- **Browser execution.** Apply section 2.2 to the complete compilation. Consider WebGPU alongside the
+  available WASM execution modes. Include adapter setup and browser communication costs. A missing adapter,
+  unavailable shared memory or unsupported SIMD excludes only modes requiring that capability. Keep the
+  event loop available for asynchronous completion and device loss. Reuse compatible pipelines and buffers
+  after clearing private state. A snapshot contains no device handles. Finish the attempt before snapshotting
+  or abandon it and preserve the original inputs for a fresh attempt on restore.
 - **Self-hosting.** IL2Native is written in C#, so it compiles itself to WASM. It also compiles the rest of the
   toolchain it needs (Roslyn, and the parts of MSBuild and NuGet a build uses), so the browser needs no .NET runtime at
   all. Roslyn is the largest and most demanding test the memory model gets.
@@ -674,6 +875,50 @@ project and no code changes. That is the demo.
 
 ## 16. Testing and evidence
 
+### 16.1 Stride flagship demonstration
+
+Compile a game and the managed code of the Stride engine together from ordinary release assemblies.
+Use the same unmodified C# sources, assets and native dependencies as the baseline. No Stride-specific
+compiler rules, hand-tuned replacement code or changes to the game are allowed to obtain the result.
+Exercise a playable scene with a reproducible input trace. Verify equivalent simulation and rendered
+output before comparing performance.
+
+Publish a README graph of frame times for IL2Native and standard .NET on the same machine. Include the
+NativeAOT comparison required by section 15 where supported and document any unavailable baseline.
+Pin the engine revision, scene, target, runtime versions, graphics settings, warm-up and measurement
+interval. Report median, p99 and worst frame time, peak memory and variation across repeated runs.
+Separate CPU frame work from GPU rendering and frame pacing. Link the reproduction commands and raw
+samples. Report measured gains or regressions without assuming a speedup.
+
+### 16.2 Compiler checks
+
+- **Executor equivalence** compares complete compilations from identical inputs in every eligible mode
+  (section 2.2). Check facts, proofs, selected bodies, diagnostics, manifests, source maps and bytes.
+  Separate test runs may return audit records at completion. Exercise sparse and dense regions, recursive
+  substitutions, empty sets, saturation and resource limits. Force device loss during scan, solve and
+  emission. Verify a fresh attempt, one publication and no duplicate external effects. Test unavailable
+  WebGPU, hosts without shared memory, CPU-only plugins and back ends, and snapshot restoration.
+- **Acceleration evidence** compares cold and warm whole builds against the fastest eligible CPU mode on
+  native hosts and in the self-hosted browser worker. Measure setup, preparation, execution, queue time,
+  transfers, waits, final delivery, retries and peak host and device storage. Trace transfers to verify
+  residency. Include small edits and clean builds. Report stage timings separately. A faster kernel alone
+  cannot establish a compilation speedup.
+- **Backend coverage** includes wasm32 and wasm64, address round trips above 4 GiB on wasm64, feature
+  inclusion and exclusion, incompatible ABI diagnostics, native calls and exceptions, and package-only publish
+  on clean hosts. Compare different back ends by behaviour for the same target. Require byte reproducibility
+  for repeated builds using the same back end and inputs.
+
+- **Architectural checks** cover a late receiver, an exported library without Main, mutually recursive
+  generics, a borrow across a throwing mutation, an escaping plugin hook and a cut with and without an
+  independent root. Include arrays, overlapping stores, weak observers, resurrection and publication.
+  Compare discovery orders, concurrent builds and reversed build order in one process. Check output bytes,
+  diagnostics, manifests and source maps.
+- **Structural counters** distinguish decoded definitions, instances, changed facts, transfer evaluations,
+  widened sets, proof failures, ownership placements, demanded jobs, merged bodies, fully inlined bodies and
+  discarded work. Include verification and linking in build numbers. Report compiler revision, target,
+  framework, host, worker count, cache setting and variation between runs. These counters explain costs.
+  They do not replace the whole-program measurements in section 15.
+
 - **The oracle is .NET.** Test programs run under .NET and through the compiler, and their output (console output, or
   the logged sequence of import and native-library calls) must match exactly:
   - in the shipped build and in the checked build;
@@ -688,8 +933,8 @@ project and no code changes. That is the demo.
   - **Every case must pass**; no failure is acceptable. A case is excluded only when .NET itself cannot run it on the
     target's platform (for example, a test of the JIT or of COM), and the exclusion list says why for each.
 - **The compiler's own tests** cover what the upstream suites do not: cycles, finalizers, weak references, threads
-  under load, the memory model's edge cases, the import cache and parallel compilation (each mode byte-identical to the
-  plain compile), plugins, and determinism in both modes.
+  under load, the memory model's edge cases, parallel compilation (byte-identical to the compile with one worker),
+  plugins, and determinism in both modes.
 - **Determinism is tested.** The same commit compiled on Linux and on Windows gives byte-identical output.
 - **Native-library oracles are .NET with the native build.** A program that calls a native library must make the same
   sequence of calls under .NET with the library's native build as compiled with the library's build for the target.
@@ -740,9 +985,10 @@ project and no code changes. That is the demo.
 
 ## 19. Examples of programs it compiles
 
-These are separate projects, not part of IL2Native, and they exist or would exist without it. Each is an ordinary .NET
-library or application; the compiler knows nothing about any of them. IL2Native makes programs built on them run
-faster, smaller and leaner, and they are good real-world tests, but no requirement in sections 1–18 depends on them.
+These independent projects use the ordinary .NET compilation path. The compiler has no project-specific knowledge.
+
+- **Stride** is the flagship proof of the performance available to an existing C# game engine and its games
+  through recompilation alone. Section 16.1 defines the demonstration and the README graph.
 
 - **libgodot through 2dog:** a NuGet package that embeds libgodot (Godot built as a library) as a native library and
   ships its C# bindings; a game is a .NET program that references it. 2dog works under .NET without IL2Native;
@@ -752,8 +998,8 @@ faster, smaller and leaner, and they are good real-world tests, but no requireme
   under, which writes depend on input or hidden values, and which per-tick code has a closed formula of time.
 - **A web framework:** a library that gives C# code the page (DOM, events, HTML and CSS) through host imports, so a
   site or web app is a .NET program compiled to WASM plus plain HTML and CSS, with no runtime and no garbage collector.
-- **A desktop app framework** in the manner of Tauri: one language for both ends, the web front end compiled to WASM and
-  the back end compiled to a native executable, both with the speed usually reached only by a low-level language.
+- **A desktop app framework** with CEF rendering uses native C# for both UI logic and application services.
+  The native Web API bridge communicates with the renderer. The same C# bindings can target WASM in a browser.
 
 ## Sources
 
