@@ -1,20 +1,22 @@
+using System.Collections.Immutable;
+
 namespace Il2Native.Compiler;
 
 // A forwarded parameter is used only if some eventual consumer reads it.
 // Seed from actual reads, then follow incoming edges back to a fixed point.
 internal static class BlockDemand
 {
-    internal static bool[] Parameters(Template body)
+    internal static ImmutableArray<bool> Compute(Template body, Solution solution)
     {
         var used = new bool[body.Operations.Length];
         var incoming = new List<int>?[body.Blocks.Length];
-        var pending = new Queue<(int Block, int Slot)>();
+        var pending = new Queue<(int Block, int Value)>();
 
         void Read(int b, int value)
         {
-            if (body.Operations[value].Kind != Op.Parameter || used[value]) return;
+            if (used[value]) return;
             used[value] = true;
-            pending.Enqueue((b, value - body.Blocks[b].First));
+            pending.Enqueue((b, value));
         }
 
         for (int b = 0; b < body.Blocks.Length; b++)
@@ -28,22 +30,32 @@ internal static class BlockDemand
             for (int i = block.First + block.Parameters; i < block.End; i++)
             {
                 var op = body.Operations[i];
-                if (op.Kind == Op.Constant) continue;
-                if (op.Kind == Op.Call)
-                {
-                    foreach (int arg in body.Operands.AsSpan(op.Left, op.Right)) Read(b, arg);
-                    continue;
-                }
-                Read(b, op.Left);
-                if (op.Right >= 0) Read(b, op.Right);
+                bool discardable = op.Kind == Op.Call
+                    ? solution.CanDiscardCall[solution.Program.MethodIds[op.Callee]]
+                    : Solution.Pure(op.Kind);
+                if (!discardable) Read(b, i);
             }
         }
         while (pending.TryDequeue(out var item))
         {
-            if (incoming[item.Block] is not { } predecessors) continue;
-            foreach (int b in predecessors)
-                Read(b, body.Operands[body.Blocks[b].Frame + item.Slot]);
+            var op = body.Operations[item.Value];
+            if (op.Kind == Op.Parameter)
+            {
+                if (incoming[item.Block] is not { } predecessors) continue;
+                int slot = item.Value - body.Blocks[item.Block].First;
+                foreach (int b in predecessors)
+                    Read(b, body.Operands[body.Blocks[b].Frame + slot]);
+            }
+            else if (op.Kind == Op.Call)
+            {
+                foreach (int arg in body.Operands.AsSpan(op.Left, op.Right)) Read(item.Block, arg);
+            }
+            else
+            {
+                if (op.Left >= 0) Read(item.Block, op.Left);
+                if (op.Right >= 0) Read(item.Block, op.Right);
+            }
         }
-        return used;
+        return [.. used];
     }
 }

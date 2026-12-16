@@ -2,9 +2,9 @@ namespace Il2Native.Compiler;
 
 internal static class Wasm
 {
-    internal static byte[] Emit(FrozenProgram program)
+    internal static byte[] Emit(EmissionPlan plan)
     {
-        var indices = program.MethodIds;
+        var indices = new Dictionary<Definition, int>();
         var module = new Bytes { 0, 97, 115, 109, 1, 0, 0, 0 };
         static byte Encoding(Scalar type) => type.StackType() switch
         {
@@ -13,8 +13,10 @@ internal static class Wasm
         var signatures = new Dictionary<string, int>(StringComparer.Ordinal);
         var signatureIds = new List<int>();
         var records = new Bytes();
-        foreach (var method in program.Bodies)
+        foreach (var job in plan.Jobs)
         {
+            var method = job.Body;
+            indices.Add(method.Id, indices.Count);
             var signature = method.Signature;
             var record = new Bytes { 0x60 };
             record.Number(signature.Parameters.Length);
@@ -37,12 +39,13 @@ internal static class Wasm
         functions.Number(indices.Count);
         var code = new Bytes();
         code.Number(indices.Count);
-        foreach (var body in program.Bodies)
+        foreach (var job in plan.Jobs)
         {
+            var body = job.Body;
             functions.Number(signatureIds[indices[body.Id]]);
             var bytes = new Bytes();
             bool dispatch = body.Blocks.Length > 1 || body.Blocks[0].Taken >= 0;
-            var demanded = BlockDemand.Parameters(body);
+            var demanded = job.Live;
             // Arguments and IL locals have fixed slots. Reuse remaining locals by stack type
             // across blocks, with simultaneous assignments on every control-flow edge.
             int arity = body.Signature.Parameters.Length;
@@ -55,6 +58,7 @@ internal static class Wasm
                 for (int i = block.First; i < block.End; i++)
                 {
                     if (i - block.First < fixedCount) local[i] = i - block.First;
+                    else if (!demanded[i]) continue;
                     else if (body.Operations[i].Type == Scalar.I64) local[i] = ~w++;
                     else if (body.Operations[i].Type == Scalar.I32) local[i] = fixedCount + n++;
                 }
@@ -106,6 +110,7 @@ internal static class Wasm
                 if (dispatch) bytes.Add(0x0b);
                 for (int i = block.First + block.Parameters; i < block.End; i++)
                 {
+                    if (!demanded[i]) continue;
                     var op = body.Operations[i];
                     switch (op.Kind)
                     {
@@ -235,8 +240,8 @@ internal static class Wasm
         }
         module.Section(3, functions);
         var exports = new Bytes();
-        exports.Number(program.Exports.Length);
-        foreach (var export in program.Exports)
+        exports.Number(plan.Exports.Length);
+        foreach (var export in plan.Exports)
         {
             var name = System.Text.Encoding.UTF8.GetBytes(export.Name);
             exports.Number(name.Length);
@@ -283,6 +288,8 @@ public static class Compilation
     public static byte[] CompileWasm(Stream assembly, params Stream[] references)
     {
         using var modules = new AssemblySet(assembly, references);
-        return Wasm.Emit(Import.Read(modules));
+        var program = Import.Read(modules);
+        var solution = Solution.Solve(program);
+        return Wasm.Emit(EmissionPlan.Create(solution));
     }
 }
