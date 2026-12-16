@@ -417,7 +417,7 @@ internal static class Import
                                 0x62 => Op.ShiftLeft, 0x63 => Op.ShiftRight, _ => Op.ShiftRightUnsigned
                             }, offset, shifted, shift, Type: ops[shifted].Type);
                             break;
-                        case >= 0x58 and <= 0x61:
+                        case >= 0x58 and <= 0x61 or >= 0xd6 and <= 0xdb:
                             int right = Pop(), left = Expect(ops[right].Type);
                             if (code == 0x5d && ops[left].Type.IsFloat())
                                 throw new NotSupportedException("Floating remainder");
@@ -426,7 +426,11 @@ internal static class Import
                                 0x58 => Op.Add, 0x59 => Op.Subtract, 0x5a => Op.Multiply,
                                 0x5b => ops[left].Type.IsFloat() ? Op.FloatDivide : Op.Divide,
                                 0x5c => Op.DivideUnsigned, 0x5d => Op.Remainder, 0x5e => Op.RemainderUnsigned,
-                                0x5f => Op.And, 0x60 => Op.Or, _ => Op.Xor
+                                0x5f => Op.And, 0x60 => Op.Or, 0x61 => Op.Xor,
+                                0xd6 => Op.CheckedAdd, 0xd7 => Op.CheckedAddUnsigned,
+                                0xd8 => Op.CheckedMultiply, 0xd9 => Op.CheckedMultiplyUnsigned,
+                                0xda => Op.CheckedSubtract, 0xdb => Op.CheckedSubtractUnsigned,
+                                _ => throw new InvalidOperationException()
                             }, offset, left, right, Type: ops[left].Type);
                             break;
                         default:
@@ -493,7 +497,7 @@ internal static class Import
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
                 0x20 or 0x22 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x6e
-                    or 0x76 or 0xd1 or 0xd2 or >= 0xfe01 and <= 0xfe05 => 0,
+                    or 0x76 or 0xd1 or 0xd2 or >= 0xd6 and <= 0xdb or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
             };
             if (code is >= 0x2b and <= 0x44)

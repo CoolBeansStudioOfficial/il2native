@@ -59,7 +59,9 @@ internal sealed class Solution
                     safe &= proven[callee];
                     exceptional |= mayThrow[callee];
                 }
-                else if (op.Kind is Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned)
+                else if (op.Kind is Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned
+                    or Op.CheckedAdd or Op.CheckedAddUnsigned or Op.CheckedMultiply or Op.CheckedMultiplyUnsigned
+                    or Op.CheckedSubtract or Op.CheckedSubtractUnsigned)
                 {
                     exceptional = true;
                     safe = false;

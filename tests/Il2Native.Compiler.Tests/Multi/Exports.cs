@@ -11,7 +11,16 @@ public static class Multi
         0 => (int)x / (int)y, 1 => (int)x % (int)y,
         2 => (uint)x / (uint)y, 3 => (uint)x % (uint)y,
         4 => x / y, 5 => x % y,
-        6 => (long)((ulong)x / (ulong)y), _ => (long)((ulong)x % (ulong)y)
+        6 => (long)((ulong)x / (ulong)y), 7 => (long)((ulong)x % (ulong)y),
+        8 => checked(unchecked((int)x) + unchecked((int)y)),
+        9 => checked(unchecked((uint)x) + unchecked((uint)y)),
+        10 => checked(unchecked((int)x) * unchecked((int)y)),
+        11 => checked(unchecked((uint)x) * unchecked((uint)y)),
+        12 => checked(unchecked((int)x) - unchecked((int)y)),
+        13 => checked(unchecked((uint)x) - unchecked((uint)y)),
+        14 => checked(x + y), 15 => (long)checked(unchecked((ulong)x) + unchecked((ulong)y)),
+        16 => checked(x * y), 17 => (long)checked(unchecked((ulong)x) * unchecked((ulong)y)),
+        18 => checked(x - y), _ => (long)checked(unchecked((ulong)x) - unchecked((ulong)y))
     };
 
     private static int progress;

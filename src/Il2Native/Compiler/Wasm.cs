@@ -238,8 +238,10 @@ internal static class Wasm
                             bytes.Add(0x10);
                             bytes.Number(imports + indices[op.Callee]);
                             break;
-                        case Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned:
-                            bytes.IntegerDivision(op, Local(op.Left), Local(op.Right), body.Id, sites);
+                        case Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned
+                            or Op.CheckedAdd or Op.CheckedAddUnsigned or Op.CheckedMultiply or Op.CheckedMultiplyUnsigned
+                            or Op.CheckedSubtract or Op.CheckedSubtractUnsigned:
+                            bytes.CheckedInteger(op, Local(op.Left), Local(op.Right), body.Id, sites);
                             break;
                         default:
                             Load(op.Left);
@@ -393,7 +395,7 @@ internal static class Wasm
             AddRange(encoded);
         }
 
-        internal void IntegerDivision(Operation op, int left, int right, Definition method, List<FaultSite> sites)
+        internal void CheckedInteger(Operation op, int left, int right, Definition method, List<FaultSite> sites)
         {
             bool wide = op.Type == Scalar.I64;
             void Get(int local)
@@ -408,21 +410,95 @@ internal static class Wasm
                 sites.Add(new(type, message, method.Module, method.Row, op.Offset));
                 AddRange([0x08, 0, 0x0b]);
             }
+            void OverflowIf() => ThrowIf("System.OverflowException", "Arithmetic operation resulted in an overflow.");
+            void Binary(int opcode) => Add((byte)(opcode + (wide ? 0x12 : 0)));
+            void Compare(int opcode) => Add((byte)(opcode + (wide ? 0x0b : 0)));
+            void Compute(int opcode)
+            {
+                Get(left);
+                Get(right);
+                Binary(opcode);
+            }
+            void IsMinTimesNegativeOne()
+            {
+                Get(left);
+                Constant(op.Type, wide ? long.MinValue : int.MinValue);
+                Compare(0x46);
+                Get(right);
+                Constant(op.Type, -1);
+                Compare(0x46);
+                Add(0x71);
+            }
+            if (op.Kind is Op.CheckedAdd or Op.CheckedSubtract)
+            {
+                // Signed overflow changes the sign of x when x and y have
+                // equal signs for addition, opposite signs for subtraction.
+                bool add = op.Kind == Op.CheckedAdd;
+                int arithmetic = add ? 0x6a : 0x6b;
+                Compute(0x73); // x ^ y
+                if (add)
+                {
+                    Constant(op.Type, -1);
+                    Binary(0x73);
+                }
+                Get(left);
+                Compute(arithmetic);
+                Binary(0x73);
+                Binary(0x71);
+                Constant(op.Type, 0);
+                Compare(0x48); // lt_s
+                OverflowIf();
+                Compute(arithmetic);
+                return;
+            }
+            if (op.Kind is Op.CheckedAddUnsigned or Op.CheckedSubtractUnsigned)
+            {
+                bool add = op.Kind == Op.CheckedAddUnsigned;
+                if (add) Compute(0x6a);
+                else Get(left);
+                Get(add ? left : right);
+                Compare(0x49); // sum < x or x < y
+                OverflowIf();
+                Compute(add ? 0x6a : 0x6b);
+                return;
+            }
+            if (op.Kind is Op.CheckedMultiply or Op.CheckedMultiplyUnsigned)
+            {
+                // Recover x from the wrapped product. Exclude both trapping
+                // divisors before dividing, including when the product wrapped to MIN.
+                bool signed = op.Kind == Op.CheckedMultiply;
+                Get(right);
+                Constant(op.Type, 0);
+                Compare(0x47);
+                if (signed)
+                {
+                    Get(right);
+                    Constant(op.Type, -1);
+                    Compare(0x47);
+                    Add(0x71);
+                }
+                AddRange([0x04, 0x7f]); // if (result i32)
+                Compute(0x6c);
+                Get(right);
+                Binary(signed ? 0x6d : 0x6e);
+                Get(left);
+                Compare(0x47);
+                Add(0x05);
+                if (signed) IsMinTimesNegativeOne();
+                else Constant(Scalar.I32, 0);
+                Add(0x0b);
+                OverflowIf();
+                Compute(0x6c);
+                return;
+            }
             Get(right);
             Add(wide ? (byte)0x50 : (byte)0x45);
             ThrowIf("System.DivideByZeroException", "Attempted to divide by zero.");
             if (op.Kind is Op.Divide or Op.Remainder)
             {
                 // WASM rem_s would silently return zero on this pair, while the CLR throws.
-                byte equal = wide ? (byte)0x51 : (byte)0x46;
-                Get(left);
-                Constant(op.Type, wide ? long.MinValue : int.MinValue);
-                Add(equal);
-                Get(right);
-                Constant(op.Type, -1);
-                Add(equal);
-                Add(0x71);
-                ThrowIf("System.OverflowException", "Arithmetic operation resulted in an overflow.");
+                IsMinTimesNegativeOne();
+                OverflowIf();
             }
             Get(left);
             Get(right);

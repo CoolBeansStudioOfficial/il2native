@@ -170,16 +170,18 @@ var truncations = (from x in samples.Concat(boundaries)
 var integerMethod = typeof(Multi).GetMethod(nameof(Multi.Integer))!;
 var integerRow = integerMethod.MetadataToken & 0xffffff;
 var integerIL = integerMethod.GetMethodBody()!.GetILAsByteArray();
-var divisions = new List<object>();
-foreach (long x in new long[] { long.MinValue, int.MinValue, -17, 0, 17, long.MaxValue })
-foreach (long y in new long[] { -1, 0, 3, 1L << 32, long.MinValue })
-for (int mode = 0; mode < 8; mode++)
+var integers = new List<object>();
+long[] operands = [long.MinValue, int.MinValue, -17, -1, 0, 1, 2, 3, 17, 46340, 46341,
+    int.MaxValue, 3037000499, 3037000500, uint.MaxValue, 1L << 32, long.MaxValue];
+foreach (long x in operands)
+foreach (long y in operands)
+for (int mode = 0; mode < 20; mode++)
 {
-    long quotient = 0;
+    long actual = 0;
     ArithmeticException? fault = null;
-    try { quotient = Multi.Integer(x, y, mode); }
+    try { actual = Multi.Integer(x, y, mode); }
     catch (ArithmeticException ex) { fault = ex; }
-    divisions.Add(new { x = x.ToString(), y = y.ToString(), mode, expected = quotient.ToString(),
+    integers.Add(new { x = x.ToString(), y = y.ToString(), mode, expected = actual.ToString(),
         type = fault?.GetType().FullName });
 }
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
@@ -187,7 +189,7 @@ node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
     const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations,
-            divisions, integerRow, integerIL } =
+            integers, integerRow, integerIL } =
         JSON.parse(require('fs').readFileSync(0, 'utf8'));
     const reports = [];
     const load = data => {
@@ -202,7 +204,7 @@ node.ArgumentList.Add("""
     const multi = load(multiBytes);
     assert.deepEqual(Object.keys(multi), ['attempt', 'convert', 'evaluate', 'init', 'integer', 'order', 'progress', 'ratio', 'reset', 'single', 'step', 'truncate']);
     const il = Buffer.from(integerIL, 'base64');
-    for (const {x, y, mode, expected, type} of divisions) {
+    for (const {x, y, mode, expected, type} of integers) {
         assert.equal(multi.integer(BigInt(x), BigInt(y), mode), BigInt(expected));
         assert.equal(reports.length, type ? 1 : 0);
         if (type) {
@@ -211,7 +213,7 @@ node.ArgumentList.Add("""
             assert.equal(site.Message, type === 'System.DivideByZeroException'
                 ? 'Attempted to divide by zero.' : 'Arithmetic operation resulted in an overflow.');
             assert.equal(site.Method, integerRow);
-            assert.equal(il[site.Offset], [0x5b, 0x5d, 0x5c, 0x5e][mode % 4]);
+            assert.equal(il[site.Offset], mode < 8 ? [0x5b, 0x5d, 0x5c, 0x5e][mode % 4] : 0xd6 + (mode - 8) % 6);
         }
     }
     multi.attempt(0);
@@ -269,7 +271,7 @@ node.ArgumentList.Add("""
 using var process = Process.Start(node)!;
 System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream,
     new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations,
-        divisions, integerRow, integerIL });
+        integers, integerRow, integerIL });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))
@@ -283,5 +285,5 @@ if (process.ExitCode != 0 || !int.TryParse(output, out int result) || result != 
 Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identical bytes across nine compilations.");
 Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on executable and library.");
 Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
-Console.WriteLine($"PASS: {divisions.Count} division and remainder cases, including exception sites and recovery.");
+Console.WriteLine($"PASS: {integers.Count} integer arithmetic cases, including exception sites and recovery.");
 Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count() + truncations.Length} floating-point comparisons.");

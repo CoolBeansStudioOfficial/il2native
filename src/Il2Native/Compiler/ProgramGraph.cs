@@ -19,6 +19,8 @@ internal static class Scalars
 internal sealed record Signature(Scalar Result, ImmutableArray<Scalar> Parameters);
 internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, LoadStatic, StoreStatic, Add, Subtract, Multiply,
     Divide, DivideUnsigned, Remainder, RemainderUnsigned,
+    CheckedAdd, CheckedAddUnsigned, CheckedMultiply, CheckedMultiplyUnsigned,
+    CheckedSubtract, CheckedSubtractUnsigned,
     FloatDivide, FloatConvert, FloatConvertUnsigned, TruncateSigned, TruncateUnsigned,
     TruncateI8, TruncateU8, TruncateI16, TruncateU16,
     And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightUnsigned, Negate, Complement,

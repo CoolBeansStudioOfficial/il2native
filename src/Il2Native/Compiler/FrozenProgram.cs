@@ -129,6 +129,8 @@ internal sealed class FrozenProgram
                         when !left.IsFloat() && Read(op.Right, i) == Scalar.I32 => left,
                     Op.Add or Op.Subtract or Op.Multiply when Read(op.Right, i) == left => left,
                     Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned
+                        or Op.CheckedAdd or Op.CheckedAddUnsigned or Op.CheckedMultiply or Op.CheckedMultiplyUnsigned
+                        or Op.CheckedSubtract or Op.CheckedSubtractUnsigned
                         when !left.IsFloat() && Read(op.Right, i) == left => left,
                     Op.And or Op.Or or Op.Xor when !left.IsFloat() && Read(op.Right, i) == left => left,
                     Op.Equal or Op.NotEqual or Op.Less or Op.LessUnsigned or Op.Greater or Op.GreaterUnsigned
