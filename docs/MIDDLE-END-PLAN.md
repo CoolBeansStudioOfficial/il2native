@@ -48,6 +48,27 @@ budget, and pay for it with what WebAssembly does not need (register allocation,
 
 ---
 
+### M1, measured 2026-12-15: NativeAOT at each worker count, and how many bodies it compiles
+
+`ilc` 11.0.0 alone (its link adds 0.15 to 0.26 s), medians of 3; ours at 66f9181e. Wall in seconds.
+
+| Program | Compiler | Bodies | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|---|---|
+| `hello` | ilc | 1,543 | 0.93 | 0.69 | 0.58 | 0.52 | 0.50 |
+| `hello` | ours | 148 | 0.29 | 0.22 | 0.17 | 0.16 | 0.16 |
+| `f179` | ilc | 4,145 | 1.95 | 1.37 | 1.07 | 0.97 | 0.93 |
+| `f179` | ours | 2,056 | 1.87 | 1.25 | 0.97 | 0.84 | 0.84 |
+| `f449` | ilc | 7,012 | 3.05 | 2.09 | 1.68 | 1.45 | 1.39 |
+| `f449` | ours | 17,991 | 16.5 | 10.8 | 7.5 | 6.0 | 5.7 |
+
+- `hello` and `f179` meet the goal at every worker count. Only `f449` does not: 5.4 times slower at one worker,
+  4.1 at 16.
+- Per body at one worker: ilc 0.44 to 0.60 ms of wall, ours 0.9 ms. So on `f449` the gap is two factors of about
+  equal size: **2.6 times as many bodies** (ilc shares one body among reference-type instantiations; we compile each)
+  and **about twice the cost per body**.
+- ilc scales 2.2 times from 1 to 16 threads; we scale 2.9 times. Scaling is not where we lose.
+- Where our programs have fewer bodies than ilc's (trimming, our own CoreLib), we already win.
+
 ## 1. Where the time goes (f449, one worker, about 30 s of CPU)
 
 | Stage | CPU | What is wrong with it (COMPILER-COMPARISON section 3) |
