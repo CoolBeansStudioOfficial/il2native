@@ -8,6 +8,7 @@ internal sealed class FrozenProgram
     internal ImmutableArray<Export> Exports { get; }
     internal ImmutableArray<Template> Bodies { get; }
     internal FrozenDictionary<Definition, int> MethodIds { get; }
+    internal ImmutableArray<StaticField> Statics { get; }
 
     private FrozenProgram(ImmutableArray<Export> exports, ImmutableArray<Template> bodies)
     {
@@ -15,6 +16,17 @@ internal sealed class FrozenProgram
         Bodies = bodies;
         MethodIds = bodies.Select((body, index) => (body.Id, index))
             .ToFrozenDictionary(pair => pair.Id, pair => pair.index);
+        var fields = new Dictionary<FieldId, StaticField>();
+        foreach (var body in bodies)
+        foreach (var operation in body.Operations)
+        {
+            if (operation.Kind is not (Op.LoadStatic or Op.StoreStatic)) continue;
+            var field = operation.Field;
+            if (field.Id.Row <= 0 || field.Type == Scalar.Void ||
+                (!fields.TryAdd(field.Id, field) && fields[field.Id] != field))
+                throw new InvalidOperationException($"Invalid static field {field} at {body.Id} IL_{operation.Offset:X4}");
+        }
+        Statics = [.. fields.Values.OrderBy(f => f.Id.Module).ThenBy(f => f.Id.Row)];
     }
 
     internal static FrozenProgram Create(ImmutableArray<Export> exports, IEnumerable<Template> templates)
@@ -57,7 +69,7 @@ internal sealed class FrozenProgram
             {
                 var op = body.Operations[i];
                 offset = op.Offset;
-                if (op.Type is not (Scalar.I32 or Scalar.I64) && !(op.Kind == Op.Call && op.Type == Scalar.Void))
+                if (op.Type is not (Scalar.I32 or Scalar.I64) && !(op.Kind is Op.Call or Op.StoreStatic && op.Type == Scalar.Void))
                     throw Invalid("Invalid evaluation stack type");
                 if ((op.Kind == Op.Parameter) != (i < block.First + block.Parameters))
                     throw Invalid("Block parameters must precede instructions");
@@ -70,6 +82,13 @@ internal sealed class FrozenProgram
                     continue;
                 }
                 if (op.Kind == Op.Constant) continue;
+                if (op.Kind is Op.LoadStatic or Op.StoreStatic)
+                {
+                    if (op.Kind == Op.StoreStatic && op.Type != Scalar.Void) throw Invalid("Static store returns a value");
+                    var actual = op.Kind == Op.LoadStatic ? op.Type : Read(op.Left, i);
+                    if (actual != op.Field.Type.StackType()) throw Invalid("Static field type mismatch");
+                    continue;
+                }
                 if (op.Kind == Op.Call)
                 {
                     if (!MethodIds.TryGetValue(op.Callee, out int target))

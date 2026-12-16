@@ -130,16 +130,27 @@ var vectors = from x in new[] { int.MinValue, -65537, -32768, -129, -1, 0, 1, 12
 var wide = from x in new[] { long.MinValue, -4294967297L, -1, 0, 1, 4294967297L, long.MaxValue }
            from count in new[] { 0, 1, 3 }
            select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() };
+var steps = new[] { 0, 1, -1, 32768, 65535, int.MinValue, int.MaxValue, 17, 0 }
+    .Select(delta => new { delta, expected = Multi.Step(delta).ToString() }).ToArray();
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
-    const { bytes, libraryBytes, multiBytes, vectors, wide } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    const { bytes, libraryBytes, multiBytes, vectors, wide, steps } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
     const load = data => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(data, 'base64'))).exports;
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['evaluate']);
+    assert.deepEqual(Object.keys(multi), ['evaluate', 'reset', 'step']);
+    const other = load(multiBytes);
+    function checkState(instance) {
+        for (const {delta, expected} of steps)
+            assert.equal(instance.step(delta), BigInt(expected), 'static state after ' + delta);
+    }
+    checkState(multi);
+    checkState(other);
+    multi.reset();
+    checkState(multi);
     for (const [x, n, , expected] of vectors)
         assert.equal(multi.evaluate(x, n), expected, 'multi ' + x + ',' + n);
     for (const exports of [app, lib]) {
@@ -151,7 +162,7 @@ node.ArgumentList.Add("""
     console.log(app.main());
     """);
 using var process = Process.Start(node)!;
-System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream, new { bytes, libraryBytes, multiBytes, vectors, wide });
+System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream, new { bytes, libraryBytes, multiBytes, vectors, wide, steps });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))

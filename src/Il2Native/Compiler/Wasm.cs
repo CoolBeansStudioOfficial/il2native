@@ -35,6 +35,17 @@ internal static class Wasm
         types.Number(signatures.Count);
         types.AddRange(records);
         module.Section(1, types);
+        var globals = new Dictionary<FieldId, int>();
+        var storage = new Bytes();
+        storage.Number(plan.Statics.Length);
+        foreach (var field in plan.Statics)
+        {
+            globals.Add(field.Id, globals.Count);
+            storage.Add(Encoding(field.Type));
+            storage.Add(1); // mutable, zero-initialized per instance
+            storage.Add(field.Type.StackType() == Scalar.I64 ? (byte)0x42 : (byte)0x41);
+            storage.AddRange([0, 0x0b]);
+        }
         var functions = new Bytes();
         functions.Number(indices.Count);
         var code = new Bytes();
@@ -145,6 +156,15 @@ internal static class Wasm
                             Load(op.Left);
                             bytes.Add(op.Kind switch { Op.Wrap => 0xa7, Op.Extend => 0xac, _ => 0xad });
                             break;
+                        case Op.LoadStatic:
+                            bytes.Add(0x23);
+                            bytes.Number(globals[op.Field.Id]);
+                            break;
+                        case Op.StoreStatic:
+                            Load(op.Left);
+                            bytes.Add(0x24);
+                            bytes.Number(globals[op.Field.Id]);
+                            break;
                         case Op.Call:
                             foreach (int operand in body.Operands.AsSpan(op.Left, op.Right)) Load(operand);
                             bytes.Add(0x10);
@@ -239,6 +259,7 @@ internal static class Wasm
             code.Payload(bytes);
         }
         module.Section(3, functions);
+        if (globals.Count > 0) module.Section(6, storage);
         var exports = new Bytes();
         exports.Number(plan.Exports.Length);
         foreach (var export in plan.Exports)

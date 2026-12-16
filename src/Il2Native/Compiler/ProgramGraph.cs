@@ -4,6 +4,8 @@ namespace Il2Native.Compiler;
 
 // Module indices follow canonical assembly identity order. Rows are scoped to a module.
 internal readonly record struct Definition(int Module, int Row);
+internal readonly record struct FieldId(int Module, int Row);
+internal readonly record struct StaticField(FieldId Id, Scalar Type);
 internal enum Scalar { Void, Boolean, Char, I8, U8, I16, U16, I32, U32, I64, U64 }
 internal static class Scalars
 {
@@ -14,14 +16,14 @@ internal static class Scalars
     };
 }
 internal sealed record Signature(Scalar Result, ImmutableArray<Scalar> Parameters);
-internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, Add, Subtract, Multiply,
+internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, LoadStatic, StoreStatic, Add, Subtract, Multiply,
     And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightUnsigned, Negate, Complement,
     SignedByte, UnsignedByte, SignedShort, UnsignedShort,
     Equal, NotEqual, Less, LessUnsigned, Greater, GreaterUnsigned, AtLeast, AtLeastUnsigned, AtMost, AtMostUnsigned }
 
 // A non-void row defines one typed SSA value. Operands name earlier rows in the same template.
 internal readonly record struct Operation(Op Kind, int Offset, int Left = -1, int Right = -1,
-    long Constant = 0, Definition Callee = default, Scalar Type = Scalar.I32);
+    long Constant = 0, Definition Callee = default, Scalar Type = Scalar.I32, StaticField Field = default);
 // Successors receive the same outgoing frame, ordered by argument, local, then stack bottom to top.
 // A negative Taken denotes return. For switches Taken is the default successor and the
 // CaseCount entries immediately preceding Frame are block IDs in selector order.

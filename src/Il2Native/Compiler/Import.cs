@@ -25,6 +25,7 @@ internal static class Import
         }
 
         var signatures = new Dictionary<Definition, Signature>();
+        var fields = new Dictionary<FieldId, StaticField>();
         var roots = new List<Export>();
         if (header.EntryPointTokenOrRelativeVirtualAddress != 0)
         {
@@ -53,6 +54,27 @@ internal static class Import
             8 => Scalar.I32, 9 => Scalar.U32, 10 => Scalar.I64, 11 => Scalar.U64,
             var code => throw new NotSupportedException($"Unsupported signature element 0x{code:X2}")
         };
+
+        StaticField GetStatic(FieldId id)
+        {
+            if (fields.TryGetValue(id, out var cached)) return cached;
+            var metadata = modules[id.Module].GetMetadataReader();
+            var field = metadata.GetFieldDefinition(MetadataTokens.FieldDefinitionHandle(id.Row));
+            var owner = field.GetDeclaringType();
+            const FieldAttributes unsupported = FieldAttributes.Literal | FieldAttributes.HasFieldRVA |
+                FieldAttributes.InitOnly;
+            if ((field.Attributes & (FieldAttributes.Static | unsupported)) != FieldAttributes.Static ||
+                metadata.GetTypeDefinition(owner).GetGenericParameters().Count != 0 ||
+                field.GetCustomAttributes().Count != 0)
+                throw new NotSupportedException($"Expected ordinary mutable static field {id}");
+            RejectInitializer(id.Module, MetadataTokens.TypeDefinitionHandle(1));
+            RejectInitializer(id.Module, owner);
+            var signature = metadata.GetBlobReader(field.Signature);
+            if (signature.ReadByte() != 6) throw new BadImageFormatException("Invalid field signature");
+            var type = ReadType(ref signature);
+            if (signature.RemainingBytes != 0) throw new BadImageFormatException("Trailing field signature bytes");
+            return fields[id] = new(id, type);
+        }
 
         Signature GetSignature(Definition id)
         {
@@ -299,6 +321,12 @@ internal static class Import
                             op = new(targetType == Scalar.I32 ? Op.Wrap : code == 0x6a ? Op.Extend : Op.ExtendUnsigned,
                                 offset, source, Type: targetType);
                             break;
+                        case 0x7e or 0x80:
+                            var field = GetStatic(modules.ResolveField(id.Module, operand));
+                            op = code == 0x7e
+                                ? new(Op.LoadStatic, offset, Field: field, Type: field.Type.StackType())
+                                : new(Op.StoreStatic, offset, Store(field.Type, offset), Field: field, Type: Scalar.Void);
+                            break;
                         case 0x28:
                             var callee = modules.Resolve(id.Module, operand);
                             var called = GetSignature(callee);
@@ -389,7 +417,7 @@ internal static class Import
                 0x0e or 0x10 or 0x11 or 0x13 => reader.ReadByte(),
                 0xfe09 or 0xfe0b or 0xfe0c or 0xfe0e => reader.ReadUInt16(),
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
-                0x20 or 0x28 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
+                0x20 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x5a
                     or >= 0x5f and <= 0x6a or 0x6d or 0x6e or 0xd1 or 0xd2 or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
