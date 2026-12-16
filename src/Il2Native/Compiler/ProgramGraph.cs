@@ -2,8 +2,8 @@ using System.Collections.Immutable;
 
 namespace Il2Native.Compiler;
 
-// Local to a compilation of one module. Definition IDs are stable across discovery orders.
-internal readonly record struct Definition(int Row);
+// Module indices follow canonical assembly identity order. Rows are scoped to a module.
+internal readonly record struct Definition(int Module, int Row);
 internal enum Scalar { Void, Boolean, Char, I8, U8, I16, U16, I32, U32, I64, U64 }
 internal static class Scalars
 {
@@ -56,7 +56,8 @@ internal static class Scan
                 if (op.Kind == Op.Call && known.Add(op.Callee))
                     pending.Enqueue(op.Callee);
         }
-        bodies.Sort((a, b) => a.Id.Row.CompareTo(b.Id.Row));
+        bodies.Sort((a, b) => a.Id.Module == b.Id.Module
+            ? a.Id.Row.CompareTo(b.Id.Row) : a.Id.Module.CompareTo(b.Id.Module));
         return new(exports, [.. bodies]);
     }
 }

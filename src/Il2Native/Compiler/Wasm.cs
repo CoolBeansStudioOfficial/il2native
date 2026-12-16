@@ -1,5 +1,3 @@
-using System.Reflection.PortableExecutable;
-
 namespace Il2Native.Compiler;
 
 internal static class Wasm
@@ -280,12 +278,12 @@ internal static class Wasm
     }
 }
 
-/// <summary>Scalar subset for a single module with a parameterless entry or named exports.</summary>
+/// <summary>Compile a root assembly with its explicitly supplied IL dependencies. Streams remain open.</summary>
 public static class Compilation
 {
-    public static byte[] CompileWasm(Stream assembly)
+    public static byte[] CompileWasm(Stream assembly, params Stream[] references)
     {
-        using var pe = new PEReader(assembly, PEStreamOptions.LeaveOpen);
-        return Wasm.Emit(Import.Read(pe));
+        using var modules = new AssemblySet(assembly, references);
+        return Wasm.Emit(Import.Read(modules));
     }
 }

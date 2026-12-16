@@ -7,39 +7,35 @@ namespace Il2Native.Compiler;
 
 internal static class Import
 {
-    internal static FrozenProgram Read(PEReader pe)
+    internal static FrozenProgram Read(AssemblySet modules)
     {
-        var header = pe.PEHeaders.CorHeader ?? throw new BadImageFormatException("Missing CLI header");
+        var primary = modules[modules.Root];
+        var header = primary.PEHeaders.CorHeader ?? throw new BadImageFormatException("Missing CLI header");
         if ((header.Flags & CorFlags.NativeEntryPoint) != 0)
             throw new NotSupportedException("Native entry point");
-        var metadata = pe.GetMetadataReader();
-        RejectInitializer(metadata.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(1)));
-
-        void RejectInitializer(TypeDefinition type)
+        var checkedTypes = new HashSet<(int, TypeDefinitionHandle)>();
+        void RejectInitializer(int module, TypeDefinitionHandle handle)
         {
+            if (!checkedTypes.Add((module, handle))) return;
+            var metadata = modules[module].GetMetadataReader();
+            var type = metadata.GetTypeDefinition(handle);
             foreach (var member in type.GetMethods())
                 if (metadata.StringComparer.Equals(metadata.GetMethodDefinition(member).Name, ".cctor"))
                     throw new NotSupportedException("Type initialization");
-        }
-
-        Definition Resolve(int token)
-        {
-            int row = token & 0xffffff;
-            if ((token >> 24) != 6 || row == 0 || row > metadata.MethodDefinitions.Count)
-                throw new NotSupportedException($"Expected local MethodDef, got 0x{token:X8}");
-            return new(row);
         }
 
         var signatures = new Dictionary<Definition, Signature>();
         var roots = new List<Export>();
         if (header.EntryPointTokenOrRelativeVirtualAddress != 0)
         {
-            var entry = Resolve(header.EntryPointTokenOrRelativeVirtualAddress);
+            if (header.EntryPointTokenOrRelativeVirtualAddress >> 24 != 6)
+                throw new NotSupportedException("Expected MethodDef entry point");
+            var entry = modules.Resolve(modules.Root, header.EntryPointTokenOrRelativeVirtualAddress);
             if (GetSignature(entry).Parameters.Length != 0)
                 throw new NotSupportedException("Expected parameterless entry");
             roots.Add(new("main", entry));
         }
-        foreach (var export in NamedExports.Read(metadata))
+        foreach (var export in NamedExports.Read(modules.Root, primary.GetMetadataReader()))
         {
             var signature = GetSignature(export.Method);
             if (signature.Parameters.Any(p => p is not (Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64)) ||
@@ -61,6 +57,7 @@ internal static class Import
         Signature GetSignature(Definition id)
         {
             if (signatures.TryGetValue(id, out var cached)) return cached;
+            var metadata = modules[id.Module].GetMetadataReader();
             var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
             var type = metadata.GetTypeDefinition(method.GetDeclaringType());
             var signature = metadata.GetBlobReader(method.Signature);
@@ -75,7 +72,8 @@ internal static class Import
             var parameters = new Scalar[count];
             for (int i = 0; i < count; i++) parameters[i] = ReadType(ref signature);
             if (signature.RemainingBytes != 0) throw new BadImageFormatException("Trailing signature bytes");
-            RejectInitializer(type);
+            RejectInitializer(id.Module, MetadataTokens.TypeDefinitionHandle(1));
+            RejectInitializer(id.Module, method.GetDeclaringType());
             var decoded = new Signature(result, [.. parameters]);
             signatures.Add(id, decoded);
             return decoded;
@@ -84,6 +82,8 @@ internal static class Import
         Template Decode(Definition id)
         {
             var methodType = GetSignature(id);
+            var pe = modules[id.Module];
+            var metadata = pe.GetMetadataReader();
             int arity = methodType.Parameters.Length;
             Scalar[] localTypes = [];
             var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
@@ -300,7 +300,7 @@ internal static class Import
                                 offset, source, Type: targetType);
                             break;
                         case 0x28:
-                            var callee = Resolve(operand);
+                            var callee = modules.Resolve(id.Module, operand);
                             var called = GetSignature(callee);
                             int count = called.Parameters.Length;
                             int start = operands.Count;

@@ -5,7 +5,7 @@ namespace Il2Native.Compiler;
 
 internal static class NamedExports
 {
-    internal static IEnumerable<Export> Read(MetadataReader metadata)
+    internal static IEnumerable<Export> Read(int module, MetadataReader metadata)
     {
         foreach (var handle in metadata.CustomAttributes)
         {
@@ -44,7 +44,7 @@ internal static class NamedExports
             }
             if (blob.RemainingBytes != 0) throw new BadImageFormatException("Trailing attribute bytes");
             if (!string.IsNullOrEmpty(name))
-                yield return new(name, new(MetadataTokens.GetRowNumber((MethodDefinitionHandle)attribute.Parent)));
+                yield return new(name, new(module, MetadataTokens.GetRowNumber((MethodDefinitionHandle)attribute.Parent)));
         }
     }
 }

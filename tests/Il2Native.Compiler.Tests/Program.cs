@@ -89,9 +89,43 @@ try
 }
 catch (BadImageFormatException e) when (e.Message == "Duplicate export 'bits_λ'") { }
 
+static byte[] CompileMulti(bool reverse)
+{
+    using var root = File.OpenRead(typeof(Multi).Assembly.Location);
+    using var bridge = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location);
+    using var leaf = File.OpenRead(typeof(Fixture).Assembly.Location);
+    var module = reverse ? Compilation.CompileWasm(root, leaf, bridge) : Compilation.CompileWasm(root, bridge, leaf);
+    if (!root.CanRead || !bridge.CanRead || !leaf.CanRead) throw new Exception("Compilation closed a stream");
+    return module;
+}
+var multiBytes = CompileMulti(false);
+Parallel.For(0, 8, i =>
+{
+    if (!CompileMulti(i % 2 == 0).SequenceEqual(multiBytes))
+        throw new Exception("Reference order changed output");
+});
+using (var root = File.OpenRead(typeof(Multi).Assembly.Location))
+using (var bridge = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location))
+{
+    try
+    {
+        Compilation.CompileWasm(root, bridge);
+        throw new Exception("Missing transitive assembly silently resolved");
+    }
+    catch (FileNotFoundException e) when (e.FileName == typeof(Fixture).Assembly.FullName) { }
+    root.Position = bridge.Position = 0;
+    using var copy = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location);
+    try
+    {
+        Compilation.CompileWasm(root, bridge, copy);
+        throw new Exception("Duplicate assembly accepted");
+    }
+    catch (BadImageFormatException e) when (e.Message.StartsWith("Duplicate assembly identity:", StringComparison.Ordinal)) { }
+}
+
 var vectors = from x in new[] { int.MinValue, -65537, -32768, -129, -1, 0, 1, 127, 255, 65535, int.MaxValue }
               from count in new[] { -65, -1, 0, 1, 7, 15, 31, 32, 33, 63, 64, 65 }
-              select new[] { x, count, Fixture.Bits(x, count) };
+              select new[] { x, count, Fixture.Bits(x, count), Multi.Evaluate(x, count) };
 var wide = from x in new[] { long.MinValue, -4294967297L, -1, 0, 1, 4294967297L, long.MaxValue }
            from count in new[] { 0, 1, 3 }
            select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() };
@@ -99,10 +133,14 @@ var node = new ProcessStartInfo("node") { RedirectStandardInput = true, Redirect
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
-    const { bytes, libraryBytes, vectors, wide } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    const { bytes, libraryBytes, multiBytes, vectors, wide } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
     const load = data => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(data, 'base64'))).exports;
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
+    const multi = load(multiBytes);
+    assert.deepEqual(Object.keys(multi), ['evaluate']);
+    for (const [x, n, , expected] of vectors)
+        assert.equal(multi.evaluate(x, n), expected, 'multi ' + x + ',' + n);
     for (const exports of [app, lib]) {
         for (const [x, n, expected] of vectors)
             assert.equal(exports['bits_λ'](x, n), expected, 'bits ' + x + ',' + n);
@@ -112,7 +150,7 @@ node.ArgumentList.Add("""
     console.log(app.main());
     """);
 using var process = Process.Start(node)!;
-System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream, new { bytes, libraryBytes, vectors, wide });
+System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream, new { bytes, libraryBytes, multiBytes, vectors, wide });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))
@@ -125,3 +163,4 @@ if (process.ExitCode != 0 || !int.TryParse(output, out int result) || result != 
     throw new Exception($"Expected {Fixture.Main()}, received {output}");
 Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identical bytes across nine compilations.");
 Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on executable and library.");
+Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
