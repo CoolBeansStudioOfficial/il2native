@@ -9,6 +9,7 @@ static byte[] Compile()
     return Compilation.CompileWasm(input);
 }
 
+FreezeChecks.Run();
 var bytes = Compile();
 // Verify the optimized fixture still contains a real switch and reject malformed tables.
 var dispatch = typeof(Fixture).GetMethod("Dispatch", BindingFlags.Static | BindingFlags.NonPublic)!;

@@ -30,7 +30,6 @@ internal readonly record struct Block(int Offset, int First, int Parameters, int
 internal sealed record Template(Definition Id, Signature Signature, ImmutableArray<Operation> Operations,
     ImmutableArray<int> Operands, ImmutableArray<Block> Blocks);
 internal readonly record struct Export(string Name, Definition Method);
-internal sealed record FrozenProgram(ImmutableArray<Export> Exports, ImmutableArray<Template> Bodies);
 
 internal static class Scan
 {
@@ -51,13 +50,12 @@ internal static class Scan
         while (pending.TryDequeue(out var id))
         {
             var body = import(id);
+            if (body.Id != id) throw new InvalidOperationException($"Importer returned {body.Id} for {id}");
             bodies.Add(body);
             foreach (var op in body.Operations)
                 if (op.Kind == Op.Call && known.Add(op.Callee))
                     pending.Enqueue(op.Callee);
         }
-        bodies.Sort((a, b) => a.Id.Module == b.Id.Module
-            ? a.Id.Row.CompareTo(b.Id.Row) : a.Id.Module.CompareTo(b.Id.Module));
-        return new(exports, [.. bodies]);
+        return FrozenProgram.Create(exports, bodies);
     }
 }

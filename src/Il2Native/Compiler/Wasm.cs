@@ -4,8 +4,7 @@ internal static class Wasm
 {
     internal static byte[] Emit(FrozenProgram program)
     {
-        var indices = new Dictionary<Definition, int>();
-        foreach (var body in program.Bodies) indices.Add(body.Id, indices.Count);
+        var indices = program.MethodIds;
         var module = new Bytes { 0, 97, 115, 109, 1, 0, 0, 0 };
         static byte Encoding(Scalar type) => type.StackType() switch
         {
