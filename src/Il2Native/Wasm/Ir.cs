@@ -132,6 +132,8 @@ internal sealed class WasmFunction
     /// <summary>The body's own may-throw facts as the peephole pass left it (WasmModule.Encode: made in that pass's trip through the pool,
     /// ComputeMayThrow's rule): it throws, rethrows or calls indirectly; the functions it calls, in its order.</summary>
     internal bool ThrowsHere; internal WasmFunction[]? CallsHere;
+    /// <summary>Whether the body has a memory.copy (SmallBlocks.Variable's), and whether its peephole pass and its facts were made (WasmModule.Tidy).</summary>
+    internal bool CopiesHere, Tidied;
     public bool InTable; public int TableIndex = -1;
     /// <summary>In the table because data refers to it (reflection thunks, attribute factories): always live.</summary>
     public bool TableRoot;

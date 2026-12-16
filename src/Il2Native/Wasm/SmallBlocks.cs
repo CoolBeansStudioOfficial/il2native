@@ -12,20 +12,19 @@ static class SmallBlocks
     /// span into a builder): most are a few bytes, and memory.copy costs the same call into the engine however
     /// few. They go through a function that copies up to 64 bytes itself, eight at a time, and leaves the rest,
     /// and a copy to an address inside the source, to memory.copy.</summary>
-    public static void Variable(WasmModule m)
+    /// <summary>The helper, made (the module's last function) when a body has a copy (its facts, WasmModule.Tidy); else null.</summary>
+    public static WasmFunction? Helper(WasmModule m)
     {
-        WasmFunction? helper = null;
-        foreach (var f in m.Functions.ToArray())
-        {
-            if (f.IsImport) continue;
-            var b = f.Body;
-            for (int i = 0; i < b.Count; i++)
-            {
-                if (b[i].Op != Op.MemoryCopy) continue;
-                helper ??= MakeCopy(m);
-                b[i] = b[i] with { Op = Op.Call, Imm = 0, Imm2 = 0, Ref = helper };
-            }
-        }
+        foreach (var f in m.Functions) if (!f.IsImport && f.CopiesHere) return MakeCopy(m);
+        return null;
+    }
+
+    /// <summary>A body's copies made calls of the helper (each body's own: on the pool).</summary>
+    public static void Variable(WasmFunction f, WasmFunction helper)
+    {
+        var b = f.Body;
+        for (int i = 0; i < b.Count; i++)
+            if (b[i].Op == Op.MemoryCopy) b[i] = b[i] with { Op = Op.Call, Imm = 0, Imm2 = 0, Ref = helper };
     }
 
     static WasmFunction MakeCopy(WasmModule m)

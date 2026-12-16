@@ -126,17 +126,28 @@ internal sealed class WasmModule
 
     /// <summary>One body's own may-throw facts (ComputeMayThrow's rule), kept on the function: made right after the peephole pass, in the
     /// same trip through the pool, so the whole module is not walked again for them (ME-S1).</summary>
+    /// <summary>A body's peephole pass and the facts the may-throw summary reads off it after (ScanThrows): each body's own, one after the
+    /// other in the same trip (on the pool right after a translated body is made, LowTranslation.Run; in Encode for the others).</summary>
+    internal static void Tidy(WasmFunction f)
+    {
+        Peephole.Run(f);
+        ScanThrows(f);
+        f.Tidied = true;
+    }
+
     static void ScanThrows(WasmFunction f)
     {
-        bool t = f.IsImport;
+        bool t = f.IsImport, copies = false;
         List<WasmFunction>? calls = null;
         foreach (var ins in f.Body)
         {
             if (ins.Op is Op.Throw or Op.ThrowRef or Op.CallIndirect) t = true;
             else if (ins.Op == Op.Call && ins.Ref is WasmFunction g) (calls ??= []).Add(g);
+            else if (ins.Op == Op.MemoryCopy) copies = true;
         }
         f.ThrowsHere = t;
         f.CallsHere = calls?.ToArray();
+        f.CopiesHere = copies;
     }
 
     /// <summary>The functions an exception can leave: those that throw (or rethrow), call indirectly, are imports
@@ -210,6 +221,9 @@ internal sealed class WasmModule
     /// functions are done in, and the module is the one a loop over them in order makes. Locals' per-thread settings
     /// (Locals.MayThrow, Threads) are this thread's on each. An exception is the one the loop in order
     /// would have met first.</summary>
+    static readonly Il2Native.IL.Ir.Work.PerWorker<Writer> s_bodyWriter = new(() => new Writer());
+    static readonly Il2Native.IL.Ir.Work.PerWorker<List<(int n, ValType t)>> s_runs = new(() => []);
+
     internal void EachFunction(Action<WasmFunction> pass)
     {
         var fns = Functions;
@@ -246,53 +260,48 @@ internal sealed class WasmModule
             // IL/Opt, before the module is translated)
             // (the branches on constants are the middle end's too: IL/Opt/ConstBranches.cs)
             // (each body's may-throw facts made right after its peephole, in the same trip: ComputeMayThrow reads them, ScanThrows)
-            EachFunction(f => { Peephole.Run(f); ScanThrows(f); });
+            // (a body translated from the low form had both on the pool right after its translation, Tidied: LowTranslation.Run)
+            EachFunction(f => { if (!f.Tidied) Tidy(f); });
             Step("peephole");
             // (the checks of a type's initialization and the null checks that follow another are the middle end's:
             // IL/Opt/InitChecks.cs, NullChecks.cs)
             Locals.MayThrow = ComputeMayThrow();
             Locals.Threads = UsesThreads;
+            // (the copies of a size known only when running go through a helper of this back end's: made here, after the may-throw
+            // summary (it calls nothing), when a body has one; each body's copies are its calls in the trip below, SmallBlocks.Variable)
+            var copy = SmallBlocks.Helper(this);
+            // (one trip through the pool for what is each function's own from here: its locals (not the helper's, made after the
+            // summary), its copies, its cold exits, the last tidy and the locals' final coalescing, in that order for each)
             try
             {
                 EachFunction(f =>
                 {
-                    try { Locals.Run(f); }
-                    catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
+                    if (f != copy)
+                        try { Locals.Run(f); }
+                        catch (Exception e) when (e is not InvalidOperationException) { throw new InvalidOperationException($"locals of {f.Name}: {e.Message}", e); }
                     // (the variables that hold one constant, and the branches on them, are the middle end's:
                     // Graph.ConstLocals, IL/Opt/ConstBranches.cs)
                     // (the index checks a loop's own condition has made are the middle end's: IL/Ir/BoundsFacts.cs, on
                     // the high stage, which proves an access in range before lowering writes its check)
+                    // (the copies and fills of constant size are loads and stores in the middle end: IL/Opt/SmallBlocks.cs)
+                    if (copy != null && f.CopiesHere) SmallBlocks.Variable(f, copy);
+                    // (the calls of a count's other path, outside the loop that counts: ColdExits.cs)
+                    ColdExits.Run(f);
+                    // (the last tidy, then the locals that are never live at once share one, Locals.Coalesce)
+                    // (the coalescing reads the may-throw summary as Locals.Run does: a call of a function no exception leaves is no edge to a
+                    // handler. Its own trip came after the summary was let go before, every call then an edge: hello one local fewer)
+                    if (f.ForwardTo == null) { Peephole.FinalTidy(f); Locals.Final(f); }
                 });
             }
             finally { Locals.MayThrow = null; }
-            Step("locals, const locals, loops");
-            // (the inliner's later rounds, the releases written out, the stores into fresh objects and the frames'
-            // second round are the middle end's, IL/Opt: what they put into a function had the passes above)
-            Step("locals again");
-            // (the copies and fills of constant size are loads and stores in the middle end: IL/Opt/SmallBlocks.cs)
-            // (the loads a loop repeats and a static's reference read once before a loop are the middle end's:
-            // IL/Opt/LoopLoads.cs, StaticLoads.cs)
-            // (the null checks once more, and those left written out where they run often, are the middle end's:
-            // IL/Opt/NullChecks.cs)
-            // (a conditional step without a branch is the middle end's: IL/Opt/IfConvert.cs)
-            Step("if convert");
-            SmallBlocks.Variable(this);
-            Step("small copies");
-            // (the float stores' NaN, a load repeated across stores to other bytes of the same object and the calls that
-            // never come back are the middle end's: IL/Opt/FloatStores.cs, SameBaseLoads.cs, NoReturn.cs)
-            // (the calls of a count's other path, outside the loop that counts: ColdExits.cs)
-            EachFunction(f => ColdExits.Run(f));
-            Step("float stores, no return");
-            // (the bodies that differ only in constants share one in the middle end: IL/Opt/ShareConstants.cs)
+            Step("locals, copies, cold exits, final tidy, locals final");
+            // (the inliner's later rounds, the releases written out, the stores into fresh objects, the frames' second round,
+            // the loads a loop repeats, the null checks once more, a conditional step without a branch, the float stores' NaN,
+            // the calls that never come back and the bodies that differ only in constants are the middle end's, IL/Opt)
+            // (the measuring hook reads the final bodies: the last tidy and the coalescing change no call)
             AfterOptimize?.Invoke(Functions.Where(f => !f.IsImport));
-            Step("merge, forwards");
             if (validate) Validate("after optimization");
         }
-
-        // (the last tidy, then the locals that are never live at once share one, Locals.Coalesce: each function's own, so
-        // one trip through the pool for both)
-        if (optimize) EachFunction(f => { if (f.ForwardTo == null) { Peephole.FinalTidy(f); Locals.Final(f); } });
-        Step("final tidy, locals final");
         // (a frame is taken, checked against the stack's end and cleared by one function: Frames.cs)
         if (StackPointer != null && StackLo != null) Frames.Run(this, StackPointer, StackLo);
         Step("frames");
@@ -450,8 +459,9 @@ internal sealed class WasmModule
         Il2Native.IL.Ir.Work.Each(defined.Count, k =>
         {
             var f = defined[k];
-            var body = new Writer();
-            var runs = new List<(int n, ValType t)>();
+            // (the worker's writer and list of runs, reused body after body: each body's bytes are the one array kept)
+            var body = s_bodyWriter.Get(); body.Clear();
+            var runs = s_runs.Get(); runs.Clear();
             foreach (var l in f.Locals)
                 if (runs.Count > 0 && runs[^1].t == l) runs[^1] = (runs[^1].n + 1, l); else runs.Add((1, l));
             body.U32(runs.Count); foreach (var (n, t) in runs) { body.U32(n); body.Byte((byte)t); }
@@ -490,7 +500,7 @@ internal sealed class WasmModule
         }
         w.Byte(10); w.U32(code.Length);
         int codeStart = w.Length;
-        w.Bytes(code.ToArray());
+        w.Bytes(code.Written);
         Step("code");
         foreach (var l in relLines) result.Lines.Add(new LineEntry(codeStart + l.Offset, l.Pos));
         foreach (var (off, scope) in relInlines) result.Inlines.Add((codeStart + off, scope));
@@ -605,16 +615,27 @@ internal sealed class WasmModule
     static void Section(Writer w, byte id, Action<Writer> body)
     {
         var s = new Writer(); body(s);
-        w.Byte(id); w.U32(s.Length); w.Bytes(s.ToArray());
+        w.Byte(id); w.U32(s.Length); w.Bytes(s.Written);
     }
 }
 
 internal sealed class Writer
 {
-    readonly MemoryStream _ms = new();
-    public int Length => (int)_ms.Length;
-    public void Byte(byte b) => _ms.WriteByte(b);
-    public void Bytes(params byte[] b) => _ms.Write(b);
+    // (the bytes in an array of its own, grown by doubling: a body's thousands of one-byte writes are a store each, not a stream's call)
+    byte[] _b = new byte[256];
+    int _n;
+    public int Length => _n;
+    public void Byte(byte b) { if (_n == _b.Length) Array.Resize(ref _b, _b.Length * 2); _b[_n++] = b; }
+    public void Bytes(params byte[] b) => Bytes((ReadOnlySpan<byte>)b);
+    public void Bytes(ReadOnlySpan<byte> b)
+    {
+        if (_n + b.Length > _b.Length) Array.Resize(ref _b, Math.Max(_b.Length * 2, _n + b.Length));
+        b.CopyTo(_b.AsSpan(_n));
+        _n += b.Length;
+    }
+    /// <summary>What was written; Clear starts again over the same array (a pool worker's writer, reused body after body).</summary>
+    public ReadOnlySpan<byte> Written => _b.AsSpan(0, _n);
+    public void Clear() => _n = 0;
     public void U32(int v)
     {
         uint u = (uint)v;
@@ -633,6 +654,6 @@ internal sealed class Writer
         }
     }
     public void Name(string s) { var b = Encoding.UTF8.GetBytes(s); U32(b.Length); Bytes(b); }
-    public byte[] ToArray() => _ms.ToArray();
+    public byte[] ToArray() => _b.AsSpan(0, _n).ToArray();
 }
 

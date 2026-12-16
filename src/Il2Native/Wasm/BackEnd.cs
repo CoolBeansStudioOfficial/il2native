@@ -65,7 +65,7 @@ public static class WasmBackEnd
             if (output.ValidationProblems.Count > 0) return output;
         }
         Step("verify");
-        var t = LowTranslation.Run(m);
+        var t = LowTranslation.Run(m, o.Optimize);
         var w = t.Wasm;
         Step("translate");
         w.ValidateAlways = validate;
@@ -145,7 +145,7 @@ internal sealed class LowTranslation
         return w;
     }
 
-    public static LowTranslation Run(LowModule m)
+    public static LowTranslation Run(LowModule m, bool optimize)
     {
         var t = new LowTranslation(m);
         var w = t.Wasm;
@@ -222,6 +222,8 @@ internal sealed class LowTranslation
             else if (f.Body != null) LowStructure.Translate(t, f, wf);
             else if (f.ForwardTo != null) Forwarder(wf, t.Fn(f.ForwardTo));
             else wf.Body.Add(new Instr { Op = Op.Unreachable, Pos = -1 });
+            // (the body's peephole pass and its may-throw facts at once, while its instructions are in the cache: WasmModule.Tidy)
+            if (optimize) WasmModule.Tidy(wf);
         });
         return t;
     }
