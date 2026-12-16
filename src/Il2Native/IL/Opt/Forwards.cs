@@ -249,8 +249,34 @@ public static class BodyKey
 
     [ThreadStatic] static Dictionary<FNode, int>? t_places;
     [ThreadStatic] static NodePlaces? t_nodePlaces;
-    [ThreadStatic] static Dictionary<FBlock, int>? t_blockPlaces;
-    [ThreadStatic] static Dictionary<FRegion, int>? t_regionPlaces;
+    [ThreadStatic] static RowPlaces? t_blockPlaces, t_regionPlaces;
+
+    /// <summary>A key's numbering of blocks or regions by their rows (a block's place: how many distinct ones were numbered before it, one
+    /// numbered again taking the count as it is then, as a table's `t[x] = t.Count` gives), in the thread's arrays: an array's slot is
+    /// the row's when its stamp is this key's, so nothing is cleared between keys (a dictionary per thread before, ME-S2c).</summary>
+    public sealed class RowPlaces
+    {
+        int[] _place = new int[64], _stamp = new int[64];
+        int _gen;
+        public int Count;
+
+        internal void Reset(int rows)
+        {
+            if (_place.Length < rows) { _place = new int[Math.Max(rows, _place.Length * 2)]; _stamp = new int[_place.Length]; _gen = 0; }
+            if (++_gen == int.MaxValue) { Array.Clear(_stamp); _gen = 1; }
+            Count = 0;
+        }
+
+        /// <summary>The row numbered next.</summary>
+        public void Number(int ix)
+        {
+            if (_stamp[ix] == _gen) { _place[ix] = Count; return; }
+            _stamp[ix] = _gen; _place[ix] = Count++;
+        }
+
+        public int Get(int ix, int none) => (uint)ix < (uint)_stamp.Length && _stamp[ix] == _gen ? _place[ix] : none;
+        public int this[int ix] => Get(ix, -2);
+    }
 
     /// <summary>The thread's node places for a key (a node's place: how many distinct nodes were placed before it), by the nodes'
     /// ids in arrays, the table RentPlaces gives when two placed nodes share an id or one is past the body's ids: the same places
@@ -313,21 +339,9 @@ public static class BodyKey
         return p;
     }
 
-    /// <summary>The thread's block and region numbering tables, cleared (made again when far larger than this body needs).</summary>
-    public static Dictionary<FBlock, int> RentBlockPlaces(int n)
-    {
-        var d = t_blockPlaces;
-        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_blockPlaces = new Dictionary<FBlock, int>(n);
-        d.Clear();
-        return d;
-    }
-    public static Dictionary<FRegion, int> RentRegionPlaces(int n)
-    {
-        var d = t_regionPlaces;
-        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_regionPlaces = new Dictionary<FRegion, int>(n);
-        d.Clear();
-        return d;
-    }
+    /// <summary>The thread's block and region numberings, for a body of this many block (region) rows.</summary>
+    public static RowPlaces RentBlockPlaces(FBody body) { var p = t_blockPlaces ??= new RowPlaces(); p.Reset(body.BlockCount); return p; }
+    public static RowPlaces RentRegionPlaces(FBody body) { var p = t_regionPlaces ??= new RowPlaces(); p.Reset(body.RegionCount); return p; }
 
     /// <summary>A key's table of node places, one per thread and cleared for each key (as Roslyn pools its builders): a new
     /// table per body per round was most of the merge's and the sharing's garbage (f449: 2.7 GB). A table grown far past
@@ -418,26 +432,26 @@ public static class BodyKey
         o.Add(-2); foreach (var r in f.Sig.Results) o.Add((long)r);
         o.Add(-3); foreach (var v in body.Vars) o.Add((long)v.Kind);
         if (framed) { o.Add(-4); o.Add(symbols.Name(f.FrameName!)); }
-        var ri = RentRegionPlaces(body.Regions.Count);
-        foreach (var r in body.Regions) ri[r] = ri.Count;
+        var ri = RentRegionPlaces(body);
+        foreach (var r in body.Regions) ri.Number(r.Ix);
         // (the blocks numbered and the nodes placed in one walk: the arguments first, then each block's phis and code)
-        var bi = RentBlockPlaces(body.Blocks.Count);
+        var bi = RentBlockPlaces(body);
         var ni = RentNodePlaces(body.ValueCount);
         foreach (var a in body.Args) ni.Place(a);
-        foreach (var b in body.Blocks) { bi[b] = bi.Count; foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
+        foreach (var b in body.Blocks) { bi.Number(b.Ix); foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         o.Add(-5);
         foreach (var r in body.Regions)
         {
-            o.Add((long)r.Kind); o.Add(r.Parent.IsNull ? -1 : ri[r.Parent]); o.Add(r.Try.IsNull ? -1 : ri[r.Try]);
+            o.Add((long)r.Kind); o.Add(r.Parent.IsNull ? -1 : ri[r.Parent.Ix]); o.Add(r.Try.IsNull ? -1 : ri[r.Try.Ix]);
             o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
-            o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
+            o.Add(r.Kind == RegionKind.Root ? -1 : bi.Get(r.Entry.Ix, -2));
         }
         foreach (var b in body.Blocks)
         {
-            o.Add(-6); o.Add(ri[b.Region]);
-            foreach (var p in b.Preds) o.Add(bi[p]);
+            o.Add(-6); o.Add(ri[b.Region.Ix]);
+            foreach (var p in b.Preds) o.Add(bi[p.Ix]);
             o.Add(-7);
-            foreach (var s in b.Succs) o.Add(bi[s]);
+            foreach (var s in b.Succs) o.Add(bi[s.Ix]);
             foreach (var n in b.Phis) Node(ref o, n, ni, symbols, framed);
             foreach (var n in b.Code) Node(ref o, n, ni, symbols, framed);
         }

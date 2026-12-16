@@ -226,26 +226,26 @@ public static class ShareConstants
         if (f.Exports.Count > 0) { o.Add(-5); o.Add(f.Order); }
         bool fam = f.Family != null;
         if (fam) { o.Add(-6); o.Add(symbols.Name(f.Family!)); }
-        var ri = BodyKey.RentRegionPlaces(body.Regions.Count);
-        foreach (var r in body.Regions) ri[r] = ri.Count;
+        var ri = BodyKey.RentRegionPlaces(body);
+        foreach (var r in body.Regions) ri.Number(r.Ix);
         // (the blocks numbered and the nodes placed in one walk, in Order's order: the arguments, then each block's phis and code)
-        var bi = BodyKey.RentBlockPlaces(body.Blocks.Count);
+        var bi = BodyKey.RentBlockPlaces(body);
         var ni = BodyKey.RentNodePlaces(body.ValueCount);
         foreach (var a in body.Args) ni.Place(a);
-        foreach (var b in body.Blocks) { bi[b] = bi.Count; foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
+        foreach (var b in body.Blocks) { bi.Number(b.Ix); foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         o.Add(-7);
         foreach (var r in body.Regions)
         {
-            o.Add((long)r.Kind); o.Add(r.Parent.IsNull ? -1 : ri[r.Parent]); o.Add(r.Try.IsNull ? -1 : ri[r.Try]);
+            o.Add((long)r.Kind); o.Add(r.Parent.IsNull ? -1 : ri[r.Parent.Ix]); o.Add(r.Try.IsNull ? -1 : ri[r.Try.Ix]);
             o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
-            o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
+            o.Add(r.Kind == RegionKind.Root ? -1 : bi.Get(r.Entry.Ix, -2));
         }
         foreach (var b in body.Blocks)
         {
-            o.Add(-8); o.Add(ri[b.Region]);
-            foreach (var p in b.Preds) o.Add(bi[p]);
+            o.Add(-8); o.Add(ri[b.Region.Ix]);
+            foreach (var p in b.Preds) o.Add(bi[p.Ix]);
             o.Add(-9);
-            foreach (var s in b.Succs) o.Add(bi[s]);
+            foreach (var s in b.Succs) o.Add(bi[s.Ix]);
             foreach (var n in b.Phis) Node(ref o, n, cls, posShown, symbols, framed, fam, ni, callee);
             foreach (var n in b.Code) Node(ref o, n, cls, posShown, symbols, framed, fam, ni, callee);
         }
