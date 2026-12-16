@@ -159,19 +159,29 @@ var floats = (from x in samples from y in samples select new
 var conversions = from x in new[] { long.MinValue, -1, 0, 123456789, long.MaxValue }
                   from y in samples
                   select new { x = x.ToString(), y = Bits64(y), expected = Bits64(Multi.ConvertWidths(x, y)) };
+var boundaries = from exponent in new[] { 7, 8, 15, 16, 31, 32, 63, 64 }
+                 from sign in new[] { -1, 1 }
+                 let limit = Math.ScaleB(sign, exponent)
+                 from x in new[] { Math.BitDecrement(limit), limit, Math.BitIncrement(limit) }
+                 select x;
+var truncations = (from x in samples.Concat(boundaries)
+                   from mode in Enumerable.Range(0, 12)
+                   select new { x = Bits64(x), mode, expected = Multi.Truncate(x, mode).ToString() }).ToArray();
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
-    const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions } =
+    const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations } =
         JSON.parse(require('fs').readFileSync(0, 'utf8'));
     const load = data => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(data, 'base64'))).exports;
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['convert', 'evaluate', 'init', 'order', 'ratio', 'reset', 'single', 'step']);
+    assert.deepEqual(Object.keys(multi), ['convert', 'evaluate', 'init', 'order', 'ratio', 'reset', 'single', 'step', 'truncate']);
     const value = hex => Buffer.from(hex, 'hex').readDoubleBE();
     const bits = Buffer.alloc(8);
+    for (const {x, mode, expected} of truncations)
+        assert.equal(multi.truncate(value(x), mode), BigInt(expected), 'truncate ' + x + ' mode ' + mode);
     for (const test of floats) {
         const x = value(test.x), y = value(test.y);
         bits.writeFloatBE(multi.single(x,y));
@@ -215,7 +225,7 @@ node.ArgumentList.Add("""
     """);
 using var process = Process.Start(node)!;
 System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream,
-    new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions });
+    new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))
@@ -229,4 +239,4 @@ if (process.ExitCode != 0 || !int.TryParse(output, out int result) || result != 
 Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identical bytes across nine compilations.");
 Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on executable and library.");
 Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
-Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count()} floating-point comparisons.");
+Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count() + truncations.Length} floating-point comparisons.");

@@ -3,6 +3,17 @@ using Samples;
 
 public static class Multi
 {
+    [UnmanagedCallersOnly(EntryPoint = "truncate")]
+    public static long ExportTruncate(double input, int mode) => Truncate(input, mode);
+
+    public static long Truncate(double input, int mode) => mode switch
+    {
+        0 => (int)input, 1 => (uint)input, 2 => (long)input, 3 => (long)(ulong)input,
+        4 => (int)(float)input, 5 => (uint)(float)input, 6 => (long)(float)input,
+        7 => (long)(ulong)(float)input, 8 => (sbyte)input, 9 => (byte)input,
+        10 => (short)input, _ => (ushort)input
+    };
+
     private static float scale = 1.25f;
     private static double stored;
 

@@ -160,6 +160,10 @@ internal static class Wasm
                         case Op.Constant:
                             bytes.Constant(op.Type, op.Constant);
                             break;
+                        case Op.TruncateSigned or Op.TruncateUnsigned or Op.TruncateI8 or Op.TruncateU8
+                            or Op.TruncateI16 or Op.TruncateU16:
+                            bytes.Truncate(Local(op.Left), body.Operations[op.Left].Type, op.Type, op.Kind);
+                            break;
                         case Op.FloatConvert or Op.FloatConvertUnsigned:
                             Load(op.Left);
                             int conversion = body.Operations[op.Left].Type switch
@@ -328,6 +332,62 @@ internal static class Wasm
 
     private sealed class Bytes : List<byte>
     {
+        // Keep trapping truncation inside the proven-safe branch. The upper bounds
+        // are exclusive powers of two, exactly representable even at i64 precision.
+        internal void Truncate(int source, Scalar input, Scalar output, Op kind)
+        {
+            bool wide = output == Scalar.I64;
+            bool single = input == Scalar.F32;
+            bool unsigned = kind is Op.TruncateUnsigned or Op.TruncateU8 or Op.TruncateU16;
+            int width = kind switch
+            {
+                Op.TruncateI8 or Op.TruncateU8 => 8,
+                Op.TruncateI16 or Op.TruncateU16 => 16,
+                _ => wide ? 64 : 32
+            };
+            int magnitude = width - (unsigned ? 0 : 1);
+            long min = unsigned ? 0 : unchecked(-(1L << magnitude));
+            long max = magnitude == 64 ? -1 : unchecked((1L << magnitude) - 1);
+            if (!wide) max = unchecked((int)max);
+            double limit = Math.ScaleB(1, magnitude);
+            void Get()
+            {
+                Add(0x20);
+                Number(source);
+            }
+            void Bound(double value)
+            {
+                Constant(input, single ? BitConverter.SingleToInt32Bits((float)value)
+                    : BitConverter.DoubleToInt64Bits(value));
+            }
+            void IfResult()
+            {
+                Add(0x04);
+                Add(wide ? (byte)0x7e : (byte)0x7f);
+            }
+            Get();
+            Get();
+            FloatBinary(Op.NotEqual, input);
+            IfResult();
+            Constant(output, 0);
+            Add(0x05);
+            Get();
+            Bound(unsigned ? 0 : -limit);
+            FloatBinary(Op.AtMost, input);
+            IfResult();
+            Constant(output, min);
+            Add(0x05);
+            Get();
+            Bound(limit);
+            FloatBinary(Op.AtLeast, input);
+            IfResult();
+            Constant(output, max);
+            Add(0x05);
+            Get();
+            Add((byte)((wide ? 0xae : 0xa8) + (single ? 0 : 2) + (unsigned ? 1 : 0)));
+            AddRange([0x0b, 0x0b, 0x0b]);
+        }
+
         internal void Constant(Scalar type, long bits)
         {
             if (!type.IsFloat())

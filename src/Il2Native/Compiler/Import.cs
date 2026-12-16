@@ -185,7 +185,18 @@ internal static class Import
             // storage boundaries and preserve the extension required on the next load.
             int Narrow(int value, Scalar type, int offset)
             {
-                if (ops[value].Type.IsFloat()) throw new NotSupportedException("Float to integer conversion");
+                if (ops[value].Type.IsFloat())
+                {
+                    // Float conversions saturate at the destination width. Integer
+                    // narrowing below intentionally wraps instead.
+                    ops.Add(new(type switch
+                    {
+                        Scalar.I8 => Op.TruncateI8, Scalar.U8 => Op.TruncateU8,
+                        Scalar.I16 => Op.TruncateI16, Scalar.U16 => Op.TruncateU16,
+                        _ => throw new InvalidOperationException()
+                    }, offset, value));
+                    return ops.Count - 1;
+                }
                 Op kind = type switch
                 {
                     Scalar.I8 => Op.SignedByte, Scalar.U8 or Scalar.Boolean => Op.UnsignedByte,
@@ -358,8 +369,13 @@ internal static class Import
                             continue;
                         case 0x69 or 0x6d or 0x6a or 0x6e:
                             int source = Pop();
-                            if (ops[source].Type.IsFloat()) throw new NotSupportedException("Float to integer conversion");
                             var targetType = code is 0x69 or 0x6d ? Scalar.I32 : Scalar.I64;
+                            if (ops[source].Type.IsFloat())
+                            {
+                                op = new(code is 0x69 or 0x6a ? Op.TruncateSigned : Op.TruncateUnsigned,
+                                    offset, source, Type: targetType);
+                                break;
+                            }
                             if (ops[source].Type == targetType)
                             {
                                 Push(source);
