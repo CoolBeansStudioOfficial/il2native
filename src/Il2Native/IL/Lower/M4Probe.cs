@@ -30,6 +30,8 @@ public sealed partial class IlCompiler
     static HashSet<int>? s_m4Text;
     internal readonly ConcurrentDictionary<object, (string Table, object Key)> _m4Keys = new(ReferenceEqualityComparer.Instance);
     static readonly ConcurrentDictionary<string, string> s_m4Known = new(StringComparer.Ordinal);
+    static readonly ConcurrentDictionary<string, string> s_m4KnownOwner = new(StringComparer.Ordinal);
+    static void M4Know(TypeDesc t) { var k = t.ToString()!; if (s_m4Known.TryAdd(k, M4Canon(t))) s_m4KnownOwner.TryAdd(k, t is InstantiatedType it ? it.GetTypeDefinition().ToString() + "<" + string.Join(",", M4Ts(it.Instantiation).Select(M4Canon)) + ">" : k); }
     readonly ConcurrentDictionary<(object, int), string> _m4Sym = new();
     static readonly ConditionalWeakTable<object, object> s_m4Ids = new();
     static int s_m4NextId;
@@ -67,7 +69,7 @@ public sealed partial class IlCompiler
 
     void M4Tables()
     {
-        foreach (var t in _types.ToList()) s_m4Known.TryAdd(t.ToString()!, M4Canon(t));
+        foreach (var t in _types.ToList()) M4Know(t);
         foreach (var fi in typeof(IlCompiler).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public))
         {
             if (fi.Name.StartsWith("_m4")) continue;
@@ -127,7 +129,7 @@ public sealed partial class IlCompiler
 
     string M4Type(TypeDesc t, int l, M4Ctx0 c)
     {
-        if (l <= 1) { var s0 = t.ToString()!; s_m4Known.TryAdd(s0, M4Canon(t)); return s0; }
+        if (l <= 1) { M4Know(t); return t.ToString()!; }
         if (l == 5) return "T";
         if (l >= 4) return M4Canon(t);
         for (int i = 0; i < c.Args.Length; i++) if (c.Args[i] == t) return "!" + i;
@@ -167,7 +169,7 @@ public sealed partial class IlCompiler
     static readonly ConcurrentDictionary<string, string> s_m4CanonNames = new(StringComparer.Ordinal);
     static string M4CanonName(string s) => s_m4CanonNames.GetOrAdd(s, static s =>
     {
-        var look = s_m4Known.GetAlternateLookup<ReadOnlySpan<char>>();
+        var look = s_m4Known.GetAlternateLookup<ReadOnlySpan<char>>(); var lookOwner = s_m4KnownOwner.GetAlternateLookup<ReadOnlySpan<char>>();
         var sb = new StringBuilder();
         int i = 0;
         while (i < s.Length)
@@ -179,13 +181,22 @@ public sealed partial class IlCompiler
                 for (int j = s.Length; j > i; j--)
                 {
                     if (j < s.Length && " ,>)]&*[(:.|".IndexOf(s[j]) < 0) continue;
-                    if (look.TryGetValue(s.AsSpan(i, j - i), out var r)) { found = j; rep = r; break; }
+                    if (look.TryGetValue(s.AsSpan(i, j - i), out var r)) { found = j; rep = j < s.Length && s[j] == '.' && lookOwner.TryGetValue(s.AsSpan(i, j - i), out var ro) ? ro : r; break; }
                 }
                 if (found > 0) { sb.Append(rep); i = found; continue; }
             }
             sb.Append(s[i]); i++;
         }
-        return sb.ToString();
+        // (a method's parameter list dropped: the method is named by its owner and name)
+        var o = new StringBuilder(); int depth = 0;
+        for (int k = 0; k < sb.Length; k++)
+        {
+            char ch = sb[k];
+            if (ch == '(' && k > 0 && (char.IsLetterOrDigit(sb[k - 1]) || sb[k - 1] is '_' or '>' or '`')) { depth++; o.Append("(..)"); continue; }
+            if (depth > 0) { if (ch == '(') depth++; else if (ch == ')') depth--; continue; }
+            o.Append(ch);
+        }
+        return o.ToString();
     });
 
     string M4Key(object? k, int l, M4Ctx0 c) => k switch
