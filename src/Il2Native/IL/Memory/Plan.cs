@@ -865,7 +865,18 @@ public static class Plan
         readonly FBody _body;
         readonly Dictionary<FNode, OwnKind> _kind = new();
         readonly Dictionary<FNode, BorrowPath> _path = new();
-        readonly Dictionary<int, FNode> _byId = new();
+        readonly NodeById _byId = new();
+
+        /// <summary>The body's nodes by id (the planner's own table of the nodes it names by id: borrow paths' roots, the nodes it puts in):
+        /// an array by id, grown as ids come (ME-S4: a dictionary of every node of the body, per plan).</summary>
+        sealed class NodeById
+        {
+            FNode[] _a = [];
+            public void EnsureCapacity(int n) { if (_a.Length < n) Array.Resize(ref _a, n); }
+            public FNode this[int id] { set { if (id >= _a.Length) Array.Resize(ref _a, Math.Max(id + 1, _a.Length * 2)); _a[id] = value; } }
+            public bool TryGetValue(int id, out FNode n) { n = (uint)id < (uint)_a.Length ? _a[id] : default; return !n.IsNull; }
+            public FNode? GetOrNull(int id) => TryGetValue(id, out var n) ? n : null;
+        }
         readonly Dictionary<FNode, List<FNode>> _bases = new();
         readonly LiveMap _liveIn = new(), _liveOut = new();
         readonly HashSet<(FNode, int)> _phiMoves = [];
@@ -895,6 +906,7 @@ public static class Plan
             _mayKeep = _keeper != null && MayKeep(_ctx.Solution, _ctx.Method, _ctx.Entry);
             _outKeeps = _keeper != null ? OutKeeps(_ctx.Solution, _ctx.Method) : [];
             _byId.EnsureCapacity(_body.ValueCount);
+            _kind.EnsureCapacity(info.RefValues.Count);
             foreach (var b in _body.Blocks) { foreach (var n in b.Phis) _byId[n.Id] = n; foreach (var n in b.Code) _byId[n.Id] = n; }
             Kinds(info, borrows);
             SlotTakes();
@@ -951,14 +963,35 @@ public static class Plan
                     && Signatures.VariantsOf(_ctx.Solution, gm).Contains(new Variant(VariantKind.BorrowReturn)))
                 { _kind[v] = OwnKind.Guaranteed; _path[v] = sp; }
             }
+            // (the nodes each pass below looks at, found in one walk of the blocks (ME-S4: a walk per pass, and per round of the phis'):
+            // each list in block and code order, the order that pass's own walk met them in; what each pass asks of the kinds it
+            // asks when it comes to the node, as before. Kinds changes no block)
+            var phis = new List<FNode>();
+            var forwards = new List<FNode>();
+            var refCalls = new List<FNode>();
+            var keepAlives = new List<FNode>();
+            var pairs = new List<(FNode V, FNode U)>();
+            foreach (var b in _body.Blocks)
+            {
+                foreach (var v in b.Phis) if (v.Kind == VK.Ref) phis.Add(v);
+                var code = b.Code;
+                for (int i = 0; i < code.Count; i++)
+                {
+                    var v = code[i];
+                    if (IsForwardingAs(v) || v.Op is Opc.CastClass or Opc.IsInst && v.Kind == VK.Ref && v.ArgCount == 1 && v.A[0].Kind == VK.Ref) forwards.Add(v);
+                    if (v.Op != Opc.Call) continue;
+                    if (v.Kind == VK.Ref) refCalls.Add(v);
+                    if (IsGcKeepAlive(v)) keepAlives.Add(v);
+                    if (i + 1 < code.Count) pairs.Add((v, code[i + 1]));
+                }
+            }
             // (a phi over persistent statics' borrows, `useChars ? CharsAsBytes : Bytes`: each input's object is held by a
             // static nothing writes again, so the phi's is too, whichever it is; its path is one of them, which no write
             // flips.)
             for (bool changed = true; changed;)
             {
                 changed = false;
-                foreach (var b in _body.Blocks)
-                    foreach (var v in b.Phis)
+                    foreach (var v in phis)
                     {
                         if (v.Kind != VK.Ref || KindOf(v) != OwnKind.Owned || !_kind.ContainsKey(v)) continue;
                         BorrowPath? first = null;
@@ -976,11 +1009,10 @@ public static class Plan
             // a borrow of the operand when that is Owned here, or the same borrow when the operand is a whole parameter,
             // which the caller holds over the call. A borrow with a longer path is counted: its proof covers only its
             // own uses)
-            foreach (var b in _body.Blocks)
-                foreach (var v in b.Code)
+                foreach (var v in forwards)
                 {
                     // (and a cast, castclass or isinst: the same object or null, 2.1's forwarding operations)
-                    if (!(IsForwardingAs(v) || v.Op is Opc.CastClass or Opc.IsInst && v.Kind == VK.Ref && v.ArgCount == 1 && v.A[0].Kind == VK.Ref) || !_kind.ContainsKey(v)) continue;
+                    if (!_kind.ContainsKey(v)) continue;
                     if (v.Op is Opc.CastClass or Opc.IsInst && KindOf(v) == OwnKind.Guaranteed) continue;
                     // (not a cast of a handler's value, `catch (Exception) when (...)`: the exception in flight's count
                     // is the runtime's, and a filter that throws re-enters the dispatch while the borrow is out (r04's
@@ -995,10 +1027,9 @@ public static class Plan
             // (a call that returns one of its parameters whole, `return this` (Signatures' Arg-rooted borrowed return
             // with no steps, StringBuilder.Append): its result is that operand under the callee's result type, as for
             // Unsafe.As above, taken from its borrowed-return entry.)
-            foreach (var b in _body.Blocks)
-                foreach (var v in b.Code)
+                foreach (var v in refCalls)
                 {
-                    if (v.Op != Opc.Call || v.Kind != VK.Ref || !DirectSite(v) || !_kind.ContainsKey(v) || KindOf(v) != OwnKind.Owned || v.X is not MethodDesc rm || !_ctx.Solution.Covers(rm)) continue;
+                    if (!DirectSite(v) || !_kind.ContainsKey(v) || KindOf(v) != OwnKind.Owned || v.X is not MethodDesc rm || !_ctx.Solution.Covers(rm)) continue;
                     if (Signatures.Demand(_ctx.Solution, rm).ReturnBorrow is not { Root: RootKind.Arg, Steps.Length: 0 } rp) continue;
                     if (!Signatures.VariantsOf(_ctx.Solution, rm).Contains(new Variant(VariantKind.BorrowReturn))) continue;
                     int k = -1;
@@ -1011,9 +1042,7 @@ public static class Plan
                 }
             // (GC.KeepAlive: its argument is held by this frame to the call; a borrow whose root another write can
             // let go is counted instead)
-            foreach (var b in _body.Blocks)
-                foreach (var n in b.Code)
-                    if (IsGcKeepAlive(n))
+                foreach (var n in keepAlives)
                         foreach (var a in n.A)
                             if (IsRef(a) && KindOf(a) == OwnKind.Guaranteed && _path[a].Root is not RootKind.Arg) Flip(a);
             // (one-operation borrows: the result of an intrinsic whose lowering retains an address into it (a borrow
@@ -1021,9 +1050,8 @@ public static class Plan
             // no result, which lends it: the code holds it across that one operation, as its caller already guarantees for
             // the borrow's own retain. It takes no count, and the call's own count operation is the one left: Retain(v)
             // one retain, Release(v) one release.)
-            foreach (var b in _body.Blocks)
-                for (int i = 0; i + 1 < b.Code.Count; i++)
-                    if (OneOpBorrow(b.Code[i], b.Code[i + 1])) { _kind[b.Code[i]] = OwnKind.Guaranteed; _path[b.Code[i]] = new BorrowPath(RootKind.Next, b.Code[i + 1].Id); }
+                foreach (var (v, u) in pairs)
+                    if (OneOpBorrow(v, u)) { _kind[v] = OwnKind.Guaranteed; _path[v] = new BorrowPath(RootKind.Next, u.Id); }
             Validate();
         }
 
