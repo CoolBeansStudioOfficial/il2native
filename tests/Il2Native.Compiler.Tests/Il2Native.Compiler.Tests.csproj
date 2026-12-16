@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Input/**/*.cs" />
+    <ProjectReference Include="Input/Input.csproj" />
+    <ProjectReference Include="../../src/Il2Native/Compiler/Il2Native.Compiler.csproj" />
+  </ItemGroup>
+</Project>
