@@ -1154,6 +1154,34 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
    - Not built: the passes fused (still about 55 walks per function; no walk count or dominator-build count was measured), loops,
      liveness and may-throw kept valid across passes, one canonical key for merge and share, the back end reading the flat body
      without its Wasm Instr copy (Peephole and Locals still run twice), and per-node dictionaries in about 25 pass files.
+   Built (ME-S2b, no-test period; part A of its work order built except reclaiming a trial's rows; parts B and C not started). No
+   module byte changed at any step: hello 18,040, f179 626,352, f449 4,266,942 bytes, identical to c6028417's and cebddbc4's.
+   - A lowering job's low body is built in the thread's arena (FArena, as the high bodies are) and settled when the job ends
+     (FBody.Settle): segments compacted into one pool, rows copied into arrays of the body's own with a quarter's room, the arena's
+     arrays given back. Invariant: a job's body is finished on the thread that rented the arena; the body that outlives the job
+     owns its arrays.
+   - The hot passes' tables are by row: FNodeMap and FRowSet (one body's nodes or blocks, the thread's arrays, cleared on Dispose)
+     and FRowTable (a copy's source rows to its rows) replace dictionaries and sets of handles in ForwardStores, SingleStores,
+     ZeroReleases and the count-pair rewrites, NullChecks (canon, per-block facts, ranks, reverse post order), SameBaseLoads,
+     LoopLoads, the constant-locals pass and the inliner's copy and per-job replacement table. Merge and share keys are kept as
+     exact long[] arrays, and a key is compared with a kept one by a sink that compares as it goes (no list); share constants' key
+     places nodes as it walks instead of caching a node order for every body (142 MB). Invariant: a table is read only for the
+     body it was rented for (FNodeMap refuses another body's handle).
+   - The inliner's cleaned measure (size, locals) is read off the callee's body with no copy (Inliner.CleanedMeasure): the reads
+     ForwardStores would forward, the nodes and stores RemoveDead would take out (the same fixed point in any order), the
+     variables CompactVars would keep. IL2NATIVE_VALIDATE compares it with the copy's measure (Cleaned); it passed on the three
+     programs.
+   - Timed (AOT, homelab; c6028417 -> this, cebddbc4 in brackets). f449 at 1/2/4/8/16 workers, wall (medians of 3): 17,006 ->
+     16,485 (17,884), 11,000 -> 10,831 (11,502), 7,670 -> 7,540 (8,132), 6,141 -> 5,971 (6,499), 5,909 -> 5,679 (6,169) ms; CPU
+     25,750 -> 24,531 (29,469), 26,453 -> 27,125 (32,438), 28,438 -> 27,625 (32,469), 32,281 -> 30,359 (35,859), 38,250 -> 36,469
+     (44,266) ms. A/B at 16 (medians of 10): wall 5,804 -> 5,771 (6,066) ms, CPU 37,203 -> 37,766 (43,719) ms, allocated 9,441 ->
+     8,618 (8,840) MB, GC pause 732 -> 711 (976) ms. f179 865 -> 840 (855) ms, hello 163 -> 165 (163) ms. One worker, per phase
+     (wall/CPU/MB): lower 3,538/6,062/2,793 -> 3,441/4,969/2,405; low passes 3,379/4,922/1,617 -> 3,051/3,625/1,159; back end
+     1,403/2,641/971 -> 1,385/2,062/971.
+   - Not built: a trial's rows reclaimed (a trial key names a construct's end by its row; reused rows make two keys equal, as the
+     f179 rt.destroy change showed; a few hundred rows in one function), part B (the back end from the flat body, Peephole and
+     Locals once) and part C (the passes fused to about 10 walks, one key for merge and share, kept analyses). Walks per function
+     unchanged (about 55, not counted).
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points
