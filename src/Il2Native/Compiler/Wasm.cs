@@ -178,6 +178,9 @@ internal static class Wasm
                         case Op.Constant:
                             bytes.Constant(op.Type, op.Constant);
                             break;
+                        case Op.CheckedConvert or Op.CheckedConvertUnsignedSource:
+                            bytes.CheckedConversion(op, Local(op.Left), body.Operations[op.Left].Type, body.Id, sites);
+                            break;
                         case Op.TruncateSigned or Op.TruncateUnsigned or Op.TruncateI8 or Op.TruncateU8
                             or Op.TruncateI16 or Op.TruncateU16:
                             bytes.Truncate(Local(op.Left), body.Operations[op.Left].Type, op.Type, op.Kind);
@@ -395,6 +398,72 @@ internal static class Wasm
             AddRange(encoded);
         }
 
+        private void ThrowIf(Definition method, int offset, List<FaultSite> sites,
+            string type = "System.OverflowException", string message = "Arithmetic operation resulted in an overflow.")
+        {
+            AddRange([0x04, 0x40]);
+            Constant(Scalar.I32, sites.Count);
+            sites.Add(new(type, message, method.Module, method.Row, offset));
+            AddRange([0x08, 0, 0x0b]);
+        }
+
+        internal void CheckedConversion(Operation op, int source, Scalar input, Definition method, List<FaultSite> sites)
+        {
+            bool unsigned = op.ConversionTarget is Scalar.U8 or Scalar.U16 or Scalar.U32 or Scalar.U64;
+            int width = op.ConversionTarget switch
+            {
+                Scalar.I8 or Scalar.U8 => 8, Scalar.I16 or Scalar.U16 => 16,
+                Scalar.I32 or Scalar.U32 => 32, _ => 64
+            };
+            int magnitude = width - (unsigned ? 0 : 1);
+            void Get()
+            {
+                Add(0x20);
+                Number(source);
+            }
+            if (input.IsFloat())
+            {
+                bool single = input == Scalar.F32;
+                double limit = Math.ScaleB(1, magnitude);
+                void InRange(double bound, Op comparison)
+                {
+                    Get();
+                    // Range applies after truncation toward zero, including (-1, 0) for unsigned.
+                    Add(single ? (byte)0x8f : (byte)0x9d);
+                    Constant(input, single ? BitConverter.SingleToInt32Bits((float)bound)
+                        : BitConverter.DoubleToInt64Bits(bound));
+                    FloatBinary(comparison, input);
+                }
+                InRange(unsigned ? 0 : -limit, Op.AtLeast);
+                InRange(limit, Op.Less);
+                AddRange([0x71, 0x45]); // !(lower <= trunc(x) < upper), also rejects NaN
+                ThrowIf(method, op.Offset, sites);
+                Get();
+                Add((byte)((width == 64 ? 0xae : 0xa8) + (single ? 0 : 2) + (unsigned ? 1 : 0)));
+                return;
+            }
+
+            bool unsignedSource = op.Kind == Op.CheckedConvertUnsignedSource;
+            void Extended()
+            {
+                Get();
+                if (input == Scalar.I32) Add(unsignedSource ? (byte)0xad : (byte)0xac);
+            }
+            if (!unsignedSource)
+            {
+                Extended();
+                Constant(Scalar.I64, unsigned ? 0 : unchecked(-(1L << magnitude)));
+                Add(0x53); // i64.lt_s
+            }
+            Extended();
+            Constant(Scalar.I64, magnitude == 64 ? -1 : unchecked((1L << magnitude) - 1));
+            Add(unsignedSource || unsigned ? (byte)0x56 : (byte)0x55); // gt_u or gt_s
+            if (!unsignedSource) Add(0x72);
+            ThrowIf(method, op.Offset, sites);
+            Extended();
+            if (width < 64) Add(0xa7);
+        }
+
         internal void CheckedInteger(Operation op, int left, int right, Definition method, List<FaultSite> sites)
         {
             bool wide = op.Type == Scalar.I64;
@@ -403,14 +472,7 @@ internal static class Wasm
                 Add(0x20);
                 Number(local);
             }
-            void ThrowIf(string type, string message)
-            {
-                AddRange([0x04, 0x40]);
-                Constant(Scalar.I32, sites.Count);
-                sites.Add(new(type, message, method.Module, method.Row, op.Offset));
-                AddRange([0x08, 0, 0x0b]);
-            }
-            void OverflowIf() => ThrowIf("System.OverflowException", "Arithmetic operation resulted in an overflow.");
+            void OverflowIf() => ThrowIf(method, op.Offset, sites);
             void Binary(int opcode) => Add((byte)(opcode + (wide ? 0x12 : 0)));
             void Compare(int opcode) => Add((byte)(opcode + (wide ? 0x0b : 0)));
             void Compute(int opcode)
@@ -493,7 +555,7 @@ internal static class Wasm
             }
             Get(right);
             Add(wide ? (byte)0x50 : (byte)0x45);
-            ThrowIf("System.DivideByZeroException", "Attempted to divide by zero.");
+            ThrowIf(method, op.Offset, sites, "System.DivideByZeroException", "Attempted to divide by zero.");
             if (op.Kind is Op.Divide or Op.Remainder)
             {
                 // WASM rem_s would silently return zero on this pair, while the CLR throws.

@@ -119,6 +119,9 @@ internal sealed class FrozenProgram
                     Op.Extend or Op.ExtendUnsigned when left == Scalar.I32 => Scalar.I64,
                     Op.FloatConvert when op.Type.IsFloat() && op.Type != left => op.Type,
                     Op.FloatConvertUnsigned when op.Type.IsFloat() && !left.IsFloat() => op.Type,
+                    Op.CheckedConvert or Op.CheckedConvertUnsignedSource
+                        when (op.Kind == Op.CheckedConvert || !left.IsFloat()) &&
+                            op.ConversionTarget is >= Scalar.I8 and <= Scalar.U64 => op.ConversionTarget.StackType(),
                     Op.TruncateSigned or Op.TruncateUnsigned when left.IsFloat() && !op.Type.IsFloat() => op.Type,
                     Op.TruncateI8 or Op.TruncateU8 or Op.TruncateI16 or Op.TruncateU16 when left.IsFloat() => Scalar.I32,
                     Op.FloatDivide when left.IsFloat() && Read(op.Right, i) == left => left,

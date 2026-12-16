@@ -3,6 +3,61 @@ using Samples;
 
 public static class Multi
 {
+    [UnmanagedCallersOnly(EntryPoint = "cast")]
+    public static long ExportCast(long x, double y, int mode) => Cast(x, y, mode);
+
+    public static long Cast(long x, double y, int mode) => mode switch
+    {
+        0 => checked((sbyte)x),
+        1 => checked((byte)x),
+        2 => checked((short)x),
+        3 => checked((ushort)x),
+        4 => checked((int)x),
+        5 => checked((uint)x),
+        6 => checked((long)x),
+        7 => (long)checked((ulong)x),
+        8 => checked((sbyte)unchecked((ulong)x)),
+        9 => checked((byte)unchecked((ulong)x)),
+        10 => checked((short)unchecked((ulong)x)),
+        11 => checked((ushort)unchecked((ulong)x)),
+        12 => checked((int)unchecked((ulong)x)),
+        13 => checked((uint)unchecked((ulong)x)),
+        14 => checked((long)unchecked((ulong)x)),
+        15 => (long)checked((ulong)unchecked((ulong)x)),
+        16 => checked((sbyte)unchecked((int)x)),
+        17 => checked((byte)unchecked((int)x)),
+        18 => checked((short)unchecked((int)x)),
+        19 => checked((ushort)unchecked((int)x)),
+        20 => checked((int)unchecked((int)x)),
+        21 => checked((uint)unchecked((int)x)),
+        22 => checked((long)unchecked((int)x)),
+        23 => (long)checked((ulong)unchecked((int)x)),
+        24 => checked((sbyte)unchecked((uint)x)),
+        25 => checked((byte)unchecked((uint)x)),
+        26 => checked((short)unchecked((uint)x)),
+        27 => checked((ushort)unchecked((uint)x)),
+        28 => checked((int)unchecked((uint)x)),
+        29 => checked((uint)unchecked((uint)x)),
+        30 => checked((long)unchecked((uint)x)),
+        31 => (long)checked((ulong)unchecked((uint)x)),
+        32 => checked((sbyte)y),
+        33 => checked((byte)y),
+        34 => checked((short)y),
+        35 => checked((ushort)y),
+        36 => checked((int)y),
+        37 => checked((uint)y),
+        38 => checked((long)y),
+        39 => (long)checked((ulong)y),
+        40 => checked((sbyte)(float)y),
+        41 => checked((byte)(float)y),
+        42 => checked((short)(float)y),
+        43 => checked((ushort)(float)y),
+        44 => checked((int)(float)y),
+        45 => checked((uint)(float)y),
+        46 => checked((long)(float)y),
+        _ => (long)checked((ulong)(float)y),
+    };
+
     [UnmanagedCallersOnly(EntryPoint = "integer")]
     public static long ExportInteger(long x, long y, int mode) => Integer(x, y, mode);
 

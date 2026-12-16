@@ -61,7 +61,8 @@ internal sealed class Solution
                 }
                 else if (op.Kind is Op.Divide or Op.DivideUnsigned or Op.Remainder or Op.RemainderUnsigned
                     or Op.CheckedAdd or Op.CheckedAddUnsigned or Op.CheckedMultiply or Op.CheckedMultiplyUnsigned
-                    or Op.CheckedSubtract or Op.CheckedSubtractUnsigned)
+                    or Op.CheckedSubtract or Op.CheckedSubtractUnsigned
+                    or Op.CheckedConvert or Op.CheckedConvertUnsignedSource)
                 {
                     exceptional = true;
                     safe = false;

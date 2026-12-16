@@ -184,12 +184,25 @@ for (int mode = 0; mode < 20; mode++)
     integers.Add(new { x = x.ToString(), y = y.ToString(), mode, expected = actual.ToString(),
         type = fault?.GetType().FullName });
 }
+var casts = new List<object>();
+void CheckCast(long x, double y, int mode)
+{
+    long actual = 0;
+    bool overflow = false;
+    try { actual = Multi.Cast(x, y, mode); }
+    catch (OverflowException) { overflow = true; }
+    casts.Add(new { x = x.ToString(), y = Bits64(y), mode, expected = actual.ToString(), overflow });
+}
+foreach (long x in operands.Concat(new long[] { -32769, -32768, -129, -128, 127, 128, 255, 256, 32767, 32768, 65535, 65536 }))
+for (int mode = 0; mode < 32; mode++) CheckCast(x, 0, mode);
+foreach (double y in samples.Concat(boundaries).Concat(new[] { -0.75, -128.75, 255.75, -32768.5, -2147483648.5 }))
+for (int mode = 32; mode < 48; mode++) CheckCast(0, y, mode);
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
     const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations,
-            integers, integerRow, integerIL } =
+            integers, integerRow, integerIL, casts } =
         JSON.parse(require('fs').readFileSync(0, 'utf8'));
     const reports = [];
     const load = data => {
@@ -202,7 +215,7 @@ node.ArgumentList.Add("""
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['attempt', 'convert', 'evaluate', 'init', 'integer', 'order', 'progress', 'ratio', 'reset', 'single', 'step', 'truncate']);
+    assert.deepEqual(Object.keys(multi), ['attempt', 'cast', 'convert', 'evaluate', 'init', 'integer', 'order', 'progress', 'ratio', 'reset', 'single', 'step', 'truncate']);
     const il = Buffer.from(integerIL, 'base64');
     for (const {x, y, mode, expected, type} of integers) {
         assert.equal(multi.integer(BigInt(x), BigInt(y), mode), BigInt(expected));
@@ -225,6 +238,12 @@ node.ArgumentList.Add("""
     assert.equal(reports.length, 0);
     const value = hex => Buffer.from(hex, 'hex').readDoubleBE();
     const bits = Buffer.alloc(8);
+    for (const {x, y, mode, expected, overflow} of casts) {
+        const context = 'checked cast ' + x + ',' + y + ' mode ' + mode;
+        assert.equal(multi.cast(BigInt(x), value(y), mode), BigInt(expected), context);
+        assert.equal(reports.length, overflow ? 1 : 0, context);
+        if (overflow) assert.equal(reports.pop().Type, 'System.OverflowException', context);
+    }
     for (const {x, mode, expected} of truncations)
         assert.equal(multi.truncate(value(x), mode), BigInt(expected), 'truncate ' + x + ' mode ' + mode);
     for (const test of floats) {
@@ -271,7 +290,7 @@ node.ArgumentList.Add("""
 using var process = Process.Start(node)!;
 System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream,
     new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization, floats, conversions, truncations,
-        integers, integerRow, integerIL });
+        integers, integerRow, integerIL, casts });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))
@@ -286,4 +305,5 @@ Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identi
 Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on executable and library.");
 Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
 Console.WriteLine($"PASS: {integers.Count} integer arithmetic cases, including exception sites and recovery.");
+Console.WriteLine($"PASS: {casts.Count} checked conversion cases.");
 Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count() + truncations.Length} floating-point comparisons.");

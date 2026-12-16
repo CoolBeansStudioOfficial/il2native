@@ -361,6 +361,18 @@ internal static class Import
                             op = new(code == 0x76 ? Op.FloatConvertUnsigned : Op.FloatConvert, offset, input,
                                 Type: precision);
                             break;
+                        case >= 0x82 and <= 0x89 or >= 0xb3 and <= 0xba:
+                            var destination = code switch
+                            {
+                                0x82 or 0xb3 => Scalar.I8, 0x86 or 0xb4 => Scalar.U8,
+                                0x83 or 0xb5 => Scalar.I16, 0x87 or 0xb6 => Scalar.U16,
+                                0x84 or 0xb7 => Scalar.I32, 0x88 or 0xb8 => Scalar.U32,
+                                0x85 or 0xb9 => Scalar.I64, 0x89 or 0xba => Scalar.U64,
+                                _ => throw new InvalidOperationException()
+                            };
+                            op = new(code < 0xb3 ? Op.CheckedConvertUnsignedSource : Op.CheckedConvert,
+                                offset, Pop(), Type: destination.StackType(), ConversionTarget: destination);
+                            break;
                         case 0x67 or 0x68 or 0xd1 or 0xd2:
                             Push(Narrow(Pop(), code switch
                             {
@@ -497,7 +509,8 @@ internal static class Import
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
                 0x20 or 0x22 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x6e
-                    or 0x76 or 0xd1 or 0xd2 or >= 0xd6 and <= 0xdb or >= 0xfe01 and <= 0xfe05 => 0,
+                    or 0x76 or >= 0x82 and <= 0x89 or >= 0xb3 and <= 0xba
+                    or 0xd1 or 0xd2 or >= 0xd6 and <= 0xdb or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
             };
             if (code is >= 0x2b and <= 0x44)
