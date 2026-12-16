@@ -101,13 +101,15 @@ public sealed partial class IlCompiler
         return c;
     }
 
+    static List<TypeDesc> M4Ts(Instantiation inst) { var l = new List<TypeDesc>(); foreach (var t in inst) l.Add(t); return l; }
+
     internal static string M4Canon(TypeDesc t) => t switch
     {
         ArrayType => "__Canon",
         ByRefType br => M4Canon(br.ParameterType) + "&",
         PointerType p => M4Canon(p.ParameterType) + "*",
         _ when !t.IsValueType && !t.IsPointer && !t.IsFunctionPointer && !t.IsGenericParameter && !t.IsByRef => "__Canon",
-        InstantiatedType it => it.GetTypeDefinition().ToString() + "<" + string.Join(",", it.Instantiation.Select(M4Canon)) + ">",
+        InstantiatedType it => it.GetTypeDefinition().ToString() + "<" + string.Join(",", M4Ts(it.Instantiation).Select(M4Canon)) + ">",
         _ => t.ToString()!,
     };
 
@@ -131,7 +133,7 @@ public sealed partial class IlCompiler
         for (int i = 0; i < c.Args.Length; i++) if (c.Args[i] == t) return "!" + i;
         return t switch
         {
-            InstantiatedType it => it.GetTypeDefinition().ToString() + "<" + string.Join(",", it.Instantiation.Select(x => M4Type(x, l, c))) + ">",
+            InstantiatedType it => it.GetTypeDefinition().ToString() + "<" + string.Join(",", M4Ts(it.Instantiation).Select(x => M4Type(x, l, c))) + ">",
             ArrayType at => M4Type(at.ElementType, l, c) + "[" + at.Rank + "]",
             ByRefType br => M4Type(br.ParameterType, l, c) + "&",
             PointerType p => M4Type(p.ParameterType, l, c) + "*",
@@ -142,7 +144,7 @@ public sealed partial class IlCompiler
     string M4Method(MethodDesc m, int l, M4Ctx0 c)
     {
         if (l <= 1) return m.ToString()!;
-        if (l == 5) return "M:" + m.Name;
+        if (l == 5) return "M:" + m.GetName();
         var def = m.GetTypicalMethodDefinition().ToString()!;
         var sb = new StringBuilder(def).Append('{');
         foreach (var t in m.OwningType.Instantiation) sb.Append(M4Type(t, l, c)).Append(',');
@@ -191,7 +193,7 @@ public sealed partial class IlCompiler
         null => "null",
         TypeDesc t => M4Type(t, l, c),
         MethodDesc m => M4Method(m, l, c),
-        FieldDesc fd => M4Type(fd.OwningType, l, c) + "::" + fd.Name,
+        FieldDesc fd => M4Type(fd.OwningType, l, c) + "::" + fd.GetName(),
         string s => M4Name(s, l, c),
         Il2Native.IL.Memory.Variant v => v.Suffix,
         ITuple tu => "(" + string.Join(",", Enumerable.Range(0, tu.Length).Select(i => M4Key(tu[i], l, c))) + ")",
@@ -220,7 +222,7 @@ public sealed partial class IlCompiler
         {
             TypeDesc t => "t:" + M4Type(t, l, c),
             MethodDesc m => "m:" + M4Method(m, l, c),
-            FieldDesc fd => "f:" + M4Type(fd.OwningType, l, c) + "::" + fd.Name,
+            FieldDesc fd => "f:" + M4Type(fd.OwningType, l, c) + "::" + fd.GetName(),
             string str => "s:" + str,
             LowFunction lf => M4Fn(lf, l, c),
             TypeIdRef tr => "tid:" + (tr.Id >= 0 && tr.Id < _types.Count ? M4Type(_types[tr.Id], l, c) : tr.Id.ToString()),
@@ -399,10 +401,10 @@ public sealed partial class IlCompiler
             var r = _m4[i]; if (r == null) continue;
             var (m, f) = _jobs[i];
             var jt = JobTimes != null && i < JobTimes.Length ? JobTimes[i].Ticks : 0;
-            string ns = (m.OwningType as MetadataType)?.Namespace ?? "";
+            string ns = (m.OwningType is MetadataType mty ? mty.GetNamespace() : "");
             sb.Append(i).Append('\t').Append(f.Variant is Il2Native.IL.Memory.Variant v ? v.Suffix : "").Append('\t')
               .Append(Clean(m.ToString())).Append('\t').Append(Clean(m.GetTypicalMethodDefinition().ToString())).Append('\t').Append(Clean(M4ClassKey(m))).Append('\t')
-              .Append(Clean(string.Join(",", m.OwningType.Instantiation.Select(t => t.ToString())))).Append('\t').Append(Clean(string.Join(",", m.Instantiation.Select(t => t.ToString())))).Append('\t').Append(ns).Append('\t')
+              .Append(Clean(string.Join(",", M4Ts(m.OwningType.Instantiation).Select(t => t.ToString())))).Append('\t').Append(Clean(string.Join(",", M4Ts(m.Instantiation).Select(t => t.ToString())))).Append('\t').Append(ns).Append('\t')
               .Append(r.IlSize).Append('\t').Append(r.HNodes).Append('\t').Append(r.HBlocks).Append('\t').Append(r.HInl).Append('\t')
               .Append(r.LNodes).Append('\t').Append(r.LBlocks).Append('\t').Append(r.LCalls).Append('\t').Append(r.LScopes).Append('\t').Append(r.LRc).Append('\t')
               .Append(r.PNodes).Append('\t').Append(r.PBlocks).Append('\t').Append(r.PCalls).Append('\t').Append(r.PRc).Append('\t')
@@ -439,7 +441,7 @@ public sealed partial class IlCompiler
             string reason = Il2Native.IL.Reach.Dataflow.MethodSource.M4Reason.GetValueOrDefault(m) ?? "";
             int job = jobOf.TryGetValue(m, out int j) ? j : -1;
             string fn = _functions.TryGetValue(m, out var f) ? (f.IsImport ? "import" : f.ForwardTo != null ? "fwd" : f.JobSlot >= 0 ? "job" : f.Body == null ? "nobody" : "made") : "none";
-            string ns = (m.OwningType as MetadataType)?.Namespace ?? "";
+            string ns = (m.OwningType is MetadataType mty ? mty.GetNamespace() : "");
             sb.Append(Clean(m.ToString())).Append('\t').Append(Clean(m.GetTypicalMethodDefinition().ToString())).Append('\t').Append(Clean(M4ClassKey(m))).Append('\t').Append(ns).Append('\t')
               .Append(live ? 1 : 0).Append('\t').Append(ev).Append('\t').Append((et * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("F4")).Append('\t').Append(reason).Append('\t')
               .Append(job).Append('\t').Append(job >= 0 && _jobRan != null && _jobRan[job] ? 1 : 0).Append('\t').Append(job >= 0 && _jobs[job].F.LowerTicks > 0 ? 1 : 0).Append('\t').Append(fn).Append('\n');
