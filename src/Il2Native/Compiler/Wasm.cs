@@ -116,6 +116,27 @@ internal static class Wasm
                     bytes.Add(0x0f);
                     continue;
                 }
+                if (block.CaseCount > 0)
+                {
+                    // Duplicate labels share one edge assignment. Depth zero exits the innermost block.
+                    var cases = body.Operands.AsSpan(block.Frame - block.CaseCount, block.CaseCount);
+                    var depths = new Dictionary<int, int> { [block.Taken] = 0 };
+                    foreach (int target in cases) depths.TryAdd(target, depths.Count);
+                    for (int j = 0; j < depths.Count; j++) bytes.AddRange([0x02, 0x40]);
+                    Load(block.Value);
+                    bytes.Add(0x0e);
+                    bytes.Number(cases.Length);
+                    foreach (int target in cases) bytes.Number(depths[target]);
+                    bytes.Number(0);
+                    foreach (var edge in depths.OrderBy(pair => pair.Value))
+                    {
+                        bytes.Add(0x0b);
+                        Jump(edge.Key);
+                        bytes.Add(0x0c);
+                        bytes.Number(depths.Count - edge.Value - 1 + body.Blocks.Length - b - 1);
+                    }
+                    continue;
+                }
                 if (block.Other >= 0)
                 {
                     Load(block.Value);

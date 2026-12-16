@@ -11,9 +11,10 @@ internal enum Op { Parameter, Constant, Call, Add, Subtract, Multiply,
 internal readonly record struct Operation(Op Kind, int Offset, int Left = -1, int Right = -1,
     int Constant = 0, Definition Callee = default);
 // Successors receive the same outgoing frame, ordered by argument, local, then stack bottom to top.
-// A negative Taken denotes return. A negative Other denotes an unconditional transfer.
+// A negative Taken denotes return. For switches Taken is the default successor and the
+// CaseCount entries immediately preceding Frame are block IDs in selector order.
 internal readonly record struct Block(int Offset, int First, int Parameters, int End,
-    int Value, int Taken, int Other, int Frame);
+    int Value, int Taken, int Other, int Frame, int CaseCount);
 internal sealed record Template(Definition Id, int Arity, ImmutableArray<Operation> Operations,
     ImmutableArray<int> Operands, ImmutableArray<Block> Blocks);
 internal sealed record FrozenProgram(Definition Entry, ImmutableArray<Template> Bodies);

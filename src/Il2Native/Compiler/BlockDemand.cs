@@ -22,6 +22,8 @@ internal static class BlockDemand
             var block = body.Blocks[b];
             if (block.Taken >= 0) (incoming[block.Taken] ??= []).Add(b);
             if (block.Other >= 0) (incoming[block.Other] ??= []).Add(b);
+            foreach (int target in body.Operands.AsSpan(block.Frame - block.CaseCount, block.CaseCount))
+                (incoming[target] ??= []).Add(b);
             if (block.Value >= 0) Read(b, block.Value);
             for (int i = block.First + block.Parameters; i < block.End; i++)
             {

@@ -121,9 +121,9 @@ internal static class Import
                 stack.Clear();
                 for (int i = 0; i < height; i++) Push(first + arity + localCount + i);
 
-                void Finish(int value, int taken = -1, int other = -1)
+                void Finish(int value, int taken = -1, int other = -1, int cases = 0)
                 {
-                    blocks.Add(new(entryOffset, first, parameters, ops.Count, value, taken, other, operands.Count));
+                    blocks.Add(new(entryOffset, first, parameters, ops.Count, value, taken, other, operands.Count, cases));
                     if (taken < 0) return;
                     operands.AddRange(arguments);
                     operands.AddRange(locals);
@@ -141,7 +141,7 @@ internal static class Import
                     }
                     if (!instructions.TryGetValue(offset, out var instruction))
                         throw new BadImageFormatException("Missing terminator");
-                    var (code, operand, end) = instruction;
+                    var (code, operand, end, targets) = instruction;
                     next = end;
                     int Compare(Op kind)
                     {
@@ -189,6 +189,13 @@ internal static class Import
                             0xfe04 => Op.Less, _ => Op.LessUnsigned
                         }));
                         continue;
+                    }
+                    if (targets != null)
+                    {
+                        int selector = Pop();
+                        foreach (int target in targets) operands.Add(Target(target));
+                        Finish(selector, Target(next), cases: targets.Length);
+                        break;
                     }
                     if (code == 0x25)
                     {
@@ -238,7 +245,7 @@ internal static class Import
         0x36 => Op.AtMostUnsigned, 0x37 => Op.LessUnsigned, _ => throw new InvalidOperationException()
     };
 
-    private readonly record struct Instruction(int Code, int Operand, int End);
+    private readonly record struct Instruction(int Code, int Operand, int End, int[]? Targets = null);
 
     private static Dictionary<int, Instruction> Instructions(MethodBodyBlock body, out HashSet<int> leaders)
     {
@@ -250,6 +257,24 @@ internal static class Import
             int offset = reader.Offset;
             int code = reader.ReadByte();
             if (code == 0xfe) code = 0xfe00 | reader.ReadByte();
+            if (code == 0x45)
+            {
+                uint count = reader.ReadUInt32();
+                if (count > reader.RemainingBytes / 4)
+                    throw new BadImageFormatException("Truncated switch table");
+                int end = reader.Offset + (int)count * 4;
+                leaders.Add(end);
+                var targets = new int[count];
+                for (int i = 0; i < targets.Length; i++)
+                {
+                    long address = (long)end + reader.ReadInt32();
+                    if (address < 0 || address >= reader.Length)
+                        throw new BadImageFormatException("Invalid switch target");
+                    leaders.Add(targets[i] = (int)address);
+                }
+                result.Add(offset, new(code, 0, end, targets));
+                continue;
+            }
             int operand = code switch
             {
                 >= 2 and <= 5 => code - 2,

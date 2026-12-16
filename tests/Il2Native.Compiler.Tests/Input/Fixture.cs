@@ -26,7 +26,25 @@ public static class Fixture
 
     static int Choose(int a, int b) => Difference(a, (uint)a < (uint)b ? First() : Second());
 
-    public static int Main() => Rotate(27, 4, 3) + Rotate(27, 4, 0) * 2 + Rotate(1, 2, -3)
+    static int Dispatch(int key, int seed) => Difference(seed, key switch
+    {
+        0 or 4 => seed + 5,
+        1 => First(),
+        2 => Second(),
+        3 => seed * 7,
+        6 => Shared(),
+        _ => -19
+    });
+
+    static int CheckDispatch()
+    {
+        int hash = 0;
+        for (int key = -1; key <= 7; key++)
+            hash = hash * 31 + Dispatch(key, key + 17);
+        return hash;
+    }
+
+    public static int Main() => CheckDispatch() + Rotate(27, 4, 3) + Rotate(27, 4, 0) * 2 + Rotate(1, 2, -3)
         + Choose(-1, 1) + Choose(2, 4) + Mix(First(), Shared(), 64, int.MinValue, Second())
         + Difference(int.MaxValue, -1) + Reassign(Shared());
 

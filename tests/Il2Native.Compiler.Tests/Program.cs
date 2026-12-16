@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Buffers.Binary;
+using System.Reflection;
 using Il2Native.Compiler;
 
 static byte[] Compile()
@@ -8,6 +10,32 @@ static byte[] Compile()
 }
 
 var bytes = Compile();
+// Verify the optimized fixture still contains a real switch and reject malformed tables.
+var dispatch = typeof(Fixture).GetMethod("Dispatch", BindingFlags.Static | BindingFlags.NonPublic)!;
+var il = dispatch.GetMethodBody()!.GetILAsByteArray()!;
+int selector = il.AsSpan().IndexOf((ReadOnlySpan<byte>)[0x02, 0x45]);
+if (selector < 0) throw new Exception("Expected ldarg.0 followed by switch");
+var image = File.ReadAllBytes(typeof(Fixture).Assembly.Location);
+int bodyOffset = image.AsSpan().IndexOf(il);
+if (bodyOffset < 0 || image.AsSpan().LastIndexOf(il) != bodyOffset)
+    throw new Exception("Expected unique dispatch body");
+int count = BinaryPrimitives.ReadInt32LittleEndian(il.AsSpan(selector + 2));
+foreach (var (offset, replacement, diagnostic) in new[]
+{
+    (2, -1, "Truncated switch table"),
+    (6, int.MaxValue, "Invalid switch target"),
+    (6, -count * 4, "Invalid branch target")
+})
+{
+    var invalid = (byte[])image.Clone();
+    BinaryPrimitives.WriteInt32LittleEndian(invalid.AsSpan(bodyOffset + selector + offset), replacement);
+    try
+    {
+        Compilation.CompileWasm(new MemoryStream(invalid));
+        throw new Exception("Malformed switch accepted");
+    }
+    catch (BadImageFormatException e) when (e.Message == diagnostic) { }
+}
 // This runner's entry takes string[] and cannot use the fixture's calling convention.
 using (var runner = File.OpenRead(typeof(Program).Assembly.Location))
 {
