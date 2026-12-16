@@ -255,7 +255,7 @@ node.ArgumentList.Add("""
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['address', 'attempt', 'cast', 'convert', 'evaluate', 'init', 'integer', 'native', 'order', 'peek', 'poke', 'progress', 'ratio', 'reset', 'single', 'step', 'swap', 'truncate']);
+    assert.deepEqual(Object.keys(multi), ['address', 'attempt', 'cast', 'convert', 'distance', 'evaluate', 'index', 'init', 'integer', 'native', 'order', 'peek', 'poke', 'progress', 'ratio', 'reset', 'scan', 'single', 'step', 'swap', 'truncate']);
     const large = load(multi64);
     assert.equal(memories.get(large).grow(65535n), 2n);
     for (const instance of [multi, large]) {
@@ -264,6 +264,26 @@ node.ArgumentList.Add("""
         const view = new DataView(memories.get(instance).buffer);
         const p = (wide ? 2**32 : 0) + 43;
         const addr = pointer(p);
+        const stride = wide ? 8 : 4;
+        for (const index of [-3, 0, 5]) {
+            const offset = p + index * stride;
+            view.setBigInt64(offset, -9n, true);
+            const replacement = wide ? 0x123456789abcd123n : 1234;
+            assert.equal(instance.index(addr, index, replacement), -9n);
+            assert.equal(view.getBigUint64(offset, true), wide ? replacement : 0xffffffff000004d2n);
+            assert.equal(instance.distance(pointer(offset), addr), BigInt(index));
+        }
+        const base = wide ? 2**32 - 8 : 64;
+        [3, -4, 9, -17, 28].forEach((n,i) => view.setInt32(base + i * 4, n, true));
+        assert.equal(instance.scan(pointer(base), 5), 19n);
+        assert.equal(instance.scan(pointer(base), 0), 0n);
+        if (wide) {
+            // A positive scaled offset crosses the boundary from below, then a negative one crosses back.
+            assert.equal(instance.index(0xfffffff8n, 1, 17n), (-17n << 32n) | 9n);
+            assert.equal(view.getBigInt64(2**32, true), 17n);
+            assert.equal(instance.index(0x100000000n, -1, 19n), (-4n << 32n) | 3n);
+            assert.equal(view.getBigInt64(2**32 - 8, true), 19n);
+        }
         view.setBigInt64(p, -2n, true);
         const reads = [-2n, 254n, -2n, 65534n, -2n, 4294967294n, -2n, -2n];
         reads.forEach((expected, mode) => assert.equal(instance.peek(addr, mode), expected));

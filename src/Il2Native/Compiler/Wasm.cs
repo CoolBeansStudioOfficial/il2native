@@ -234,6 +234,9 @@ internal static class Wasm
                             int unary = op.Kind == Op.Negate ? 0x6b : 0x73;
                             bytes.Add((byte)(unary + (op.Type == Scalar.I64 ? 0x12 : 0)));
                             break;
+                        case Op.Copy:
+                            Load(op.Left);
+                            break;
                         case Op.Wrap or Op.Extend or Op.ExtendUnsigned:
                             Load(op.Left);
                             bytes.Add(op.Kind switch { Op.Wrap => 0xa7, Op.Extend => 0xac, _ => 0xad });
@@ -438,11 +441,7 @@ internal static class Wasm
         internal void CheckAddress(Operation op, int address, bool wide, Definition method, List<FaultSite> sites)
         {
             var type = wide ? Scalar.I64 : Scalar.I32;
-            int last = op.StorageType switch
-            {
-                Scalar.I8 or Scalar.U8 => 0, Scalar.I16 or Scalar.U16 => 1,
-                Scalar.I32 or Scalar.U32 or Scalar.F32 => 3, _ => 7
-            };
+            int last = op.StorageType.ByteSize() - 1;
             void Get()
             {
                 Add(0x20);

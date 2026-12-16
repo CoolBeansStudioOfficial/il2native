@@ -130,6 +130,7 @@ internal sealed class FrozenProgram
                 var left = Read(op.Left, i);
                 var expected = op.Kind switch
                 {
+                    Op.Copy => left,
                     Op.Wrap when left == Scalar.I64 => Scalar.I32,
                     Op.Extend or Op.ExtendUnsigned when left == Scalar.I32 => Scalar.I64,
                     Op.FloatConvert when op.Type.IsFloat() && op.Type != left => op.Type,

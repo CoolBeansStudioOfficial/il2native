@@ -3,6 +3,26 @@ using Samples;
 
 public static class Multi
 {
+    [UnmanagedCallersOnly(EntryPoint = "index")]
+    public static unsafe long Index(nint* p, int index, nint replacement)
+    {
+        nint* slot = p + index;
+        long previous = *slot;
+        *slot = replacement;
+        return previous;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "distance")]
+    public static unsafe long Distance(nint* left, nint* right) => left - right;
+
+    [UnmanagedCallersOnly(EntryPoint = "scan")]
+    public static unsafe long Scan(int* p, int count)
+    {
+        long total = 0;
+        for (int* end = p + count; p < end; p++) total += *p;
+        return total;
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "peek")]
     public static unsafe long Peek(void* p, int mode) => mode switch
     {

@@ -6,14 +6,22 @@ namespace Il2Native.Compiler;
 internal readonly record struct Definition(int Module, int Row);
 internal readonly record struct FieldId(int Module, int Row);
 internal readonly record struct StaticField(FieldId Id, Scalar Type, Definition? Initializer = null, bool ReadOnly = false);
-internal enum Scalar { Void, Boolean, Char, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64 }
+internal enum Scalar { Void, Boolean, Char, I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, NativeI64, NativeU64 }
 internal static class Scalars
 {
+    internal static int ByteSize(this Scalar type) => type switch
+    {
+        Scalar.Boolean or Scalar.I8 or Scalar.U8 => 1,
+        Scalar.Char or Scalar.I16 or Scalar.U16 => 2,
+        Scalar.I32 or Scalar.U32 or Scalar.F32 => 4,
+        Scalar.I64 or Scalar.U64 or Scalar.F64 or Scalar.NativeI64 or Scalar.NativeU64 => 8,
+        _ => throw new InvalidOperationException("No storage size for void")
+    };
     internal static bool IsFloat(this Scalar type) => type is Scalar.F32 or Scalar.F64;
     internal static Scalar StackType(this Scalar type) => type switch
     {
         Scalar.Boolean or Scalar.Char or Scalar.I8 or Scalar.U8 or Scalar.I16 or Scalar.U16 or Scalar.U32 => Scalar.I32,
-        Scalar.U64 => Scalar.I64, _ => type
+        Scalar.U64 or Scalar.NativeI64 or Scalar.NativeU64 => Scalar.I64, _ => type
     };
 }
 internal sealed record Signature(Scalar Result, ImmutableArray<Scalar> Parameters);
@@ -22,7 +30,7 @@ internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, Load
     CheckedAdd, CheckedAddUnsigned, CheckedMultiply, CheckedMultiplyUnsigned,
     CheckedSubtract, CheckedSubtractUnsigned,
     CheckedConvert, CheckedConvertUnsignedSource,
-    LoadIndirect, StoreIndirect,
+    LoadIndirect, StoreIndirect, Copy,
     FloatDivide, FloatConvert, FloatConvertUnsigned, TruncateSigned, TruncateUnsigned,
     TruncateI8, TruncateU8, TruncateI16, TruncateU16,
     And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightUnsigned, Negate, Complement,

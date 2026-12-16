@@ -9,8 +9,15 @@ internal static class Import
 {
     internal static FrozenProgram Read(AssemblySet modules, AddressWidth width = AddressWidth.Bits32)
     {
-        var native = width == AddressWidth.Bits64 ? Scalar.I64 : Scalar.I32;
-        var nativeUnsigned = width == AddressWidth.Bits64 ? Scalar.U64 : Scalar.U32;
+        var native = width == AddressWidth.Bits64 ? Scalar.NativeI64 : Scalar.I32;
+        var nativeUnsigned = width == AddressWidth.Bits64 ? Scalar.NativeU64 : Scalar.U32;
+        // Keep CLI native integers distinct from fixed i64 through mixed-width arithmetic.
+        static Scalar Evaluation(Scalar type) => type is Scalar.NativeI64 or Scalar.NativeU64
+            ? Scalar.NativeI64 : type.StackType();
+        static Scalar Physical(Scalar type) => type switch
+        {
+            Scalar.NativeI64 => Scalar.I64, Scalar.NativeU64 => Scalar.U64, _ => type
+        };
         var primary = modules[modules.Root];
         var header = primary.PEHeaders.CorHeader ?? throw new BadImageFormatException("Missing CLI header");
         if ((header.Flags & CorFlags.NativeEntryPoint) != 0)
@@ -50,8 +57,8 @@ internal static class Import
         foreach (var export in NamedExports.Read(modules.Root, primary.GetMetadataReader()))
         {
             var signature = GetSignature(export.Method);
-            if (signature.Parameters.Any(p => p is not (Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64 or Scalar.F32 or Scalar.F64)) ||
-                signature.Result is not (Scalar.Void or Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64 or Scalar.F32 or Scalar.F64))
+            if (signature.Parameters.Any(p => Physical(p) is not (Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64 or Scalar.F32 or Scalar.F64)) ||
+                Physical(signature.Result) is not (Scalar.Void or Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64 or Scalar.F32 or Scalar.F64))
                 throw new NotSupportedException($"Unsupported export ABI for '{export.Name}'");
             roots.Add(export);
         }
@@ -121,6 +128,40 @@ internal static class Import
             return decoded;
         }
 
+        int SizeOf(MetadataReader metadata, int token)
+        {
+            EntityHandle handle = MetadataTokens.EntityHandle(token);
+            if (handle.IsNil) throw new BadImageFormatException("Missing sizeof type");
+            if (handle.Kind == HandleKind.TypeSpecification)
+            {
+                var spec = metadata.GetTypeSpecification((TypeSpecificationHandle)handle);
+                var reader = metadata.GetBlobReader(spec.Signature);
+                var element = ReadType(ref reader);
+                if (reader.RemainingBytes != 0) throw new BadImageFormatException("Trailing sizeof signature");
+                return element.ByteSize();
+            }
+            if (handle.Kind == HandleKind.TypeReference)
+            {
+                var type = metadata.GetTypeReference((TypeReferenceHandle)handle);
+                if (type.ResolutionScope.Kind == HandleKind.AssemblyReference &&
+                    metadata.StringComparer.Equals(type.Namespace, "System"))
+                {
+                    var assembly = metadata.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope);
+                    if (metadata.GetString(assembly.Name) is "System.Runtime" or "System.Private.CoreLib" or "mscorlib")
+                        return metadata.GetString(type.Name) switch
+                        {
+                            "IntPtr" or "UIntPtr" => native.ByteSize(),
+                            "Boolean" or "Byte" or "SByte" => 1,
+                            "Char" or "Int16" or "UInt16" => 2,
+                            "Int32" or "UInt32" or "Single" => 4,
+                            "Int64" or "UInt64" or "Double" => 8,
+                            _ => throw new NotSupportedException("sizeof non-primitive framework type")
+                        };
+                }
+            }
+            throw new NotSupportedException($"Unsupported sizeof token 0x{token:X8}");
+        }
+
         Template Decode(Definition id)
         {
             var methodType = GetSignature(id);
@@ -144,10 +185,11 @@ internal static class Import
                 var signature = metadata.GetBlobReader(metadata.GetStandaloneSignature(body.LocalSignature).Signature);
                 if (signature.ReadByte() != 7) throw new BadImageFormatException("Invalid local signature");
                 localCount = signature.ReadCompressedInteger();
-                if (localCount < 0 || localCount > ushort.MaxValue || signature.RemainingBytes != localCount)
+                if (localCount < 0 || localCount > ushort.MaxValue || signature.RemainingBytes < localCount)
                     throw new NotSupportedException("Expected simple local types");
                 localTypes = new Scalar[localCount];
                 for (int i = 0; i < localCount; i++) localTypes[i] = ReadType(ref signature);
+                if (signature.RemainingBytes != 0) throw new BadImageFormatException("Trailing local signature bytes");
             }
             if (localCount != 0 && !body.LocalVariablesInitialized)
                 throw new NotSupportedException("Locals without initialization");
@@ -188,7 +230,7 @@ internal static class Import
             int Expect(Scalar type)
             {
                 int value = Pop();
-                if (ops[value].Type != type.StackType())
+                if (ops[value].Type.StackType() != type.StackType())
                     throw new BadImageFormatException($"Expected {type.StackType()}, found {ops[value].Type}");
                 return value;
             }
@@ -238,7 +280,7 @@ internal static class Import
                 {
                     var type = i < arity ? methodType.Parameters[i] :
                         i < arity + localCount ? localTypes[i - arity] : incoming[i - arity - localCount];
-                    ops.Add(new(Op.Parameter, entryOffset, Type: type.StackType()));
+                    ops.Add(new(Op.Parameter, entryOffset, Type: Evaluation(type)));
                 }
                 var arguments = Enumerable.Range(first, arity).ToArray();
                 var locals = Enumerable.Range(first + arity, localCount).ToArray();
@@ -277,9 +319,23 @@ internal static class Import
                         throw new BadImageFormatException("Missing terminator");
                     var (code, operand, end, targets, _) = instruction;
                     next = end;
+                    (int Left, int Right) BinaryOperands()
+                    {
+                        int right = Pop(), left = Pop();
+                        var a = ops[left].Type;
+                        var b = ops[right].Type;
+                        if (a == b) return (left, right);
+                        if (a == Scalar.NativeI64 && b == Scalar.I32 || b == Scalar.NativeI64 && a == Scalar.I32)
+                        {
+                            int extended = ops.Count;
+                            ops.Add(new(Op.Extend, offset, a == Scalar.I32 ? left : right, Type: Scalar.NativeI64));
+                            return a == Scalar.I32 ? (extended, right) : (left, extended);
+                        }
+                        throw new BadImageFormatException($"Mismatched binary operands {a} and {b} at IL_{offset:X4}");
+                    }
                     int Compare(Op kind)
                     {
-                        int right = Pop(), left = Expect(ops[right].Type);
+                        var (left, right) = BinaryOperands();
                         ops.Add(new(kind, offset, left, right));
                         return ops.Count - 1;
                     }
@@ -347,6 +403,9 @@ internal static class Import
                     Operation op;
                     switch (code)
                     {
+                        case 0xfe1c:
+                            op = new(Op.Constant, offset, Constant: SizeOf(metadata, operand));
+                            break;
                         case >= 0x15 and <= 0x1e:
                             op = new(Op.Constant, offset, Constant: code - 0x16);
                             break;
@@ -384,7 +443,7 @@ internal static class Import
                                 _ => throw new InvalidOperationException()
                             };
                             op = new(code < 0xb3 ? Op.CheckedConvertUnsignedSource : Op.CheckedConvert,
-                                offset, Pop(), Type: destination.StackType(), StorageType: destination);
+                                offset, Pop(), Type: Evaluation(destination), StorageType: Physical(destination));
                             break;
                         case 0x67 or 0x68 or 0xd1 or 0xd2:
                             Push(Narrow(Pop(), code switch
@@ -410,7 +469,8 @@ internal static class Import
                                 Push(source);
                                 continue;
                             }
-                            op = new(targetType == Scalar.I32 ? Op.Wrap : signed ? Op.Extend : Op.ExtendUnsigned,
+                            op = new(ops[source].Type.StackType() == targetType.StackType() ? Op.Copy :
+                                targetType == Scalar.I32 ? Op.Wrap : signed ? Op.Extend : Op.ExtendUnsigned,
                                 offset, source, Type: targetType);
                             break;
                         case >= 0x46 and <= 0x4f or >= 0x52 and <= 0x57 or 0xdf:
@@ -426,7 +486,7 @@ internal static class Import
                             bool write = code >= 0x52;
                             int data = write ? Expect(storage) : -1;
                             op = new(write ? Op.StoreIndirect : Op.LoadIndirect, offset, Expect(native), data,
-                                Type: write ? Scalar.Void : storage.StackType(), StorageType: storage);
+                                Type: write ? Scalar.Void : Evaluation(storage), StorageType: Physical(storage));
                             break;
                         case 0x7e or 0x80:
                             var field = GetStatic(modules.ResolveField(id.Module, operand));
@@ -434,7 +494,7 @@ internal static class Import
                                 throw new BadImageFormatException("Write outside readonly field initializer");
                             Ensure(field.Initializer, offset);
                             op = code == 0x7e
-                                ? new(Op.LoadStatic, offset, Field: field, Type: field.Type.StackType())
+                                ? new(Op.LoadStatic, offset, Field: field, Type: Evaluation(field.Type))
                                 : new(Op.StoreStatic, offset, Store(field.Type, offset), Field: field, Type: Scalar.Void);
                             break;
                         case 0x28:
@@ -448,7 +508,7 @@ internal static class Import
                             int start = operands.Count;
                             for (int i = count - 1; i >= 0; i--) operands.Add(Store(called.Parameters[i], offset));
                             operands.Reverse(start, count);
-                            op = new(Op.Call, offset, start, count, Callee: callee, Type: called.Result.StackType());
+                            op = new(Op.Call, offset, start, count, Callee: callee, Type: Evaluation(called.Result));
                             break;
                         case 0x65 or 0x66:
                             int unary = Pop();
@@ -462,7 +522,7 @@ internal static class Import
                             }, offset, shifted, shift, Type: ops[shifted].Type);
                             break;
                         case >= 0x58 and <= 0x61 or >= 0xd6 and <= 0xdb:
-                            int right = Pop(), left = Expect(ops[right].Type);
+                            var (left, right) = BinaryOperands();
                             if (code == 0x5d && ops[left].Type.IsFloat())
                                 throw new NotSupportedException("Floating remainder");
                             op = new(code switch
@@ -484,6 +544,8 @@ internal static class Import
                     ops.Add(op);
                 }
             }
+            for (int i = 0; i < ops.Count; i++)
+                if (ops[i].Type == Scalar.NativeI64) ops[i] = ops[i] with { Type = Scalar.I64 };
             return new(id, methodType, [.. ops], [.. operands], [.. blocks], isInitializer);
         }
     }
@@ -539,7 +601,7 @@ internal static class Import
                 0x0e or 0x10 or 0x11 or 0x13 => reader.ReadByte(),
                 0xfe09 or 0xfe0b or 0xfe0c or 0xfe0e => reader.ReadUInt16(),
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
-                0x20 or 0x22 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
+                0x20 or 0x22 or 0x28 or 0x7e or 0x80 or 0xfe1c or >= 0x38 and <= 0x44 => reader.ReadInt32(),
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x46 and <= 0x4f
                     or >= 0x52 and <= 0x6e or 0xdf
                     or 0x76 or >= 0x82 and <= 0x8b or >= 0xb3 and <= 0xba
