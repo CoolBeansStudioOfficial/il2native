@@ -132,17 +132,28 @@ var wide = from x in new[] { long.MinValue, -4294967297L, -1, 0, 1, 4294967297L,
            select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() };
 var steps = new[] { 0, 1, -1, 32768, 65535, int.MinValue, int.MaxValue, 17, 0 }
     .Select(delta => new { delta, expected = Multi.Step(delta).ToString() }).ToArray();
+var initialization = new[] { 0, 1, 2, 1, 2, 0, 3, 3, 0 }
+    .Select(stage => new { stage, expected = Multi.Init(stage).ToString() }).ToArray();
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
     const assert = require('node:assert/strict');
-    const { bytes, libraryBytes, multiBytes, vectors, wide, steps } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    const { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
     const load = data => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(data, 'base64'))).exports;
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['evaluate', 'reset', 'step']);
+    assert.deepEqual(Object.keys(multi), ['evaluate', 'init', 'reset', 'step']);
     const other = load(multiBytes);
+    for (const {stage, expected} of initialization)
+        assert.equal(multi.init(stage), BigInt(expected), 'initialization step ' + stage);
+    // The chosen beforefieldinit policy waits for the field, even if a method runs earlier.
+    assert.equal(other.init(4), 13n);
+    assert.equal(other.init(0), 0n);
+    assert.equal(other.init(3), 7n);
+    assert.equal(other.init(2), 203n);
+    assert.equal(other.init(0), 3n);
+    assert.equal(other.init(3), 7n);
     function checkState(instance) {
         for (const {delta, expected} of steps)
             assert.equal(instance.step(delta), BigInt(expected), 'static state after ' + delta);
@@ -162,7 +173,8 @@ node.ArgumentList.Add("""
     console.log(app.main());
     """);
 using var process = Process.Start(node)!;
-System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream, new { bytes, libraryBytes, multiBytes, vectors, wide, steps });
+System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream,
+    new { bytes, libraryBytes, multiBytes, vectors, wide, steps, initialization });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))

@@ -13,15 +13,24 @@ internal static class Import
         var header = primary.PEHeaders.CorHeader ?? throw new BadImageFormatException("Missing CLI header");
         if ((header.Flags & CorFlags.NativeEntryPoint) != 0)
             throw new NotSupportedException("Native entry point");
-        var checkedTypes = new HashSet<(int, TypeDefinitionHandle)>();
-        void RejectInitializer(int module, TypeDefinitionHandle handle)
+        var initializers = new Dictionary<(int, TypeDefinitionHandle), Definition?>();
+        Definition? Initializer(int module, TypeDefinitionHandle handle)
         {
-            if (!checkedTypes.Add((module, handle))) return;
+            if (initializers.TryGetValue((module, handle), out var known)) return known;
             var metadata = modules[module].GetMetadataReader();
             var type = metadata.GetTypeDefinition(handle);
+            Definition? result = null;
             foreach (var member in type.GetMethods())
+            {
                 if (metadata.StringComparer.Equals(metadata.GetMethodDefinition(member).Name, ".cctor"))
-                    throw new NotSupportedException("Type initialization");
+                {
+                    if (result.HasValue) throw new BadImageFormatException("Multiple type initializers");
+                    result = new(module, MetadataTokens.GetRowNumber(member));
+                }
+            }
+            if (result.HasValue && MetadataTokens.GetRowNumber(handle) == 1)
+                throw new NotSupportedException("Module initializer");
+            return initializers[(module, handle)] = result;
         }
 
         var signatures = new Dictionary<Definition, Signature>();
@@ -61,19 +70,18 @@ internal static class Import
             var metadata = modules[id.Module].GetMetadataReader();
             var field = metadata.GetFieldDefinition(MetadataTokens.FieldDefinitionHandle(id.Row));
             var owner = field.GetDeclaringType();
-            const FieldAttributes unsupported = FieldAttributes.Literal | FieldAttributes.HasFieldRVA |
-                FieldAttributes.InitOnly;
+            const FieldAttributes unsupported = FieldAttributes.Literal | FieldAttributes.HasFieldRVA;
             if ((field.Attributes & (FieldAttributes.Static | unsupported)) != FieldAttributes.Static ||
                 metadata.GetTypeDefinition(owner).GetGenericParameters().Count != 0 ||
                 field.GetCustomAttributes().Count != 0)
-                throw new NotSupportedException($"Expected ordinary mutable static field {id}");
-            RejectInitializer(id.Module, MetadataTokens.TypeDefinitionHandle(1));
-            RejectInitializer(id.Module, owner);
+                throw new NotSupportedException($"Expected ordinary static field {id}");
+            Initializer(id.Module, MetadataTokens.TypeDefinitionHandle(1));
             var signature = metadata.GetBlobReader(field.Signature);
             if (signature.ReadByte() != 6) throw new BadImageFormatException("Invalid field signature");
             var type = ReadType(ref signature);
             if (signature.RemainingBytes != 0) throw new BadImageFormatException("Trailing field signature bytes");
-            return fields[id] = new(id, type);
+            return fields[id] = new(id, type, Initializer(id.Module, owner),
+                field.Attributes.HasFlag(FieldAttributes.InitOnly));
         }
 
         Signature GetSignature(Definition id)
@@ -94,8 +102,7 @@ internal static class Import
             var parameters = new Scalar[count];
             for (int i = 0; i < count; i++) parameters[i] = ReadType(ref signature);
             if (signature.RemainingBytes != 0) throw new BadImageFormatException("Trailing signature bytes");
-            RejectInitializer(id.Module, MetadataTokens.TypeDefinitionHandle(1));
-            RejectInitializer(id.Module, method.GetDeclaringType());
+            Initializer(id.Module, MetadataTokens.TypeDefinitionHandle(1));
             var decoded = new Signature(result, [.. parameters]);
             signatures.Add(id, decoded);
             return decoded;
@@ -109,6 +116,12 @@ internal static class Import
             int arity = methodType.Parameters.Length;
             Scalar[] localTypes = [];
             var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
+            var owner = method.GetDeclaringType();
+            var initializer = Initializer(id.Module, owner);
+            bool isInitializer = initializer == id;
+            if (isInitializer && (arity != 0 || methodType.Result != Scalar.Void))
+                throw new BadImageFormatException("Expected parameterless void initializer");
+            bool precise = !metadata.GetTypeDefinition(owner).Attributes.HasFlag(TypeAttributes.BeforeFieldInit);
             var body = pe.GetMethodBody(method.RelativeVirtualAddress);
             if (!body.ExceptionRegions.IsEmpty)
                 throw new NotSupportedException("Exception regions");
@@ -206,6 +219,16 @@ internal static class Import
                 var locals = Enumerable.Range(first + arity, localCount).ToArray();
                 stack.Clear();
                 for (int i = 0; i < height; i++) Push(first + arity + localCount + i);
+
+                // Normal calls put initialization into reachability, effect summaries and demand.
+                // The initializer itself owns the once guard, including during recursive entry.
+                HashSet<Definition>? ensured = null;
+                void Ensure(Definition? target, int origin)
+                {
+                    if (target is not { } ctor || ctor == id || !(ensured ??= []).Add(ctor)) return;
+                    ops.Add(new(Op.Call, origin, operands.Count, 0, Callee: ctor, Type: Scalar.Void));
+                }
+                if (index == 0 && precise) Ensure(initializer, entryOffset);
 
                 void Finish(int value, int taken = -1, int other = -1, int cases = 0)
                 {
@@ -323,12 +346,19 @@ internal static class Import
                             break;
                         case 0x7e or 0x80:
                             var field = GetStatic(modules.ResolveField(id.Module, operand));
+                            if (code == 0x80 && field.ReadOnly && field.Initializer != id)
+                                throw new BadImageFormatException("Write outside readonly field initializer");
+                            Ensure(field.Initializer, offset);
                             op = code == 0x7e
                                 ? new(Op.LoadStatic, offset, Field: field, Type: field.Type.StackType())
                                 : new(Op.StoreStatic, offset, Store(field.Type, offset), Field: field, Type: Scalar.Void);
                             break;
                         case 0x28:
                             var callee = modules.Resolve(id.Module, operand);
+                            var targetMetadata = modules[callee.Module].GetMetadataReader();
+                            var targetMethod = targetMetadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(callee.Row));
+                            if (targetMetadata.StringComparer.Equals(targetMethod.Name, ".cctor"))
+                                throw new NotSupportedException("Explicit direct call to type initializer");
                             var called = GetSignature(callee);
                             int count = called.Parameters.Length;
                             int start = operands.Count;
@@ -362,7 +392,7 @@ internal static class Import
                     ops.Add(op);
                 }
             }
-            return new(id, methodType, [.. ops], [.. operands], [.. blocks]);
+            return new(id, methodType, [.. ops], [.. operands], [.. blocks], isInitializer);
         }
     }
 

@@ -2,6 +2,38 @@ namespace Samples;
 
 public static class Arithmetic
 {
+    public static int Runs;
+
+    public static class Lazy
+    {
+        public static readonly int Value = Record();
+        private static int Record() => ++Runs * 7;
+        public static int NoFieldAccess() => 13;
+    }
+
+    public static class Strict
+    {
+        public static readonly long Value;
+        static Strict()
+        {
+            Runs++;
+            Value = 100;
+            Value += Other.Value;
+        }
+
+        public static int Touch() => Runs;
+    }
+
+    private static class Other
+    {
+        public static readonly long Value;
+        static Other()
+        {
+            Runs++;
+            Value = Strict.Value + 3;
+        }
+    }
+
     public static class Nested
     {
         public static long Total;

@@ -3,6 +3,18 @@ using Samples;
 
 public static class Multi
 {
+    [UnmanagedCallersOnly(EntryPoint = "init")]
+    public static long ExportInit(int stage) => Init(stage);
+
+    public static long Init(int stage)
+    {
+        if (stage == 0) return Arithmetic.Runs;
+        if (stage == 1) return Arithmetic.Strict.Touch();
+        if (stage == 2) return Arithmetic.Strict.Value;
+        if (stage == 3) return Arithmetic.Lazy.Value;
+        return Arithmetic.Lazy.NoFieldAccess();
+    }
+
     private static short last;
 
     static void Forward(int delta) => Arithmetic.Nested.Update(delta);

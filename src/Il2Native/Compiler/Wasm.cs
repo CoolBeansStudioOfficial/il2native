@@ -37,7 +37,8 @@ internal static class Wasm
         module.Section(1, types);
         var globals = new Dictionary<FieldId, int>();
         var storage = new Bytes();
-        storage.Number(plan.Statics.Length);
+        int initializerCount = plan.Jobs.Count(job => job.Body.IsInitializer);
+        storage.Number(plan.Statics.Length + initializerCount);
         foreach (var field in plan.Statics)
         {
             globals.Add(field.Id, globals.Count);
@@ -46,6 +47,9 @@ internal static class Wasm
             storage.Add(field.Type.StackType() == Scalar.I64 ? (byte)0x42 : (byte)0x41);
             storage.AddRange([0, 0x0b]);
         }
+        for (int i = 0; i < initializerCount; i++)
+            storage.AddRange([0x7f, 1, 0x41, 0, 0x0b]);
+        int nextGuard = plan.Statics.Length;
         var functions = new Bytes();
         functions.Number(indices.Count);
         var code = new Bytes();
@@ -97,6 +101,16 @@ internal static class Wasm
             {
                 bytes.Number(group.Count);
                 bytes.Add(group.Type);
+            }
+            if (body.IsInitializer)
+            {
+                // Single-threaded, nonthrowing subset. Recursive access observes the
+                // partially initialized values instead of invoking the body again.
+                int guard = nextGuard++;
+                bytes.Add(0x23);
+                bytes.Number(guard);
+                bytes.AddRange([0x04, 0x40, 0x0f, 0x0b, 0x41, 1, 0x24]);
+                bytes.Number(guard);
             }
             if (dispatch)
             {
@@ -259,7 +273,7 @@ internal static class Wasm
             code.Payload(bytes);
         }
         module.Section(3, functions);
-        if (globals.Count > 0) module.Section(6, storage);
+        if (globals.Count + initializerCount > 0) module.Section(6, storage);
         var exports = new Bytes();
         exports.Number(plan.Exports.Length);
         foreach (var export in plan.Exports)

@@ -5,7 +5,7 @@ namespace Il2Native.Compiler;
 // Module indices follow canonical assembly identity order. Rows are scoped to a module.
 internal readonly record struct Definition(int Module, int Row);
 internal readonly record struct FieldId(int Module, int Row);
-internal readonly record struct StaticField(FieldId Id, Scalar Type);
+internal readonly record struct StaticField(FieldId Id, Scalar Type, Definition? Initializer = null, bool ReadOnly = false);
 internal enum Scalar { Void, Boolean, Char, I8, U8, I16, U16, I32, U32, I64, U64 }
 internal static class Scalars
 {
@@ -30,7 +30,7 @@ internal readonly record struct Operation(Op Kind, int Offset, int Left = -1, in
 internal readonly record struct Block(int Offset, int First, int Parameters, int End,
     int Value, int Taken, int Other, int Frame, int CaseCount);
 internal sealed record Template(Definition Id, Signature Signature, ImmutableArray<Operation> Operations,
-    ImmutableArray<int> Operands, ImmutableArray<Block> Blocks);
+    ImmutableArray<int> Operands, ImmutableArray<Block> Blocks, bool IsInitializer = false);
 internal readonly record struct Export(string Name, Definition Method);
 
 internal static class Scan
