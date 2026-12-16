@@ -29,16 +29,25 @@ internal readonly record struct Block(int Offset, int First, int Parameters, int
     int Value, int Taken, int Other, int Frame, int CaseCount);
 internal sealed record Template(Definition Id, Signature Signature, ImmutableArray<Operation> Operations,
     ImmutableArray<int> Operands, ImmutableArray<Block> Blocks);
-internal sealed record FrozenProgram(Definition Entry, ImmutableArray<Template> Bodies);
+internal readonly record struct Export(string Name, Definition Method);
+internal sealed record FrozenProgram(ImmutableArray<Export> Exports, ImmutableArray<Template> Bodies);
 
 internal static class Scan
 {
-    internal static FrozenProgram From(Definition entry, Func<Definition, Template> import)
+    internal static FrozenProgram From(IEnumerable<Export> roots, Func<Definition, Template> import)
     {
-        var known = new HashSet<Definition> { entry };
+        var exports = roots.OrderBy(root => root.Name, StringComparer.Ordinal).ToImmutableArray();
+        if (exports.IsEmpty) throw new NotSupportedException("No entry point or named exports");
+        var known = new HashSet<Definition>();
         var pending = new Queue<Definition>();
         var bodies = new List<Template>();
-        pending.Enqueue(entry);
+        string? previous = null;
+        foreach (var root in exports)
+        {
+            if (root.Name == previous) throw new BadImageFormatException($"Duplicate export '{root.Name}'");
+            previous = root.Name;
+            if (known.Add(root.Method)) pending.Enqueue(root.Method);
+        }
         while (pending.TryDequeue(out var id))
         {
             var body = import(id);
@@ -48,6 +57,6 @@ internal static class Scan
                     pending.Enqueue(op.Callee);
         }
         bodies.Sort((a, b) => a.Id.Row.CompareTo(b.Id.Row));
-        return new(entry, [.. bodies]);
+        return new(exports, [.. bodies]);
     }
 }

@@ -19,12 +19,12 @@ var image = File.ReadAllBytes(typeof(Fixture).Assembly.Location);
 int bodyOffset = image.AsSpan().IndexOf(il);
 if (bodyOffset < 0 || image.AsSpan().LastIndexOf(il) != bodyOffset)
     throw new Exception("Expected unique dispatch body");
-int count = BinaryPrimitives.ReadInt32LittleEndian(il.AsSpan(selector + 2));
+int caseCount = BinaryPrimitives.ReadInt32LittleEndian(il.AsSpan(selector + 2));
 foreach (var (offset, replacement, diagnostic) in new[]
 {
     (2, -1, "Truncated switch table"),
     (6, int.MaxValue, "Invalid switch target"),
-    (6, -count * 4, "Invalid branch target")
+    (6, -caseCount * 4, "Invalid branch target")
 })
 {
     var invalid = (byte[])image.Clone();
@@ -70,16 +70,49 @@ Parallel.For(0, 8, _ =>
     if (!Compile().SequenceEqual(bytes)) throw new Exception("Non-deterministic module");
 });
 
+using var library = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
+var libraryBytes = Compilation.CompileWasm(library);
+library.Position = 0;
+if (!Compilation.CompileWasm(library).SequenceEqual(libraryBytes))
+    throw new Exception("Non-deterministic library");
+
+// Both names occupy seven UTF-8 bytes, so the custom attribute blob length stays valid.
+var duplicate = (byte[])image.Clone();
+int nameOffset = duplicate.AsSpan().IndexOf("wide_64"u8);
+if (nameOffset < 0 || duplicate.AsSpan().LastIndexOf("wide_64"u8) != nameOffset)
+    throw new Exception("Expected one export name in metadata");
+"bits_λ"u8.CopyTo(duplicate.AsSpan(nameOffset));
+try
+{
+    Compilation.CompileWasm(new MemoryStream(duplicate));
+    throw new Exception("Duplicate export accepted");
+}
+catch (BadImageFormatException e) when (e.Message == "Duplicate export 'bits_λ'") { }
+
+var vectors = from x in new[] { int.MinValue, -65537, -32768, -129, -1, 0, 1, 127, 255, 65535, int.MaxValue }
+              from count in new[] { -65, -1, 0, 1, 7, 15, 31, 32, 33, 63, 64, 65 }
+              select new[] { x, count, Fixture.Bits(x, count) };
+var wide = from x in new[] { long.MinValue, -4294967297L, -1, 0, 1, 4294967297L, long.MaxValue }
+           from count in new[] { 0, 1, 3 }
+           select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() };
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
 node.ArgumentList.Add("""
-    const bytes = require('fs').readFileSync(0);
-    const mod = new WebAssembly.Module(bytes);
-    const app = new WebAssembly.Instance(mod);
-    console.log(app.exports.main());
+    const assert = require('node:assert/strict');
+    const { bytes, libraryBytes, vectors, wide } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    const load = data => new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(data, 'base64'))).exports;
+    const app = load(bytes), lib = load(libraryBytes);
+    assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
+    for (const exports of [app, lib]) {
+        for (const [x, n, expected] of vectors)
+            assert.equal(exports['bits_λ'](x, n), expected, 'bits ' + x + ',' + n);
+        for (const [x, n, expected] of wide)
+            assert.equal(exports.wide_64(+n, BigInt(x)), BigInt(expected), 'wide ' + x + ',' + n);
+    }
+    console.log(app.main());
     """);
 using var process = Process.Start(node)!;
-process.StandardInput.BaseStream.Write(bytes);
+System.Text.Json.JsonSerializer.Serialize(process.StandardInput.BaseStream, new { bytes, libraryBytes, vectors, wide });
 process.StandardInput.Close();
 var read = process.StandardOutput.ReadToEndAsync();
 if (!process.WaitForExit(5000))
@@ -91,3 +124,4 @@ var output = read.GetAwaiter().GetResult();
 if (process.ExitCode != 0 || !int.TryParse(output, out int result) || result != Fixture.Main())
     throw new Exception($"Expected {Fixture.Main()}, received {output}");
 Console.WriteLine($"PASS: .NET and WASM returned {result}, {bytes.Length} identical bytes across nine compilations.");
+Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on executable and library.");

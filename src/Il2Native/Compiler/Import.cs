@@ -31,10 +31,23 @@ internal static class Import
         }
 
         var signatures = new Dictionary<Definition, Signature>();
-        var entry = Resolve(header.EntryPointTokenOrRelativeVirtualAddress);
-        if (GetSignature(entry).Parameters.Length != 0)
-            throw new NotSupportedException("Expected parameterless entry");
-        return Scan.From(entry, Decode);
+        var roots = new List<Export>();
+        if (header.EntryPointTokenOrRelativeVirtualAddress != 0)
+        {
+            var entry = Resolve(header.EntryPointTokenOrRelativeVirtualAddress);
+            if (GetSignature(entry).Parameters.Length != 0)
+                throw new NotSupportedException("Expected parameterless entry");
+            roots.Add(new("main", entry));
+        }
+        foreach (var export in NamedExports.Read(metadata))
+        {
+            var signature = GetSignature(export.Method);
+            if (signature.Parameters.Any(p => p is not (Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64)) ||
+                signature.Result is not (Scalar.Void or Scalar.I32 or Scalar.U32 or Scalar.I64 or Scalar.U64))
+                throw new NotSupportedException($"Unsupported export ABI for '{export.Name}'");
+            roots.Add(export);
+        }
+        return Scan.From(roots, Decode);
 
         static Scalar ReadType(ref BlobReader reader, bool allowVoid = false) => reader.ReadByte() switch
         {

@@ -237,8 +237,16 @@ internal static class Wasm
             code.Payload(bytes);
         }
         module.Section(3, functions);
-        var exports = new Bytes { 1, 4, 109, 97, 105, 110, 0 };
-        exports.Number(indices[program.Entry]);
+        var exports = new Bytes();
+        exports.Number(program.Exports.Length);
+        foreach (var export in program.Exports)
+        {
+            var name = System.Text.Encoding.UTF8.GetBytes(export.Name);
+            exports.Number(name.Length);
+            exports.AddRange(name);
+            exports.Add(0);
+            exports.Number(indices[export.Method]);
+        }
         module.Section(7, exports);
         module.Section(10, code);
         return module.ToArray();
@@ -272,7 +280,7 @@ internal static class Wasm
     }
 }
 
-/// <summary>Scalar subset for a single module with a parameterless entry point.</summary>
+/// <summary>Scalar subset for a single module with a parameterless entry or named exports.</summary>
 public static class Compilation
 {
     public static byte[] CompileWasm(Stream assembly)

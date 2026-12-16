@@ -1,5 +1,12 @@
 public static class Fixture
 {
+    [System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = "bits_λ",
+        CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    static int ExportBits(int value, int count) => Bits(value, count);
+
+    [System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = "wide_64")]
+    static long ExportWide(int count, long value) => Accumulate(count, value);
+
     static int Shared() => -65;
     static int First() => Shared() * -2;
     static int Second() => Shared() + 153;
@@ -46,7 +53,7 @@ public static class Fixture
 
     static void Ignore(long a) => Difference((int)a, 5);
     static long Pick(int key, long left, int right) => Accumulate(2, key == 0 ? left : right);
-    static long Accumulate(int count, long seed)
+    public static long Accumulate(int count, long seed)
     {
         long value = seed;
         while (count > 0)
