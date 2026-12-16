@@ -83,7 +83,7 @@ public static class LoopLoads
             // the loads: of a base plus a constant (Node.I, and an addition of a constant)
             var hoisted = new Dictionary<(LOp, long, object), FNode>();
             var seen = new List<(FNode load, (LOp, long, object) key)>();
-            var repl = new Dictionary<FNode, FNode>();
+            using var repl = FNodeMap.Rent(body);
             FBlock pre = default;
             foreach (var b in loop.Blocks.OrderBy(b => b.Id))
                 foreach (var n in b.Code)

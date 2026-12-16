@@ -353,24 +353,44 @@ public static class Graph
     /// read is left for are RemoveDead's.</summary>
     public static bool ForwardStores(FBody body)
     {
-        var repl = new Dictionary<FNode, FNode>();
-        var last = new Dictionary<long, FNode>();
-        foreach (var b in body.Blocks)
+        using var repl = FNodeMap.Rent(body);
+        // (each variable's last store in the block, by its index: the row of the value stored, stamped with the block's turn so that the
+        // table needs no clearing between blocks; a variable out of the body's range keeps the dictionary)
+        int nv = body.VarCount;
+        var last = t_fsLast is { } l && l.Length >= nv ? l : t_fsLast = new int[Math.Max(nv, 64)];
+        var turn = t_fsTurn is { } t && t.Length >= nv ? t : t_fsTurn = new int[Math.Max(nv, 64)];
+        Dictionary<long, FNode>? far = null;
+        int stamp = 0;
+        try
         {
-            last.Clear();
-            int w = 0;
-            for (int i = 0; i < b.Code.Count; i++)
+            foreach (var b in body.Blocks)
             {
-                var n = b.Code[i];
-                if (n.Op == Opc.VarSt) last[n.I] = n.A[0];
-                else if (n.Op == Opc.VarLd && last.TryGetValue(n.I, out var v)) { repl[n] = v; continue; }
-                b.Code.Set(w++, n);
+                stamp++;
+                far?.Clear();
+                int w = 0;
+                for (int i = 0; i < b.Code.Count; i++)
+                {
+                    var n = b.Code[i];
+                    if (n.Op == Opc.VarSt)
+                    {
+                        if ((ulong)n.I < (ulong)nv) { last[n.I] = n.A[0].Ix; turn[n.I] = stamp; }
+                        else (far ??= [])[n.I] = n.A[0];
+                    }
+                    else if (n.Op == Opc.VarLd)
+                    {
+                        if ((ulong)n.I < (ulong)nv) { if (turn[n.I] == stamp) { repl[n] = body.Node(last[n.I]); continue; } }
+                        else if (far != null && far.TryGetValue(n.I, out var v)) { repl[n] = v; continue; }
+                    }
+                    b.Code.Set(w++, n);
+                }
+                b.Code.RemoveRange(w, b.Code.Count - w);
             }
-            b.Code.RemoveRange(w, b.Code.Count - w);
         }
+        finally { Array.Clear(turn, 0, nv); }
         ReplaceUses(body, repl);
         return repl.Count > 0;
     }
+    [ThreadStatic] static int[]? t_fsLast, t_fsTurn;
 
     /// <summary>A variable stored once, where that store comes before every read of it (it dominates them): each read is
     /// the value stored (the value's node dominates the store, so it dominates the read too, and no other store can
@@ -380,22 +400,37 @@ public static class Graph
     /// value itself. Returns whether anything changed; the stores no read is left for are RemoveDead's.</summary>
     public static bool SingleStores(FBody body, Dominance? idom = null)
     {
-        var store = new Dictionary<long, FNode?>();
-        var at = new Dictionary<FNode, int>();
+        // (each variable's one store by its index: the store's row + 1, -1 for several, 0 for none; a variable out of the body's range in a
+        // dictionary as before. A store's place in its block by its row: the thread's arrays, cleared after)
+        int nv = body.VarCount, nn = body.NodeCount;
+        var store = t_ssStore is { } st0 && st0.Length >= nv ? st0 : t_ssStore = new int[Math.Max(nv, 64)];
+        var at = t_ssAt is { } at0 && at0.Length >= nn ? at0 : t_ssAt = new int[Math.Max(nn, 256)];
+        Dictionary<long, FNode?>? far = null;
+        bool any = false;
+        try
+        {
         foreach (var b in body.Blocks)
             for (int i = 0; i < b.Code.Count; i++)
-                if (b.Code[i] is { Op: Opc.VarSt } n) { store[n.I] = store.ContainsKey(n.I) ? null : n; at[n] = i; }
-        if (!store.Values.Any(s => s != null)) return false;
+                if (b.Code[i] is { Op: Opc.VarSt } n)
+                {
+                    if ((ulong)n.I < (ulong)nv) store[n.I] = store[n.I] == 0 ? n.Ix + 1 : -1;
+                    else { far ??= []; far[n.I] = far.ContainsKey(n.I) ? null : n; }
+                    at[n.Ix] = i;
+                }
+        for (int v = 0; v < nv && !any; v++) any = store[v] > 0;
+        if (!any && far != null) foreach (var x in far.Values) if (x != null) { any = true; break; }
+        if (!any) return false;
+        FNode? StoreOf(long v) => (ulong)v < (ulong)nv ? store[v] > 0 ? body.Node(store[v] - 1) : null : far?.GetValueOrDefault(v);
         idom ??= Dominators(body);
-        var repl = new Dictionary<FNode, FNode>();
+        using var repl = FNodeMap.Rent(body);
         foreach (var b in body.Blocks)
         {
             if (!idom.ContainsKey(b)) continue;
             for (int i = 0; i < b.Code.Count; i++)
             {
                 var n = b.Code[i];
-                if (n.Op != Opc.VarLd || store.GetValueOrDefault(n.I) is not { } s || !idom.ContainsKey(s.Block)) continue;
-                if (s.Block == b ? at[s] > i : !idom.Dominates(s.Block, b)) continue;
+                if (n.Op != Opc.VarLd || StoreOf(n.I) is not { } s || !idom.ContainsKey(s.Block)) continue;
+                if (s.Block == b ? at[s.Ix] > i : !idom.Dominates(s.Block, b)) continue;
                 bool caught = false;
                 for (var r = b.Region; !r.IsNull && !caught; r = r.Parent) caught = r.Kind == RegionKind.Catch && !r.Contains(s.Block.Region);
                 if (caught) continue;
@@ -406,7 +441,10 @@ public static class Graph
         foreach (var b in body.Blocks) b.Code.RemoveAll(repl.ContainsKey);
         ReplaceUses(body, repl);
         return true;
+        }
+        finally { Array.Clear(store, 0, nv); }
     }
+    [ThreadStatic] static int[]? t_ssStore, t_ssAt;
 
     /// <summary>Every operand that names from names to instead.</summary>
     public static void ReplaceUses(FBody body, FNode from, FNode to)
@@ -418,6 +456,21 @@ public static class Graph
 
     /// <summary>Every operand that names a key of the map names its value instead (a value that is a key itself in turn),
     /// in one pass over the body: for a pass that replaces many nodes.</summary>
+    public static void ReplaceUses(FBody body, FNodeMap map)
+    {
+        if (map.Count == 0) return;
+        foreach (var n in body.Nodes())
+        {
+            var a = n.A;
+            for (int i = 0; i < a.Count; i++)
+                if (map.TryGetValue(a[i], out var to))
+                {
+                    for (int guard = 0; map.TryGetValue(to, out var next) && guard < 1 << 20; guard++) to = next;
+                    a.Set(i, to);
+                }
+        }
+    }
+
     public static void ReplaceUses(FBody body, Dictionary<FNode, FNode> map)
     {
         if (map.Count == 0) return;
@@ -645,7 +698,7 @@ public static class Graph
                 if (n.Op == Opc.VarSt && n.I >= np && Candidate(n.I)) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
                 else if (n.Op == Opc.VarLd && n.I >= np && Candidate(n.I)) { if (!loads.TryGetValue(n.I, out var l)) loads[n.I] = l = []; l.Add(n); }
         Dominance? idom = null;
-        var repl = new Dictionary<FNode, FNode>();
+        using var repl = FNodeMap.Rent(body);
         bool any = false;
         foreach (var (v, ls) in loads)
         {

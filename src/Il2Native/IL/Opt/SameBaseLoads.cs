@@ -47,8 +47,8 @@ public static class SameBaseLoads
     public static bool Run(LowFunction f, bool floats)
     {
         if (f.Body is not { } body || f.ForwardTo != null) return false;
-        var repl = new Dictionary<FNode, FNode>();
-        var canon = new Dictionary<FNode, FNode>();
+        using var repl = FNodeMap.Rent(body);
+        using var canon = FNodeMap.Rent(body);
         FNode Canon(FNode n) => canon.TryGetValue(n, out var c) ? c : repl.TryGetValue(n, out c) ? Canon(c) : n;
         var holds = new Dictionary<long, FNode>();
         // (the loads whose value is still what memory holds: by address, load and offset, the value)

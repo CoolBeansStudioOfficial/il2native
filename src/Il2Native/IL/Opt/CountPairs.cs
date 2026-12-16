@@ -58,8 +58,8 @@ public static class CountPairs
     /// r is x.</summary>
     static bool Pairs(FBody body)
     {
-        var repl = new Dictionary<FNode, FNode>();
-        var gone = new HashSet<FNode>();
+        using var repl = FNodeMap.Rent(body);
+        using var gone = FRowSet.Rent(body);
         foreach (var b in body.Blocks)
         {
             var code = b.Code;
@@ -95,8 +95,8 @@ public static class CountPairs
     /// throw (the handler would release n) and no other block.</summary>
     static bool Transfers(FBody body)
     {
-        var repl = new Dictionary<FNode, FNode>();
-        var gone = new HashSet<FNode>();
+        using var repl = FNodeMap.Rent(body);
+        using var gone = FRowSet.Rent(body);
         foreach (var b in body.Blocks)
         {
             var code = b.Code;
@@ -169,52 +169,64 @@ public static class CountPairs
         // (the states are words throughout: a merge, a load and the every-state's copy are a word at a time, not a variable at a time;
         // a body of a thousand variables and thousands of blocks paid nv per block visit)
         int words = (nv + 63) >> 6;
-        var inS = new Dictionary<FBlock, ulong[]>();
-        var start = new ulong[words];
-        for (int p = 0; p < np && p < nv; p++) start[p >> 6] |= 1UL << p;
-        inS[body.Blocks[0]] = start;
+        // (each block's start state in one array of the thread's, words per block by the block's row, and whether it has one: a
+        // dictionary of blocks and an array per block before, ME-S2b)
+        int nb = body.BlockCount;
+        var inS = Scratch(ref t_inS, nb * words);
+        var has = t_has is { } h0 && h0.Length >= nb ? h0 : t_has = new bool[Math.Max(nb, 64)];
+        var queued = t_queued is { } q0 && q0.Length >= nb ? q0 : t_queued = new bool[Math.Max(nb, 64)];
+        try
+        {
+        int e0 = body.Blocks[0].Ix;
+        for (int p = 0; p < np && p < nv; p++) inS[e0 * words + (p >> 6)] |= 1UL << p;
+        has[e0] = true;
         var work = new Stack<FBlock>();
         work.Push(body.Blocks[0]);
-        var queued = new HashSet<FBlock> { body.Blocks[0] };
+        queued[e0] = true;
         bool Merge(FBlock s, ulong[] v)
         {
-            bool made = !inS.TryGetValue(s, out var t);
-            if (made) inS[s] = t = new ulong[words];
-            bool ch = made;
-            for (int w = 0; w < words; w++) { ulong add = v[w] & ~t![w]; if (add != 0) { t[w] |= add; ch = true; } }
+            bool ch = !has[s.Ix];
+            has[s.Ix] = true;
+            int o = s.Ix * words;
+            for (int w = 0; w < words; w++) { ulong add = v[w] & ~inS[o + w]; if (add != 0) { inS[o + w] |= add; ch = true; } }
             return ch;
         }
         // (the walk's state and its every-state: the thread's scratch, copied into at each visit; the bits past nv stay zero)
         var st = Scratch(ref t_st, words); var ever = Scratch(ref t_ever, words);
         var zero = t_zero ??= [];
+        bool Queue(FBlock s) { if (queued[s.Ix]) return false; queued[s.Ix] = true; return true; }
         while (work.Count > 0)
         {
             var b = work.Pop();
-            queued.Remove(b);
-            Array.Copy(inS[b], st, words);
+            queued[b.Ix] = false;
+            Array.Copy(inS, b.Ix * words, st, 0, words);
             // (a handler is entered from anywhere in its try: every state the block has on the way)
             Array.Copy(st, ever, words);
             Walk(b, st, ever, null, zero);
-            foreach (var s in b.Succs) if (Merge(s, st) && queued.Add(s)) work.Push(s);
+            foreach (var s in b.Succs) if (Merge(s, st) && Queue(s)) work.Push(s);
             for (var r = b.Region; !r.IsNull; r = r.Parent)
-                if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) if (Merge(h.Entry, ever) && queued.Add(h.Entry)) work.Push(h.Entry);
+                if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) if (Merge(h.Entry, ever) && Queue(h.Entry)) work.Push(h.Entry);
         }
-        var gone = new HashSet<FNode>();
+        using var gone = FRowSet.Rent(body);
         foreach (var b in body.Blocks)
         {
-            if (!inS.TryGetValue(b, out var s0)) continue;
-            Array.Copy(s0, st, words);
+            if (!has[b.Ix]) continue;
+            Array.Copy(inS, b.Ix * words, st, 0, words);
             Walk(b, st, null, gone, zero);
         }
         if (gone.Count == 0) return false;
         foreach (var b in body.Blocks) b.Code.RemoveAll(gone.Contains);
         return true;
+        }
+        finally { Array.Clear(inS, 0, nb * words); Array.Clear(has, 0, nb); Array.Clear(queued, 0, nb); }
     }
+    [ThreadStatic] static ulong[]? t_inS;
+    [ThreadStatic] static bool[]? t_has, t_queued;
 
     /// <summary>A block's nodes in order from a state of the variables that may be non-zero (a bit each): a value is zero when it
     /// is the constant or a read of a variable that is zero there (a copy of one); a store sets its variable's state.
     /// ever: each variable that may be non-zero somewhere in the block; gone: the releases of zero values.</summary>
-    static void Walk(FBlock b, ulong[] st, ulong[]? ever, HashSet<FNode>? gone, HashSet<FNode> zero)
+    static void Walk(FBlock b, ulong[] st, ulong[]? ever, FRowSet? gone, HashSet<FNode> zero)
     {
         zero.Clear();
         bool IsZero(FNode v) => v is { Op: Opc.Const, X: null, I: 0 } || zero.Contains(v);
@@ -239,8 +251,8 @@ public static class CountPairs
         foreach (var n in body.Nodes())
             if (n.Op == Opc.VarLd) { if (!reads.TryGetValue(n.I, out var l)) reads[n.I] = l = []; l.Add(n); }
         var uses = Graph.Uses(body);
-        var repl = new Dictionary<FNode, FNode>();
-        var gone = new HashSet<FNode>();
+        using var repl = FNodeMap.Rent(body);
+        using var gone = FRowSet.Rent(body);
         foreach (var b in body.Blocks)
         {
             var code = b.Code;

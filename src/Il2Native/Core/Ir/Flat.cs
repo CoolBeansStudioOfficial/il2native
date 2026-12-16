@@ -1329,3 +1329,156 @@ public static class FNodeSeq
     /// <summary>GetValueOrDefault of a table of nodes, null for none (the default handle is no null).</summary>
     public static FNode? GetOrNull<K>(this IReadOnlyDictionary<K, FNode> d, K k) => d.TryGetValue(k, out var n) ? n : null;
 }
+
+/// <summary>A table from one body's nodes to nodes of it, by row (FNode.Ix; ME-S2b): what a pass replaces (a node's uses go to another) or
+/// pairs, in arrays the thread keeps and clears when the table is given back (Dispose), not a dictionary of 16-byte handles per pass and
+/// body. Its entries are in the order they were first set, as a dictionary's with no removal; a key of another body is in no table and
+/// refused as one. Rent one per use (a nested use rents another).</summary>
+public sealed class FNodeMap : IDisposable
+{
+    FBody _body = null!;
+    int[] _at = new int[256];          // row -> entry + 1 (0: none)
+    int[] _keys = new int[64], _vals = new int[64];
+    int _n;
+    [ThreadStatic] static Stack<FNodeMap>? t_free;
+
+    public static FNodeMap Rent(FBody body)
+    {
+        var m = t_free is { Count: > 0 } s ? s.Pop() : new FNodeMap();
+        m._body = body;
+        return m;
+    }
+
+    public void Dispose()
+    {
+        if (_body == null) return;
+        for (int i = 0; i < _n; i++) _at[_keys[i]] = 0;
+        _n = 0; _body = null!;
+        if (_at.Length > 1 << 16) _at = new int[256];
+        (t_free ??= new Stack<FNodeMap>()).Push(this);
+    }
+
+    public FBody Body => _body;
+    public int Count => _n;
+
+    int Entry(FNode k) => ReferenceEquals(k.Body, _body) && (uint)k.Ix < (uint)_at.Length ? _at[k.Ix] - 1 : -1;
+
+    public bool ContainsKey(FNode k) => Entry(k) >= 0;
+
+    public bool TryGetValue(FNode k, out FNode v)
+    {
+        int e = Entry(k);
+        if (e < 0) { v = default; return false; }
+        v = new FNode(_body, _vals[e]);
+        return true;
+    }
+
+    public FNode this[FNode k]
+    {
+        get => TryGetValue(k, out var v) ? v : throw new KeyNotFoundException();
+        set
+        {
+            if (!ReferenceEquals(k.Body, _body) || !ReferenceEquals(value.Body, _body)) throw new InvalidOperationException("a node of another body in a body's node table");
+            int ix = k.Ix;
+            if (ix >= _at.Length) Array.Resize(ref _at, Math.Max(_at.Length * 2, ix + 1));
+            int e = _at[ix] - 1;
+            if (e >= 0) { _vals[e] = value.Ix; return; }
+            if (_n == _keys.Length) { Array.Resize(ref _keys, _n * 2); Array.Resize(ref _vals, _n * 2); }
+            _keys[_n] = ix; _vals[_n] = value.Ix; _at[ix] = ++_n;
+        }
+    }
+
+    /// <summary>The i-th entry set (in the order first set).</summary>
+    public FNode KeyAt(int i) => new(_body, _keys[i]);
+    public FNode ValueAt(int i) => new(_body, _vals[i]);
+}
+
+/// <summary>A set of one body's nodes or blocks by row (ME-S2b): a bit array the thread keeps, cleared when given back (Dispose), with the
+/// rows in it listed in the order they were added (Count, At). A handle of another body is in no set and refused as one.</summary>
+public sealed class FRowSet : IDisposable
+{
+    FBody _body = null!;
+    bool[] _in = new bool[256];
+    int[] _rows = new int[64];
+    int _n;
+    [ThreadStatic] static Stack<FRowSet>? t_free;
+
+    public static FRowSet Rent(FBody body)
+    {
+        var s = t_free is { Count: > 0 } f ? f.Pop() : new FRowSet();
+        s._body = body;
+        return s;
+    }
+
+    public void Dispose()
+    {
+        if (_body == null) return;
+        Clear();
+        _body = null!;
+        if (_in.Length > 1 << 16) _in = new bool[256];
+        (t_free ??= new Stack<FRowSet>()).Push(this);
+    }
+
+    public int Count => _n;
+    public int At(int i) => _rows[i];
+
+    public void Clear() { for (int i = 0; i < _n; i++) _in[_rows[i]] = false; _n = 0; }
+
+    bool Has(FBody? b, int ix) => ReferenceEquals(b, _body) && (uint)ix < (uint)_in.Length && _in[ix];
+
+    bool AddRow(FBody? b, int ix)
+    {
+        if (!ReferenceEquals(b, _body)) throw new InvalidOperationException("a row of another body in a body's set");
+        if (ix >= _in.Length) Array.Resize(ref _in, Math.Max(_in.Length * 2, ix + 1));
+        if (_in[ix]) return false;
+        _in[ix] = true;
+        if (_n == _rows.Length) Array.Resize(ref _rows, _n * 2);
+        _rows[_n++] = ix;
+        return true;
+    }
+
+    public bool Contains(FNode n) => Has(n.Body, n.Ix);
+    public bool Add(FNode n) => AddRow(n.Body, n.Ix);
+    public bool Contains(FBlock b) => Has(b.Body, b.Ix);
+    public bool Add(FBlock b) => AddRow(b.Body, b.Ix);
+}
+
+/// <summary>A table from the rows of one body (a copy's source) to rows of another (the copy's), by the source row (ME-S2b): the thread's
+/// array, cleared when given back (Dispose). Get gives -1 for a row with none.</summary>
+public sealed class FRowTable : IDisposable
+{
+    int[] _to = new int[256];   // row -> target row + 1 (0: none)
+    int[] _set = new int[64];
+    int _n;
+    bool _out;
+    [ThreadStatic] static Stack<FRowTable>? t_free;
+
+    public static FRowTable Rent()
+    {
+        var t = t_free is { Count: > 0 } f ? f.Pop() : new FRowTable();
+        t._out = true;
+        return t;
+    }
+
+    public void Dispose()
+    {
+        if (!_out) return;
+        for (int i = 0; i < _n; i++) _to[_set[i]] = 0;
+        _n = 0; _out = false;
+        if (_to.Length > 1 << 16) _to = new int[256];
+        (t_free ??= new Stack<FRowTable>()).Push(this);
+    }
+
+    public void Set(int from, int to)
+    {
+        if (from >= _to.Length) Array.Resize(ref _to, Math.Max(_to.Length * 2, from + 1));
+        if (_to[from] == 0)
+        {
+            if (_n == _set.Length) Array.Resize(ref _set, _n * 2);
+            _set[_n++] = from;
+        }
+        _to[from] = to + 1;
+    }
+
+    public int Get(int from) => (uint)from < (uint)_to.Length ? _to[from] - 1 : -1;
+}

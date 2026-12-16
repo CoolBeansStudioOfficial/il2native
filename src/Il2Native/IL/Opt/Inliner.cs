@@ -273,7 +273,7 @@ public static class Inliner
             var inLoop = loopBlocks == null ? null : calls.Where(x => loopBlocks.Contains(x.Block)).ToHashSet();
             // (each call's uses take its value at the end, in one pass: a call's operand may be an earlier call, copied
             // as it is into later copies)
-            var repl = new Dictionary<FNode, FNode>();
+            using var repl = FNodeMap.Rent(body);
             bool any = false;
             foreach (var x in calls)
             {
@@ -454,7 +454,7 @@ public static class Inliner
     }
 
     /// <summary>The call of g in f becomes a copy of g's body (see the class). Returns false when the call stays.</summary>
-    public static bool Expand(LowModule m, LowFunction f, FNode call, LowFunction g, bool framed = false, Dictionary<FNode, FNode>? repl = null)
+    public static bool Expand(LowModule m, LowFunction f, FNode call, LowFunction g, bool framed = false, FNodeMap? repl = null)
     {
         var body = f.Body!;
         var gb = g.Body!;
@@ -500,19 +500,20 @@ public static class Inliner
             if (!r.Try.IsNull) nr.Try = regions[r.Try];
             foreach (var h in r.Handlers) nr.Handlers.Add(regions[h]);
         }
-        // the blocks
-        var blocks = new Dictionary<FBlock, FBlock>();
-        foreach (var b in gb.Blocks) blocks[b] = Graph.NewBlock(body, regions[b.Region]);
-        foreach (var (r, nr) in regions) if (r.Kind != RegionKind.Root) nr.Entry = blocks[r.Entry];
-        var nodes = new Dictionary<FNode, FNode>();
-        for (int i = 0; i < gb.Args.Count; i++) nodes[gb.Args[i]] = call.A[i];
+        // the blocks (the callee's blocks and nodes to the copy's by the callee's rows: the thread's tables, FRowTable)
+        using var blockTo = FRowTable.Rent();
+        using var nodeTo = FRowTable.Rent();
+        FBlock BlockOf(FBlock b) => body.Block(blockTo.Get(b.Ix));
+        foreach (var b in gb.Blocks) blockTo.Set(b.Ix, Graph.NewBlock(body, regions[b.Region]).Ix);
+        foreach (var (r, nr) in regions) if (r.Kind != RegionKind.Root) nr.Entry = BlockOf(r.Entry);
+        for (int i = 0; i < gb.Args.Count; i++) nodeTo.Set(gb.Args[i].Ix, call.A[i].Ix);
         FNode Clone(FNode x, FBlock into)
         {
             var c = body.Low(x.Op, x.Kind, l: x.L, x: x.X, i: x.I, d: x.D, sub: x.Sub, small: x.Small, unsigned: x.Unsigned, ovf: x.Ovf, @volatile: x.Volatile,
                 pos: x.Pos, scope: Scoped(x.Scope), cause: x.Cause, probes: x.Probes, moves: x.Moves, block: into, id: body.NextId());
             if (x.Op is Opc.VarLd or Opc.VarSt) c.I = x.I + varBase;
             CountRc.StampInlined(c, g);
-            nodes[x] = c;
+            nodeTo.Set(x.Ix, c.Ix);
             return c;
         }
         // (a node's operands may come from a block later in the list, a loop's: the operands are mapped once all are made)
@@ -521,13 +522,13 @@ public static class Inliner
         var rets = new List<FBlock>();
         foreach (var b in gb.Blocks)
         {
-            var nb = blocks[b];
+            var nb = BlockOf(b);
             foreach (var p in b.Phis) { var c = Clone(p, nb); nb.Phis.Add(c); made.Add((p, c)); }
             foreach (var x in b.Code)
             {
                 // (a parameter's store at the entry: a parameter written later keeps a variable, stored from the call's operand)
                 if (x.Op == Opc.VarSt && x.I < gb.Args.Count && x.A[0].Op == Opc.Arg && x.A[0].I == x.I && !written[x.I]) continue;
-                if (x.Op == Opc.VarLd && x.I < gb.Args.Count && !written[x.I]) { nodes[x] = call.A[(int)x.I]; continue; }
+                if (x.Op == Opc.VarLd && x.I < gb.Args.Count && !written[x.I]) { nodeTo.Set(x.Ix, call.A[(int)x.I].Ix); continue; }
                 if (x.Op == Opc.Ret)
                 {
                     rets.Add(nb);
@@ -541,12 +542,23 @@ public static class Inliner
                 made.Add((x, c));
             }
         }
-        foreach (var (from, to) in made) to.SetArgs([.. from.A.Select(a => nodes[a])]);
+        foreach (var (from, to) in made)
+        {
+            // (the callee's operand rows read one at a time: the copy's list grows in the caller's pool, not the callee's)
+            var fa = from.A; var ta = to.A;
+            ta.Clear();
+            for (int k = 0; k < fa.Count; k++)
+            {
+                int t = nodeTo.Get(fa.Ixs[k]);
+                if (t < 0) throw new KeyNotFoundException($"inlining {g.Name}: an operand made by no node of the copy");
+                ta.Add(body.Node(t));
+            }
+        }
         foreach (var b in gb.Blocks)
         {
-            var nb = blocks[b];
-            foreach (var s in b.Succs) nb.Succs.Add(blocks[s]);
-            foreach (var p in b.Preds) nb.Preds.Add(blocks[p]);
+            var nb = BlockOf(b);
+            foreach (var s in b.Succs) nb.Succs.Add(BlockOf(s));
+            foreach (var p in b.Preds) nb.Preds.Add(BlockOf(p));
         }
         // the returns: branches to the continuation, the value through a variable when there are several
         int resultVar = -1;
@@ -586,7 +598,7 @@ public static class Inliner
             site.Code.Insert(site.Code.Count - 1, z);
             site.Code.Insert(site.Code.Count - 1, body.Low(Opc.VarSt, VK.Void, i: v + varBase, a: [z], block: site, id: body.NextId(), pos: pos, scope: siteScope));
         }
-        Graph.SetTerminator(site, body.Low(Opc.Br, VK.Void, id: body.NextId(), pos: pos, scope: siteScope), blocks[gb.Blocks[0]]);
+        Graph.SetTerminator(site, body.Low(Opc.Br, VK.Void, id: body.NextId(), pos: pos, scope: siteScope), BlockOf(gb.Blocks[0]));
         return true;
     }
 
@@ -646,7 +658,7 @@ public static class Inliner
     /// <summary>The call of a function with a fast path becomes the path: its test (the parameters' reads the call's
     /// operands); when the value is not made yet, the call itself, its result the value; else the value as the function
     /// returns it.</summary>
-    static bool ExpandFastPath(LowFunction f, FNode call, LowFunction g, FastPath fp, Dictionary<FNode, FNode> repl)
+    static bool ExpandFastPath(LowFunction f, FNode call, LowFunction g, FastPath fp, FNodeMap repl)
     {
         var body = f.Body!;
         var gb = g.Body!;

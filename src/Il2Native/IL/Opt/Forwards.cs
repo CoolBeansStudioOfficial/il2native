@@ -166,9 +166,9 @@ public static class Forwards
             foreach (var h in hashes) shared[h] = shared.GetValueOrDefault(h) + 1;
             var keyed = new List<int>();
             for (int i = 0; i < cands.Count; i++) if (shared[hashes[i]] > 1) keyed.Add(i);
-            var keys = new List<long>?[cands.Count];
+            var keys = new long[]?[cands.Count];
             BodyKey.Each(keyed.Count, k => { int i = keyed[k]; keys[i] = memo[i]!.Stream ??= BodyKey.Stream(cands[i], framed[i], symbols); });
-            var firstOf = new Dictionary<(ulong, ulong), List<(LowFunction fn, List<long> key)>>();
+            var firstOf = new Dictionary<(ulong, ulong), List<(LowFunction fn, long[] key)>>();
             for (int fi = 0; fi < cands.Count; fi++)
             {
                 var f = cands[fi];
@@ -176,7 +176,7 @@ public static class Forwards
                 if (key == null) continue;
                 if (!firstOf.TryGetValue(hashes[fi], out var bucket)) { firstOf[hashes[fi]] = [(f, key)]; continue; }
                 LowFunction? other = null;
-                foreach (var (cf, ck) in bucket) if (ck.SequenceEqual(key)) { other = cf; break; }
+                foreach (var (cf, ck) in bucket) if (ck.AsSpan().SequenceEqual(key)) { other = cf; break; }
                 if (other != null) { Forward(f, other); merged++; }
                 else bucket.Add((f, key));
             }
@@ -193,7 +193,7 @@ public static class Forwards
     internal static string? CheckMergeKey(LowFunction f, LowCallScan s)
     {
         if (s.MergeKey is not MergeMemo c) return null;
-        if (BodyKey.Hash(f, c.Framed, c.Table) != c.Hash || c.Stream != null && !BodyKey.Stream(f, c.Framed, c.Table).SequenceEqual(c.Stream))
+        if (BodyKey.Hash(f, c.Framed, c.Table) != c.Hash || c.Stream != null && !BodyKey.StreamIs(f, c.Framed, c.Table, c.Stream))
             return $"{f.Name}: its kept merge key is not its body's";
         return null;
     }
@@ -206,7 +206,7 @@ public static class Forwards
         public readonly bool Framed = framed;
         public readonly string? FrameName = frameName;
         public readonly (ulong, ulong) Hash = hash;
-        public List<long>? Stream;
+        public long[]? Stream;
     }
 }
 
@@ -367,11 +367,37 @@ public static class BodyKey
         public readonly void Add(long v) => L.Add(v);
     }
 
-    public static List<long> Stream(LowFunction f, bool framed, Symbols symbols)
+    /// <summary>A key's numbers compared with another key's as they come: no list of them is made. Same: every number equal and as many.</summary>
+    public struct CompareSink(long[] against) : ISink
     {
-        var o = new ListSink(new List<long>());
+        readonly long[] _with = against;
+        int _at;
+        bool _differ;
+        public void Add(long v) { if (_differ) return; if (_at >= _with.Length || _with[_at] != v) _differ = true; else _at++; }
+        public readonly bool Same => !_differ && _at == _with.Length;
+    }
+
+    /// <summary>The thread's list a key's numbers are gathered in before they are copied out at their count (ToArray): a key costs its
+    /// length once, not the list's doublings.</summary>
+    [ThreadStatic] static List<long>? t_keyList;
+    public static ListSink RentKeyList() { var l = t_keyList ??= new List<long>(1024); l.Clear(); return new ListSink(l); }
+    /// <summary>The numbers gathered, as an array; the thread's list let go when it grew far past this key (a later key is then not paid
+    /// for by clearing it).</summary>
+    public static long[] KeyArray(ListSink o) { var r = o.L.ToArray(); if (o.L.Capacity > 1 << 20) t_keyList = null; return r; }
+
+    public static long[] Stream(LowFunction f, bool framed, Symbols symbols)
+    {
+        var o = RentKeyList();
         Walk(f, framed, symbols, ref o);
-        return o.L;
+        return KeyArray(o);
+    }
+
+    /// <summary>Whether a body's key is these numbers.</summary>
+    public static bool StreamIs(LowFunction f, bool framed, Symbols symbols, long[] key)
+    {
+        var o = new CompareSink(key);
+        Walk(f, framed, symbols, ref o);
+        return o.Same;
     }
 
     public static (ulong, ulong) Hash(LowFunction f, bool framed, Symbols symbols)

@@ -114,12 +114,12 @@ public static class ShareConstants
         // (each class's keys compared on their own, on every core; the groups in the classes' order)
         // (each class's first key, then each other member's key against it, all on every core: a large class is not one thread's)
         var classes = byCls.Values.Where(l => l.Count >= 2).ToList();
-        var firsts = new List<long>[classes.Count];
+        var firsts = new long[classes.Count][];
         BodyKey.Each(classes.Count, c => firsts[c] = Stream(classes[c][0], cls, mayThrow, m.PosShown, lend, symbols));
         var others = new List<(int c, int i)>();
         for (int c = 0; c < classes.Count; c++) for (int i = 1; i < classes[c].Count; i++) others.Add((c, i));
         var same = new bool[others.Count];
-        BodyKey.Each(others.Count, k => { var (c, i) = others[k]; same[k] = Stream(classes[c][i], cls, mayThrow, m.PosShown, lend, symbols).SequenceEqual(firsts[c]); });
+        BodyKey.Each(others.Count, k => { var (c, i) = others[k]; same[k] = StreamIs(classes[c][i], cls, mayThrow, m.PosShown, lend, symbols, firsts[c]); });
         var kept = new List<LowFunction>[classes.Count];
         for (int c = 0, k = 0; c < classes.Count; c++)
         {
@@ -149,11 +149,19 @@ public static class ShareConstants
         b = (b + (ulong)v) * 0xC2B2AE3D27D4EB4FUL; b ^= b >> 29;
     }
 
-    static List<long> Stream(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols)
+    static long[] Stream(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols)
     {
-        var o = new BodyKey.ListSink(new List<long>());
+        var o = BodyKey.RentKeyList();
         Key(f, cls, mayThrow, posShown, lend, symbols, ref o);
-        return o.L;
+        return BodyKey.KeyArray(o);
+    }
+
+    /// <summary>Whether a function's key is these numbers (compared as they come: BodyKey.CompareSink).</summary>
+    static bool StreamIs(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, long[] key)
+    {
+        var o = new BodyKey.CompareSink(key);
+        Key(f, cls, mayThrow, posShown, lend, symbols, ref o);
+        return o.Same;
     }
 
     /// <summary>A function's key: its graph as BodyKey writes it, but its i32 constants masked, each call naming its
@@ -185,9 +193,11 @@ public static class ShareConstants
             o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
             o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        var order = Order(f);
+        // (the nodes placed in Order's order, read off the body: no list of them is made for every body hashed, only for the groups'
+        // members that Slots and Run read)
         var ni = BodyKey.RentNodePlaces(body.ValueCount);
-        foreach (var n in order) ni.Place(n);
+        foreach (var a in body.Args) ni.Place(a);
+        foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         foreach (var b in body.Blocks)
         {
             o.Add(-8); o.Add(ri[b.Region]);

@@ -52,12 +52,13 @@ public static class NullChecks
         // Each value's canonical value: a variable's read is the value last stored to it in its block (or the block's first
         // read of it, which stands for what the variable held at the block's start), a check's result is the value checked.
         // These hold in SSA wherever the node is defined, whatever the flow, so they are found once.
-        var canon = new Dictionary<FNode, FNode>();
+        using var canon = FNodeMap.Rent(body);
         FNode Canon(FNode n) => canon.TryGetValue(n, out var c) ? c : n;
         // each block's variables at its end, by the value they hold (only those its code reads or stores)
-        var holdsAtEnd = new Dictionary<FBlock, Dictionary<int, FNode>>(body.Blocks.Count);
+        // (by the block's row: ME-S2b)
+        var holdsAtEnd = new Dictionary<int, FNode>[body.BlockCount];
         // each block's first read of each variable (the value the variable held at its start)
-        var entryRead = new Dictionary<FBlock, Dictionary<int, FNode>>(body.Blocks.Count);
+        var entryRead = new Dictionary<int, FNode>[body.BlockCount];
         // (the per-block tables from the thread's pool, given back when the facts are found)
         var tables = t_tables ??= new Stack<Dictionary<int, FNode>>();
         Dictionary<int, FNode> NewTable() => tables.Count > 0 ? tables.Pop() : new();
@@ -76,16 +77,14 @@ public static class NullChecks
                 else if (n.Op == Opc.VarSt) (holds ??= NewTable())[(int)n.I] = Canon(n.A[0]);
                 else if (IsCheck(n)) canon[n] = Canon(n.A[0]);
             }
-            holdsAtEnd[b] = holds ?? s_none;
-            entryRead[b] = first ?? s_none;
+            holdsAtEnd[b.Ix] = holds ?? s_none;
+            entryRead[b.Ix] = first ?? s_none;
         }
 
         var order = ReversePostOrder(body);
-        var rank = new Dictionary<FBlock, int>();
-        for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
         // (null: not reached yet, every fact; the fixed point from there is the facts that hold on every path)
-        var outs = new Dictionary<FBlock, Facts?>();
-        var dead = new HashSet<FBlock>();
+        var outs = new Facts?[body.BlockCount];
+        var dead = new bool[body.BlockCount];
 
         var edge = new Facts();
         // (the facts no block holds any more, cleared, made again into another's: a block's facts are new each time it is visited,
@@ -102,7 +101,7 @@ public static class NullChecks
             Facts? r = null;
             foreach (var p in b.Preds)
             {
-                if (!outs.TryGetValue(p, out var po) || po == null || dead.Contains(p)) continue;
+                if (outs[p.Ix] is not { } po || dead[p.Ix]) continue;
                 if (r == null) { r = Rent(); r.Vars.AddAll(po.Vars); r.Values.AddAll(po.Values); EdgeFact(p, b, r); continue; }
                 // (met in place: what the edge adds to p's facts, in a scratch of its own, and r kept where p's facts or the edge's
                 // have it; no copy of p's facts per edge)
@@ -135,7 +134,7 @@ public static class NullChecks
             else if (c is { Op: Opc.Lo, L: LOp.I32Eq } && !taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : default;
             if (known.IsNull) return;
             if (known.Op != Opc.VarLd) e.Values.Add(known);
-            foreach (var (x, v) in holdsAtEnd[p]) if (v == known) e.Vars.Add(x);
+            foreach (var (x, v) in holdsAtEnd[p.Ix]) if (v == known) e.Vars.Add(x);
         }
 
         // the block's code over the facts at its start; check: each check met, and whether its value was known
@@ -143,7 +142,7 @@ public static class NullChecks
         {
             noReturn = false;
             var known = facts.Values;
-            foreach (var (x, n) in entryRead[b]) if (facts.Vars.Contains(x)) known.Add(n);
+            foreach (var (x, n) in entryRead[b.Ix]) if (facts.Vars.Contains(x)) known.Add(n);
             foreach (var n in b.Code)
             {
                 if (IsCheck(n))
@@ -170,7 +169,7 @@ public static class NullChecks
             // (the facts at the start become the facts at the end: their variables replaced by the spare set, which their old set becomes)
             var vars = spareVars;
             vars.Clear();
-            var holds = holdsAtEnd[b];
+            var holds = holdsAtEnd[b.Ix];
             foreach (int x in facts.Vars) if (!holds.ContainsKey(x)) vars.Add(x);
             foreach (var (x, v) in holds) if (known.Contains(v)) vars.Add(x);
             // (a variable's read stands for the variable in its own block only: after it, the variable's fact does)
@@ -186,13 +185,13 @@ public static class NullChecks
             foreach (var b in order)
             {
                 var o = Transfer(b, In(b), null, null, out bool noReturn);
-                if (noReturn) { if (dead.Add(b)) changed = true; }
-                if (!outs.TryGetValue(b, out var old) || old == null || !old.Same(o)) { outs[b] = o; if (old != null) Return(old); changed = true; }
+                if (noReturn && !dead[b.Ix]) { dead[b.Ix] = true; changed = true; }
+                if (outs[b.Ix] is not { } old || !old.Same(o)) { var was = outs[b.Ix]; outs[b.Ix] = o; if (was != null) Return(was); changed = true; }
                 else Return(o);
             }
         }
 
-        var remove = new Dictionary<FNode, FNode>();
+        using var remove = FNodeMap.Rent(body);
         var folds = new List<FBlock>();
         // (the two actions made once, the block they speak of in a variable they share: not two delegates per block)
         FBlock at = default;
@@ -204,11 +203,10 @@ public static class NullChecks
             at = b;
             Return(Transfer(b, In(b), onCheck, onWritten, out _));
         }
-        foreach (var (_, fo) in outs) if (fo != null) Return(fo);
-        outs.Clear();
+        foreach (var fo in outs) if (fo != null) Return(fo);
         // (the tables are read no more: back to the thread's pool, cleared; a large one let go)
-        foreach (var d in holdsAtEnd.Values) GiveBack(d);
-        foreach (var d in entryRead.Values) GiveBack(d);
+        foreach (var d in holdsAtEnd) if (d != null) GiveBack(d);
+        foreach (var d in entryRead) if (d != null) GiveBack(d);
         void GiveBack(Dictionary<int, FNode> d)
         {
             if (ReferenceEquals(d, s_none) || tables.Count >= 4096 || d.Count > 256) return;
@@ -243,11 +241,12 @@ public static class NullChecks
     internal static List<FBlock> ReversePostOrder(FBody body)
     {
         var post = new List<FBlock>();
-        var seen = new HashSet<FBlock>();
+        var seen = new bool[body.BlockCount];
+        bool See(FBlock b) { if (seen[b.Ix]) return false; seen[b.Ix] = true; return true; }
         var stack = new Stack<(FBlock, int)>();
         void Walk(FBlock root)
         {
-            if (!seen.Add(root)) return;
+            if (!See(root)) return;
             stack.Push((root, 0));
             while (stack.Count > 0)
             {
@@ -255,7 +254,7 @@ public static class NullChecks
                 if (i < b.Succs.Count)
                 {
                     stack.Push((b, i + 1));
-                    if (seen.Add(b.Succs[i])) stack.Push((b.Succs[i], 0));
+                    if (See(b.Succs[i])) stack.Push((b.Succs[i], 0));
                 }
                 else post.Add(b);
             }
