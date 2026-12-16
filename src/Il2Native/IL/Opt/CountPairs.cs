@@ -24,10 +24,12 @@ public static class CountPairs
     static bool IsRetain(FNode n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Retain) && n.A.Count == 1 && n.Kind == VK.I32;
     static bool IsRelease(FNode n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Release) && n.A.Count == 1;
 
-    static bool Counts(LowCallScan s)
+    /// <summary>Whether the body calls a retain, and a release (its scan's calls: every call the rewrites below look at).</summary>
+    static (bool Retains, bool Releases) Counts(LowCallScan s)
     {
-        foreach (var g in s.Calls) if (Roles.Is(g, Roles.Retain | Roles.Release)) return true;
-        return false;
+        bool retains = false, releases = false;
+        foreach (var g in s.Calls) { if (Roles.Is(g, Roles.Retain)) retains = true; if (Roles.Is(g, Roles.Release)) releases = true; }
+        return (retains, releases);
     }
 
     /// <summary>Returns whether the function changed. (In a group, a pass before it that changed the body has let the scan go: Graph.Touch.)</summary>
@@ -37,13 +39,16 @@ public static class CountPairs
         var body = f.Body;
         // (a body that calls no count function has no pair, transfer, zero release or borrow: its scan says so, kept or made and kept)
         bool any = false;
-        if (Counts(Graph.ScanOf(f)))
+        // (a pair, a transfer and a borrow each take out a retain and a release: none without both; a zero release, a release. Each
+        // rewrite of these that has nothing to start from changes nothing, so it is not run: the same body after)
+        var (retains, releases) = Counts(Graph.ScanOf(f));
+        if (retains && releases)
         {
             any = Pairs(body);
             any |= Transfers(body);
-            any |= ZeroReleases(body);
-            if (!threads) any |= Borrows(body);
         }
+        if (releases) any |= ZeroReleases(body);
+        if (retains && releases && !threads) any |= Borrows(body);
         // (the reads the releases that went leave are taken out first: a handler is empty only without them)
         if (any) Graph.RemoveDead(body);
         if (EmptyCleanups(body)) any = true;

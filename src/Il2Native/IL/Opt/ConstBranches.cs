@@ -20,8 +20,11 @@ public static class ConstBranches
     /// <summary>copies: whether the body as it came had a memory copy or fill (SmallBlocks' start; this pass makes none).</summary>
     public static bool Run(FBody body, out bool copies)
     {
-        // (a body with nothing any of the three could take, seen in one walk, is left as it is: the first round would change nothing)
-        if (!Foldable(body, out copies)) return false;
+        // (a body with nothing any of the three could take is left as it is: the first round would change nothing. Read off the body's
+        // census (LowCensus.Foldable, Copies: this pass's Foldable, made in the census's walk and kept on the body's version)
+        var census = LowCensus.Of(body);
+        copies = census.Copies;
+        if (!census.Foldable) return false;
         bool any = false;
         for (int round = 0; round < 4; round++)
         {
@@ -36,43 +39,14 @@ public static class ConstBranches
         return any;
     }
 
-    /// <summary>Whether the body has what ConstLocals, Fold or FoldConstBranches start from: a store of a constant to a variable that is
-    /// not a parameter, a select on a constant or an operation on constants, a branch or switch on a constant.</summary>
-    /// <summary>(ConstLocals' start: a variable that is read, and stored only constants, one at least.)</summary>
-    [ThreadStatic] static byte[]? t_vars;
-    static bool Foldable(FBody body, out bool copies)
-    {
-        copies = false;
-        int np = body.Args.Count, nv = body.Vars.Count;
-        if (t_vars == null || t_vars.Length < nv) t_vars = new byte[Math.Max(nv, 256)];
-        var v = t_vars;
-        // (each variable's bits: 1 a constant stored, 2 another value stored, 4 read)
-        bool found = false;
-        foreach (var b in body.Blocks)
-        {
-            foreach (var n in b.Code)
-                switch (n.Op)
-                {
-                    case Opc.VarSt when n.I >= np && n.I < nv: v[n.I] |= (byte)(n.A[0] is { Op: Opc.Const, X: null } ? 1 : 2); break;
-                    case Opc.VarLd when n.I >= np && n.I < nv: v[n.I] |= 4; break;
-                    case Opc.VarSt or Opc.VarLd when n.I >= np: found = true; break;
-                    case Opc.Select when Plain(n.A[2]): found = true; break;
-                    case Opc.Lo when n.L is LOp.MemoryCopy or LOp.MemoryFill: copies = true; break;
-                    case Opc.Lo when n.A.Count > 0 && n.A.TrueForAll(Plain): found = true; break;
-                    case Opc.BrIf or Opc.Switch when n.A[0] is { Op: Opc.Const, X: null }: found = true; break;
-                }
-            if (found && copies) break;
-        }
-        for (int i = np; i < nv; i++) { if (v[i] == 5) found = true; v[i] = 0; }
-        return found;
-    }
-
     internal static bool Plain(FNode n) => n.Op == Opc.Const && n.X == null && n.Kind is VK.I32 or VK.I64;
 
     /// <summary>Each integer operation whose operands are constants (without a symbol) becomes its result; a select on a
     /// constant becomes the side it takes. Returns whether anything changed.</summary>
     public static bool Fold(FBody body)
     {
+        // (no select on a constant and no operation on constants: nothing, when the body's census for its version is kept)
+        if (LowCensus.Kept(body) is { ConstOperands: false }) return false;
         bool any = false;
         Dictionary<FNode, FNode>? repl = null;
         foreach (var b in body.Blocks)

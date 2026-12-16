@@ -92,6 +92,7 @@ public sealed class Dominance
 
     public static Dominance Of(FBody body)
     {
+        WalkCount.Extra("[dominators]");
         var list = body.Blocks;
         int n = list.Count;
         if (n == 0) return new Dominance(LowVerifier.DominatorsByDictionaries(body));

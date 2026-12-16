@@ -40,21 +40,8 @@ public static class Inliner
     /// <summary>The size of a function's code in nodes: what a back end writes for it, about one instruction a node (a
     /// branch from block to block and the stores of the parameters at the entry are none; a two-way branch is two, a
     /// switch one per target).</summary>
-    public static int Size(FBody body)
-    {
-        int n = 0;
-        foreach (var b in body.Blocks)
-            foreach (var x in b.Code)
-                n += x.Op switch
-                {
-                    Opc.Br => 0,
-                    Opc.VarSt when x.A[0].Op == Opc.Arg && x.A[0].I == x.I => 0,
-                    Opc.BrIf => 2,
-                    Opc.Switch => 1 + b.Succs.Count,
-                    _ => 1,
-                };
-        return n;
-    }
+    /// <summary>(Read off the body's census, LowCensus.InlineSize: counted in its walk, by this rule.)</summary>
+    public static int Size(FBody body) => LowCensus.Of(body).InlineSize;
 
     /// <summary>A copy of the body with the variable traffic lowering writes taken out within each block (Graph.ForwardStores),
     /// as the back end's locals pass takes it out: the size the later rounds measure, a getter's load and return. The
@@ -198,7 +185,7 @@ public static class Inliner
     [ThreadStatic] static int[]? t_cmFwd, t_cmCount, t_cmState, t_cmLast, t_cmTurn, t_cmLoads;
     static int[] Scratch(ref int[]? a, int n) => a is { } x && x.Length >= n ? x : a = new int[Math.Max(n, 256)];
 
-    static bool Leaf(FBody body) => !body.Nodes().Any(x => x.Op is Opc.Call or Opc.CallI);
+    static bool Leaf(FBody body) => !LowCensus.Of(body).AnyCall;
 
     /// <summary>A body that does nothing: it stores its parameters and returns no value.</summary>
     static bool Empty(LowFunction g) => g.Sig.Results.Length == 0 && g.Body is { } b && b.Regions.Count == 1 && SizeOf(g) <= 1
@@ -212,15 +199,10 @@ public static class Inliner
     public static bool Inlinable(LowFunction g, HashSet<LowFunction> mayThrow)
     {
         if (g.IsImport || g.ForwardTo != null || g.Body == null || g.Body.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
-        foreach (var n in g.Body.Nodes())
-        {
-            switch (n.Op)
-            {
-                case Opc.Call when n.X is LowFunction h && !h.IsImport && !mayThrow.Contains(h) && h != g: break;
-                case Opc.Call or Opc.CallI or Opc.Throw or Opc.Rethrow or Opc.CatchVal: return false;
-            }
-            if (StackPointer(n) || Atomic(n)) return false;
-        }
+        // (read off the body's census: the operations it has, and its calls, every call the walk of the nodes looked at)
+        var c = LowCensus.Of(g.Body);
+        if (c.Has(Opc.CallI) || c.Has(Opc.Throw) || c.Has(Opc.Rethrow) || c.Has(Opc.CatchVal) || c.OpaqueCall || c.StackPointer || c.Atomic) return false;
+        foreach (var h in c.Calls) if (h.IsImport || mayThrow.Contains(h) || h == g) return false;
         return true;
     }
 
@@ -229,12 +211,9 @@ public static class Inliner
     public static bool InlinableHinted(LowFunction g)
     {
         if (g.IsImport || g.ForwardTo != null || g.Body == null || g.Body.Regions.Count != 1 || g.Sig.Results.Length > 1) return false;
-        foreach (var n in g.Body.Nodes())
-        {
-            if (n.Op == Opc.Call && n.X == g || n.Op == Opc.CatchVal) return false;
-            if (StackPointer(n) || Atomic(n)) return false;
-        }
-        return true;
+        // (read off the body's census, as Inlinable)
+        var c = LowCensus.Of(g.Body);
+        return !(c.Has(Opc.CatchVal) || c.StackPointer || c.Atomic || Array.IndexOf(c.Calls, g) >= 0);
     }
 
     /// <summary>A program's or the library's method that an exception can leave: not one of the runtime's own functions
@@ -520,6 +499,16 @@ public static class Inliner
     /// a copy sets to zero before it runs, as a call starts its locals.</summary>
     static HashSet<long>? ReadUnwritten(FBody g)
     {
+        // (a callee's answer kept on its census, made from its version by whichever copy asks first: read only)
+        var c = LowCensus.Of(g);
+        if (c.ReadUnwrittenMade) return (HashSet<long>?)c.ReadUnwritten;
+        var r = ReadUnwrittenOf(g);
+        c.ReadUnwritten = r; c.ReadUnwrittenMade = true;
+        return r;
+    }
+
+    static HashSet<long>? ReadUnwrittenOf(FBody g)
+    {
         var stores = new Dictionary<long, List<FNode>>();
         var loads = new List<FNode>();
         foreach (var b in g.Blocks)
@@ -543,6 +532,16 @@ public static class Inliner
     /// <summary>The parameters the callee stores other than at its entry: those keep a variable of their own in the
     /// copy; the reads of the others are the call's operands.</summary>
     static bool[] Written(FBody g)
+    {
+        // (kept on the callee's census, as ReadUnwritten: read only)
+        var c = LowCensus.Of(g);
+        if (c.Written is bool[] kept) return kept;
+        var w = WrittenOf(g);
+        c.Written = w;
+        return w;
+    }
+
+    static bool[] WrittenOf(FBody g)
     {
         var w = new bool[g.Args.Count];
         foreach (var n in g.Nodes())

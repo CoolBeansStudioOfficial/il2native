@@ -76,11 +76,27 @@ public static class ShareConstants
         var fixedHash = new (ulong, ulong)[live.Count];
         var callees = new LowFunction[live.Count][];
         var zero = cls;
+        // (a body's hash without its frame's name, and its callees, kept on its census (ShareMemo) for the run after and made again only
+        // when the body, its frame flag or its name changed; the name, when the key has it, mixed in after: equal keys give equal hashes)
         BodyKey.Each(live.Count, i =>
         {
-            List<LowFunction>? cs = null;
-            fixedHash[i] = Hash(live[i], zero, mayThrow, m.PosShown, lend, symbols, g => (cs ??= []).Add(g));
-            callees[i] = cs == null ? [] : [.. cs];
+            var f = live[i];
+            bool framed = f.FrameName != null && mayThrow.Contains(f);
+            var c = LowCensus.Of(f.Body!);
+            // (the key names each call's callee by whether it is a candidate (one of live): the memo holds while each callee still is
+            // or is not, as when it was made; a family's member names its callees by their signatures only)
+            bool fam = f.Family != null;
+            if (c.ShareKey is not ShareMemo k || k.Table != symbols || k.Fn != f || k.Framed != framed || (object?)k.FrameName != f.FrameName
+                || !fam && !SameCandidates(c.Calls, k.Candidates!, zero))
+            {
+                List<LowFunction>? cs = null;
+                var (a0, b0) = Hash(f, zero, mayThrow, m.PosShown, true, symbols, g => (cs ??= []).Add(g));
+                c.ShareKey = k = new ShareMemo(symbols, f, framed, f.FrameName, a0, b0, cs == null ? [] : [.. cs], fam ? null : Candidates(c.Calls, zero));
+            }
+            var (a, b) = (k.A, k.B);
+            if (framed && !lend) Mix(ref a, ref b, symbols.Name(f.FrameName!));
+            fixedHash[i] = (a, b);
+            callees[i] = k.Callees;
         });
         int count = 1;
         for (int round = 0; round < 12; round++)
@@ -136,6 +152,34 @@ public static class ShareConstants
     static bool IsStub(LowFunction f) => f.Body!.Blocks.Count == 1 && f.Body.Blocks[0].Code is var code && code.Count >= 2
         && code[^2] is { Op: Opc.Call, X: LowFunction { Name: var n } } && n.StartsWith("shared ", StringComparison.Ordinal) && code.Take(code.Count - 2).All(x => x.Op == Opc.Const);
 
+    /// <summary>A body's share key's hash as made for a table of symbols and a frame flag, with no frame name (the key of the lending run),
+    /// and the members it calls in the key's order: kept on the body's census (LowCensus.ShareKey) while its version is the same.</summary>
+    sealed class ShareMemo(BodyKey.Symbols table, LowFunction fn, bool framed, string? frameName, ulong a, ulong b, LowFunction[] callees, bool[]? candidates)
+    {
+        /// <summary>Whether each of the body's calls (its census's, in order) was of a candidate when the key was made.</summary>
+        public readonly bool[]? Candidates = candidates;
+        public readonly BodyKey.Symbols Table = table;
+        public readonly LowFunction Fn = fn;
+        public readonly bool Framed = framed;
+        public readonly string? FrameName = frameName;
+        public readonly ulong A = a, B = b;
+        public readonly LowFunction[] Callees = callees;
+    }
+
+    static bool[] Candidates(LowFunction[] calls, Dictionary<LowFunction, int> cls)
+    {
+        var r = new bool[calls.Length];
+        for (int j = 0; j < calls.Length; j++) r[j] = cls.ContainsKey(calls[j]);
+        return r;
+    }
+
+    static bool SameCandidates(LowFunction[] calls, bool[] was, Dictionary<LowFunction, int> cls)
+    {
+        if (calls.Length != was.Length) return false;
+        for (int j = 0; j < calls.Length; j++) if (cls.ContainsKey(calls[j]) != was[j]) return false;
+        return true;
+    }
+
     static (ulong, ulong) Hash(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, Action<LowFunction>? callee = null)
     {
         var o = new BodyKey.HashSink();
@@ -184,8 +228,11 @@ public static class ShareConstants
         if (fam) { o.Add(-6); o.Add(symbols.Name(f.Family!)); }
         var ri = BodyKey.RentRegionPlaces(body.Regions.Count);
         foreach (var r in body.Regions) ri[r] = ri.Count;
+        // (the blocks numbered and the nodes placed in one walk, in Order's order: the arguments, then each block's phis and code)
         var bi = BodyKey.RentBlockPlaces(body.Blocks.Count);
-        foreach (var b in body.Blocks) bi[b] = bi.Count;
+        var ni = BodyKey.RentNodePlaces(body.ValueCount);
+        foreach (var a in body.Args) ni.Place(a);
+        foreach (var b in body.Blocks) { bi[b] = bi.Count; foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         o.Add(-7);
         foreach (var r in body.Regions)
         {
@@ -193,11 +240,6 @@ public static class ShareConstants
             o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
             o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
-        // (the nodes placed in Order's order, read off the body: no list of them is made for every body hashed, only for the groups'
-        // members that Slots and Run read)
-        var ni = BodyKey.RentNodePlaces(body.ValueCount);
-        foreach (var a in body.Args) ni.Place(a);
-        foreach (var b in body.Blocks) { foreach (var n in b.Phis) ni.Place(n); foreach (var n in b.Code) ni.Place(n); }
         foreach (var b in body.Blocks)
         {
             o.Add(-8); o.Add(ri[b.Region]);
@@ -265,7 +307,8 @@ public static class ShareConstants
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var loopCalled = LoopCalled(m);
         if (!lend) s_order.Clear();
-        var symbols = new BodyKey.Symbols();
+        // (the module's table, for both runs: a body's key kept from the first run is the key the second makes, ShareMemo)
+        var symbols = Forwards.Symbols(m);
         var groups = Groups(m, mayThrow, lend, symbols);
         long tGroups = sw.ElapsedMilliseconds;
         var plans = new Dictionary<LowFunction, Plan>();

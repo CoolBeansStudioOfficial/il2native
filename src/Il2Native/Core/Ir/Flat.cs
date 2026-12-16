@@ -410,6 +410,7 @@ public sealed class FBody : IIrVars
     // ---- the body's lists
 
     public FList<FBlock> Blocks => new(this, _blockList, true);
+    internal int BlockListSeg => _blockList;
     public FList<FRegion> Regions => new(this, _regionList, true);
     public FList<FNode> Args => new(this, _argList, false);
     public FRegion Root { get => FRegion.Make(this, _root); set { Shape(); _root = value.IsNull ? -1 : value.Ix; } }
@@ -673,7 +674,18 @@ public sealed class FBody : IIrVars
     // ---- analyses, cached against the versions
 
     sealed class Cached(long key, object value) { public readonly long Key = key; public readonly object Value = value; }
-    Cached? _uses, _dom, _index, _lowDom;
+    Cached? _uses, _dom, _index, _lowDom, _lowLoops, _lowCensus;
+
+    /// <summary>The low stage's loops (Graph.Loops), made once per shape version: what they are made of (the blocks, their edges, the
+    /// dominators) is the body's shape. The value is read only: a pass that needs a set of its own copies it.</summary>
+    public T LowLoops<T>(Func<FBody, T> make) where T : class => Get(ref _lowLoops, (long)_shape << 32, make);
+
+    /// <summary>The low stage's census of what the body holds (Graph.Census), made once per version (shape and value: any edit of a node,
+    /// a list or the flow moves one).</summary>
+    public T LowCensus<T>(Func<FBody, T> make) where T : class => Get(ref _lowCensus, Key, make);
+
+    /// <summary>The census kept for the body's version now, or null when none is (nothing is made).</summary>
+    public T? KeptLowCensus<T>() where T : class => Volatile.Read(ref _lowCensus) is { } c && c.Key == Key ? (T)c.Value : null;
 
     /// <summary>The low stage's dominators (exception edges included: LowVerifier's rule), made once per shape version: what they are
     /// made of (the block list, each block's successors and region, the regions' kinds, parents, tries, handlers and entries) is the
@@ -1126,8 +1138,8 @@ public readonly struct FList<T> : IReadOnlyList<T>, ICollection<T> where T : str
     bool ICollection<T>.IsReadOnly => false;
     public List<T> GetRange(int at, int count) { var r = new List<T>(count); for (int i = 0; i < count; i++) r.Add(this[at + i]); return r; }
 
-    public Enumerator GetEnumerator() => new(this);
-    IEnumerator<T> IEnumerable<T>.GetEnumerator() { for (int i = 0; i < Count; i++) yield return this[i]; }
+    public Enumerator GetEnumerator() { if (WalkCount.On && _seg == _body.BlockListSeg && _body.Stage == Stage.Low) WalkCount.Hit(_body); return new(this); }
+    IEnumerator<T> IEnumerable<T>.GetEnumerator() { if (WalkCount.On && _seg == _body.BlockListSeg && _body.Stage == Stage.Low) WalkCount.Hit(_body); for (int i = 0; i < Count; i++) yield return this[i]; }
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ((IEnumerable<T>)this).GetEnumerator();
 
     /// <summary>Walks the list as it is at each step (as List's index loop: an element added during the walk is reached).</summary>
@@ -1481,4 +1493,64 @@ public sealed class FRowTable : IDisposable
     }
 
     public int Get(int from) => (uint)from < (uint)_to.Length ? _to[from] - 1 : -1;
+}
+
+/// <summary>(ME-S2c, temporary) IL2NATIVE_WALKS=1: walks of a low body's block list (a foreach over FBody.Blocks or Nodes), by the pass that
+/// made them, during the low passes.</summary>
+public static class WalkCount
+{
+    public static readonly bool Enabled = Environment.GetEnvironmentVariable("IL2NATIVE_WALKS") is "1" or "2";
+    static readonly bool s_where = Environment.GetEnvironmentVariable("IL2NATIVE_WALKS") == "2";
+    public static volatile bool On;
+    public static volatile string Step = "";
+    [ThreadStatic] static string? t_pass;
+    static readonly Dictionary<string, long[]> s_counts = new();
+    public static void Hit(FBody b)
+    {
+        var k = t_pass ?? Step;
+        if (s_where)
+        {
+            var st = new System.Diagnostics.StackTrace(1, false);
+            for (int i = 0; i < st.FrameCount; i++)
+            {
+                var mm = st.GetFrame(i)?.GetMethod();
+                var t = mm?.DeclaringType;
+                if (mm == null || t == null) continue;
+                var tn = t.FullName ?? t.Name;
+                if (tn.Contains("FList") || tn.Contains("FNodeWalk") || tn.Contains("WalkCount") || tn.Contains("FBody")) continue;
+                k = k + " / " + (t.DeclaringType?.Name ?? t.Name).Split('`')[0] + "." + mm.Name;
+                break;
+            }
+        }
+        long[]? e;
+        lock (s_counts) if (!s_counts.TryGetValue(k, out e)) s_counts[k] = e = new long[2];
+        Interlocked.Increment(ref e[0]);
+        Interlocked.Add(ref e[1], b.Blocks.Count);
+    }
+    public static void Extra(string k)
+    {
+        if (!On) return;
+        long[]? e;
+        lock (s_counts) if (!s_counts.TryGetValue(k, out e)) s_counts[k] = e = new long[2];
+        Interlocked.Increment(ref e[0]);
+    }
+    public static T In<T>(string pass, Func<T> f)
+    {
+        if (!On) return f();
+        var o = t_pass; t_pass = pass;
+        try { return f(); } finally { t_pass = o; }
+    }
+    public static void Report(int functions)
+    {
+        long all = 0;
+        var keys = new List<string>(s_counts.Keys);
+        Console.Error.WriteLine($"walks: {functions} live functions");
+        foreach (var k in keys)
+        {
+            var e = s_counts[k];
+            if (!k.StartsWith("[")) all += e[0];
+            Console.Error.WriteLine($"walks	{k}	{e[0]}	{(double)e[0] / functions:F2}	{e[1]}");
+        }
+        Console.Error.WriteLine($"walks	ALL	{all}	{(double)all / functions:F2}");
+    }
 }

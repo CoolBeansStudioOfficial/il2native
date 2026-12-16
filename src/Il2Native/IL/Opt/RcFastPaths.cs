@@ -90,6 +90,8 @@ public static class RcFastPaths
         BodyKey.Each(fns.Count, i =>
         {
             var f = fns[i];
+            // (a body that calls neither has no site: its census's calls are every call the walk looks at)
+            if (Array.IndexOf(LowCensus.Of(f.Body!).Calls, retain) < 0 && Array.IndexOf(LowCensus.Of(f.Body!).Calls, release) < 0) return;
             List<FNode>? sites = null;
             foreach (var b in f.Body!.Blocks)
                 foreach (var n in b.Code)

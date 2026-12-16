@@ -23,6 +23,10 @@ public static class CountConstants
     /// <summary>Returns whether the body changed.</summary>
     public static bool Run(FBody body)
     {
+        // (nothing to start from, read off the body's census: no call of one operand that is never counted, and nothing Fold takes; the
+        // walk below would change nothing)
+        var census = LowCensus.Of(body);
+        if (!census.UncountedCall && !census.ConstOperands) return false;
         Dictionary<FNode, FNode>? repl = null;
         // (whether Fold has anything to start from, seen in the same walk: the releases and the retains with no value taken out change
         // no operand, so only a retain replaced by its address can give it more)

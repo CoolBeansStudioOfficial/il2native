@@ -47,6 +47,8 @@ public static class FloatStores
     /// the low bits (rewritten, no helper).</summary>
     static int Needs(FBody body)
     {
+        // (no store of a float that is neither a constant nor just loaded: none, read off the body's census)
+        if (!LowCensus.Of(body).FloatStore) return 0;
         HashSet<FBlock>? inLoop = null;
         int first = 0, second = 0;
         bool any = false;

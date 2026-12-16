@@ -72,16 +72,17 @@ public static class NoReturn
         for (int i = 0; i < fns.Count; i++) if (touched[i]) Graph.Touch(fns[i]);
     }
 
-    static bool Returns(FBody body)
-    {
-        foreach (var b in body.Blocks) if (b.TermOrNull is { Op: Opc.Ret }) return true;
-        return false;
-    }
+    /// <summary>A block ends in a return (read off the body's census: LowCensus.HasRet).</summary>
+    static bool Returns(FBody body) => LowCensus.Of(body).HasRet;
 
     /// <summary>Each call of a function that never returns ends its block with `unreachable`, when nothing after it in
     /// the block is used elsewhere. Returns whether anything changed.</summary>
     static bool Cut(FBody body, HashSet<LowFunction> never)
     {
+        // (a body that calls none of them has nothing to cut: its census's calls are every call the walk below looks at)
+        bool calls = false;
+        foreach (var g in LowCensus.Of(body).Calls) if (never.Contains(g)) { calls = true; break; }
+        if (!calls) return false;
         bool any = false;
         HashSet<FNode>? usedOutside = null;
         foreach (var b in body.Blocks)

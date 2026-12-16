@@ -557,10 +557,18 @@ public static class Graph
         public override string ToString() => $"loop {Header} ({Blocks.Count} blocks)";
     }
 
-    /// <summary>The natural loops (one per header, its back edges' bodies merged), innermost last.</summary>
-    public static List<Loop> Loops(FBody body, Dominance? idom = null)
+    /// <summary>The natural loops (one per header, its back edges' bodies merged), innermost last. Kept on the body's shape version
+    /// (FBody.LowLoops, ME-S2c): the list, the loops and their sets are read only.</summary>
+    public static List<Loop> Loops(FBody body, Dominance? idom = null) => body.LowLoops(s_loopsOf).List;
+
+    /// <summary>A body's loops as kept: the list, and the union of their blocks once asked for (LoopBlocks).</summary>
+    sealed class KeptLoops(List<Loop> list) { public readonly List<Loop> List = list; public HashSet<FBlock>? Blocks; }
+    static readonly Func<FBody, KeptLoops> s_loopsOf = static b => new KeptLoops(LoopsOf(b));
+
+    static List<Loop> LoopsOf(FBody body)
     {
-        idom ??= Dominators(body);
+        WalkCount.Extra("[loops]");
+        var idom = Dominators(body);
         var byHeader = new Dictionary<FBlock, Loop>();
         foreach (var b in body.Blocks)
             foreach (var s in b.Succs)
@@ -650,6 +658,8 @@ public static class Graph
     /// whether anything changed (the blocks no path reaches are left for Simplify).</summary>
     public static bool FoldConstBranches(FBody body)
     {
+        // (no branch on a constant: nothing to fold, when the body's census for its version is kept)
+        if (LowCensus.Kept(body) is { ConstBranch: false }) return false;
         bool any = false;
         foreach (var b in body.Blocks)
         {
@@ -674,6 +684,9 @@ public static class Graph
     public static bool ConstLocals(FBody body)
     {
         int np = body.Args.Count;
+        // (no store of a constant to a variable that is not a parameter: nothing, read off the body's census (made when its version has
+        // none: the walk the first step below made)
+        if (!LowCensus.Of(body).ConstStore) return false;
         // (first the variables every store of which is a constant without a symbol: only theirs are gathered, most variables have
         // another store and none of their lists was ever read)
         // (per variable: 0 no store, 1 every store a constant, 2 another store)
@@ -856,7 +869,6 @@ public static class Graph
     }
 
     static readonly LowFunction[] s_noCalls = [];
-    [ThreadStatic] static List<LowFunction>? t_scanCalls;
 
     /// <summary>The module's functions, each but the dead with its scan (LowFunction.CallScan) made for its body as it is now: the ones
     /// missing or made of another body read on every core, each body on its own.</summary>
@@ -870,27 +882,26 @@ public static class Graph
         return fns;
     }
 
-    /// <summary>One body's scan: whether it throws itself and whom it calls, in its order.</summary>
+    /// <summary>One body's scan: whether it throws itself and whom it calls, in its order (read off the body's census, LowCensus: made in
+    /// one walk with the other facts the passes start from, and kept on the body's version).</summary>
     public static LowCallScan Scan(LowFunction f)
+    {
+        if (f.Body == null) return new LowCallScan(null, f.IsImport, s_noCalls);
+        var c = LowCensus.Of(f.Body);
+        return new LowCallScan(f.Body, f.IsImport || c.Throws, c.Calls, c.Others);
+    }
+
+    /// <summary>(IL2NATIVE_VALIDATE) The scan made by walking the body, as before the census: Graph.CheckKept compares the kept scan with it.</summary>
+    static LowCallScan ScanByWalk(LowFunction f)
     {
         bool t = f.IsImport;
         if (f.Body == null) return new LowCallScan(null, t, s_noCalls);
-        // (one walk: the calls into the thread's list, copied out)
-        var l = t_scanCalls ??= [];
-        // (and the functions named otherwise, a phi's or a constant's: LowCallScan.Others, MarkDead's rule with Calls)
-        List<LowFunction>? others = null;
+        var l = new List<LowFunction>();
         foreach (var b in f.Body.Blocks)
-        {
-            foreach (var n in b.Phis) if (n.X is LowFunction o) (others ??= []).Add(o);
             foreach (var n in b.Code)
-                if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) { t = true; if (n.X is LowFunction o) (others ??= []).Add(o); }
+                if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) t = true;
                 else if (n.Op == Opc.Call && n.X is LowFunction g) l.Add(g);
-                else if (n.X is LowFunction o) (others ??= []).Add(o);
-        }
-        if (l.Count == 0) return new LowCallScan(f.Body, t, s_noCalls, others?.ToArray());
-        var calls = l.ToArray();
-        l.Clear();
-        return new LowCallScan(f.Body, t, calls, others?.ToArray());
+        return new LowCallScan(f.Body, t, l.Count == 0 ? s_noCalls : l.ToArray());
     }
 
     /// <summary>(IL2NATIVE_VALIDATE) Whether the function's kept scan and the facts kept on it are what its body gives now: a pass
@@ -898,10 +909,12 @@ public static class Graph
     public static string? CheckKept(LowFunction f)
     {
         if (Current(f) is not { } s) return null;
-        var now = Scan(f);
+        var now = ScanByWalk(f);
         if (now.Throws != s.Throws || !now.Calls.AsSpan().SequenceEqual(s.Calls)) return $"{f.Name}: its kept scan is not its body's (a pass changed the body and kept the scan)";
-        if (s.LoopCallsMade && LoopCallsOf(f.Body!) is var l && !(l == null ? s.LoopCalls == null : s.LoopCalls != null && l.SequenceEqual(s.LoopCalls)))
+        var c = LowCensus.Of(f.Body!);
+        if (c.LoopCallsMade && LoopCallsOf(f.Body!) is var l && !(l == null ? c.LoopCalls == null : c.LoopCalls is List<LowFunction> kl && l.SequenceEqual(kl)))
             return $"{f.Name}: its kept loop calls are not its body's";
+        if (LowCensus.Check(f.Body!) is { } wrong) return $"{f.Name}: its kept census is not its body's ({wrong})";
         return Forwards.CheckMergeKey(f, s) ?? Inliner.CheckMeasures(f, s);
     }
 
@@ -979,12 +992,12 @@ public static class Graph
         BodyKey.Each(fns.Count, i =>
         {
             if (fns[i].Body is not { } body || fns[i].Dead) return;
-            // (the body's answer kept on its scan while the body is unchanged (Current); a body whose scan names no callee calls
-            // none in a loop either: the same calls, Scan's)
-            var s = Current(fns[i]);
-            if (s != null && s.LoopCallsMade) { r[i] = s.LoopCalls; return; }
-            var l = s != null && s.Calls.Length == 0 ? null : LoopCallsOf(body);
-            if (s != null) { s.LoopCalls = l; s.LoopCallsMade = true; }
+            // (the body's answer kept on its census while the body's version is the same (LowCensus); a body that calls no function
+            // calls none in a loop either)
+            var c = LowCensus.Of(body);
+            if (c.LoopCallsMade) { r[i] = (List<LowFunction>?)c.LoopCalls; return; }
+            var l = c.Calls.Length == 0 ? null : LoopCallsOf(body);
+            c.LoopCalls = l; c.LoopCallsMade = true;
             r[i] = l;
         });
         return r;
@@ -1009,11 +1022,14 @@ public static class Graph
     /// function with a body, dead or not (a dead one's is never read by the module's facts, which skip the dead).</summary>
     public static LowCallScan ScanOf(LowFunction f) => Current(f) ?? (f.CallScan = Scan(f));
 
+    /// <summary>The blocks of the body's loops (kept with the loops, FBody.LowLoops: read only; a pass that adds to it copies it).</summary>
     public static HashSet<FBlock> LoopBlocks(FBody body)
     {
+        var k = body.LowLoops(s_loopsOf);
+        if (k.Blocks != null) return k.Blocks;
         var r = new HashSet<FBlock>();
-        foreach (var l in Loops(body)) r.UnionWith(l.Blocks);
-        return r;
+        foreach (var l in k.List) r.UnionWith(l.Blocks);
+        return k.Blocks = r;
     }
 
     /// <summary>The innermost loop each block is in.</summary>

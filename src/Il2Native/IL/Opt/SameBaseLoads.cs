@@ -47,6 +47,10 @@ public static class SameBaseLoads
     public static bool Run(LowFunction f, bool floats)
     {
         if (f.Body is not { } body || f.ForwardTo != null) return false;
+        // (a load is taken out only for an earlier load or store of the same block: a body with no load, or one load and no store, has
+        // none; read off the body's census)
+        var census = LowCensus.Of(body);
+        if (census.Loads == 0 || census.Loads == 1 && census.Stores == 0) return false;
         using var repl = FNodeMap.Rent(body);
         using var canon = FNodeMap.Rent(body);
         FNode Canon(FNode n) => canon.TryGetValue(n, out var c) ? c : repl.TryGetValue(n, out c) ? Canon(c) : n;

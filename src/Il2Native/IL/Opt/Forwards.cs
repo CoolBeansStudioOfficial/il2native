@@ -131,7 +131,7 @@ public static class Forwards
         // body's hash made once, then again only when a round's forwarding changed its calls or its frame flag changed:
         // a merge forwards a function and names no callee differently but through the calls it resolves)
         // (the table is the module's, for every call of this: a key kept on a body's scan (MergeKey) was made with it)
-        var symbols = s_symbols.GetValue(m, _ => new BodyKey.Symbols());
+        var symbols = Symbols(m);
         for (int round = 0; round < 4; round++)
         {
             var may = Graph.MayThrow(m);
@@ -188,6 +188,10 @@ public static class Forwards
     }
 
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<LowModule, BodyKey.Symbols> s_symbols = new();
+
+    /// <summary>The module's one table of symbols for body keys (the merge's and the sharing's: a key kept on a body's census or scan was
+    /// made with it, and is compared only with keys of the same table).</summary>
+    public static BodyKey.Symbols Symbols(LowModule m) => s_symbols.GetValue(m, _ => new BodyKey.Symbols());
 
     /// <summary>(Graph.CheckKept) Whether the merge key kept on the scan is the body's now.</summary>
     internal static string? CheckMergeKey(LowFunction f, LowCallScan s)

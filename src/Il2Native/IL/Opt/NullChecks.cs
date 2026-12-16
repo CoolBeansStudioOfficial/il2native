@@ -295,7 +295,8 @@ public static class NullChecks
             has = false;
             foreach (var b in body.Blocks) { foreach (var n in b.Code) if (IsCheck(n)) { has = true; break; } if (has) break; }
             if (!has) return false;
-            inLoop = Graph.LoopBlocks(body);
+            // (a copy: the blocks split off below join it, and the kept set is read only)
+            inLoop = new HashSet<FBlock>(Graph.LoopBlocks(body));
         }
         bool changed = false;
         var repl = new Dictionary<FNode, FNode>();

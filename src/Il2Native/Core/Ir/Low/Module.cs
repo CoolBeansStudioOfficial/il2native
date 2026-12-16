@@ -155,9 +155,6 @@ public sealed class LowCallScan(FBody? body, bool throws, LowFunction[] calls, L
     /// <summary>The functions the body names other than by the direct calls in Calls (a function's constant, a phi's; null: none): with
     /// Calls, every function MarkDead's rule finds in the body (ME-S1: the back end's second mark reads the kept scans).</summary>
     public readonly LowFunction[]? Others = others;
-    /// <summary>Graph.LoopCalls' answer for the body (null: no call in a loop), once LoopCallsMade.</summary>
-    public List<LowFunction>? LoopCalls;
-    public bool LoopCallsMade;
     /// <summary>Forwards.MergeIdenticalBodies' key of the body (its hash and, once made, its numbers), for one table of symbols.</summary>
     public object? MergeKey;
     /// <summary>The inliner's measures of the body as a callee (Inliner.Decide).</summary>
@@ -296,28 +293,18 @@ public sealed class LowModule
     bool[] Reachable(bool keepScans, bool reuse)
     {
         var fns = Functions;
-        var refs = new List<LowFunction>?[fns.Count];
+        var refs = new LowCallScan?[fns.Count];
         var kept = reuse ? new LowCallScan?[fns.Count] : null;
         Work.Each(fns.Count, i =>
         {
             if (fns[i].Body is not { } body) return;
             if (kept != null && fns[i].CallScan is { } cs && cs.Body == body) { kept[i] = cs; return; }
-            List<LowFunction>? l = null, calls = null, others = null;
-            bool throws = fns[i].IsImport;
-            foreach (var b in body.Blocks)
-            {
-                foreach (var n in b.Phis) if (n.X is LowFunction g) { (l ??= []).Add(g); (others ??= []).Add(g); }
-                foreach (var n in b.Code)
-                {
-                    if (n.X is LowFunction g) (l ??= []).Add(g);
-                    // (Graph.Scan's rule)
-                    if (n.Op is Opc.Throw or Opc.Rethrow or Opc.CallI) { throws = true; if (n.X is LowFunction o) (others ??= []).Add(o); }
-                    else if (n.Op == Opc.Call && n.X is LowFunction c) (calls ??= []).Add(c);
-                    else if (n.X is LowFunction o) (others ??= []).Add(o);
-                }
-            }
-            refs[i] = l;
-            if (keepScans) fns[i].CallScan = new LowCallScan(body, throws, calls == null ? [] : calls.ToArray(), others?.ToArray());
+            // (the body's census, kept on its version for the passes after (LowCensus): the scan is read off it, and the functions it
+            // names are its calls and the others; the live set is the same whatever order they are reached in)
+            var c = LowCensus.Of(body);
+            var scan = new LowCallScan(body, fns[i].IsImport || c.Throws, c.Calls, c.Others);
+            refs[i] = scan;
+            if (keepScans) fns[i].CallScan = scan;
         });
         var index = new Dictionary<LowFunction, int>(fns.Count);
         for (int i = 0; i < fns.Count; i++) index[fns[i]] = i;
@@ -334,8 +321,7 @@ public sealed class LowModule
         {
             int i = work.Pop();
             if (fns[i].ForwardTo is { } to) Reach(to);
-            if (refs[i] is { } l) foreach (var g in l) Reach(g);
-            else if (kept?[i] is { } s)
+            if ((refs[i] ?? kept?[i]) is { } s)
             {
                 foreach (var g in s.Calls) Reach(g);
                 if (s.Others is { } os) foreach (var g in os) Reach(g);
