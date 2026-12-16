@@ -30,26 +30,44 @@ internal static class Import
             return new(row);
         }
 
-        return Scan.From(Resolve(header.EntryPointTokenOrRelativeVirtualAddress), Decode);
+        var arities = new Dictionary<Definition, int>();
+        var entry = Resolve(header.EntryPointTokenOrRelativeVirtualAddress);
+        if (Arity(entry) != 0) throw new NotSupportedException("Expected parameterless entry");
+        return Scan.From(entry, Decode);
 
-        Template Decode(Definition id)
+        int Arity(Definition id)
         {
+            if (arities.TryGetValue(id, out int count)) return count;
             var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
             var type = metadata.GetTypeDefinition(method.GetDeclaringType());
             var signature = metadata.GetBlobReader(method.Signature);
-            // Default calling convention, no parameters, ELEMENT_TYPE_I4.
+            // Default calling convention, ELEMENT_TYPE_I4 return and parameters.
             if (!method.Attributes.HasFlag(MethodAttributes.Static) || method.RelativeVirtualAddress == 0 ||
                 method.ImplAttributes != MethodImplAttributes.IL || type.GetGenericParameters().Count != 0 ||
-                signature.RemainingBytes != 3 || signature.ReadByte() != 0 ||
-                signature.ReadByte() != 0 || signature.ReadByte() != 8)
-                throw new NotSupportedException($"Expected static int32 () IL method at row {id.Row}");
+                signature.ReadByte() != 0)
+                throw new NotSupportedException($"Expected static int32 IL method at row {id.Row}");
+            count = signature.ReadCompressedInteger();
+            if (count < 0 || signature.ReadByte() != 8)
+                throw new NotSupportedException($"Expected static int32 return at row {id.Row}");
+            for (int i = 0; i < count; i++)
+                if (signature.ReadByte() != 8)
+                    throw new NotSupportedException($"Expected int32 parameter {i} at row {id.Row}");
+            if (signature.RemainingBytes != 0) throw new BadImageFormatException("Trailing signature bytes");
             RejectInitializer(type);
+            arities.Add(id, count);
+            return count;
+        }
 
+        Template Decode(Definition id)
+        {
+            int arity = Arity(id);
+            var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
             var body = pe.GetMethodBody(method.RelativeVirtualAddress);
             if (!body.ExceptionRegions.IsEmpty || !body.LocalSignature.IsNil)
                 throw new NotSupportedException("Exception regions or locals");
             var reader = body.GetILReader();
             var ops = new List<Operation>();
+            var operands = new List<int>();
             var stack = new Stack<int>();
             int Pop() => stack.TryPop(out int value) ? value : throw new BadImageFormatException("Stack underflow");
             while (reader.RemainingBytes > 0)
@@ -61,11 +79,18 @@ internal static class Import
                 {
                     if (stack.Count != 1 || reader.RemainingBytes != 0)
                         throw new BadImageFormatException("Expected one final return value");
-                    return new(id, [.. ops], Pop());
+                    return new(id, arity, [.. ops], [.. operands], Pop());
                 }
                 Operation op;
                 switch (code)
                 {
+                    case >= 0x02 and <= 0x05:
+                    case 0x0e:
+                    case 0xfe when reader.ReadByte() == 0x09:
+                        int arg = code switch { 0xfe => reader.ReadUInt16(), 0x0e => reader.ReadByte(), _ => code - 2 };
+                        if (arg >= arity) throw new BadImageFormatException("Argument out of range");
+                        op = new(Op.Argument, offset, arg);
+                        break;
                     case >= 0x15 and <= 0x1e:
                         op = new(Op.Constant, offset, Constant: code - 0x16);
                         break;
@@ -76,7 +101,12 @@ internal static class Import
                         op = new(Op.Constant, offset, Constant: reader.ReadInt32());
                         break;
                     case 0x28:
-                        op = new(Op.Call, offset, Callee: Resolve(reader.ReadInt32()));
+                        var callee = Resolve(reader.ReadInt32());
+                        int count = Arity(callee);
+                        int start = operands.Count;
+                        for (int i = 0; i < count; i++) operands.Add(Pop());
+                        operands.Reverse(start, count);
+                        op = new(Op.Call, offset, start, count, Callee: callee);
                         break;
                     case 0x58 or 0x59 or 0x5a:
                         int right = Pop(), left = Pop();
