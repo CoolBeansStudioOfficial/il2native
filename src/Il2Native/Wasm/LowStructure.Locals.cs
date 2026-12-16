@@ -15,11 +15,13 @@ namespace Il2Native.Wasm;
 internal sealed partial class LowStructure
 {
     readonly List<VK> _slotKind = [];
-    readonly Dictionary<FNode, int> _nodeSlot = [];
+    /// <summary>A node's slot by its row (-1: none), and the nodes given one, in the order they were.</summary>
+    readonly int[] _nodeSlot;
+    readonly List<FNode> _slotted = [];
     int[] _varSlot = [];
 
     /// <summary>The value's slot, or -1 when it has no local (on the stack, written again, a parameter, never used).</summary>
-    int SlotOf(FNode n) => _nodeSlot.TryGetValue(n, out int s) ? s : -1;
+    int SlotOf(FNode n) => _nodeSlot[n.Ix];
 
     void AllocateLocals()
     {
@@ -32,9 +34,9 @@ internal sealed partial class LowStructure
         }
         void NodeSlot(FNode n)
         {
-            if (!n.HasValue || n.Op == Opc.Arg || Remat(n) || _onStack.Contains(n) || _nodeSlot.ContainsKey(n)) return;
+            if (!n.HasValue || n.Op == Opc.Arg || Remat(n) || _onStack[n.Ix] || _nodeSlot[n.Ix] >= 0) return;
             if (!n.IsPhi && Uses(n) == 0) return;
-            _nodeSlot[n] = _slotKind.Count;
+            _nodeSlot[n.Ix] = _slotKind.Count; _slotted.Add(n);
             _slotKind.Add(n.Kind);
         }
         foreach (var b in B.Blocks)
@@ -304,7 +306,7 @@ internal sealed partial class LowStructure
             foreach (var p in b.Phis) foreach (var v in p.A) Affine(SlotOf(p), SlotOf(v));
             foreach (var n in b.Code)
             {
-                if (n.Op == Opc.VarSt && !_skip.Contains(n)) Affine(_varSlot[n.I], SlotOf(n.A[0]));
+                if (n.Op == Opc.VarSt && !_skip[n.Ix]) Affine(_varSlot[n.I], SlotOf(n.A[0]));
                 else if (n.Op == Opc.VarLd) Affine(_varSlot[n.I], SlotOf(n));
             }
         }
@@ -347,7 +349,7 @@ internal sealed partial class LowStructure
     {
         int Local(int slot) => locals[slot] >= 0 ? locals[slot] : NewLocal(_slotKind[slot]);
         for (int i = 0; i < _varSlot.Length; i++) if (_varSlot[i] >= 0) _varLocal[i] = Local(_varSlot[i]);
-        foreach (var (n, s) in _nodeSlot) _local[n] = Local(s);
+        foreach (var n in _slotted) _local[n.Ix] = Local(_nodeSlot[n.Ix]);
     }
 
     enum Access : byte { Use, Def, EdgeDef }
@@ -363,8 +365,8 @@ internal sealed partial class LowStructure
             foreach (var n in b.Code.Where(n => n.Op == Opc.CatchVal).Reverse()) Def(SlotOf(n));
         foreach (var n in b.Code)
         {
-            if (_skip.Contains(n) || n.Op == Opc.CatchVal || Remat(n)) continue;
-            if (_pre.TryGetValue(n, out var pre)) foreach (var (v, _) in pre) Use(v);
+            if (_skip[n.Ix] || n.Op == Opc.CatchVal || Remat(n)) continue;
+            if (PreOf(n) is { } pre) foreach (var (v, _) in pre) Use(v);
             if (n.IsTerminator)
             {
                 if (n.Op == Opc.Switch) Use(n.A[0]);

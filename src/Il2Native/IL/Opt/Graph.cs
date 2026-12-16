@@ -130,98 +130,66 @@ public static class Graph
     /// <summary>How many operands name each node.</summary>
     public static UseCounts Uses(FBody body) => UseCounts.Of(body);
 
-    /// <summary>How many operands name each node: by the nodes' ids, in arrays (a node is found at its id when it is the
-    /// one there), or in a dictionary when two operands of the body share an id or one is out of the body's range.</summary>
+    /// <summary>How many operands name each node: by the nodes' rows (FNode.Ix; ME-S2), in arrays the body's node rows long when
+    /// counted (a node made later has none, and no count can be set for it).</summary>
     public sealed class UseCounts
     {
-        readonly int[]? _count;
-        readonly FNode?[]? _node;
-        readonly Dictionary<FNode, int>? _dict;
+        readonly FBody _body;
+        readonly int[] _count;
+        /// <summary>Some operand names the node, or a count was set for it.</summary>
+        readonly bool[] _has;
+        readonly int _n;
 
-        UseCounts(int[] count, FNode?[] node) { _count = count; _node = node; }
-        UseCounts(Dictionary<FNode, int> dict) => _dict = dict;
+        UseCounts(FBody body, int[] count, bool[] has, int n) { _body = body; _count = count; _has = has; _n = n; }
 
-        public static UseCounts Of(FBody body) => Of(body, new int[body.ValueCount], new FNode?[body.ValueCount]);
+        public static UseCounts Of(FBody body) => Of(body, new int[body.NodeCount], new bool[body.NodeCount]);
 
-        /// <summary>The thread's arrays for counts read and dropped before the thread counts again (RemoveDead), all null and zero
+        /// <summary>The thread's arrays for counts read and dropped before the thread counts again (RemoveDead), all false and zero
         /// between uses (Release).</summary>
         [ThreadStatic] static int[]? t_count;
-        [ThreadStatic] static FNode?[]? t_node;
+        [ThreadStatic] static bool[]? t_has;
         internal static UseCounts Scratch(FBody body)
         {
-            int n = body.ValueCount;
-            if (t_node == null || t_node.Length < n) { t_count = new int[Math.Max(n, 1024)]; t_node = new FNode?[Math.Max(n, 1024)]; }
-            var (count, node) = (t_count!, t_node);
+            int n = body.NodeCount;
+            if (t_has == null || t_has.Length < n) { t_count = new int[Math.Max(n, 1024)]; t_has = new bool[Math.Max(n, 1024)]; }
+            var (count, has) = (t_count!, t_has);
             // (taken while in use: a nested count makes its own)
-            t_count = null; t_node = null;
-            return Of(body, count, node);
+            t_count = null; t_has = null;
+            return Of(body, count, has);
         }
 
         /// <summary>Scratch's arrays cleared and given back to the thread.</summary>
         internal void Release(FBody body)
         {
-            if (_node == null) return;
-            int n = Math.Min(body.ValueCount, _node.Length);
-            Array.Clear(_node, 0, n); Array.Clear(_count!, 0, n);
-            if (t_node == null || t_node.Length < _node.Length) { t_node = _node; t_count = _count; }
+            Array.Clear(_has, 0, _n); Array.Clear(_count, 0, _n);
+            if (t_has == null || t_has.Length < _has.Length) { t_has = _has; t_count = _count; }
         }
 
-        static UseCounts Of(FBody body, int[] count, FNode?[] node)
+        static UseCounts Of(FBody body, int[] count, bool[] has)
         {
-            int n = body.ValueCount;
+            int n = body.NodeCount;
             foreach (var b in body.Blocks)
             {
-                foreach (var x in b.Phis) if (!Count(x)) return ByDictionary(body);
-                foreach (var x in b.Code) if (!Count(x)) return ByDictionary(body);
+                foreach (var x in b.Phis) foreach (var a in x.A) { count[a.Ix]++; has[a.Ix] = true; }
+                foreach (var x in b.Code) foreach (var a in x.A) { count[a.Ix]++; has[a.Ix] = true; }
             }
-            return new UseCounts(count, node);
-
-            bool Count(FNode x)
-            {
-                foreach (var a in x.A)
-                {
-                    int id = a.Id;
-                    if ((uint)id >= (uint)n) return false;
-                    var at = node[id];
-                    if (at == null) { node[id] = a; count[id] = 1; }
-                    else if (at == a) count[id]++;
-                    else return false;
-                }
-                return true;
-            }
+            return new UseCounts(body, count, has, n);
         }
 
-        static UseCounts ByDictionary(FBody body)
-        {
-            var u = new Dictionary<FNode, int>();
-            foreach (var n in body.Nodes()) foreach (var a in n.A) u[a] = u.GetValueOrDefault(a) + 1;
-            return new UseCounts(u);
-        }
+        bool In(FNode a) => (uint)a.Ix < (uint)_n && ReferenceEquals(a.Body, _body);
 
-        public int GetValueOrDefault(FNode a)
-        {
-            if (_dict != null) return _dict.GetValueOrDefault(a);
-            int id = a.Id;
-            return (uint)id < (uint)_node!.Length && _node[id] == a ? _count![id] : 0;
-        }
+        public int GetValueOrDefault(FNode a) => In(a) ? _count[a.Ix] : 0;
 
         /// <summary>Some operand names the node, or a count was set for it.</summary>
-        public bool ContainsKey(FNode a)
-        {
-            if (_dict != null) return _dict.ContainsKey(a);
-            int id = a.Id;
-            return (uint)id < (uint)_node!.Length && _node[id] == a;
-        }
+        public bool ContainsKey(FNode a) => In(a) && _has[a.Ix];
 
         public int this[FNode a]
         {
             get => GetValueOrDefault(a);
             set
             {
-                if (_dict != null) { _dict[a] = value; return; }
-                int id = a.Id;
-                if ((uint)id < (uint)_node!.Length && (_node[id] == null || _node[id] == a)) { _node[id] = a; _count![id] = value; }
-                else throw new InvalidOperationException("a use count set for a node outside the body's ids");
+                if (!In(a)) throw new InvalidOperationException("a use count set for a node made after the counting or of another body");
+                _has[a.Ix] = true; _count[a.Ix] = value;
             }
         }
     }
@@ -709,7 +677,7 @@ public static class Graph
     /// function's own, which may be more than the source's), and the source's nodes and blocks with their copies.</summary>
     public static FBody CloneBody(FBody src, LowFunction to, out Dictionary<FNode, FNode> nodes, out Dictionary<FBlock, FBlock> blocks)
     {
-        var body = new FBody(to);
+        var body = new FBody(to, src);
         var regions = new Dictionary<FRegion, FRegion>();
         foreach (var r in src.Regions)
         {

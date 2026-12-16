@@ -145,12 +145,25 @@ public sealed class FBody : IIrVars
 
     /// <summary>A body of the low stage for a function (ME-S2): its own arrays, small at first and grown as it is built (a low body
     /// lives from lowering to the back end, beside every other function's: no thread's arena is held that long).</summary>
-    public FBody(LowFunction fn)
+    /// <summary>(like: a body the new one is made the size of, a copy's source: its arrays made once, not grown to it.)</summary>
+    public FBody(LowFunction fn, FBody? like = null)
     {
         Function = fn; Stage = Stage.Low; Method = null!;
         HashBase = 0;
-        _nodes = new FNodeRow[16]; _blocks = new FBlockRow[4]; _regions = new FRegionRow[2]; _vars = new FVarRow[4];
-        _segs = new FSeg[32]; _pool = new int[128]; _ops = new object?[8]; _opHash = new int[16];
+        if (like == null)
+        {
+            _nodes = new FNodeRow[16]; _blocks = new FBlockRow[4]; _regions = new FRegionRow[2]; _vars = new FVarRow[4];
+            _segs = new FSeg[32]; _pool = new int[128];
+        }
+        else
+        {
+            // (a body's lists: three of its own, one per node (its operands) and four per block and three per region)
+            int segs = 3 + like.NodeCount + 4 * like.BlockCount + 3 * like.RegionCount;
+            _nodes = new FNodeRow[Math.Max(16, like.NodeCount)]; _blocks = new FBlockRow[Math.Max(4, like.BlockCount)];
+            _regions = new FRegionRow[Math.Max(2, like.RegionCount)]; _vars = new FVarRow[Math.Max(4, like.VarCount)];
+            _segs = new FSeg[Math.Max(32, segs)]; _pool = new int[Math.Max(128, 2 * like.LiveListLength + 2 * segs)];
+        }
+        _ops = new object?[8]; _opHash = new int[16];
         _opCount = 1;
         _blockList = NewSeg(4); _regionList = NewSeg(2); _argList = NewSeg(fn.Sig.Params.Length);
     }
@@ -168,6 +181,8 @@ public sealed class FBody : IIrVars
     // ---- counts, versions, identity
 
     public int NodeCount => _nodeCount;
+    /// <summary>The elements of every list the body has, in all (not the pool's garbage).</summary>
+    public int LiveListLength { get { int t = 0; for (int s = 0; s < _segCount; s++) t += _segs[s].Count; return t; } }
     public int BlockCount => _blockCount;
     public int RegionCount => _regionCount;
     public int VarCount => _varCount;
@@ -903,7 +918,7 @@ public readonly struct FVarList : IEnumerable<FVar>
 
 /// <summary>A list of a flat body (operands, phis, code, edges, a region's lists, the body's): a view over its segment, read again
 /// at each access (a list that grows moves). An edit of a successor or predecessor list, or of the body's block list, is a shape edit.</summary>
-public readonly struct FList<T> : IReadOnlyList<T> where T : struct, IFHandle<T>
+public readonly struct FList<T> : IReadOnlyList<T>, ICollection<T> where T : struct, IFHandle<T>
 {
     readonly FBody _body;
     readonly int _seg;
@@ -1057,6 +1072,9 @@ public readonly struct FList<T> : IReadOnlyList<T> where T : struct, IFHandle<T>
     public void Clear() { if (Count == 0) return; Edit(); _body.Seg(_seg).Count = 0; }
 
     public T[] ToArray() { var r = new T[Count]; for (int i = 0; i < r.Length; i++) r[i] = this[i]; return r; }
+    /// <summary>(ICollection: a List made of the list, AddRange, ToList and ToArray copy it in one step, with no enumerator.)</summary>
+    public void CopyTo(T[] to, int at) { for (int i = 0, c = Count; i < c; i++) to[at + i] = this[i]; }
+    bool ICollection<T>.IsReadOnly => false;
     public List<T> GetRange(int at, int count) { var r = new List<T>(count); for (int i = 0; i < count; i++) r.Add(this[at + i]); return r; }
 
     public Enumerator GetEnumerator() => new(this);

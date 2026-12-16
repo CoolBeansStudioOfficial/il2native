@@ -225,14 +225,18 @@ internal sealed partial class LowStructure
     readonly FBody B;
     readonly int _nparams;
     readonly List<object> _ctl = [];
-    readonly Dictionary<FNode, int> _local = [];
-    readonly Dictionary<FNode, int> _uses = [];
-    readonly Dictionary<FNode, FNode> _user = [];
-    readonly HashSet<FNode> _onStack = [];
+    // (by the nodes' rows (FNode.Ix; ME-S2): the translation makes no node, so the body's rows are all it reads)
+    /// <summary>A node's local (-1: none yet).</summary>
+    readonly int[] _local;
+    /// <summary>How many operands name a node, and the last node that names it (its row; -1 none).</summary>
+    readonly int[] _uses, _user;
+    readonly bool[] _onStack;
     /// <summary>The operands pushed before a node's own code (in order): its own, and those of an operation around it
     /// whose operand stack starts with it.</summary>
-    readonly Dictionary<FNode, List<(FNode value, FNode user)>> _pre = [];
-    readonly HashSet<FNode> _skip = [];
+    /// <summary>(By the node's row; null: no node has any.)</summary>
+    List<(FNode value, FNode user)>?[]? _pre;
+    List<(FNode value, FNode user)>? PreOf(FNode n) => _pre?[n.Ix];
+    readonly bool[] _skip;
     readonly int[] _varLocal;
     Dictionary<FRegion, List<FBlock>> _inside = [];
 
@@ -241,6 +245,11 @@ internal sealed partial class LowStructure
         T = t; F = f; W = w; B = f.Body!;
         _nparams = f.Sig.Params.Length;
         _varLocal = new int[B.Vars.Count];
+        int nn = B.NodeCount;
+        _local = new int[nn]; Array.Fill(_local, -1);
+        _uses = new int[nn]; _user = new int[nn]; Array.Fill(_user, -1);
+        _onStack = new bool[nn]; _skip = new bool[nn];
+        _nodeSlot = new int[nn]; Array.Fill(_nodeSlot, -1);
     }
 
     public static void Translate(LowTranslation t, LowFunction f, WasmFunction w)
@@ -299,22 +308,14 @@ internal sealed partial class LowStructure
 
     void CountUses()
     {
-        // (sized once: at most one entry per operand)
-        int operands = 0;
         foreach (var b in B.Blocks)
         {
-            foreach (var n in b.Phis) operands += n.A.Count;
-            foreach (var n in b.Code) operands += n.A.Count;
-        }
-        _uses.EnsureCapacity(operands); _user.EnsureCapacity(operands);
-        foreach (var b in B.Blocks)
-        {
-            foreach (var n in b.Phis) foreach (var a in n.A) { _uses[a] = _uses.GetValueOrDefault(a) + 1; _user[a] = n; }
-            foreach (var n in b.Code) foreach (var a in n.A) { _uses[a] = _uses.GetValueOrDefault(a) + 1; _user[a] = n; }
+            foreach (var n in b.Phis) foreach (var a in n.A) { _uses[a.Ix]++; _user[a.Ix] = n.Ix; }
+            foreach (var n in b.Code) foreach (var a in n.A) { _uses[a.Ix]++; _user[a.Ix] = n.Ix; }
         }
     }
 
-    int Uses(FNode n) => _uses.GetValueOrDefault(n);
+    int Uses(FNode n) => _uses[n.Ix];
 
     int NewLocal(VK k)
     {
@@ -325,7 +326,8 @@ internal sealed partial class LowStructure
     int LocalOf(FNode n)
     {
         if (n.Op == Opc.Arg) return (int)n.I;
-        if (!_local.TryGetValue(n, out int l)) _local[n] = l = NewLocal(n.Kind);
+        ref int l = ref _local[n.Ix];
+        if (l < 0) l = NewLocal(n.Kind);
         return l;
     }
 
@@ -344,7 +346,7 @@ internal sealed partial class LowStructure
                     && Uses(n.A[0]) == 1 && B.Vars[(int)n.I].Kind == F.Sig.Params[n.I])
                 {
                     _varLocal[n.I] = (int)n.I;
-                    _skip.Add(n);
+                    _skip[n.Ix] = true;
                 }
                 if (n.Op is Opc.VarLd or Opc.VarSt) touched.Add(n.I);
             }
@@ -357,21 +359,29 @@ internal sealed partial class LowStructure
     /// takes its operands there (a switch's index is pushed inside the blocks of its targets).</summary>
     bool Candidate(FNode n) =>
         n.HasValue && n.Op is not (Opc.Const or Opc.Arg or Opc.Phi or Opc.CatchVal) && Uses(n) == 1
-        && Consumer(n) is { } u && u.Block == n.Block && u.Op != Opc.Switch && !_skip.Contains(u);
+        && Consumer(n) is { } u && u.Block == n.Block && u.Op != Opc.Switch && !_skip[u.Ix];
 
     /// <summary>The node whose code takes a value: its user, or for a phi's value from a block that ends in a branch to
     /// the phi's block, that branch (the phis are set there).</summary>
     FNode? Consumer(FNode n)
     {
-        var u = _user[n];
+        if (_user[n.Ix] < 0) throw new KeyNotFoundException($"no user of v{n.Id}");
+        var u = new FNode(B, _user[n.Ix]);
         if (!u.IsPhi) return u;
         int i = u.A.IndexOf(n);
         return u.Block.Preds[i] == n.Block && n.Block.TermOrNull is { Op: Opc.Br } br ? br : null;
     }
 
     /// <summary>The values an operation pushes, in order: its operands; for a branch, the values of the phis it sets.</summary>
-    static IReadOnlyList<FNode> OperandsOf(FNode n) =>
-        n.Op == Opc.Br ? EdgeCopies(n.Block.Succs[0], n.Block.Succs[0].Preds.IndexOf(n.Block)).Select(c => c.value).ToList() : n.A;
+    /// <summary>The values an operation takes, into a (cleared first): a branch's, the values its edge's phis are set to.</summary>
+    static void OperandsOf(FNode n, List<FNode> a)
+    {
+        a.Clear();
+        if (n.Op != Opc.Br) { foreach (var x in n.A) a.Add(x); return; }
+        var target = n.Block.Succs[0];
+        int pi = target.Preds.IndexOf(n.Block);
+        foreach (var p in target.Phis) if (p.A[pi] != p) a.Add(p.A[pi]);
+    }
 
     /// <summary>Which values stay on the operand stack, and where the others are pushed. Each block is simulated in order
     /// with the values left on the stack (each with the node its code starts at): an operation takes from the top the
@@ -387,14 +397,15 @@ internal sealed partial class LowStructure
         var demoted = new HashSet<FNode>();
         var matched = new List<int>();
         var inserts = new List<(FNode at, FNode value)>();
+        var a = new List<FNode>();
         foreach (var b in B.Blocks)
         {
             pending.Clear();
             demoted.Clear();
             foreach (var n in b.Code)
             {
-                if (_skip.Contains(n)) continue;
-                var a = OperandsOf(n);
+                if (_skip[n.Ix]) continue;
+                OperandsOf(n, a);
                 if (n.Op == Opc.Switch)
                 {
                     foreach (var x in a) Demote(pending, x);
@@ -441,11 +452,12 @@ internal sealed partial class LowStructure
                         continue;
                     }
                     pending.RemoveRange(pending.Count - matched.Count, matched.Count);
-                    foreach (var j in matched) _onStack.Add(a[j]);
+                    foreach (var j in matched) _onStack[a[j].Ix] = true;
                     // (the inserts were found last operand first: each goes before what is already there)
                     foreach (var (iat, v) in inserts)
                     {
-                        if (!_pre.TryGetValue(iat, out var list)) _pre[iat] = list = [];
+                        _pre ??= new List<(FNode value, FNode user)>?[B.NodeCount];
+                        var list = _pre[iat.Ix] ??= [];
                         list.Insert(0, (v, n));
                     }
                     start = matched.Count > 0 ? at : n;
@@ -477,43 +489,28 @@ internal sealed partial class LowStructure
         return pos[x] < pos[at];
     }
 
-    /// <summary>Each code node's index in its block: by the nodes' ids in the thread's arrays (cleared after each function's use is
-    /// over: the next rent clears what the last one set), a table when two code nodes share an id or one is past the body's; a node
-    /// in neither throws, as the table's lookup did.</summary>
+    /// <summary>Each code node's index in its block, by the node's row (FNode.Ix) in the thread's array (-1 past what the last use set:
+    /// each rent fills what it reads); a node in no block's code throws, as the table's lookup did.</summary>
     sealed class CodePositions
     {
-        [ThreadStatic] static FNode?[]? t_who;
         [ThreadStatic] static int[]? t_at;
-        [ThreadStatic] static int t_used;
-        readonly FNode?[]? _who;
-        readonly int[]? _at;
-        readonly Dictionary<FNode, int>? _dict;
+        readonly int[] _at;
+        readonly FBody _body;
         public CodePositions(FBody body)
         {
-            int ids = body.ValueCount;
-            var who = t_who; var at = t_at;
-            if (who != null) Array.Clear(who, 0, Math.Min(t_used, who.Length));
-            if (who == null || who.Length < ids) { t_who = who = new FNode?[Math.Max(ids, 256)]; t_at = at = new int[who.Length]; }
-            t_used = ids;
+            int nn = body.NodeCount;
+            var at = t_at;
+            if (at == null || at.Length < nn) t_at = at = new int[Math.Max(nn, 256)];
+            Array.Fill(at, -1, 0, nn);
             foreach (var b in body.Blocks)
-                for (int i = 0; i < b.Code.Count; i++)
-                {
-                    var n = b.Code[i];
-                    if ((uint)n.Id < (uint)ids && who[n.Id] == null) { who[n.Id] = n; at![n.Id] = i; continue; }
-                    if ((uint)n.Id < (uint)ids && who[n.Id] == n) { at![n.Id] = i; continue; }
-                    // (a shared or out-of-range id: the table for the whole body)
-                    _dict = new Dictionary<FNode, int>();
-                    foreach (var b2 in body.Blocks) for (int k = 0; k < b2.Code.Count; k++) _dict[b2.Code[k]] = k;
-                    return;
-                }
-            _who = who; _at = at;
+                for (int i = 0; i < b.Code.Count; i++) at[b.Code[i].Ix] = i;
+            _at = at; _body = body;
         }
         public int this[FNode n]
         {
             get
             {
-                if (_dict != null) return _dict[n];
-                if ((uint)n.Id < (uint)_who!.Length && _who[n.Id] == n) return _at![n.Id];
+                if (ReferenceEquals(n.Body, _body) && (uint)n.Ix < (uint)_body.NodeCount && _at[n.Ix] >= 0) return _at[n.Ix];
                 throw new KeyNotFoundException($"The given key '{n}' was not present in the dictionary.");
             }
         }
@@ -634,7 +631,7 @@ internal sealed partial class LowStructure
     /// <summary>A node's value after its code: left on the stack, set to its local, or dropped.</summary>
     void Define(FNode n)
     {
-        if (!n.HasValue || _onStack.Contains(n)) return;
+        if (!n.HasValue || _onStack[n.Ix]) return;
         if (Uses(n) == 0) Emit(Op.Drop, 0, 0, null, n);
         else Emit(Op.LocalSet, LocalOf(n), 0, null, n);
     }
@@ -770,11 +767,11 @@ internal sealed partial class LowStructure
         var b = ((BNode)x).B;
         foreach (var n in b.Code)
         {
-            if (_skip.Contains(n)) continue;
+            if (_skip[n.Ix]) continue;
             // (a catch's values were set where the catch took the exception)
             if (n.Op == Opc.CatchVal) continue;
             if (Remat(n)) continue;
-            if (_pre.TryGetValue(n, out var pre)) foreach (var (v, u) in pre) Get(v, u);
+            if (PreOf(n) is { } pre) foreach (var (v, u) in pre) Get(v, u);
             if (n.IsTerminator) { EmitTerminator(ctx, x, b, n); return; }
             EmitOp(n);
             Define(n);
