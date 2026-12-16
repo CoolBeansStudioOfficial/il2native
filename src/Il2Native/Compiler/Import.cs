@@ -30,37 +30,47 @@ internal static class Import
             return new(row);
         }
 
-        var arities = new Dictionary<Definition, int>();
+        var signatures = new Dictionary<Definition, Signature>();
         var entry = Resolve(header.EntryPointTokenOrRelativeVirtualAddress);
-        if (Arity(entry) != 0) throw new NotSupportedException("Expected parameterless entry");
+        if (GetSignature(entry).Parameters.Length != 0)
+            throw new NotSupportedException("Expected parameterless entry");
         return Scan.From(entry, Decode);
 
-        int Arity(Definition id)
+        static Scalar ReadType(ref BlobReader reader, bool allowVoid = false) => reader.ReadByte() switch
         {
-            if (arities.TryGetValue(id, out int count)) return count;
+            1 when allowVoid => Scalar.Void,
+            8 => Scalar.I32, 9 => Scalar.U32, 10 => Scalar.I64, 11 => Scalar.U64,
+            var code => throw new NotSupportedException($"Unsupported signature element 0x{code:X2}")
+        };
+
+        Signature GetSignature(Definition id)
+        {
+            if (signatures.TryGetValue(id, out var cached)) return cached;
             var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
             var type = metadata.GetTypeDefinition(method.GetDeclaringType());
             var signature = metadata.GetBlobReader(method.Signature);
-            // Default calling convention, ELEMENT_TYPE_I4 return and parameters.
+            // Static methods with the default calling convention.
             if (!method.Attributes.HasFlag(MethodAttributes.Static) || method.RelativeVirtualAddress == 0 ||
                 method.ImplAttributes != MethodImplAttributes.IL || type.GetGenericParameters().Count != 0 ||
                 signature.ReadByte() != 0)
-                throw new NotSupportedException($"Expected static int32 IL method at row {id.Row}");
-            count = signature.ReadCompressedInteger();
-            if (count < 0 || signature.ReadByte() != 8)
-                throw new NotSupportedException($"Expected static int32 return at row {id.Row}");
-            for (int i = 0; i < count; i++)
-                if (signature.ReadByte() != 8)
-                    throw new NotSupportedException($"Expected int32 parameter {i} at row {id.Row}");
+                throw new NotSupportedException($"Expected static IL method at row {id.Row}");
+            int count = signature.ReadCompressedInteger();
+            if (count < 0 || count >= signature.RemainingBytes) throw new BadImageFormatException("Invalid arity");
+            var result = ReadType(ref signature, allowVoid: true);
+            var parameters = new Scalar[count];
+            for (int i = 0; i < count; i++) parameters[i] = ReadType(ref signature);
             if (signature.RemainingBytes != 0) throw new BadImageFormatException("Trailing signature bytes");
             RejectInitializer(type);
-            arities.Add(id, count);
-            return count;
+            var decoded = new Signature(result, [.. parameters]);
+            signatures.Add(id, decoded);
+            return decoded;
         }
 
         Template Decode(Definition id)
         {
-            int arity = Arity(id);
+            var methodType = GetSignature(id);
+            int arity = methodType.Parameters.Length;
+            Scalar[] localTypes = [];
             var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
             var body = pe.GetMethodBody(method.RelativeVirtualAddress);
             if (!body.ExceptionRegions.IsEmpty)
@@ -73,8 +83,8 @@ internal static class Import
                 localCount = signature.ReadCompressedInteger();
                 if (localCount < 0 || localCount > ushort.MaxValue || signature.RemainingBytes != localCount)
                     throw new NotSupportedException("Expected simple local types");
-                for (int i = 0; i < localCount; i++)
-                    if (signature.ReadByte() != 8) throw new NotSupportedException("Expected int32 local");
+                localTypes = new Scalar[localCount];
+                for (int i = 0; i < localCount; i++) localTypes[i] = ReadType(ref signature);
             }
             if (localCount != 0 && !body.LocalVariablesInitialized)
                 throw new NotSupportedException("Locals without initialization");
@@ -83,7 +93,7 @@ internal static class Import
             var operands = new List<int>();
             var blocks = new List<Block>();
             var ids = new Dictionary<int, int>();
-            var pending = new List<(int Offset, int Height)>();
+            var pending = new List<(int Offset, Scalar[] Stack)>();
             var stack = new Stack<int>();
 
             int Target(int address)
@@ -92,12 +102,16 @@ internal static class Import
                     throw new BadImageFormatException("Branch outside instruction boundaries");
                 if (ids.TryGetValue(address, out int index))
                 {
-                    if (pending[index].Height != stack.Count)
+                    if (pending[index].Stack.Length != stack.Count)
                         throw new BadImageFormatException("Inconsistent stack height at join");
+                    int slot = stack.Count;
+                    foreach (int value in stack)
+                        if (pending[index].Stack[--slot] != ops[value].Type)
+                            throw new BadImageFormatException("Inconsistent stack types at join");
                     return index;
                 }
                 ids.Add(address, pending.Count);
-                pending.Add((address, stack.Count));
+                pending.Add((address, stack.Reverse().Select(value => ops[value].Type).ToArray()));
                 return pending.Count - 1;
             }
 
@@ -108,14 +122,27 @@ internal static class Import
             }
             int Pop() => stack.TryPop(out int value) ? value : throw new BadImageFormatException("Stack underflow");
 
+            int Expect(Scalar type)
+            {
+                int value = Pop();
+                if (ops[value].Type != type.StackType())
+                    throw new BadImageFormatException($"Expected {type.StackType()}, found {ops[value].Type}");
+                return value;
+            }
+
             Target(0);
             for (int index = 0; index < pending.Count; index++)
             {
-                var (entryOffset, height) = pending[index];
+                var (entryOffset, incoming) = pending[index];
+                int height = incoming.Length;
                 int first = ops.Count;
                 int parameters = arity + localCount + height;
                 for (int i = 0; i < parameters; i++)
-                    ops.Add(new(Op.Parameter, entryOffset));
+                {
+                    var type = i < arity ? methodType.Parameters[i] :
+                        i < arity + localCount ? localTypes[i - arity] : incoming[i - arity - localCount];
+                    ops.Add(new(Op.Parameter, entryOffset, Type: type.StackType()));
+                }
                 var arguments = Enumerable.Range(first, arity).ToArray();
                 var locals = Enumerable.Range(first + arity, localCount).ToArray();
                 stack.Clear();
@@ -141,19 +168,20 @@ internal static class Import
                     }
                     if (!instructions.TryGetValue(offset, out var instruction))
                         throw new BadImageFormatException("Missing terminator");
-                    var (code, operand, end, targets) = instruction;
+                    var (code, operand, end, targets, _) = instruction;
                     next = end;
                     int Compare(Op kind)
                     {
-                        int right = Pop(), left = Pop();
+                        int right = Pop(), left = Expect(ops[right].Type);
                         ops.Add(new(kind, offset, left, right));
                         return ops.Count - 1;
                     }
                     if (code == 0) continue;
                     if (code == 0x2a)
                     {
-                        if (stack.Count != 1) throw new BadImageFormatException("Invalid return stack");
-                        Finish(Pop());
+                        int result = methodType.Result == Scalar.Void ? -1 : Expect(methodType.Result);
+                        if (stack.Count != 0) throw new BadImageFormatException("Invalid return stack");
+                        Finish(result);
                         break;
                     }
                     if (code is >= 0x02 and <= 0x0e or 0x10 or 0x11 or 0x13 or 0xfe09 or 0xfe0b or 0xfe0c or 0xfe0e)
@@ -164,7 +192,7 @@ internal static class Import
                         if (slot >= slots.Length) throw new BadImageFormatException("Slot out of range");
                         if (code is >= 0x0a and <= 0x0d or 0x10 or 0x13 or 0xfe0b or 0xfe0e)
                         {
-                            slots[slot] = Pop();
+                            slots[slot] = Expect(argument ? methodType.Parameters[slot] : localTypes[slot]);
                             continue;
                         }
                         Push(slots[slot]);
@@ -192,7 +220,7 @@ internal static class Import
                     }
                     if (targets != null)
                     {
-                        int selector = Pop();
+                        int selector = Expect(Scalar.I32);
                         foreach (int target in targets) operands.Add(Target(target));
                         Finish(selector, Target(next), cases: targets.Length);
                         break;
@@ -214,27 +242,42 @@ internal static class Import
                         case 0x1f or 0x20:
                             op = new(Op.Constant, offset, Constant: operand);
                             break;
+                        case 0x21:
+                            op = new(Op.Constant, offset, Constant: instruction.Wide, Type: Scalar.I64);
+                            break;
+                        case 0x69 or 0x6d or 0x6a or 0x6e:
+                            int source = Pop();
+                            var targetType = code is 0x69 or 0x6d ? Scalar.I32 : Scalar.I64;
+                            if (ops[source].Type == targetType)
+                            {
+                                Push(source);
+                                continue;
+                            }
+                            op = new(targetType == Scalar.I32 ? Op.Wrap : code == 0x6a ? Op.Extend : Op.ExtendUnsigned,
+                                offset, source, Type: targetType);
+                            break;
                         case 0x28:
                             var callee = Resolve(operand);
-                            int count = Arity(callee);
+                            var called = GetSignature(callee);
+                            int count = called.Parameters.Length;
                             int start = operands.Count;
-                            for (int i = 0; i < count; i++) operands.Add(Pop());
+                            for (int i = count - 1; i >= 0; i--) operands.Add(Expect(called.Parameters[i]));
                             operands.Reverse(start, count);
-                            op = new(Op.Call, offset, start, count, Callee: callee);
+                            op = new(Op.Call, offset, start, count, Callee: callee, Type: called.Result.StackType());
                             break;
                         case 0x58 or 0x59 or 0x5a:
-                            int right = Pop(), left = Pop();
+                            int right = Pop(), left = Expect(ops[right].Type);
                             op = new(code == 0x58 ? Op.Add : code == 0x59 ? Op.Subtract : Op.Multiply,
-                                offset, left, right);
+                                offset, left, right, Type: ops[left].Type);
                             break;
                         default:
                             throw new NotSupportedException($"Method row {id.Row}, IL_{offset:X4}, opcode 0x{code:X2}");
                     }
-                    Push(ops.Count);
+                    if (op.Type != Scalar.Void) Push(ops.Count);
                     ops.Add(op);
                 }
             }
-            return new(id, arity, [.. ops], [.. operands], [.. blocks]);
+            return new(id, methodType, [.. ops], [.. operands], [.. blocks]);
         }
     }
 
@@ -245,7 +288,7 @@ internal static class Import
         0x36 => Op.AtMostUnsigned, 0x37 => Op.LessUnsigned, _ => throw new InvalidOperationException()
     };
 
-    private readonly record struct Instruction(int Code, int Operand, int End, int[]? Targets = null);
+    private readonly record struct Instruction(int Code, int Operand, int End, int[]? Targets = null, long Wide = 0);
 
     private static Dictionary<int, Instruction> Instructions(MethodBodyBlock body, out HashSet<int> leaders)
     {
@@ -257,6 +300,12 @@ internal static class Import
             int offset = reader.Offset;
             int code = reader.ReadByte();
             if (code == 0xfe) code = 0xfe00 | reader.ReadByte();
+            if (code == 0x21)
+            {
+                long bits = reader.ReadInt64();
+                result.Add(offset, new(code, 0, reader.Offset, Wide: bits));
+                continue;
+            }
             if (code == 0x45)
             {
                 uint count = reader.ReadUInt32();
@@ -285,7 +334,7 @@ internal static class Import
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
                 0x20 or 0x28 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x5a
-                    or >= 0xfe01 and <= 0xfe05 => 0,
+                    or 0x69 or 0x6a or 0x6d or 0x6e or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
             };
             if (code is >= 0x2b and <= 0x44)

@@ -4,18 +4,27 @@ namespace Il2Native.Compiler;
 
 // Local to a compilation of one module. Definition IDs are stable across discovery orders.
 internal readonly record struct Definition(int Row);
-internal enum Op { Parameter, Constant, Call, Add, Subtract, Multiply,
+internal enum Scalar { Void, I32, U32, I64, U64 }
+internal static class Scalars
+{
+    internal static Scalar StackType(this Scalar type) => type switch
+    {
+        Scalar.U32 => Scalar.I32, Scalar.U64 => Scalar.I64, _ => type
+    };
+}
+internal sealed record Signature(Scalar Result, ImmutableArray<Scalar> Parameters);
+internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, Add, Subtract, Multiply,
     Equal, NotEqual, Less, LessUnsigned, Greater, GreaterUnsigned, AtLeast, AtLeastUnsigned, AtMost, AtMostUnsigned }
 
-// A row defines one i32 SSA value. Operands name earlier rows in the same template.
+// A non-void row defines one typed SSA value. Operands name earlier rows in the same template.
 internal readonly record struct Operation(Op Kind, int Offset, int Left = -1, int Right = -1,
-    int Constant = 0, Definition Callee = default);
+    long Constant = 0, Definition Callee = default, Scalar Type = Scalar.I32);
 // Successors receive the same outgoing frame, ordered by argument, local, then stack bottom to top.
 // A negative Taken denotes return. For switches Taken is the default successor and the
 // CaseCount entries immediately preceding Frame are block IDs in selector order.
 internal readonly record struct Block(int Offset, int First, int Parameters, int End,
     int Value, int Taken, int Other, int Frame, int CaseCount);
-internal sealed record Template(Definition Id, int Arity, ImmutableArray<Operation> Operations,
+internal sealed record Template(Definition Id, Signature Signature, ImmutableArray<Operation> Operations,
     ImmutableArray<int> Operands, ImmutableArray<Block> Blocks);
 internal sealed record FrozenProgram(Definition Entry, ImmutableArray<Template> Bodies);
 

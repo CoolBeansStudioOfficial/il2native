@@ -36,6 +36,22 @@ foreach (var (offset, replacement, diagnostic) in new[]
     }
     catch (BadImageFormatException e) when (e.Message == diagnostic) { }
 }
+// Erasing conv.i8 preserves height but leaves one arm of the join with an int32.
+var pick = typeof(Fixture).GetMethod("Pick", BindingFlags.Static | BindingFlags.NonPublic)!;
+var pickIL = pick.GetMethodBody()!.GetILAsByteArray()!;
+int convert = pickIL.AsSpan().IndexOf((ReadOnlySpan<byte>)[0x04, 0x6a]);
+int pickOffset = image.AsSpan().IndexOf(pickIL);
+if (convert < 0 || pickOffset < 0 || image.AsSpan().LastIndexOf(pickIL) != pickOffset)
+    throw new Exception("Expected a unique mixed-width join");
+var mismatched = (byte[])image.Clone();
+mismatched[pickOffset + convert + 1] = 0;
+try
+{
+    Compilation.CompileWasm(new MemoryStream(mismatched));
+    throw new Exception("Inconsistent stack types accepted");
+}
+catch (BadImageFormatException e) when (e.Message == "Inconsistent stack types at join") { }
+
 // This runner's entry takes string[] and cannot use the fixture's calling convention.
 using (var runner = File.OpenRead(typeof(Program).Assembly.Location))
 {
@@ -44,7 +60,7 @@ using (var runner = File.OpenRead(typeof(Program).Assembly.Location))
         Compilation.CompileWasm(runner);
         throw new Exception("Unsupported entry signature was accepted");
     }
-    catch (NotSupportedException e) when (e.Message.StartsWith("Expected static int32", StringComparison.Ordinal))
+    catch (NotSupportedException e) when (e.Message == "Unsupported signature element 0x1D")
     {
         if (!runner.CanRead) throw new Exception("Compiler closed the caller's stream");
     }

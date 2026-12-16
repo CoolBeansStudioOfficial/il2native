@@ -9,17 +9,32 @@ internal static class Wasm
         var indices = new Dictionary<Definition, int>();
         foreach (var body in program.Bodies) indices.Add(body.Id, indices.Count);
         var module = new Bytes { 0, 97, 115, 109, 1, 0, 0, 0 };
-        var arities = program.Bodies.Select(body => body.Arity).Distinct().Order().ToArray();
-        var types = new Bytes();
-        types.Number(arities.Length);
-        foreach (int arity in arities)
+        static byte Encoding(Scalar type) => type.StackType() switch
         {
-            types.Add(0x60);
-            types.Number(arity);
-            for (int i = 0; i < arity; i++) types.Add(0x7f);
-            types.Add(1);
-            types.Add(0x7f);
+            Scalar.I32 => 0x7f, Scalar.I64 => 0x7e, _ => throw new InvalidOperationException()
+        };
+        var signatures = new Dictionary<string, int>(StringComparer.Ordinal);
+        var signatureIds = new List<int>();
+        var records = new Bytes();
+        foreach (var method in program.Bodies)
+        {
+            var signature = method.Signature;
+            var record = new Bytes { 0x60 };
+            record.Number(signature.Parameters.Length);
+            foreach (var parameter in signature.Parameters) record.Add(Encoding(parameter));
+            if (signature.Result == Scalar.Void) record.Add(0);
+            else
+            {
+                record.Add(1);
+                record.Add(Encoding(signature.Result));
+            }
+            string key = Convert.ToHexString(record.ToArray());
+            if (signatures.TryAdd(key, signatures.Count)) records.AddRange(record);
+            signatureIds.Add(signatures[key]);
         }
+        var types = new Bytes();
+        types.Number(signatures.Count);
+        types.AddRange(records);
         module.Section(1, types);
         var functions = new Bytes();
         functions.Number(indices.Count);
@@ -27,16 +42,50 @@ internal static class Wasm
         code.Number(indices.Count);
         foreach (var body in program.Bodies)
         {
-            functions.Number(Array.BinarySearch(arities, body.Arity));
-            var bytes = new Bytes { 1 };
+            functions.Number(signatureIds[indices[body.Id]]);
+            var bytes = new Bytes();
             bool dispatch = body.Blocks.Length > 1 || body.Blocks[0].Taken >= 0;
             var demanded = BlockDemand.Parameters(body);
-            // Only one block executes at a time. Every block can use the same frame and scratch
-            // locals provided that edge assignments are simultaneous.
-            int frameSize = body.Blocks.Max(block => block.Parameters);
-            int pc = frameSize + body.Blocks.Max(block => block.End - block.First - block.Parameters);
-            bytes.Number(pc - body.Arity + (dispatch ? 1 : 0));
-            bytes.Add(0x7f);
+            // Arguments and IL locals have fixed slots. Reuse remaining locals by stack type
+            // across blocks, with simultaneous assignments on every control-flow edge.
+            int arity = body.Signature.Parameters.Length;
+            int fixedCount = body.Blocks[0].Parameters;
+            var local = new int[body.Operations.Length];
+            int narrow = 0, wide = 0;
+            foreach (var block in body.Blocks)
+            {
+                int n = 0, w = 0;
+                for (int i = block.First; i < block.End; i++)
+                {
+                    if (i - block.First < fixedCount) local[i] = i - block.First;
+                    else if (body.Operations[i].Type == Scalar.I64) local[i] = ~w++;
+                    else if (body.Operations[i].Type == Scalar.I32) local[i] = fixedCount + n++;
+                }
+                narrow = Math.Max(narrow, n);
+                wide = Math.Max(wide, w);
+            }
+            int pc = fixedCount + narrow;
+            if (dispatch) narrow++;
+            for (int i = 0; i < local.Length; i++)
+                if (local[i] < 0) local[i] = fixedCount + narrow + ~local[i];
+            var groups = new List<(byte Type, int Count)>();
+            void Declare(Scalar type, int count)
+            {
+                if (count == 0) return;
+                byte encoding = Encoding(type);
+                if (groups.Count > 0 && groups[^1].Type == encoding)
+                    groups[^1] = (encoding, groups[^1].Count + count);
+                else groups.Add((encoding, count));
+            }
+            for (int i = arity; i < fixedCount; i++) Declare(body.Operations[i].Type, 1);
+            Declare(Scalar.I32, narrow);
+            Declare(Scalar.I64, wide);
+            bytes.Number(groups.Count);
+            foreach (var group in groups)
+            {
+                bytes.Number(group.Count);
+                bytes.Add(group.Type);
+            }
             if (dispatch)
             {
                 bytes.AddRange([0x03, 0x40]); // loop
@@ -51,11 +100,7 @@ internal static class Wasm
             for (int b = 0; b < body.Blocks.Length; b++)
             {
                 var block = body.Blocks[b];
-                int Local(int value)
-                {
-                    int index = value - block.First;
-                    return index < block.Parameters ? index : frameSize + index - block.Parameters;
-                }
+                int Local(int value) => local[value];
                 void Load(int value)
                 {
                     bytes.Add(0x20);
@@ -68,8 +113,12 @@ internal static class Wasm
                     switch (op.Kind)
                     {
                         case Op.Constant:
-                            bytes.Add(0x41);
+                            bytes.Add(op.Type == Scalar.I64 ? (byte)0x42 : (byte)0x41);
                             bytes.Number(op.Constant, signed: true);
+                            break;
+                        case Op.Wrap or Op.Extend or Op.ExtendUnsigned:
+                            Load(op.Left);
+                            bytes.Add(op.Kind switch { Op.Wrap => 0xa7, Op.Extend => 0xac, _ => 0xad });
                             break;
                         case Op.Call:
                             foreach (int operand in body.Operands.AsSpan(op.Left, op.Right)) Load(operand);
@@ -79,16 +128,20 @@ internal static class Wasm
                         default:
                             Load(op.Left);
                             Load(op.Right);
-                            bytes.Add(op.Kind switch
+                            int opcode = op.Kind switch
                             {
                                 Op.Equal => 0x46, Op.NotEqual => 0x47, Op.Less => 0x48, Op.LessUnsigned => 0x49,
                                 Op.Greater => 0x4a, Op.GreaterUnsigned => 0x4b, Op.AtMost => 0x4c,
                                 Op.AtMostUnsigned => 0x4d, Op.AtLeast => 0x4e, Op.AtLeastUnsigned => 0x4f,
                                 Op.Add => 0x6a, Op.Subtract => 0x6b, Op.Multiply => 0x6c,
                                 _ => throw new InvalidOperationException()
-                            });
+                            };
+                            if (body.Operations[op.Left].Type == Scalar.I64)
+                                opcode += opcode >= 0x6a ? 0x12 : 0x0b;
+                            bytes.Add((byte)opcode);
                             break;
                     }
+                    if (op.Type == Scalar.Void) continue;
                     bytes.Add(0x21);
                     bytes.Number(Local(i));
                 }
@@ -96,14 +149,14 @@ internal static class Wasm
                 {
                     var dest = body.Blocks[target];
                     // Load every source before writing any destination, including on a self-edge.
-                    bool Copy(int slot) => demanded[dest.First + slot] && Local(body.Operands[block.Frame + slot]) != slot;
+                    bool Copy(int slot) => demanded[dest.First + slot] && Local(body.Operands[block.Frame + slot]) != Local(dest.First + slot);
                     for (int j = 0; j < dest.Parameters; j++)
                         if (Copy(j)) Load(body.Operands[block.Frame + j]);
                     for (int j = dest.Parameters - 1; j >= 0; j--)
                     {
                         if (!Copy(j)) continue;
                         bytes.Add(0x21);
-                        bytes.Number(j);
+                        bytes.Number(Local(dest.First + j));
                     }
                     bytes.Add(0x41);
                     bytes.Number(target, signed: true);
@@ -112,7 +165,7 @@ internal static class Wasm
                 }
                 if (block.Taken < 0)
                 {
-                    Load(block.Value);
+                    if (block.Value >= 0) Load(block.Value);
                     bytes.Add(0x0f);
                     continue;
                 }
@@ -140,6 +193,7 @@ internal static class Wasm
                 if (block.Other >= 0)
                 {
                     Load(block.Value);
+                    if (body.Operations[block.Value].Type == Scalar.I64) bytes.AddRange([0x50, 0x45]);
                     bytes.AddRange([0x04, 0x40]);
                     Jump(block.Taken);
                     bytes.Add(0x05);
@@ -176,11 +230,11 @@ internal static class Wasm
             AddRange(data);
         }
 
-        internal void Number(int value, bool signed = false)
+        internal void Number(long value, bool signed = false)
         {
             while (true)
             {
-                int bits = value & 127;
+                int bits = (int)(value & 127);
                 value >>= 7;
                 int end = signed && (bits & 64) != 0 ? -1 : 0;
                 if (value == end) { Add((byte)bits); return; }
@@ -190,7 +244,7 @@ internal static class Wasm
     }
 }
 
-/// <summary>Scalar subset for a single module with a parameterless int32 entry point.</summary>
+/// <summary>Scalar subset for a single module with a parameterless entry point.</summary>
 public static class Compilation
 {
     public static byte[] CompileWasm(Stream assembly)

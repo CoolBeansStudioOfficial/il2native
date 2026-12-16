@@ -35,7 +35,7 @@ internal static class BlockDemand
                     continue;
                 }
                 Read(b, op.Left);
-                Read(b, op.Right);
+                if (op.Kind is not (Op.Wrap or Op.Extend or Op.ExtendUnsigned)) Read(b, op.Right);
             }
         }
         while (pending.TryDequeue(out var item))

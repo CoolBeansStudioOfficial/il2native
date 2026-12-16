@@ -44,7 +44,30 @@ public static class Fixture
         return hash;
     }
 
-    public static int Main() => CheckDispatch() + Rotate(27, 4, 3) + Rotate(27, 4, 0) * 2 + Rotate(1, 2, -3)
+    static void Ignore(long a) => Difference((int)a, 5);
+    static long Pick(int key, long left, int right) => Accumulate(2, key == 0 ? left : right);
+    static long Accumulate(int count, long seed)
+    {
+        long value = seed;
+        while (count > 0)
+        {
+            value = value * 4294967297L + count;
+            count--;
+        }
+        return value;
+    }
+
+    static int Wide(int x)
+    {
+        long a = Accumulate(3, long.MinValue + x);
+        Ignore(a);
+        long b = (long)(uint)x;
+        long joined = Pick(x, a, x) + Pick(0, a, x);
+        return (int)a + (a < b ? 17 : -11) + ((ulong)a > (ulong)b ? 73 : -5)
+            + (b > int.MaxValue ? 1024 : 0) + (int)joined;
+    }
+
+    public static int Main() => Wide(Shared()) + Wide(First()) + CheckDispatch() + Rotate(27, 4, 3) + Rotate(27, 4, 0) * 2 + Rotate(1, 2, -3)
         + Choose(-1, 1) + Choose(2, 4) + Mix(First(), Shared(), 64, int.MinValue, Second())
         + Difference(int.MaxValue, -1) + Reassign(Shared());
 
