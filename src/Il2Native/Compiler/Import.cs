@@ -55,9 +55,18 @@ internal static class Import
                 throw new NotSupportedException($"Unsupported export ABI for '{export.Name}'");
             roots.Add(export);
         }
-        return Scan.From(roots, Decode);
+        return Scan.From(roots, Decode, width);
 
-        Scalar ReadType(ref BlobReader reader, bool allowVoid = false) => reader.ReadByte() switch
+        Scalar ReadType(ref BlobReader reader, bool allowVoid = false)
+        {
+            byte element = reader.ReadByte();
+            if (element != 0x0f) return Primitive(element, allowVoid);
+            do { element = reader.ReadByte(); } while (element == 0x0f);
+            Primitive(element, true);
+            return nativeUnsigned;
+        }
+
+        Scalar Primitive(byte element, bool allowVoid) => element switch
         {
             1 when allowVoid => Scalar.Void,
             2 => Scalar.Boolean, 3 => Scalar.Char, 4 => Scalar.I8, 5 => Scalar.U8,
@@ -375,7 +384,7 @@ internal static class Import
                                 _ => throw new InvalidOperationException()
                             };
                             op = new(code < 0xb3 ? Op.CheckedConvertUnsignedSource : Op.CheckedConvert,
-                                offset, Pop(), Type: destination.StackType(), ConversionTarget: destination);
+                                offset, Pop(), Type: destination.StackType(), StorageType: destination);
                             break;
                         case 0x67 or 0x68 or 0xd1 or 0xd2:
                             Push(Narrow(Pop(), code switch
@@ -403,6 +412,21 @@ internal static class Import
                             }
                             op = new(targetType == Scalar.I32 ? Op.Wrap : signed ? Op.Extend : Op.ExtendUnsigned,
                                 offset, source, Type: targetType);
+                            break;
+                        case >= 0x46 and <= 0x4f or >= 0x52 and <= 0x57 or 0xdf:
+                            var storage = code switch
+                            {
+                                0x46 or 0x52 => Scalar.I8, 0x47 => Scalar.U8,
+                                0x48 or 0x53 => Scalar.I16, 0x49 => Scalar.U16,
+                                0x4a or 0x54 => Scalar.I32, 0x4b => Scalar.U32,
+                                0x4c or 0x55 => Scalar.I64, 0x4d or 0xdf => native,
+                                0x4e or 0x56 => Scalar.F32, 0x4f or 0x57 => Scalar.F64,
+                                _ => throw new InvalidOperationException()
+                            };
+                            bool write = code >= 0x52;
+                            int data = write ? Expect(storage) : -1;
+                            op = new(write ? Op.StoreIndirect : Op.LoadIndirect, offset, Expect(native), data,
+                                Type: write ? Scalar.Void : storage.StackType(), StorageType: storage);
                             break;
                         case 0x7e or 0x80:
                             var field = GetStatic(modules.ResolveField(id.Module, operand));
@@ -516,7 +540,8 @@ internal static class Import
                 0xfe09 or 0xfe0b or 0xfe0c or 0xfe0e => reader.ReadUInt16(),
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
                 0x20 or 0x22 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
-                0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x6e
+                0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x46 and <= 0x4f
+                    or >= 0x52 and <= 0x6e or 0xdf
                     or 0x76 or >= 0x82 and <= 0x8b or >= 0xb3 and <= 0xba
                     or >= 0xd1 and <= 0xdb or 0xe0 or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")

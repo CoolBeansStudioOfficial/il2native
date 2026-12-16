@@ -102,7 +102,7 @@ static byte[] CompileMulti(bool reverse, WasmTarget? target = null)
     return module;
 }
 var multiBytes = CompileMulti(false);
-var target64 = new WasmTarget(AddressWidth.Bits64, InitialPages: 2, MaximumPages: 8);
+var target64 = new WasmTarget(AddressWidth.Bits64, InitialPages: 2, MaximumPages: 65537);
 var multi64 = CompileMulti(false, target64);
 if (!multi64.SequenceEqual(CompileMulti(true, target64))) throw new Exception("Unstable wasm64 output");
 foreach (var invalidTarget in new WasmTarget[] { new(InitialPages: 65537), new(MaximumPages: 0),
@@ -123,6 +123,8 @@ using (var modules = new AssemblySet(root, [bridge, leaf]))
     var program = Import.Read(modules);
     var solution = Solution.Solve(program);
     var plan = EmissionPlan.Create(solution);
+    try { Wasm.Emit(plan, target64); throw new Exception("Changed layout after freeze"); }
+    catch (InvalidOperationException e) when (e.Message.Contains("frozen layout")) { }
     if (!solution.InitialValues.Values.Order().SequenceEqual(new long[] { long.MinValue + 123, -321, 41, BitConverter.SingleToInt32Bits(1.25f) }))
         throw new Exception("Unexpected static initial values");
     if (program.Bodies.Count(b => b.IsInitializer) != 5 || plan.Jobs.Count(j => j.Body.IsInitializer) != 3)
@@ -224,6 +226,7 @@ node.ArgumentList.Add("""
     const required = contract(new WebAssembly.Module(Buffer.from(requiredBytes, 'base64')));
     assert.equal(required.required.exceptions, true);
     assert.equal(required.used.exceptions, false);
+    const memories = new WeakMap();
     const load = data => {
         const mod = new WebAssembly.Module(Buffer.from(data, 'base64'));
         const sections = WebAssembly.Module.customSections(mod, 'il2native.exceptions');
@@ -235,23 +238,60 @@ node.ArgumentList.Add("""
         assert.deepEqual(config.required, config.used);
         assert.deepEqual(WebAssembly.Module.imports(mod)[0], {module:'il2native', name:'memory', kind:'memory'});
         assert.equal(WebAssembly.Module.imports(mod).length, config.used.exceptions ? 2 : 1);
-        const memory = new WebAssembly.Memory(wide ? {address:'i64', initial:2n, maximum:8n} : {initial:1});
+        const memory = new WebAssembly.Memory(wide ? {address:'i64', initial:2n, maximum:65537n} : {initial:1});
         if (wide) {
             for (const limits of [{initial:2, maximum:8}, {address:'i64', initial:1n, maximum:8n},
-                                  {address:'i64', initial:2n, maximum:9n}]) {
+                                  {address:'i64', initial:2n, maximum:65538n}]) {
                 const incompatible = new WebAssembly.Memory(limits);
                 assert.throws(() => new WebAssembly.Instance(mod,
                     {il2native: {memory:incompatible, report_exception() {}}}), WebAssembly.LinkError);
             }
         }
         const sites = sections.length ? JSON.parse(Buffer.from(sections[0]).toString()) : [];
-        return new WebAssembly.Instance(mod, {il2native: {memory, report_exception(id) { reports.push(sites[id]); }}}).exports;
+        const instance = new WebAssembly.Instance(mod, {il2native: {memory, report_exception(id) { reports.push(sites[id]); }}});
+        memories.set(instance.exports, memory);
+        return instance.exports;
     };
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['address', 'attempt', 'cast', 'convert', 'evaluate', 'init', 'integer', 'native', 'order', 'progress', 'ratio', 'reset', 'single', 'step', 'truncate']);
+    assert.deepEqual(Object.keys(multi), ['address', 'attempt', 'cast', 'convert', 'evaluate', 'init', 'integer', 'native', 'order', 'peek', 'poke', 'progress', 'ratio', 'reset', 'single', 'step', 'swap', 'truncate']);
     const large = load(multi64);
+    assert.equal(memories.get(large).grow(65535n), 2n);
+    for (const instance of [multi, large]) {
+        const wide = instance === large;
+        const pointer = x => wide ? BigInt(x) : x;
+        const view = new DataView(memories.get(instance).buffer);
+        const p = (wide ? 2**32 : 0) + 43;
+        const addr = pointer(p);
+        view.setBigInt64(p, -2n, true);
+        const reads = [-2n, 254n, -2n, 65534n, -2n, 4294967294n, -2n, -2n];
+        reads.forEach((expected, mode) => assert.equal(instance.peek(addr, mode), expected));
+        [8, 16, 32, 64, wide ? 64 : 32].forEach((bits, mode) => {
+            view.setBigUint64(p, 0n, true);
+            instance.poke(addr, -3n, mode);
+            assert.equal(view.getBigUint64(p, true), BigInt.asUintN(bits, -3n));
+        });
+        view.setFloat64(p, 1.125, true);
+        assert.equal(instance.swap(addr, Math.PI, 0), 1.125);
+        assert.equal(view.getFloat64(p, true), Math.PI);
+        view.setFloat32(p, -1.5, true);
+        assert.equal(instance.swap(addr, Math.PI, 1), -1.5);
+        assert.equal(view.getFloat32(p, true), Math.fround(Math.PI));
+        if (wide) assert.equal(view.getBigUint64(43, true), 0n);
+        const end = view.byteLength;
+        instance.poke(pointer(end - 8), 37n, 3);
+        assert.equal(view.getBigInt64(end - 8, true), 37n);
+        for (const bad of [0, end - 7, end, -1]) {
+            const type = bad === 0 ? 'System.NullReferenceException' : 'System.AccessViolationException';
+            assert.equal(instance.peek(pointer(bad), 6), 0n);
+            assert.equal(reports.pop().Type, type);
+            instance.poke(pointer(bad), -1n, 3);
+            assert.equal(reports.pop().Type, type);
+        }
+        assert.equal(view.getBigInt64(end - 8, true), 37n);
+        assert.equal(view.getBigInt64(0, true), 0n);
+    }
     assert.equal(large.address(0x123456789abcd123n), 0x123456789abcd123n);
     assert.equal(multi.address(-1), -1);
     for (const [instance, width] of [[multi, 32], [large, 64]])
@@ -354,5 +394,5 @@ Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on 
 Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
 Console.WriteLine($"PASS: {integers.Count} integer arithmetic cases, including exception sites and recovery.");
 Console.WriteLine($"PASS: {casts.Count} checked conversion cases.");
-Console.WriteLine("PASS: wasm32 and wasm64 native casts, address round trips, memory limits and feature contracts.");
+Console.WriteLine("PASS: wasm32 and wasm64 native casts, indirect memory access above 4 GiB on wasm64, bounds and feature contracts.");
 Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count() + truncations.Length} floating-point comparisons.");

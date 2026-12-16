@@ -5,13 +5,15 @@ namespace Il2Native.Compiler;
 
 internal sealed class FrozenProgram
 {
+    internal AddressWidth Width { get; }
     internal ImmutableArray<Export> Exports { get; }
     internal ImmutableArray<Template> Bodies { get; }
     internal FrozenDictionary<Definition, int> MethodIds { get; }
     internal ImmutableArray<StaticField> Statics { get; }
 
-    private FrozenProgram(ImmutableArray<Export> exports, ImmutableArray<Template> bodies)
+    private FrozenProgram(ImmutableArray<Export> exports, ImmutableArray<Template> bodies, AddressWidth width)
     {
+        Width = width;
         Exports = exports;
         Bodies = bodies;
         MethodIds = bodies.Select((body, index) => (body.Id, index))
@@ -29,10 +31,11 @@ internal sealed class FrozenProgram
         Statics = [.. fields.Values.OrderBy(f => f.Id.Module).ThenBy(f => f.Id.Row)];
     }
 
-    internal static FrozenProgram Create(ImmutableArray<Export> exports, IEnumerable<Template> templates)
+    internal static FrozenProgram Create(ImmutableArray<Export> exports, IEnumerable<Template> templates,
+        AddressWidth width = AddressWidth.Bits32)
     {
         var program = new FrozenProgram(exports,
-            [.. templates.OrderBy(body => body.Id.Module).ThenBy(body => body.Id.Row)]);
+            [.. templates.OrderBy(body => body.Id.Module).ThenBy(body => body.Id.Row)], width);
         foreach (var export in exports)
             if (!program.MethodIds.ContainsKey(export.Method))
                 throw new InvalidOperationException($"Export '{export.Name}' has no body for {export.Method}");
@@ -74,7 +77,7 @@ internal sealed class FrozenProgram
                 var op = body.Operations[i];
                 offset = op.Offset;
                 if (op.Type is not (Scalar.I32 or Scalar.I64 or Scalar.F32 or Scalar.F64) &&
-                    !(op.Kind is Op.Call or Op.StoreStatic && op.Type == Scalar.Void))
+                    !(op.Kind is Op.Call or Op.StoreStatic or Op.StoreIndirect && op.Type == Scalar.Void))
                     throw Invalid("Invalid evaluation stack type");
                 if ((op.Kind == Op.Parameter) != (i < block.First + block.Parameters))
                     throw Invalid("Block parameters must precede instructions");
@@ -87,6 +90,18 @@ internal sealed class FrozenProgram
                     continue;
                 }
                 if (op.Kind == Op.Constant) continue;
+                if (op.Kind is Op.LoadIndirect or Op.StoreIndirect)
+                {
+                    if (Read(op.Left, i) != (Width == AddressWidth.Bits64 ? Scalar.I64 : Scalar.I32))
+                        throw Invalid("Indirect address has wrong width");
+                    if (op.StorageType is < Scalar.I8 or > Scalar.F64)
+                        throw Invalid("Invalid indirect storage type");
+                    if (op.Kind == Op.StoreIndirect
+                        ? op.Type != Scalar.Void || Read(op.Right, i) != op.StorageType.StackType()
+                        : op.Right != -1 || op.Type != op.StorageType.StackType())
+                        throw Invalid("Indirect value type mismatch");
+                    continue;
+                }
                 if (op.Kind is Op.LoadStatic or Op.StoreStatic)
                 {
                     if (op.Field.Initializer is { } initializer &&
@@ -121,7 +136,7 @@ internal sealed class FrozenProgram
                     Op.FloatConvertUnsigned when op.Type.IsFloat() && !left.IsFloat() => op.Type,
                     Op.CheckedConvert or Op.CheckedConvertUnsignedSource
                         when (op.Kind == Op.CheckedConvert || !left.IsFloat()) &&
-                            op.ConversionTarget is >= Scalar.I8 and <= Scalar.U64 => op.ConversionTarget.StackType(),
+                            op.StorageType is >= Scalar.I8 and <= Scalar.U64 => op.StorageType.StackType(),
                     Op.TruncateSigned or Op.TruncateUnsigned when left.IsFloat() && !op.Type.IsFloat() => op.Type,
                     Op.TruncateI8 or Op.TruncateU8 or Op.TruncateI16 or Op.TruncateU16 when left.IsFloat() => Scalar.I32,
                     Op.FloatDivide when left.IsFloat() && Read(op.Right, i) == left => left,

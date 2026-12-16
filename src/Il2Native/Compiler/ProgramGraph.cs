@@ -22,6 +22,7 @@ internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, Load
     CheckedAdd, CheckedAddUnsigned, CheckedMultiply, CheckedMultiplyUnsigned,
     CheckedSubtract, CheckedSubtractUnsigned,
     CheckedConvert, CheckedConvertUnsignedSource,
+    LoadIndirect, StoreIndirect,
     FloatDivide, FloatConvert, FloatConvertUnsigned, TruncateSigned, TruncateUnsigned,
     TruncateI8, TruncateU8, TruncateI16, TruncateU16,
     And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightUnsigned, Negate, Complement,
@@ -31,7 +32,7 @@ internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, Load
 // A non-void row defines one typed SSA value. Operands name earlier rows in the same template.
 internal readonly record struct Operation(Op Kind, int Offset, int Left = -1, int Right = -1,
     long Constant = 0, Definition Callee = default, Scalar Type = Scalar.I32, StaticField Field = default,
-    Scalar ConversionTarget = Scalar.Void);
+    Scalar StorageType = Scalar.Void);
 // Successors receive the same outgoing frame, ordered by argument, local, then stack bottom to top.
 // A negative Taken denotes return. For switches Taken is the default successor and the
 // CaseCount entries immediately preceding Frame are block IDs in selector order.
@@ -43,7 +44,8 @@ internal readonly record struct Export(string Name, Definition Method);
 
 internal static class Scan
 {
-    internal static FrozenProgram From(IEnumerable<Export> roots, Func<Definition, Template> import)
+    internal static FrozenProgram From(IEnumerable<Export> roots, Func<Definition, Template> import,
+        AddressWidth width = AddressWidth.Bits32)
     {
         var exports = roots.OrderBy(root => root.Name, StringComparer.Ordinal).ToImmutableArray();
         if (exports.IsEmpty) throw new NotSupportedException("No entry point or named exports");
@@ -66,6 +68,6 @@ internal static class Scan
                 if (op.Kind == Op.Call && known.Add(op.Callee))
                     pending.Enqueue(op.Callee);
         }
-        return FrozenProgram.Create(exports, bodies);
+        return FrozenProgram.Create(exports, bodies, width);
     }
 }

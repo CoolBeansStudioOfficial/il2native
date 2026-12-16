@@ -4,6 +4,8 @@ internal static class Wasm
 {
     internal static byte[] Emit(EmissionPlan plan, WasmTarget target)
     {
+        if (plan.Width != target.Width)
+            throw new InvalidOperationException("Target address width differs from frozen layout");
         var indices = new Dictionary<Definition, int>();
         var sites = new List<FaultSite>();
         int imports = plan.Jobs.Any(job => job.MayThrow) ? 1 : 0;
@@ -236,6 +238,12 @@ internal static class Wasm
                             Load(op.Left);
                             bytes.Add(op.Kind switch { Op.Wrap => 0xa7, Op.Extend => 0xac, _ => 0xad });
                             break;
+                        case Op.LoadIndirect or Op.StoreIndirect:
+                            bytes.CheckAddress(op, Local(op.Left), memory64, body.Id, sites);
+                            Load(op.Left);
+                            if (op.Kind == Op.StoreIndirect) Observable(op.Right);
+                            bytes.Indirect(op);
+                            break;
                         case Op.LoadStatic:
                             bytes.Add(0x23);
                             bytes.Number(globals[op.Field.Id]);
@@ -427,10 +435,64 @@ internal static class Wasm
             AddRange([0x08, 0, 0x0b]);
         }
 
+        internal void CheckAddress(Operation op, int address, bool wide, Definition method, List<FaultSite> sites)
+        {
+            var type = wide ? Scalar.I64 : Scalar.I32;
+            int last = op.StorageType switch
+            {
+                Scalar.I8 or Scalar.U8 => 0, Scalar.I16 or Scalar.U16 => 1,
+                Scalar.I32 or Scalar.U32 or Scalar.F32 => 3, _ => 7
+            };
+            void Get()
+            {
+                Add(0x20);
+                Number(address);
+            }
+            Get();
+            Add(wide ? (byte)0x50 : (byte)0x45);
+            ThrowIf(method, op.Offset, sites, "System.NullReferenceException",
+                "Object reference not set to an instance of an object.");
+            // Compare page indices so a full address space never overflows a byte count.
+            if (last != 0)
+            {
+                Get();
+                Constant(type, -1 - last);
+                Add(wide ? (byte)0x56 : (byte)0x4b); // address > unsignedMax - last
+            }
+            Get();
+            if (last != 0)
+            {
+                Constant(type, last);
+                Add(wide ? (byte)0x7c : (byte)0x6a);
+            }
+            Constant(type, 16);
+            Add(wide ? (byte)0x88 : (byte)0x76);
+            AddRange([0x3f, 0]); // memory.size
+            Add(wide ? (byte)0x5a : (byte)0x4f); // ge_u
+            if (last != 0) Add(0x72);
+            ThrowIf(method, op.Offset, sites, "System.AccessViolationException",
+                "Attempted to read or write protected memory.");
+        }
+
+        internal void Indirect(Operation op)
+        {
+            bool store = op.Kind == Op.StoreIndirect;
+            int opcode = op.StorageType switch
+            {
+                Scalar.I8 => store ? 0x3a : 0x2c, Scalar.U8 => store ? 0x3a : 0x2d,
+                Scalar.I16 => store ? 0x3b : 0x2e, Scalar.U16 => store ? 0x3b : 0x2f,
+                Scalar.I32 or Scalar.U32 => store ? 0x36 : 0x28,
+                Scalar.I64 or Scalar.U64 => store ? 0x37 : 0x29,
+                Scalar.F32 => store ? 0x38 : 0x2a, Scalar.F64 => store ? 0x39 : 0x2b,
+                _ => throw new InvalidOperationException()
+            };
+            AddRange([(byte)opcode, 0, 0]); // arbitrary byte alignment, no displacement
+        }
+
         internal void CheckedConversion(Operation op, int source, Scalar input, Definition method, List<FaultSite> sites)
         {
-            bool unsigned = op.ConversionTarget is Scalar.U8 or Scalar.U16 or Scalar.U32 or Scalar.U64;
-            int width = op.ConversionTarget switch
+            bool unsigned = op.StorageType is Scalar.U8 or Scalar.U16 or Scalar.U32 or Scalar.U64;
+            int width = op.StorageType switch
             {
                 Scalar.I8 or Scalar.U8 => 8, Scalar.I16 or Scalar.U16 => 16,
                 Scalar.I32 or Scalar.U32 => 32, _ => 64

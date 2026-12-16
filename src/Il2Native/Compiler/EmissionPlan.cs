@@ -10,7 +10,7 @@ internal sealed record BodyJob(Template Body, ImmutableArray<bool> Live, DemandR
     internal int Source(int value) => Replacements.IsEmpty ? value : Replacements[value];
 }
 internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArray<BodyJob> Jobs,
-    ImmutableArray<StaticSlot> Statics)
+    ImmutableArray<StaticSlot> Statics, AddressWidth Width)
 {
     internal static EmissionPlan Create(Solution solution)
     {
@@ -44,7 +44,7 @@ internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArr
         }
         return new(program.Exports, [.. jobs.OfType<BodyJob>()],
             [.. program.Statics.Where(field => fields.Contains(field.Id))
-                .Select(field => new StaticSlot(field, solution.InitialValues.GetValueOrDefault(field.Id)))]);
+                .Select(field => new StaticSlot(field, solution.InitialValues.GetValueOrDefault(field.Id)))], program.Width);
     }
 
     // Only nonvolatile, non-addressable scalar storage is currently admitted.

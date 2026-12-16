@@ -3,6 +3,40 @@ using Samples;
 
 public static class Multi
 {
+    [UnmanagedCallersOnly(EntryPoint = "peek")]
+    public static unsafe long Peek(void* p, int mode) => mode switch
+    {
+        0 => *(sbyte*)p, 1 => *(byte*)p, 2 => *(short*)p, 3 => *(ushort*)p,
+        4 => *(int*)p, 5 => *(uint*)p, 6 => *(long*)p, _ => *(nint*)p
+    };
+
+    [UnmanagedCallersOnly(EntryPoint = "poke")]
+    public static unsafe void Poke(void* p, long value, int mode)
+    {
+        switch (mode)
+        {
+            case 0: *(byte*)p = (byte)value; break;
+            case 1: *(short*)p = (short)value; break;
+            case 2: *(int*)p = (int)value; break;
+            case 3: *(long*)p = value; break;
+            default: *(nint*)p = (nint)value; break;
+        }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "swap")]
+    public static unsafe double Swap(void* p, double value, int single)
+    {
+        if (single == 0)
+        {
+            double previous = *(double*)p;
+            *(double*)p = value;
+            return previous;
+        }
+        float old = *(float*)p;
+        *(float*)p = (float)value;
+        return old;
+    }
+
     private static nuint address;
 
     [UnmanagedCallersOnly(EntryPoint = "address")]
