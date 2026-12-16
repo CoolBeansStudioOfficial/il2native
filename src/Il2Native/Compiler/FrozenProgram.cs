@@ -36,6 +36,8 @@ internal sealed class FrozenProgram
         foreach (var export in exports)
             if (!program.MethodIds.ContainsKey(export.Method))
                 throw new InvalidOperationException($"Export '{export.Name}' has no body for {export.Method}");
+            else if (program.Bodies[program.MethodIds[export.Method]].IsInitializer)
+                throw new InvalidOperationException("Type initializer cannot be an export");
         foreach (var body in program.Bodies) program.Verify(body);
         return program;
     }
@@ -46,6 +48,8 @@ internal sealed class FrozenProgram
         InvalidOperationException Invalid(string reason) =>
             new($"Freeze failed for {body.Id} at IL_{offset:X4}: {reason}");
         if (body.Blocks.IsEmpty) throw Invalid("Missing entry block");
+        if (body.IsInitializer && (body.Signature.Result != Scalar.Void || !body.Signature.Parameters.IsEmpty))
+            throw Invalid("Invalid type initializer signature");
         int next = 0;
         foreach (var block in body.Blocks)
         {
@@ -84,6 +88,11 @@ internal sealed class FrozenProgram
                 if (op.Kind == Op.Constant) continue;
                 if (op.Kind is Op.LoadStatic or Op.StoreStatic)
                 {
+                    if (op.Field.Initializer is { } initializer &&
+                        (!MethodIds.TryGetValue(initializer, out int index) || !Bodies[index].IsInitializer))
+                        throw Invalid("Missing static field initializer");
+                    if (op.Kind == Op.StoreStatic && op.Field.ReadOnly && op.Field.Initializer != body.Id)
+                        throw Invalid("Readonly store outside declaring initializer");
                     if (op.Kind == Op.StoreStatic && op.Type != Scalar.Void) throw Invalid("Static store returns a value");
                     var actual = op.Kind == Op.LoadStatic ? op.Type : Read(op.Left, i);
                     if (actual != op.Field.Type.StackType()) throw Invalid("Static field type mismatch");

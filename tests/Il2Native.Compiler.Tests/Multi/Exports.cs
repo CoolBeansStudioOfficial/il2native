@@ -12,6 +12,7 @@ public static class Multi
         if (stage == 1) return Arithmetic.Strict.Touch();
         if (stage == 2) return Arithmetic.Strict.Value;
         if (stage == 3) return Arithmetic.Lazy.Value;
+        if (stage == 5) return Arithmetic.Constants.Seed + Arithmetic.Constants.Bias + Arithmetic.Constants.Counter++;
         return Arithmetic.Lazy.NoFieldAccess();
     }
 

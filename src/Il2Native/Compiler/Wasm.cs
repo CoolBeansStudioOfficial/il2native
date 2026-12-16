@@ -39,13 +39,14 @@ internal static class Wasm
         var storage = new Bytes();
         int initializerCount = plan.Jobs.Count(job => job.Body.IsInitializer);
         storage.Number(plan.Statics.Length + initializerCount);
-        foreach (var field in plan.Statics)
+        foreach (var (field, initialValue) in plan.Statics)
         {
             globals.Add(field.Id, globals.Count);
             storage.Add(Encoding(field.Type));
-            storage.Add(1); // mutable, zero-initialized per instance
+            storage.Add(1);
             storage.Add(field.Type.StackType() == Scalar.I64 ? (byte)0x42 : (byte)0x41);
-            storage.AddRange([0, 0x0b]);
+            storage.Number(initialValue, signed: true);
+            storage.Add(0x0b);
         }
         for (int i = 0; i < initializerCount; i++)
             storage.AddRange([0x7f, 1, 0x41, 0, 0x0b]);

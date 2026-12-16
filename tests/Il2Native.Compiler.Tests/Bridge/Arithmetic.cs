@@ -4,6 +4,13 @@ public static class Arithmetic
 {
     public static int Runs;
 
+    public static class Constants
+    {
+        public static readonly long Seed = long.MinValue + 123;
+        public static readonly short Bias = -321;
+        public static int Counter = 41;
+    }
+
     public static class Lazy
     {
         public static readonly int Value = Record();

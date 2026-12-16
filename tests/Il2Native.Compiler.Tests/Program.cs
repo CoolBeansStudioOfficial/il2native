@@ -100,6 +100,19 @@ static byte[] CompileMulti(bool reverse)
     return module;
 }
 var multiBytes = CompileMulti(false);
+using (var root = File.OpenRead(typeof(Multi).Assembly.Location))
+using (var bridge = File.OpenRead(typeof(Samples.Arithmetic).Assembly.Location))
+using (var leaf = File.OpenRead(typeof(Fixture).Assembly.Location))
+using (var modules = new AssemblySet(root, [bridge, leaf]))
+{
+    var program = Import.Read(modules);
+    var solution = Solution.Solve(program);
+    var plan = EmissionPlan.Create(solution);
+    if (!solution.InitialValues.Values.Order().SequenceEqual(new long[] { long.MinValue + 123, -321, 41 }))
+        throw new Exception("Unexpected static initial values");
+    if (program.Bodies.Count(b => b.IsInitializer) != 4 || plan.Jobs.Count(j => j.Body.IsInitializer) != 3)
+        throw new Exception("Expected only the constant initializer to be eliminated");
+}
 Parallel.For(0, 8, i =>
 {
     if (!CompileMulti(i % 2 == 0).SequenceEqual(multiBytes))
@@ -132,7 +145,7 @@ var wide = from x in new[] { long.MinValue, -4294967297L, -1, 0, 1, 4294967297L,
            select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() };
 var steps = new[] { 0, 1, -1, 32768, 65535, int.MinValue, int.MaxValue, 17, 0 }
     .Select(delta => new { delta, expected = Multi.Step(delta).ToString() }).ToArray();
-var initialization = new[] { 0, 1, 2, 1, 2, 0, 3, 3, 0 }
+var initialization = new[] { 0, 5, 1, 2, 1, 2, 0, 3, 3, 0, 5 }
     .Select(stage => new { stage, expected = Multi.Init(stage).ToString() }).ToArray();
 var node = new ProcessStartInfo("node") { RedirectStandardInput = true, RedirectStandardOutput = true };
 node.ArgumentList.Add("-e");
@@ -149,6 +162,7 @@ node.ArgumentList.Add("""
         assert.equal(multi.init(stage), BigInt(expected), 'initialization step ' + stage);
     // The chosen beforefieldinit policy waits for the field, even if a method runs earlier.
     assert.equal(other.init(4), 13n);
+    assert.equal(other.init(5), BigInt.asIntN(64, -(1n << 63n) + 123n - 321n + 41n));
     assert.equal(other.init(0), 0n);
     assert.equal(other.init(3), 7n);
     assert.equal(other.init(2), 203n);

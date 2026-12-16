@@ -11,11 +11,15 @@ internal sealed class Solution
 
     internal ImmutableArray<ImmutableArray<FieldId>> StaticWrites { get; }
 
-    private Solution(FrozenProgram program, bool[] discardable, ImmutableArray<FieldId>[] writes)
+    internal ImmutableDictionary<FieldId, long> InitialValues { get; }
+
+    private Solution(FrozenProgram program, bool[] discardable, ImmutableArray<FieldId>[] writes,
+        Dictionary<FieldId, long> initialValues)
     {
         Program = program;
         CanDiscardCall = [.. discardable];
         StaticWrites = [.. writes];
+        InitialValues = initialValues.ToImmutableDictionary();
     }
 
     internal static Solution Solve(FrozenProgram program)
@@ -24,12 +28,20 @@ internal sealed class Solution
         var proven = new bool[count];
         var writes = new ImmutableArray<FieldId>[count];
         var active = new bool[count];
+        var initialValues = new Dictionary<FieldId, long>();
         foreach (var component in CallComponents.BottomUp(program))
         {
             // Static field identities need no argument substitution. On these direct
             // edges the least write set is the union over the whole component.
             var fields = new HashSet<FieldId>();
-            bool safe = component.Length == 1 && Acyclic(program.Bodies[component[0]]);
+            int first = component[0];
+            if (component.Length == 1 && Preinitialize(program.Bodies[first], initialValues))
+            {
+                proven[first] = true;
+                writes[first] = [];
+                continue;
+            }
+            bool safe = component.Length == 1 && Acyclic(program.Bodies[first]);
             foreach (int id in component) active[id] = true;
             foreach (int id in component)
             foreach (var op in program.Bodies[id].Operations)
@@ -58,7 +70,36 @@ internal sealed class Solution
                 active[id] = false;
             }
         }
-        return new(program, proven, writes);
+        return new(program, proven, writes, initialValues);
+    }
+
+    // Commit only after proving the entire body has no calls, reads, exceptional
+    // operations or writes outside its own type. No intermediate store is observable.
+    private static bool Preinitialize(Template body, Dictionary<FieldId, long> initialValues)
+    {
+        if (!body.IsInitializer || body.Blocks.Length != 1 || body.Blocks[0].Taken >= 0) return false;
+        var constants = new long[body.Operations.Length];
+        for (int i = 0; i < constants.Length; i++)
+        {
+            var op = body.Operations[i];
+            switch (op.Kind)
+            {
+                case Op.Parameter: break; // zero-initialized locals, no arguments
+                case Op.Constant: constants[i] = op.Constant; break;
+                case Op.Wrap:
+                case Op.Extend: constants[i] = unchecked((int)constants[op.Left]); break;
+                case Op.ExtendUnsigned: constants[i] = unchecked((uint)constants[op.Left]); break;
+                case Op.SignedByte: constants[i] = unchecked((sbyte)constants[op.Left]); break;
+                case Op.UnsignedByte: constants[i] = unchecked((byte)constants[op.Left]); break;
+                case Op.SignedShort: constants[i] = unchecked((short)constants[op.Left]); break;
+                case Op.UnsignedShort: constants[i] = unchecked((ushort)constants[op.Left]); break;
+                case Op.StoreStatic when op.Field.Initializer == body.Id: break;
+                default: return false;
+            }
+        }
+        foreach (var op in body.Operations)
+            if (op.Kind == Op.StoreStatic) initialValues[op.Field.Id] = constants[op.Left];
+        return true;
     }
 
     // Ordinary scalar reads in the absence of initializers have no observable side effects.

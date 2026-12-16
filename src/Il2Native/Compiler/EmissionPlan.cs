@@ -3,13 +3,14 @@ using System.Collections.Immutable;
 namespace Il2Native.Compiler;
 
 internal readonly record struct DemandReason(string? Export, Definition Caller, int CallOffset);
+internal readonly record struct StaticSlot(StaticField Field, long InitialValue);
 internal sealed record BodyJob(Template Body, ImmutableArray<bool> Live, DemandReason Reason,
     ImmutableArray<int> Replacements)
 {
     internal int Source(int value) => Replacements.IsEmpty ? value : Replacements[value];
 }
 internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArray<BodyJob> Jobs,
-    ImmutableArray<StaticField> Statics)
+    ImmutableArray<StaticSlot> Statics)
 {
     internal static EmissionPlan Create(Solution solution)
     {
@@ -42,7 +43,8 @@ internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArr
             }
         }
         return new(program.Exports, [.. jobs.OfType<BodyJob>()],
-            [.. program.Statics.Where(field => fields.Contains(field.Id))]);
+            [.. program.Statics.Where(field => fields.Contains(field.Id))
+                .Select(field => new StaticSlot(field, solution.InitialValues.GetValueOrDefault(field.Id)))]);
     }
 
     // Only nonvolatile, non-addressable scalar storage is currently admitted.
