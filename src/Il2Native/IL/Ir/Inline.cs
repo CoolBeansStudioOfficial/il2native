@@ -437,7 +437,8 @@ public static class Inline
             PreinitedType = preinited; Il2Native.IL.Reach.RoundFacts.Current = view; t_levelOrder = levelOrder; t_levelTop = m;
             Memory.JobLayer.Enter();
             int seq = HashSeq.Seed(unchecked(Il2Native.IL.Reach.ProgramFacts.SpecialisedSeed(m) * 31 + 977));
-            try { ProtoOf(sol, m, callee); return true; }
+            var pm = S4Probe.Start();
+            try { ProtoOf(sol, m, callee); S4Probe.EndProto(pm); return true; }
             catch (OutOfLevel) { return false; }
             finally
             {
@@ -500,7 +501,8 @@ public static class Inline
             if (!Shaped(held) || Size(held) > limit) return null;
             body = Clone(held);
             // (only its ownership facts are read, by the callers it is spliced into: PlanContext.OwnOnly)
-            plan = Memory.Plan.Build(new PlanContext(m, body, sol, Variant.Entry) { OwnOnly = true });
+            S4Probe.Kind = 5;
+            try { plan = Memory.Plan.Build(new PlanContext(m, body, sol, Variant.Entry) { OwnOnly = true }); } finally { S4Probe.Kind = 0; }
         }
         else
         {

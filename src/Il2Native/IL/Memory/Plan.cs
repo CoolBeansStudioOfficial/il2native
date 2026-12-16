@@ -61,10 +61,11 @@ public static class Plan
     /// Signatures.ChooseVariant, Stores, Loads, Counts, Accesses, Allocs, Categories).</summary>
     public static MethodPlan Build(PlanContext ctx)
     {
+        var pm = S4Probe.Start();
         Strip(ctx.Body);
         long t0 = s_slow > 0 ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var plan = new Planner(ctx).Run();
-        if (ctx.OwnOnly) { ctx.Body.Edited(); System.Threading.Interlocked.Increment(ref Plans); return plan; }
+        if (ctx.OwnOnly) { ctx.Body.Edited(); System.Threading.Interlocked.Increment(ref Plans); S4Probe.EndBuild(pm); return plan; }
         // (the counts of values that can only be immortal instances: Memory/ImmortalInstances.cs)
         ImmortalInstances.ElideCounts(ctx, plan);
         // (a planned body is changed: its count nodes, its moves. Body.Version, unconditionally)
@@ -74,6 +75,7 @@ public static class Plan
         System.Threading.Interlocked.Increment(ref Plans);
         Built?.Invoke(ctx, plan);
         if (s_dump != null && ctx.Method.ToString()!.Contains(s_dump)) Console.Error.WriteLine("plan of " + ctx.Method + " (" + ctx.Entry + "):" + Environment.NewLine + ctx.Body.Dump());
+        S4Probe.EndBuild(pm);
         return plan;
     }
 

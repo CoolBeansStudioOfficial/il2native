@@ -175,7 +175,9 @@ public sealed partial class IlCompiler : IReachHost
                 {
                     bool before = CleanBeforePlan(ctx, Inline.InlinedInto(state));
                     if (site0 != null) Inline.CanonClock.Start();
+                    S4Probe.Kind = site0 != null ? 1 : 0;
                     plan = Plan.Build(ctx);
+                    S4Probe.Kind = 0;
                     if (site0 != null) Inline.CanonClock.Stop();
                     plan.Entry = entry;
                     if (state != null) Inline.Adopt(plan, state);
@@ -235,9 +237,9 @@ public sealed partial class IlCompiler : IReachHost
         {
             int promoted = Il2Native.IL.Ir.SlotPromotion.Run(ctx.Body);
             ctx.Body.Edited();
-            if (promoted > 0) Canon.Replan(ctx, plan);
+            if (promoted > 0) { S4Probe.Kind = 3; Canon.Replan(ctx, plan); S4Probe.Kind = 0; }
         }
-        if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
+        if (RedundantLoads.Run(ctx, plan) > 0) { S4Probe.Kind = 4; Canon.Replan(ctx, plan); S4Probe.Kind = 0; }
         ctx.Body.Edited();
     }
 

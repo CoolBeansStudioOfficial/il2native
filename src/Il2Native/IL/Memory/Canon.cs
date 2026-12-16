@@ -30,7 +30,9 @@ public static class Canon
     {
         int before = s_trace ? CountOps(plan) : 0;
         Inline.CanonClock.Start();
+        S4Probe.Kind = 2;
         var fresh = Plan.Build(ctx);
+        S4Probe.Kind = 0;
         CopyInto(fresh, plan);
         Inline.CanonClock.Stop();
         if (s_trace) Console.Error.WriteLine($"canon: {ctx.Method} counts {before} -> {CountOps(plan)}");
