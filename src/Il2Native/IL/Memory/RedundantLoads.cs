@@ -36,7 +36,17 @@ public static class RedundantLoads
 
     readonly record struct LKey(Opc Op, object X, FNode? Base);
 
-    public static int Run(PlanContext ctx, MethodPlan plan)
+    public static int Run(PlanContext ctx, MethodPlan plan) => Run(ctx, Inline.InlinedInto(plan), null, null);
+
+    /// <summary>Run on the body before its plan is made, with the plan's keeper takes read as they would be (Plan.TakeSites: right after
+    /// each such call, a direct call of <paramref name="take"/>, whose static constructor and effects kill as that node's would; the plan's
+    /// other nodes kill nothing here: its counts, its reloads and address loads (inserted loads, never merged), its holds (before a
+    /// return, the block's last node)). So it takes out the loads Run on the planned body takes out, and the plan made once after it is the
+    /// plan made again over the body Run left (Phases.PlanMethod). <paramref name="inlineState"/>: the inline step's state
+    /// (Inline.StepBeforePlan), or the plan whose step it was.</summary>
+    public static int BeforePlan(PlanContext ctx, IReadOnlyList<MethodDesc> inlined, HashSet<FNode> takeSites, MethodDesc? take) => Run(ctx, inlined, takeSites, take);
+
+    static int Run(PlanContext ctx, IReadOnlyList<MethodDesc> inlined, HashSet<FNode>? takeSites, MethodDesc? take)
     {
         if (ctx.Threaded || ctx.Summary is not { } summary) return 0;
         var body = ctx.Body;
@@ -59,7 +69,10 @@ public static class RedundantLoads
         var pb = ProgramBorrows.Of(sol);
         var intrinsics = new HashSet<MethodDesc>(summary.Intrinsics);
         // (the intrinsics of the methods inlined into the body too: their summaries are not this method's)
-        foreach (var c in Inline.InlinedInto(plan)) if (sol.Summary(c) is { } cs) intrinsics.UnionWith(cs.Intrinsics);
+        foreach (var c in inlined) if (sol.Summary(c) is { } cs) intrinsics.UnionWith(cs.Intrinsics);
+        // (the keeper takes to come: what their nodes' CctorEffects and CallEffects would be, asked once)
+        (KeySet Cctor, KeySet Call)? takeEffects = takeSites is { Count: > 0 } && take != null ? pb.DirectCallEffects(take) : null;
+        bool takeIntrinsic = take != null && (intrinsics.Contains(take) || IntrinsicSignatures.Known(take));
         var order = ReversePostOrder(body);
         var rank = new Dictionary<FBlock, int>();
         for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
@@ -138,6 +151,12 @@ public static class RedundantLoads
                         // (a write through an address, a block operation: any key)
                         if (n.Op != Opc.VarSt) KillAll();
                         break;
+                }
+                // (the plan's takes after the call, each a direct call of the take: its static constructor, then the call)
+                if (takeEffects is { } te && takeSites!.Contains(n))
+                {
+                    KillSet(te.Cctor);
+                    if (takeIntrinsic) KillAll(); else KillSet(te.Call);
                 }
             }
             outs[b] = avail;

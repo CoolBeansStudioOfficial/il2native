@@ -1020,7 +1020,10 @@ sealed class Analyzer
                 return (new KeySet(_ctx.Solution.Pool.Of(tk.Select(k => _pb.Id(k)).Distinct().ToList()), false), true);
             return (ProgramSolution.IntrinsicEffects(_ctx.Solution, _ctx.Method, m), true);
         }
-        bool full = Ownership.ExceptionSuccs(n.Block).Any(h => _info!.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members));
+        bool full = false;
+        // (the handler entries from the flow the liveness walked, when the block is in it: the same list, made once per region)
+        var hs = _info!.Flow is { } fl && (uint)n.Block.Ix < (uint)fl.Pos.Length && fl.Pos[n.Block.Ix] >= 0 ? fl.ExceptionSuccs(n.Block) : [.. Ownership.ExceptionSuccs(n.Block)];
+        foreach (var h in hs) if (_info.LiveIn.TryGetValue(h, out var li) && li.Overlaps(members)) { full = true; break; }
         return (_pb.CallEffects(n, full, _ctx.Method), false);
     }
 
@@ -1436,6 +1439,17 @@ sealed class ProgramBorrows
 
     /// <summary>What a node of the method may start itself (Summary's Initializes rules): a static of another type, a
     /// static method, constructor or value type method of a type that is not beforefieldinit, a constructor.</summary>
+    /// <summary>CctorEffects and CallEffects (full) of a direct call of <paramref name="m"/> not in the body yet: a keeper's take the plan
+    /// will put in right after a call (RedundantLoads before the plan). The same answers as of the node: a direct call's targets are
+    /// the method itself, its static constructor the one CctorEffects' direct-call case names.</summary>
+    internal (KeySet Cctor, KeySet Call) DirectCallEffects(MethodDesc m)
+    {
+        var cc = KeySet.Empty;
+        if (!m.IsStaticConstructor && (m.Signature.IsStatic || m.IsConstructor || m.OwningType.IsValueType) && m.OwningType is MetadataType { IsBeforeFieldInit: false } it
+            && it.GetStaticConstructor() is { } cctor) cc = Of(cctor);
+        return (cc, Of(m));
+    }
+
     public KeySet CctorEffects(MethodDesc method, FNode n)
     {
         TypeDesc? t = null;

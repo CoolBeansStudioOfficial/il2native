@@ -129,6 +129,9 @@ public static class Inline
     sealed class State
     {
         public bool Done;
+        /// <summary>The step before the plan found sites and did not take them (a candidate past the growth cap of the unplanned body, or the
+        /// limit or skip switch): the step on the planned body may still take some (StepBeforePlan's refused).</summary>
+        public bool Refused;
         /// <summary>Every method inlined into the caller (nested ones too), in first-inlined order.</summary>
         public readonly List<MethodDesc> Inlined = [];
         public readonly HashSet<MethodDesc> InlinedSet = [];
@@ -138,7 +141,10 @@ public static class Inline
     /// <summary>The methods inlined into this plan's body (each once, in the order first inlined). Their facts are
     /// the caller's now: lowering records each one's summary (ProgramFacts.Merge) as its own lowering would have, so
     /// the next round's facts still see their stores, calls and constants.</summary>
-    public static IReadOnlyList<MethodDesc> InlinedInto(MethodPlan plan) => plan.InlineState is State st ? st.Inlined : [];
+    public static IReadOnlyList<MethodDesc> InlinedInto(MethodPlan plan) => InlinedInto(plan.InlineState);
+
+    /// <summary>InlinedInto of StepBeforePlan's state, before the plan that adopts it is made (null: nothing inlined).</summary>
+    public static IReadOnlyList<MethodDesc> InlinedInto(object? state) => state is State st ? st.Inlined : [];
 
     /// <summary>A callee as it is spliced: its body with the plan stripped (copied per site), and what decides a site.</summary>
     sealed class Proto
@@ -181,10 +187,14 @@ public static class Inline
     /// body: there are sites, and every candidate fits the growth cap of the body as it is (a plan adds nodes, so the planned body's cap is
     /// no smaller: its count and keeper nodes, its reloads). Then the caller plans the spliced body once (Phases.PlanMethod), where it
     /// planned the body, threw that plan away at the splice and planned the spliced body again; the plan it makes takes the returned
-    /// state (<see cref="Adopt"/>), and Step on it returns null. Null when not taken: nothing is changed.</summary>
-    public static InlineSite? StepBeforePlan(PlanContext ctx, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, out object? state)
+    /// state (<see cref="Adopt"/>), and Step on it returns null. Null when not taken: nothing is changed.
+    /// <paramref name="refused"/>: null was returned with sites there (a candidate past the cap of the unplanned body, or the limit or skip
+    /// switch), so the step on the planned body may still take some. False when the step was taken, and when the body has no site at all:
+    /// then Step on the planned body takes none either, by the reading this step's equivalence already rests on (the planned body's
+    /// candidates are the unplanned body's: a plan adds count nodes, reloads and the runtime's keeper calls, none of them a site).</summary>
+    public static InlineSite? StepBeforePlan(PlanContext ctx, Func<MethodDesc, Variant, (FBody Body, MethodPlan Plan)?> callee, out object? state, out bool refused)
     {
-        state = null;
+        state = null; refused = false;
         if (ctx.Summary is not { } own) return null;
         StepClock.Start();
         try
@@ -192,6 +202,7 @@ public static class Inline
             var st = new State();
             var site = StepCore(ctx, st, callee, own, whole: true);
             if (site != null) state = st;
+            refused = st.Refused;
             return site;
         }
         finally { StepClock.Stop(); }
@@ -222,7 +233,7 @@ public static class Inline
             foreach (var n in blk.Code)
             {
                 if (Candidate(ctx.Solution, own, ctx.Method, n, callee) is not { } c) continue;
-                if (whole && (growth + c.P.Size > cap || s_limit != int.MaxValue || s_skip != null)) return null;
+                if (whole && (growth + c.P.Size > cap || s_limit != int.MaxValue || s_skip != null)) { st.Refused = true; return null; }
                 if (growth + c.P.Size > cap) continue;
                 if (SitesInlined + sites.Count >= s_limit) continue;
                 if (s_skip != null && Skipped(ctx.Method, c.Target)) continue;
