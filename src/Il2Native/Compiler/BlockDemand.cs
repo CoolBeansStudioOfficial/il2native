@@ -6,7 +6,7 @@ namespace Il2Native.Compiler;
 // Seed from actual reads, then follow incoming edges back to a fixed point.
 internal static class BlockDemand
 {
-    internal static ImmutableArray<bool> Compute(Template body, Solution solution)
+    internal static ImmutableArray<bool> Compute(Template body, Solution solution, ImmutableArray<int> replacements)
     {
         var used = new bool[body.Operations.Length];
         var incoming = new List<int>?[body.Blocks.Length];
@@ -14,6 +14,7 @@ internal static class BlockDemand
 
         void Read(int b, int value)
         {
+            if (!replacements.IsEmpty) value = replacements[value];
             if (used[value]) return;
             used[value] = true;
             pending.Enqueue((b, value));

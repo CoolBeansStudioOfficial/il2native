@@ -112,7 +112,7 @@ internal static class Wasm
             for (int b = 0; b < body.Blocks.Length; b++)
             {
                 var block = body.Blocks[b];
-                int Local(int value) => local[value];
+                int Local(int value) => local[job.Source(value)];
                 void Load(int value)
                 {
                     bytes.Add(0x20);

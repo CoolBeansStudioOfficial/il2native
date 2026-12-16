@@ -3,7 +3,11 @@ using System.Collections.Immutable;
 namespace Il2Native.Compiler;
 
 internal readonly record struct DemandReason(string? Export, Definition Caller, int CallOffset);
-internal sealed record BodyJob(Template Body, ImmutableArray<bool> Live, DemandReason Reason);
+internal sealed record BodyJob(Template Body, ImmutableArray<bool> Live, DemandReason Reason,
+    ImmutableArray<int> Replacements)
+{
+    internal int Source(int value) => Replacements.IsEmpty ? value : Replacements[value];
+}
 internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArray<BodyJob> Jobs,
     ImmutableArray<StaticField> Statics)
 {
@@ -25,8 +29,9 @@ internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArr
         while (queue.TryDequeue(out var item))
         {
             var body = program.Bodies[item.Id];
-            var live = BlockDemand.Compute(body, solution);
-            jobs[item.Id] = new(body, live, item.Reason);
+            var replacements = ForwardStaticLoads(body, solution);
+            var live = BlockDemand.Compute(body, solution, replacements);
+            jobs[item.Id] = new(body, live, item.Reason, replacements);
             for (int i = 0; i < body.Operations.Length; i++)
             {
                 var op = body.Operations[i];
@@ -38,5 +43,38 @@ internal sealed record EmissionPlan(ImmutableArray<Export> Exports, ImmutableArr
         }
         return new(program.Exports, [.. jobs.OfType<BodyJob>()],
             [.. program.Statics.Where(field => fields.Contains(field.Id))]);
+    }
+
+    // Only nonvolatile, non-addressable scalar storage is currently admitted.
+    // Stop at CFG joins and invalidate every field an intervening call may write.
+    private static ImmutableArray<int> ForwardStaticLoads(Template body, Solution solution)
+    {
+        if (solution.Program.Statics.IsEmpty) return [];
+        int[]? redirects = null;
+        var current = new Dictionary<FieldId, int>();
+        foreach (var block in body.Blocks)
+        {
+            current.Clear();
+            for (int i = block.First + block.Parameters; i < block.End; i++)
+            {
+                var op = body.Operations[i];
+                switch (op.Kind)
+                {
+                    case Op.StoreStatic:
+                        current[op.Field.Id] = redirects?[op.Left] ?? op.Left;
+                        break;
+                    case Op.LoadStatic:
+                        if (current.TryAdd(op.Field.Id, i)) break;
+                        redirects ??= Enumerable.Range(0, body.Operations.Length).ToArray();
+                        redirects[i] = current[op.Field.Id];
+                        break;
+                    case Op.Call when current.Count != 0:
+                        int target = solution.Program.MethodIds[op.Callee];
+                        foreach (var field in solution.StaticWrites[target]) current.Remove(field);
+                        break;
+                }
+            }
+        }
+        return redirects == null ? [] : [.. redirects];
     }
 }

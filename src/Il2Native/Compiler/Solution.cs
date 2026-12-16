@@ -9,52 +9,59 @@ internal sealed class Solution
     internal FrozenProgram Program { get; }
     internal ImmutableArray<bool> CanDiscardCall { get; }
 
-    private Solution(FrozenProgram program, bool[] discardable)
+    internal ImmutableArray<ImmutableArray<FieldId>> StaticWrites { get; }
+
+    private Solution(FrozenProgram program, bool[] discardable, ImmutableArray<FieldId>[] writes)
     {
         Program = program;
         CanDiscardCall = [.. discardable];
+        StaticWrites = [.. writes];
     }
 
     internal static Solution Solve(FrozenProgram program)
     {
         int count = program.Bodies.Length;
-        var callers = new List<int>?[count];
-        var outstanding = new int[count];
         var proven = new bool[count];
-        var ready = new Queue<int>();
-        for (int i = 0; i < count; i++)
+        var writes = new ImmutableArray<FieldId>[count];
+        var active = new bool[count];
+        foreach (var component in CallComponents.BottomUp(program))
         {
-            var body = program.Bodies[i];
-            if (!Acyclic(body)) continue;
-            bool safe = true;
-            foreach (var op in body.Operations)
+            // Static field identities need no argument substitution. On these direct
+            // edges the least write set is the union over the whole component.
+            var fields = new HashSet<FieldId>();
+            bool safe = component.Length == 1 && Acyclic(program.Bodies[component[0]]);
+            foreach (int id in component) active[id] = true;
+            foreach (int id in component)
+            foreach (var op in program.Bodies[id].Operations)
             {
                 if (op.Kind == Op.Call)
                 {
                     int callee = program.MethodIds[op.Callee];
-                    (callers[callee] ??= []).Add(i);
-                    outstanding[i]++;
+                    if (active[callee]) { safe = false; continue; }
+                    if (writes[callee].IsDefault) throw new InvalidOperationException("Unsolved callee");
+                    fields.UnionWith(writes[callee]);
+                    safe &= proven[callee];
                 }
-                else if (!Pure(op.Kind)) safe = false;
+                else if (op.Kind == Op.StoreStatic)
+                {
+                    fields.Add(op.Field.Id);
+                    safe = false;
+                }
+                else if (!Pure(op.Kind))
+                    throw new InvalidOperationException($"Missing effect rule for {op.Kind}");
             }
-            if (!safe) outstanding[i]++;
-            if (outstanding[i] == 0) ready.Enqueue(i);
+            var summary = fields.OrderBy(f => f.Module).ThenBy(f => f.Row).ToImmutableArray();
+            foreach (int id in component)
+            {
+                writes[id] = summary;
+                proven[id] = safe;
+                active[id] = false;
+            }
         }
-
-        // Only completed proofs discharge an obligation. A recursive component cannot
-        // justify itself, and its callers retain their outstanding edges.
-        while (ready.TryDequeue(out int callee))
-        {
-            proven[callee] = true;
-            if (callers[callee] is not { } uses) continue;
-            foreach (int caller in uses)
-                if (--outstanding[caller] == 0) ready.Enqueue(caller);
-        }
-        return new(program, proven);
+        return new(program, proven, writes);
     }
 
-    // Ordinary static reads cannot trigger initialization in this subset. They can be
-    // discarded when unused, but never treated as invariant across calls or writes.
+    // Ordinary scalar reads in the absence of initializers have no observable side effects.
     internal static bool Pure(Op op) => op is Op.LoadStatic or Op.Parameter or Op.Constant or Op.Wrap or Op.Extend
         or Op.ExtendUnsigned or Op.Add or Op.Subtract or Op.Multiply or Op.And or Op.Or or Op.Xor
         or Op.ShiftLeft or Op.ShiftRight or Op.ShiftRightUnsigned or Op.Negate or Op.Complement

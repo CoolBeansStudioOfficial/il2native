@@ -14,9 +14,12 @@ public static class Multi
     {
         long before = Arithmetic.Nested.Total;
         Forward(delta);
-        long result = before ^ Arithmetic.Nested.Total ^ last;
+        long first = Arithmetic.Nested.Total;
+        int saved = last;
+        Arithmetic.Nested.Recur(delta & 3);
+        long result = before ^ first ^ (Arithmetic.Nested.Total * 7) ^ (saved + last);
         last = (short)delta;
-        return result;
+        return result + last;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "reset")]
