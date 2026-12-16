@@ -218,7 +218,10 @@ sealed partial class FunctionLowering
     LowFunction MakeFilterFn(FRegion f)
     {
         var fn = C.JobFunction($"filter {f.Start:x} in {_body.Method}", new LowSig([VK.I32, VK.I32], [VK.I32]));
-        new FunctionLowering(C, _body, _own, _tested, fn).RunFilter(f);
+        var fl = new FunctionLowering(C, _body, _own, _tested, fn);
+        fl.RunFilter(f);
+        // (its body out of the thread's arena: FBody.Settle)
+        fl.E.Body.Settle();
         return fn;
     }
 

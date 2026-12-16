@@ -146,11 +146,19 @@ public sealed class FBody : IIrVars
     /// <summary>A body of the low stage for a function (ME-S2): its own arrays, small at first and grown as it is built (a low body
     /// lives from lowering to the back end, beside every other function's: no thread's arena is held that long).</summary>
     /// <summary>(like: a body the new one is made the size of, a copy's source: its arrays made once, not grown to it.)</summary>
-    public FBody(LowFunction fn, FBody? like = null)
+    /// <summary>(arena: the body is built in an arena of the thread's, as a high body is (a lowering job's function), and moved into arrays of
+    /// its own by <see cref="Settle"/> once the job has built it: its arrays grow in the arena, which keeps the largest it grew to, so a
+    /// body's growth costs nothing past the first jobs and the body keeps only what it holds.)</summary>
+    public FBody(LowFunction fn, FBody? like = null, bool arena = false)
     {
         Function = fn; Stage = Stage.Low; Method = null!;
         HashBase = 0;
-        if (like == null)
+        if (arena)
+        {
+            var a = _arena = FArena.Rent();
+            _nodes = a.Nodes; _blocks = a.Blocks; _regions = a.Regions; _vars = a.Vars; _segs = a.Segs; _pool = a.Pool; _ops = a.Ops; _opHash = a.OpHash;
+        }
+        else if (like == null)
         {
             _nodes = new FNodeRow[16]; _blocks = new FBlockRow[4]; _regions = new FRegionRow[2]; _vars = new FVarRow[4];
             _segs = new FSeg[32]; _pool = new int[128];
@@ -163,7 +171,7 @@ public sealed class FBody : IIrVars
             _regions = new FRegionRow[Math.Max(2, like.RegionCount)]; _vars = new FVarRow[Math.Max(4, like.VarCount)];
             _segs = new FSeg[Math.Max(32, segs)]; _pool = new int[Math.Max(128, 2 * like.LiveListLength + 2 * segs)];
         }
-        _ops = new object?[8]; _opHash = new int[16];
+        if (!arena) { _ops = new object?[8]; _opHash = new int[16]; }
         _opCount = 1;
         _blockList = NewSeg(4); _regionList = NewSeg(2); _argList = NewSeg(fn.Sig.Params.Length);
     }
@@ -597,6 +605,47 @@ public sealed class FBody : IIrVars
         _ops = ops; _opHash = hash;
         _frozen = true;
     }
+
+    /// <summary>A low body built in a thread's arena (the arena constructor) moved into arrays of its own, the arena handed back: each list
+    /// compacted to its length in the pool's order of the lists (a list taken out of use leaves nothing), the rows and lists with a little
+    /// room for what is added after (the function's end, FinishBodies; the passes' edits grow them as before). Nothing else changes: every
+    /// row keeps its index, every list its segment number, the operand table its indices. No effect on a body with no arena.</summary>
+    public void Settle()
+    {
+        if (_arena == null || _frozen) return;
+        int total = 0;
+        for (int s = 0; s < _segCount; s++) total += _segs[s].Count;
+        var pool = new int[total + Math.Max(64, total / 4)];
+        var segs = new FSeg[_segCount + Math.Max(16, _segCount / 16)];
+        int at = 0;
+        for (int s = 0; s < _segCount; s++)
+        {
+            var g = _segs[s];
+            Array.Copy(_pool, g.Start, pool, at, g.Count);
+            segs[s] = new FSeg { Start = at, Count = g.Count, Cap = g.Count };
+            at += g.Count;
+        }
+        var nodes = Room(_nodes, _nodeCount, Math.Max(4, _nodeCount / 4));
+        var blocks = Room(_blocks, _blockCount, 2);
+        var regions = Room(_regions, _regionCount, 1);
+        var vars = Room(_vars, _varCount, 2);
+        var ops = Room(_ops, _opCount, 4);
+        // (the operand table's hash made again at the size Op keeps it: more than twice the operands)
+        var hash = new int[Math.Max(16, (int)BitOperations.RoundUpToPowerOf2((uint)(_opCount * 2 + 2)))];
+        int mask = hash.Length - 1;
+        for (int k = 1; k < _opCount; k++)
+        {
+            int h = RuntimeHelpers.GetHashCode(ops[k]!) & mask;
+            while (hash[h] != 0) h = (h + 1) & mask;
+            hash[h] = k;
+        }
+        GiveBack();
+        _nodes = nodes; _blocks = blocks; _regions = regions; _vars = vars;
+        _segs = segs; _pool = pool; _poolLen = total;
+        _ops = ops; _opHash = hash;
+    }
+
+    static T[] Room<T>(T[] a, int n, int room) { var r = new T[n + room]; Array.Copy(a, r, n); return r; }
 
     /// <summary>The body is no longer needed (a lowering job's copy once lowered, a specialised import once its Node form is made): the arena goes back.</summary>
     public void Release()

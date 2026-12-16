@@ -70,12 +70,14 @@ public sealed class LowBuilder
     FRegion _region;
     bool _finished;
 
-    public LowBuilder(LowFunction fn)
+    /// <summary>(arena: the body is built in an arena of the thread's, and its maker settles it once built (FBody.Settle): a lowering job's
+    /// function.)</summary>
+    public LowBuilder(LowFunction fn, bool arena = false)
     {
         Fn = fn;
         if (fn.Body != null && fn.Body.Stage == Stage.Low && fn.Body.Blocks.Count > 0)
             throw new InvalidOperationException($"{fn.Name}: a body is built once (append to it with the builder that made it)");
-        Body = new FBody(fn);
+        Body = new FBody(fn, arena: arena);
         Body.Root = Body.NewRegion(RegionKind.Root);
         Body.Regions.Add(Body.Root);
         fn.Body = Body;
@@ -139,7 +141,7 @@ public sealed class LowBuilder
     HashSet<FBlock>? _trialNew;
     readonly bool _entryOnly;
 
-    LowBuilder(LowFunction fn, bool entryOnly)
+    LowBuilder(bool entryOnly, LowFunction fn)
     {
         Fn = fn;
         Body = fn.Body ?? throw new InvalidOperationException($"{fn.Name}: no body to put code before");
@@ -153,7 +155,7 @@ public sealed class LowBuilder
     /// check): what <paramref name="code"/> builds, which leaves nothing pushed.</summary>
     public static void Prepend(LowFunction f, Action<LowBuilder> code)
     {
-        var b = new LowBuilder(f, true);
+        var b = new LowBuilder(true, f);
         code(b);
         if (b._stack.Count != 0 || b._frames.Count != 1) throw new InvalidOperationException($"{f.Name}: code put before the function's own left values or constructs");
         var entry = f.Body!.Blocks[0];

@@ -882,8 +882,12 @@ public sealed partial class IlCompiler
             // (lowering reads the planned body and the plan's tables by node; the copy goes back after)
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{flat.Dump()}");
             long tl = PhaseLog.Start();
-            try { new FunctionLowering(this, flat, plan, tested, f).Run(); }
+            var fl = new FunctionLowering(this, flat, plan, tested, f);
+            try { fl.Run(); }
             finally { flat.Release(); }
+            // (the function's body out of the thread's arena, its rows and lists the size they are: FBody.Settle. An exception leaves it in
+            // the arena, which is then never handed back, and the body is made again below)
+            fl.E.Body.Settle();
             PhaseLog.End(PhaseLog.T.LowerCode, tl);
             f.LowerTicks = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
         }

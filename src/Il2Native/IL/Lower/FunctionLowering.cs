@@ -32,7 +32,7 @@ sealed partial class FunctionLowering
     /// <summary>The types a guarded call's arms test (Ir/GuardedDevirt.cs), by the call's id; null: no guarded call.</summary>
     readonly IReadOnlyDictionary<int, TypeDesc[]>? _tested;
     readonly LowFunction _fn;
-    readonly LowBuilder E;
+    internal readonly LowBuilder E;
     readonly Dictionary<FNode, int> _local = new();
     readonly int[] _varLocal;
     readonly Dictionary<FRegion, (int obj, int exn)> _handlerLocals = new();
@@ -43,7 +43,7 @@ sealed partial class FunctionLowering
 
     public FunctionLowering(IlCompiler c, FBody body, MethodPlan own, IReadOnlyDictionary<int, TypeDesc[]>? tested, LowFunction fn)
     {
-        C = c; _body = body; _own = own; _tested = tested; _fn = fn; E = new LowBuilder(fn);
+        C = c; _body = body; _own = own; _tested = tested; _fn = fn; E = new LowBuilder(fn, arena: true); // (settled when lowered: LowerJobCore, MakeFilterFn)
         _inBounds = BoundsFacts.InBounds(body);
         SelfTest(); // (IL2NATIVE_LOWER_SELFTEST: FunctionLowering.SelfTest.cs; nothing by default)
         foreach (var a in body.Args) _local[a] = (int)a.I;
