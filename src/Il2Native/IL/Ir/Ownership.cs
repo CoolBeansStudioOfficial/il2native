@@ -27,6 +27,8 @@ public static class Ownership
         /// into: each of those lives as long as the address is used (a GC's interior pointer: the object must not be
         /// freed under it).</summary>
         public readonly Dictionary<FNode, List<FNode>> Bases = new();
+        /// <summary>The body's flow once its edges are split (BlockFlow): its liveness solves and reach questions walk it.</summary>
+        internal BlockFlow Flow = null!;
     }
 
     /// <summary>The operations whose address result points into one of their operands (the operand's object, or the
@@ -204,7 +206,7 @@ public static class Ownership
     public static Info Analyze(FBody body)
     {
         SplitEdges(body);
-        var info = new Info();
+        var info = new Info { Flow = BlockFlow.Of(body, null) };
         foreach (var b in body.Blocks) { foreach (var n in b.Phis) if (IsRef(n)) info.RefValues.Add(n); foreach (var n in b.Code) if (IsRef(n)) info.RefValues.Add(n); }
         FindBases(body, info);
         Liveness(body, info);
@@ -302,11 +304,9 @@ public static class Ownership
 
     internal static void Liveness(FBody body, Info info)
     {
-        var ends = FinallyEnds(body);
-        var exc = body.Blocks.ToDictionary(b => b, b => ExceptionSuccs(b));   // (a new list each: no copy of it)
         var none = System.Array.Empty<FNode>();
         var one = new Dictionary<FNode, IReadOnlyList<FNode>>();
-        LiveSets.Solve(body, ends, exc, a => IsRef(a) ? (one.TryGetValue(a, out var l) ? l : one[a] = [a]) : info.Bases.TryGetValue(a, out var bs) ? bs : none, null, info.LiveIn, info.LiveOut);
+        LiveSets.Solve(body, info.Flow = BlockFlow.Of(body, info.Flow), a => IsRef(a) ? (one.TryGetValue(a, out var l) ? l : one[a] = [a]) : info.Bases.TryGetValue(a, out var bs) ? bs : none, null, info.LiveIn, info.LiveOut);
     }
 
     static FNode Count(Opc op, FNode v, FBlock b, FBody body) => body.Make(op, VK.Void, b, [v]);

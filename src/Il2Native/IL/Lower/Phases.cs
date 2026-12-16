@@ -167,33 +167,35 @@ public sealed partial class IlCompiler : IReachHost
             try
             {
                 // (the step taken before the plan when it is the one the planned body would take: the spliced body is then planned once,
-                // not planned, stripped at the splice and planned again: Inline.StepBeforePlan)
-                if (Inline.StepBeforePlan(ctx, CalleeForInline, out var state) is { } site0)
+                // not planned, stripped at the splice and planned again: Inline.StepBeforePlan. Not refused (taken, or no site at all), the
+                // body is final as to inlining: what inlining left is cleaned up before the plan, which is then made once, ME-S4)
+                var site0 = Inline.StepBeforePlan(ctx, CalleeForInline, out var state, out bool refused);
+                if (site0 != null) body.Edited();
+                if (!refused)
                 {
-                    body.Edited();
-                    Inline.CanonClock.Start();
+                    bool before = CleanBeforePlan(ctx, Inline.InlinedInto(state));
+                    if (site0 != null) Inline.CanonClock.Start();
                     plan = Plan.Build(ctx);
-                    Inline.CanonClock.Stop();
+                    if (site0 != null) Inline.CanonClock.Stop();
                     plan.Entry = entry;
-                    Inline.Adopt(plan, state!);
-                    if (Pipeline.Verify) Verify.Check(ctx, plan);
+                    if (state != null) Inline.Adopt(plan, state);
+                    if (!before) CleanAfterPlan(ctx, plan, promote: false);
                 }
-                else { plan = Plan.Build(ctx); plan.Entry = entry; }
-                for (int step = 0; Inline.Step(ctx, plan, CalleeForInline) is { } site; step++)
+                else
                 {
-                    body.Edited();
-                    Canon.Run(ctx, plan, site);
-                    if (Pipeline.Verify) Verify.Check(ctx, plan);
+                    plan = Plan.Build(ctx); plan.Entry = entry;
+                    // (one step does the whole method: Step on its plan after it returns null)
+                    if (Inline.Step(ctx, plan, CalleeForInline) is { } site)
+                    {
+                        body.Edited();
+                        bool before = CleanBeforePlan(ctx, Inline.InlinedInto(plan));
+                        Canon.Run(ctx, plan, site);
+                        if (!before) CleanAfterPlan(ctx, plan, promote: false);
+                    }
+                    else CleanAfterPlan(ctx, plan, promote: true);
                 }
             }
             finally { Inline.PreinitedType = null; body.Edited(); }
-            // (what inlining left: a local whose address now only goes into its own loads and stores, out of the frame: Ir/SlotPromotion.cs)
-            // (Body.Version bumped after each pass whatever it reports: a planned body is never its solve's again, Plan.Build)
-            int promoted = Il2Native.IL.Ir.SlotPromotion.Run(body);
-            body.Edited();
-            if (promoted > 0) Canon.Replan(ctx, plan);
-            // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
-            if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
             body.Edited();
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them. In a job at the join, in
             // the job's order: a job reads the facts merged before the jobs (LowerJobs), where a callee that is a job of its own is merged already)
@@ -204,6 +206,39 @@ public sealed partial class IlCompiler : IReachHost
         else { plan = Plan.Build(ctx); plan.Entry = entry; }
         if (Pipeline.Verify) Verify.Check(ctx, plan);
         return plan;
+    }
+
+    /// <summary>What inlining left, cleaned up on the body before its plan is made (ME-S4: the plan then made once, where it was made, then
+    /// made again after each pass that changed the body):
+    /// a local whose address now only goes into its own loads and stores, out of the frame (Ir/SlotPromotion.cs: number and pointer
+    /// locals, which no plan node names, so the same before the plan as after it); then a field read twice with no write between, the
+    /// second the first (RedundantLoads.cs), over the body as the plan would leave it for that pass: the plan's moved stores made first
+    /// (Moves.Prepare, which the plan's own first step finds done) and its keeper takes read where it will put them (Plan.TakeSites).
+    /// False, the loads not looked at, when a take depends on the entry the plan will choose for a call: then CleanAfterPlan.</summary>
+    static bool CleanBeforePlan(PlanContext ctx, IReadOnlyList<MethodDesc> inlined)
+    {
+        // (Body.Version bumped after each pass whatever it reports: a planned body is never its solve's again, Plan.Build)
+        Il2Native.IL.Ir.SlotPromotion.Run(ctx.Body);
+        ctx.Body.Edited();
+        Moves.Prepare(ctx);
+        if (Plan.TakeSites(ctx, out var take) is not { } sites) return false;
+        RedundantLoads.BeforePlan(ctx, inlined, sites, take);
+        ctx.Body.Edited();
+        return true;
+    }
+
+    /// <summary>The same passes on the planned body, the plan made again after each that changed it (a take that depends on the entry
+    /// chosen, or a body the inliner's step on its plan left alone: CleanBeforePlan).</summary>
+    static void CleanAfterPlan(PlanContext ctx, MethodPlan plan, bool promote)
+    {
+        if (promote)
+        {
+            int promoted = Il2Native.IL.Ir.SlotPromotion.Run(ctx.Body);
+            ctx.Body.Edited();
+            if (promoted > 0) Canon.Replan(ctx, plan);
+        }
+        if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
+        ctx.Body.Edited();
     }
 
     /// <summary>The inliner's prototypes, made before the jobs (Ir/Inline.cs MakeProtos), around the same hook PlanMethod sets.</summary>
