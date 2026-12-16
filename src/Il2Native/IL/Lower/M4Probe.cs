@@ -172,13 +172,13 @@ public sealed partial class IlCompiler
         int i = 0;
         while (i < s.Length)
         {
-            bool start = i == 0 || " <,(&*".IndexOf(s[i - 1]) >= 0;
+            bool start = i == 0 || " <,(&*|".IndexOf(s[i - 1]) >= 0;
             if (start)
             {
                 int found = -1; string? rep = null;
                 for (int j = s.Length; j > i; j--)
                 {
-                    if (j < s.Length && " ,>)]&*[(:".IndexOf(s[j]) < 0) continue;
+                    if (j < s.Length && " ,>)]&*[(:.|".IndexOf(s[j]) < 0) continue;
                     if (look.TryGetValue(s.AsSpan(i, j - i), out var r)) { found = j; rep = r; break; }
                 }
                 if (found > 0) { sb.Append(rep); i = found; continue; }
