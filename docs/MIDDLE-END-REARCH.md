@@ -1182,6 +1182,47 @@ and no switch. Output is byte-identical through stages 1–3 unless stated.
      f179 rt.destroy change showed; a few hundred rows in one function), part B (the back end from the flat body, Peephole and
      Locals once) and part C (the passes fused to about 10 walks, one key for merge and share, kept analyses). Walks per function
      unchanged (about 55, not counted).
+   Built (ME-S2c, no-test period; part B built in its nearest whole form, part C partly). Module bytes: hello 18,040 -> 18,038,
+   f179 626,352 and f449 4,266,942 the same sizes, other bytes (below); every other step byte-identical with 66f9181e's.
+   - Walks of a low body's block list per live function on f449 (19,801 functions after the first merge; counted with a temporary
+     IL2NATIVE_WALKS, taken out after): 56.6 -> 40.0. By pass, before -> after: mark dead 2.30 -> 2.30; simplify 1.71 -> 1.71;
+     forwards 1.08 -> 1.08; merge 5.31 -> 5.31; inline 4.78 -> 3.38; loops built 3.99 -> 1.65; dominators built 1.67 -> 1.67; may
+     throw 0.94 -> 0.93; inline again 1.74 -> 1.26; count fast paths 1.58 -> 1.04; merge again 0.39 -> 0.39; share constants 7.16 ->
+     5.11, its lending run 3.63 -> 1.86; frame slots 4.40 -> 3.54; count pairs 2.68 -> 2.01; fresh 2.19 -> 2.19; frame slots again
+     1.73 -> 1.14; loop and static loads 1.10 -> 0.13; count pairs again 0.58 -> 0.45; checks group 5.84 -> 4.26; null checks
+     expanded 1.67 -> 0.78; float stores 1.76 -> 0.11; same base loads 1.06 -> 0.39; no return 1.91 -> 0.66; count constants 1.04 ->
+     0.01; the census itself (new) 5.74.
+   - A body's census (Core/Ir/Low/Census.cs, LowCensus): one walk per body version (FBody.LowCensus, keyed on shape and value) makes
+     its scan (throws, calls, other symbols: Graph.Scan and MarkDead read it) and the facts the passes start from (operations
+     present, loads, stores, a float store, a constant store or branch, a foldable variable, an uncounted call, the inliner's size
+     and flags, written and read-unwritten fields, loop calls). A pass whose start fact is absent returns at once: ConstBranches,
+     CountConstants, SameBaseLoads, FloatStores, NoReturn, RcFastPaths, CountPairs' rewrites, ConstLocals, FoldConstBranches,
+     ConstBranches.Fold; the inliner reads callees' facts off it. Invariant: every gate is exact (the pass would change nothing);
+     IL2NATIVE_VALIDATE compares a kept census with a fresh one. Loops are kept on the shape version (read only; NullChecks copies
+     its set). Share constants' key hash (without the frame name) and callees are kept on the census for the lending run, valid
+     while the body, its frame flag and name, and each callee's candidacy are the same.
+   - Body keys number blocks and regions by row in stamped per-thread arrays (dictionaries before).
+   - Back end (part B, nearest form): a translated body's peephole and may-throw scan run on the pool right after its translation;
+     locals, the variable copies (the helper made once before the trip), cold exits, the last tidy and the final coalescing run in
+     one trip per function; bodies are encoded with the worker's reused writer (a byte array, not a MemoryStream). Peephole and
+     Locals each run once per trip as before. The one byte change: the final coalescing now runs while the may-throw summary is set
+     (it ran with none before, every call an edge to a handler), so it reads exactly what Locals.Run reads: hello one local fewer
+     (-2 bytes), f179 and f449 different local numbering at the same size. With the summary cleared for that call the three modules
+     were byte-identical to the base, which is how the change was isolated.
+   - Timed (AOT, homelab, base 66f9181e, medians of 3). f449 at 1/2/4/8/16 workers, wall: 16,641 -> 16,891, 10,947 -> 10,806, 7,351
+     -> 7,440, 5,988 -> 5,981, 5,701 -> 5,621 ms; CPU 24,750 -> 25,938, 27,266 -> 26,781, 28,047 -> 27,266, 30,281 -> 29,141,
+     37,984 -> 37,859 ms. A 7-run A/B at 1 and 8 (same binary) gave 16,762 -> 16,524 and 6,126 -> 6,041 ms: the 1 and 4 worker
+     medians of 3 are within the run-to-run spread, not a measured gain. A/B at 16 (medians of 10): wall 5,763 -> 5,634 ms, CPU
+     37,375 -> 36,844 ms, allocated 8,618 -> 8,508 MB, GC pause 724 -> 702 ms. f179 835 -> 842 ms, hello 161 -> 162 ms. One worker,
+     per phase (wall/CPU/MB): low passes 3,156/4,484/1,160 -> 2,954/3,938/1,076; back end 1,346/2,141/971 -> 1,397/2,469/953.
+   - Measured lesson: walks are not where the low passes' time is. A third fewer walks bought about 0.2 s of 3.1 s; a sampled profile
+     puts the rest in per-call scratch (clearing and growing arrays, stacks, dictionaries) in ConstLocals, ZeroReleases, FrameSlots'
+     rewrite, and the keys' node emission.
+   - Not built: the fused driver with a worklist (the second runs already skip a body left unchanged, from S2b; frame slots again
+     was not made incremental: its inlining reads callees and a new may-throw set, and an exact skip rule was not found), one key for
+     merge and share (their callee naming differs: order versus candidacy), kept liveness and use counts, the back end reading the
+     flat body with a per-thread instruction array (the may-throw summary between peephole and locals, and frames, live functions and
+     indices after them, are module-wide, so bodies stay per-function lists). About 10 walks per function is not reached (40).
  once f449 is under 10 s; then the plugin interface on the stage-to-stage form.
 
 ## 6. Risks and open points

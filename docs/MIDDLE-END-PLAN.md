@@ -25,10 +25,10 @@ What changed from the fifth revision:
 |---|---|---|---|---|---|---|
 | `hello` | 0.63 s | 0.17 s | | | | |
 | `f179` | 1.09 s | 0.84 s | | | | |
-| `f449` | 1.57 s | 5.7 s | 6.0 s | 7.5 s | 10.8 s | 16.5 s |
+| `f449` | 1.57 s | 5.6 s | 6.0 s | 7.4 s | 10.8 s | 16.6 s |
 | Roslyn (`tools/selfhost-il/Csc`) | 21.5 s | not measured | | | | |
 
-Ours: the NativeAOT-published `il2native.exe`, homelab (8 cores, 16 threads), medians of 3, after S2 and S2b (cebddbc4 before it:
+Ours: the NativeAOT-published `il2native.exe`, homelab (8 cores, 16 threads), medians of 3, after S2, S2b and S2c (cebddbc4 before it:
 f449 6.3, 6.6, 8.0, 11.6, 17.8 s; f179 0.87 s).
 
 - `hello` and `f179` are met at 16 workers. `f449` is 4 times short; it has about 18,000 bodies and is the program
@@ -56,8 +56,8 @@ budget, and pay for it with what WebAssembly does not need (register allocation,
 | Specialise, type sets, groups | about 2.5 s | (S1: specialise reuses the engine's solve and imports again only 1,664 of 19,665 methods, about 0.2 s) receivers and constructed types computed three times; ownership flows rebuilt per analysis |
 | Lowering jobs | about 7 s | 31,268 memory plans for 17,991 jobs at about 44 walks each; prototypes planned, stripped, planned again |
 | Late generation | about 2 s | mostly serial; a second fixed point of requests |
-| Low passes | about 3.6 s (6.4 s before S2) | flat body since S2, tables by row since S2b; still about 55 walks per function; passes run two and three times |
-| Back end | about 2.0 s (2.8 s before S2) | the module copied into a second model; optimiser run twice (S1: verifier and validator only when checking) |
+| Low passes | about 3.9 s (6.4 s before S2) | flat body since S2, tables by row since S2b; 40 walks per function since S2c (56.6 counted before); the cost left is per-call scratch, not walks |
+| Back end | about 2.4 s (2.8 s before S2) | the module copied into a second model; since S2c per-function work in two trips (S1: verifier and validator only when checking) |
 
 Across all of them: 11,714 functions are compiled and then found identical to another (2,965 of them lowered from IL, about 5% of lowering); about 3,500 are optimised and
 then dropped; about 9 GB is allocated.
@@ -149,6 +149,14 @@ ME-S2b: lowering's bodies built in the thread's arena and settled, the hot passe
 arrays, the inliner's measure without a copy. f449 at one worker 25.8 s to 24.5 s of CPU (wall 17.0 s to 16.5 s), 9.10 to 8.26 GB
 allocated (low passes 1.62 to 1.16 GB); at 16 workers 9.44 to 8.62 GB, under cebddbc4's 8.84. No module byte changed. Still not
 built: the fused passes (about 55 walks), kept analyses, one key for merge and share, the back end without its Wasm copy.
+
+ME-S2c: walks counted (56.6 per live function on f449) and cut to 40.0 by a census kept per body version (its scan and the facts
+the passes start from; a pass with nothing to start from returns), loops kept per shape, the share key kept for the lending run;
+the back end in fewer trips (peephole with translation; locals, copies, cold exits, final tidy and coalescing in one). Low passes at
+one worker 3.2/4.5 s -> 3.0/3.9 s wall/CPU; f449 wall at 1/2/4/8/16 16.6/10.9/7.4/6.0/5.7 -> 16.9/10.8/7.4/6.0/5.6 s (1 and 4 within
+noise; a 7-run A/B at 1 gave 16.8 -> 16.5). hello -2 bytes (the final coalescing reads the may-throw summary), f179 and f449 same
+sizes. Not built: about 10 walks, one key for merge and share, a fused worklist driver, the back end on a per-thread instruction
+array. Walks were found not to be the cost: per-call scratch in a few passes is.
 
 ### S3. The scan: each method once
 
