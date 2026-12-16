@@ -69,6 +69,29 @@ budget, and pay for it with what WebAssembly does not need (register allocation,
 - ilc scales 2.2 times from 1 to 16 threads; we scale 2.9 times. Scaling is not where we lose.
 - Where our programs have fewer bodies than ilc's (trimming, our own CoreLib), we already win.
 
+### M4, measured 2026-12-15: what the 17,991 bodies of `f449` are
+
+Probe branch `m4-probe` (44848574, local, not merged). Lowering time is per-job shape, plan and code, summed.
+
+| Kind | Bodies | Share of lowering time |
+|---|---|---|
+| Non-generic | 5,871 | 48% |
+| Exact generic instantiations | 7,361 | 35% |
+| Reflection invoke thunks, one per reflected member | 3,010 | 8% |
+| Universal bodies for instantiations made at run time | 1,749 | 9% |
+
+- **No single cause.** ilc's 7,012 is not reached by any one change.
+- **Same code, different constants:** 4,647 exact generic bodies equal another member of their canonical class once
+  type ids, addresses and callee instantiations are named by position. Compiled once and stamped they leave 13,344
+  bodies, but they are small: about 15% of lowering time. Only about 355 class members are really different code
+  (305 by ownership plan, 50 by per-instantiation folding).
+- **Lowered, then not in the output:** 7,097 bodies (39%): 2,970 merged as identical, 2,794 inlined at every call,
+  1,333 dead before the passes start (roots that no code names: 769 slot implementations, about 450 reflected members).
+- **Reflection:** the program's `AsQueryable()` keeps the whole of `Enumerable` (about 2,670 bodies; ilc has 117
+  `System.Linq` bodies). The 3,010 thunks have 968 distinct shapes.
+- **Ownership variants:** 1,264 bodies, 12% of lowering time.
+- The engine has 19,785 live method nodes; 2,938 of them are never lowered.
+
 ## 1. Where the time goes (f449, one worker, about 30 s of CPU)
 
 | Stage | CPU | What is wrong with it (COMPILER-COMPARISON section 3) |
