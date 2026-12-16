@@ -63,17 +63,39 @@ internal static class Import
             int arity = Arity(id);
             var method = metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(id.Row));
             var body = pe.GetMethodBody(method.RelativeVirtualAddress);
-            if (!body.ExceptionRegions.IsEmpty || !body.LocalSignature.IsNil)
-                throw new NotSupportedException("Exception regions or locals");
+            if (!body.ExceptionRegions.IsEmpty)
+                throw new NotSupportedException("Exception regions");
+            int localCount = 0;
+            if (!body.LocalSignature.IsNil)
+            {
+                var signature = metadata.GetBlobReader(metadata.GetStandaloneSignature(body.LocalSignature).Signature);
+                if (signature.ReadByte() != 7) throw new BadImageFormatException("Invalid local signature");
+                localCount = signature.ReadCompressedInteger();
+                if (localCount < 0 || localCount > ushort.MaxValue || signature.RemainingBytes != localCount)
+                    throw new NotSupportedException("Expected simple local types");
+                for (int i = 0; i < localCount; i++)
+                    if (signature.ReadByte() != 8) throw new NotSupportedException("Expected int32 local");
+            }
             var reader = body.GetILReader();
             var ops = new List<Operation>();
             var operands = new List<int>();
             var stack = new Stack<int>();
+            // Each slot holds its latest SSA definition. Values already on the stack keep the old one.
+            var locals = new int[localCount];
+            var arguments = new int[arity];
+            Array.Fill(locals, -1);
+            Array.Fill(arguments, -1);
+            void Push(int value)
+            {
+                if (stack.Count >= body.MaxStack) throw new BadImageFormatException("Invalid maxstack");
+                stack.Push(value);
+            }
             int Pop() => stack.TryPop(out int value) ? value : throw new BadImageFormatException("Stack underflow");
             while (reader.RemainingBytes > 0)
             {
                 int offset = reader.Offset;
-                byte code = reader.ReadByte();
+                int code = reader.ReadByte();
+                if (code == 0xfe) code = 0xfe00 | reader.ReadByte();
                 if (code == 0) continue;
                 if (code == 0x2a)
                 {
@@ -81,16 +103,45 @@ internal static class Import
                         throw new BadImageFormatException("Expected one final return value");
                     return new(id, arity, [.. ops], [.. operands], Pop());
                 }
+                if (code is >= 0x02 and <= 0x0e or 0x10 or 0x11 or 0x13 or 0xfe09 or 0xfe0b or 0xfe0c or 0xfe0e)
+                {
+                    int slot = code switch
+                    {
+                        <= 0x05 => code - 2,
+                        <= 0x09 => code - 6,
+                        <= 0x0d => code - 10,
+                        < 0xfe00 => reader.ReadByte(),
+                        _ => reader.ReadUInt16()
+                    };
+                    bool argument = code is <= 0x05 or 0x0e or 0x10 or 0xfe09 or 0xfe0b;
+                    var slots = argument ? arguments : locals;
+                    if (slot >= slots.Length) throw new BadImageFormatException("Slot out of range");
+                    if (code is >= 0x0a and <= 0x0d or 0x10 or 0x13 or 0xfe0b or 0xfe0e)
+                    {
+                        slots[slot] = Pop();
+                        continue;
+                    }
+                    if (slots[slot] < 0)
+                    {
+                        if (!argument && !body.LocalVariablesInitialized)
+                            throw new NotSupportedException("Read of uninitialized local");
+                        slots[slot] = ops.Count;
+                        ops.Add(argument ? new(Op.Argument, offset, slot) : new(Op.Constant, offset));
+                    }
+                    Push(slots[slot]);
+                    continue;
+                }
+                if (code == 0x25)
+                {
+                    int value = Pop();
+                    Push(value);
+                    Push(value);
+                    continue;
+                }
+                if (code == 0x26) { Pop(); continue; }
                 Operation op;
                 switch (code)
                 {
-                    case >= 0x02 and <= 0x05:
-                    case 0x0e:
-                    case 0xfe when reader.ReadByte() == 0x09:
-                        int arg = code switch { 0xfe => reader.ReadUInt16(), 0x0e => reader.ReadByte(), _ => code - 2 };
-                        if (arg >= arity) throw new BadImageFormatException("Argument out of range");
-                        op = new(Op.Argument, offset, arg);
-                        break;
                     case >= 0x15 and <= 0x1e:
                         op = new(Op.Constant, offset, Constant: code - 0x16);
                         break;
@@ -116,9 +167,8 @@ internal static class Import
                     default:
                         throw new NotSupportedException($"Method row {id.Row}, IL_{offset:X4}, opcode 0x{code:X2}");
                 }
-                stack.Push(ops.Count);
+                Push(ops.Count);
                 ops.Add(op);
-                if (stack.Count > body.MaxStack) throw new BadImageFormatException("Invalid maxstack");
             }
             throw new BadImageFormatException("Missing return");
         }
