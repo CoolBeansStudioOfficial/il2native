@@ -7,8 +7,10 @@ namespace Il2Native.Compiler;
 
 internal static class Import
 {
-    internal static FrozenProgram Read(AssemblySet modules)
+    internal static FrozenProgram Read(AssemblySet modules, AddressWidth width = AddressWidth.Bits32)
     {
+        var native = width == AddressWidth.Bits64 ? Scalar.I64 : Scalar.I32;
+        var nativeUnsigned = width == AddressWidth.Bits64 ? Scalar.U64 : Scalar.U32;
         var primary = modules[modules.Root];
         var header = primary.PEHeaders.CorHeader ?? throw new BadImageFormatException("Missing CLI header");
         if ((header.Flags & CorFlags.NativeEntryPoint) != 0)
@@ -55,13 +57,14 @@ internal static class Import
         }
         return Scan.From(roots, Decode);
 
-        static Scalar ReadType(ref BlobReader reader, bool allowVoid = false) => reader.ReadByte() switch
+        Scalar ReadType(ref BlobReader reader, bool allowVoid = false) => reader.ReadByte() switch
         {
             1 when allowVoid => Scalar.Void,
             2 => Scalar.Boolean, 3 => Scalar.Char, 4 => Scalar.I8, 5 => Scalar.U8,
             6 => Scalar.I16, 7 => Scalar.U16,
             8 => Scalar.I32, 9 => Scalar.U32, 10 => Scalar.I64, 11 => Scalar.U64,
             12 => Scalar.F32, 13 => Scalar.F64,
+            0x18 => native, 0x19 => nativeUnsigned,
             var code => throw new NotSupportedException($"Unsupported signature element 0x{code:X2}")
         };
 
@@ -361,13 +364,14 @@ internal static class Import
                             op = new(code == 0x76 ? Op.FloatConvertUnsigned : Op.FloatConvert, offset, input,
                                 Type: precision);
                             break;
-                        case >= 0x82 and <= 0x89 or >= 0xb3 and <= 0xba:
+                        case >= 0x82 and <= 0x8b or >= 0xb3 and <= 0xba or 0xd4 or 0xd5:
                             var destination = code switch
                             {
                                 0x82 or 0xb3 => Scalar.I8, 0x86 or 0xb4 => Scalar.U8,
                                 0x83 or 0xb5 => Scalar.I16, 0x87 or 0xb6 => Scalar.U16,
                                 0x84 or 0xb7 => Scalar.I32, 0x88 or 0xb8 => Scalar.U32,
                                 0x85 or 0xb9 => Scalar.I64, 0x89 or 0xba => Scalar.U64,
+                                0x8a or 0xd4 => native, 0x8b or 0xd5 => nativeUnsigned,
                                 _ => throw new InvalidOperationException()
                             };
                             op = new(code < 0xb3 ? Op.CheckedConvertUnsignedSource : Op.CheckedConvert,
@@ -379,12 +383,16 @@ internal static class Import
                                 0x67 => Scalar.I8, 0x68 => Scalar.I16, 0xd1 => Scalar.U16, _ => Scalar.U8
                             }, offset));
                             continue;
-                        case 0x69 or 0x6d or 0x6a or 0x6e:
+                        case 0x69 or 0x6d or 0x6a or 0x6e or 0xd3 or 0xe0:
                             int source = Pop();
-                            var targetType = code is 0x69 or 0x6d ? Scalar.I32 : Scalar.I64;
+                            bool signed = code is 0x69 or 0x6a or 0xd3;
+                            var targetType = code switch
+                            {
+                                0xd3 or 0xe0 => native, 0x69 or 0x6d => Scalar.I32, _ => Scalar.I64
+                            };
                             if (ops[source].Type.IsFloat())
                             {
-                                op = new(code is 0x69 or 0x6a ? Op.TruncateSigned : Op.TruncateUnsigned,
+                                op = new(signed ? Op.TruncateSigned : Op.TruncateUnsigned,
                                     offset, source, Type: targetType);
                                 break;
                             }
@@ -393,7 +401,7 @@ internal static class Import
                                 Push(source);
                                 continue;
                             }
-                            op = new(targetType == Scalar.I32 ? Op.Wrap : code == 0x6a ? Op.Extend : Op.ExtendUnsigned,
+                            op = new(targetType == Scalar.I32 ? Op.Wrap : signed ? Op.Extend : Op.ExtendUnsigned,
                                 offset, source, Type: targetType);
                             break;
                         case 0x7e or 0x80:
@@ -509,8 +517,8 @@ internal static class Import
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
                 0x20 or 0x22 or 0x28 or 0x7e or 0x80 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x6e
-                    or 0x76 or >= 0x82 and <= 0x89 or >= 0xb3 and <= 0xba
-                    or 0xd1 or 0xd2 or >= 0xd6 and <= 0xdb or >= 0xfe01 and <= 0xfe05 => 0,
+                    or 0x76 or >= 0x82 and <= 0x8b or >= 0xb3 and <= 0xba
+                    or >= 0xd1 and <= 0xdb or 0xe0 or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
             };
             if (code is >= 0x2b and <= 0x44)

@@ -2,11 +2,14 @@ namespace Il2Native.Compiler;
 
 internal static class Wasm
 {
-    internal static byte[] Emit(EmissionPlan plan)
+    internal static byte[] Emit(EmissionPlan plan, WasmTarget target)
     {
         var indices = new Dictionary<Definition, int>();
         var sites = new List<FaultSite>();
         int imports = plan.Jobs.Any(job => job.MayThrow) ? 1 : 0;
+        if (imports != 0 && target.Exceptions == FeaturePolicy.Forbidden)
+            throw new NotSupportedException("Throwing methods require WASM exception handling for this lowering");
+        bool memory64 = target.Width == AddressWidth.Bits64;
         var wrapped = new Dictionary<Definition, int>();
         var module = new Bytes { 0, 97, 115, 109, 1, 0, 0, 0 };
         static byte Encoding(Scalar type) => type.StackType() switch
@@ -43,15 +46,21 @@ internal static class Wasm
         types.AddRange(records);
         if (imports != 0) types.AddRange([0x60, 1, 0x7f, 0]); // tag and report_exception(i32 site)
         module.Section(1, types);
+        var host = new Bytes { (byte)(1 + imports) };
+        host.Name("il2native");
+        host.Name("memory");
+        host.Add(2);
+        host.Add((byte)((memory64 ? 4 : 0) | (target.MaximumPages.HasValue ? 1 : 0)));
+        host.Number(target.InitialPages);
+        if (target.MaximumPages is long max) host.Number(max);
         if (imports != 0)
         {
-            var host = new Bytes { 1 };
             host.Name("il2native");
             host.Name("report_exception");
             host.Add(0);
             host.Number(signatures.Count);
-            module.Section(2, host);
         }
+        module.Section(2, host);
         var globals = new Dictionary<FieldId, int>();
         var storage = new Bytes();
         int initializerCount = plan.Jobs.Count(job => job.Body.IsInitializer);
@@ -305,12 +314,12 @@ internal static class Wasm
                     // Duplicate labels share one edge assignment. Depth zero exits the innermost block.
                     var cases = body.Operands.AsSpan(block.Frame - block.CaseCount, block.CaseCount);
                     var depths = new Dictionary<int, int> { [block.Taken] = 0 };
-                    foreach (int target in cases) depths.TryAdd(target, depths.Count);
+                    foreach (int label in cases) depths.TryAdd(label, depths.Count);
                     for (int j = 0; j < depths.Count; j++) bytes.AddRange([0x02, 0x40]);
                     Load(block.Value);
                     bytes.Add(0x0e);
                     bytes.Number(cases.Length);
-                    foreach (int target in cases) bytes.Number(depths[target]);
+                    foreach (int label in cases) bytes.Number(depths[label]);
                     bytes.Number(0);
                     foreach (var edge in depths.OrderBy(pair => pair.Value))
                     {
@@ -377,6 +386,17 @@ internal static class Wasm
         }
         module.Section(7, exports);
         module.Section(10, code);
+        var contract = new Bytes();
+        contract.Name("il2native.target");
+        contract.AddRange(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            abi = "il2native-core", addressBits = (int)target.Width,
+            initialPages = target.InitialPages, maximumPages = target.MaximumPages,
+            required = new { memory64 = memory64 || target.Memory64 == FeaturePolicy.Required,
+                exceptions = imports != 0 || target.Exceptions == FeaturePolicy.Required },
+            used = new { memory64, exceptions = imports != 0 }
+        }));
+        module.Section(0, contract);
         if (sites.Count > 0)
         {
             var table = new Bytes();
@@ -691,11 +711,15 @@ internal static class Wasm
 /// <summary>Compile a root assembly with its explicitly supplied IL dependencies. Streams remain open.</summary>
 public static class Compilation
 {
-    public static byte[] CompileWasm(Stream assembly, params Stream[] references)
+    public static byte[] CompileWasm(Stream assembly, params Stream[] references) =>
+        CompileWasm(new WasmTarget(), assembly, references);
+
+    public static byte[] CompileWasm(WasmTarget target, Stream assembly, params Stream[] references)
     {
+        target.Validate();
         using var modules = new AssemblySet(assembly, references);
-        var program = Import.Read(modules);
+        var program = Import.Read(modules, target.Width);
         var solution = Solution.Solve(program);
-        return Wasm.Emit(EmissionPlan.Create(solution));
+        return Wasm.Emit(EmissionPlan.Create(solution), target);
     }
 }

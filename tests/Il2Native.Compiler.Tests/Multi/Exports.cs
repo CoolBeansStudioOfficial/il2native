@@ -3,6 +3,24 @@ using Samples;
 
 public static class Multi
 {
+    private static nuint address;
+
+    [UnmanagedCallersOnly(EntryPoint = "address")]
+    public static nuint Address(nuint value)
+    {
+        address = value;
+        return address;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "native")]
+    public static long Native(long value, int mode) => mode switch
+    {
+        0 => (nint)value, 1 => (long)(nuint)value,
+        2 => checked((nint)value), 3 => (long)checked((nuint)value),
+        4 => checked((nint)unchecked((ulong)value)),
+        _ => (long)checked((nuint)unchecked((ulong)value))
+    };
+
     [UnmanagedCallersOnly(EntryPoint = "cast")]
     public static long ExportCast(long x, double y, int mode) => Cast(x, y, mode);
 
