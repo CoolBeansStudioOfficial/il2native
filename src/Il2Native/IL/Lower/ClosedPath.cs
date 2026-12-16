@@ -79,6 +79,7 @@ public sealed partial class IlCompiler
 
             // ---- lower, once
             c._main = c.LowerPhase(entry);
+            c.M4Engine(r, src);
             if (x.Kept.Specialised != specialised)
                 throw new InvalidOperationException($"import once (R1): {x.Kept.Specialised - specialised} specialised imports after the freeze ({specialised} made by the load)");
             // (the box-from-id step: the boxable types of lowering's reflectable closure, Runtime2.cs)

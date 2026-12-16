@@ -85,7 +85,10 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     public int Evaluations;
     /// <summary>ME-P (IL2NATIVE_EVALUATIONS): the evaluations made of each method.</summary>
     internal readonly ConcurrentDictionary<MethodDesc, int> EvaluationsOf = new();
-    static readonly bool s_countEvaluations = Environment.GetEnvironmentVariable("IL2NATIVE_EVALUATIONS") is { Length: > 0 };
+    internal static readonly ConcurrentDictionary<MethodDesc, long> M4Ticks = new();
+    internal static readonly ConcurrentDictionary<MethodDesc, string> M4Reason = new();
+    static void M4R(MethodDesc m, string r) { if (Il2Native.IL.Lower.IlCompiler.M4Dir != null) M4Reason.AddOrUpdate(m, r, (_, o) => o == "eval" ? o : r); }
+    static readonly bool s_countEvaluations = Environment.GetEnvironmentVariable("IL2NATIVE_EVALUATIONS") is { Length: > 0 } || Environment.GetEnvironmentVariable("IL2NATIVE_M4") is { Length: > 0 };
     /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, generics), called after
     /// each evaluation on its thread.</summary>
     public readonly List<IImportFacet> Facets = [];
@@ -164,7 +167,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     void Method(MethodDesc m, IFactView facts, IDepSink sink)
     {
         // (an intrinsic is expanded where it is called; its own body is never lowered: as the worklist)
-        if (_host.LoweredInline(m)) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        if (_host.LoweredInline(m)) { M4R(m, "inline-intrinsic"); sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         // (a record's invoke thunk is called only through its table slot, by RuntimeMethodInfo.InternalInvoke and its kin, with
         // arguments no call holds: unknown, as a root's. Lowering makes the thunk for each listed member once the invoker is
         // reached (MemberRecords.InvokerReached), so the member's body runs with whatever Invoke passes; f449: string.ToUpper,
@@ -174,15 +177,17 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // (an instance method runs only on an object: while no way in has passed a receiver (`this` Top) its body cannot run, so
         // it is not evaluated; it is once the cell descends. A call on null passes Null and evaluates.
         // Lowering lowers such a method as a trap, Result.NoReceiver.)
-        if (NoReceiver(m, facts)) return;
+        if (NoReceiver(m, facts)) { M4R(m, "noreceiver"); return; }
         // (the kept raw body, imported once (ME-B.1); not one: no IL, a substitution or a failed import, so no return fact, and callers
         // do not wait on a Top return forever)
-        if (_host.Kept(m) is not { } kept || kept.SkeletonOf(_host) is not { } sk) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
+        if (_host.Kept(m) is not { } kept || kept.SkeletonOf(_host) is not { } sk) { M4R(m, "nobody"); sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         System.Threading.Interlocked.Increment(ref Evaluations);
         if (s_countEvaluations) EvaluationsOf.AddOrUpdate(m, 1, static (_, n) => n + 1);
         // (one evaluation: the constant propagation over the raw body under the facts as they stand, and the skeleton in the blocks it found
         // executable with the site rules: what the import directed by these facts would make, without making it (ME-B.2))
+        long m4t = Il2Native.IL.Lower.IlCompiler.M4Dir != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var ev = Evaluation.Run(m, sk, _host.ProgramFacts, _view);
+        if (m4t != 0) { long d = System.Diagnostics.Stopwatch.GetTimestamp() - m4t; M4Ticks.AddOrUpdate(m, d, (_, o) => o + d); M4Reason[m] = "eval"; }
         // (the evaluation kept, replacing the one before: the last one is the specialisation's solve, KeptBody.SetLast)
         kept.SetLast(ev.Sccp, ev.Facts);
         var s = ev.Summary;

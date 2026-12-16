@@ -408,7 +408,7 @@ public sealed partial class IlCompiler
         // (no function live at the passes' start, or when the back end marks the dead again after them, is a slot whose job did not
         // run: CheckDemand, LowerJobs.cs)
         Module.DeadMarked = () => CheckDemand();
-        if (optimize) { LowPasses.Run(Module); ReportDeadJobs(); }
+        if (optimize) { LowPasses.Run(Module); ReportDeadJobs(); M4Passes(); }
         // (the stores of floats are .NET's NaN in every build: SPEC 8's meaning, which the optimized passes give too)
         else { CheckDemand(Module.Reachable()); Il2Native.IL.Opt.FloatStores.Run(Module); }
         Module.AfterOptimize?.Invoke(Module.Functions);

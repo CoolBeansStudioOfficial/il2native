@@ -473,6 +473,7 @@ public sealed partial class IlCompiler
         _inJobs = true;
         // (the slots: every function a job may lower, made in PreCreate; a job's output names a slot by its function)
         int count = _jobs.Count;
+        M4Start(count);
         // (a slot's number on its function: JobSlot)
         for (int i = 0; i < count; i++) _jobs[i].F.JobSlot = i;
         var roots = JobRoots();
@@ -501,6 +502,7 @@ public sealed partial class IlCompiler
             AddJobFunctions(ran);
             // (a slot no job demanded: a trap, which no live code reaches (CheckDemand))
             for (int i = 0; i < count; i++) if (jobs[i] == null) { var f = _jobs[i].F; f.ResetBody(); new LowBuilder(f).Unreachable(); }
+            M4Low(jobs);
             if (s_jobTimes) JobTimes = Enumerable.Range(0, count).Select(i => (_jobs[i].F, _jobs[i].F.Variant != null, jobs[i] is { } x ? x.Ticks : 0, jobs[i] is { } y ? y.Bytes : 0, jobs[i] != null)).ToArray();
             PhaseLog.End(PhaseLog.T.LowerJoin, tj);
         }
@@ -714,6 +716,7 @@ public sealed partial class IlCompiler
             }
         }
         finally { _joining = null; }
+        M4Join(j);
         Relocate(j, j.F);
         foreach (var f in j.Functions) Relocate(j, f);
     }
@@ -870,15 +873,18 @@ public sealed partial class IlCompiler
             // (the specialised body is frozen and kept for the whole compile, every other job's reads (FlatBody, the memos over another
             // method's body): the job plans a copy of it (FBody.Thaw), the held body's for the owners' flow (HeldFrom). A variant's is a plain
             // copy: not the held body's for that flow (its entry is not the one the solve saw))
+            M4High(m, f, u);
             var flat = u.Flat!.Thaw(held: !isVariant);
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             long ts = PhaseLog.Start();
             var tested = GuardedDevirt.Run(flat, Solution); // (a call over a few classes: exact tests and direct calls, the dispatch the last case)
             IfConversion.Run(flat); // (a branch around a few number operations is a select; after the plugins read the branches)
             PhaseLog.End(PhaseLog.T.LowerShape, ts);
+            var m4r = M4Of(f); long m4a = System.Diagnostics.Stopwatch.GetTimestamp(); if (m4r != null) m4r.Shape = m4a - t0;
             long tp = PhaseLog.Start();
             var plan = PlanMethod(m, flat, variant);
             PhaseLog.End(PhaseLog.T.LowerPlan, tp);
+            long m4b = System.Diagnostics.Stopwatch.GetTimestamp(); if (m4r != null) m4r.Plan = m4b - m4a;
             // (lowering reads the planned body and the plan's tables by node; the copy goes back after)
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{flat.Dump()}");
             long tl = PhaseLog.Start();
@@ -890,6 +896,7 @@ public sealed partial class IlCompiler
             fl.E.Body.Settle();
             PhaseLog.End(PhaseLog.T.LowerCode, tl);
             f.LowerTicks = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            if (m4r != null) m4r.Code = System.Diagnostics.Stopwatch.GetTimestamp() - m4b;
         }
         catch (Exception e) when (e is NotSupportedException or InvalidProgramException)
         {
