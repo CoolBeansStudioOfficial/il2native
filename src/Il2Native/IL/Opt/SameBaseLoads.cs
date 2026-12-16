@@ -47,13 +47,13 @@ public static class SameBaseLoads
     public static bool Run(LowFunction f, bool floats)
     {
         if (f.Body is not { } body || f.ForwardTo != null) return false;
-        var repl = new Dictionary<Node, Node>();
-        var canon = new Dictionary<Node, Node>();
-        Node Canon(Node n) => canon.TryGetValue(n, out var c) ? c : repl.TryGetValue(n, out c) ? Canon(c) : n;
-        var holds = new Dictionary<long, Node>();
+        var repl = new Dictionary<FNode, FNode>();
+        var canon = new Dictionary<FNode, FNode>();
+        FNode Canon(FNode n) => canon.TryGetValue(n, out var c) ? c : repl.TryGetValue(n, out c) ? Canon(c) : n;
+        var holds = new Dictionary<long, FNode>();
         // (the loads whose value is still what memory holds: by address, load and offset, the value)
-        var avail = new Dictionary<(Node addr, LOp op, long off), Node>();
-        var drop = new List<(Node, LOp, long)>();
+        var avail = new Dictionary<(FNode addr, LOp op, long off), FNode>();
+        var drop = new List<(FNode, LOp, long)>();
         foreach (var b in body.Blocks)
         {
             holds.Clear();

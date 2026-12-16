@@ -790,14 +790,14 @@ public sealed partial class IlCompiler
         // (the calls found in each body on every core, read only; then rewritten here, in the functions' order)
         var fns = Module.Functions;
         int typeCount = _types.Count;
-        var found = new List<Node>?[fns.Count];
+        var found = new List<FNode>?[fns.Count];
         Work.Each(fns.Count, i =>
         {
             var f = fns[i];
             if (f.IsImport || f == alloc || f == plain || f.Body == null) return;
-            List<Node>? l = null;
+            List<FNode>? l = null;
             foreach (var n in f.Body.Nodes())
-                if (n.Op == Opc.Call && ReferenceEquals(n.X, alloc) && n.A.Length >= 2 && n.A[1].Op == Opc.Const && n.A[1].X is TypeIdRef t && t.Id < typeCount)
+                if (n.Op == Opc.Call && ReferenceEquals(n.X, alloc) && n.A.Count >= 2 && n.A[1].Op == Opc.Const && n.A[1].X is TypeIdRef t && t.Id < typeCount)
                     (l ??= []).Add(n);
             found[i] = l;
         });

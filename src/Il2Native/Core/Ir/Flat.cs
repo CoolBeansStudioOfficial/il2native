@@ -38,6 +38,11 @@ public struct FNodeRow
     public StackType SType;
     public byte Sub, Small;
     public FFlags Flags;
+    /// <summary>The low stage's machine operation (Op == Opc.Lo): LOp, in the row's padding.</summary>
+    public LOp L;
+    /// <summary>In a low body (FBody.Stage == Stage.Low) three fields hold the low stage's own (no high field is read there): Inl the
+    /// inlined call's scope (an index into LowModule.InlineScopes, 0 none: FNode.Scope), ILOffset the source position (an index into
+    /// LowModule.Positions, -1 none: FNode.Pos), Type the IL2NATIVE_COUNT_RC cause (high 16 bits) and probes (low 16: FNode.Cause, Probes).</summary>
     public int Type, X, Inl;
     public long I;
     public double D;
@@ -56,6 +61,10 @@ public struct FBlockRow
 public struct FRegionRow
 {
     public RegionKind Kind;
+    /// <summary>The low stage's catch: whether its entry also gets the exception's handle (Region.CatchRef).</summary>
+    public bool CatchRef;
+    /// <summary>The low stage's catch's exception kind (a LowTag, by operand index; 0: every exception).</summary>
+    public int Tag;
     public int Parent, Entry, Try, Filter, CatchType, Start, End;
     public int Handlers, Children, Blocks;
 }
@@ -72,6 +81,8 @@ public interface IFHandle<T> where T : struct, IFHandle<T>
 {
     static abstract T Make(FBody body, int ix);
     int Ix { get; }
+    /// <summary>The body the handle is of (null: the null handle).</summary>
+    FBody? Owner { get; }
 }
 
 /// <summary>The arrays a body is built in, rented from the thread's pool and handed back when the body is frozen or released
@@ -127,6 +138,23 @@ public sealed class FBody : IIrVars
     /// the Node form had (HashSeq), so what is keyed by them downstream iterates as before.</summary>
     public readonly int HashBase;
 
+    /// <summary>The low stage: the function the body is (its signature, name and facts); null for a high body.</summary>
+    public LowFunction? Function;
+    /// <summary>The stage the body is in: High (the importer's operations over .NET types) or Low (machine operations: Low/Verifier.cs).</summary>
+    public Stage Stage;
+
+    /// <summary>A body of the low stage for a function (ME-S2): its own arrays, small at first and grown as it is built (a low body
+    /// lives from lowering to the back end, beside every other function's: no thread's arena is held that long).</summary>
+    public FBody(LowFunction fn)
+    {
+        Function = fn; Stage = Stage.Low; Method = null!;
+        HashBase = 0;
+        _nodes = new FNodeRow[16]; _blocks = new FBlockRow[4]; _regions = new FRegionRow[2]; _vars = new FVarRow[4];
+        _segs = new FSeg[32]; _pool = new int[128]; _ops = new object?[8]; _opHash = new int[16];
+        _opCount = 1;
+        _blockList = NewSeg(4); _regionList = NewSeg(2); _argList = NewSeg(fn.Sig.Params.Length);
+    }
+
     public FBody(MethodDesc method)
     {
         Method = method;
@@ -149,6 +177,8 @@ public sealed class FBody : IIrVars
     public int ShapeVersion => _shape;
     public int ValueVersion => _value;
     public int NextId() => _nextId++;
+    /// <summary>(LowBuilder.Trial) the ids given back: the next id is this one again.</summary>
+    public void SetNextId(int next) => _nextId = next;
     public int ValueCount => _nextId;
     /// <summary>Body.Version's count: a pass that changed the body says so.</summary>
     public int Version => _edits;
@@ -272,6 +302,79 @@ public sealed class FBody : IIrVars
         return n;
     }
 
+    /// <summary>A node of the low stage (the Node form's initializer, its fields named as there and set in the order given: a pass
+    /// writes `body.Low(Opc.Br, VK.Void, block: b, id: body.NextId())` for `new Node { Op = Opc.Br, Kind = VK.Void, Block = b, Id = .. }`).
+    /// Not in a block's lists: the pass puts it there.</summary>
+    public FNode Low(Opc op, VK kind, ReadOnlySpan<FNode> a = default, object? x = null, long i = 0, double d = 0, LOp l = LOp.None, byte sub = 0,
+        FBlock block = default, int id = 0, int pos = -1, int scope = 0, bool ovf = false, bool unsigned = false, byte small = 0, bool @volatile = false,
+        bool nonNullThis = false, ushort cause = 0, ushort probes = 0, uint moves = 0)
+    {
+        var n = NewNode(op, kind, StackType.None, null, x, a.Length);
+        if (a.Length > 0) n.A.AddRange(a);
+        ref var r = ref _nodes[n.Ix];
+        r.I = i; r.D = d; r.L = l; r.Sub = sub; r.Block = block.IsNull ? -1 : block.Ix; r.Id = id; r.ILOffset = pos; r.Inl = scope;
+        r.Small = small; r.Type = (int)(((uint)cause << 16) | probes); r.Moves = moves;
+        if (ovf) r.Flags |= FFlags.Ovf;
+        if (unsigned) r.Flags |= FFlags.Unsigned;
+        if (@volatile) r.Flags |= FFlags.Volatile;
+        if (nonNullThis) r.Flags |= FFlags.NonNullThis;
+        if (!block.IsNull && block.Body != this) throw new InvalidOperationException("a node put in another body's block");
+        return n;
+    }
+
+    /// <summary>A block of the low stage, in none of the body's lists (Graph.NewBlock puts one in them).</summary>
+    public FBlock LowBlock(int id = 0, FRegion region = default, int ilStart = 0, bool noBranchFact = false)
+    {
+        var b = NewBlock(id, ilStart, region);
+        if (noBranchFact) b.NoBranchFact = true;
+        return b;
+    }
+
+    /// <summary>A region of the low stage, in none of the lists.</summary>
+    public FRegion LowRegion(RegionKind kind, FRegion parent = default, FBlock entry = default, FRegion @try = default, LowTag? tag = null, bool catchRef = false)
+    {
+        var r = NewRegion(kind);
+        if (!parent.IsNull) r.Parent = parent;
+        if (!entry.IsNull) r.Entry = entry;
+        if (!@try.IsNull) r.Try = @try;
+        if (tag != null) r.Tag = tag;
+        if (catchRef) r.CatchRef = true;
+        return r;
+    }
+
+    /// <summary>The variables from index n on taken out (LowBuilder.Trial: those its code added).</summary>
+    public void TruncateVars(int n)
+    {
+        if (n >= _varCount) return;
+        Value();
+        _varCount = n;
+    }
+
+    /// <summary>The variables keep[i] says to keep, in order, renumbered from 0 (Graph.CompactVars); map[i] the new index, -1 gone.</summary>
+    public void KeepVars(bool[] keep, int[] map)
+    {
+        Value();
+        int w = 0;
+        for (int i = 0; i < _varCount; i++)
+        {
+            if (!keep[i]) { map[i] = -1; continue; }
+            map[i] = w;
+            if (w != i) _vars[w] = _vars[i];
+            w++;
+        }
+        _varCount = w;
+    }
+
+    /// <summary>A variable of the low stage (its kind, no type).</summary>
+    public FVar NewVar(VK kind)
+    {
+        Value();
+        if (_varCount == _vars.Length) Array.Resize(ref _vars, _vars.Length * 2);
+        int ix = _varCount++;
+        _vars[ix] = new FVarRow { Kind = kind, ArgIndex = -1 };
+        return new FVar(this, ix);
+    }
+
     public FVar NewVar(VK kind, TypeDesc type)
     {
         Value();
@@ -284,9 +387,9 @@ public sealed class FBody : IIrVars
     // ---- the body's lists
 
     public FList<FBlock> Blocks => new(this, _blockList, true);
-    public FList<FRegion> Regions => new(this, _regionList, false);
+    public FList<FRegion> Regions => new(this, _regionList, true);
     public FList<FNode> Args => new(this, _argList, false);
-    public FRegion Root { get => FRegion.Make(this, _root); set { Value(); _root = value.IsNull ? -1 : value.Ix; } }
+    public FRegion Root { get => FRegion.Make(this, _root); set { Shape(); _root = value.IsNull ? -1 : value.Ix; } }
     public FVar Var(int ix) => new(this, ix);
     /// <summary>The variables as a list by index (Var).</summary>
     public FVarList Vars => new(this);
@@ -506,7 +609,12 @@ public sealed class FBody : IIrVars
     // ---- analyses, cached against the versions
 
     sealed class Cached(long key, object value) { public readonly long Key = key; public readonly object Value = value; }
-    Cached? _uses, _dom, _index;
+    Cached? _uses, _dom, _index, _lowDom;
+
+    /// <summary>The low stage's dominators (exception edges included: LowVerifier's rule), made once per shape version: what they are
+    /// made of (the block list, each block's successors and region, the regions' kinds, parents, tries, handlers and entries) is the
+    /// body's shape (FBlock.Region, FRegion's setters and lists, the successor lists move it).</summary>
+    public Dominance LowDominance => Get(ref _lowDom, (long)_shape << 32, static b => Dominance.Of(b));
 
     long Key => ((long)_shape << 32) | (uint)_value;
 
@@ -617,6 +725,7 @@ public readonly struct FNode : IFHandle<FNode>, IEquatable<FNode>, IIrNode<FNode
     public FNode(FBody body, int ix) { Body = body; Ix = ix; }
     public static FNode Make(FBody body, int ix) => ix < 0 ? default : new FNode(body, ix);
     int IFHandle<FNode>.Ix => Body == null ? -1 : Ix;
+    FBody? IFHandle<FNode>.Owner => Body;
     public bool IsNull => Body == null;
 
     ref FNodeRow R => ref Body.N(Ix);
@@ -646,7 +755,19 @@ public readonly struct FNode : IFHandle<FNode>, IEquatable<FNode>, IIrNode<FNode
     public int Id { get => R.Id; set { Body.Value(); R.Id = value; } }
     public int ILOffset { get => R.ILOffset; set { Body.Value(); R.ILOffset = value; } }
     public int Birth => R.Birth;
-    public FBlock Block { get => FBlock.Make(Body, R.Block); set { Body.Value(); R.Block = value.IsNull ? -1 : value.Ix; } }
+    /// <summary>The low stage's machine operation (Op == Opc.Lo).</summary>
+    public LOp L { get => R.L; set { Body.Value(); R.L = value; } }
+    /// <summary>The low stage: the source position the node's code has (an index into LowModule.Positions; -1 none), in the row's
+    /// ILOffset (FNodeRow.Type's note).</summary>
+    public int Pos { get => R.ILOffset; set { Body.Value(); R.ILOffset = value; } }
+    /// <summary>The low stage: the inlined call the node came with (an index into LowModule.InlineScopes; 0 none), in the row's Inl.</summary>
+    public int Scope { get => R.Inl; set { Body.Value(); R.Inl = value; } }
+    /// <summary>The low stage, IL2NATIVE_COUNT_RC: a count call's cause, and the reference values the source pushed before it (the
+    /// row's Type: cause high, probes low).</summary>
+    public ushort Cause { get => (ushort)((uint)R.Type >> 16); set { Body.Value(); R.Type = (int)(((uint)value << 16) | ((uint)R.Type & 0xFFFF)); } }
+    public ushort Probes { get => (ushort)R.Type; set { Body.Value(); R.Type = (int)(((uint)R.Type & 0xFFFF0000u) | value); } }
+    public FBlock Block { get => FBlock.Make(Body, R.Block); set { if (!value.IsNull && !ReferenceEquals(value.Body, Body)) Foreign(); Body.Value(); R.Block = value.IsNull ? -1 : value.Ix; } }
+    static void Foreign() => throw new InvalidOperationException("a node put in another body's block");
     public bool HasBlock => R.Block >= 0;
 
     /// <summary>The operands (a phi's null one: the default node).</summary>
@@ -680,13 +801,14 @@ public readonly struct FBlock : IFHandle<FBlock>, IEquatable<FBlock>
     public FBlock(FBody body, int ix) { Body = body; Ix = ix; }
     public static FBlock Make(FBody body, int ix) => ix < 0 ? default : new FBlock(body, ix);
     int IFHandle<FBlock>.Ix => Body == null ? -1 : Ix;
+    FBody? IFHandle<FBlock>.Owner => Body;
     public bool IsNull => Body == null;
 
     ref FBlockRow R => ref Body.B(Ix);
     public int Id { get => R.Id; set { Body.Value(); R.Id = value; } }
     public int ILStart { get => R.ILStart; set { Body.Value(); R.ILStart = value; } }
     public bool NoBranchFact { get => R.NoBranchFact; set { Body.Value(); R.NoBranchFact = value; } }
-    public FRegion Region { get => FRegion.Make(Body, R.Region); set { Body.Value(); R.Region = value.IsNull ? -1 : value.Ix; } }
+    public FRegion Region { get => FRegion.Make(Body, R.Region); set { Body.Shape(); R.Region = value.IsNull ? -1 : value.Ix; } }
     public int Birth => R.Birth;
     public FList<FNode> Phis => new(Body, R.Phis, false);
     public FList<FNode> Code => new(Body, R.Code, false);
@@ -714,20 +836,26 @@ public readonly struct FRegion : IFHandle<FRegion>, IEquatable<FRegion>
     public FRegion(FBody body, int ix) { Body = body; Ix = ix; }
     public static FRegion Make(FBody body, int ix) => ix < 0 ? default : new FRegion(body, ix);
     int IFHandle<FRegion>.Ix => Body == null ? -1 : Ix;
+    FBody? IFHandle<FRegion>.Owner => Body;
     public bool IsNull => Body == null;
 
     ref FRegionRow R => ref Body.R(Ix);
-    public RegionKind Kind { get => R.Kind; set { Body.Value(); R.Kind = value; } }
-    public FRegion Parent { get => Make(Body, R.Parent); set { Body.Value(); R.Parent = value.IsNull ? -1 : value.Ix; } }
-    public FBlock Entry { get => FBlock.Make(Body, R.Entry); set { Body.Value(); R.Entry = value.IsNull ? -1 : value.Ix; } }
-    public FRegion Try { get => Make(Body, R.Try); set { Body.Value(); R.Try = value.IsNull ? -1 : value.Ix; } }
+    // (a region's kind, parent, entry, try and lists are the body's shape: the low stage's dominators read them, FBody.LowDominance)
+    public RegionKind Kind { get => R.Kind; set { Body.Shape(); R.Kind = value; } }
+    public FRegion Parent { get => Make(Body, R.Parent); set { Body.Shape(); R.Parent = value.IsNull ? -1 : value.Ix; } }
+    public FBlock Entry { get => FBlock.Make(Body, R.Entry); set { Body.Shape(); R.Entry = value.IsNull ? -1 : value.Ix; } }
+    public FRegion Try { get => Make(Body, R.Try); set { Body.Shape(); R.Try = value.IsNull ? -1 : value.Ix; } }
     public FRegion Filter { get => Make(Body, R.Filter); set { Body.Value(); R.Filter = value.IsNull ? -1 : value.Ix; } }
     public TypeDesc? CatchType { get => (TypeDesc?)Body.Operand(R.CatchType); set { int k = Body.Op(value); Body.Value(); R.CatchType = k; } }
     public int Start { get => R.Start; set { Body.Value(); R.Start = value; } }
     public int End { get => R.End; set { Body.Value(); R.End = value; } }
-    public FList<FRegion> Handlers => new(Body, R.Handlers, false);
-    public FList<FRegion> Children => new(Body, R.Children, false);
-    public FList<FBlock> Blocks => new(Body, R.Blocks, false);
+    public FList<FRegion> Handlers => new(Body, R.Handlers, true);
+    public FList<FRegion> Children => new(Body, R.Children, true);
+    public FList<FBlock> Blocks => new(Body, R.Blocks, true);
+    /// <summary>The low stage's catch: the exception kind it takes (null: every exception) and whether its entry also gets the
+    /// exception's handle (CatchVal I = -1) for a Rethrow.</summary>
+    public LowTag? Tag { get => (LowTag?)Body.Operand(R.Tag); set { int k = Body.Op(value); Body.Shape(); R.Tag = k; } }
+    public bool CatchRef { get => R.CatchRef; set { Body.Shape(); R.CatchRef = value; } }
     public bool IsHandler => Kind is RegionKind.Catch or RegionKind.Filter or RegionKind.Finally or RegionKind.Fault;
     public bool Contains(FRegion r) { for (var x = r; !x.IsNull; x = x.Parent) if (x == this) return true; return false; }
 
@@ -775,7 +903,7 @@ public readonly struct FVarList : IEnumerable<FVar>
 
 /// <summary>A list of a flat body (operands, phis, code, edges, a region's lists, the body's): a view over its segment, read again
 /// at each access (a list that grows moves). An edit of a successor or predecessor list, or of the body's block list, is a shape edit.</summary>
-public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
+public readonly struct FList<T> : IReadOnlyList<T> where T : struct, IFHandle<T>
 {
     readonly FBody _body;
     readonly int _seg;
@@ -783,6 +911,9 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
     internal FList(FBody body, int seg, bool shape) { _body = body; _seg = seg; _shape = shape; }
 
     void Edit() { if (_shape) _body.Shape(); else _body.Value(); }
+
+    /// <summary>An element of another body is refused: its index names a row of that body (a null element is any list's).</summary>
+    void Own(T x) { if (x.Owner is { } o && !ReferenceEquals(o, _body)) throw new InvalidOperationException("an element of another body put in a list"); }
 
     public int Count => _body.Seg(_seg).Count;
     public bool Any => Count > 0;
@@ -797,6 +928,7 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
         }
         set
         {
+            Own(value);
             Edit();
             ref var g = ref _body.Seg(_seg);
             if ((uint)i >= (uint)g.Count) throw new ArgumentOutOfRangeException(nameof(i));
@@ -812,6 +944,7 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
 
     public void Add(T x)
     {
+        Own(x);
         Edit();
         int c = _body.Seg(_seg).Count;
         _body.Reserve(_seg, c + 1);
@@ -822,6 +955,7 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
 
     public void Insert(int at, T x)
     {
+        Own(x);
         Edit();
         int c = _body.Seg(_seg).Count;
         if ((uint)at > (uint)c) throw new ArgumentOutOfRangeException(nameof(at));
@@ -836,6 +970,7 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
     public void InsertRange(int at, ReadOnlySpan<T> xs)
     {
         if (xs.Length == 0) return;
+        foreach (var x in xs) Own(x);
         Edit();
         int c = _body.Seg(_seg).Count;
         if ((uint)at > (uint)c) throw new ArgumentOutOfRangeException(nameof(at));
@@ -899,6 +1034,7 @@ public readonly struct FList<T> : IEnumerable<T> where T : struct, IFHandle<T>
     public bool Contains(T x) => IndexOf(x) >= 0;
 
     public int FindIndex(Func<T, bool> f) { for (int i = 0, c = Count; i < c; i++) if (f(this[i])) return i; return -1; }
+    public bool TrueForAll(Predicate<T> f) { for (int i = 0, c = Count; i < c; i++) if (!f(this[i])) return false; return true; }
     public int FindLastIndex(Func<T, bool> f) { for (int i = Count - 1; i >= 0; i--) if (f(this[i])) return i; return -1; }
 
     public int RemoveAll(Func<T, bool> f)

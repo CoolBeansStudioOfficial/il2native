@@ -15,11 +15,11 @@ namespace Il2Native.Wasm;
 internal sealed partial class LowStructure
 {
     readonly List<VK> _slotKind = [];
-    readonly Dictionary<Node, int> _nodeSlot = [];
+    readonly Dictionary<FNode, int> _nodeSlot = [];
     int[] _varSlot = [];
 
     /// <summary>The value's slot, or -1 when it has no local (on the stack, written again, a parameter, never used).</summary>
-    int SlotOf(Node n) => _nodeSlot.TryGetValue(n, out int s) ? s : -1;
+    int SlotOf(FNode n) => _nodeSlot.TryGetValue(n, out int s) ? s : -1;
 
     void AllocateLocals()
     {
@@ -30,7 +30,7 @@ internal sealed partial class LowStructure
             _varSlot[i] = -1;
             if (_varLocal[i] < 0) { _varSlot[i] = _slotKind.Count; _slotKind.Add(B.Vars[i].Kind); }
         }
-        void NodeSlot(Node n)
+        void NodeSlot(FNode n)
         {
             if (!n.HasValue || n.Op == Opc.Arg || Remat(n) || _onStack.Contains(n) || _nodeSlot.ContainsKey(n)) return;
             if (!n.IsPhi && Uses(n) == 0) return;
@@ -50,9 +50,9 @@ internal sealed partial class LowStructure
         }
 
         // each block's accesses, in order
-        var events = new Dictionary<Block, List<(int slot, Access a)>>();
-        var handlerOf = new Dictionary<Block, Region>();
-        foreach (var r in B.Regions) if (r.Kind == RegionKind.Catch && r.Entry != null) handlerOf[r.Entry] = r;
+        var events = new Dictionary<FBlock, List<(int slot, Access a)>>();
+        var handlerOf = new Dictionary<FBlock, FRegion>();
+        foreach (var r in B.Regions) if (r.Kind == RegionKind.Catch && !r.Entry.IsNull) handlerOf[r.Entry] = r;
         foreach (var b in B.Blocks) events[b] = Accesses(b, handlerOf.ContainsKey(b));
 
         // (a function of modest size: the same liveness and interference over bit rows, one per block (DenseInterference))
@@ -88,18 +88,18 @@ internal sealed partial class LowStructure
     [ThreadStatic] static ulong[]? t_interRows;
 
     /// <summary>The liveness and interference of the slots, over sets per block.</summary>
-    void SparseInterference(Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge)
+    void SparseInterference(Dictionary<FBlock, List<(int slot, Access a)>> events, Dictionary<FBlock, FRegion> handlerOf, Action<int, int> Edge)
     {
         // liveness, slot by slot from the blocks that read it first
-        var liveIn = new Dictionary<Block, HashSet<int>>();
-        var liveOut = new Dictionary<Block, HashSet<int>>();
-        var throughout = new Dictionary<Block, HashSet<int>>();
-        var defs = new Dictionary<Block, HashSet<int>>();
+        var liveIn = new Dictionary<FBlock, HashSet<int>>();
+        var liveOut = new Dictionary<FBlock, HashSet<int>>();
+        var throughout = new Dictionary<FBlock, HashSet<int>>();
+        var defs = new Dictionary<FBlock, HashSet<int>>();
         // (the slots live at a block's end on an edge that does not set them: a phi of the target is set on its edge)
-        var passOut = new Dictionary<Block, HashSet<int>>();
-        HashSet<int> Set(Dictionary<Block, HashSet<int>> d, Block b) => d.TryGetValue(b, out var h) ? h : d[b] = [];
-        var work = new Stack<(Block b, int slot)>();
-        var phiOf = new Dictionary<int, Block>();
+        var passOut = new Dictionary<FBlock, HashSet<int>>();
+        HashSet<int> Set(Dictionary<FBlock, HashSet<int>> d, FBlock b) => d.TryGetValue(b, out var h) ? h : d[b] = [];
+        var work = new Stack<(FBlock b, int slot)>();
+        var phiOf = new Dictionary<int, FBlock>();
         foreach (var b in B.Blocks) foreach (var p in b.Phis) if (SlotOf(p) is int ps and >= 0) phiOf[ps] = b;
         foreach (var b in B.Blocks)
         {
@@ -160,17 +160,17 @@ internal sealed partial class LowStructure
     /// in the body): the same sets, so the same edges (only the edges' set matters).</summary>
     /// <remarks>With the neighbours as bit rows (<paramref name="rows"/>), a slot set takes the live row into its own row whole, and the rows
     /// are made symmetric after: the same edges as Edge's, a word at a time.</remarks>
-    void DenseInterference(int ns, int w, Dictionary<Block, List<(int slot, Access a)>> events, Dictionary<Block, Region> handlerOf, Action<int, int> Edge, ulong[]? rows)
+    void DenseInterference(int ns, int w, Dictionary<FBlock, List<(int slot, Access a)>> events, Dictionary<FBlock, FRegion> handlerOf, Action<int, int> Edge, ulong[]? rows)
     {
         int nb = B.Blocks.Count;
-        var bix = new Dictionary<Block, int>(nb);
+        var bix = new Dictionary<FBlock, int>(nb);
         for (int i = 0; i < nb; i++) bix[B.Blocks[i]] = i;
         var liveIn = new ulong[nb * w]; var liveOut = new ulong[nb * w]; var throughout = new ulong[nb * w];
         var defs = new ulong[nb * w]; var passOut = new ulong[nb * w];
         static bool Has(ulong[] a, int row, int w, int x) => (a[row * w + (x >> 6)] & (1UL << (x & 63))) != 0;
         static bool Add(ulong[] a, int row, int w, int x) { ref ulong v = ref a[row * w + (x >> 6)]; ulong bit = 1UL << (x & 63); if ((v & bit) != 0) return false; v |= bit; return true; }
         // (the slots a block's phis set: phiOf as in the sparse walk, the last block with a phi of the slot)
-        var phiOf = new Dictionary<int, Block>();
+        var phiOf = new Dictionary<int, FBlock>();
         foreach (var b in B.Blocks) foreach (var p in b.Phis) if (SlotOf(p) is int ps and >= 0) phiOf[ps] = b;
         var phis = new ulong[nb * w];
         foreach (var (ps, pb) in phiOf) Add(phis, bix[pb], w, ps);
@@ -354,10 +354,10 @@ internal sealed partial class LowStructure
 
     /// <summary>A block's reads and writes of slots, in the order its translation makes them (a phi's write on an edge
     /// apart: it is made on that edge only).</summary>
-    List<(int slot, Access a)> Accesses(Block b, bool handlerEntry)
+    List<(int slot, Access a)> Accesses(FBlock b, bool handlerEntry)
     {
         var ev = new List<(int, Access)>();
-        void Use(Node v) { if (SlotOf(v) is int s and >= 0) ev.Add((s, Access.Use)); }
+        void Use(FNode v) { if (SlotOf(v) is int s and >= 0) ev.Add((s, Access.Use)); }
         void Def(int s) { if (s >= 0) ev.Add((s, Access.Def)); }
         if (handlerEntry)
             foreach (var n in b.Code.Where(n => n.Op == Opc.CatchVal).Reverse()) Def(SlotOf(n));
@@ -369,8 +369,8 @@ internal sealed partial class LowStructure
             {
                 if (n.Op == Opc.Switch) Use(n.A[0]);
                 // (each edge's phis: their values read, then the phis set; a branch's values were pushed as its operands)
-                var edges = new List<List<(Node phi, Node value)>>();
-                var seen = new Dictionary<Block, int>();
+                var edges = new List<List<(FNode phi, FNode value)>>();
+                var seen = new Dictionary<FBlock, int>();
                 foreach (var s in b.Succs)
                 {
                     int rank = seen.GetValueOrDefault(s);

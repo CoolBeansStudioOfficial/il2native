@@ -72,18 +72,18 @@ public static class NoReturn
         for (int i = 0; i < fns.Count; i++) if (touched[i]) Graph.Touch(fns[i]);
     }
 
-    static bool Returns(Body body)
+    static bool Returns(FBody body)
     {
-        foreach (var b in body.Blocks) if (b.Term is { Op: Opc.Ret }) return true;
+        foreach (var b in body.Blocks) if (b.TermOrNull is { Op: Opc.Ret }) return true;
         return false;
     }
 
     /// <summary>Each call of a function that never returns ends its block with `unreachable`, when nothing after it in
     /// the block is used elsewhere. Returns whether anything changed.</summary>
-    static bool Cut(Body body, HashSet<LowFunction> never)
+    static bool Cut(FBody body, HashSet<LowFunction> never)
     {
         bool any = false;
-        HashSet<Node>? usedOutside = null;
+        HashSet<FNode>? usedOutside = null;
         foreach (var b in body.Blocks)
         {
             for (int i = 0; i < b.Code.Count - 1; i++)
@@ -104,7 +104,7 @@ public static class NoReturn
                 bool used = false;
                 for (int k = i + 1; k < b.Code.Count && !used; k++) used = usedOutside.Contains(b.Code[k]);
                 if (used) break;
-                var t = new Node { Op = Opc.Unreachable, Kind = VK.Void, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
+                var t = body.Low(Opc.Unreachable, VK.Void, id: body.NextId(), pos: n.Pos, scope: n.Scope);
                 b.Code.RemoveRange(i + 1, b.Code.Count - i - 2);
                 Graph.SetTerminator(b, t);
                 any = true;

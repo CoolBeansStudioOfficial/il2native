@@ -15,10 +15,10 @@ namespace Il2Native.IL.Opt;
 public static class ConstBranches
 {
     /// <summary>Returns whether the body changed.</summary>
-    public static bool Run(Body body) => Run(body, out _);
+    public static bool Run(FBody body) => Run(body, out _);
 
     /// <summary>copies: whether the body as it came had a memory copy or fill (SmallBlocks' start; this pass makes none).</summary>
-    public static bool Run(Body body, out bool copies)
+    public static bool Run(FBody body, out bool copies)
     {
         // (a body with nothing any of the three could take, seen in one walk, is left as it is: the first round would change nothing)
         if (!Foldable(body, out copies)) return false;
@@ -40,10 +40,10 @@ public static class ConstBranches
     /// not a parameter, a select on a constant or an operation on constants, a branch or switch on a constant.</summary>
     /// <summary>(ConstLocals' start: a variable that is read, and stored only constants, one at least.)</summary>
     [ThreadStatic] static byte[]? t_vars;
-    static bool Foldable(Body body, out bool copies)
+    static bool Foldable(FBody body, out bool copies)
     {
         copies = false;
-        int np = body.Args.Length, nv = body.Vars.Count;
+        int np = body.Args.Count, nv = body.Vars.Count;
         if (t_vars == null || t_vars.Length < nv) t_vars = new byte[Math.Max(nv, 256)];
         var v = t_vars;
         // (each variable's bits: 1 a constant stored, 2 another value stored, 4 read)
@@ -58,7 +58,7 @@ public static class ConstBranches
                     case Opc.VarSt or Opc.VarLd when n.I >= np: found = true; break;
                     case Opc.Select when Plain(n.A[2]): found = true; break;
                     case Opc.Lo when n.L is LOp.MemoryCopy or LOp.MemoryFill: copies = true; break;
-                    case Opc.Lo when n.A.Length > 0 && Array.TrueForAll(n.A, Plain): found = true; break;
+                    case Opc.Lo when n.A.Count > 0 && n.A.TrueForAll(Plain): found = true; break;
                     case Opc.BrIf or Opc.Switch when n.A[0] is { Op: Opc.Const, X: null }: found = true; break;
                 }
             if (found && copies) break;
@@ -67,28 +67,28 @@ public static class ConstBranches
         return found;
     }
 
-    internal static bool Plain(Node n) => n.Op == Opc.Const && n.X == null && n.Kind is VK.I32 or VK.I64;
+    internal static bool Plain(FNode n) => n.Op == Opc.Const && n.X == null && n.Kind is VK.I32 or VK.I64;
 
     /// <summary>Each integer operation whose operands are constants (without a symbol) becomes its result; a select on a
     /// constant becomes the side it takes. Returns whether anything changed.</summary>
-    public static bool Fold(Body body)
+    public static bool Fold(FBody body)
     {
         bool any = false;
-        Dictionary<Node, Node>? repl = null;
+        Dictionary<FNode, FNode>? repl = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
             {
-                for (int i = 0; i < n.A.Length; i++) if (repl != null && repl.TryGetValue(n.A[i], out var r)) n.A[i] = r;
+                for (int i = 0; i < n.A.Count; i++) if (repl != null && repl.TryGetValue(n.A[i], out var r)) n.A.Set(i, r);
                 if (n.Op == Opc.Select && Plain(n.A[2]))
                 {
                     (repl ??= [])[n] = n.A[2].I != 0 ? n.A[0] : n.A[1];
                     any = true;
                     continue;
                 }
-                if (n.Op != Opc.Lo || n.A.Length == 0 || !Array.TrueForAll(n.A, Plain)) continue;
+                if (n.Op != Opc.Lo || n.A.Count == 0 || !n.A.TrueForAll(Plain)) continue;
                 if (Compute(n) is long v)
                 {
-                    n.Op = Opc.Const; n.I = n.Kind == VK.I32 ? (int)v : v; n.A = []; n.L = LOp.None; n.X = null; n.Sub = 0;
+                    n.Op = Opc.Const; n.I = n.Kind == VK.I32 ? (int)v : v; n.SetArgs(); n.L = LOp.None; n.X = null; n.Sub = 0;
                     any = true;
                 }
             }
@@ -98,9 +98,9 @@ public static class ConstBranches
 
     /// <summary>The value of a pure integer operation on constants, as the machine computes it (i32 wraps at 32 bits);
     /// null for one that may trap (a division) or is not folded.</summary>
-    static long? Compute(Node n)
+    static long? Compute(FNode n)
     {
-        long a = n.A[0].I, c = n.A.Length > 1 ? n.A[1].I : 0;
+        long a = n.A[0].I, c = n.A.Count > 1 ? n.A[1].I : 0;
         int x = (int)a, y = (int)c;
         uint ux = (uint)x, uy = (uint)y;
         ulong la = (ulong)a, lc = (ulong)c;

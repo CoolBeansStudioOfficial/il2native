@@ -295,7 +295,7 @@ public sealed partial class IlCompiler
         made ?? (InJob ? StandFn(("getter", name), name, sig, make) : make());
 
     /// <summary>A constant that may be a job's stand-in number (StandInt): marked, so the join gives it (Relocate).</summary>
-    internal static Node I32Stand(LowBuilder e, int v)
+    internal static FNode I32Stand(LowBuilder e, int v)
     {
         var n = e.I32(v);
         if (v >= LowJob.StandBase) n.X = LowJob.IntMark;
@@ -736,7 +736,7 @@ public sealed partial class IlCompiler
             f.StableStatics = fixedSs;
         }
 
-        void Fix(Node n)
+        void Fix(FNode n)
         {
             if (n.Pos >= LowJob.StandBase) n.Pos = j.RInt(n.Pos);
             if (n.Scope >= LowJob.StandBase) n.Scope = j.RInt(n.Scope);

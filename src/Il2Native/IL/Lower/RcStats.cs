@@ -56,7 +56,7 @@ public sealed class RcStats
 
     // ------------------------------------------------------------------ the lowering's tags
 
-    static bool IsCountCall(Node x) => x.Op == Opc.Call && x.X is LowFunction g && IsCountFn(g.Name);
+    static bool IsCountCall(FNode x) => x.Op == Opc.Call && x.X is LowFunction g && IsCountFn(g.Name);
     static bool IsCountFn(string n) => CountRc.IsCountFn(n);
 
     /// <summary>A new site (dense id, in lowering order: stable, since lowering order is) for one count operation.
@@ -242,15 +242,15 @@ public sealed class RcStats
                     var (role, cat) = Classify(f, n, cause, owner);
                     string kind = g.Name == "rt.retain" ? "retain" : g.Name == "rt.release" ? "release" : "call " + g.Name;
                     sites.Add(new SiteInfo(kind, owner, role, cat, f.Name, cause.StartsWith("tag ", StringComparison.Ordinal) ? "" : cause, Context(f, n)));
-                    var c = new Node { Op = Opc.Const, Kind = VK.I32, I = id, Id = f.Body.NextId(), Block = blk, Pos = n.Pos, Scope = n.Scope };
+                    var c = f.Body.Low(Opc.Const, VK.I32, i: id, id: f.Body.NextId(), block: blk, pos: n.Pos, scope: n.Scope);
                     blk.Code.Insert(i++, c);
                     if (obj)
                     {
-                        var hit = new Node { Op = Opc.Call, Kind = VK.I32, X = g.Name == "rt.retain" ? _retainHit : _releaseHit, A = [n.A[0], c], Id = f.Body.NextId(), Block = blk, Pos = n.Pos, Scope = n.Scope };
+                        var hit = f.Body.Low(Opc.Call, VK.I32, x: g.Name == "rt.retain" ? _retainHit : _releaseHit, a: [n.A[0], c], id: f.Body.NextId(), block: blk, pos: n.Pos, scope: n.Scope);
                         blk.Code.Insert(i++, hit);
-                        n.A[0] = hit;
+                        n.A.Set(0, hit);
                     }
-                    else blk.Code.Insert(i++, new Node { Op = Opc.Call, Kind = VK.Void, X = _callHit, A = [c], Id = f.Body.NextId(), Block = blk, Pos = n.Pos, Scope = n.Scope });
+                    else blk.Code.Insert(i++, f.Body.Low(Opc.Call, VK.Void, x: _callHit, a: [c], id: f.Body.NextId(), block: blk, pos: n.Pos, scope: n.Scope));
                 }
         }
         _sitesFn.Body = null; _sitesFn.Builder = null;
@@ -291,7 +291,7 @@ public sealed class RcStats
 
     /// <summary>A site's role and category: the lowering's tag, else the compiler method that emitted the call and the
     /// instructions before it.</summary>
-    static (string Role, string Category) Classify(LowFunction f, Node n, string cause, string owner)
+    static (string Role, string Category) Classify(LowFunction f, FNode n, string cause, string owner)
     {
         if (cause.StartsWith("tag ", StringComparison.Ordinal))
         {
@@ -335,18 +335,18 @@ public sealed class RcStats
     }
 
     /// <summary>A store's release of the old value comes after the store; its retain of the new one before it.</summary>
-    static bool IsStoreOld(Node n) => n.X is LowFunction { Name: "rt.release" };
+    static bool IsStoreOld(FNode n) => n.X is LowFunction { Name: "rt.release" };
 
     /// <summary>Where the value counted came from: the node that made the call's operand.</summary>
-    static string FromContext(LowFunction f, Node n, int depth = 0)
+    static string FromContext(LowFunction f, FNode n, int depth = 0)
     {
-        if (n.A.Length == 0) return "other";
+        if (n.A.Count == 0) return "other";
         var p = n.A[0];
-        while (p.Op == Opc.Call && p.X is LowFunction { Name: "rt.nonnull" } && p.A.Length > 0) p = p.A[0];
+        while (p.Op == Opc.Call && p.X is LowFunction { Name: "rt.nonnull" } && p.A.Count > 0) p = p.A[0];
         if (p.Op == Opc.Lo && p.L == LOp.I32Load)
         {
             var addr = p.A[0];
-            while (addr.Op == Opc.Call && addr.X is LowFunction { Name: "rt.nonnull" } && addr.A.Length > 0) addr = addr.A[0];
+            while (addr.Op == Opc.Call && addr.X is LowFunction { Name: "rt.nonnull" } && addr.A.Count > 0) addr = addr.A[0];
             if (addr.Op == Opc.Const && addr.X is IAddress) return "static";
             if (addr.Op == Opc.Call && addr.X is LowFunction ea && ea.Name.StartsWith("rt.elem_addr", StringComparison.Ordinal)) return "element";
             if (addr.Op == Opc.Lo && addr.L is LOp.I32Add or LOp.I32Shl or LOp.I32Mul) return "element";
@@ -363,7 +363,7 @@ public sealed class RcStats
         return "other";
     }
 
-    static string Context(LowFunction f, Node n)
+    static string Context(LowFunction f, FNode n)
     {
         var parts = new List<string>();
         var code = n.Block.Code;

@@ -58,7 +58,7 @@ public sealed class LowFunction
     public string Name;
     public LowSig Sig;
     /// <summary>The body (Stage.Low); null for an import and before the function is lowered.</summary>
-    public Body? Body;
+    public FBody? Body;
     public string? ImportModule, ImportName;
     public List<string> Exports = [];
     /// <summary>Creation order, for reproducible tie-breaking.</summary>
@@ -147,9 +147,9 @@ public sealed class LowFunction
 /// (LowFunction.CallScan, this object) holds for as long as it stays so, since every pass that changes a body in place lets the scan
 /// go (Graph.Touch) and a body put in another's place is not the scan's (Body). Such facts are kept on the scan below and go with it.
 /// (IL2NATIVE_VALIDATE checks every kept one against the body after each step of the low passes: LowPasses.Verify.)</summary>
-public sealed class LowCallScan(Body? body, bool throws, LowFunction[] calls, LowFunction[]? others = null)
+public sealed class LowCallScan(FBody? body, bool throws, LowFunction[] calls, LowFunction[]? others = null)
 {
-    public readonly Body? Body = body;
+    public readonly FBody? Body = body;
     public readonly bool Throws = throws;
     public readonly LowFunction[] Calls = calls;
     /// <summary>The functions the body names other than by the direct calls in Calls (a function's constant, a phi's; null: none): with
@@ -375,7 +375,7 @@ public sealed class LowModule
 
     /// <summary>A function's local scopes made the module's (one thread, the functions in list order, so the numbers do not
     /// depend on which worker ran first), and its nodes renumbered.</summary>
-    public void ResolveScopes(Body body, ScopeLog log)
+    public void ResolveScopes(FBody body, ScopeLog log)
     {
         var map = new int[log.Made.Count];
         for (int i = 0; i < map.Length; i++)

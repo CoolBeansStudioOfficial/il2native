@@ -15,18 +15,18 @@ internal abstract class SNode
     public bool LoopHeader, Merge;
 }
 
-internal sealed class BNode(Block b) : SNode { public readonly Block B = b; public override string ToString() => B.ToString(); }
+internal sealed class BNode(FBlock b) : SNode { public readonly FBlock B = b; public override string ToString() => B.ToString(); }
 
-internal sealed class TNode(Region t) : SNode
+internal sealed class TNode(FRegion t) : SNode
 {
-    public readonly Region Try = t;
+    public readonly FRegion Try = t;
     /// <summary>The blocks outside the try that its code (nested regions included) branches to, in the body's order.</summary>
-    public readonly List<Block> Exits = [];
+    public readonly List<FBlock> Exits = [];
     public override string ToString() => "try " + Try.Entry;
 }
 
 /// <summary>A branch out of the level being structured (to a block of a level around it).</summary>
-internal sealed class XNode(Block target) : SNode { public readonly Block Target = target; public override string ToString() => "exit " + Target; }
+internal sealed class XNode(FBlock target) : SNode { public readonly FBlock Target = target; public override string ToString() => "exit " + Target; }
 
 /// <summary>One level of a body: the code of the root or of a try region, without the tries inside it (each one a
 /// compound node) and with the catches of the tries at the level (a catch's code runs where its try is, after it). Its
@@ -34,36 +34,36 @@ internal sealed class XNode(Block target) : SNode { public readonly Block Target
 /// structures them.</summary>
 internal sealed class StructLevel
 {
-    public readonly Body Body;
-    public readonly Region Region;
+    public readonly FBody Body;
+    public readonly FRegion Region;
     public readonly SNode Entry;
     public readonly List<SNode> Nodes = [];
-    readonly Dictionary<Block, BNode> _blocks = [];
-    readonly Dictionary<Region, TNode> _tries = [];
-    readonly Dictionary<Block, XNode> _exits = [];
+    readonly Dictionary<FBlock, BNode> _blocks = [];
+    readonly Dictionary<FRegion, TNode> _tries = [];
+    readonly Dictionary<FBlock, XNode> _exits = [];
     /// <summary>A loop of the level has more than one entry: it is structured as a dispatch loop.</summary>
     public bool Irreducible;
 
     /// <summary>The level a region's code is structured at: its own if it is the root or a try, its try's for a catch.</summary>
-    public static Region LevelOf(Region r)
+    public static FRegion LevelOf(FRegion r)
     {
         while (r.Kind == RegionKind.Catch) r = r.Parent!;
         return r;
     }
 
     /// <summary>The blocks inside each try (in its nested regions too), in the body's order.</summary>
-    readonly Dictionary<Region, List<Block>> _inside;
+    readonly Dictionary<FRegion, List<FBlock>> _inside;
 
-    public static Dictionary<Region, List<Block>> BlocksInside(Body body)
+    public static Dictionary<FRegion, List<FBlock>> BlocksInside(FBody body)
     {
-        var d = new Dictionary<Region, List<Block>>();
+        var d = new Dictionary<FRegion, List<FBlock>>();
         foreach (var b in body.Blocks)
-            for (var r = b.Region; r != null; r = r.Parent)
+            for (var r = b.Region; !r.IsNull; r = r.Parent)
                 if (r.Kind == RegionKind.Try) { if (!d.TryGetValue(r, out var l)) d[r] = l = []; l.Add(b); }
         return d;
     }
 
-    public StructLevel(Body body, Region region, Block entry, Dictionary<Region, List<Block>> inside)
+    public StructLevel(FBody body, FRegion region, FBlock entry, Dictionary<FRegion, List<FBlock>> inside)
     {
         Body = body;
         _inside = inside;
@@ -77,7 +77,7 @@ internal sealed class StructLevel
         {
             var n = work.Pop();
             if (n is XNode) continue;
-            IEnumerable<Block> targets = n switch
+            IEnumerable<FBlock> targets = n switch
             {
                 BNode b => b.B.Succs,
                 TNode t => t.Exits.Concat(t.Try.Handlers.Select(h => h.Entry)),
@@ -106,15 +106,15 @@ internal sealed class StructLevel
     }
 
     /// <summary>The level's node a branch to this block goes to.</summary>
-    public SNode Map(Block t)
+    public SNode Map(FBlock t)
     {
         if (!Region.Contains(t.Region)) return _exits.TryGetValue(t, out var x) ? x : _exits[t] = new XNode(t);
         if (LevelOf(t.Region) == Region) return _blocks.TryGetValue(t, out var bn) ? bn : _blocks[t] = new BNode(t);
         // the try at this level that holds the target
-        Region? c = null;
-        for (var r = t.Region; r != Region && r != null; r = r.Parent)
-            if (r.Kind == RegionKind.Try && LevelOf(r.Parent!) == Region) { c = r; break; }
-        if (c == null) throw new InvalidOperationException($"{t} is in no try of its level");
+        FRegion c = default;
+        for (var r = t.Region; r != Region && !r.IsNull; r = r.Parent)
+            if (r.Kind == RegionKind.Try && LevelOf(r.Parent) == Region) { c = r; break; }
+        if (c.IsNull) throw new InvalidOperationException($"{t} is in no try of its level");
         if (c.Entry != t) throw new InvalidOperationException($"a branch into the try at {c.Entry} goes to {t}, not to its entry");
         if (_tries.TryGetValue(c, out var tn)) return tn;
         tn = new TNode(c);
@@ -222,19 +222,19 @@ internal sealed partial class LowStructure
     readonly LowTranslation T;
     readonly LowFunction F;
     readonly WasmFunction W;
-    readonly Body B;
+    readonly FBody B;
     readonly int _nparams;
     readonly List<object> _ctl = [];
-    readonly Dictionary<Node, int> _local = [];
-    readonly Dictionary<Node, int> _uses = [];
-    readonly Dictionary<Node, Node> _user = [];
-    readonly HashSet<Node> _onStack = [];
+    readonly Dictionary<FNode, int> _local = [];
+    readonly Dictionary<FNode, int> _uses = [];
+    readonly Dictionary<FNode, FNode> _user = [];
+    readonly HashSet<FNode> _onStack = [];
     /// <summary>The operands pushed before a node's own code (in order): its own, and those of an operation around it
     /// whose operand stack starts with it.</summary>
-    readonly Dictionary<Node, List<(Node value, Node user)>> _pre = [];
-    readonly HashSet<Node> _skip = [];
+    readonly Dictionary<FNode, List<(FNode value, FNode user)>> _pre = [];
+    readonly HashSet<FNode> _skip = [];
     readonly int[] _varLocal;
-    Dictionary<Region, List<Block>> _inside = [];
+    Dictionary<FRegion, List<FBlock>> _inside = [];
 
     LowStructure(LowTranslation t, LowFunction f, WasmFunction w)
     {
@@ -303,8 +303,8 @@ internal sealed partial class LowStructure
         int operands = 0;
         foreach (var b in B.Blocks)
         {
-            foreach (var n in b.Phis) operands += n.A.Length;
-            foreach (var n in b.Code) operands += n.A.Length;
+            foreach (var n in b.Phis) operands += n.A.Count;
+            foreach (var n in b.Code) operands += n.A.Count;
         }
         _uses.EnsureCapacity(operands); _user.EnsureCapacity(operands);
         foreach (var b in B.Blocks)
@@ -314,7 +314,7 @@ internal sealed partial class LowStructure
         }
     }
 
-    int Uses(Node n) => _uses.GetValueOrDefault(n);
+    int Uses(FNode n) => _uses.GetValueOrDefault(n);
 
     int NewLocal(VK k)
     {
@@ -322,7 +322,7 @@ internal sealed partial class LowStructure
         return _nparams + W.Locals.Count - 1;
     }
 
-    int LocalOf(Node n)
+    int LocalOf(FNode n)
     {
         if (n.Op == Opc.Arg) return (int)n.I;
         if (!_local.TryGetValue(n, out int l)) _local[n] = l = NewLocal(n.Kind);
@@ -351,26 +351,26 @@ internal sealed partial class LowStructure
         }
     }
 
-    bool Remat(Node n) => n.Op == Opc.Const;
+    bool Remat(FNode n) => n.Op == Opc.Const;
 
     /// <summary>A value its one use can take from the operand stack: used once, by an operation of its own block that
     /// takes its operands there (a switch's index is pushed inside the blocks of its targets).</summary>
-    bool Candidate(Node n) =>
+    bool Candidate(FNode n) =>
         n.HasValue && n.Op is not (Opc.Const or Opc.Arg or Opc.Phi or Opc.CatchVal) && Uses(n) == 1
         && Consumer(n) is { } u && u.Block == n.Block && u.Op != Opc.Switch && !_skip.Contains(u);
 
     /// <summary>The node whose code takes a value: its user, or for a phi's value from a block that ends in a branch to
     /// the phi's block, that branch (the phis are set there).</summary>
-    Node? Consumer(Node n)
+    FNode? Consumer(FNode n)
     {
         var u = _user[n];
         if (!u.IsPhi) return u;
-        int i = Array.IndexOf(u.A, n);
-        return u.Block.Preds[i] == n.Block && n.Block.Term is { Op: Opc.Br } br ? br : null;
+        int i = u.A.IndexOf(n);
+        return u.Block.Preds[i] == n.Block && n.Block.TermOrNull is { Op: Opc.Br } br ? br : null;
     }
 
     /// <summary>The values an operation pushes, in order: its operands; for a branch, the values of the phis it sets.</summary>
-    static IReadOnlyList<Node> OperandsOf(Node n) =>
+    static IReadOnlyList<FNode> OperandsOf(FNode n) =>
         n.Op == Opc.Br ? EdgeCopies(n.Block.Succs[0], n.Block.Succs[0].Preds.IndexOf(n.Block)).Select(c => c.value).ToList() : n.A;
 
     /// <summary>Which values stay on the operand stack, and where the others are pushed. Each block is simulated in order
@@ -383,10 +383,10 @@ internal sealed partial class LowStructure
         // (each node's index in its block, for every block at once (a block reads only its own nodes'); the per-block and per-node
         // lists made once for the function, cleared where they were made new)
         var pos = new CodePositions(B);
-        var pending = new List<(Node node, Node start)>();
-        var demoted = new HashSet<Node>();
+        var pending = new List<(FNode node, FNode start)>();
+        var demoted = new HashSet<FNode>();
         var matched = new List<int>();
-        var inserts = new List<(Node at, Node value)>();
+        var inserts = new List<(FNode at, FNode value)>();
         foreach (var b in B.Blocks)
         {
             pending.Clear();
@@ -400,13 +400,13 @@ internal sealed partial class LowStructure
                     foreach (var x in a) Demote(pending, x);
                     continue;
                 }
-                Node start = n;
+                FNode start = n;
                 while (true)
                 {
                     matched.Clear();
                     inserts.Clear();
                     int p = pending.Count - 1;
-                    Node at = n;
+                    FNode at = n;
                     bool ok = true;
                     for (int j = a.Count - 1; j >= 0; j--)
                     {
@@ -456,13 +456,13 @@ internal sealed partial class LowStructure
         }
     }
 
-    static void Demote(List<(Node node, Node start)> pending, Node x)
+    static void Demote(List<(FNode node, FNode start)> pending, FNode x)
     {
         int i = IndexOf(pending, x);
         if (i >= 0) pending.RemoveAt(i);
     }
 
-    static int IndexOf(List<(Node node, Node start)> pending, Node x)
+    static int IndexOf(List<(FNode node, FNode start)> pending, FNode x)
     {
         for (int i = 0; i < pending.Count; i++) if (pending[i].node == x) return i;
         return -1;
@@ -470,7 +470,7 @@ internal sealed partial class LowStructure
 
     /// <summary>Whether a value can be pushed just before the code of a node: a constant, a parameter, a phi or a caught
     /// value (set before the block), or a value in a local set before it.</summary>
-    bool Gettable(Node x, Block b, CodePositions pos, Node at)
+    bool Gettable(FNode x, FBlock b, CodePositions pos, FNode at)
     {
         if (Remat(x) || x.Op is Opc.Arg or Opc.Phi or Opc.CatchVal) return true;
         if (x.Block != b) return true;
@@ -482,18 +482,18 @@ internal sealed partial class LowStructure
     /// in neither throws, as the table's lookup did.</summary>
     sealed class CodePositions
     {
-        [ThreadStatic] static Node?[]? t_who;
+        [ThreadStatic] static FNode?[]? t_who;
         [ThreadStatic] static int[]? t_at;
         [ThreadStatic] static int t_used;
-        readonly Node?[]? _who;
+        readonly FNode?[]? _who;
         readonly int[]? _at;
-        readonly Dictionary<Node, int>? _dict;
-        public CodePositions(Body body)
+        readonly Dictionary<FNode, int>? _dict;
+        public CodePositions(FBody body)
         {
             int ids = body.ValueCount;
             var who = t_who; var at = t_at;
             if (who != null) Array.Clear(who, 0, Math.Min(t_used, who.Length));
-            if (who == null || who.Length < ids) { t_who = who = new Node?[Math.Max(ids, 256)]; t_at = at = new int[who.Length]; }
+            if (who == null || who.Length < ids) { t_who = who = new FNode?[Math.Max(ids, 256)]; t_at = at = new int[who.Length]; }
             t_used = ids;
             foreach (var b in body.Blocks)
                 for (int i = 0; i < b.Code.Count; i++)
@@ -502,13 +502,13 @@ internal sealed partial class LowStructure
                     if ((uint)n.Id < (uint)ids && who[n.Id] == null) { who[n.Id] = n; at![n.Id] = i; continue; }
                     if ((uint)n.Id < (uint)ids && who[n.Id] == n) { at![n.Id] = i; continue; }
                     // (a shared or out-of-range id: the table for the whole body)
-                    _dict = new Dictionary<Node, int>();
+                    _dict = new Dictionary<FNode, int>();
                     foreach (var b2 in body.Blocks) for (int k = 0; k < b2.Code.Count; k++) _dict[b2.Code[k]] = k;
                     return;
                 }
             _who = who; _at = at;
         }
-        public int this[Node n]
+        public int this[FNode n]
         {
             get
             {
@@ -521,12 +521,12 @@ internal sealed partial class LowStructure
 
     // ------------------------------------------------------------------ instructions
 
-    void Emit(Op op, long imm = 0, long imm2 = 0, object? r = null, Node? at = null)
+    void Emit(Op op, long imm = 0, long imm2 = 0, object? r = null, FNode? at = null)
     {
         W.Body.Add(new Instr { Op = op, Imm = imm, Imm2 = imm2, Ref = r, Pos = at?.Pos ?? -1, Inl = at?.Scope ?? 0 });
     }
 
-    object Open(Op op, object? bt = null, Node? at = null)
+    object Open(Op op, object? bt = null, FNode? at = null)
     {
         var l = new object();
         Emit(op, 0, 0, bt, at);
@@ -549,7 +549,7 @@ internal sealed partial class LowStructure
     bool EndsUnreachable() =>
         W.Body.Count > 0 && W.Body[^1].Op is Op.Br or Op.BrTable or Op.Return or Op.Unreachable or Op.Throw or Op.ThrowRef;
 
-    void EmitConst(Node n, Node at)
+    void EmitConst(FNode n, FNode at)
     {
         switch (n.Kind)
         {
@@ -572,7 +572,7 @@ internal sealed partial class LowStructure
     }
 
     /// <summary>A value pushed: written again (a constant), or from its local.</summary>
-    void Get(Node v, Node at)
+    void Get(FNode v, FNode at)
     {
         if (Remat(v)) EmitConst(v, at);
         else Emit(Op.LocalGet, LocalOf(v), 0, null, at);
@@ -599,7 +599,7 @@ internal sealed partial class LowStructure
         return t;
     }
 
-    void EmitOp(Node n)
+    void EmitOp(FNode n)
     {
         switch (n.Op)
         {
@@ -632,7 +632,7 @@ internal sealed partial class LowStructure
     }
 
     /// <summary>A node's value after its code: left on the stack, set to its local, or dropped.</summary>
-    void Define(Node n)
+    void Define(FNode n)
     {
         if (!n.HasValue || _onStack.Contains(n)) return;
         if (Uses(n) == 0) Emit(Op.Drop, 0, 0, null, n);
@@ -685,7 +685,7 @@ internal sealed partial class LowStructure
     }
 
     /// <summary>To the code of a block (its phis already set).</summary>
-    void Goto(Ctx ctx, SNode from, Block target, Node at)
+    void Goto(Ctx ctx, SNode from, FBlock target, FNode at)
     {
         var to = ctx.Level.Map(target);
         if (to is XNode)
@@ -702,7 +702,7 @@ internal sealed partial class LowStructure
 
     /// <summary>The label a branch to the block can go to directly (a loop's or a merge node's), or null when the block's
     /// code is written where it is reached or the level dispatches.</summary>
-    object? DirectLabel(Ctx ctx, SNode from, Block target)
+    object? DirectLabel(Ctx ctx, SNode from, FBlock target)
     {
         var to = ctx.Level.Map(target);
         if (to is XNode) return ctx.Parent == null ? null : DirectLabel(ctx.Parent, ctx.Owner!, target);
@@ -713,28 +713,28 @@ internal sealed partial class LowStructure
     }
 
     /// <summary>The phis' values on an edge, without those that are the phi itself.</summary>
-    static List<(Node phi, Node value)> EdgeCopies(Block target, int predIndex)
+    static List<(FNode phi, FNode value)> EdgeCopies(FBlock target, int predIndex)
     {
-        var r = new List<(Node, Node)>();
+        var r = new List<(FNode, FNode)>();
         foreach (var p in target.Phis) if (p.A[predIndex] != p) r.Add((p, p.A[predIndex]));
         return r;
     }
 
     /// <summary>The phis set on an edge: every value read, then every phi set.</summary>
-    void Copies(List<(Node phi, Node value)> copies, Node at)
+    void Copies(List<(FNode phi, FNode value)> copies, FNode at)
     {
         foreach (var (_, v) in copies) Get(v, at);
         for (int i = copies.Count - 1; i >= 0; i--) Emit(Op.LocalSet, LocalOf(copies[i].phi), 0, null, at);
     }
 
-    void Branch(Ctx ctx, SNode from, Block src, Block target, Node at, int rank = 0)
+    void Branch(Ctx ctx, SNode from, FBlock src, FBlock target, FNode at, int rank = 0)
     {
         Copies(EdgeCopies(target, PredIndex(src, target, rank)), at);
         Goto(ctx, from, target, at);
     }
 
     /// <summary>The predecessor entry of an edge: the rank-th of the source's edges to the target.</summary>
-    static int PredIndex(Block src, Block target, int rank)
+    static int PredIndex(FBlock src, FBlock target, int rank)
     {
         for (int i = 0, r = 0; i < target.Preds.Count; i++) if (target.Preds[i] == src && r++ == rank) return i;
         throw new InvalidOperationException($"{src} has no edge {rank} to {target}");
@@ -782,7 +782,7 @@ internal sealed partial class LowStructure
         throw new InvalidOperationException($"{b} has no terminator");
     }
 
-    void EmitTerminator(Ctx ctx, SNode x, Block b, Node n)
+    void EmitTerminator(Ctx ctx, SNode x, FBlock b, FNode n)
     {
         switch (n.Op)
         {
@@ -796,7 +796,7 @@ internal sealed partial class LowStructure
             }
             case Opc.BrIf:
             {
-                Block s0 = b.Succs[0], s1 = b.Succs[1];
+                FBlock s0 = b.Succs[0], s1 = b.Succs[1];
                 // (the false edge to a block the true edge goes to as well is its second)
                 int r1 = s0 == s1 ? 1 : 0;
                 var c0 = EdgeCopies(s0, PredIndex(b, s0, 0));
@@ -841,11 +841,11 @@ internal sealed partial class LowStructure
     /// <summary>A switch: a br_table to a block per distinct way out (its target and the phi values its edge sets), at
     /// whose end the phis are set and the target is gone to; a way out that sets no phi and whose target has a label of
     /// its own goes there directly.</summary>
-    void EmitSwitch(Ctx ctx, SNode x, Block b, Node n)
+    void EmitSwitch(Ctx ctx, SNode x, FBlock b, FNode n)
     {
-        var groups = new List<(Block target, List<(Node phi, Node value)> copies)>();
+        var groups = new List<(FBlock target, List<(FNode phi, FNode value)> copies)>();
         var caseGroup = new int[b.Succs.Count];
-        var seenOf = new Dictionary<Block, int>();
+        var seenOf = new Dictionary<FBlock, int>();
         for (int k = 0; k < b.Succs.Count; k++)
         {
             var s = b.Succs[k];
@@ -910,7 +910,7 @@ internal sealed partial class LowStructure
             End();
             var h = hs[i];
             var kinds = CaughtKinds(h);
-            var vals = new Node?[kinds.Length];
+            var vals = new FNode?[kinds.Length];
             foreach (var n in h.Entry.Code)
                 if (n.Op == Opc.CatchVal)
                 {
@@ -928,7 +928,7 @@ internal sealed partial class LowStructure
     }
 
     /// <summary>What a catch takes: its exception kind's values, then the exception's handle when it takes that.</summary>
-    static VK[] CaughtKinds(Region h)
+    static VK[] CaughtKinds(FRegion h)
     {
         var k = new List<VK>();
         if (h.Tag != null) k.AddRange(h.Tag.Sig.Params);

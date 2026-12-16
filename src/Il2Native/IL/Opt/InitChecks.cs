@@ -33,10 +33,10 @@ public static class InitChecks
 
     /// <summary>The check that ends block b, if it is one: its initializer, the flag's load, the block that calls the
     /// initializer and the block both ways meet in.</summary>
-    static LowFunction? CheckAt(Block b, out Node load, out Block call, out Block join)
+    static LowFunction? CheckAt(FBlock b, out FNode load, out FBlock call, out FBlock join)
     {
-        load = null!; call = null!; join = null!;
-        if (b.Term is not { Op: Opc.BrIf } t || b.Succs.Count != 2 || b.Succs[0] == b.Succs[1]) return null;
+        load = default; call = default; join = default;
+        if (b.TermOrNull is not { Op: Opc.BrIf } t || b.Succs.Count != 2 || b.Succs[0] == b.Succs[1]) return null;
         if (t.A[0] is not { Op: Opc.Lo, L: LOp.I32Ne } ne) return null;
         var (l, k) = (ne.A[0], ne.A[1]);
         if (l.Op == Opc.Const) (l, k) = (k, l);
@@ -66,7 +66,7 @@ public static class InitChecks
         return Dedupe(body) | changed;
     }
 
-    static bool Pure(Node n) => n.Op switch
+    static bool Pure(FNode n) => n.Op switch
     {
         Opc.Const or Opc.VarLd => true,
         Opc.Lo => n.L is LOp.I32Add or LOp.I32Sub or LOp.I32Mul or LOp.I32And or LOp.I32LtS or LOp.I32LtU or LOp.I32GtS or LOp.I32GtU
@@ -76,7 +76,7 @@ public static class InitChecks
     };
 
     /// <summary>A node with no effect outside the function's own values, that cannot fail or branch.</summary>
-    static bool Quiet(Node n)
+    static bool Quiet(FNode n)
     {
         if (Pure(n) || n.Op == Opc.VarSt) return true;
         if (n.Op != Opc.Lo) return false;
@@ -86,14 +86,14 @@ public static class InitChecks
         return false;
     }
 
-    static bool AllQuiet(Block b) { for (int i = 0; i < b.Code.Count - 1; i++) if (!Quiet(b.Code[i])) return false; return true; }
+    static bool AllQuiet(FBlock b) { for (int i = 0; i < b.Code.Count - 1; i++) if (!Quiet(b.Code[i])) return false; return true; }
 
-    static bool Hoist(Body body)
+    static bool Hoist(FBody body)
     {
         var loops = Graph.Loops(body);
         bool changed = false;
         var touched = new HashSet<Graph.Loop>();
-        var gone = new List<(Node, Node)>();
+        var gone = new List<(FNode, FNode)>();
         // (innermost first; a loop around one whose check moved this round waits for the next: its blocks changed)
         for (int li = loops.Count - 1; li >= 0; li--)
         {
@@ -101,13 +101,13 @@ public static class InitChecks
             if (touched.Contains(loop)) continue;
             var h = loop.Header;
             if (h.Phis.Count > 0) continue;
-            Block check;
+            FBlock check;
             int exit = -1;
             if (CheckAt(h, out _, out _, out _) != null) check = h;
             else
             {
                 // the header: the condition, and the loop's exit on it
-                if (h.Term is not { Op: Opc.BrIf } || h.Succs.Count != 2) continue;
+                if (h.TermOrNull is not { Op: Opc.BrIf } || h.Succs.Count != 2) continue;
                 bool in0 = loop.Blocks.Contains(h.Succs[0]), in1 = loop.Blocks.Contains(h.Succs[1]);
                 if (in0 == in1) continue;
                 exit = in0 ? 1 : 0;
@@ -120,31 +120,31 @@ public static class InitChecks
             if (!AllQuiet(check)) continue;
             var g = CheckAt(check, out var load, out var call, out var join)!;
             var pre = Graph.Preheader(body, loop);
-            if (pre == null || pre.Region != h.Region) continue;
+            if (pre.IsNull || pre.Region != h.Region) continue;
             // the preheader falls into a block of its own that goes on into the loop: both ways of the copy meet there
             var into = Graph.SplitAfter(body, pre, pre.Code.Count - 2);
-            Block at = pre;
+            FBlock at = pre;
             if (exit >= 0)
             {
-                var cond = Copy(body, h, h.Term!.A[0], pre);
+                var cond = Copy(body, h, h.Term.A[0], pre);
                 at = Graph.NewBlock(body, h.Region);
-                at.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = at, Id = body.NextId() });
-                var t = h.Term!;
-                Graph.SetTerminator(pre, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [cond], Id = body.NextId(), Pos = t.Pos, Scope = t.Scope }, exit == 0 ? [into, at] : [at, into]);
+                at.Code.Add(body.Low(Opc.Br, VK.Void, block: at, id: body.NextId()));
+                var t = h.Term;
+                Graph.SetTerminator(pre, body.Low(Opc.BrIf, VK.Void, a: [cond], id: body.NextId(), pos: t.Pos, scope: t.Scope), exit == 0 ? [into, at] : [at, into]);
             }
             // the check, before the loop
-            var flag = new Node { Op = Opc.Const, Kind = VK.I32, I = load.A[0].I, X = load.A[0].X, Id = body.NextId(), Pos = load.Pos, Scope = load.Scope };
-            var ld = new Node { Op = Opc.Lo, L = LOp.I32Load, Kind = VK.I32, Sub = load.Sub, A = [flag], Id = body.NextId(), Pos = load.Pos, Scope = load.Scope };
-            var m1 = new Node { Op = Opc.Const, Kind = VK.I32, I = -1, Id = body.NextId(), Pos = load.Pos, Scope = load.Scope };
-            var ne = new Node { Op = Opc.Lo, L = LOp.I32Ne, Kind = VK.I32, A = [ld, m1], Id = body.NextId(), Pos = load.Pos, Scope = load.Scope };
+            var flag = body.Low(Opc.Const, VK.I32, i: load.A[0].I, x: load.A[0].X, id: body.NextId(), pos: load.Pos, scope: load.Scope);
+            var ld = body.Low(Opc.Lo, VK.I32, l: LOp.I32Load, sub: load.Sub, a: [flag], id: body.NextId(), pos: load.Pos, scope: load.Scope);
+            var m1 = body.Low(Opc.Const, VK.I32, i: -1, id: body.NextId(), pos: load.Pos, scope: load.Scope);
+            var ne = body.Low(Opc.Lo, VK.I32, l: LOp.I32Ne, a: [ld, m1], id: body.NextId(), pos: load.Pos, scope: load.Scope);
             foreach (var n in new[] { flag, ld, m1, ne }) Graph.Append(at, n);
             var oldCall = call.Code[0];
             var calls = Graph.NewBlock(body, h.Region);
-            calls.Code.Add(new Node { Op = Opc.Call, Kind = VK.Void, X = g, Block = calls, Id = body.NextId(), Pos = oldCall.Pos, Scope = oldCall.Scope });
-            calls.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = calls, Id = body.NextId(), Pos = oldCall.Pos, Scope = oldCall.Scope });
+            calls.Code.Add(body.Low(Opc.Call, VK.Void, x: g, block: calls, id: body.NextId(), pos: oldCall.Pos, scope: oldCall.Scope));
+            calls.Code.Add(body.Low(Opc.Br, VK.Void, block: calls, id: body.NextId(), pos: oldCall.Pos, scope: oldCall.Scope));
             Graph.Link(calls, into);
-            var ct = check.Term!;
-            Graph.SetTerminator(at, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [ne], Id = body.NextId(), Pos = ct.Pos, Scope = ct.Scope }, calls, into);
+            var ct = check.Term;
+            Graph.SetTerminator(at, body.Low(Opc.BrIf, VK.Void, a: [ne], id: body.NextId(), pos: ct.Pos, scope: ct.Scope), calls, into);
             // the loop itself, without the check
             gone.Add(Drop(body, check));
             touched.Add(loop);
@@ -157,18 +157,18 @@ public static class InitChecks
 
     /// <summary>The check that ends the block taken out: the block goes on past it. Returns the compare and the flag's
     /// load, for Unused.</summary>
-    static (Node ne, Node load) Drop(Body body, Block b)
+    static (FNode ne, FNode load) Drop(FBody body, FBlock b)
     {
-        var t = b.Term!;
+        var t = b.Term;
         var ne = t.A[0];
         var load = ne.A[0].Op == Opc.Lo ? ne.A[0] : ne.A[1];
-        Graph.SetTerminator(b, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = t.Pos, Scope = t.Scope }, b.Succs[1]);
+        Graph.SetTerminator(b, body.Low(Opc.Br, VK.Void, id: body.NextId(), pos: t.Pos, scope: t.Scope), b.Succs[1]);
         return (ne, load);
     }
 
     /// <summary>The compares and loads of checks taken out that nothing else uses taken out too (the flag's load reads
     /// only, but RemoveDead keeps a load: it may trap).</summary>
-    static void Unused(Body body, List<(Node ne, Node load)> gone)
+    static void Unused(FBody body, List<(FNode ne, FNode load)> gone)
     {
         var uses = Graph.Uses(body);
         foreach (var (ne, load) in gone)
@@ -181,10 +181,10 @@ public static class InitChecks
 
     /// <summary>A copy of the header's condition at the end of block at: its nodes in the header copied (a variable's
     /// read after the header stored it is the value stored), the others its own.</summary>
-    static Node Copy(Body body, Block h, Node cond, Block at)
+    static FNode Copy(FBody body, FBlock h, FNode cond, FBlock at)
     {
-        var copies = new Dictionary<Node, Node>();
-        Node Of(Node n)
+        var copies = new Dictionary<FNode, FNode>();
+        FNode Of(FNode n)
         {
             if (n.Block != h) return n;
             if (copies.TryGetValue(n, out var c)) return c;
@@ -194,18 +194,18 @@ public static class InitChecks
                 for (int k = i - 1; k >= 0; k--) if (h.Code[k] is { Op: Opc.VarSt } s && s.I == n.I) return copies[n] = Of(s.A[0]);
             }
             var args = n.A.Select(Of).ToArray();
-            c = new Node { Op = n.Op, Kind = n.Kind, L = n.L, X = n.X, I = n.I, D = n.D, Sub = n.Sub, Small = n.Small, Unsigned = n.Unsigned, A = args, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
+            c = body.Low(n.Op, n.Kind, l: n.L, x: n.X, i: n.I, d: n.D, sub: n.Sub, small: n.Small, unsigned: n.Unsigned, a: args, id: body.NextId(), pos: n.Pos, scope: n.Scope);
             Graph.Append(at, c);
             return copies[n] = c;
         }
         return Of(cond);
     }
 
-    static bool Dedupe(Body body)
+    static bool Dedupe(FBody body)
     {
         var order = NullChecks.ReversePostOrder(body);
-        var outs = new Dictionary<Block, HashSet<LowFunction>>();
-        HashSet<LowFunction> In(Block b)
+        var outs = new Dictionary<FBlock, HashSet<LowFunction>>();
+        HashSet<LowFunction> In(FBlock b)
         {
             if (b == body.Blocks[0] || b.Preds.Count == 0 || b.Region.IsHandler && b.Region.Entry == b) return [];
             HashSet<LowFunction>? r = null;
@@ -219,7 +219,7 @@ public static class InitChecks
             }
             return r ?? [];
         }
-        HashSet<LowFunction> Transfer(Block b, HashSet<LowFunction> known)
+        HashSet<LowFunction> Transfer(FBlock b, HashSet<LowFunction> known)
         {
             foreach (var n in b.Code) if (n.Op == Opc.Call && n.X is LowFunction g && IsInit(g)) known.Add(g);
             return known;
@@ -233,7 +233,7 @@ public static class InitChecks
                 if (!outs.TryGetValue(b, out var old) || !old.SetEquals(o)) { outs[b] = o; changed = true; }
             }
         }
-        var drop = new List<Block>();
+        var drop = new List<FBlock>();
         foreach (var b in order)
             if (CheckAt(b, out _, out _, out _) is { } g && Transfer(b, In(b)).Contains(g)) drop.Add(b);
         if (drop.Count == 0) return false;

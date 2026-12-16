@@ -31,7 +31,7 @@ public static class RcFastPaths
     static readonly int s_depth = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_RC_FAST_DEPTH"), out var d) ? d : 3;
     static readonly int s_maxBody = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_RC_FAST_MAXBODY"), out var mb) ? mb : int.MaxValue;
 
-    static bool IsParam0(Node x) => x is { Op: Opc.Arg, I: 0 } || x is { Op: Opc.VarLd, I: 0 };
+    static bool IsParam0(FNode x) => x is { Op: Opc.Arg, I: 0 } || x is { Op: Opc.VarLd, I: 0 };
 
     /// <summary>The function rt.release calls when the count is 1, after storing 0 into it: in its body a store of 0 to
     /// its parameter's word, then a call of rt.destroy with the parameter, else null (then the call stays for that case).</summary>
@@ -45,7 +45,7 @@ public static class RcFastPaths
                 for (int k = i + 1; k < b.Code.Count; k++)
                 {
                     var c = b.Code[k];
-                    if (c.Op == Opc.Call && c.X is LowFunction { Name: "rt.destroy" } dfn && c.A.Length == 1 && IsParam0(c.A[0])) return dfn;
+                    if (c.Op == Opc.Call && c.X is LowFunction { Name: "rt.destroy" } dfn && c.A.Count == 1 && IsParam0(c.A[0])) return dfn;
                     if (c.Op is not (Opc.VarLd or Opc.Const)) break;
                 }
             }
@@ -90,7 +90,7 @@ public static class RcFastPaths
         BodyKey.Each(fns.Count, i =>
         {
             var f = fns[i];
-            List<Node>? sites = null;
+            List<FNode>? sites = null;
             foreach (var b in f.Body!.Blocks)
                 foreach (var n in b.Code)
                     if (n.Op == Opc.Call && (n.X == retain || n.X == release)) (sites ??= []).Add(n);
@@ -101,7 +101,7 @@ public static class RcFastPaths
                 sites.RemoveAll(n => !loops.Contains(n.Block));
                 if (sites.Count == 0) return;
             }
-            var repl = new Dictionary<Node, Node>();
+            var repl = new Dictionary<FNode, FNode>();
             foreach (var n in sites) Expand(f.Body, n, n.X == retain, destroy, threads, repl);
             Graph.ReplaceUses(f.Body, repl);
             Graph.Simplify(f.Body);
@@ -115,7 +115,7 @@ public static class RcFastPaths
     /// <summary>One count written out: the object p, when it is one and its count is above the fast path's bound, the
     /// count changed in place; else the cases rt.release itself takes (the last reference, an immortal object) or the
     /// call. A retain's value is its object.</summary>
-    public static void Expand(Body body, Node call, bool isRetain, LowFunction? destroy, bool threads, Dictionary<Node, Node> repl)
+    public static void Expand(FBody body, FNode call, bool isRetain, LowFunction? destroy, bool threads, Dictionary<FNode, FNode> repl)
     {
         var site = call.Block;
         int at = site.Code.IndexOf(call);
@@ -123,17 +123,17 @@ public static class RcFastPaths
         site.Code.RemoveAt(at);
         int pos = call.Pos, scope = call.Scope;
         var p = call.A[0];
-        Node N(Block b, Opc op, VK kind, params Node[] a)
+        FNode N(FBlock b, Opc op, VK kind, params FNode[] a)
         {
-            var n = new Node { Op = op, Kind = kind, A = a, Block = b, Id = body.NextId(), Pos = pos, Scope = scope };
+            var n = body.Low(op, kind, a: a, block: b, id: body.NextId(), pos: pos, scope: scope);
             b.Code.Add(n);
             return n;
         }
-        Node Lo(Block b, LOp op, VK kind, params Node[] a) { var n = N(b, Opc.Lo, kind, a); n.L = op; if (LOps.HasOffset(op)) n.Sub = (byte)LOps.NaturalAlign(op); return n; }
-        Node K(Block b, int v) { var n = N(b, Opc.Const, VK.I32); n.I = v; return n; }
-        void Br(Block b, Block to) => Graph.SetTerminator(b, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = pos, Scope = scope }, to);
-        void BrIf(Block b, Node c, Block yes, Block no) => Graph.SetTerminator(b, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [c], Id = body.NextId(), Pos = pos, Scope = scope }, yes, no);
-        Block New() => Graph.NewBlock(body, site.Region);
+        FNode Lo(FBlock b, LOp op, VK kind, params FNode[] a) { var n = N(b, Opc.Lo, kind, a); n.L = op; if (LOps.HasOffset(op)) n.Sub = (byte)LOps.NaturalAlign(op); return n; }
+        FNode K(FBlock b, int v) { var n = N(b, Opc.Const, VK.I32); n.I = v; return n; }
+        void Br(FBlock b, FBlock to) => Graph.SetTerminator(b, body.Low(Opc.Br, VK.Void, id: body.NextId(), pos: pos, scope: scope), to);
+        void BrIf(FBlock b, FNode c, FBlock yes, FBlock no) => Graph.SetTerminator(b, body.Low(Opc.BrIf, VK.Void, a: [c], id: body.NextId(), pos: pos, scope: scope), yes, no);
+        FBlock New() => Graph.NewBlock(body, site.Region);
 
         var obj = New();
         BrIf(site, p, obj, cont);
@@ -171,8 +171,8 @@ public static class RcFastPaths
         // go to the object, and the call's own operand may be such a use)
         if (isRetain && call.HasValue)
         {
-            var keep = new Node { Op = Opc.Call, Kind = call.Kind, X = call.X, A = call.A, Block = slow, Id = body.NextId(), Pos = pos, Scope = scope, Cause = call.Cause, Probes = call.Probes };
-            slow.Code[slow.Code.IndexOf(call)] = keep;
+            var keep = body.Low(Opc.Call, call.Kind, x: call.X, a: [.. call.A], block: slow, id: body.NextId(), pos: pos, scope: scope, cause: call.Cause, probes: call.Probes);
+            slow.Code.Set(slow.Code.IndexOf(call), keep);
             repl[call] = p;
         }
     }

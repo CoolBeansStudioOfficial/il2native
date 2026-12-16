@@ -53,7 +53,7 @@ public static class LowText
         sb.Append("func $").Append(f.Name).Append(' ').Append(Sig(f.Sig)).Append('\n');
         if (f.Body is not { } body) return sb.Append("  import ").Append(f.ImportModule).Append(' ').Append(f.ImportName).Append('\n').ToString();
         foreach (var v in body.Vars) sb.Append("  var ").Append(KindName(v.Kind)).Append('\n');
-        var rid = new Dictionary<Region, int>();
+        var rid = new Dictionary<FRegion, int>();
         foreach (var r in body.Regions) rid[r] = rid.Count;
         foreach (var r in body.Regions)
         {
@@ -62,11 +62,11 @@ public static class LowText
             if (r.Kind == RegionKind.Try) sb.Append("try");
             else
             {
-                sb.Append("catch of r").Append(rid[r.Try!]);
+                sb.Append("catch of r").Append(rid[r.Try]);
                 if (r.Tag != null) sb.Append(" tag $").Append(r.Tag.Name);
                 if (r.CatchRef) sb.Append(" ref");
             }
-            sb.Append(" in r").Append(rid[r.Parent!]).Append('\n');
+            sb.Append(" in r").Append(rid[r.Parent]).Append('\n');
         }
         foreach (var b in body.Blocks)
         {
@@ -79,14 +79,14 @@ public static class LowText
         return sb.ToString();
     }
 
-    static string Num(Node n) => n.Kind switch
+    static string Num(FNode n) => n.Kind switch
     {
         VK.F32 => ((float)n.D).ToString("R", CultureInfo.InvariantCulture),
         VK.F64 => n.D.ToString("R", CultureInfo.InvariantCulture),
         _ => n.I.ToString(CultureInfo.InvariantCulture),
     };
 
-    public static string Node(Node n)
+    public static string Node(FNode n)
     {
         var sb = new StringBuilder();
         if (n.HasValue) sb.Append('v').Append(n.Id).Append(':').Append(KindName(n.Kind)).Append(" = ");
@@ -122,7 +122,7 @@ public static class LowText
             case Opc.Throw: sb.Append("throw $").Append(((LowTag)n.X!).Name).Append(Ops()); break;
             case Opc.Rethrow: sb.Append("rethrow").Append(Ops()); break;
             case Opc.Unreachable: sb.Append("unreachable"); break;
-            default: sb.Append(Body.Format(n)); break;
+            default: sb.Append(FBody.Format(n)); break;
         }
         return sb.ToString();
     }
@@ -138,24 +138,24 @@ public static class LowText
         var name = head[..sp];
         var sig = ParseSig(head[(sp + 1)..].Trim(), out _);
         var f = new LowFunction(name, sig);
-        var body = new Body { Stage = Stage.Low, Function = f };
+        var body = new FBody(f);
         f.Body = body;
-        body.Root = new Region { Kind = RegionKind.Root };
+        body.Root = body.NewRegion(RegionKind.Root);
         body.Regions.Add(body.Root);
-        body.Args = new Node[sig.Params.Length];
-        var regions = new List<Region> { body.Root };
-        var blocks = new Dictionary<string, Block>();
-        var values = new Dictionary<int, Node>();
-        var fixups = new List<(Node n, int at, int id)>();
-        var succs = new List<(Block b, List<string> targets)>();
-        var predNames = new Dictionary<Block, List<string>>();
+        for (int i = 0; i < sig.Params.Length; i++) body.Args.Add(default);
+        var regions = new List<FRegion> { body.Root };
+        var blocks = new Dictionary<string, FBlock>();
+        var values = new Dictionary<int, FNode>();
+        var fixups = new List<(FNode n, List<int> ids)>();
+        var succs = new List<(FBlock b, List<string> targets)>();
+        var predNames = new Dictionary<FBlock, List<string>>();
         int maxId = -1;
-        Block Blk(string s) { if (!blocks.TryGetValue(s, out var b)) blocks[s] = b = new Block { Id = int.Parse(s[1..], CultureInfo.InvariantCulture) }; return b; }
-        LowFunction Fn(string s, Node? call)
+        FBlock Blk(string s) { if (!blocks.TryGetValue(s, out var b)) blocks[s] = b = body.NewBlock(int.Parse(s[1..], CultureInfo.InvariantCulture), 0, default); return b; }
+        LowFunction Fn(string s, FNode? call)
         {
             var hit = module?.Functions.FirstOrDefault(g => g.Name == s);
             if (hit != null) return hit;
-            hit = new LowFunction(s, call == null ? new LowSig([], []) : new LowSig(call.A.Select(a => a.Kind).ToArray(), call.Kind == VK.Void ? [] : [call.Kind]));
+            hit = new LowFunction(s, call is not { } c ? new LowSig([], []) : new LowSig(c.A.Select(a => a.Kind).ToArray(), c.Kind == VK.Void ? [] : [c.Kind]));
             module?.Functions.Add(hit);
             return hit;
         }
@@ -171,19 +171,19 @@ public static class LowText
             if (t == null) { t = new LowTag(s, new LowSig(carried, [])); module?.Tags.Add(t); }
             return t;
         }
-        var tagUses = new List<(Region r, string name)>();
-        Block? cur = null;
+        var tagUses = new List<(FRegion r, string name)>();
+        FBlock cur = default;
         for (int li = 1; li < lines.Count; li++)
         {
             var l = lines[li];
-            if (l.StartsWith("var ")) { body.Vars.Add(new Var { Kind = ParseKind(l[4..].Trim()) }); continue; }
+            if (l.StartsWith("var ")) { body.NewVar(ParseKind(l[4..].Trim())); continue; }
             if (l.StartsWith("import ")) { var p = l.Split(' '); f.ImportModule = p[1]; f.ImportName = p[2]; f.Body = null; return f; }
             if (l.StartsWith("region "))
             {
                 var p = l.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                var r = new Region();
+                var r = body.NewRegion(RegionKind.Root);
                 int id = int.Parse(p[1][1..], CultureInfo.InvariantCulture);
-                while (regions.Count <= id) regions.Add(null!);
+                while (regions.Count <= id) regions.Add(default);
                 regions[id] = r;
                 int at = 2;
                 if (p[at] == "try") { r.Kind = RegionKind.Try; at++; }
@@ -211,13 +211,14 @@ public static class LowText
                 body.Blocks.Add(cur);
                 cur.Region = regions[int.Parse(parts[2][1..], CultureInfo.InvariantCulture)];
                 cur.Region.Blocks.Add(cur);
-                if (cur.Region.Kind != RegionKind.Root && cur.Region.Entry == null) cur.Region.Entry = cur;
+                if (cur.Region.Kind != RegionKind.Root && cur.Region.Entry.IsNull) { var cr = cur.Region; cr.Entry = cur; }
                 var pi = h.IndexOf("preds(");
                 predNames[cur] = pi >= 0 ? h[(pi + 6)..h.IndexOf(')', pi)].Split(',', StringSplitOptions.RemoveEmptyEntries).ToList() : [];
                 continue;
             }
-            if (cur == null) throw new FormatException("an operation outside a block: " + l);
-            var n = new Node { Block = cur, Kind = VK.Void };
+            if (cur.IsNull) throw new FormatException("an operation outside a block: " + l);
+            var n = body.NewNode(Opc.Unreachable, VK.Void, StackType.None);
+            n.Block = cur;
             var rest = l;
             int eq = l.IndexOf(" = ");
             if (eq > 0 && l.StartsWith('v'))
@@ -249,7 +250,7 @@ public static class LowText
                     else if (n.Kind is VK.F32 or VK.F64) n.D = double.Parse(w[1], CultureInfo.InvariantCulture);
                     else n.I = long.Parse(w[1], CultureInfo.InvariantCulture);
                     break;
-                case "arg": n.Op = Opc.Arg; n.I = long.Parse(w[1], CultureInfo.InvariantCulture); body.Args[n.I] = n; break;
+                case "arg": n.Op = Opc.Arg; n.I = long.Parse(w[1], CultureInfo.InvariantCulture); body.Args.Set((int)n.I, n); break;
                 case "phi": n.Op = Opc.Phi; foreach (var s in w.Skip(1)) Operand(s); break;
                 case "select": n.Op = Opc.Select; foreach (var s in w.Skip(1)) Operand(s); break;
                 case "varld": n.Op = Opc.VarLd; n.I = long.Parse(w[1], CultureInfo.InvariantCulture); break;
@@ -267,7 +268,8 @@ public static class LowText
                 case "lo":
                 {
                     n.Op = Opc.Lo;
-                    if (!LOps.TryParse(w[1], out n.L)) throw new FormatException("a low operation: " + w[1]);
+                    if (!LOps.TryParse(w[1], out var lop)) throw new FormatException("a low operation: " + w[1]);
+                    n.L = lop;
                     int i = 2;
                     if (n.L is LOp.GlobalGet or LOp.GlobalSet) n.X = w[i++][1..];
                     n.Sub = (byte)(LOps.HasOffset(n.L) ? LOps.NaturalAlign(n.L) : 0);
@@ -290,19 +292,23 @@ public static class LowText
                 case "unreachable": n.Op = Opc.Unreachable; break;
                 default: throw new FormatException("an operation: " + l);
             }
-            n.A = new Node[operands.Count];
-            for (int i = 0; i < operands.Count; i++) fixups.Add((n, i, operands[i]));
+            fixups.Add((n, operands));
             if (n.Id >= 0) { if (!values.TryAdd(n.Id, n)) throw new FormatException("v" + n.Id + " defined twice"); maxId = Math.Max(maxId, n.Id); }
             if (n.Op == Opc.Phi) cur.Phis.Add(n); else if (n.Op != Opc.Arg) cur.Code.Add(n);
             if (targets.Count > 0) succs.Add((cur, targets));
         }
-        foreach (var (n, at, id) in fixups) n.A[at] = values.TryGetValue(id, out var v) ? v : throw new FormatException("v" + id + " is not defined");
+        foreach (var (n, ids) in fixups) n.SetArgs(ids.Select(id => values.TryGetValue(id, out var v) ? v : throw new FormatException("v" + id + " is not defined")).ToArray());
         int next = maxId + 1;
         foreach (var n in values.Values.ToList()) if (n.Id < 0) n.Id = next++;
         foreach (var b in body.Blocks) foreach (var n in b.Code) if (n.Id < 0) n.Id = next++;
         body.SetNextId(next);
-        for (int i = 0; i < body.Args.Length; i++)
-            body.Args[i] ??= new Node { Op = Opc.Arg, I = i, Kind = sig.Params[i], Id = next++, Block = body.Blocks.Count > 0 ? body.Blocks[0] : null! };
+        for (int i = 0; i < body.Args.Count; i++)
+            if (body.Args[i].IsNull)
+            {
+                var a = body.NewNode(Opc.Arg, sig.Params[i], StackType.None);
+                a.I = i; a.Id = next++; a.Block = body.Blocks.Count > 0 ? body.Blocks[0] : default;
+                body.Args.Set(i, a);
+            }
         body.SetNextId(next);
         foreach (var (b, ts) in succs) foreach (var t in ts) b.Succs.Add(Blk(t));
         foreach (var b in body.Blocks)
@@ -320,7 +326,7 @@ public static class LowText
             }
         foreach (var (r, tn) in tagUses)
         {
-            var carried = r.Entry?.Code.Where(n => n.Op == Opc.CatchVal && n.I >= 0).OrderBy(n => n.I).Select(n => n.Kind).ToArray() ?? [];
+            var carried = r.Entry.IsNull ? [] : r.Entry.Code.Where(n => n.Op == Opc.CatchVal && n.I >= 0).OrderBy(n => n.I).Select(n => n.Kind).ToArray();
             r.Tag = Tag(tn, carried);
         }
         return f;

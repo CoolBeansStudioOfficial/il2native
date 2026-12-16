@@ -27,7 +27,7 @@ public static class StaticLoads
 {
 
     /// <summary>A read of a static's slot: a word loaded from the slot's address (a symbol, no offset).</summary>
-    static bool IsRead(Node n, out object slot)
+    static bool IsRead(FNode n, out object slot)
     {
         slot = null!;
         if (n is not { Op: Opc.Lo, L: LOp.I32Load, I: 0 } || n.A[0] is not { Op: Opc.Const, I: 0, X: { } x }) return false;
@@ -46,7 +46,7 @@ public static class StaticLoads
         foreach (var loop in loops)
         {
             if (loop.Parent != null) continue;
-            var reads = new Dictionary<object, List<Node>>(ReferenceEqualityComparer.Instance);
+            var reads = new Dictionary<object, List<FNode>>(ReferenceEqualityComparer.Instance);
             var refers = new HashSet<object>(ReferenceEqualityComparer.Instance);
             foreach (var b in loop.Blocks)
                 foreach (var n in b.Code)
@@ -54,18 +54,18 @@ public static class StaticLoads
                     if (n.X != null) refers.Add(n.X);
                     if (IsRead(n, out var slot) && stable.ContainsKey(slot)) { if (!reads.TryGetValue(slot, out var l)) reads[slot] = l = []; l.Add(n); }
                 }
-            Block? pre = null;
+            FBlock pre = default;
             foreach (var (slot, list) in reads)
             {
                 if (stable.GetValueOrDefault(slot) is { } flag && refers.Contains(flag)) continue;
-                pre ??= Graph.Preheader(body, loop);
-                if (pre == null) break;
+                if (pre.IsNull) pre = Graph.Preheader(body, loop);
+                if (pre.IsNull) break;
                 var first = list[0];
-                var addr = new Node { Op = Opc.Const, Kind = VK.I32, X = slot, Id = body.NextId(), Pos = -1 };
-                var ld = new Node { Op = Opc.Lo, L = LOp.I32Load, Kind = VK.I32, A = [addr], Sub = first.Sub, Id = body.NextId(), Pos = -1 };
+                var addr = body.Low(Opc.Const, VK.I32, x: slot, id: body.NextId(), pos: -1);
+                var ld = body.Low(Opc.Lo, VK.I32, l: LOp.I32Load, a: [addr], sub: first.Sub, id: body.NextId(), pos: -1);
                 Graph.Append(pre, addr);
                 Graph.Append(pre, ld);
-                var repl = new Dictionary<Node, Node>();
+                var repl = new Dictionary<FNode, FNode>();
                 foreach (var n in list) { repl[n] = ld; n.Block.Code.Remove(n); }
                 Graph.ReplaceUses(body, repl);
                 changed = true;

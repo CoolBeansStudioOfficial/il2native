@@ -24,7 +24,7 @@ public static class NullChecks
     /// <summary>IL2NATIVE_NONNULL_DEPTH: how many calls deep from a loop a function counts as run as often as the loop.</summary>
     public static readonly int Depth = int.TryParse(Environment.GetEnvironmentVariable("IL2NATIVE_NONNULL_DEPTH"), out var d) ? d : 2;
 
-    public static bool IsCheck(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
+    public static bool IsCheck(FNode n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Count == 1;
 
     static bool IsThrowNull(LowFunction g) => Roles.Is(g, Roles.ThrowNull);
 
@@ -35,7 +35,7 @@ public static class NullChecks
     sealed class Facts
     {
         public HashSet<int> Vars = [];
-        public HashSet<Node> Values = [];
+        public HashSet<FNode> Values = [];
         public void Meet(Facts o) { Vars.IntersectWith(o.Vars); Values.IntersectWith(o.Values); }
         public bool Same(Facts o) => Vars.SetEquals(o.Vars) && Values.SetEquals(o.Values);
     }
@@ -52,19 +52,19 @@ public static class NullChecks
         // Each value's canonical value: a variable's read is the value last stored to it in its block (or the block's first
         // read of it, which stands for what the variable held at the block's start), a check's result is the value checked.
         // These hold in SSA wherever the node is defined, whatever the flow, so they are found once.
-        var canon = new Dictionary<Node, Node>();
-        Node Canon(Node n) => canon.TryGetValue(n, out var c) ? c : n;
+        var canon = new Dictionary<FNode, FNode>();
+        FNode Canon(FNode n) => canon.TryGetValue(n, out var c) ? c : n;
         // each block's variables at its end, by the value they hold (only those its code reads or stores)
-        var holdsAtEnd = new Dictionary<Block, Dictionary<int, Node>>(body.Blocks.Count);
+        var holdsAtEnd = new Dictionary<FBlock, Dictionary<int, FNode>>(body.Blocks.Count);
         // each block's first read of each variable (the value the variable held at its start)
-        var entryRead = new Dictionary<Block, Dictionary<int, Node>>(body.Blocks.Count);
+        var entryRead = new Dictionary<FBlock, Dictionary<int, FNode>>(body.Blocks.Count);
         // (the per-block tables from the thread's pool, given back when the facts are found)
-        var tables = t_tables ??= new Stack<Dictionary<int, Node>>();
-        Dictionary<int, Node> NewTable() => tables.Count > 0 ? tables.Pop() : new();
+        var tables = t_tables ??= new Stack<Dictionary<int, FNode>>();
+        Dictionary<int, FNode> NewTable() => tables.Count > 0 ? tables.Pop() : new();
         foreach (var b in body.Blocks)
         {
             // (a block that reads and stores no variable shares one empty table, never written)
-            Dictionary<int, Node>? holds = null, first = null;
+            Dictionary<int, FNode>? holds = null, first = null;
             foreach (var n in b.Code)
             {
                 if (n.Op == Opc.VarLd)
@@ -81,11 +81,11 @@ public static class NullChecks
         }
 
         var order = ReversePostOrder(body);
-        var rank = new Dictionary<Block, int>();
+        var rank = new Dictionary<FBlock, int>();
         for (int i = 0; i < order.Count; i++) rank[order[i]] = i;
         // (null: not reached yet, every fact; the fixed point from there is the facts that hold on every path)
-        var outs = new Dictionary<Block, Facts?>();
-        var dead = new HashSet<Block>();
+        var outs = new Dictionary<FBlock, Facts?>();
+        var dead = new HashSet<FBlock>();
 
         var edge = new Facts();
         // (the facts no block holds any more, cleared, made again into another's: a block's facts are new each time it is visited,
@@ -95,8 +95,8 @@ public static class NullChecks
         Facts Rent() => pool.Count > 0 ? pool.Pop() : new Facts();
         void Return(Facts f) { f.Vars.Clear(); f.Values.Clear(); if (pool.Count < 1024) pool.Push(f); }
         var spareVars = new HashSet<int>();
-        var dropVars = new List<int>(); var dropValues = new List<Node>();
-        Facts In(Block b)
+        var dropVars = new List<int>(); var dropValues = new List<FNode>();
+        Facts In(FBlock b)
         {
             if (b == body.Blocks[0] || b.Preds.Count == 0 || b.Region.IsHandler && b.Region.Entry == b) return Rent();
             Facts? r = null;
@@ -118,28 +118,28 @@ public static class NullChecks
         }
 
         // what the branch at the end of p says on the edge to s: the value it tested is not null there
-        void EdgeFact(Block p, Block s, Facts e)
+        void EdgeFact(FBlock p, FBlock s, Facts e)
         {
-            if (p.Term is not { Op: Opc.BrIf } t || p.Succs.Count != 2 || p.Succs[0] == p.Succs[1]) return;
+            if (p.TermOrNull is not { Op: Opc.BrIf } t || p.Succs.Count != 2 || p.Succs[0] == p.Succs[1]) return;
             bool taken = p.Succs[0] == s;
             EdgeKnown(p, t, taken, e);
         }
 
-        void EdgeKnown(Block p, Node t, bool taken, Facts e)
+        void EdgeKnown(FBlock p, FNode t, bool taken, Facts e)
         {
             var c = Canon(t.A[0]);
-            Node? known = null;
+            FNode known = default;
             if (taken) known = c;
             if (c is { Op: Opc.Lo, L: LOp.I32Eqz } && !taken) known = Canon(c.A[0]);
-            else if (c is { Op: Opc.Lo, L: LOp.I32Ne } && taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : null;
-            else if (c is { Op: Opc.Lo, L: LOp.I32Eq } && !taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : null;
-            if (known == null) return;
+            else if (c is { Op: Opc.Lo, L: LOp.I32Ne } && taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : default;
+            else if (c is { Op: Opc.Lo, L: LOp.I32Eq } && !taken) known = Zero(Canon(c.A[1])) ? Canon(c.A[0]) : Zero(Canon(c.A[0])) ? Canon(c.A[1]) : default;
+            if (known.IsNull) return;
             if (known.Op != Opc.VarLd) e.Values.Add(known);
             foreach (var (x, v) in holdsAtEnd[p]) if (v == known) e.Vars.Add(x);
         }
 
         // the block's code over the facts at its start; check: each check met, and whether its value was known
-        Facts Transfer(Block b, Facts facts, Action<Node, bool>? check, Action<bool>? written, out bool noReturn)
+        Facts Transfer(FBlock b, Facts facts, Action<FNode, bool>? check, Action<bool>? written, out bool noReturn)
         {
             noReturn = false;
             var known = facts.Values;
@@ -160,7 +160,7 @@ public static class NullChecks
                 }
             }
             // (a check written out, `eqz v; brif` to a block that throws NullReferenceException: whether v is known)
-            if (written != null && b.Term is { Op: Opc.BrIf } t && b.Succs.Count == 2 && b.Succs[0] != b.Succs[1]
+            if (written != null && b.TermOrNull is { Op: Opc.BrIf } t && b.Succs.Count == 2 && b.Succs[0] != b.Succs[1]
                 && Canon(t.A[0]) is { Op: Opc.Lo, L: LOp.I32Eqz } z && ThrowsNull(b.Succs[0]))
             {
                 var v = Canon(z.A[0]);
@@ -192,11 +192,11 @@ public static class NullChecks
             }
         }
 
-        var remove = new Dictionary<Node, Node>();
-        var folds = new List<Block>();
+        var remove = new Dictionary<FNode, FNode>();
+        var folds = new List<FBlock>();
         // (the two actions made once, the block they speak of in a variable they share: not two delegates per block)
-        Block? at = null;
-        Action<Node, bool> onCheck = (n, k) => { if (k) remove[n] = n.A[0]; };
+        FBlock at = default;
+        Action<FNode, bool> onCheck = (n, k) => { if (k) remove[n] = n.A[0]; };
         Action<bool> onWritten = k => { if (k) folds.Add(at!); };
         foreach (var b in order)
         {
@@ -209,7 +209,7 @@ public static class NullChecks
         // (the tables are read no more: back to the thread's pool, cleared; a large one let go)
         foreach (var d in holdsAtEnd.Values) GiveBack(d);
         foreach (var d in entryRead.Values) GiveBack(d);
-        void GiveBack(Dictionary<int, Node> d)
+        void GiveBack(Dictionary<int, FNode> d)
         {
             if (ReferenceEquals(d, s_none) || tables.Count >= 4096 || d.Count > 256) return;
             d.Clear();
@@ -220,32 +220,32 @@ public static class NullChecks
         Graph.ReplaceUses(body, remove);
         foreach (var b in folds)
         {
-            var t = b.Term!;
-            Graph.SetTerminator(b, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = t.Pos, Scope = t.Scope }, b.Succs[1]);
+            var t = b.Term;
+            Graph.SetTerminator(b, body.Low(Opc.Br, VK.Void, id: body.NextId(), pos: t.Pos, scope: t.Scope), b.Succs[1]);
         }
         if (folds.Count > 0) Graph.Simplify(body);
         Graph.RemoveDead(body);
         return true;
     }
 
-    static readonly Dictionary<int, Node> s_none = new();
+    static readonly Dictionary<int, FNode> s_none = new();
     [ThreadStatic] static Stack<Facts>? t_pool;
-    [ThreadStatic] static Stack<Dictionary<int, Node>>? t_tables;
-    static readonly Predicate<Node> s_isVarLd = n => n.Op == Opc.VarLd;
+    [ThreadStatic] static Stack<Dictionary<int, FNode>>? t_tables;
+    static readonly Predicate<FNode> s_isVarLd = n => n.Op == Opc.VarLd;
 
-    static bool Zero(Node n) => n is { Op: Opc.Const, X: null, I: 0 };
+    static bool Zero(FNode n) => n is { Op: Opc.Const, X: null, I: 0 };
 
     /// <summary>A block that throws NullReferenceException: it calls the helper first (its other code comes after, never
     /// run).</summary>
-    static bool ThrowsNull(Block b) => b.Preds.Count == 1 && b.Code.Count > 0 && b.Code[0] is { Op: Opc.Call, X: LowFunction g } && IsThrowNull(g);
+    static bool ThrowsNull(FBlock b) => b.Preds.Count == 1 && b.Code.Count > 0 && b.Code[0] is { Op: Opc.Call, X: LowFunction g } && IsThrowNull(g);
 
     /// <summary>The blocks in reverse post-order from the entry, then from each handler's entry.</summary>
-    internal static List<Block> ReversePostOrder(Body body)
+    internal static List<FBlock> ReversePostOrder(FBody body)
     {
-        var post = new List<Block>();
-        var seen = new HashSet<Block>();
-        var stack = new Stack<(Block, int)>();
-        void Walk(Block root)
+        var post = new List<FBlock>();
+        var seen = new HashSet<FBlock>();
+        var stack = new Stack<(FBlock, int)>();
+        void Walk(FBlock root)
         {
             if (!seen.Add(root)) return;
             stack.Push((root, 0));
@@ -262,9 +262,9 @@ public static class NullChecks
         }
         // (handlers are entered by exceptions, not edges: each handler's entry is a root of its own, after the code
         // that can reach it)
-        var roots = new List<Block> { body.Blocks[0] };
-        foreach (var r in body.Regions) if (r.IsHandler && r.Entry != null) roots.Add(r.Entry);
-        var order = new List<Block>();
+        var roots = new List<FBlock> { body.Blocks[0] };
+        foreach (var r in body.Regions) if (r.IsHandler && !r.Entry.IsNull) roots.Add(r.Entry);
+        var order = new List<FBlock>();
         foreach (var root in roots)
         {
             post.Clear();
@@ -290,7 +290,7 @@ public static class NullChecks
         bool has = false;
         foreach (var g in Graph.ScanOf(f).Calls) if (Roles.Is(g, Roles.NonNull)) { has = true; break; }
         if (!has) return false;
-        HashSet<Block>? inLoop = null;
+        HashSet<FBlock>? inLoop = null;
         if (!whole)
         {
             has = false;
@@ -299,7 +299,7 @@ public static class NullChecks
             inLoop = Graph.LoopBlocks(body);
         }
         bool changed = false;
-        var repl = new Dictionary<Node, Node>();
+        var repl = new Dictionary<FNode, FNode>();
         // (the list grows as blocks split: the new blocks are visited in turn, for the checks after the first)
         for (int bi = 0; bi < body.Blocks.Count; bi++)
         {
@@ -316,11 +316,11 @@ public static class NullChecks
             b.Succs.Clear();
             rest.Preds.Remove(b);
             var thrower = Graph.NewBlock(body, b.Region);
-            thrower.Code.Add(new Node { Op = Opc.Call, Kind = VK.Void, X = throwNull, Block = thrower, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope });
-            thrower.Code.Add(new Node { Op = Opc.Unreachable, Kind = VK.Void, Block = thrower, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope });
-            var eqz = new Node { Op = Opc.Lo, L = LOp.I32Eqz, Kind = VK.I32, A = [v], Block = b, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
+            thrower.Code.Add(body.Low(Opc.Call, VK.Void, x: throwNull, block: thrower, id: body.NextId(), pos: n.Pos, scope: n.Scope));
+            thrower.Code.Add(body.Low(Opc.Unreachable, VK.Void, block: thrower, id: body.NextId(), pos: n.Pos, scope: n.Scope));
+            var eqz = body.Low(Opc.Lo, VK.I32, l: LOp.I32Eqz, a: [v], block: b, id: body.NextId(), pos: n.Pos, scope: n.Scope);
             b.Code.Add(eqz);
-            Graph.SetTerminator(b, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [eqz], Id = body.NextId(), Pos = n.Pos, Scope = n.Scope }, thrower, rest);
+            Graph.SetTerminator(b, body.Low(Opc.BrIf, VK.Void, a: [eqz], id: body.NextId(), pos: n.Pos, scope: n.Scope), thrower, rest);
             repl[n] = v;
             changed = true;
         }

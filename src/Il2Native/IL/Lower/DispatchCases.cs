@@ -69,7 +69,7 @@ sealed partial class DispatchCases(Func<TypeDesc, int> idOf, Func<MethodDesc, Lo
                 if (l is { Count: > 1 })
                     foreach (var f in l) if (closing.Add(f)) close.Add(f);
         }
-        var made = new List<Body>();
+        var made = new List<FBody>();
         foreach (var f in close) if (f.Builder is { } b && b.FinishCode()) made.Add(b.Body);
         Work.Each(made.Count, i => LowBuilder.Prune(made[i]));
         Work.Each(stubs.Count, s => into[s] = Classes(stubs[s].slot, stubs[s].candidates, fns[s], finished: true));

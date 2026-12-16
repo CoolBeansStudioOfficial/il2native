@@ -10,7 +10,7 @@ namespace Il2Native.IL.Ir;
 public sealed class Label
 {
     public string Name = "";
-    internal Block Target = null!;
+    internal FBlock Target;
     internal bool IsLoop;
     /// <summary>The variables that carry the construct's results to its end.</summary>
     internal int[] Results = [];
@@ -33,7 +33,7 @@ public sealed class Label
 public sealed class LowBuilder
 {
     public readonly LowFunction Fn;
-    public readonly Body Body;
+    public readonly FBody Body;
     /// <summary>The source position (LowModule.Positions) and the inlined call (LowModule.InlineScopes) the nodes made now
     /// have.</summary>
     public int CurrentPos = -1;
@@ -41,7 +41,7 @@ public sealed class LowBuilder
     /// <summary>IL2NATIVE_COUNT_RC: reference values pushed since the last operation (Node.Probes).</summary>
     public int PendingProbes;
     /// <summary>The call built last.</summary>
-    public Node? LastCall;
+    public FNode? LastCall;
     /// <summary>IL2NATIVE_COUNT_RC: the cause the next count call gets (0: its own).</summary>
     public ushort NextCountCause;
 
@@ -53,21 +53,21 @@ public sealed class LowBuilder
         public Label Label = null!;
         public int Height;
         public bool Dead;
-        /// <summary>An if's false branch (null once Else has started it, or for no if).</summary>
-        public Block? Else;
+        /// <summary>An if's false branch (none once Else has started it, or for no if).</summary>
+        public FBlock Else;
         public bool HadElse;
         /// <summary>A try's region, and the region around the construct.</summary>
-        public Region? Region;
-        public Region Outer = null!;
+        public FRegion Region;
+        public FRegion Outer;
         public VK[] ResultKinds = [];
         /// <summary>A loop's end (made on demand: its code falls through to it).</summary>
-        public Block? LoopEnd;
+        public FBlock LoopEnd;
     }
 
-    readonly List<Node> _stack = [];
+    readonly List<FNode> _stack = [];
     readonly List<Frame> _frames = [];
-    Block _cur;
-    Region _region;
+    FBlock _cur;
+    FRegion _region;
     bool _finished;
 
     public LowBuilder(LowFunction fn)
@@ -75,18 +75,19 @@ public sealed class LowBuilder
         Fn = fn;
         if (fn.Body != null && fn.Body.Stage == Stage.Low && fn.Body.Blocks.Count > 0)
             throw new InvalidOperationException($"{fn.Name}: a body is built once (append to it with the builder that made it)");
-        Body = new Body { Stage = Stage.Low, Function = fn };
-        Body.Root = new Region { Kind = RegionKind.Root };
+        Body = new FBody(fn);
+        Body.Root = Body.NewRegion(RegionKind.Root);
         Body.Regions.Add(Body.Root);
         fn.Body = Body;
         _region = Body.Root;
         _cur = NewBlock();
-        Body.Args = new Node[fn.Sig.Params.Length];
-        for (int i = 0; i < Body.Args.Length; i++)
+        for (int i = 0; i < fn.Sig.Params.Length; i++)
         {
-            Body.Args[i] = new Node { Op = Opc.Arg, Kind = fn.Sig.Params[i], I = i, Id = Body.NextId(), Block = _cur };
-            Body.Vars.Add(new Var { Kind = fn.Sig.Params[i] });
-            Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = i, A = [Body.Args[i]] });
+            var arg = Mk(Opc.Arg, fn.Sig.Params[i], i: i);
+            arg.Id = Body.NextId(); arg.Block = _cur;
+            Body.Args.Add(arg);
+            Body.NewVar(fn.Sig.Params[i]);
+            Add(Mk(Opc.VarSt, VK.Void, [arg], i: i));
         }
         _frames.Add(new Frame { Kind = Kind.Func, Label = new Label { Name = "func", Results = [] }, Outer = Body.Root, ResultKinds = fn.Sig.Results });
         fn.Builder = this;
@@ -97,10 +98,10 @@ public sealed class LowBuilder
 
     // ---- the graph ----
 
-    Block NewBlock()
+    FBlock NewBlock()
     {
         if (_entryOnly) throw new InvalidOperationException($"{Fn.Name}: code put before a function's own is straight-line");
-        var b = new Block { Id = Body.Blocks.Count, Region = _region };
+        var b = Body.NewBlock(Body.Blocks.Count, 0, _region);
         _trialNew?.Add(b);
         Body.Blocks.Add(b);
         _region.Blocks.Add(b);
@@ -109,7 +110,7 @@ public sealed class LowBuilder
 
     Frame Top => _frames[^1];
 
-    Node Add(Node n)
+    FNode Add(FNode n)
     {
         n.Block = _cur;
         if (n.Id == 0 && n.Op != Opc.Arg) n.Id = Body.NextId();
@@ -119,14 +120,23 @@ public sealed class LowBuilder
         return n;
     }
 
-    Node New(Opc op, VK kind, params Node[] a) => Add(new Node { Op = op, Kind = kind, A = a });
+    FNode New(Opc op, VK kind, params ReadOnlySpan<FNode> a) => Add(Mk(op, kind, a));
 
-    void Link(Block from, Block to) { from.Succs.Add(to); to.Preds.Add(from); _linkLog?.Add((from, to)); }
+    /// <summary>A node of the body, in no block yet (Add puts it in the current one).</summary>
+    FNode Mk(Opc op, VK kind, ReadOnlySpan<FNode> a = default, object? x = null, long i = 0)
+    {
+        var n = Body.NewNode(op, kind, StackType.None, null, x, a.Length);
+        if (a.Length > 0) n.A.AddRange(a);
+        if (i != 0) n.I = i;
+        return n;
+    }
+
+    void Link(FBlock from, FBlock to) { from.Succs.Add(to); to.Preds.Add(from); _linkLog?.Add((from, to)); }
 
     // ---- code built and taken back, to compare (Trial), and code put before a function's own (Prepend) ----
 
-    List<(Block from, Block to)>? _linkLog;
-    HashSet<Block>? _trialNew;
+    List<(FBlock from, FBlock to)>? _linkLog;
+    HashSet<FBlock>? _trialNew;
     readonly bool _entryOnly;
 
     LowBuilder(LowFunction fn, bool entryOnly)
@@ -135,7 +145,7 @@ public sealed class LowBuilder
         Body = fn.Body ?? throw new InvalidOperationException($"{fn.Name}: no body to put code before");
         _entryOnly = entryOnly;
         _region = Body.Root;
-        _cur = new Block { Region = Body.Root };
+        _cur = Body.NewBlock(0, 0, Body.Root);
         _frames.Add(new Frame { Kind = Kind.Func, Label = new Label { Name = "func" }, Outer = Body.Root, ResultKinds = [] });
     }
 
@@ -148,9 +158,10 @@ public sealed class LowBuilder
         if (b._stack.Count != 0 || b._frames.Count != 1) throw new InvalidOperationException($"{f.Name}: code put before the function's own left values or constructs");
         var entry = f.Body!.Blocks[0];
         int at = 0;
-        while (at < entry.Code.Count && entry.Code[at].Op == Opc.VarSt && entry.Code[at].A.Length == 1 && entry.Code[at].A[0].Op == Opc.Arg) at++;
-        foreach (var n in b._cur.Code) n.Block = entry;
-        entry.Code.InsertRange(at, b._cur.Code);
+        while (at < entry.Code.Count && entry.Code[at].Op == Opc.VarSt && entry.Code[at].A.Count == 1 && entry.Code[at].A[0].Op == Opc.Arg) at++;
+        var made = b._cur.Code.ToArray();
+        foreach (var n in made) n.Block = entry;
+        entry.Code.InsertRange(at, made);
     }
 
     /// <summary>What <paramref name="code"/> builds here, taken back (the body as it was before): its operations by their
@@ -166,27 +177,27 @@ public sealed class LowBuilder
         {
             code();
             if (_frames.Count != frames) throw new InvalidOperationException("a trial's code left constructs open");
-            var order = new List<Node>();
+            var order = new List<FNode>();
             for (int i = curCount; i < cur.Code.Count; i++) order.Add(cur.Code[i]);
-            var newBlocks = new List<Block>();
+            var newBlocks = new List<FBlock>();
             for (int i = blocks; i < Body.Blocks.Count; i++) if (_trialNew.Contains(Body.Blocks[i])) newBlocks.Add(Body.Blocks[i]);
-            var bix = new Dictionary<Block, int>();
+            var bix = new Dictionary<FBlock, int>();
             foreach (var nb in newBlocks) { bix[nb] = bix.Count; foreach (var n in nb.Code) order.Add(n); }
             // (the trial's operations by their places: by their ids, which the trial gave them from `next` on, each once;
             // a dictionary only when they are not so)
             int span = Body.ValueCount - next;
-            Node[]? who = new Node[Math.Max(span, 0)];
+            FNode[]? who = new FNode[Math.Max(span, 0)];
             for (int i = 0; i < order.Count && who != null; i++)
             {
                 int j = order[i].Id - next;
-                if ((uint)j >= (uint)span || who[j] != null) who = null;
+                if ((uint)j >= (uint)span || !who[j].IsNull) who = null;
                 else who[j] = order[i];
             }
             int[]? place = null;
-            Dictionary<Node, int>? idx = null;
+            Dictionary<FNode, int>? idx = null;
             if (who != null) { place = new int[span]; for (int i = 0; i < order.Count; i++) place[order[i].Id - next] = i; }
-            else { idx = new Dictionary<Node, int>(); foreach (var n in order) idx[n] = idx.Count; }
-            object Ref(Node a)
+            else { idx = new Dictionary<FNode, int>(); foreach (var n in order) idx[n] = idx.Count; }
+            object Ref(FNode a)
             {
                 if (idx != null) return idx.TryGetValue(a, out int i) ? i : a;
                 int j = a.Id - next;
@@ -218,12 +229,14 @@ public sealed class LowBuilder
             for (int i = Body.Regions.Count - 1; i >= regions; i--)
             {
                 var r = Body.Regions[i];
-                r.Parent?.Children.Remove(r);
-                r.Try?.Handlers.Remove(r);
+                if (!r.Parent.IsNull) r.Parent.Children.Remove(r);
+                if (!r.Try.IsNull) r.Try.Handlers.Remove(r);
             }
             Body.Regions.RemoveRange(regions, Body.Regions.Count - regions);
-            Body.Vars.RemoveRange(vars, Body.Vars.Count - vars);
+            Body.TruncateVars(vars);
             Body.SetNextId(next);
+            // (the rows the trial made stay, in no list: a block or node of the trial that its record names by identity, a construct's end
+            // placed by it, is one no other trial's can be, as each Node-form trial's were new objects)
             _stack.Clear(); _stack.AddRange(stack);
             if (_frames.Count > frames) _frames.RemoveRange(frames, _frames.Count - frames);
             Top.Dead = dead; _cur = cur; _region = region; PendingProbes = probes;
@@ -233,10 +246,10 @@ public sealed class LowBuilder
     }
 
     /// <summary>The current block ends here; the code after it (until the construct ends) is reached by no path.</summary>
-    void Terminate(Node t, params Block[] succs)
+    void Terminate(FNode t, params FBlock[] succs)
     {
         // (code no path reaches branches nowhere: its targets are reached only by the code that is)
-        if (Top.Dead) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
+        if (Top.Dead) Add(Mk(Opc.Unreachable, VK.Void));
         else { Add(t); foreach (var s in succs) Link(_cur, s); }
         var f = Top;
         if (_stack.Count > f.Height) _stack.RemoveRange(f.Height, _stack.Count - f.Height);
@@ -244,15 +257,15 @@ public sealed class LowBuilder
         _cur = NewBlock();
     }
 
-    void Jump(Block to) => Terminate(new Node { Op = Opc.Br, Kind = VK.Void }, to);
+    void Jump(FBlock to) => Terminate(Mk(Opc.Br, VK.Void), to);
 
-    void ContinueIn(Block b, Frame? reopen = null)
+    void ContinueIn(FBlock b, Frame? reopen = null)
     {
         // (the block left without its terminator falls into b)
         if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator)
         {
-            if (Top.Dead) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
-            else { Add(new Node { Op = Opc.Br, Kind = VK.Void }); Link(_cur, b); }
+            if (Top.Dead) Add(Mk(Opc.Unreachable, VK.Void));
+            else { Add(Mk(Opc.Br, VK.Void)); Link(_cur, b); }
         }
         _cur = b;
         if (reopen != null) reopen.Dead = false;
@@ -260,14 +273,14 @@ public sealed class LowBuilder
 
     // ---- the operands ----
 
-    public void Push(Node n)
+    public void Push(FNode n)
     {
-        if (n.Kind == VK.Void) throw new InvalidOperationException("a push of no value: " + Body.Format(n));
+        if (n.Kind == VK.Void) throw new InvalidOperationException("a push of no value: " + FBody.Format(n));
         _stack.Add(n);
     }
 
     /// <summary>The value pushed last, of the kind the operation reads (in code no path reaches: a zero of it).</summary>
-    public Node Pop(VK want = VK.Void)
+    public FNode Pop(VK want = VK.Void)
     {
         var f = Top;
         if (_stack.Count > f.Height)
@@ -275,16 +288,16 @@ public sealed class LowBuilder
             var v = _stack[^1];
             _stack.RemoveAt(_stack.Count - 1);
             if (want != VK.Void && v.Kind != want)
-                throw new InvalidOperationException($"{Fn.Name}: an operand of kind {v.Kind} where {want} is read ({Body.Format(v)})");
+                throw new InvalidOperationException($"{Fn.Name}: an operand of kind {v.Kind} where {want} is read ({FBody.Format(v)})");
             return v;
         }
         if (f.Dead) return New(Opc.Const, want == VK.Void ? VK.I32 : want is VK.V128 or VK.Exn ? VK.I32 : want);
         throw new InvalidOperationException($"{Fn.Name}: an operation reads more values than were pushed");
     }
 
-    Node[] PopN(VK[] kinds)
+    FNode[] PopN(VK[] kinds)
     {
-        var a = new Node[kinds.Length];
+        var a = new FNode[kinds.Length];
         for (int i = kinds.Length - 1; i >= 0; i--) a[i] = Pop(kinds[i]);
         return a;
     }
@@ -297,29 +310,28 @@ public sealed class LowBuilder
     public int AddLocal(VK k)
     {
         if (!LOps.IsLowKind(k) || k == VK.Void) throw new ArgumentException("a local of kind " + k);
-        Body.Vars.Add(new Var { Kind = k });
-        return Body.Vars.Count - 1;
+        return Body.NewVar(k).Ix;
     }
 
     public VK LocalKind(int l) => Body.Vars[l].Kind;
-    public void Get(int l) => Push(Add(new Node { Op = Opc.VarLd, Kind = Body.Vars[l].Kind, I = l }));
-    public void Set(int l) => Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = l, A = [Pop(Body.Vars[l].Kind)] });
-    public void Tee(int l) { var v = Pop(Body.Vars[l].Kind); Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = l, A = [v] }); Push(v); }
+    public void Get(int l) => Push(Add(Mk(Opc.VarLd, Body.Vars[l].Kind, i: l)));
+    public void Set(int l) => Add(Mk(Opc.VarSt, VK.Void, [Pop(Body.Vars[l].Kind)], i: l));
+    public void Tee(int l) { var v = Pop(Body.Vars[l].Kind); Add(Mk(Opc.VarSt, VK.Void, [v], i: l)); Push(v); }
 
     // ---- constants ----
 
-    public Node I32(int v) { var n = New(Opc.Const, VK.I32); n.I = v; Push(n); return n; }
-    public Node I64(long v) { var n = New(Opc.Const, VK.I64); n.I = v; Push(n); return n; }
-    public Node F32(float v) { var n = New(Opc.Const, VK.F32); n.D = v; Push(n); return n; }
-    public Node F64(double v) { var n = New(Opc.Const, VK.F64); n.D = v; Push(n); return n; }
+    public FNode I32(int v) { var n = New(Opc.Const, VK.I32); n.I = v; Push(n); return n; }
+    public FNode I64(long v) { var n = New(Opc.Const, VK.I64); n.I = v; Push(n); return n; }
+    public FNode F32(float v) { var n = New(Opc.Const, VK.F32); n.D = v; Push(n); return n; }
+    public FNode F64(double v) { var n = New(Opc.Const, VK.F64); n.D = v; Push(n); return n; }
     /// <summary>A type id (by the compiler's internal numbering; a back end writes the module's).</summary>
-    public Node Tid(int id) { var n = New(Opc.Const, VK.I32); n.I = id; n.X = TypeIdRef.Of(id); Push(n); return n; }
+    public FNode Tid(int id) { var n = New(Opc.Const, VK.I32); n.I = id; n.X = TypeIdRef.Of(id); Push(n); return n; }
     /// <summary>A function's table index (a delegate's or filter's target): the function is live only while some live
     /// code loads it.</summary>
     /// <summary>A function's table slot (in a lowering job the slot is given at the join, in the job's order: IL/Lower/LowerJobs.cs).</summary>
-    public Node I32Fn(LowModule m, LowFunction f) { var n = New(Opc.Const, VK.I32); n.I = LowModule.JobThread ? -1 : m.TableSlot(f); n.X = f; Push(n); return n; }
+    public FNode I32Fn(LowModule m, LowFunction f) { var n = New(Opc.Const, VK.I32); n.I = LowModule.JobThread ? -1 : m.TableSlot(f); n.X = f; Push(n); return n; }
     /// <summary>An address fixed when the data is laid out, plus an offset.</summary>
-    public Node I32Addr(IAddress a, int offset = 0) { var n = New(Opc.Const, VK.I32); n.I = offset; n.X = a; Push(n); return n; }
+    public FNode I32Addr(IAddress a, int offset = 0) { var n = New(Opc.Const, VK.I32); n.I = offset; n.X = a; Push(n); return n; }
 
     // ---- globals ----
 
@@ -330,7 +342,7 @@ public sealed class LowBuilder
 
     /// <summary>A machine operation on the values pushed last: an access's offset and alignment's log2 in imm and imm2
     /// (the natural alignment when imm2 is -1), a lane's index in imm, a segment in r.</summary>
-    public Node Emit(LOp op, long imm = 0, long imm2 = -1, object? r = null)
+    public FNode Emit(LOp op, long imm = 0, long imm2 = -1, object? r = null)
     {
         var info = LOps.Info(op);
         if (op is LOp.GlobalGet or LOp.GlobalSet) { var g = (LowGlobal)r!; if (op == LOp.GlobalGet) GGet(g); else GSet(g); return _cur.Code[^1]; }
@@ -343,9 +355,9 @@ public sealed class LowBuilder
         return n;
     }
 
-    public Node Op(LOp op) => Emit(op);
-    public Node Load(LOp op, int offset = 0) => Emit(op, offset);
-    public Node Store(LOp op, int offset = 0) => Emit(op, offset);
+    public FNode Op(LOp op) => Emit(op);
+    public FNode Load(LOp op, int offset = 0) => Emit(op, offset);
+    public FNode Store(LOp op, int offset = 0) => Emit(op, offset);
     public void Drop() => Pop();
 
     public void Select()
@@ -356,7 +368,7 @@ public sealed class LowBuilder
         Push(New(Opc.Select, a.Kind, a, b, c));
     }
 
-    public Node Call(LowFunction f)
+    public FNode Call(LowFunction f)
     {
         var a = PopN(f.Sig.Params);
         if (f.Sig.Results.Length > 1) throw new InvalidOperationException($"{f.Name}: a call of a function of several results");
@@ -370,7 +382,7 @@ public sealed class LowBuilder
     }
 
     /// <summary>A call through the function table: the arguments, then the index, pushed.</summary>
-    public Node CallIndirect(LowSig sig)
+    public FNode CallIndirect(LowSig sig)
     {
         var idx = Pop(VK.I32);
         var a = PopN(sig.Params);
@@ -382,11 +394,11 @@ public sealed class LowBuilder
 
     // ---- what ends a block ----
 
-    public void Return() => Terminate(new Node { Op = Opc.Ret, Kind = VK.Void, A = PopN(Fn.Sig.Results) });
-    public void Unreachable() => Terminate(new Node { Op = Opc.Unreachable, Kind = VK.Void });
-    public void Throw(LowTag tag) => Terminate(new Node { Op = Opc.Throw, Kind = VK.Void, X = tag, A = PopN(tag.Sig.Params) });
+    public void Return() => Terminate(Mk(Opc.Ret, VK.Void, PopN(Fn.Sig.Results)));
+    public void Unreachable() => Terminate(Mk(Opc.Unreachable, VK.Void));
+    public void Throw(LowTag tag) => Terminate(Mk(Opc.Throw, VK.Void, PopN(tag.Sig.Params), x: tag));
     /// <summary>The exception a catch's handle names, thrown again unchanged.</summary>
-    public void ThrowRef() => Terminate(new Node { Op = Opc.Rethrow, Kind = VK.Void, A = [Pop(VK.Exn)] });
+    public void ThrowRef() => Terminate(Mk(Opc.Rethrow, VK.Void, [Pop(VK.Exn)]));
 
     // ---- nested constructs ----
 
@@ -399,14 +411,14 @@ public sealed class LowBuilder
         _ => throw new ArgumentException("a construct's results: " + bt),
     };
 
-    Label NewLabel(string name, VK[] results, Block target, bool loop)
+    Label NewLabel(string name, VK[] results, FBlock target, bool loop)
     {
         var l = new Label { Name = name, Target = target, IsLoop = loop };
         if (!loop) l.Results = results.Select(AddLocal).ToArray();
         return l;
     }
 
-    Frame Open(Kind kind, Label l, VK[] results, Region? region = null)
+    Frame Open(Kind kind, Label l, VK[] results, FRegion region = default)
     {
         var f = new Frame { Kind = kind, Label = l, Height = _stack.Count, Outer = _region, Region = region, ResultKinds = results, Dead = Top.Dead };
         _frames.Add(f);
@@ -417,7 +429,7 @@ public sealed class LowBuilder
     public Label Block(object? bt = null, string name = "")
     {
         var rk = KindsOf(bt);
-        var end = new Block { Region = _region }; // (placed in the body when the construct ends)
+        var end = Body.NewBlock(0, 0, _region); // (placed in the body when the construct ends)
         var l = NewLabel(name, rk, end, false);
         Open(Kind.Block, l, rk);
         return l;
@@ -441,13 +453,13 @@ public sealed class LowBuilder
     {
         var rk = KindsOf(bt);
         var c = Pop(VK.I32);
-        var end = new Block { Region = _region };
+        var end = Body.NewBlock(0, 0, _region);
         var l = NewLabel("", rk, end, false);
         var then = NewBlock();
         var els = NewBlock();
         var f = Open(Kind.If, l, rk);
-        if (f.Dead) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
-        else { Add(new Node { Op = Opc.BrIf, Kind = VK.Void, A = [c] }); Link(_cur, then); Link(_cur, els); }
+        if (f.Dead) Add(Mk(Opc.Unreachable, VK.Void));
+        else { Add(Mk(Opc.BrIf, VK.Void, [c])); Link(_cur, then); Link(_cur, els); }
         _cur = then;
         f.Else = els;
         return l;
@@ -458,8 +470,8 @@ public sealed class LowBuilder
         var f = Top;
         if (f.Kind != Kind.If || f.HadElse) throw new InvalidOperationException("an else outside an if");
         FallToEnd(f);
-        _cur = f.Else!;
-        f.Else = null; f.HadElse = true;
+        _cur = f.Else;
+        f.Else = default; f.HadElse = true;
         f.Dead = _frames[^2].Dead;
     }
 
@@ -469,7 +481,7 @@ public sealed class LowBuilder
         if (!f.Dead)
         {
             var v = PopN(f.ResultKinds);
-            for (int i = 0; i < v.Length; i++) Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = f.Label.Results[i], A = [v[i]] });
+            for (int i = 0; i < v.Length; i++) Add(Mk(Opc.VarSt, VK.Void, [v[i]], i: f.Label.Results[i]));
         }
         var end = EndBlock(f);
         if (!f.Dead) Jump(end);
@@ -477,22 +489,22 @@ public sealed class LowBuilder
         {
             if (_stack.Count > f.Height) _stack.RemoveRange(f.Height, _stack.Count - f.Height);
             // (the dead block left open: it ends where nothing reaches it)
-            if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
+            if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator) Add(Mk(Opc.Unreachable, VK.Void));
             _cur = NewBlock();
         }
     }
 
-    Block EndBlock(Frame f)
+    FBlock EndBlock(Frame f)
     {
-        if (f.Kind == Kind.Loop) return f.LoopEnd ??= Place(new Block { Region = f.Outer });
+        if (f.Kind == Kind.Loop) return f.LoopEnd.IsNull ? f.LoopEnd = Place(Body.NewBlock(0, 0, f.Outer)) : f.LoopEnd;
         return Place(f.Label.Target, f.Outer);
     }
 
-    Block Place(Block b, Region? r = null)
+    FBlock Place(FBlock b, FRegion r = default)
     {
         if (!InBody(b))
         {
-            b.Region = r ?? b.Region;
+            if (!r.IsNull) b.Region = r;
             b.Id = Body.Blocks.Count;
             (_placedAt ??= new())[b] = Body.Blocks.Count;
             Body.Blocks.Add(b);
@@ -504,9 +516,9 @@ public sealed class LowBuilder
     /// <summary>Where Place put each construct's end (only Place puts one in the body): whether it is still there is read
     /// at that index, and searched for (from the end) only when blocks before it were taken out since. A search of the
     /// whole list each time made large generated functions quadratic.</summary>
-    Dictionary<Block, int>? _placedAt;
+    Dictionary<FBlock, int>? _placedAt;
 
-    bool InBody(Block b)
+    bool InBody(FBlock b)
     {
         if (_placedAt == null || !_placedAt.TryGetValue(b, out int at)) return false;
         var blocks = Body.Blocks;
@@ -520,15 +532,15 @@ public sealed class LowBuilder
     {
         var f = Top;
         if (f.Kind == Kind.Func) throw new InvalidOperationException("an end of no construct");
-        if (f.Kind == Kind.If && f.Else != null)
+        if (f.Kind == Kind.If && !f.Else.IsNull)
         {
             // (an if without an else: its false branch goes to the end)
             if (f.ResultKinds.Length > 0) throw new InvalidOperationException("an if with results and no else");
-            var els = f.Else; f.Else = null;
+            var els = f.Else; f.Else = default;
             FallToEnd(f);
             _cur = els;
-            if (_frames[^2].Dead) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
-            else { Add(new Node { Op = Opc.Br, Kind = VK.Void }); Link(els, EndBlock(f)); }
+            if (_frames[^2].Dead) Add(Mk(Opc.Unreachable, VK.Void));
+            else { Add(Mk(Opc.Br, VK.Void)); Link(els, EndBlock(f)); }
         }
         else FallToEnd(f);
         var end = EndBlock(f);
@@ -539,7 +551,7 @@ public sealed class LowBuilder
         _cur = end;
         // (nothing branches to the end: the code after it is reached by no path)
         Top.Dead = end.Preds.Count == 0;
-        foreach (var r in f.Label.Results) Push(Add(new Node { Op = Opc.VarLd, Kind = Body.Vars[r].Kind, I = r }));
+        foreach (var r in f.Label.Results) Push(Add(Mk(Opc.VarLd, Body.Vars[r].Kind, i: r)));
     }
 
     /// <summary>A try: an exception that leaves the code inside goes to the first catch that takes its kind (a catch of a
@@ -549,16 +561,16 @@ public sealed class LowBuilder
     {
         var rk = KindsOf(bt);
         var outer = _region;
-        var tr = new Region { Kind = RegionKind.Try, Parent = outer };
+        var tr = Body.NewRegion(RegionKind.Try); tr.Parent = outer;
         outer.Children.Add(tr);
         Body.Regions.Add(tr);
-        var end = new Block { Region = outer };
+        var end = Body.NewBlock(0, 0, outer);
         var l = NewLabel("try", rk, end, false);
         // the catches, each a region of its own beside the try: its values to its target
         var saved = _cur;
         foreach (var (kind, tag, target) in catches)
         {
-            var h = new Region { Kind = RegionKind.Catch, Parent = outer, Try = tr, Tag = kind is 0 or 1 ? tag : null, CatchRef = kind is 1 or 3 };
+            var h = Body.NewRegion(RegionKind.Catch); h.Parent = outer; h.Try = tr; h.Tag = kind is 0 or 1 ? tag : null; h.CatchRef = kind is 1 or 3;
             outer.Children.Add(h);
             Body.Regions.Add(h);
             tr.Handlers.Add(h);
@@ -566,15 +578,15 @@ public sealed class LowBuilder
             var entry = NewBlock();
             h.Entry = entry;
             _cur = entry;
-            var vals = new List<Node>();
-            if (h.Tag != null) for (int i = 0; i < h.Tag.Sig.Params.Length; i++) vals.Add(Add(new Node { Op = Opc.CatchVal, Kind = h.Tag.Sig.Params[i], I = i }));
-            if (h.CatchRef) vals.Add(Add(new Node { Op = Opc.CatchVal, Kind = VK.Exn, I = -1 }));
+            var vals = new List<FNode>();
+            if (h.Tag != null) for (int i = 0; i < h.Tag.Sig.Params.Length; i++) vals.Add(Add(Mk(Opc.CatchVal, h.Tag.Sig.Params[i], i: i)));
+            if (h.CatchRef) vals.Add(Add(Mk(Opc.CatchVal, VK.Exn, i: -1)));
             if (target.IsLoop) throw new NotSupportedException("a catch whose target is a loop");
             if (vals.Count != target.Results.Length) throw new InvalidOperationException($"a catch of {vals.Count} values to a target of {target.Results.Length}");
-            for (int i = 0; i < vals.Count; i++) Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = target.Results[i], A = [vals[i]] });
+            for (int i = 0; i < vals.Count; i++) Add(Mk(Opc.VarSt, VK.Void, [vals[i]], i: target.Results[i]));
             // (a try in code no path reaches catches nothing)
-            if (Top.Dead) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
-            else { Add(new Node { Op = Opc.Br, Kind = VK.Void }); Link(entry, TargetOf(target)); }
+            if (Top.Dead) Add(Mk(Opc.Unreachable, VK.Void));
+            else { Add(Mk(Opc.Br, VK.Void)); Link(entry, TargetOf(target)); }
         }
         _region = outer;
         _cur = saved;
@@ -592,11 +604,11 @@ public sealed class LowBuilder
     /// <summary>A label of the graph rather than of a construct: a branch to it from anywhere in the function (in its
     /// region, or a region inside it) goes to the block <see cref="Place"/> starts. Code lowered from a graph uses one
     /// per block of its own and leaves the structure to the back end.</summary>
-    public Label FreeLabel(string name = "") => new() { Name = name, Target = new Block(), Free = true };
+    public Label FreeLabel(string name = "") => new() { Name = name, Target = Body.NewBlock(0, 0, default), Free = true };
 
     /// <summary>The label's block starts here, in the current region: the code before falls into it (unless no path
     /// reaches that code), and the code after is reached as the branches to the label are.</summary>
-    static void RemoveLast(List<Block> list, Block b)
+    static void RemoveLast(FList<FBlock> list, FBlock b)
     {
         int i = list.LastIndexOf(b);
         if (i >= 0) list.RemoveAt(i);
@@ -631,7 +643,7 @@ public sealed class LowBuilder
         throw new InvalidOperationException("label not in scope: " + l.Name);
     }
 
-    Block TargetOf(Label l) { if (l.Free) return l.Target; var f = FrameOf(l); return l.IsLoop ? l.Target : EndBlock(f); }
+    FBlock TargetOf(Label l) { if (l.Free) return l.Target; var f = FrameOf(l); return l.IsLoop ? l.Target : EndBlock(f); }
 
     public void Br(Label l)
     {
@@ -640,7 +652,7 @@ public sealed class LowBuilder
         if (!l.IsLoop && !Top.Dead)
         {
             var v = PopN(f.ResultKinds);
-            for (int i = 0; i < v.Length; i++) Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = l.Results[i], A = [v[i]] });
+            for (int i = 0; i < v.Length; i++) Add(Mk(Opc.VarSt, VK.Void, [v[i]], i: l.Results[i]));
         }
         Jump(TargetOf(l));
     }
@@ -652,11 +664,11 @@ public sealed class LowBuilder
         {
             // (the results stay pushed for the code after; the branch carries them too)
             for (int i = f.ResultKinds.Length - 1, at = _stack.Count - 1; i >= 0; i--, at--)
-                Add(new Node { Op = Opc.VarSt, Kind = VK.Void, I = l.Results[i], A = [_stack[at]] });
+                Add(Mk(Opc.VarSt, VK.Void, [_stack[at]], i: l.Results[i]));
         }
         var next = NewBlock();
-        if (Top.Dead) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
-        else { Add(new Node { Op = Opc.BrIf, Kind = VK.Void, A = [c] }); Link(_cur, TargetOf(l)); Link(_cur, next); }
+        if (Top.Dead) Add(Mk(Opc.Unreachable, VK.Void));
+        else { Add(Mk(Opc.BrIf, VK.Void, [c])); Link(_cur, TargetOf(l)); Link(_cur, next); }
         _cur = next;
     }
 
@@ -665,7 +677,7 @@ public sealed class LowBuilder
     {
         var c = Pop(VK.I32);
         foreach (var t in targets.Append(dflt)) if (!t.IsLoop && !t.Free && FrameOf(t).ResultKinds.Length > 0) throw new NotSupportedException("a table branch to a construct with results");
-        Terminate(new Node { Op = Opc.Switch, Kind = VK.Void, A = [c] }, [.. targets.Select(TargetOf), TargetOf(dflt)]);
+        Terminate(Mk(Opc.Switch, VK.Void, [c]), [.. targets.Select(TargetOf), TargetOf(dflt)]);
     }
 
     public int OpenBlocks => _frames.Count - 1;
@@ -690,7 +702,7 @@ public sealed class LowBuilder
         if (_finished) return false;
         if (_frames.Count != 1) throw new InvalidOperationException($"{Fn.Name}: {_frames.Count - 1} constructs left open");
         if (!Top.Dead) Return();
-        else if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator) Add(new Node { Op = Opc.Unreachable, Kind = VK.Void });
+        else if (_cur.Code.Count == 0 || !_cur.Code[^1].IsTerminator) Add(Mk(Opc.Unreachable, VK.Void));
         // (a branch to a graph label that was never placed: the body would branch nowhere. The set is the worker's, reused)
         var placed = s_placed.Get();
         try
@@ -707,7 +719,7 @@ public sealed class LowBuilder
     }
 
     /// <summary>The blocks no path from the entry reaches (exceptions included) taken out, with their edges.</summary>
-    public static void Prune(Body body)
+    public static void Prune(FBody body)
     {
         // (the live set and the work list are the worker's, reused from one function to the next: Work.PerWorker)
         var live = s_live.Get();
@@ -715,10 +727,10 @@ public sealed class LowBuilder
         finally { live.Clear(); }
     }
 
-    static readonly Work.PerWorker<HashSet<Block>> s_placed = new(() => new HashSet<Block>()), s_live = new(() => new HashSet<Block>());
-    static readonly Work.PerWorker<Stack<Block>> s_work = new(() => new Stack<Block>());
+    static readonly Work.PerWorker<HashSet<FBlock>> s_placed = new(() => new HashSet<FBlock>()), s_live = new(() => new HashSet<FBlock>());
+    static readonly Work.PerWorker<Stack<FBlock>> s_work = new(() => new Stack<FBlock>());
 
-    static void Prune(Body body, HashSet<Block> live, Stack<Block> work)
+    static void Prune(FBody body, HashSet<FBlock> live, Stack<FBlock> work)
     {
         work.Clear();
         live.Add(body.Blocks[0]); work.Push(body.Blocks[0]);
@@ -726,14 +738,14 @@ public sealed class LowBuilder
         {
             var b = work.Pop();
             foreach (var s in b.Succs) if (live.Add(s)) work.Push(s);
-            for (var r = b.Region; r != null; r = r.Parent)
+            for (var r = b.Region; !r.IsNull; r = r.Parent)
                 if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) if (live.Add(h.Entry)) work.Push(h.Entry);
         }
         if (live.Count == body.Blocks.Count) return;
         // (each region's unreached blocks taken out in one pass: one Remove per block was quadratic in a region's length)
-        var dead = new HashSet<Block>();
-        var touched = new List<Region>();
-        var seenRegion = new HashSet<Region>();
+        var dead = new HashSet<FBlock>();
+        var touched = new List<FRegion>();
+        var seenRegion = new HashSet<FRegion>();
         foreach (var b in body.Blocks)
         {
             if (live.Contains(b)) continue;
@@ -742,7 +754,7 @@ public sealed class LowBuilder
                 {
                     int pi = s.Preds.IndexOf(b);
                     s.Preds.RemoveAt(pi);
-                    foreach (var p in s.Phis) p.A = [.. p.A.Take(pi), .. p.A.Skip(pi + 1)];
+                    foreach (var p in s.Phis) p.A.RemoveAt(pi);
                 }
             dead.Add(b);
             if (seenRegion.Add(b.Region)) touched.Add(b.Region);
@@ -750,23 +762,23 @@ public sealed class LowBuilder
         foreach (var r in touched) r.Blocks.RemoveAll(x => x.Region == r && dead.Contains(x));
         body.Blocks.RemoveAll(b => !live.Contains(b));
         // (regions left without blocks: a try no live code is in, its catches with it)
-        foreach (var r in body.Regions.ToList())
+        foreach (var r in body.Regions.ToArray())
         {
             if (r.Kind == RegionKind.Root || r.Blocks.Count > 0 || r.Children.Any(c => c.Blocks.Count > 0)) continue;
-            if (r.Kind == RegionKind.Catch && r.Try!.Blocks.Count > 0) continue;
+            if (r.Kind == RegionKind.Catch && r.Try.Blocks.Count > 0) continue;
             if (r.Kind == RegionKind.Try && r.Handlers.Any(h => h.Blocks.Count > 0)) continue;
             body.Regions.Remove(r);
-            r.Parent?.Children.Remove(r);
-            if (r.Kind == RegionKind.Catch) r.Try!.Handlers.Remove(r);
+            if (!r.Parent.IsNull) r.Parent.Children.Remove(r);
+            if (r.Kind == RegionKind.Catch) r.Try.Handlers.Remove(r);
         }
         // (a catch no try code can reach: its try's live code is gone)
-        foreach (var r in body.Regions.Where(r => r.Kind == RegionKind.Try && r.Blocks.Count == 0 && r.Children.All(c => c.Blocks.Count == 0)).ToList())
+        foreach (var r in body.Regions.ToArray().Where(r => r.Kind == RegionKind.Try && r.Blocks.Count == 0 && r.Children.All(c => c.Blocks.Count == 0)).ToList())
         {
             body.Regions.Remove(r);
-            r.Parent?.Children.Remove(r);
-            foreach (var h in r.Handlers) { body.Regions.Remove(h); h.Parent?.Children.Remove(h); }
+            if (!r.Parent.IsNull) r.Parent.Children.Remove(r);
+            foreach (var h in r.Handlers) { body.Regions.Remove(h); if (!h.Parent.IsNull) h.Parent.Children.Remove(h); }
         }
-        for (int i = 0; i < body.Blocks.Count; i++) body.Blocks[i].Id = i;
+        for (int i = 0; i < body.Blocks.Count; i++) { var b = body.Blocks[i]; b.Id = i; }
     }
 }
 
@@ -787,7 +799,7 @@ public static class CountRc
 
     public static string? CauseHere(int depth = 4) => On ? string.Join(" <- ", CallerNames().Take(depth)) : null;
 
-    internal static void Note(Node n, LowFunction f)
+    internal static void Note(FNode n, LowFunction f)
     {
         if (Sites != null && f.Name is "rt.retain" or "rt.release")
         {
@@ -802,7 +814,7 @@ public static class CountRc
     }
 
     /// <summary>A count call of an inlined body that had none gets the function's name as its cause.</summary>
-    public static void StampInlined(Node n, LowFunction g)
+    public static void StampInlined(FNode n, LowFunction g)
     {
         if (On && n.Op == Opc.Call && n.Cause == 0 && n.X is LowFunction c && c.Name.StartsWith("rt.re")) n.Cause = CauseOf("inlined " + g.Name);
     }

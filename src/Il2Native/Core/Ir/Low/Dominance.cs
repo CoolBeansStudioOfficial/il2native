@@ -5,33 +5,31 @@ using System.Collections.Generic;
 namespace Il2Native.IL.Ir;
 
 /// <summary>The immediate dominators of the blocks reachable from a body's entry (LowVerifier.Dominators: exception edges
-/// included), in arrays by the blocks' places in the body's list, with each block's interval in the dominator tree, so that
-/// whether one block dominates another is two comparisons and no lookup. Made for the body as it is: a block added since is
-/// not in it (ContainsKey is false). A body whose list the arrays cannot number (a successor or a handler's entry not in
-/// the list) has the dictionaries' answer instead (LowVerifier.DominatorsByDictionaries); the answers are the same, as the
-/// immediate dominators of a graph are one tree whichever order they are found in.</summary>
+/// included), in arrays by the blocks' places in the body's list (found by their rows, FBlock.Ix), with each block's interval in
+/// the dominator tree, so that whether one block dominates another is two comparisons and no lookup. Made for the body as it is
+/// (FBody.LowDominance keeps it while the body's shape is unchanged): a block added since is not in it (ContainsKey is false). A
+/// body whose list the arrays cannot number (a successor or a handler's entry not in the list) has the dictionaries' answer
+/// instead (LowVerifier.DominatorsByDictionaries); the answers are the same, as the immediate dominators of a graph are one
+/// tree whichever order they are found in.</summary>
 public sealed class Dominance
 {
-    readonly Block[]? _blocks;
-    readonly Dictionary<Block, int>? _slot;
+    readonly FBlock[]? _blocks;
+    /// <summary>Each block row's place in the list (-1: none).</summary>
+    readonly int[]? _slot;
     readonly int[]? _idom, _pre, _post;
-    readonly Dictionary<Block, Block>? _dict;
+    readonly Dictionary<FBlock, FBlock>? _dict;
 
-    Dominance(Dictionary<Block, Block> dict) => _dict = dict;
+    Dominance(Dictionary<FBlock, FBlock> dict) => _dict = dict;
 
-    Dominance(Block[] blocks, Dictionary<Block, int>? slot, int[] idom, int[] pre, int[] post)
+    Dominance(FBlock[] blocks, int[] slot, int[] idom, int[] pre, int[] post)
     {
         _blocks = blocks; _slot = slot; _idom = idom; _pre = pre; _post = post;
     }
 
-    int Slot(Block b)
-    {
-        if (_slot != null) return _slot.TryGetValue(b, out int s) ? s : -1;
-        return (uint)b.Id < (uint)_blocks!.Length && _blocks[b.Id] == b ? b.Id : -1;
-    }
+    int Slot(FBlock b) => b.Body == _blocks![0].Body && (uint)b.Ix < (uint)_slot!.Length ? _slot[b.Ix] : -1;
 
     /// <summary>The block is reached from the entry.</summary>
-    public bool ContainsKey(Block b)
+    public bool ContainsKey(FBlock b)
     {
         if (_dict != null) return _dict.ContainsKey(b);
         int s = Slot(b);
@@ -39,19 +37,19 @@ public sealed class Dominance
     }
 
     /// <summary>The block's immediate dominator (the entry's: itself), or null when no path reaches it.</summary>
-    public Block? Idom(Block b)
+    public FBlock? Idom(FBlock b)
     {
-        if (_dict != null) return _dict.GetValueOrDefault(b);
+        if (_dict != null) return _dict.TryGetValue(b, out var d) ? d : null;
         int s = Slot(b);
         return s >= 0 && _idom![s] >= 0 ? _blocks![_idom[s]] : null;
     }
 
     /// <summary>The immediate dominator of a block a path reaches (as the dictionary's indexer: none, KeyNotFoundException).</summary>
-    public Block this[Block b] => Idom(b) ?? throw new KeyNotFoundException($"{b} is not reached from the entry");
+    public FBlock this[FBlock b] => Idom(b) ?? throw new KeyNotFoundException($"{b} is not reached from the entry");
 
     /// <summary>Whether every path from the entry to b goes through a (a block dominates itself; nothing dominates a block no
     /// path reaches but itself).</summary>
-    public bool Dominates(Block a, Block b)
+    public bool Dominates(FBlock a, FBlock b)
     {
         if (a == b) return true;
         if (_dict != null)
@@ -92,45 +90,37 @@ public sealed class Dominance
         }
     }
 
-    public static Dominance Of(Body body)
+    public static Dominance Of(FBody body)
     {
         var list = body.Blocks;
         int n = list.Count;
+        if (n == 0) return new Dominance(LowVerifier.DominatorsByDictionaries(body));
         var blocks = list.ToArray();
-        Dictionary<Block, int>? slot = null;
-        for (int i = 0; i < n; i++)
-            if (blocks[i].Id != i)
-            {
-                slot = new Dictionary<Block, int>(n);
-                for (int k = 0; k < n; k++) slot[blocks[k]] = k;
-                break;
-            }
-        int SlotOf(Block b)
-        {
-            if (slot != null) return slot.TryGetValue(b, out int s) ? s : -1;
-            return (uint)b.Id < (uint)n && blocks[b.Id] == b ? b.Id : -1;
-        }
+        var slot = new int[body.BlockCount];
+        Array.Fill(slot, -1);
+        for (int k = 0; k < n; k++) slot[blocks[k].Ix] = k;
+        int SlotOf(FBlock b) => slot[b.Ix];
         // (each block's successors with the exception edges, in LowVerifier's order: a successor, then the handlers of the
         // tries it is in, innermost first; the entry's own tries' handlers last)
         int edges = 0;
         foreach (var b in blocks)
         {
-            foreach (var s in b.Succs) { edges++; for (var r = s.Region; r != null; r = r.Parent) if (r.Kind == RegionKind.Try) edges += r.Handlers.Count; }
+            foreach (var s in b.Succs) { edges++; for (var r = s.Region; !r.IsNull; r = r.Parent) if (r.Kind == RegionKind.Try) edges += r.Handlers.Count; }
         }
-        for (var r = blocks[0].Region; r != null; r = r.Parent) if (r.Kind == RegionKind.Try) edges += r.Handlers.Count;
+        for (var r = blocks[0].Region; !r.IsNull; r = r.Parent) if (r.Kind == RegionKind.Try) edges += r.Handlers.Count;
         var sc = t_scratch ??= new Scratch();
         sc.Ensure(n, edges);
         var head = sc.Head; var next = sc.Next; var to = sc.To;
         int e = 0;
         bool ok = true;
         // (edges pushed in reverse so that each block's list reads in order)
-        void Add(int from, Block t)
+        void Add(int from, FBlock t)
         {
             int s = SlotOf(t);
             if (s < 0) { ok = false; return; }
             to[e] = s; next[e] = head[from]; head[from] = e; e++;
         }
-        var tmp = new List<Block>();
+        var tmp = new List<FBlock>();
         for (int i = 0; i < n; i++)
         {
             head[i] = -1;
@@ -139,11 +129,11 @@ public sealed class Dominance
             foreach (var s in b.Succs)
             {
                 tmp.Add(s);
-                for (var r = s.Region; r != null; r = r.Parent)
+                for (var r = s.Region; !r.IsNull; r = r.Parent)
                     if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) tmp.Add(h.Entry);
             }
             if (i == 0)
-                for (var r = b.Region; r != null; r = r.Parent)
+                for (var r = b.Region; !r.IsNull; r = r.Parent)
                     if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) tmp.Add(h.Entry);
             for (int k = tmp.Count - 1; k >= 0 && ok; k--) Add(i, tmp[k]);
             if (!ok) break;

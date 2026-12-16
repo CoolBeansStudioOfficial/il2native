@@ -34,15 +34,15 @@ public static class FrameSlots
     sealed class Scan
     {
         public bool Bail;
-        public readonly List<(Node n, int off, int width, bool flt)> Acc = [];
-        public readonly List<(Node n, int dst, int src, int len)> Copies = [];
-        public readonly List<(Node n, int dst, int len)> Fills = [];
+        public readonly List<(FNode n, int off, int width, bool flt)> Acc = [];
+        public readonly List<(FNode n, int dst, int src, int len)> Copies = [];
+        public readonly List<(FNode n, int dst, int len)> Fills = [];
         public readonly HashSet<int> Escaped = [];
-        public readonly List<(Node call, LowFunction g)> InlineSites = [];
+        public readonly List<(FNode call, LowFunction g)> InlineSites = [];
     }
 
     /// <summary>The prologue lowering writes: `g = sp; entry = g; base = g - size; sp = base; fill(base, 0, size)`.</summary>
-    sealed record Prologue(Node Get, Node Base, Node SetSp, Node? Fill, int Size);
+    sealed record Prologue(FNode Get, FNode Base, FNode SetSp, FNode Fill, int Size);
 
     /// <summary>Every function's frame. Returns the functions it changed.</summary>
     public static HashSet<LowFunction> Run(LowModule m, HashSet<LowFunction> mayThrow)
@@ -149,7 +149,7 @@ public static class FrameSlots
             {
                 bool inlined = false;
                 foreach (var (call, g) in scan.InlineSites)
-                    if (call.Block != null && call.Block.Code.Contains(call) && Inliner.Expand(m, f, call, g)) inlined = true;
+                    if (!call.Block.IsNull && call.Block.Code.Contains(call) && Inliner.Expand(m, f, call, g)) inlined = true;
                 if (!inlined) return Rewrite(f, body, scan, pro, m.StackPointer) || any;
                 Inliner.Tidy(body);
                 any = true;
@@ -160,7 +160,7 @@ public static class FrameSlots
         return any;
     }
 
-    static bool Plain(Node n, out int v)
+    static bool Plain(FNode n, out int v)
     {
         v = 0;
         if (n is not { Op: Opc.Const, X: null, Kind: VK.I32 }) return false;
@@ -168,20 +168,20 @@ public static class FrameSlots
         return true;
     }
 
-    static Prologue? FindPrologue(Body body, LowGlobal sp)
+    static Prologue? FindPrologue(FBody body, LowGlobal sp)
     {
         var entry = body.Blocks[0];
-        Node? get = null, bas = null, set = null, fill = null;
+        FNode get = default, bas = default, set = default, fill = default;
         int size = 0;
         foreach (var n in entry.Code)
         {
-            if (get == null) { if (n is { Op: Opc.Lo, L: LOp.GlobalGet } && n.X == sp) get = n; continue; }
-            if (bas == null) { if (n is { Op: Opc.Lo, L: LOp.I32Sub } && n.A[0] == get && Plain(n.A[1], out size) && size > 0) bas = n; continue; }
-            if (set == null) { if (n is { Op: Opc.Lo, L: LOp.GlobalSet } && n.X == sp) { if (n.A[0] != bas) return null; set = n; } continue; }
+            if (get.IsNull) { if (n is { Op: Opc.Lo, L: LOp.GlobalGet } && n.X == sp) get = n; continue; }
+            if (bas.IsNull) { if (n is { Op: Opc.Lo, L: LOp.I32Sub } && n.A[0] == get && Plain(n.A[1], out size) && size > 0) bas = n; continue; }
+            if (set.IsNull) { if (n is { Op: Opc.Lo, L: LOp.GlobalSet } && n.X == sp) { if (n.A[0] != bas) return null; set = n; } continue; }
             if (n is { Op: Opc.Lo, L: LOp.MemoryFill } && Plain(n.A[1], out int z) && z == 0 && Plain(n.A[2], out int len) && len == size && IsBase(n.A[0])) { fill = n; break; }
         }
-        bool IsBase(Node a) => a == bas || a.Op == Opc.VarLd && entry.Code.Any(s => s.Op == Opc.VarSt && s.I == a.I && s.A[0] == bas);
-        if (get == null || bas == null || set == null) return null;
+        bool IsBase(FNode a) => a == bas || a.Op == Opc.VarLd && entry.Code.Any(s => s.Op == Opc.VarSt && s.I == a.I && s.A[0] == bas);
+        if (get.IsNull || bas.IsNull || set.IsNull) return null;
         return new Prologue(get, bas, set, fill, size);
     }
 
@@ -202,13 +202,13 @@ public static class FrameSlots
         var scan = new Scan();
         // the frame offset of each address node: the base, and the base plus or minus constants (in definition order:
         // an operand's block dominates its use's, and the blocks' list puts a loop's body after its header)
-        var addr = new Dictionary<Node, int> { [pro.Base] = 0 };
+        var addr = new Dictionary<FNode, int> { [pro.Base] = 0 };
         for (bool grew = true; grew && !scan.Bail;)
         {
             grew = false;
             foreach (var n in body.Nodes())
             {
-                if (n.Op != Opc.Lo || addr.ContainsKey(n) || n.A.Length != 2) continue;
+                if (n.Op != Opc.Lo || addr.ContainsKey(n) || n.A.Count != 2) continue;
                 int k;
                 if (n.L == LOp.I32Add && addr.TryGetValue(n.A[0], out int a) && Plain(n.A[1], out int c)) k = a + c;
                 else if (n.L == LOp.I32Add && addr.TryGetValue(n.A[1], out a) && Plain(n.A[0], out c)) k = a + c;
@@ -220,12 +220,12 @@ public static class FrameSlots
             }
         }
         if (scan.Bail) return scan;
-        var sites = new HashSet<Node>();
+        var sites = new HashSet<FNode>();
         foreach (var b in body.Blocks)
             foreach (var n in b.PhisThenCode())
             {
                 if (n == pro.SetSp || n == pro.Fill) continue;
-                for (int i = 0; i < n.A.Length; i++)
+                for (int i = 0; i < n.A.Count; i++)
                 {
                     if (!addr.TryGetValue(n.A[i], out int k)) continue;
                     if (addr.ContainsKey(n)) continue; // (an address made of it: followed itself)
@@ -262,7 +262,7 @@ public static class FrameSlots
         return scan;
     }
 
-    static bool Rewrite(LowFunction f, Body body, Scan scan, Prologue pro, LowGlobal sp)
+    static bool Rewrite(LowFunction f, FBody body, Scan scan, Prologue pro, LowGlobal sp)
     {
         var slots = f.FrameSlots!.Distinct().OrderBy(s => s.off).ToArray();
         for (int i = 1; i < slots.Length; i++) if (slots[i - 1].off + slots[i - 1].size > slots[i].off) return false;
@@ -387,14 +387,14 @@ public static class FrameSlots
             foreach (var c in cells.Values)
             {
                 c.Var = body.Vars.Count;
-                body.Vars.Add(new Var { Kind = c.Width == 8 ? c.Flt ? VK.F64 : VK.I64 : c.Width == 4 && c.Flt ? VK.F32 : VK.I32, ArgIndex = -1 });
+                body.NewVar(c.Width == 8 ? c.Flt ? VK.F64 : VK.I64 : c.Width == 4 && c.Flt ? VK.F32 : VK.I32);
             }
-            Node New(Node at, Opc op, VK kind, params Node[] a) => new() { Op = op, Kind = kind, A = a, Block = at.Block, Id = body.NextId(), Pos = at.Pos, Scope = at.Scope };
-            Node Const(Node at, VK kind, long v = 0) { var c = New(at, Opc.Const, kind); c.I = v; return c; }
-            Node Lo(Node at, LOp op, VK kind, params Node[] a) { var c = New(at, Opc.Lo, kind, a); c.L = op; return c; }
-            var before = new Dictionary<Node, List<Node>>();
-            var replace = new Dictionary<Node, List<Node>>();
-            void Before(Node at, Node x) { if (!before.TryGetValue(at, out var l)) before[at] = l = []; l.Add(x); }
+            FNode New(FNode at, Opc op, VK kind, params FNode[] a) => body.Low(op, kind, a: a, block: at.Block, id: body.NextId(), pos: at.Pos, scope: at.Scope);
+            FNode Const(FNode at, VK kind, long v = 0) { var c = New(at, Opc.Const, kind); c.I = v; return c; }
+            FNode Lo(FNode at, LOp op, VK kind, params FNode[] a) { var c = New(at, Opc.Lo, kind, a); c.L = op; return c; }
+            var before = new Dictionary<FNode, List<FNode>>();
+            var replace = new Dictionary<FNode, List<FNode>>();
+            void Before(FNode at, FNode x) { if (!before.TryGetValue(at, out var l)) before[at] = l = []; l.Add(x); }
             foreach (var a in scan.Acc)
             {
                 if (!cells.TryGetValue(a.off, out var cell)) continue;
@@ -406,9 +406,9 @@ public static class FrameSlots
                     {
                         var rd = New(n, Opc.VarLd, VK.I32); rd.I = cell.Var;
                         Before(n, rd);
-                        n.L = n.L == LOp.I32Load8S ? LOp.I32Extend8S : LOp.I32Extend16S; n.A = [rd]; n.I = 0; n.Sub = 0; n.X = null;
+                        n.L = n.L == LOp.I32Load8S ? LOp.I32Extend8S : LOp.I32Extend16S; n.SetArgs([rd]); n.I = 0; n.Sub = 0; n.X = null;
                     }
-                    else { n.Op = Opc.VarLd; n.L = LOp.None; n.A = []; n.I = cell.Var; n.Sub = 0; n.X = null; }
+                    else { n.Op = Opc.VarLd; n.L = LOp.None; n.SetArgs(); n.I = cell.Var; n.Sub = 0; n.X = null; }
                 }
                 else
                 {
@@ -421,7 +421,7 @@ public static class FrameSlots
                         Before(n, mask); Before(n, and);
                         v = and;
                     }
-                    n.Op = Opc.VarSt; n.L = LOp.None; n.A = [v]; n.I = cell.Var; n.Sub = 0; n.X = null;
+                    n.Op = Opc.VarSt; n.L = LOp.None; n.SetArgs([v]); n.I = cell.Var; n.Sub = 0; n.X = null;
                 }
                 changed = true;
             }
@@ -432,13 +432,13 @@ public static class FrameSlots
                 bool d = cp.dst >= 0 && !poison[SlotOf(cp.dst)], s = cp.src >= 0 && !poison[SlotOf(cp.src)];
                 if (!d && !s) continue;
                 var n = cp.n;
-                var code = new List<Node>();
+                var code = new List<FNode>();
                 // (all of the source read first, then the destination written: as the copy does)
-                var reads = new List<(Cell cell, Node v)>();
+                var reads = new List<(Cell cell, FNode v)>();
                 foreach (var c in In(s ? cp.src : cp.dst, (s ? cp.src : cp.dst) + cp.len))
                 {
                     int rel = c.Off - (s ? cp.src : cp.dst);
-                    Node v;
+                    FNode v;
                     if (s) { v = New(n, Opc.VarLd, c.Width == 8 ? c.Flt ? VK.F64 : VK.I64 : c.Width == 4 && c.Flt ? VK.F32 : VK.I32); v.I = c.Var; }
                     else { v = Lo(n, LoadOf(c), c.Width == 8 ? c.Flt ? VK.F64 : VK.I64 : c.Width == 4 && c.Flt ? VK.F32 : VK.I32, n.A[1]); v.I = rel; }
                     code.Add(v);
@@ -457,10 +457,10 @@ public static class FrameSlots
             {
                 if (poison[SlotOf(fi.dst)]) continue;
                 var n = fi.n;
-                var code = new List<Node>();
+                var code = new List<FNode>();
                 foreach (var c in In(fi.dst, fi.dst + fi.len))
                 {
-                    var z = Graph.Zero(body, c.Width == 8 ? c.Flt ? VK.F64 : VK.I64 : c.Width == 4 && c.Flt ? VK.F32 : VK.I32, n.Block, n.Pos, n.Scope)!;
+                    var z = Graph.Zero(body, c.Width == 8 ? c.Flt ? VK.F64 : VK.I64 : c.Width == 4 && c.Flt ? VK.F32 : VK.I32, n.Block, n.Pos, n.Scope)!.Value;
                     var st = New(n, Opc.VarSt, VK.Void, z); st.I = c.Var;
                     code.Add(z); code.Add(st);
                 }
@@ -470,7 +470,7 @@ public static class FrameSlots
             if (before.Count > 0 || replace.Count > 0)
                 foreach (var b in body.Blocks)
                 {
-                    var o = new List<Node>(b.Code.Count + 8);
+                    var o = new List<FNode>(b.Code.Count + 8);
                     foreach (var n in b.Code)
                     {
                         if (before.TryGetValue(n, out var pre)) o.AddRange(pre);
@@ -478,7 +478,7 @@ public static class FrameSlots
                         else o.Add(n);
                     }
                     b.Code.Clear();
-                    b.Code.AddRange(o);
+                    b.Code.AddRange([.. o]);
                 }
             Graph.RemoveDead(body);
         }
@@ -487,18 +487,18 @@ public static class FrameSlots
         // stack pointer is read nowhere else and written only back to what the prologue read (each return's), the frame
         // goes: a stackalloc's moves of the stack pointer keep it.
         var uses = Graph.Uses(body);
-        if (pro.Fill != null && pro.Fill.A[0] != pro.Base) return changed;
-        if (uses.GetValueOrDefault(pro.Base) != (pro.Fill != null ? 2 : 1)) return changed;
+        if (!pro.Fill.IsNull && pro.Fill.A[0] != pro.Base) return changed;
+        if (uses.GetValueOrDefault(pro.Base) != (!pro.Fill.IsNull ? 2 : 1)) return changed;
         // (the variable the prologue keeps the entry's stack pointer in, and what reads it)
         long entryVar = -1;
         foreach (var n in body.Blocks[0].Code) if (n.Op == Opc.VarSt && n.A[0] == pro.Get) { entryVar = n.I; break; }
-        var entryReads = new HashSet<Node>();
+        var entryReads = new HashSet<FNode>();
         foreach (var n in body.Nodes())
         {
             if (n.Op == Opc.VarSt && n.I == entryVar && n.A[0] != pro.Get) return changed;
             if (n.Op == Opc.VarLd && n.I == entryVar) entryReads.Add(n);
         }
-        var restores = new List<Node>();
+        var restores = new List<FNode>();
         foreach (var n in body.Nodes())
         {
             if (n.Op == Opc.Lo && n.X == sp && n != pro.Get && n != pro.SetSp)
@@ -510,8 +510,8 @@ public static class FrameSlots
             foreach (var a in n.A)
                 if (a == pro.Get && n != pro.Base && !(n.Op == Opc.VarSt && n.I == entryVar) || entryReads.Contains(a)) return changed;
         }
-        var gone = new HashSet<Node>(restores) { pro.SetSp };
-        if (pro.Fill != null) gone.Add(pro.Fill);
+        var gone = new HashSet<FNode>(restores) { pro.SetSp };
+        if (!pro.Fill.IsNull) gone.Add(pro.Fill);
         foreach (var b in body.Blocks) b.Code.RemoveAll(gone.Contains);
         // (the entry's variable is read by nothing now: its store and the stack pointer's read go too)
         Graph.RemoveDead(body);

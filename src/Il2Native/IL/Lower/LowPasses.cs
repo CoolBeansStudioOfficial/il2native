@@ -253,7 +253,7 @@ static class LowPasses
         var paired = Group(m, live, f => CountPairs.Run(f, threads));
         // (the bodies count pairs left alone, as they are now: the second round skips one still so, Graph.Touch never having let it
         // go since)
-        var clean = new (Body? Body, int Edits)[live.Count];
+        var clean = new (FBody? Body, int Edits)[live.Count];
         for (int i = 0; i < live.Count; i++) if (!paired[i]) clean[i] = (live[i].Body, live[i].Edits);
         step("count pairs");
         Graph.Touch(Fresh.Run(m));

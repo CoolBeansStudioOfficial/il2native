@@ -140,13 +140,6 @@ public sealed class Node : IIrNode<Node>
     public bool Volatile;
     /// <summary>A direct call whose receiver an exact type test (TypeIs) has shown not null and of the callee's class (Ir/GuardedDevirt.cs): inlining it needs no null check of its own.</summary>
     public bool NonNullThis;
-    /// <summary>The low stage's machine operation (Op == Opc.Lo).</summary>
-    public LOp L;
-    /// <summary>The low stage: the source position the node's code has (an index into LowModule.Positions; -1 none)
-    /// and the inlined call it came with (an index into LowModule.InlineScopes; 0 none).</summary>
-    public int Pos = -1, Scope;
-    /// <summary>IL2NATIVE_COUNT_RC: a count call's cause, and the reference values the source pushed before it.</summary>
-    public ushort Cause, Probes;
     public Block Block = null!;
     public int Id;
     public int ILOffset = -1;
@@ -191,10 +184,6 @@ public sealed class Region
     /// <summary>A catch's exception type (null: catch everything); a filter handler's filter region.</summary>
     public TypeDesc? CatchType;
     public Region? Filter;
-    /// <summary>The low stage's catch: the exception kind it takes (a LowTag; null: every exception) and whether its
-    /// entry also gets the exception's handle (CatchVal I = -1) for a Rethrow.</summary>
-    public LowTag? Tag;
-    public bool CatchRef;
     public int Start, End;
     public readonly List<Region> Children = [];
     public readonly List<Block> Blocks = [];
@@ -264,8 +253,6 @@ public sealed class Body : IIrVars
     TypeDesc? IIrVars.VarType(int i) => Vars[i].Type;
     public MethodDesc Method = null!;
     public Stage Stage;
-    /// <summary>The low stage: the function the body is (its signature, name and facts).</summary>
-    public LowFunction? Function;
     public readonly List<Block> Blocks = [];
     public Region Root = null!;
     public readonly List<Region> Regions = [];
@@ -278,9 +265,6 @@ public sealed class Body : IIrVars
     /// <summary>il-runtime: a filter reads a struct argument (the caller's copy, which a filter's own function cannot
     /// reach): the method's filters run where their handler is reached, after the inner finally blocks (one pass).</summary>
     public bool FiltersOnePass;
-    /// <summary>(Graph.Dominators) the dominators last made for the body, with the graph they were made of: used again while the
-    /// graph is that one.</summary>
-    internal object? DomMemo;
     int _nextId;
     public int NextId() => _nextId++;
     /// <summary>(FlatToNodes) the next id the Node form gives, its flat source's.</summary>

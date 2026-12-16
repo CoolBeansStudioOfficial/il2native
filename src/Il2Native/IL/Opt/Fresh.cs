@@ -65,8 +65,8 @@ public static class Fresh
     }
 
     static int Width(LOp op) => LOps.AccessSize(op);
-    static bool IsNonNull(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
-    static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Release);
+    static bool IsNonNull(FNode n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Count == 1;
+    static bool IsRelease(FNode n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Release);
 
     /// <summary>What a body says by itself of its first parameter: the field offsets it stores through it, the functions it
     /// passes it to first (whose writes it adds), the functions a null check's value of it goes to first (which must have a
@@ -89,20 +89,20 @@ public static class Fresh
         return w;
     }
 
-    static Local LocalOf(Body body)
+    static Local LocalOf(FBody body)
     {
         var l = new Local();
         // the first parameter's values: its argument, the reads of its variable (stored only from the argument), what
         // the null check hands on
         // (one walk for both: a store of another value bails whatever was read; the reads are only kept)
-        var p = new HashSet<Node> { body.Args[0] };
+        var p = new HashSet<FNode> { body.Args[0] };
         foreach (var n in body.Nodes())
             if (n.Op == Opc.VarSt && n.I == 0 && n.A[0] != body.Args[0]) { l.Bail = true; return l; }
             else if (n.Op == Opc.VarLd && n.I == 0) p.Add(n);
         bool checks = false;
         foreach (var b in body.Blocks)
             foreach (var n in b.PhisThenCode())
-                for (int i = 0; i < n.A.Length; i++)
+                for (int i = 0; i < n.A.Count; i++)
                 {
                     if (!p.Contains(n.A[i])) continue;
                     if (n.Op == Opc.VarSt && n.I == 0) continue;
@@ -117,7 +117,7 @@ public static class Fresh
         if (!checks) return l;
         foreach (var b in body.Blocks)
             foreach (var n in b.PhisThenCode())
-                for (int i = 0; i < n.A.Length; i++)
+                for (int i = 0; i < n.A.Count; i++)
                 {
                     if (!(p.Contains(n.A[i]) && IsNonNull(n.A[i]))) continue;
                     if (n.Op == Opc.Lo && (LOps.IsLoad(n.L) || LOps.IsStore(n.L)) && i == 0 || IsNonNull(n) || n is { Op: Opc.Lo, L: LOp.I32Eqz }) continue;
@@ -127,12 +127,12 @@ public static class Fresh
         return l;
     }
 
-    static bool Rewrite(Body body, LowFunction alloc, Func<LowFunction, HashSet<int>?> writesOf)
+    static bool Rewrite(FBody body, LowFunction alloc, Func<LowFunction, HashSet<int>?> writesOf)
     {
         // (the uses counted once an allocation is found: most bodies make none)
         Graph.UseCounts? uses0 = null;
-        var drop = new HashSet<Node>();
-        var replace = new Dictionary<Node, Node>();
+        var drop = new HashSet<FNode>();
+        var replace = new Dictionary<FNode, FNode>();
         foreach (var b in body.Blocks)
         {
             var code = b.Code;
@@ -142,11 +142,11 @@ public static class Fresh
                 if (x.Op != Opc.Call || x.X != alloc && x.X is not LowFunction { IsObjectAlloc: true }) continue;
                 var uses = uses0 ??= Graph.Uses(body);
                 // the values that are the object, the variables that hold it, and its bytes that may have been written
-                var obj = new HashSet<Node> { x };
+                var obj = new HashSet<FNode> { x };
                 var vars = new HashSet<long>();
                 var written = new HashSet<int>();
                 // (an address in the object: the object itself, or it plus a constant; its offset)
-                int OffsetOf(Node a) => obj.Contains(a) ? 0 : a is { Op: Opc.Lo, L: LOp.I32Add } && obj.Contains(a.A[0]) && a.A[1] is { Op: Opc.Const, X: null } c ? (int)c.I : -1;
+                int OffsetOf(FNode a) => obj.Contains(a) ? 0 : a is { Op: Opc.Lo, L: LOp.I32Add } && obj.Contains(a.A[0]) && a.A[1] is { Op: Opc.Const, X: null } c ? (int)c.I : -1;
                 bool Free(int off, int width) { for (int k = off; k < off + width; k++) if (written.Contains(k)) return false; return true; }
                 for (int j = i + 1; j < code.Count; j++)
                 {
@@ -174,11 +174,11 @@ public static class Fresh
                     }
                     // the same as an exchange: old = rt.store_ref(o+off, v); release old. The old value it returns is null:
                     // a plain store, and nothing to release
-                    if (y.Op == Opc.Call && y.X is LowFunction { Name: "rt.store_ref" or "rt.store_ref_plain" } && y.A.Length == 2 && OffsetOf(y.A[0]) is int xo && xo >= 0 && !obj.Contains(y.A[1]))
+                    if (y.Op == Opc.Call && y.X is LowFunction { Name: "rt.store_ref" or "rt.store_ref_plain" } && y.A.Count == 2 && OffsetOf(y.A[0]) is int xo && xo >= 0 && !obj.Contains(y.A[1]))
                     {
                         if (Free(xo, 4) && j + 1 < code.Count && IsRelease(code[j + 1]) && code[j + 1].A[0] == y && uses.GetValueOrDefault(y) == 1)
                         {
-                            replace[y] = new Node { Op = Opc.Lo, L = LOp.I32Store, Kind = VK.Void, A = [y.A[0], y.A[1]], Sub = 2, Block = b, Id = body.NextId(), Pos = y.Pos, Scope = y.Scope };
+                            replace[y] = body.Low(Opc.Lo, VK.Void, l: LOp.I32Store, a: [y.A[0], y.A[1]], sub: 2, block: b, id: body.NextId(), pos: y.Pos, scope: y.Scope);
                             drop.Add(code[j + 1]);
                             for (int k = xo; k < xo + 4; k++) written.Add(k);
                             j++;
@@ -187,7 +187,7 @@ public static class Fresh
                         break;
                     }
                     if (IsNonNull(y) && obj.Contains(y.A[0])) { obj.Add(y); continue; }
-                    if (y.Op == Opc.Call && y.X is LowFunction g && y.A.Length > 0 && obj.Contains(y.A[0]) && !y.A.Skip(1).Any(obj.Contains) && writesOf(g) is { } gw) { written.UnionWith(gw); continue; }
+                    if (y.Op == Opc.Call && y.X is LowFunction g && y.A.Count > 0 && obj.Contains(y.A[0]) && !y.A.Skip(1).Any(obj.Contains) && writesOf(g) is { } gw) { written.UnionWith(gw); continue; }
                     // (anything else the object goes into: it leaves what is followed)
                     if (y.A.Any(a => obj.Contains(a) || OffsetOf(a) >= 0)) break;
                 }
@@ -198,11 +198,11 @@ public static class Fresh
             for (int i = b.Code.Count - 1; i >= 0; i--)
             {
                 var n = b.Code[i];
-                if (replace.TryGetValue(n, out var r)) b.Code[i] = r;
+                if (replace.TryGetValue(n, out var r)) b.Code.Set(i, r);
                 else if (drop.Contains(n))
                 {
                     // (a dropped node's position goes to the next node that has none: a trace's line stays)
-                    if (n.Pos >= 0 && i + 1 < b.Code.Count && b.Code[i + 1].Pos < 0) b.Code[i + 1].Pos = n.Pos;
+                    if (n.Pos >= 0 && i + 1 < b.Code.Count && b.Code[i + 1].Pos < 0) { var nx = b.Code[i + 1]; nx.Pos = n.Pos; }
                     b.Code.RemoveAt(i);
                 }
             }
@@ -212,11 +212,11 @@ public static class Fresh
     /// <summary>After the load at j: one store of a word to the same field of the object, then the release of the loaded
     /// value, with nothing between that refers to the object (but the store) or calls. Returns the store's and the
     /// release's indices, or -1; on a match the object's values and variables are those after the store.</summary>
-    static (int st, int rel) CountedStore(List<Node> code, int j, Node load, HashSet<Node> obj, HashSet<long> vars, int off)
+    static (int st, int rel) CountedStore(FList<FNode> code, int j, FNode load, HashSet<FNode> obj, HashSet<long> vars, int off)
     {
-        var o2 = new HashSet<Node>(obj);
+        var o2 = new HashSet<FNode>(obj);
         var v2 = new HashSet<long>(vars);
-        int OffsetOf(Node a) => o2.Contains(a) ? 0 : a is { Op: Opc.Lo, L: LOp.I32Add } && o2.Contains(a.A[0]) && a.A[1] is { Op: Opc.Const, X: null } c ? (int)c.I : -1;
+        int OffsetOf(FNode a) => o2.Contains(a) ? 0 : a is { Op: Opc.Lo, L: LOp.I32Add } && o2.Contains(a.A[0]) && a.A[1] is { Op: Opc.Const, X: null } c ? (int)c.I : -1;
         int st = -1;
         for (int k = j + 1; k < code.Count; k++)
         {

@@ -13,37 +13,32 @@ public static class Graph
 {
     // ------------------------------------------------------------------ edges
 
-    public static void Link(Block from, Block to) { from.Succs.Add(to); to.Preds.Add(from); }
+    public static void Link(FBlock from, FBlock to) { from.Succs.Add(to); to.Preds.Add(from); }
 
     /// <summary>The edge from its source's successor at index i taken away (the target's phis lose that operand).</summary>
-    public static void UnlinkAt(Block from, int i)
+    public static void UnlinkAt(FBlock from, int i)
     {
         var to = from.Succs[i];
         from.Succs.RemoveAt(i);
         int pi = to.Preds.IndexOf(from);
         to.Preds.RemoveAt(pi);
-        foreach (var p in to.Phis)
-        {
-            var a = new Node[p.A.Length - 1];
-            for (int k = 0, j = 0; k < p.A.Length; k++) if (k != pi) a[j++] = p.A[k];
-            p.A = a;
-        }
+        foreach (var p in to.Phis) p.A.RemoveAt(pi);
     }
 
     /// <summary>The block's terminator and its edges replaced.</summary>
-    public static void SetTerminator(Block b, Node t, params Block[] succs)
+    public static void SetTerminator(FBlock b, FNode t, params FBlock[] succs)
     {
         while (b.Succs.Count > 0) UnlinkAt(b, b.Succs.Count - 1);
-        if (b.Term != null) b.Code.RemoveAt(b.Code.Count - 1);
+        if (!b.Term.IsNull) b.Code.RemoveAt(b.Code.Count - 1);
         t.Block = b;
         b.Code.Add(t);
         foreach (var s in succs) Link(b, s);
     }
 
     /// <summary>A new block in the region, at the end of the body's list.</summary>
-    public static Block NewBlock(Body body, Region region)
+    public static FBlock NewBlock(FBody body, FRegion region)
     {
-        var b = new Block { Id = body.Blocks.Count, Region = region };
+        var b = body.LowBlock(id: body.Blocks.Count, region: region);
         body.Blocks.Add(b);
         region.Blocks.Add(b);
         return b;
@@ -51,18 +46,18 @@ public static class Graph
 
     /// <summary>The block split after the node at index i: the code after it, the terminator and the successors move to a
     /// new block (in the same region), which the first falls into. Returns the new block.</summary>
-    public static Block SplitAfter(Body body, Block b, int i)
+    public static FBlock SplitAfter(FBody body, FBlock b, int i)
     {
         var nb = NewBlock(body, b.Region);
-        for (int k = i + 1; k < b.Code.Count; k++) { b.Code[k].Block = nb; nb.Code.Add(b.Code[k]); }
+        for (int k = i + 1; k < b.Code.Count; k++) { var x = b.Code[k]; x.Block = nb; nb.Code.Add(x); }
         b.Code.RemoveRange(i + 1, b.Code.Count - i - 1);
         foreach (var s in b.Succs)
         {
             nb.Succs.Add(s);
-            for (int k = 0; k < s.Preds.Count; k++) if (s.Preds[k] == b) { s.Preds[k] = nb; break; }
+            for (int k = 0; k < s.Preds.Count; k++) if (s.Preds[k] == b) { s.Preds.Set(k, nb); break; }
         }
         b.Succs.Clear();
-        b.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = b, Id = body.NextId() });
+        b.Code.Add(body.Low(Opc.Br, VK.Void, block: b, id: body.NextId()));
         Link(b, nb);
         return nb;
     }
@@ -71,17 +66,17 @@ public static class Graph
 
     /// <summary>Blocks no path reaches taken out, then each block that only falls into a block nothing else reaches
     /// merged with it (in one region, no phis). Returns whether anything changed.</summary>
-    public static bool Simplify(Body body)
+    public static bool Simplify(FBody body)
     {
         int before = body.Blocks.Count;
         LowBuilder.Prune(body);
         // (each block takes in the chain of blocks it falls into, one pass over the list: a block taken in is not
         // visited again)
-        var gone = new HashSet<Block>();
+        var gone = new HashSet<FBlock>();
         foreach (var b in body.Blocks)
         {
             if (gone.Contains(b)) continue;
-            while (b.Succs.Count == 1 && b.Term is { Op: Opc.Br })
+            while (b.Succs.Count == 1 && b.TermOrNull is { Op: Opc.Br })
             {
                 var s = b.Succs[0];
                 if (s == b || s.Preds.Count != 1 || s.Region != b.Region || s.Phis.Count > 0 || s == body.Blocks[0]) break;
@@ -93,7 +88,7 @@ public static class Graph
                 foreach (var x in s.Succs)
                 {
                     b.Succs.Add(x);
-                    for (int k = 0; k < x.Preds.Count; k++) if (x.Preds[k] == s) { x.Preds[k] = b; break; }
+                    for (int k = 0; k < x.Preds.Count; k++) if (x.Preds[k] == s) { x.Preds.Set(k, b); break; }
                 }
                 s.Succs.Clear(); s.Preds.Clear();
                 gone.Add(s);
@@ -104,24 +99,28 @@ public static class Graph
             body.Blocks.RemoveAll(gone.Contains);
             foreach (var r in body.Regions) r.Blocks.RemoveAll(gone.Contains);
         }
-        for (int i = 0; i < body.Blocks.Count; i++) body.Blocks[i].Id = i;
+        Renumber(body);
         return gone.Count > 0 || body.Blocks.Count != before;
+    }
+
+    /// <summary>Each block's number its place in the body's list.</summary>
+    public static void Renumber(FBody body)
+    {
+        var bl = body.Blocks;
+        for (int i = 0; i < bl.Count; i++) { var b = bl[i]; if (b.Id != i) b.Id = i; }
     }
 
     /// <summary>The variables no node names taken out (not the parameters'), the others renumbered in order. Returns
     /// whether anything changed.</summary>
-    public static bool CompactVars(Body body)
+    public static bool CompactVars(FBody body)
     {
-        int np = body.Args.Length;
+        int np = body.Args.Count;
         var used = new bool[body.Vars.Count];
         for (int i = 0; i < np && i < used.Length; i++) used[i] = true;
         foreach (var n in body.Nodes()) if (n.Op is Opc.VarLd or Opc.VarSt) used[n.I] = true;
         if (Array.IndexOf(used, false) < 0) return false;
         var map = new int[used.Length];
-        var kept = new List<Var>();
-        for (int i = 0; i < used.Length; i++) { map[i] = used[i] ? kept.Count : -1; if (used[i]) kept.Add(body.Vars[i]); }
-        body.Vars.Clear();
-        body.Vars.AddRange(kept);
+        body.KeepVars(used, map);
         foreach (var n in body.Nodes()) if (n.Op is Opc.VarLd or Opc.VarSt) n.I = map[n.I];
         return true;
     }
@@ -129,29 +128,29 @@ public static class Graph
     // ------------------------------------------------------------------ values
 
     /// <summary>How many operands name each node.</summary>
-    public static UseCounts Uses(Body body) => UseCounts.Of(body);
+    public static UseCounts Uses(FBody body) => UseCounts.Of(body);
 
     /// <summary>How many operands name each node: by the nodes' ids, in arrays (a node is found at its id when it is the
     /// one there), or in a dictionary when two operands of the body share an id or one is out of the body's range.</summary>
     public sealed class UseCounts
     {
         readonly int[]? _count;
-        readonly Node?[]? _node;
-        readonly Dictionary<Node, int>? _dict;
+        readonly FNode?[]? _node;
+        readonly Dictionary<FNode, int>? _dict;
 
-        UseCounts(int[] count, Node?[] node) { _count = count; _node = node; }
-        UseCounts(Dictionary<Node, int> dict) => _dict = dict;
+        UseCounts(int[] count, FNode?[] node) { _count = count; _node = node; }
+        UseCounts(Dictionary<FNode, int> dict) => _dict = dict;
 
-        public static UseCounts Of(Body body) => Of(body, new int[body.ValueCount], new Node?[body.ValueCount]);
+        public static UseCounts Of(FBody body) => Of(body, new int[body.ValueCount], new FNode?[body.ValueCount]);
 
         /// <summary>The thread's arrays for counts read and dropped before the thread counts again (RemoveDead), all null and zero
         /// between uses (Release).</summary>
         [ThreadStatic] static int[]? t_count;
-        [ThreadStatic] static Node?[]? t_node;
-        internal static UseCounts Scratch(Body body)
+        [ThreadStatic] static FNode?[]? t_node;
+        internal static UseCounts Scratch(FBody body)
         {
             int n = body.ValueCount;
-            if (t_node == null || t_node.Length < n) { t_count = new int[Math.Max(n, 1024)]; t_node = new Node?[Math.Max(n, 1024)]; }
+            if (t_node == null || t_node.Length < n) { t_count = new int[Math.Max(n, 1024)]; t_node = new FNode?[Math.Max(n, 1024)]; }
             var (count, node) = (t_count!, t_node);
             // (taken while in use: a nested count makes its own)
             t_count = null; t_node = null;
@@ -159,7 +158,7 @@ public static class Graph
         }
 
         /// <summary>Scratch's arrays cleared and given back to the thread.</summary>
-        internal void Release(Body body)
+        internal void Release(FBody body)
         {
             if (_node == null) return;
             int n = Math.Min(body.ValueCount, _node.Length);
@@ -167,7 +166,7 @@ public static class Graph
             if (t_node == null || t_node.Length < _node.Length) { t_node = _node; t_count = _count; }
         }
 
-        static UseCounts Of(Body body, int[] count, Node?[] node)
+        static UseCounts Of(FBody body, int[] count, FNode?[] node)
         {
             int n = body.ValueCount;
             foreach (var b in body.Blocks)
@@ -177,7 +176,7 @@ public static class Graph
             }
             return new UseCounts(count, node);
 
-            bool Count(Node x)
+            bool Count(FNode x)
             {
                 foreach (var a in x.A)
                 {
@@ -192,14 +191,14 @@ public static class Graph
             }
         }
 
-        static UseCounts ByDictionary(Body body)
+        static UseCounts ByDictionary(FBody body)
         {
-            var u = new Dictionary<Node, int>();
+            var u = new Dictionary<FNode, int>();
             foreach (var n in body.Nodes()) foreach (var a in n.A) u[a] = u.GetValueOrDefault(a) + 1;
             return new UseCounts(u);
         }
 
-        public int GetValueOrDefault(Node a)
+        public int GetValueOrDefault(FNode a)
         {
             if (_dict != null) return _dict.GetValueOrDefault(a);
             int id = a.Id;
@@ -207,14 +206,14 @@ public static class Graph
         }
 
         /// <summary>Some operand names the node, or a count was set for it.</summary>
-        public bool ContainsKey(Node a)
+        public bool ContainsKey(FNode a)
         {
             if (_dict != null) return _dict.ContainsKey(a);
             int id = a.Id;
             return (uint)id < (uint)_node!.Length && _node[id] == a;
         }
 
-        public int this[Node a]
+        public int this[FNode a]
         {
             get => GetValueOrDefault(a);
             set
@@ -229,7 +228,7 @@ public static class Graph
 
     /// <summary>The node has no effect but its value: taking it out when no one uses the value changes nothing (it
     /// cannot trap, write, call or branch).</summary>
-    public static bool IsPure(Node n)
+    public static bool IsPure(FNode n)
     {
         switch (n.Op)
         {
@@ -250,25 +249,25 @@ public static class Graph
     /// have ids of their own (two share one, or one is out of range) runs the rounds.)</summary>
     [ThreadStatic] static HashSet<long>? t_loaded;
     [ThreadStatic] static int[]? t_rdCount, t_rdLoads;
-    [ThreadStatic] static Node?[]? t_rdNode;
+    [ThreadStatic] static FNode?[]? t_rdNode;
     [ThreadStatic] static bool[]? t_rdCode, t_rdDead;
-    [ThreadStatic] static Stack<Node>? t_rdWork;
-    public static bool RemoveDead(Body body)
+    [ThreadStatic] static Stack<FNode>? t_rdWork;
+    public static bool RemoveDead(FBody body)
     {
         int n = body.ValueCount, nv = body.Vars.Count;
         if (t_rdNode == null || t_rdNode.Length < n)
         {
             int k = Math.Max(n, 1024);
-            t_rdCount = new int[k]; t_rdNode = new Node?[k]; t_rdCode = new bool[k]; t_rdDead = new bool[k];
+            t_rdCount = new int[k]; t_rdNode = new FNode?[k]; t_rdCode = new bool[k]; t_rdDead = new bool[k];
         }
         if (t_rdLoads == null || t_rdLoads.Length < nv) t_rdLoads = new int[Math.Max(nv, 256)];
         var count = t_rdCount!; var node = t_rdNode; var code = t_rdCode!; var dead = t_rdDead!; var loads = t_rdLoads;
-        var work = t_rdWork ??= new Stack<Node>();
+        var work = t_rdWork ??= new Stack<FNode>();
         bool ok = true;
         try
         {
             // (one walk: the uses of each node, which nodes are code (not phis), and each variable's loads)
-            bool Use(Node x)
+            bool Use(FNode x)
             {
                 foreach (var a in x.A)
                 {
@@ -297,12 +296,12 @@ public static class Graph
             }
             if (ok)
             {
-                bool Dead(Node x) => !x.IsTerminator && (IsPure(x) && x.Op != Opc.Phi && count[x.Id] == 0 || x.Op == Opc.VarSt && loads[x.I] == 0);
+                bool Dead(FNode x) => !x.IsTerminator && (IsPure(x) && x.Op != Opc.Phi && count[x.Id] == 0 || x.Op == Opc.VarSt && loads[x.I] == 0);
                 int gone = 0;
                 foreach (var b in body.Blocks)
                     foreach (var x in b.Code)
                         if (Dead(x)) { dead[x.Id] = true; work.Push(x); }
-                List<Node>?[]? storesOf = null;
+                List<FNode>?[]? storesOf = null;
                 while (work.Count > 0)
                 {
                     var x = work.Pop();
@@ -317,7 +316,7 @@ public static class Graph
                         // (the variable read nowhere now: its stores go; found by one more walk, the first time)
                         if (storesOf == null)
                         {
-                            storesOf = new List<Node>?[nv];
+                            storesOf = new List<FNode>?[nv];
                             foreach (var b in body.Blocks)
                                 foreach (var y in b.Code) if (y.Op == Opc.VarSt) (storesOf[y.I] ??= []).Add(y);
                         }
@@ -345,7 +344,7 @@ public static class Graph
         return RemoveDeadRounds(body);
     }
 
-    static bool RemoveDeadRounds(Body body)
+    static bool RemoveDeadRounds(FBody body)
     {
         bool any = false;
         var loaded = t_loaded ??= new HashSet<long>();
@@ -370,7 +369,7 @@ public static class Graph
                         var n = b.Code[i];
                         bool dead = !n.IsTerminator && (IsPure(n) && n.Op != Opc.Phi && !uses.ContainsKey(n) || n.Op == Opc.VarSt && !loaded.Contains(n.I));
                         if (dead) { again = any = true; continue; }
-                        b.Code[w++] = n;
+                        b.Code.Set(w++, n);
                     }
                     b.Code.RemoveRange(w, b.Code.Count - w);
                 }
@@ -384,10 +383,10 @@ public static class Graph
     /// <summary>Within each block, a variable's read after a store of it is the value stored (a variable is the
     /// function's own: nothing between can change it but another store). Returns whether anything changed; the stores no
     /// read is left for are RemoveDead's.</summary>
-    public static bool ForwardStores(Body body)
+    public static bool ForwardStores(FBody body)
     {
-        var repl = new Dictionary<Node, Node>();
-        var last = new Dictionary<long, Node>();
+        var repl = new Dictionary<FNode, FNode>();
+        var last = new Dictionary<long, FNode>();
         foreach (var b in body.Blocks)
         {
             last.Clear();
@@ -397,7 +396,7 @@ public static class Graph
                 var n = b.Code[i];
                 if (n.Op == Opc.VarSt) last[n.I] = n.A[0];
                 else if (n.Op == Opc.VarLd && last.TryGetValue(n.I, out var v)) { repl[n] = v; continue; }
-                b.Code[w++] = n;
+                b.Code.Set(w++, n);
             }
             b.Code.RemoveRange(w, b.Code.Count - w);
         }
@@ -411,16 +410,16 @@ public static class Graph
     /// try between the value and its store, where the variable still held what it held before. The passes that follow
     /// an address or an object through the variables lowering writes (FrameSlots, Fresh, the loops' loads) see the
     /// value itself. Returns whether anything changed; the stores no read is left for are RemoveDead's.</summary>
-    public static bool SingleStores(Body body, Dominance? idom = null)
+    public static bool SingleStores(FBody body, Dominance? idom = null)
     {
-        var store = new Dictionary<long, Node?>();
-        var at = new Dictionary<Node, int>();
+        var store = new Dictionary<long, FNode?>();
+        var at = new Dictionary<FNode, int>();
         foreach (var b in body.Blocks)
             for (int i = 0; i < b.Code.Count; i++)
                 if (b.Code[i] is { Op: Opc.VarSt } n) { store[n.I] = store.ContainsKey(n.I) ? null : n; at[n] = i; }
         if (!store.Values.Any(s => s != null)) return false;
         idom ??= Dominators(body);
-        var repl = new Dictionary<Node, Node>();
+        var repl = new Dictionary<FNode, FNode>();
         foreach (var b in body.Blocks)
         {
             if (!idom.ContainsKey(b)) continue;
@@ -430,7 +429,7 @@ public static class Graph
                 if (n.Op != Opc.VarLd || store.GetValueOrDefault(n.I) is not { } s || !idom.ContainsKey(s.Block)) continue;
                 if (s.Block == b ? at[s] > i : !idom.Dominates(s.Block, b)) continue;
                 bool caught = false;
-                for (var r = b.Region; r != null && !caught; r = r.Parent) caught = r.Kind == RegionKind.Catch && !r.Contains(s.Block.Region);
+                for (var r = b.Region; !r.IsNull && !caught; r = r.Parent) caught = r.Kind == RegionKind.Catch && !r.Contains(s.Block.Region);
                 if (caught) continue;
                 repl[n] = s.A[0];
             }
@@ -442,24 +441,24 @@ public static class Graph
     }
 
     /// <summary>Every operand that names from names to instead.</summary>
-    public static void ReplaceUses(Body body, Node from, Node to)
+    public static void ReplaceUses(FBody body, FNode from, FNode to)
     {
         foreach (var n in body.Nodes())
-            for (int i = 0; i < n.A.Length; i++)
-                if (n.A[i] == from) n.A[i] = to;
+            for (int i = 0; i < n.A.Count; i++)
+                if (n.A[i] == from) n.A.Set(i, to);
     }
 
     /// <summary>Every operand that names a key of the map names its value instead (a value that is a key itself in turn),
     /// in one pass over the body: for a pass that replaces many nodes.</summary>
-    public static void ReplaceUses(Body body, Dictionary<Node, Node> map)
+    public static void ReplaceUses(FBody body, Dictionary<FNode, FNode> map)
     {
         if (map.Count == 0) return;
         foreach (var n in body.Nodes())
-            for (int i = 0; i < n.A.Length; i++)
+            for (int i = 0; i < n.A.Count; i++)
                 if (map.TryGetValue(n.A[i], out var to))
                 {
                     for (int guard = 0; map.TryGetValue(to, out var next) && guard < 1 << 20; guard++) to = next;
-                    n.A[i] = to;
+                    n.A.Set(i, to);
                 }
     }
 
@@ -472,157 +471,83 @@ public static class Graph
     /// such a use is never dominated by it (LowVerifier.Dominators: a catch's entry is reached from the start of every
     /// block of its try); the middle end's lowering of a high stage whose values crossed a leave makes them. Returns
     /// whether anything changed.</summary>
-    public static bool SpillTryExits(Body body)
+    public static bool SpillTryExits(FBody body)
     {
         // (the uses that leave a try, by their node, in the order found)
-        var leaving = new Dictionary<Node, List<(Node User, int Arg, Block At)>>();
-        void Use(Node user, int a, Block at)
+        var leaving = new Dictionary<FNode, List<(FNode User, int Arg, FBlock At)>>();
+        void Use(FNode user, int a, FBlock at)
         {
             var n = user.A[a];
-            if (n.Block == null || n.Block == at || !InTry(n.Block.Region) || !Leaves(n.Block.Region, at.Region)) return;
+            if (n.Block.IsNull || n.Block == at || !InTry(n.Block.Region) || !Leaves(n.Block.Region, at.Region)) return;
             if (!leaving.TryGetValue(n, out var l)) leaving[n] = l = [];
             l.Add((user, a, at));
         }
         foreach (var u in body.Blocks)
         {
-            foreach (var x in u.Phis) for (int a = 0; a < x.A.Length; a++) Use(x, a, u.Preds[a]);
-            foreach (var x in u.Code) for (int a = 0; a < x.A.Length; a++) Use(x, a, u);
+            foreach (var x in u.Phis) for (int a = 0; a < x.A.Count; a++) Use(x, a, u.Preds[a]);
+            foreach (var x in u.Code) for (int a = 0; a < x.A.Count; a++) Use(x, a, u);
         }
         if (leaving.Count == 0) return false;
         foreach (var (n, uses) in leaving)
         {
-            var d = n.Block!;
-            int v = body.Vars.Count;
-            body.Vars.Add(new Var { Kind = n.Kind });
-            var st = new Node { Op = Opc.VarSt, Kind = VK.Void, I = v, A = [n], Id = body.NextId(), Block = d, Pos = n.Pos, Scope = n.Scope };
+            var d = n.Block;
+            int v = body.NewVar(n.Kind).Ix;
+            var st = body.Low(Opc.VarSt, VK.Void, i: v, a: [n], id: body.NextId(), block: d, pos: n.Pos, scope: n.Scope);
             int at = n.IsPhi ? 0 : d.Code.IndexOf(n) + 1;
             while (at < d.Code.Count && d.Code[at].Op == Opc.CatchVal) at++;
             d.Code.Insert(at, st);
             foreach (var (user, a, blk) in uses)
             {
-                var ld = new Node { Op = Opc.VarLd, Kind = n.Kind, I = v, A = [], Id = body.NextId(), Block = blk, Pos = user.Pos, Scope = user.Scope };
-                int i = user.IsPhi ? blk.Code.Count - (blk.Term != null ? 1 : 0) : blk.Code.IndexOf(user);
+                var ld = body.Low(Opc.VarLd, n.Kind, i: v, a: [], id: body.NextId(), block: blk, pos: user.Pos, scope: user.Scope);
+                int i = user.IsPhi ? blk.Code.Count - (!blk.Term.IsNull ? 1 : 0) : blk.Code.IndexOf(user);
                 blk.Code.Insert(i, ld);
-                user.A[a] = ld;
+                user.A.Set(a, ld);
             }
         }
         return true;
     }
 
-    static bool InTry(Region r)
+    static bool InTry(FRegion r)
     {
-        for (var x = r; x != null; x = x.Parent) if (x.Kind == RegionKind.Try) return true;
+        for (var x = r; !x.IsNull; x = x.Parent) if (x.Kind == RegionKind.Try) return true;
         return false;
     }
 
     /// <summary>Whether code in region u is outside one of the tries the region d is in.</summary>
-    static bool Leaves(Region d, Region u)
+    static bool Leaves(FRegion d, FRegion u)
     {
-        for (var x = d; x != null; x = x.Parent) if (x.Kind == RegionKind.Try && !x.Contains(u)) return true;
+        for (var x = d; !x.IsNull; x = x.Parent) if (x.Kind == RegionKind.Try && !x.Contains(u)) return true;
         return false;
     }
 
-    /// <summary>The body's dominators: those made last for it while its graph is the one they were made of (DomMemo), else made (and
-    /// kept). What they are made of (LowVerifier.Dominators) is compared whole, not trusted to a stamp: the list of blocks, each one's
-    /// number, region and successors, and the regions' kinds, parents and handlers' entries; any difference makes them again.</summary>
-    public static Dominance Dominators(Body body)
-    {
-        if (body.DomMemo is DomMemo d && d.Matches(body)) return d.Dom;
-        var dom = LowVerifier.Dominators(body);
-        body.DomMemo = DomMemo.Of(body, dom);
-        return dom;
-    }
+    /// <summary>The body's dominators (LowVerifier.Dominators' rule), made once per shape of the body (FBody.LowDominance: what they are
+    /// made of moves the shape version).</summary>
+    public static Dominance Dominators(FBody body) => body.LowDominance;
 
-    /// <summary>What a body's dominators were made of, and they.</summary>
-    sealed class DomMemo
-    {
-        public required Dominance Dom;
-        public required Block[] Blocks;
-        public required int[] Ids, SuccEnd, HandlerEnd;
-        public required Region[] BlockRegions, Regions;
-        public required Block[] Succs, HandlerEntries;
-        public required Region?[] Parents;
-        public required RegionKind[] Kinds;
-
-        /// <summary>Null when a block's number is not its place in the list (the arrays' Dominance numbers them so), a block's region
-        /// (or one above it) is not among the body's regions, or a successor or a handler's entry is not among its blocks (their regions
-        /// would not be compared): such a graph is not kept.</summary>
-        public static DomMemo? Of(Body body, Dominance dom)
-        {
-            var bl = body.Blocks;
-            int n = bl.Count, edges = 0;
-            for (int i = 0; i < n; i++) { if (bl[i].Id != i) return null; edges += bl[i].Succs.Count; }
-            bool In(Block x) => (uint)x.Id < (uint)n && bl[x.Id] == x;
-            var regions = body.Regions.ToArray();
-            HashSet<Region>? known = regions.Length > 8 ? new HashSet<Region>(regions) : null;
-            bool Known(Region r) => known != null ? known.Contains(r) : Array.IndexOf(regions, r) >= 0;
-            var blocks = new Block[n]; var ids = new int[n]; var brs = new Region[n]; var succEnd = new int[n];
-            var succs = new Block[edges];
-            for (int i = 0, k = 0; i < n; i++)
-            {
-                var b = bl[i];
-                blocks[i] = b; ids[i] = i; brs[i] = b.Region;
-                if (b.Region != (i > 0 ? brs[i - 1] : null)) for (var r = b.Region; r != null; r = r.Parent) if (!Known(r)) return null;
-                foreach (var x in b.Succs) { if (!In(x)) return null; succs[k++] = x; }
-                succEnd[i] = k;
-            }
-            var kinds = new RegionKind[regions.Length]; var parents = new Region?[regions.Length]; var hEnd = new int[regions.Length];
-            List<Block>? hs = null;
-            for (int i = 0; i < regions.Length; i++)
-            {
-                var r = regions[i];
-                kinds[i] = r.Kind; parents[i] = r.Parent;
-                if (r.Parent != null && !Known(r.Parent)) return null;
-                foreach (var h in r.Handlers) { if (!In(h.Entry)) return null; (hs ??= []).Add(h.Entry); }
-                hEnd[i] = hs?.Count ?? 0;
-            }
-            return new DomMemo { Dom = dom, Blocks = blocks, Ids = ids, SuccEnd = succEnd, BlockRegions = brs, Succs = succs, Regions = regions, Kinds = kinds, Parents = parents, HandlerEnd = hEnd, HandlerEntries = hs == null ? [] : [.. hs] };
-        }
-
-        public bool Matches(Body body)
-        {
-            var bl = body.Blocks;
-            if (bl.Count != Blocks.Length || body.Regions.Count != Regions.Length) return false;
-            for (int i = 0, k = 0; i < Blocks.Length; i++)
-            {
-                var b = bl[i];
-                if (b != Blocks[i] || b.Id != Ids[i] || b.Region != BlockRegions[i] || b.Succs.Count != SuccEnd[i] - k) return false;
-                foreach (var s in b.Succs) if (s != Succs[k++]) return false;
-            }
-            for (int i = 0, k = 0; i < Regions.Length; i++)
-            {
-                var r = body.Regions[i];
-                if (r != Regions[i] || r.Kind != Kinds[i] || r.Parent != Parents[i] || r.Handlers.Count != HandlerEnd[i] - k) return false;
-                foreach (var h in r.Handlers) if (h.Entry != HandlerEntries[k++]) return false;
-            }
-            return true;
-        }
-    }
-
-    public static bool Dominates(Dominance idom, Block a, Block b) => idom.Dominates(a, b);
+    public static bool Dominates(Dominance idom, FBlock a, FBlock b) => idom.Dominates(a, b);
 
     /// <summary>A natural loop: its header and its blocks (the header's, and every block that reaches a back edge's
     /// source without passing the header).</summary>
     public sealed class Loop
     {
-        public required Block Header;
-        public readonly HashSet<Block> Blocks = [];
+        public required FBlock Header;
+        public readonly HashSet<FBlock> Blocks = [];
         public Loop? Parent;
         public override string ToString() => $"loop {Header} ({Blocks.Count} blocks)";
     }
 
     /// <summary>The natural loops (one per header, its back edges' bodies merged), innermost last.</summary>
-    public static List<Loop> Loops(Body body, Dominance? idom = null)
+    public static List<Loop> Loops(FBody body, Dominance? idom = null)
     {
         idom ??= Dominators(body);
-        var byHeader = new Dictionary<Block, Loop>();
+        var byHeader = new Dictionary<FBlock, Loop>();
         foreach (var b in body.Blocks)
             foreach (var s in b.Succs)
             {
                 if (!idom.ContainsKey(b) || !idom.Dominates(s, b)) continue;
                 if (!byHeader.TryGetValue(s, out var l)) byHeader[s] = l = new Loop { Header = s };
                 l.Blocks.Add(s);
-                var work = new Stack<Block>();
+                var work = new Stack<FBlock>();
                 if (l.Blocks.Add(b)) work.Push(b);
                 while (work.Count > 0)
                 {
@@ -640,18 +565,18 @@ public static class Graph
     /// <summary>The block code goes into to run once before the loop: the one block from outside that enters it, when it
     /// goes nowhere else, or a new block (in the header's region) that the entries from outside now go through. Null when
     /// neither can be had: the header has phis, or is the entry of its region or of the body.</summary>
-    public static Block? Preheader(Body body, Loop loop)
+    public static FBlock Preheader(FBody body, Loop loop)
     {
         var h = loop.Header;
         var outside = h.Preds.Where(p => !loop.Blocks.Contains(p)).Distinct().ToList();
-        if (outside.Count == 0) return null;
+        if (outside.Count == 0) return default;
         if (outside.Count == 1 && outside[0].Succs.Count == 1 && outside[0].Region == h.Region && h.Preds.Count(p => p == outside[0]) == 1) return outside[0];
-        if (h.Phis.Count > 0 || h == body.Blocks[0] || h.Region.Kind != RegionKind.Root && h.Region.Entry == h) return null;
+        if (h.Phis.Count > 0 || h == body.Blocks[0] || h.Region.Kind != RegionKind.Root && h.Region.Entry == h) return default;
         var pre = NewBlock(body, h.Region);
-        pre.Code.Add(new Node { Op = Opc.Br, Kind = VK.Void, Block = pre, Id = body.NextId() });
+        pre.Code.Add(body.Low(Opc.Br, VK.Void, block: pre, id: body.NextId()));
         foreach (var p in outside)
         {
-            for (int k = 0; k < p.Succs.Count; k++) if (p.Succs[k] == h) { p.Succs[k] = pre; pre.Preds.Add(p); }
+            for (int k = 0; k < p.Succs.Count; k++) if (p.Succs[k] == h) { p.Succs.Set(k, pre); pre.Preds.Add(p); }
             h.Preds.RemoveAll(x => x == p);
         }
         h.Preds.Add(pre);
@@ -660,30 +585,30 @@ public static class Graph
     }
 
     /// <summary>A node put at the end of a block, before its terminator.</summary>
-    public static void Append(Block b, Node n)
+    public static void Append(FBlock b, FNode n)
     {
         n.Block = b;
-        b.Code.Insert(b.Term != null ? b.Code.Count - 1 : b.Code.Count, n);
+        b.Code.Insert(!b.Term.IsNull ? b.Code.Count - 1 : b.Code.Count, n);
     }
 
     /// <summary>Whether node a's definition comes before node b on every path to b: an earlier node of b's block, or a
     /// node of a block that dominates b's.</summary>
-    public static bool NodeDominates(Dominance idom, Node a, Node b)
+    public static bool NodeDominates(Dominance idom, FNode a, FNode b)
     {
         if (a.Block == b.Block) return a.Block.Code.IndexOf(a) < b.Block.Code.IndexOf(b);
         return idom.Dominates(a.Block, b.Block);
     }
 
     /// <summary>The blocks reached from the block by one edge or more (exception edges included).</summary>
-    public static HashSet<Block> ReachedFrom(Block from)
+    public static HashSet<FBlock> ReachedFrom(FBlock from)
     {
-        var seen = new HashSet<Block>();
-        var work = new Stack<Block>();
-        void Push(Block s) { if (seen.Add(s)) work.Push(s); }
-        void Next(Block b)
+        var seen = new HashSet<FBlock>();
+        var work = new Stack<FBlock>();
+        void Push(FBlock s) { if (seen.Add(s)) work.Push(s); }
+        void Next(FBlock b)
         {
             foreach (var s in b.Succs) Push(s);
-            for (var r = b.Region; r != null; r = r.Parent)
+            for (var r = b.Region; !r.IsNull; r = r.Parent)
                 if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) Push(h.Entry);
         }
         Next(from);
@@ -694,15 +619,15 @@ public static class Graph
     // ------------------------------------------------------------------ constants
 
     /// <summary>A constant of the kind (no symbol), or null for a kind no constant has (v128, an exception's handle).</summary>
-    public static Node? Zero(Body body, VK kind, Block block, int pos = -1, int scope = 0) => kind switch
+    public static FNode? Zero(FBody body, VK kind, FBlock block, int pos = -1, int scope = 0) => kind switch
     {
-        VK.I32 or VK.I64 or VK.F32 or VK.F64 => new Node { Op = Opc.Const, Kind = kind, Block = block, Id = body.NextId(), Pos = pos, Scope = scope },
+        VK.I32 or VK.I64 or VK.F32 or VK.F64 => body.Low(Opc.Const, kind, block: block, id: body.NextId(), pos: pos, scope: scope),
         _ => null,
     };
 
     /// <summary>A two-way branch or a switch on a constant (no symbol) made a branch to the one block it takes. Returns
     /// whether anything changed (the blocks no path reaches are left for Simplify).</summary>
-    public static bool FoldConstBranches(Body body)
+    public static bool FoldConstBranches(FBody body)
     {
         bool any = false;
         foreach (var b in body.Blocks)
@@ -711,7 +636,7 @@ public static class Graph
             if (t is not { Op: Opc.BrIf or Opc.Switch } || t.A[0] is not { Op: Opc.Const, X: null } c) continue;
             int take = t.Op == Opc.BrIf ? (c.I != 0 ? 0 : 1) : (c.I >= 0 && c.I < b.Succs.Count - 1 ? (int)c.I : b.Succs.Count - 1);
             var target = b.Succs[take];
-            SetTerminator(b, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = t.Pos, Scope = t.Scope }, target);
+            SetTerminator(b, body.Low(Opc.Br, VK.Void, id: body.NextId(), pos: t.Pos, scope: t.Scope), target);
             any = true;
         }
         return any;
@@ -725,9 +650,9 @@ public static class Graph
     /// changed.</summary>
     [ThreadStatic] static byte[]? t_constState;
 
-    public static bool ConstLocals(Body body)
+    public static bool ConstLocals(FBody body)
     {
-        int np = body.Args.Length;
+        int np = body.Args.Count;
         // (first the variables every store of which is a constant without a symbol: only theirs are gathered, most variables have
         // another store and none of their lists was ever read)
         // (per variable: 0 no store, 1 every store a constant, 2 another store)
@@ -745,20 +670,20 @@ public static class Graph
                 }
         bool Candidate(long v) => state[v] == 1;
         if (!anyConst) return false;
-        var stores = new Dictionary<long, List<Node>>();
-        var loads = new Dictionary<long, List<Node>>();
+        var stores = new Dictionary<long, List<FNode>>();
+        var loads = new Dictionary<long, List<FNode>>();
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
                 if (n.Op == Opc.VarSt && n.I >= np && Candidate(n.I)) { if (!stores.TryGetValue(n.I, out var l)) stores[n.I] = l = []; l.Add(n); }
                 else if (n.Op == Opc.VarLd && n.I >= np && Candidate(n.I)) { if (!loads.TryGetValue(n.I, out var l)) loads[n.I] = l = []; l.Add(n); }
         Dominance? idom = null;
-        var repl = new Dictionary<Node, Node>();
+        var repl = new Dictionary<FNode, FNode>();
         bool any = false;
         foreach (var (v, ls) in loads)
         {
             if (!stores.TryGetValue(v, out var ss) || ss.Any(s => s.A[0] is not { Op: Opc.Const, X: null })) continue;
             idom ??= Dominators(body);
-            Node? last = null;
+            FNode? last = null;
             foreach (var s in ss)
             {
                 if (!idom.ContainsKey(s.Block) || !ls.All(l => NodeDominates(idom, s, l))) continue;
@@ -766,12 +691,12 @@ public static class Graph
                 int at = s.Block.Code.IndexOf(s);
                 if (ss.All(o => o == s || !reach.Contains(o.Block) && (o.Block != s.Block || o.Block.Code.IndexOf(o) < at))) { last = s; break; }
             }
-            if (last == null) continue;
-            var k = last.A[0];
+            if (last is not { } kept) continue;
+            var k = kept.A[0];
             foreach (var l in ls)
             {
-                var c = new Node { Op = Opc.Const, Kind = k.Kind, I = k.I, D = k.D, Block = l.Block, Id = body.NextId(), Pos = l.Pos, Scope = l.Scope };
-                l.Block.Code[l.Block.Code.IndexOf(l)] = c;
+                var c = body.Low(Opc.Const, k.Kind, i: k.I, d: k.D, block: l.Block, id: body.NextId(), pos: l.Pos, scope: l.Scope);
+                l.Block.Code.Set(l.Block.Code.IndexOf(l), c);
                 repl[l] = c;
             }
             any = true;
@@ -782,13 +707,14 @@ public static class Graph
 
     /// <summary>A copy of a body for another function (its regions, blocks, variables and nodes; the arguments the
     /// function's own, which may be more than the source's), and the source's nodes and blocks with their copies.</summary>
-    public static Body CloneBody(Body src, LowFunction to, out Dictionary<Node, Node> nodes, out Dictionary<Block, Block> blocks)
+    public static FBody CloneBody(FBody src, LowFunction to, out Dictionary<FNode, FNode> nodes, out Dictionary<FBlock, FBlock> blocks)
     {
-        var body = new Body { Stage = Stage.Low, Function = to, Method = src.Method };
-        var regions = new Dictionary<Region, Region>();
+        var body = new FBody(to);
+        var regions = new Dictionary<FRegion, FRegion>();
         foreach (var r in src.Regions)
         {
-            var nr = new Region { Kind = r.Kind, CatchType = r.CatchType, Tag = r.Tag, CatchRef = r.CatchRef, Start = r.Start, End = r.End };
+            var nr = body.LowRegion(r.Kind, tag: r.Tag, catchRef: r.CatchRef);
+            nr.Start = r.Start; nr.End = r.End;
             regions[r] = nr;
             body.Regions.Add(nr);
         }
@@ -796,34 +722,31 @@ public static class Graph
         foreach (var r in src.Regions)
         {
             var nr = regions[r];
-            if (r.Parent != null) { nr.Parent = regions[r.Parent]; nr.Parent.Children.Add(nr); }
-            if (r.Try != null) nr.Try = regions[r.Try];
+            if (!r.Parent.IsNull) { nr.Parent = regions[r.Parent]; nr.Parent.Children.Add(nr); }
+            if (!r.Try.IsNull) nr.Try = regions[r.Try];
             foreach (var h in r.Handlers) nr.Handlers.Add(regions[h]);
         }
         blocks = [];
         foreach (var b in src.Blocks) blocks[b] = NewBlock(body, regions[b.Region]);
         foreach (var (r, nr) in regions) if (r.Kind != RegionKind.Root) nr.Entry = blocks[r.Entry];
-        foreach (var v in src.Vars) body.Vars.Add(new Var { Kind = v.Kind, Type = v.Type, ArgIndex = v.ArgIndex, InFrame = v.InFrame, Offset = v.Offset });
-        var map = new Dictionary<Node, Node>();
+        foreach (var v in src.Vars) { var nv = body.NewVar(v.Kind); nv.ArgIndex = v.ArgIndex; nv.InFrame = v.InFrame; nv.Offset = v.Offset; }
+        var map = new Dictionary<FNode, FNode>();
         nodes = map;
-        body.Args = new Node[to.Sig.Params.Length];
         var entry = body.Blocks[0];
-        for (int i = 0; i < body.Args.Length; i++)
+        for (int i = 0; i < to.Sig.Params.Length; i++)
         {
-            body.Args[i] = new Node { Op = Opc.Arg, Kind = to.Sig.Params[i], I = i, Id = body.NextId(), Block = entry };
-            if (i < src.Args.Length) map[src.Args[i]] = body.Args[i];
+            var a = body.Low(Opc.Arg, to.Sig.Params[i], i: i, id: body.NextId(), block: entry);
+            body.Args.Add(a);
+            if (i < src.Args.Count) map[src.Args[i]] = a;
         }
-        var made = new List<(Node, Node)>();
+        var made = new List<(FNode, FNode)>();
         foreach (var b in src.Blocks)
         {
             var nb = blocks[b];
             foreach (var x in b.PhisThenCode())
             {
-                var c = new Node
-                {
-                    Op = x.Op, Kind = x.Kind, L = x.L, X = x.X, I = x.I, D = x.D, Sub = x.Sub, Small = x.Small, Unsigned = x.Unsigned, Ovf = x.Ovf, Volatile = x.Volatile,
-                    Pos = x.Pos, Scope = x.Scope, Cause = x.Cause, Probes = x.Probes, Moves = x.Moves, Block = nb, Id = body.NextId(),
-                };
+                var c = body.Low(x.Op, x.Kind, l: x.L, x: x.X, i: x.I, d: x.D, sub: x.Sub, small: x.Small, unsigned: x.Unsigned, ovf: x.Ovf, @volatile: x.Volatile,
+                    pos: x.Pos, scope: x.Scope, cause: x.Cause, probes: x.Probes, moves: x.Moves, block: nb, id: body.NextId());
                 (x.Op == Opc.Phi ? nb.Phis : nb.Code).Add(c);
                 map[x] = c;
                 made.Add((x, c));
@@ -831,7 +754,7 @@ public static class Graph
             foreach (var t in b.Succs) nb.Succs.Add(blocks[t]);
             foreach (var p in b.Preds) nb.Preds.Add(blocks[p]);
         }
-        foreach (var (x, c) in made) c.A = [.. x.A.Select(a => map[a])];
+        foreach (var (x, c) in made) c.SetArgs([.. x.A.Select(a => map[a])]);
         return body;
     }
 
@@ -1047,9 +970,9 @@ public static class Graph
     }
 
     /// <summary>The functions the body's loops' blocks call, in the body's order (null: none).</summary>
-    public static List<LowFunction>? LoopCallsOf(Body body)
+    public static List<LowFunction>? LoopCallsOf(FBody body)
     {
-        HashSet<Block>? loops = null;
+        HashSet<FBlock>? loops = null;
         List<LowFunction>? l = null;
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
@@ -1065,17 +988,17 @@ public static class Graph
     /// function with a body, dead or not (a dead one's is never read by the module's facts, which skip the dead).</summary>
     public static LowCallScan ScanOf(LowFunction f) => Current(f) ?? (f.CallScan = Scan(f));
 
-    public static HashSet<Block> LoopBlocks(Body body)
+    public static HashSet<FBlock> LoopBlocks(FBody body)
     {
-        var r = new HashSet<Block>();
+        var r = new HashSet<FBlock>();
         foreach (var l in Loops(body)) r.UnionWith(l.Blocks);
         return r;
     }
 
     /// <summary>The innermost loop each block is in.</summary>
-    public static Dictionary<Block, Loop> LoopOf(List<Loop> loops)
+    public static Dictionary<FBlock, Loop> LoopOf(List<Loop> loops)
     {
-        var of = new Dictionary<Block, Loop>();
+        var of = new Dictionary<FBlock, Loop>();
         foreach (var l in loops) foreach (var b in l.Blocks) of[b] = l; // (innermost last: it wins)
         return of;
     }

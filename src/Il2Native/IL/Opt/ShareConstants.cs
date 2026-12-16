@@ -46,17 +46,17 @@ public static class ShareConstants
     /// <summary>(Made once per body: a run's last steps change in place only the bodies of the callers they rewrite, whose orders go
     /// then (Run); the others they change are new bodies (the stubs, the shared bodies' copies). The first run's orders kept for the
     /// second (lend), let go after it.)</summary>
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<Body, List<Node>> s_order = new();
-    static List<Node> Order(LowFunction f)
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<FBody, List<FNode>> s_order = new();
+    static List<FNode> Order(LowFunction f)
     {
         var b = f.Body!;
         if (s_order.TryGetValue(b, out var l)) return l;
-        l = new List<Node>(b.Args);
+        l = new List<FNode>(b.Args);
         foreach (var x in b.Blocks) { l.AddRange(x.Phis); l.AddRange(x.Code); }
         return s_order.GetOrAdd(b, l);
     }
 
-    static bool IsLoad(Node n) => n.Op == Opc.Lo && n.L is >= LOp.I32Load and <= LOp.I64Load32U;
+    static bool IsLoad(FNode n) => n.Op == Opc.Lo && n.L is >= LOp.I32Load and <= LOp.I64Load32U;
 
     // ------------------------------------------------------------------ groups
 
@@ -181,7 +181,7 @@ public static class ShareConstants
         o.Add(-7);
         foreach (var r in body.Regions)
         {
-            o.Add((long)r.Kind); o.Add(r.Parent == null ? -1 : ri[r.Parent]); o.Add(r.Try == null ? -1 : ri[r.Try]);
+            o.Add((long)r.Kind); o.Add(r.Parent.IsNull ? -1 : ri[r.Parent]); o.Add(r.Try.IsNull ? -1 : ri[r.Try]);
             o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
             o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
@@ -198,7 +198,7 @@ public static class ShareConstants
             foreach (var n in b.Code) Node(ref o, n, cls, posShown, symbols, framed, fam, ni, callee);
         }
 
-        static void Node(ref T o, Node n, Dictionary<LowFunction, int> cls, Func<int, bool>? posShown, BodyKey.Symbols symbols, bool framed, bool fam, BodyKey.NodePlaces ni, Action<LowFunction>? callee)
+        static void Node(ref T o, FNode n, Dictionary<LowFunction, int> cls, Func<int, bool>? posShown, BodyKey.Symbols symbols, bool framed, bool fam, BodyKey.NodePlaces ni, Action<LowFunction>? callee)
         {
             o.Add(-10); o.Add((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
             foreach (var a in n.A) o.Add(ni.Get(a, -11));
@@ -389,17 +389,17 @@ public static class ShareConstants
 
     /// <summary>The call n of a member becomes a call of its group's shared body with the values given (constants put
     /// before it). Returns how many nodes went in before the call.</summary>
-    static int CallShared(Body body, Node n, Plan pl, List<Val> values)
+    static int CallShared(FBody body, FNode n, Plan pl, List<Val> values)
     {
         var b = n.Block;
         int at = b.Code.IndexOf(n);
-        var extra = new Node[values.Count];
+        var extra = new FNode[values.Count];
         for (int k = 0; k < values.Count; k++)
         {
-            extra[k] = new Node { Op = Opc.Const, Kind = VK.I32, I = values[k].I, X = values[k].X, Block = b, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
+            extra[k] = body.Low(Opc.Const, VK.I32, i: values[k].I, x: values[k].X, block: b, id: body.NextId(), pos: n.Pos, scope: n.Scope);
             b.Code.Insert(at + k, extra[k]);
         }
-        n.A = [.. n.A, .. extra];
+        n.SetArgs([.. n.A, .. extra]);
         n.X = pl.Shared;
         return values.Count;
     }
@@ -407,22 +407,21 @@ public static class ShareConstants
     /// <summary>A member's body: a call of the shared body with its parameters and its own values.</summary>
     static void Stub(LowFunction f, LowFunction shared, List<Val> values)
     {
-        var body = new Body { Stage = Stage.Low, Function = f, Method = f.Body!.Method };
-        body.Root = new Region { Kind = RegionKind.Root };
+        var body = new FBody(f);
+        body.Root = body.LowRegion(RegionKind.Root);
         body.Regions.Add(body.Root);
         var b = Graph.NewBlock(body, body.Root);
-        body.Args = new Node[f.Sig.Params.Length];
-        for (int i = 0; i < body.Args.Length; i++) body.Args[i] = new Node { Op = Opc.Arg, Kind = f.Sig.Params[i], I = i, Id = body.NextId(), Block = b };
-        var a = new List<Node>(body.Args);
+        for (int i = 0; i < f.Sig.Params.Length; i++) body.Args.Add(body.Low(Opc.Arg, f.Sig.Params[i], i: i, id: body.NextId(), block: b));
+        var a = new List<FNode>(body.Args);
         foreach (var v in values)
         {
-            var c = new Node { Op = Opc.Const, Kind = VK.I32, I = v.I, X = v.X, Block = b, Id = body.NextId() };
+            var c = body.Low(Opc.Const, VK.I32, i: v.I, x: v.X, block: b, id: body.NextId());
             b.Code.Add(c);
             a.Add(c);
         }
-        var call = new Node { Op = Opc.Call, Kind = shared.Sig.Result, X = shared, A = [.. a], Block = b, Id = body.NextId() };
+        var call = body.Low(Opc.Call, shared.Sig.Result, x: shared, a: [.. a], block: b, id: body.NextId());
         b.Code.Add(call);
-        b.Code.Add(new Node { Op = Opc.Ret, Kind = VK.Void, A = call.HasValue ? [call] : [], Block = b, Id = body.NextId() });
+        b.Code.Add(body.Low(Opc.Ret, VK.Void, a: call.HasValue ? [call] : [], block: b, id: body.NextId()));
         f.Body = body;
         f.Builder = null;
     }
@@ -453,9 +452,9 @@ public static class ShareConstants
         var body = Graph.CloneBody(r.Body!, sh, out var nodes, out _);
         sh.Body = body;
         var order = Order(r);
-        Node Slot(int s) => body.Args[np + s];
-        var repl = new Dictionary<Node, Node>();
-        Node Before(Node at, Node n)
+        FNode Slot(int s) => body.Args[np + s];
+        var repl = new Dictionary<FNode, FNode>();
+        FNode Before(FNode at, FNode n)
         {
             n.Block = at.Block; n.Id = body.NextId(); n.Pos = at.Pos; n.Scope = at.Scope;
             at.Block.Code.Insert(at.Block.Code.IndexOf(at), n);
@@ -469,8 +468,8 @@ public static class ShareConstants
             if (pl.ConstSlot.TryGetValue(i, out int slot)) { repl[n] = Slot(slot); n.Block.Code.Remove(n); continue; }
             if (pl.OffsetSlot.TryGetValue(i, out int oslot))
             {
-                var add = Before(n, new Node { Op = Opc.Lo, L = LOp.I32Add, Kind = VK.I32, A = [n.A[0], Slot(oslot)] });
-                n.A = [add, .. n.A.Skip(1)];
+                var add = Before(n, body.Low(Opc.Lo, VK.I32, l: LOp.I32Add, a: [n.A[0], Slot(oslot)]));
+                n.SetArgs([add, .. n.A.Skip(1)]);
                 n.I = 0;
                 continue;
             }
@@ -478,16 +477,16 @@ public static class ShareConstants
             {
                 n.Op = Opc.CallI;
                 n.X = ((LowFunction)src.X!).Sig;
-                n.A = [.. n.A, Slot(islot)];
+                n.SetArgs([.. n.A, Slot(islot)]);
                 continue;
             }
             if (pl.CallSlots.TryGetValue(i, out var map))
             {
                 var callee = plans[(LowFunction)src.X!];
-                var extra = new Node[map.Length];
+                var extra = new FNode[map.Length];
                 for (int c = 0; c < map.Length; c++)
-                    extra[c] = map[c] >= 0 ? Slot(map[c]) : Before(n, new Node { Op = Opc.Const, Kind = VK.I32, I = pl.CallConsts[i][-1 - map[c]].I, X = pl.CallConsts[i][-1 - map[c]].X });
-                n.A = [.. n.A, .. extra];
+                    extra[c] = map[c] >= 0 ? Slot(map[c]) : Before(n, body.Low(Opc.Const, VK.I32, i: pl.CallConsts[i][-1 - map[c]].I, x: pl.CallConsts[i][-1 - map[c]].X));
+                n.SetArgs([.. n.A, .. extra]);
                 n.X = callee.Shared;
                 continue;
             }

@@ -38,7 +38,7 @@ public static class Forwards
     }
 
     /// <summary>Returns whether a call changed.</summary>
-    public static bool ResolveForwards(Body body)
+    public static bool ResolveForwards(FBody body)
     {
         bool any = false;
         foreach (var b in body.Blocks)
@@ -80,8 +80,8 @@ public static class Forwards
         var body = f.Body!;
         if (body.Regions.Count != 1) return null;
         int np = f.Sig.Params.Length;
-        Node? call = null;
-        var seen = new HashSet<Block>();
+        FNode? call = null;
+        var seen = new HashSet<FBlock>();
         for (var b = body.Blocks[0]; ;)
         {
             if (!seen.Add(b) || b.Phis.Count > 0) return null;
@@ -96,22 +96,22 @@ public static class Forwards
                     case Opc.Br: continue;
                     case Opc.Ret:
                     {
-                        if (call == null || call.X is not LowFunction g || g == f || g.ForwardTo == f || !g.Sig.Equals(f.Sig)) return null;
-                        if (f.Sig.Results.Length != 0 && (x.A.Length != 1 || x.A[0] != call)) return null;
+                        if (call is not { } c || c.X is not LowFunction g || g == f || g.ForwardTo == f || !g.Sig.Equals(f.Sig)) return null;
+                        if (f.Sig.Results.Length != 0 && (x.A.Count != 1 || x.A[0] != c)) return null;
                         for (int k = 0; k < np; k++)
-                            if (!(call.A[k] is { Op: Opc.Arg } a && a.I == k || call.A[k] is { Op: Opc.VarLd } l && l.I == k && ParamOnlyFromArg(body, k))) return null;
+                            if (!(c.A[k] is { Op: Opc.Arg } a && a.I == k || c.A[k] is { Op: Opc.VarLd } l && l.I == k && ParamOnlyFromArg(body, k))) return null;
                         return g;
                     }
                     default: return null;
                 }
             }
-            if (b.Term is not { Op: Opc.Br }) return null;
+            if (b.TermOrNull is not { Op: Opc.Br }) return null;
             b = b.Succs[0];
         }
     }
 
     /// <summary>The parameter's variable holds the argument wherever it is read: its only store is the entry's.</summary>
-    static bool ParamOnlyFromArg(Body body, int k)
+    static bool ParamOnlyFromArg(FBody body, int k)
     {
         foreach (var b in body.Blocks)
             foreach (var n in b.Code)
@@ -243,21 +243,21 @@ public static class BodyKey
         }
     }
 
-    [ThreadStatic] static Dictionary<Node, int>? t_places;
+    [ThreadStatic] static Dictionary<FNode, int>? t_places;
     [ThreadStatic] static NodePlaces? t_nodePlaces;
-    [ThreadStatic] static Dictionary<Block, int>? t_blockPlaces;
-    [ThreadStatic] static Dictionary<Region, int>? t_regionPlaces;
+    [ThreadStatic] static Dictionary<FBlock, int>? t_blockPlaces;
+    [ThreadStatic] static Dictionary<FRegion, int>? t_regionPlaces;
 
     /// <summary>The thread's node places for a key (a node's place: how many distinct nodes were placed before it), by the nodes'
     /// ids in arrays, the table RentPlaces gives when two placed nodes share an id or one is past the body's ids: the same places
     /// either way. Cleared at each rent: nothing of one key is seen by the next.</summary>
     public sealed class NodePlaces
     {
-        Node?[] _who = new Node?[256];
+        FNode?[] _who = new FNode?[256];
         int[] _place = new int[256];
         int[] _used = new int[256];
         int _n, _limit;
-        Dictionary<Node, int>? _dict;
+        Dictionary<FNode, int>? _dict;
         public int Count => _dict?.Count ?? _n;
 
         internal void Reset(int ids)
@@ -265,12 +265,12 @@ public static class BodyKey
             for (int i = 0; i < _n; i++) _who[_used[i]] = null;
             _n = 0; _dict = null;
             _limit = ids;
-            if (_who.Length < ids) { _who = new Node?[ids]; _place = new int[ids]; }
+            if (_who.Length < ids) { _who = new FNode?[ids]; _place = new int[ids]; }
             if (_used.Length < ids) _used = new int[ids];
         }
 
         /// <summary>table[n] = Count.</summary>
-        public void Place(Node n)
+        public void Place(FNode n)
         {
             if (_dict != null) { _dict[n] = _dict.Count; return; }
             int id = n.Id;
@@ -289,12 +289,12 @@ public static class BodyKey
             // (two nodes share an id, or the id is past the body's: the table, made from what is placed so far)
             var d = RentPlaces(_n + 16);
             // (in placing order: the table's own order is never read, only its places)
-            for (int i = 0; i < _n; i++) d[_who[_used[i]]!] = _place[_used[i]];
+            for (int i = 0; i < _n; i++) d[_who[_used[i]]!.Value] = _place[_used[i]];
             _dict = d;
             d[n] = d.Count;
         }
 
-        public int Get(Node n, int none)
+        public int Get(FNode n, int none)
         {
             if (_dict != null) return _dict.TryGetValue(n, out int k) ? k : none;
             int id = n.Id;
@@ -310,17 +310,17 @@ public static class BodyKey
     }
 
     /// <summary>The thread's block and region numbering tables, cleared (made again when far larger than this body needs).</summary>
-    public static Dictionary<Block, int> RentBlockPlaces(int n)
+    public static Dictionary<FBlock, int> RentBlockPlaces(int n)
     {
         var d = t_blockPlaces;
-        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_blockPlaces = new Dictionary<Block, int>(n);
+        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_blockPlaces = new Dictionary<FBlock, int>(n);
         d.Clear();
         return d;
     }
-    public static Dictionary<Region, int> RentRegionPlaces(int n)
+    public static Dictionary<FRegion, int> RentRegionPlaces(int n)
     {
         var d = t_regionPlaces;
-        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_regionPlaces = new Dictionary<Region, int>(n);
+        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_regionPlaces = new Dictionary<FRegion, int>(n);
         d.Clear();
         return d;
     }
@@ -328,10 +328,10 @@ public static class BodyKey
     /// <summary>A key's table of node places, one per thread and cleared for each key (as Roslyn pools its builders): a new
     /// table per body per round was most of the merge's and the sharing's garbage (f449: 2.7 GB). A table grown far past
     /// what this body needs is made again, so that clearing it stays cheap.</summary>
-    public static Dictionary<Node, int> RentPlaces(int n)
+    public static Dictionary<FNode, int> RentPlaces(int n)
     {
         var d = t_places;
-        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_places = new Dictionary<Node, int>(n);
+        if (d == null || d.EnsureCapacity(0) > Math.Max(256, n * 8)) return t_places = new Dictionary<FNode, int>(n);
         d.Clear();
         return d;
     }
@@ -398,7 +398,7 @@ public static class BodyKey
         o.Add(-5);
         foreach (var r in body.Regions)
         {
-            o.Add((long)r.Kind); o.Add(r.Parent == null ? -1 : ri[r.Parent]); o.Add(r.Try == null ? -1 : ri[r.Try]);
+            o.Add((long)r.Kind); o.Add(r.Parent.IsNull ? -1 : ri[r.Parent]); o.Add(r.Try.IsNull ? -1 : ri[r.Try]);
             o.Add(r.Tag == null ? -1 : symbols.Of(r.Tag)); o.Add(r.CatchRef ? 1 : 0);
             o.Add(r.Kind == RegionKind.Root ? -1 : bi.GetValueOrDefault(r.Entry, -2));
         }
@@ -412,7 +412,7 @@ public static class BodyKey
             foreach (var n in b.Code) Node(ref o, n, ni, symbols, framed);
         }
 
-        static void Node(ref T o, Node n, NodePlaces ni, Symbols symbols, bool framed)
+        static void Node(ref T o, FNode n, NodePlaces ni, Symbols symbols, bool framed)
         {
             o.Add(-8); o.Add((long)n.Op | (long)n.L << 8 | (long)n.Kind << 24 | (long)n.Sub << 32);
             o.Add(n.I); o.Add(BitConverter.DoubleToInt64Bits(n.D));

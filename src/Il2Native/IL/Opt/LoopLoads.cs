@@ -24,8 +24,8 @@ namespace Il2Native.IL.Opt;
 public static class LoopLoads
 {
     static bool Throws(LowFunction g) => g.Name.Contains("ThrowHelpers.", StringComparison.Ordinal);
-    static bool IsNonNull(Node n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Length == 1;
-    static bool IsPlainLoad(Node n) => n.Op == Opc.Lo && n.L is >= LOp.I32Load and <= LOp.I64Load32U;
+    static bool IsNonNull(FNode n) => n.Op == Opc.Call && n.X is LowFunction { Name: "rt.nonnull" } && n.A.Count == 1;
+    static bool IsPlainLoad(FNode n) => n.Op == Opc.Lo && n.L is >= LOp.I32Load and <= LOp.I64Load32U;
 
     /// <summary>An innermost loop, all of one region, that writes nothing to memory and calls nothing but helpers that
     /// throw and the null check.</summary>
@@ -68,7 +68,7 @@ public static class LoopLoads
             foreach (var b in loop.Blocks) foreach (var n in b.Code) if (n.Op == Opc.VarSt) stored.Add(n.I);
             // (an address's base: the operand the null check hands on, a variable the loop does not store, or a node
             // defined before the loop; null when it is made in the loop)
-            object? Base(Node a)
+            object? Base(FNode a)
             {
                 while (IsNonNull(a)) a = a.A[0];
                 if (a.Op == Opc.VarLd) return stored.Contains(a.I) ? null : (object)a.I;
@@ -78,13 +78,13 @@ public static class LoopLoads
             var isRef = new HashSet<object>();
             foreach (var b in loop.Blocks)
                 foreach (var n in b.Code)
-                    if (IsNonNull(n) || n is { Op: Opc.Lo, L: LOp.I32Eqz } && b.Term is { Op: Opc.BrIf } t && t.A[0] == n)
+                    if (IsNonNull(n) || n is { Op: Opc.Lo, L: LOp.I32Eqz } && b.TermOrNull is { Op: Opc.BrIf } t && t.A[0] == n)
                         if (Base(n.A[0]) is { } r) isRef.Add(r);
             // the loads: of a base plus a constant (Node.I, and an addition of a constant)
-            var hoisted = new Dictionary<(LOp, long, object), Node>();
-            var seen = new List<(Node load, (LOp, long, object) key)>();
-            var repl = new Dictionary<Node, Node>();
-            Block? pre = null;
+            var hoisted = new Dictionary<(LOp, long, object), FNode>();
+            var seen = new List<(FNode load, (LOp, long, object) key)>();
+            var repl = new Dictionary<FNode, FNode>();
+            FBlock pre = default;
             foreach (var b in loop.Blocks.OrderBy(b => b.Id))
                 foreach (var n in b.Code)
                 {
@@ -98,12 +98,12 @@ public static class LoopLoads
                     {
                         if (!hoisted.TryGetValue(key, out var h))
                         {
-                            pre ??= Graph.Preheader(body, loop);
-                            if (pre == null) goto Reuse;
-                            Node p;
-                            if (bas is long v) { p = new Node { Op = Opc.VarLd, Kind = VK.I32, I = v, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope }; Graph.Append(pre, p); }
-                            else p = (Node)bas;
-                            h = new Node { Op = Opc.Lo, L = n.L, Kind = n.Kind, A = [p], I = off, Sub = n.Sub, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
+                            if (pre.IsNull) pre = Graph.Preheader(body, loop);
+                            if (pre.IsNull) goto Reuse;
+                            FNode p;
+                            if (bas is long v) { p = body.Low(Opc.VarLd, VK.I32, i: v, id: body.NextId(), pos: n.Pos, scope: n.Scope); Graph.Append(pre, p); }
+                            else p = (FNode)bas;
+                            h = body.Low(Opc.Lo, n.Kind, l: n.L, a: [p], i: off, sub: n.Sub, id: body.NextId(), pos: n.Pos, scope: n.Scope);
                             Graph.Append(pre, h);
                             hoisted[key] = h;
                         }
@@ -121,7 +121,7 @@ public static class LoopLoads
             Graph.ReplaceUses(body, repl);
             changed = true;
             // (a block was added: the dominators and loops of the rest are the same but for it)
-            if (pre != null && !idom.ContainsKey(pre)) idom = Graph.Dominators(body);
+            if (!pre.IsNull && !idom.ContainsKey(pre)) idom = Graph.Dominators(body);
         }
         if (changed) Graph.RemoveDead(body);
         return changed;

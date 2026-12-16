@@ -3,6 +3,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>preview</LangVersion>
     <Nullable>enable</Nullable>
+    <!-- (a flat handle is a struct: a comparison of one with null is always the same answer, a mistake) -->
+    <WarningsAsErrors>$(WarningsAsErrors);CS0472;CS8073</WarningsAsErrors>
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
     <Version>0.1.0</Version>

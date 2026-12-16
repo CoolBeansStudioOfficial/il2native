@@ -21,8 +21,8 @@ namespace Il2Native.IL.Opt;
 public static class CountPairs
 {
 
-    static bool IsRetain(Node n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Retain) && n.A.Length == 1 && n.Kind == VK.I32;
-    static bool IsRelease(Node n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Release) && n.A.Length == 1;
+    static bool IsRetain(FNode n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Retain) && n.A.Count == 1 && n.Kind == VK.I32;
+    static bool IsRelease(FNode n) => n.Op == Opc.Call && n.X is LowFunction g && Roles.Is(g, Roles.Release) && n.A.Count == 1;
 
     static bool Counts(LowCallScan s)
     {
@@ -52,14 +52,14 @@ public static class CountPairs
     }
 
     /// <summary>A value read from a variable, or the node itself: the variable's index, or -1.</summary>
-    static long VarOf(Node n) => n.Op == Opc.VarLd ? n.I : -1;
+    static long VarOf(FNode n) => n.Op == Opc.VarLd ? n.I : -1;
 
     /// <summary>`r = retain(x); release(x)` with nothing between but reads of variables and constants (and no store of x):
     /// r is x.</summary>
-    static bool Pairs(Body body)
+    static bool Pairs(FBody body)
     {
-        var repl = new Dictionary<Node, Node>();
-        var gone = new HashSet<Node>();
+        var repl = new Dictionary<FNode, FNode>();
+        var gone = new HashSet<FNode>();
         foreach (var b in body.Blocks)
         {
             var code = b.Code;
@@ -93,10 +93,10 @@ public static class CountPairs
     /// p = r; ...; release(n); n = x` to `p = n; ...; n = x`, with nothing in between that reads n, writes p or n or
     /// releases p's value (p holds the object all the way, so it is destroyed no earlier than before), nothing that can
     /// throw (the handler would release n) and no other block.</summary>
-    static bool Transfers(Body body)
+    static bool Transfers(FBody body)
     {
-        var repl = new Dictionary<Node, Node>();
-        var gone = new HashSet<Node>();
+        var repl = new Dictionary<FNode, FNode>();
+        var gone = new HashSet<FNode>();
         foreach (var b in body.Blocks)
         {
             var code = b.Code;
@@ -107,7 +107,7 @@ public static class CountPairs
                 long n = r.A[0].I;
                 int k = i + 1;
                 // (the release of p's old value, read from p, between)
-                Node? set = null;
+                FNode? set = null;
                 for (; k < code.Count; k++)
                 {
                     var y = code[k];
@@ -116,13 +116,13 @@ public static class CountPairs
                     if (IsRelease(y) && k + 1 < code.Count) continue;
                     break;
                 }
-                if (set == null) continue;
-                long p = set.I;
+                if (set is not { } setter) continue;
+                long p = setter.I;
                 bool other = false;
                 for (int q = i + 1; q < k && !other; q++) { var y = code[q]; other = IsRelease(y) && !(y.A[0].Op == Opc.VarLd && y.A[0].I == p); }
                 if (other) continue;
                 // (the reads of n after the store: only whether each is the release's own operand is asked)
-                Node? read1 = null; bool manyReads = false;
+                FNode? read1 = null; bool manyReads = false;
                 for (int q = k + 1; q < code.Count; q++)
                 {
                     var y = code[q];
@@ -157,26 +157,26 @@ public static class CountPairs
     }
 
     [ThreadStatic] static ulong[]? t_st, t_ever;
-    [ThreadStatic] static HashSet<Node>? t_zero;
+    [ThreadStatic] static HashSet<FNode>? t_zero;
     static ulong[] Scratch(ref ulong[]? a, int n) => a is { } x && x.Length >= n ? x : a = new ulong[Math.Max(n, 16)];
 
     /// <summary>The releases of a variable that is zero wherever they are reached.</summary>
-    static bool ZeroReleases(Body body)
+    static bool ZeroReleases(FBody body)
     {
-        int nv = body.Vars.Count, np = body.Args.Length;
+        int nv = body.Vars.Count, np = body.Args.Count;
         if (nv == 0) return false;
         // may-be-non-zero variables at each block's start (none: not reached), a bit per variable; the parameters hold their arguments
         // (the states are words throughout: a merge, a load and the every-state's copy are a word at a time, not a variable at a time;
         // a body of a thousand variables and thousands of blocks paid nv per block visit)
         int words = (nv + 63) >> 6;
-        var inS = new Dictionary<Block, ulong[]>();
+        var inS = new Dictionary<FBlock, ulong[]>();
         var start = new ulong[words];
         for (int p = 0; p < np && p < nv; p++) start[p >> 6] |= 1UL << p;
         inS[body.Blocks[0]] = start;
-        var work = new Stack<Block>();
+        var work = new Stack<FBlock>();
         work.Push(body.Blocks[0]);
-        var queued = new HashSet<Block> { body.Blocks[0] };
-        bool Merge(Block s, ulong[] v)
+        var queued = new HashSet<FBlock> { body.Blocks[0] };
+        bool Merge(FBlock s, ulong[] v)
         {
             bool made = !inS.TryGetValue(s, out var t);
             if (made) inS[s] = t = new ulong[words];
@@ -196,10 +196,10 @@ public static class CountPairs
             Array.Copy(st, ever, words);
             Walk(b, st, ever, null, zero);
             foreach (var s in b.Succs) if (Merge(s, st) && queued.Add(s)) work.Push(s);
-            for (var r = b.Region; r != null; r = r.Parent)
+            for (var r = b.Region; !r.IsNull; r = r.Parent)
                 if (r.Kind == RegionKind.Try) foreach (var h in r.Handlers) if (Merge(h.Entry, ever) && queued.Add(h.Entry)) work.Push(h.Entry);
         }
-        var gone = new HashSet<Node>();
+        var gone = new HashSet<FNode>();
         foreach (var b in body.Blocks)
         {
             if (!inS.TryGetValue(b, out var s0)) continue;
@@ -214,10 +214,10 @@ public static class CountPairs
     /// <summary>A block's nodes in order from a state of the variables that may be non-zero (a bit each): a value is zero when it
     /// is the constant or a read of a variable that is zero there (a copy of one); a store sets its variable's state.
     /// ever: each variable that may be non-zero somewhere in the block; gone: the releases of zero values.</summary>
-    static void Walk(Block b, ulong[] st, ulong[]? ever, HashSet<Node>? gone, HashSet<Node> zero)
+    static void Walk(FBlock b, ulong[] st, ulong[]? ever, HashSet<FNode>? gone, HashSet<FNode> zero)
     {
         zero.Clear();
-        bool IsZero(Node v) => v is { Op: Opc.Const, X: null, I: 0 } || zero.Contains(v);
+        bool IsZero(FNode v) => v is { Op: Opc.Const, X: null, I: 0 } || zero.Contains(v);
         foreach (var n in b.Code)
         {
             if (n.Op == Opc.VarLd && (st[n.I >> 6] & (1UL << (int)n.I)) == 0) zero.Add(n);
@@ -233,14 +233,14 @@ public static class CountPairs
 
     /// <summary>`t = retain(v); ...; release(t)`, all in one block, t read nowhere but between (its other stores are read
     /// by nothing), and nothing between that calls or writes memory: neither count is needed.</summary>
-    static bool Borrows(Body body)
+    static bool Borrows(FBody body)
     {
-        var reads = new Dictionary<long, List<Node>>();
+        var reads = new Dictionary<long, List<FNode>>();
         foreach (var n in body.Nodes())
             if (n.Op == Opc.VarLd) { if (!reads.TryGetValue(n.I, out var l)) reads[n.I] = l = []; l.Add(n); }
         var uses = Graph.Uses(body);
-        var repl = new Dictionary<Node, Node>();
-        var gone = new HashSet<Node>();
+        var repl = new Dictionary<FNode, FNode>();
+        var gone = new HashSet<FNode>();
         foreach (var b in body.Blocks)
         {
             var code = b.Code;
@@ -249,7 +249,7 @@ public static class CountPairs
                 var r = code[i];
                 if (!IsRetain(r) || code[i + 1] is not { Op: Opc.VarSt } set || set.A[0] != r || uses.GetValueOrDefault(r) != 1) continue;
                 long t = set.I;
-                if (t < body.Args.Length || !reads.TryGetValue(t, out var rl) || rl.Any(x => x.Block != b || code.IndexOf(x) < i)) continue;
+                if (t < body.Args.Count || !reads.TryGetValue(t, out var rl) || rl.Any(x => x.Block != b || code.IndexOf(x) < i)) continue;
                 int last = rl.Max(x => code.IndexOf(x));
                 if (last < i) continue;
                 var rd = code[last];
@@ -275,7 +275,7 @@ public static class CountPairs
 
     /// <summary>The tries whose one handler catches everything and only throws it again: the try goes (its blocks and
     /// regions into the region around it), and the handler's code, which nothing reaches then, with it.</summary>
-    internal static bool EmptyCleanups(Body body)
+    internal static bool EmptyCleanups(FBody body)
     {
         bool any = false;
         foreach (var t in body.Regions.Where(r => r.Kind == RegionKind.Try).ToList())
@@ -302,10 +302,10 @@ public static class CountPairs
 
     /// <summary>The handler's code, and the blocks only it reaches, do nothing but keep the exception in variables and
     /// throw it again.</summary>
-    static bool OnlyRethrows(Body body, Region h)
+    static bool OnlyRethrows(FBody body, FRegion h)
     {
-        var set = new HashSet<Block>();
-        var work = new Stack<Block>();
+        var set = new HashSet<FBlock>();
+        var work = new Stack<FBlock>();
         set.Add(h.Entry); work.Push(h.Entry);
         while (work.Count > 0)
         {
@@ -317,7 +317,7 @@ public static class CountPairs
         foreach (var b in set)
         {
             if (b != h.Entry && b.Preds.Any(p => !set.Contains(p))) return false;
-            if (b != h.Entry && b.Region != h && !(b.Region.Kind == RegionKind.Root || b.Region == h.Try?.Parent)) return false;
+            if (b != h.Entry && b.Region != h && !(b.Region.Kind == RegionKind.Root || !h.Try.IsNull && b.Region == h.Try.Parent)) return false;
             foreach (var n in b.Code)
                 switch (n.Op)
                 {

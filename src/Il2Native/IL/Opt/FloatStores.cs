@@ -45,9 +45,9 @@ public static class FloatStores
     /// <summary>The helpers a body's stores outside loops call, in the order it first asks for them: the low two bits the
     /// first (1: the double's, 2: the float's), the next two the second; 0 none. A body with a store in a loop only is 3 in
     /// the low bits (rewritten, no helper).</summary>
-    static int Needs(Body body)
+    static int Needs(FBody body)
     {
-        HashSet<Block>? inLoop = null;
+        HashSet<FBlock>? inLoop = null;
         int first = 0, second = 0;
         bool any = false;
         foreach (var b in body.Blocks)
@@ -68,9 +68,9 @@ public static class FloatStores
     static readonly double s_nan64 = BitConverter.Int64BitsToDouble(unchecked((long)0xFFF8000000000000UL));
     static readonly double s_nan32 = BitConverter.Int32BitsToSingle(unchecked((int)0xFFC00000));
 
-    public static void Run(Body body, Func<bool, LowFunction> canon)
+    public static void Run(FBody body, Func<bool, LowFunction> canon)
     {
-        HashSet<Block>? inLoop = null;
+        HashSet<FBlock>? inLoop = null;
         foreach (var b in body.Blocks)
             for (int i = 0; i < b.Code.Count; i++)
             {
@@ -80,10 +80,10 @@ public static class FloatStores
                 if (v.Op == Opc.Const || v is { Op: Opc.Lo, L: LOp.F64Load or LOp.F32Load }) continue;
                 bool d = n.L == LOp.F64Store;
                 var k = d ? VK.F64 : VK.F32;
-                Node New(Opc op, VK kind, params Node[] a) => new() { Op = op, Kind = kind, A = a, Block = b, Id = body.NextId(), Pos = n.Pos, Scope = n.Scope };
+                FNode New(Opc op, VK kind, params FNode[] a) => body.Low(op, kind, a: a, block: b, id: body.NextId(), pos: n.Pos, scope: n.Scope);
                 inLoop ??= Graph.LoopBlocks(body);
-                var add = new List<Node>();
-                Node canonical;
+                var add = new List<FNode>();
+                FNode canonical;
                 if (inLoop.Contains(b))
                 {
                     var nan = New(Opc.Const, k); nan.D = d ? s_nan64 : s_nan32;
@@ -96,9 +96,9 @@ public static class FloatStores
                     canonical = New(Opc.Call, k, v); canonical.X = canon(d);
                     add.Add(canonical);
                 }
-                b.Code.InsertRange(i, add);
+                b.Code.InsertRange(i, [.. add]);
                 i += add.Count;
-                n.A[1] = canonical;
+                n.A.Set(1, canonical);
             }
     }
 }

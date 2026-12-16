@@ -46,7 +46,7 @@ public static class LeafReleases
         foreach (var f in m.Functions.ToList())
         {
             if (f.Body == null || f.ForwardTo != null || f.Dead) continue;
-            List<Node>? sites = null;
+            List<FNode>? sites = null;
             foreach (var b in f.Body.Blocks)
                 foreach (var n in b.Code)
                     if (IsHinted(m, n) && (DestroyOf(st, n.I) != null || FlatOf(st, n.I) != null)) (sites ??= []).Add(n);
@@ -72,7 +72,7 @@ public static class LeafReleases
                 Graph.UnlinkAt(site, 0);
                 site.Code.RemoveAt(site.Code.Count - 1);
                 var end = Sequence(st, f.Body, site, call.A[0], destroy, call.Pos, call.Scope, true, false);
-                Graph.SetTerminator(end, new Node { Op = Opc.Br, Kind = VK.Void, Id = f.Body.NextId(), Pos = call.Pos, Scope = call.Scope }, cont);
+                Graph.SetTerminator(end, f.Body.Low(Opc.Br, VK.Void, id: f.Body.NextId(), pos: call.Pos, scope: call.Scope), cont);
                 any = true;
             }
             if (any) { Graph.Simplify(f.Body); changed.Add(f); }
@@ -84,7 +84,7 @@ public static class LeafReleases
         return changed;
     }
 
-    static bool IsHinted(LowModule m, Node n) => n.Op == Opc.Call && n.I != 0 && n.X == m.ReleaseFn;
+    static bool IsHinted(LowModule m, FNode n) => n.Op == Opc.Call && n.I != 0 && n.X == m.ReleaseFn;
 
     static LowFunction? DestroyOf(State st, long hint)
     {
@@ -131,15 +131,15 @@ public static class LeafReleases
         r = st.M.AddFunction("rt.release of " + destroy.Name, new LowSig([VK.I32], []));
         // (its own code stores a count, no field: what its call can store is what the destruction it calls can)
         r.FieldStoreSet = 1;
-        var body = new Body { Stage = Stage.Low, Function = r };
+        var body = new FBody(r);
         r.Body = body;
-        body.Root = new Region { Kind = RegionKind.Root };
+        body.Root = body.LowRegion(RegionKind.Root);
         body.Regions.Add(body.Root);
         var entry = Graph.NewBlock(body, body.Root);
-        body.Args = [new Node { Op = Opc.Arg, Kind = VK.I32, I = 0, Id = body.NextId(), Block = entry }];
-        body.Vars.Add(new Var { Kind = VK.I32 });
+        body.Args.Add(body.Low(Opc.Arg, VK.I32, i: 0, id: body.NextId(), block: entry));
+        body.NewVar(VK.I32);
         var end = Sequence(st, body, entry, body.Args[0], destroy, -1, 0, false, false);
-        Graph.SetTerminator(end, new Node { Op = Opc.Ret, Kind = VK.Void, Id = body.NextId() });
+        Graph.SetTerminator(end, body.Low(Opc.Ret, VK.Void, id: body.NextId()));
         st.LeafOfRelease[r] = destroy;
         return st.ReleaseOf[destroy] = r;
     }
@@ -148,19 +148,19 @@ public static class LeafReleases
     /// taken down by one, a count of one cleared and the object destroyed (in a loop, the destruction itself written
     /// out when it can be, with the releases of a leaf's class it makes written out in their turn, one level), anything
     /// else left. Returns the block where the code goes on (no terminator yet).</summary>
-    static Block Sequence(State st, Body body, Block cur, Node p, LowFunction destroy, int pos, int scope, bool inLoop, bool nested)
+    static FBlock Sequence(State st, FBody body, FBlock cur, FNode p, LowFunction destroy, int pos, int scope, bool inLoop, bool nested)
     {
-        Node N(Block b, Opc op, VK kind, params Node[] a)
+        FNode N(FBlock b, Opc op, VK kind, params FNode[] a)
         {
-            var n = new Node { Op = op, Kind = kind, A = a, Block = b, Id = body.NextId(), Pos = pos, Scope = scope };
+            var n = body.Low(op, kind, a: a, block: b, id: body.NextId(), pos: pos, scope: scope);
             b.Code.Add(n);
             return n;
         }
-        Node Lo(Block b, LOp op, VK kind, params Node[] a) { var n = N(b, Opc.Lo, kind, a); n.L = op; if (LOps.HasOffset(op)) n.Sub = (byte)LOps.NaturalAlign(op); return n; }
-        Node K(Block b, long v) { var n = N(b, Opc.Const, VK.I32); n.I = v; return n; }
-        void Br(Block b, Block to) => Graph.SetTerminator(b, new Node { Op = Opc.Br, Kind = VK.Void, Id = body.NextId(), Pos = pos, Scope = scope }, to);
-        void BrIf(Block b, Node c, Block yes, Block no) => Graph.SetTerminator(b, new Node { Op = Opc.BrIf, Kind = VK.Void, A = [c], Id = body.NextId(), Pos = pos, Scope = scope }, yes, no);
-        Block New() => Graph.NewBlock(body, cur.Region);
+        FNode Lo(FBlock b, LOp op, VK kind, params FNode[] a) { var n = N(b, Opc.Lo, kind, a); n.L = op; if (LOps.HasOffset(op)) n.Sub = (byte)LOps.NaturalAlign(op); return n; }
+        FNode K(FBlock b, long v) { var n = N(b, Opc.Const, VK.I32); n.I = v; return n; }
+        void Br(FBlock b, FBlock to) => Graph.SetTerminator(b, body.Low(Opc.Br, VK.Void, id: body.NextId(), pos: pos, scope: scope), to);
+        void BrIf(FBlock b, FNode c, FBlock yes, FBlock no) => Graph.SetTerminator(b, body.Low(Opc.BrIf, VK.Void, a: [c], id: body.NextId(), pos: pos, scope: scope), yes, no);
+        FBlock New() => Graph.NewBlock(body, cur.Region);
 
         var join = New();
         var obj = New();
@@ -181,7 +181,7 @@ public static class LeafReleases
             // small size is Rt.FreeFixed, which the inliner puts here: a few nodes, the block kept aside for the next
             // allocation of its size)
             var m = st.M;
-            var map = new Dictionary<Node, Node> { [destroy.Body!.Args[0]] = p };
+            var map = new Dictionary<FNode, FNode> { [destroy.Body!.Args[0]] = p };
             var at = last;
             foreach (var x in destroy.Body.Blocks[0].Code)
             {
