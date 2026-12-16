@@ -67,7 +67,23 @@ public static class Fixture
             + (b > int.MaxValue ? 1024 : 0) + (int)joined;
     }
 
-    public static int Main() => Wide(Shared()) + Wide(First()) + CheckDispatch() + Rotate(27, 4, 3) + Rotate(27, 4, 0) * 2 + Rotate(1, 2, -3)
+    static bool Negative(long value) => value < 0;
+    static short Combine(sbyte a, byte b, short c, ushort d, char e, bool negative)
+        => (short)((negative ? -a : a) + b * 257 + c * 13 + d - e);
+
+    public static int Bits(int x, int count)
+    {
+        long input = ((long)x << 32) | (uint)~x;
+        long shifted = (input << count) ^ (input >> count) ^ (~input >>> count);
+        long product = -shifted * 0x123456789abcdefL;
+        int high = (int)(product >>> 32);
+        int mixed = ((-x << count) | (x >>> count)) ^ (~x >> count);
+        int small = Combine((sbyte)shifted, (byte)product, (short)input, (ushort)x, (char)high, Negative(product));
+        return high ^ mixed ^ (small * 65537) ^ (int)(product & shifted);
+    }
+
+    public static int Main() => Bits(0x13579bdf, 37) + Wide(Shared()) + Wide(First()) + CheckDispatch()
+        + Rotate(27, 4, 3) + Rotate(27, 4, 0) * 2 + Rotate(1, 2, -3)
         + Choose(-1, 1) + Choose(2, 4) + Mix(First(), Shared(), 64, int.MinValue, Second())
         + Difference(int.MaxValue, -1) + Reassign(Shared());
 

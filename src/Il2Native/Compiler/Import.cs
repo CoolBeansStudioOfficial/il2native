@@ -39,6 +39,8 @@ internal static class Import
         static Scalar ReadType(ref BlobReader reader, bool allowVoid = false) => reader.ReadByte() switch
         {
             1 when allowVoid => Scalar.Void,
+            2 => Scalar.Boolean, 3 => Scalar.Char, 4 => Scalar.I8, 5 => Scalar.U8,
+            6 => Scalar.I16, 7 => Scalar.U16,
             8 => Scalar.I32, 9 => Scalar.U32, 10 => Scalar.I64, 11 => Scalar.U64,
             var code => throw new NotSupportedException($"Unsupported signature element 0x{code:X2}")
         };
@@ -130,6 +132,28 @@ internal static class Import
                 return value;
             }
 
+            // Small integers have an i32 evaluation-stack representation. Truncate at
+            // storage boundaries and preserve the extension required on the next load.
+            int Narrow(int value, Scalar type, int offset)
+            {
+                Op kind = type switch
+                {
+                    Scalar.I8 => Op.SignedByte, Scalar.U8 or Scalar.Boolean => Op.UnsignedByte,
+                    Scalar.I16 => Op.SignedShort, Scalar.U16 or Scalar.Char => Op.UnsignedShort,
+                    _ => throw new InvalidOperationException()
+                };
+                if (ops[value].Kind == kind) return value;
+                ops.Add(new(kind, offset, value));
+                return ops.Count - 1;
+            }
+
+            int Store(Scalar type, int offset)
+            {
+                int value = Expect(type);
+                return type is Scalar.I8 or Scalar.U8 or Scalar.I16 or Scalar.U16 or Scalar.Char or Scalar.Boolean
+                    ? Narrow(value, type, offset) : value;
+            }
+
             Target(0);
             for (int index = 0; index < pending.Count; index++)
             {
@@ -179,7 +203,7 @@ internal static class Import
                     if (code == 0) continue;
                     if (code == 0x2a)
                     {
-                        int result = methodType.Result == Scalar.Void ? -1 : Expect(methodType.Result);
+                        int result = methodType.Result == Scalar.Void ? -1 : Store(methodType.Result, offset);
                         if (stack.Count != 0) throw new BadImageFormatException("Invalid return stack");
                         Finish(result);
                         break;
@@ -192,7 +216,7 @@ internal static class Import
                         if (slot >= slots.Length) throw new BadImageFormatException("Slot out of range");
                         if (code is >= 0x0a and <= 0x0d or 0x10 or 0x13 or 0xfe0b or 0xfe0e)
                         {
-                            slots[slot] = Expect(argument ? methodType.Parameters[slot] : localTypes[slot]);
+                            slots[slot] = Store(argument ? methodType.Parameters[slot] : localTypes[slot], offset);
                             continue;
                         }
                         Push(slots[slot]);
@@ -245,6 +269,12 @@ internal static class Import
                         case 0x21:
                             op = new(Op.Constant, offset, Constant: instruction.Wide, Type: Scalar.I64);
                             break;
+                        case 0x67 or 0x68 or 0xd1 or 0xd2:
+                            Push(Narrow(Pop(), code switch
+                            {
+                                0x67 => Scalar.I8, 0x68 => Scalar.I16, 0xd1 => Scalar.U16, _ => Scalar.U8
+                            }, offset));
+                            continue;
                         case 0x69 or 0x6d or 0x6a or 0x6e:
                             int source = Pop();
                             var targetType = code is 0x69 or 0x6d ? Scalar.I32 : Scalar.I64;
@@ -261,14 +291,28 @@ internal static class Import
                             var called = GetSignature(callee);
                             int count = called.Parameters.Length;
                             int start = operands.Count;
-                            for (int i = count - 1; i >= 0; i--) operands.Add(Expect(called.Parameters[i]));
+                            for (int i = count - 1; i >= 0; i--) operands.Add(Store(called.Parameters[i], offset));
                             operands.Reverse(start, count);
                             op = new(Op.Call, offset, start, count, Callee: callee, Type: called.Result.StackType());
                             break;
-                        case 0x58 or 0x59 or 0x5a:
+                        case 0x65 or 0x66:
+                            int unary = Pop();
+                            op = new(code == 0x65 ? Op.Negate : Op.Complement, offset, unary, Type: ops[unary].Type);
+                            break;
+                        case 0x62 or 0x63 or 0x64:
+                            int shift = Expect(Scalar.I32), shifted = Pop();
+                            op = new(code switch
+                            {
+                                0x62 => Op.ShiftLeft, 0x63 => Op.ShiftRight, _ => Op.ShiftRightUnsigned
+                            }, offset, shifted, shift, Type: ops[shifted].Type);
+                            break;
+                        case 0x58 or 0x59 or 0x5a or 0x5f or 0x60 or 0x61:
                             int right = Pop(), left = Expect(ops[right].Type);
-                            op = new(code == 0x58 ? Op.Add : code == 0x59 ? Op.Subtract : Op.Multiply,
-                                offset, left, right, Type: ops[left].Type);
+                            op = new(code switch
+                            {
+                                0x58 => Op.Add, 0x59 => Op.Subtract, 0x5a => Op.Multiply,
+                                0x5f => Op.And, 0x60 => Op.Or, _ => Op.Xor
+                            }, offset, left, right, Type: ops[left].Type);
                             break;
                         default:
                             throw new NotSupportedException($"Method row {id.Row}, IL_{offset:X4}, opcode 0x{code:X2}");
@@ -334,7 +378,7 @@ internal static class Import
                 0x1f or >= 0x2b and <= 0x37 => reader.ReadSByte(),
                 0x20 or 0x28 or >= 0x38 and <= 0x44 => reader.ReadInt32(),
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x58 and <= 0x5a
-                    or 0x69 or 0x6a or 0x6d or 0x6e or >= 0xfe01 and <= 0xfe05 => 0,
+                    or >= 0x5f and <= 0x6a or 0x6d or 0x6e or 0xd1 or 0xd2 or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
             };
             if (code is >= 0x2b and <= 0x44)

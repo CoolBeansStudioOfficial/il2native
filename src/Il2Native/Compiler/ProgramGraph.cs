@@ -4,16 +4,19 @@ namespace Il2Native.Compiler;
 
 // Local to a compilation of one module. Definition IDs are stable across discovery orders.
 internal readonly record struct Definition(int Row);
-internal enum Scalar { Void, I32, U32, I64, U64 }
+internal enum Scalar { Void, Boolean, Char, I8, U8, I16, U16, I32, U32, I64, U64 }
 internal static class Scalars
 {
     internal static Scalar StackType(this Scalar type) => type switch
     {
-        Scalar.U32 => Scalar.I32, Scalar.U64 => Scalar.I64, _ => type
+        Scalar.Boolean or Scalar.Char or Scalar.I8 or Scalar.U8 or Scalar.I16 or Scalar.U16 or Scalar.U32 => Scalar.I32,
+        Scalar.U64 => Scalar.I64, _ => type
     };
 }
 internal sealed record Signature(Scalar Result, ImmutableArray<Scalar> Parameters);
 internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, Add, Subtract, Multiply,
+    And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightUnsigned, Negate, Complement,
+    SignedByte, UnsignedByte, SignedShort, UnsignedShort,
     Equal, NotEqual, Less, LessUnsigned, Greater, GreaterUnsigned, AtLeast, AtLeastUnsigned, AtMost, AtMostUnsigned }
 
 // A non-void row defines one typed SSA value. Operands name earlier rows in the same template.

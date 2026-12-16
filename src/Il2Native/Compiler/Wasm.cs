@@ -116,6 +116,29 @@ internal static class Wasm
                             bytes.Add(op.Type == Scalar.I64 ? (byte)0x42 : (byte)0x41);
                             bytes.Number(op.Constant, signed: true);
                             break;
+                        case Op.SignedByte or Op.UnsignedByte or Op.SignedShort or Op.UnsignedShort:
+                            Load(op.Left);
+                            if (body.Operations[op.Left].Type == Scalar.I64) bytes.Add(0xa7);
+                            // Keep the baseline independent of the optional sign-extension feature.
+                            if (op.Kind is Op.SignedByte or Op.SignedShort)
+                            {
+                                byte distance = op.Kind == Op.SignedByte ? (byte)24 : (byte)16;
+                                bytes.AddRange([0x41, distance, 0x74, 0x41, distance, 0x75]);
+                            }
+                            else
+                            {
+                                bytes.Add(0x41);
+                                bytes.Number(op.Kind == Op.UnsignedByte ? 255 : 65535, signed: true);
+                                bytes.Add(0x71);
+                            }
+                            break;
+                        case Op.Negate or Op.Complement:
+                            bytes.Add(op.Type == Scalar.I64 ? (byte)0x42 : (byte)0x41);
+                            bytes.Number(op.Kind == Op.Negate ? 0 : -1, signed: true);
+                            Load(op.Left);
+                            int unary = op.Kind == Op.Negate ? 0x6b : 0x73;
+                            bytes.Add((byte)(unary + (op.Type == Scalar.I64 ? 0x12 : 0)));
+                            break;
                         case Op.Wrap or Op.Extend or Op.ExtendUnsigned:
                             Load(op.Left);
                             bytes.Add(op.Kind switch { Op.Wrap => 0xa7, Op.Extend => 0xac, _ => 0xad });
@@ -128,12 +151,17 @@ internal static class Wasm
                         default:
                             Load(op.Left);
                             Load(op.Right);
+                            // IL shift counts are i32 even when the shifted operand is i64.
+                            if (op.Type == Scalar.I64 && op.Kind is Op.ShiftLeft or Op.ShiftRight or Op.ShiftRightUnsigned)
+                                bytes.Add(0xad);
                             int opcode = op.Kind switch
                             {
                                 Op.Equal => 0x46, Op.NotEqual => 0x47, Op.Less => 0x48, Op.LessUnsigned => 0x49,
                                 Op.Greater => 0x4a, Op.GreaterUnsigned => 0x4b, Op.AtMost => 0x4c,
                                 Op.AtMostUnsigned => 0x4d, Op.AtLeast => 0x4e, Op.AtLeastUnsigned => 0x4f,
                                 Op.Add => 0x6a, Op.Subtract => 0x6b, Op.Multiply => 0x6c,
+                                Op.And => 0x71, Op.Or => 0x72, Op.Xor => 0x73,
+                                Op.ShiftLeft => 0x74, Op.ShiftRight => 0x75, Op.ShiftRightUnsigned => 0x76,
                                 _ => throw new InvalidOperationException()
                             };
                             if (body.Operations[op.Left].Type == Scalar.I64)
