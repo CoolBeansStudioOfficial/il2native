@@ -877,7 +877,9 @@ public sealed partial class IlCompiler
             IfConversion.Run(flat); // (a branch around a few number operations is a select; after the plugins read the branches)
             PhaseLog.End(PhaseLog.T.LowerShape, ts);
             long tp = PhaseLog.Start();
+            var pm = S4Probe.Start();
             var plan = PlanMethod(m, flat, variant);
+            S4Probe.EndJob(pm);
             PhaseLog.End(PhaseLog.T.LowerPlan, tp);
             // (lowering reads the planned body and the plan's tables by node; the copy goes back after)
             if (s_dump != null && m.ToString().Contains(s_dump)) Console.Error.WriteLine($"== {m}\n{flat.Dump()}");

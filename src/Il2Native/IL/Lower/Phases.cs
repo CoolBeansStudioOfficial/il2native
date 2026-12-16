@@ -172,7 +172,9 @@ public sealed partial class IlCompiler : IReachHost
                 {
                     body.Edited();
                     Inline.CanonClock.Start();
+                    S4Probe.Kind = 1;
                     plan = Plan.Build(ctx);
+                    S4Probe.Kind = 0;
                     Inline.CanonClock.Stop();
                     plan.Entry = entry;
                     Inline.Adopt(plan, state!);
@@ -191,9 +193,9 @@ public sealed partial class IlCompiler : IReachHost
             // (Body.Version bumped after each pass whatever it reports: a planned body is never its solve's again, Plan.Build)
             int promoted = Il2Native.IL.Ir.SlotPromotion.Run(body);
             body.Edited();
-            if (promoted > 0) Canon.Replan(ctx, plan);
+            if (promoted > 0) { S4Probe.Kind = 3; Canon.Replan(ctx, plan); S4Probe.Kind = 0; }
             // (what inlining left: a field read twice with no write between, the second is the first: RedundantLoads.cs)
-            if (RedundantLoads.Run(ctx, plan) > 0) Canon.Replan(ctx, plan);
+            if (RedundantLoads.Run(ctx, plan) > 0) { S4Probe.Kind = 4; Canon.Replan(ctx, plan); S4Probe.Kind = 0; }
             body.Edited();
             // (an inlined callee's facts are the caller's now: recorded as its own lowering would have recorded them. In a job at the join, in
             // the job's order: a job reads the facts merged before the jobs (LowerJobs), where a callee that is a job of its own is merged already)
@@ -227,7 +229,8 @@ public sealed partial class IlCompiler : IReachHost
         if (u.Flat == null || u.Error != null) return null;
         var body = u.Flat.Thaw(held: false);
         var ctx = new PlanContext(callee, body, Solution, variant) { FinalRound = FinalRound };
-        return (body, Plan.Build(ctx));
+        S4Probe.Kind = 6;
+        try { return (body, Plan.Build(ctx)); } finally { S4Probe.Kind = 0; }
     }
 
     /// <summary>The [UnmanagedCallersOnly(EntryPoint = ...)] methods of the module, with their export names.</summary>

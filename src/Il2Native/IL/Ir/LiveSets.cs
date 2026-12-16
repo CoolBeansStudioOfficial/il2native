@@ -18,6 +18,7 @@ internal static class LiveSets
         Func<FNode, IReadOnlyList<FNode>> kept, Func<FNode, FNode, bool>? skip,
         LiveMap liveIn, LiveMap liveOut)
     {
+        S4Probe.Solves++;
         var blocks = body.Blocks;
         int nb = blocks.Count;
         var bi = new Dictionary<FBlock, int>(nb);
