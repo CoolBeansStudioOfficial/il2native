@@ -1,16 +1,4 @@
-const workgroupSize = 128;
-
-function source(count) {
-    return /* wgsl */`
-const COUNT: u32 = ${count}u;
-@group(0) @binding(0) var<storage, read> arena: array<u32>;
-@group(0) @binding(1) var<storage, read_write> rows: array<u32>;
-
-fn fail(base: u32, status: u32) {
-    for (var i = 0u; i < 8u; i++) { rows[base + i] = 0u; }
-    rows[base] = status;
-}
-
+export const peReads = /* wgsl */`
 fn has(offset: u32, size: u32, end: u32) -> bool {
     return offset <= end && size <= end - offset;
 }
@@ -53,6 +41,22 @@ fn map_rva(base: u32, table: u32, sections: u32, rva: u32, size: u32, image_end:
     }
     return select(0xffffffffu, file_offset, found == 1u);
 }
+`;
+
+const workgroupSize = 128;
+
+function source(count) {
+    return /* wgsl */`
+const COUNT: u32 = ${count}u;
+@group(0) @binding(0) var<storage, read> arena: array<u32>;
+@group(0) @binding(1) var<storage, read_write> rows: array<u32>;
+
+fn fail(base: u32, status: u32) {
+    for (var i = 0u; i < 8u; i++) { rows[base + i] = 0u; }
+    rows[base] = status;
+}
+
+${peReads}
 
 @compute @workgroup_size(${workgroupSize})
 fn Main(@builtin(global_invocation_id) gid: vec3<u32>) {

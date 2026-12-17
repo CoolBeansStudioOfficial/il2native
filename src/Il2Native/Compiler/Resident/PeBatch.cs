@@ -1,6 +1,10 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 
 namespace Il2Native.Compiler.Resident;
+
+internal enum ImportStage { Headers, Metadata, Diagnostics }
+internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Diagnostics);
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -10,6 +14,8 @@ internal sealed class PeBatch
     internal int Count { get; }
     internal ReadOnlyMemory<byte> Bytes { get; }
     internal Compaction Diagnostics { get; }
+    internal ImmutableArray<ImportStage> Stages { get; } =
+        [ImportStage.Headers, ImportStage.Metadata, ImportStage.Diagnostics];
 
     private PeBatch(int count, byte[] bytes)
     {
@@ -37,20 +43,49 @@ internal sealed class PeBatch
         return new(images.Length, bytes);
     }
 
-    internal uint[] ExecuteScalar()
+    private ReadOnlySpan<byte> Image(int lane)
+    {
+        var arena = Bytes.Span;
+        int offset = BinaryPrimitives.ReadInt32LittleEndian(arena[(lane * 8)..]);
+        int size = BinaryPrimitives.ReadInt32LittleEndian(arena[(lane * 8 + 4)..]);
+        return arena.Slice(offset, size);
+    }
+
+    internal ImportResult ExecuteScalar()
+    {
+        uint[] headers = [], metadata = [], diagnostics = [];
+        foreach (var stage in Stages)
+        {
+            switch (stage)
+            {
+                case ImportStage.Headers: headers = DecodeHeaders(); break;
+                case ImportStage.Metadata: metadata = DecodeMetadata(headers); break;
+                case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(metadata); break;
+                default: throw new InvalidOperationException("Unknown import stage");
+            }
+        }
+        return new(headers, metadata, diagnostics);
+    }
+
+    private uint[] DecodeHeaders()
     {
         var rows = new uint[checked(Count * RowWords)];
-        var arena = Bytes.Span;
         for (int lane = 0; lane < Count; lane++)
-        {
-            int offset = BinaryPrimitives.ReadInt32LittleEndian(arena[(lane * 8)..]);
-            int size = BinaryPrimitives.ReadInt32LittleEndian(arena[(lane * 8 + 4)..]);
-            PeHeaders.Decode(arena.Slice(offset, size), rows.AsSpan(lane * RowWords, RowWords));
-        }
+            PeHeaders.Decode(Image(lane), rows.AsSpan(lane * RowWords, RowWords));
         return rows;
     }
 
-    internal uint[] CompactDiagnostics(ReadOnlySpan<uint> rows)
+    private uint[] DecodeMetadata(ReadOnlySpan<uint> headers)
+    {
+        if (headers.Length != checked(Count * RowWords)) throw new ArgumentException("Invalid PE rows");
+        var rows = new uint[headers.Length];
+        for (int lane = 0; lane < Count; lane++)
+            MetadataRows.Decode(Image(lane), headers.Slice(lane * RowWords, RowWords),
+                rows.AsSpan(lane * RowWords, RowWords));
+        return rows;
+    }
+
+    private uint[] CompactDiagnostics(ReadOnlySpan<uint> rows)
     {
         if (rows.Length != checked(Count * RowWords)) throw new ArgumentException("Invalid PE rows");
         var words = new uint[Diagnostics.WordCount];

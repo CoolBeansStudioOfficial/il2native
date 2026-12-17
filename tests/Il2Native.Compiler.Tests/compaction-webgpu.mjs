@@ -12,7 +12,7 @@ const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/web
 const peSources = new Map();
 if (process.argv[3]) {
     peSources.set('pe.json', await readFile(process.argv[3]));
-    for (const file of ['pe-webgpu.mjs','pe-batch.mjs'])
+    for (const file of ['pe-webgpu.mjs','pe-batch.mjs','metadata-webgpu.mjs'])
         peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
 }
 const page = `<!doctype html><script type="module">
@@ -75,13 +75,14 @@ try {
     let peRows = 0;
     if (${peSources.size > 0}) {
         const {preparePeBatch} = await import('./pe-batch.mjs');
-        const {plan, arena, expected, diagnostics} = await (await fetch('./pe.json')).json();
+        const {plan, arena, expected, metadata, diagnostics} = await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
         const batch = preparePeBatch(device, plan);
         const storage = size => device.createBuffer({size, usage:U.STORAGE | U.COPY_SRC | U.COPY_DST});
         const input = storage(images.length);
         const rows = storage(batch.rowBytes);
+        const methods = storage(batch.rowBytes);
         const scratch = storage(batch.scratchBytes);
         const params = storage(batch.parameters.byteLength);
         const upload = device.createBuffer({size:input.size + params.size, usage:U.COPY_SRC, mappedAtCreation:true});
@@ -89,23 +90,26 @@ try {
         bytes.set(images);
         bytes.set(new Uint8Array(batch.parameters.buffer), images.length);
         upload.unmap();
-        const result = device.createBuffer({size:rows.size + diagnostics.length * 4, usage:U.MAP_READ | U.COPY_DST});
+        const result = device.createBuffer({size:rows.size + methods.size + diagnostics.length * 4, usage:U.MAP_READ | U.COPY_DST});
         const commands = device.createCommandEncoder();
         commands.copyBufferToBuffer(upload, 0, input, 0, input.size);
         commands.copyBufferToBuffer(upload, input.size, params, 0, params.size);
-        batch.record(commands, input, rows, scratch, params);
+        batch.record(commands, input, rows, methods, scratch, params);
         commands.copyBufferToBuffer(rows, 0, result, 0, rows.size);
-        commands.copyBufferToBuffer(scratch, plan.result * 4, result, rows.size, diagnostics.length * 4);
+        commands.copyBufferToBuffer(methods, 0, result, rows.size, methods.size);
+        commands.copyBufferToBuffer(scratch, plan.result * 4, result, rows.size + methods.size, diagnostics.length * 4);
         device.queue.submit([commands.finish()]);
         const validation = await device.popErrorScope();
         if (validation) throw Error(validation.message);
-        await result.mapAsync(GPUMapMode.READ);
+        await Promise.race([result.mapAsync(GPUMapMode.READ), device.lost.then(info => {
+            throw Error('Device lost: ' + info.reason + ' ' + info.message);
+        })]);
         const actual = new Uint32Array(result.getMappedRange());
-        expected.concat(diagnostics).forEach((value,i) => {
+        expected.concat(metadata, diagnostics).forEach((value,i) => {
             if (actual[i] !== value) throw Error('PE word ' + i + ' expected ' + value + ' got ' + actual[i]);
         });
         peRows = plan.count;
-        for (const buffer of [upload,input,params,rows,scratch,result]) buffer.destroy();
+        for (const buffer of [upload,input,params,rows,methods,scratch,result]) buffer.destroy();
     }
     await device.queue.onSubmittedWorkDone();
     if (errors.length || !cases.length) throw Error(errors.join(' ') || 'No cases');

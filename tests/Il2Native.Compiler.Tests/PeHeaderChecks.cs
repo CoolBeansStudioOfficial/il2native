@@ -7,7 +7,7 @@ using Il2Native.Compiler.Resident;
 
 internal static class PeHeaderChecks
 {
-    private sealed record Vector(byte[] Image, uint[] Expected);
+    private sealed record Vector(byte[] Image, uint[] Expected, uint[] Metadata);
 
     internal static void Run(string? outputPath)
     {
@@ -17,7 +17,9 @@ internal static class PeHeaderChecks
             typeof(Multi).Assembly.Location,
             typeof(Samples.Arithmetic).Assembly.Location
         }.Distinct(StringComparer.OrdinalIgnoreCase).Select(File.ReadAllBytes).Append(BuildPe32Plus()).ToArray();
-        var vectors = valid.Select(image => new Vector(image, Oracle(image))).ToList();
+        var vectors = valid.Select(Valid).ToList();
+        vectors.Add(Valid(EntryImages.Build(42, false)));
+        vectors.Add(Valid(EntryImages.Build(42, true)));
         vectors.Add(Invalid([], 1));
         for (int i = 0; i < 257; i++) vectors.Add(Invalid([unchecked((byte)i)], 1));
 
@@ -53,7 +55,7 @@ internal static class PeHeaderChecks
             byte[] badMetadata = (byte[])image.Clone();
             int cli = (int)Oracle(image)[3];
             vectors.Add(Invalid(image[..(cli + 71)], 2));
-            vectors.Add(new(image, Oracle(image)));
+            vectors.Add(Valid(image));
             byte[] badLength = (byte[])image.Clone();
             BinaryPrimitives.WriteUInt32LittleEndian(badLength.AsSpan(cli), 71);
             vectors.Add(Invalid(badLength, 2));
@@ -74,6 +76,34 @@ internal static class PeHeaderChecks
             BinaryPrimitives.WriteUInt32LittleEndian(overflowingMetadata.AsSpan(cli + 12), 0x100);
             vectors.Add(Invalid(overflowingMetadata, 3));
 
+            int metadataRoot = (int)Oracle(image)[4];
+            byte[] badVersionLength = (byte[])image.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(badVersionLength.AsSpan(metadataRoot + 12), uint.MaxValue);
+            vectors.Add(MetadataInvalid(badVersionLength, 4));
+
+            byte[] badTables = (byte[])image.Clone();
+            int tables = FindStream(image, metadataRoot, "#~");
+            int moduleCount = tables + 24;
+            BinaryPrimitives.WriteUInt32LittleEndian(badTables.AsSpan(moduleCount), uint.MaxValue);
+            vectors.Add(MetadataInvalid(badTables, 5));
+
+            byte[] invalidEntry = (byte[])image.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(invalidEntry.AsSpan(cli + 20), 0x06000000);
+            vectors.Add(MetadataInvalid(invalidEntry, 6));
+
+            byte[] nativeEntry = (byte[])image.Clone();
+            uint oldFlags = BinaryPrimitives.ReadUInt32LittleEndian(nativeEntry.AsSpan(cli + 16));
+            BinaryPrimitives.WriteUInt32LittleEndian(nativeEntry.AsSpan(cli + 16), oldFlags | 0x10);
+            vectors.Add(MetadataInvalid(nativeEntry, 6));
+
+            // A valid MethodDef token may replace the zero entry token of a library.
+            if (MetadataOracle(image, Oracle(image))[2] > 0)
+            {
+                byte[] validEntry = (byte[])image.Clone();
+                BinaryPrimitives.WriteUInt32LittleEndian(validEntry.AsSpan(cli + 20), 0x06000001);
+                vectors.Add(Valid(validEntry));
+            }
+
             if (optionalSize < 96) throw new Exception("Unexpected short optional header in fixture");
         }
 
@@ -81,18 +111,27 @@ internal static class PeHeaderChecks
         var batch = PeBatch.Pack(vectors.Select(vector => vector.Image).ToArray());
         if (batch.Count != vectors.Count || batch.Bytes.Length == 0)
             throw new Exception("PE arena has an invalid packed layout");
-        var actual = batch.ExecuteScalar();
+        var result = batch.ExecuteScalar();
+        var actual = result.Headers;
         if (!actual.SequenceEqual(expected))
         {
             int mismatch = Enumerable.Range(0, expected.Length).First(i => actual[i] != expected[i]);
             throw new Exception($"PE header row {mismatch / 8}, word {mismatch % 8}: expected {expected[mismatch]}, got {actual[mismatch]}");
         }
 
-        var failed = Enumerable.Range(0, batch.Count).Where(i => expected[i * 8] != 0).Select(i => (uint)i).ToArray();
+        var expectedMetadata = vectors.SelectMany(vector => vector.Metadata).ToArray();
+        var actualMetadata = result.Metadata;
+        if (!actualMetadata.SequenceEqual(expectedMetadata))
+        {
+            int mismatch = Enumerable.Range(0, expectedMetadata.Length).First(i => actualMetadata[i] != expectedMetadata[i]);
+            throw new Exception($"Metadata row {mismatch / 8}, word {mismatch % 8}: expected {expectedMetadata[mismatch]}, got {actualMetadata[mismatch]}");
+        }
+
+        var failed = Enumerable.Range(0, batch.Count).Where(i => expectedMetadata[i * 8] != 0).Select(i => (uint)i).ToArray();
         uint[] diagnostics = new uint[batch.Count + 1];
         diagnostics[0] = (uint)failed.Length;
         failed.CopyTo(diagnostics, 1);
-        if (!batch.CompactDiagnostics(actual).SequenceEqual(diagnostics))
+        if (!result.Diagnostics.SequenceEqual(diagnostics))
             throw new Exception("Header errors lost their source order");
         Console.WriteLine($"PASS: {batch.Count} PE/CLI rows, {failed.Length} ordered diagnostics.");
         if (outputPath is not null)
@@ -100,8 +139,8 @@ internal static class PeHeaderChecks
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
-            var plan = new { d.Count, d.WordCount, d.Result, d.Steps };
-            var vector = new { plan, arena = batch.Bytes.ToArray(), expected, diagnostics };
+            var plan = new { stages = batch.Stages, d.Count, d.WordCount, d.Result, d.Steps };
+            var vector = new { plan, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));
         }
     }
@@ -132,7 +171,67 @@ internal static class PeHeaderChecks
     {
         var row = new uint[8];
         row[0] = status;
-        return new(image, row);
+        return new(image, row, [status, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    private static Vector Valid(byte[] image)
+    {
+        var headers = Oracle(image);
+        return new(image, headers, MetadataOracle(image, headers));
+    }
+
+    private static Vector MetadataInvalid(byte[] changed, uint status)
+    {
+        var headers = Oracle(changed);
+        var metadata = new uint[8];
+        metadata[0] = status;
+        return new(changed, headers, metadata);
+    }
+
+    private static uint[] MetadataOracle(byte[] image, uint[] header)
+    {
+        if (header[0] != 0) return [header[0], 0, 0, 0, 0, 0, 0, 0];
+        using var pe = new PEReader(new MemoryStream(image));
+        var reader = pe.GetMetadataReader();
+        int methodOffset = reader.GetTableMetadataOffset(TableIndex.MethodDef);
+        int methodCount = reader.MethodDefinitions.Count;
+        int methodStride = reader.GetTableRowSize(TableIndex.MethodDef);
+        int blobOffset = reader.GetHeapMetadataOffset(HeapIndex.Blob);
+        int blobSize = reader.GetHeapSize(HeapIndex.Blob);
+        uint entry = header[6];
+        if ((header[7] & 0x10) != 0 || entry != 0 &&
+            (entry >> 24 != 6 || (entry & 0xffffff) == 0 || (entry & 0xffffff) > methodCount))
+            return [6, 0, 0, 0, 0, 0, 0, 0];
+        uint entryOffset = 0, entryRva = 0;
+        if (entry != 0)
+        {
+            int row = checked((int)(entry & 0xffffff));
+            int file = checked((int)header[4] + methodOffset + (row - 1) * methodStride);
+            entryOffset = checked((uint)file);
+            entryRva = checked((uint)reader.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(row)).RelativeVirtualAddress);
+        }
+        return [0,
+            methodCount == 0 ? 0 : checked(header[4] + (uint)methodOffset), checked((uint)methodCount), checked((uint)methodStride),
+            checked(header[4] + (uint)blobOffset), checked((uint)blobSize), entryOffset, entryRva];
+    }
+
+    private static int FindStream(byte[] image, int root, string target)
+    {
+        int versionLength = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(root + 12)));
+        int cursor = (root + 16 + versionLength + 3) & ~3;
+        int streams = BinaryPrimitives.ReadUInt16LittleEndian(image.AsSpan(cursor + 2));
+        cursor += 4;
+        for (int i = 0; i < streams; i++)
+        {
+            int offset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(cursor)));
+            cursor += 8;
+            int nameStart = cursor;
+            while (image[cursor] != 0) cursor++;
+            string name = System.Text.Encoding.ASCII.GetString(image, nameStart, cursor - nameStart);
+            cursor = (cursor + 4) & ~3;
+            if (name == target) return checked(root + offset);
+        }
+        throw new Exception($"Missing metadata stream {target}");
     }
 
     private static uint[] Oracle(byte[] image)
