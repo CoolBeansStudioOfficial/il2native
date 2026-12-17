@@ -10,9 +10,11 @@ internal static class ClosureChecks
         uint[] body = [0, 100, 101, 3, 8, 0, 1, 42];
         uint[] ssa = [0, 1, 1, 42, 0, 2, 0, 2];
         uint[] dependencies = [0, 0, 0, 0x02000001];
+        uint[] absent = new uint[8];
+        uint[] initializer = [0, 100, 101, 1, 8, 0, 0, 0];
         uint[] output = new uint[8];
 
-        EntryClosure.Verify(signature, body, ssa, dependencies, output);
+        EntryClosure.Verify(signature, body, ssa, dependencies, absent, absent, output);
         Check(output.SequenceEqual(new uint[] { 0, 1, signature[3], dependencies[3], 1, 42, 0, 2 }),
             "valid constant-return closure");
 
@@ -21,7 +23,7 @@ internal static class ClosureChecks
             uint[] mutated = (uint[])ssa.Clone();
             mutated[word] ^= 1;
             Array.Fill(output, 0xfeedu);
-            EntryClosure.Verify(signature, body, mutated, dependencies, output);
+            EntryClosure.Verify(signature, body, mutated, dependencies, absent, absent, output);
             Check(output[0] == Invalid && output.Skip(1).All(value => value == 0),
                 $"invalid SSA word {word}");
         }
@@ -30,17 +32,17 @@ internal static class ClosureChecks
         {
             uint[] invalidOwner = (uint[])dependencies.Clone();
             invalidOwner[3] = owner;
-            EntryClosure.Verify(signature, body, ssa, invalidOwner, output);
+            EntryClosure.Verify(signature, body, ssa, invalidOwner, absent, absent, output);
             Check(output[0] == Invalid && output.Skip(1).All(value => value == 0), "invalid owner token");
         }
 
         uint[] upstream = (uint[])ssa.Clone();
         upstream[0] = 7;
-        EntryClosure.Verify(signature, body, upstream, dependencies, output);
+        EntryClosure.Verify(signature, body, upstream, dependencies, absent, absent, output);
         Check(output[0] == 7 && output.Skip(1).All(value => value == 0), "upstream SSA error propagation");
 
         uint[] dependencyError = [10, 0, 0, 0];
-        EntryClosure.Verify(signature, body, ssa, dependencyError, output);
+        EntryClosure.Verify(signature, body, ssa, dependencyError, absent, absent, output);
         Check(output[0] == 10 && output.Skip(1).All(value => value == 0), "upstream dependency error propagation");
 
         foreach (var cctor in new[]
@@ -50,7 +52,10 @@ internal static class ClosureChecks
             new uint[] { 0, 0x06000002, 0x06000003, dependencies[3] }
         })
         {
-            EntryClosure.Verify(signature, body, ssa, cctor, output);
+            EntryClosure.Verify(signature, body, ssa, cctor, absent, absent, output);
+            Check(output[0] == Invalid, "missing initializer body");
+            EntryClosure.Verify(signature, body, ssa, cctor,
+                cctor[1] == 0 ? absent : initializer, cctor[2] == 0 ? absent : initializer, output);
             Check(output[0] == 11 && output.Skip(1).All(value => value == 0), "cctor rejection status");
         }
 
@@ -58,14 +63,14 @@ internal static class ClosureChecks
         bodyError[0] = 7;
         uint[] bodyErrorSsa = (uint[])ssa.Clone();
         bodyErrorSsa[0] = 7;
-        EntryClosure.Verify(signature, bodyError, bodyErrorSsa, dependencies, output);
+        EntryClosure.Verify(signature, bodyError, bodyErrorSsa, dependencies, absent, absent, output);
         Check(output[0] == 7 && output.Skip(1).All(value => value == 0), "upstream body error propagation");
 
-        CheckThrows(() => EntryClosure.Verify([], body, ssa, dependencies, output), "signature length");
-        CheckThrows(() => EntryClosure.Verify(signature, [], ssa, dependencies, output), "body length");
-        CheckThrows(() => EntryClosure.Verify(signature, body, [], dependencies, output), "SSA length");
-        CheckThrows(() => EntryClosure.Verify(signature, body, ssa, [], output), "dependency length");
-        CheckThrows(() => EntryClosure.Verify(signature, body, ssa, dependencies, new uint[7]), "output length");
+        CheckThrows(() => EntryClosure.Verify([], body, ssa, dependencies, absent, absent, output), "signature length");
+        CheckThrows(() => EntryClosure.Verify(signature, [], ssa, dependencies, absent, absent, output), "body length");
+        CheckThrows(() => EntryClosure.Verify(signature, body, [], dependencies, absent, absent, output), "SSA length");
+        CheckThrows(() => EntryClosure.Verify(signature, body, ssa, [], absent, absent, output), "dependency length");
+        CheckThrows(() => EntryClosure.Verify(signature, body, ssa, dependencies, absent, absent, new uint[7]), "output length");
     }
 
     private static void Check(bool condition, string name)

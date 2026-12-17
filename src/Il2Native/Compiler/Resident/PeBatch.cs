@@ -3,9 +3,9 @@ using System.Collections.Immutable;
 
 namespace Il2Native.Compiler.Resident;
 
-internal enum ImportStage { Headers, Metadata, EntryBodies, EntrySsa, Dependencies, VerifyClosure, Diagnostics }
+internal enum ImportStage { Headers, Metadata, EntryBodies, EntrySsa, Dependencies, InitializerBodies, VerifyClosure, Diagnostics }
 internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
-    uint[] Dependencies, uint[] Closure, uint[] Diagnostics);
+    uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics);
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -15,9 +15,21 @@ internal sealed class PeBatch
     internal int Count { get; }
     internal ReadOnlyMemory<byte> Bytes { get; }
     internal Compaction Diagnostics { get; }
+    internal static RowShader ClosureMap => EntryClosure.Shader();
+    internal static RowShader ModuleMap => DependencyMethod.Shader(1);
+    internal static RowShader OwnerMap => DependencyMethod.Shader(2);
+    private static T Status<T>(ReadOnlySpan<T> row) => row[0];
+    internal static RowShader StatusMap
+    {
+        get
+        {
+            var words = new WgslWords();
+            return words.Finish([Status<string>(words.Input(RowWords))]);
+        }
+    }
     internal ImmutableArray<ImportStage> Stages { get; } =
         [ImportStage.Headers, ImportStage.Metadata, ImportStage.EntryBodies, ImportStage.EntrySsa,
-            ImportStage.Dependencies, ImportStage.VerifyClosure, ImportStage.Diagnostics];
+            ImportStage.Dependencies, ImportStage.InitializerBodies, ImportStage.VerifyClosure, ImportStage.Diagnostics];
 
     private PeBatch(int count, byte[] bytes)
     {
@@ -59,6 +71,8 @@ internal sealed class PeBatch
         var signatures = new uint[checked(Count * 4)];
         var layouts = new uint[checked(Count * RowWords)];
         var dependencies = new uint[signatures.Length];
+        var moduleBodies = new uint[layouts.Length];
+        var ownerBodies = new uint[layouts.Length];
         var closure = new uint[layouts.Length];
         foreach (var stage in Stages)
         {
@@ -73,16 +87,28 @@ internal sealed class PeBatch
                         EntryDependencies.Scan(Image(i), metadata.AsSpan(i * 8, 8), layouts.AsSpan(i * 8, 8),
                             ssa.AsSpan(i * 8, 8), dependencies.AsSpan(i * 4, 4));
                     break;
+                case ImportStage.InitializerBodies:
+                    for (int i = 0; i < Count; i++)
+                    {
+                        var header = headers.AsSpan(i * RowWords, RowWords);
+                        var tables = metadata.AsSpan(i * RowWords, RowWords);
+                        DependencyMethod.Decode(Image(i), header, tables, dependencies[i * 4 + 1],
+                            moduleBodies.AsSpan(i * RowWords, RowWords));
+                        DependencyMethod.Decode(Image(i), header, tables, dependencies[i * 4 + 2],
+                            ownerBodies.AsSpan(i * RowWords, RowWords));
+                    }
+                    break;
                 case ImportStage.VerifyClosure:
                     for (int i = 0; i < Count; i++)
                         EntryClosure.Verify(signatures.AsSpan(i * 4, 4), bodies.AsSpan(i * 8, 8),
-                            ssa.AsSpan(i * 8, 8), dependencies.AsSpan(i * 4, 4), closure.AsSpan(i * 8, 8));
+                            ssa.AsSpan(i * 8, 8), dependencies.AsSpan(i * 4, 4),
+                            moduleBodies.AsSpan(i * 8, 8), ownerBodies.AsSpan(i * 8, 8), closure.AsSpan(i * 8, 8));
                     break;
                 case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(closure); break;
                 default: throw new InvalidOperationException("Unknown import stage");
             }
         }
-        return new(headers, metadata, bodies, ssa, dependencies, closure, diagnostics);
+        return new(headers, metadata, bodies, ssa, dependencies, moduleBodies, ownerBodies, closure, diagnostics);
     }
 
     private uint[] DecodeHeaders()
@@ -131,7 +157,7 @@ internal sealed class PeBatch
     {
         if (rows.Length != checked(Count * RowWords)) throw new ArgumentException("Invalid PE rows");
         var words = new uint[Diagnostics.WordCount];
-        for (int lane = 0; lane < Count; lane++) words[lane] = rows[lane * RowWords];
+        for (int lane = 0; lane < Count; lane++) words[lane] = Status(rows.Slice(lane * RowWords, RowWords));
         Compaction.ExecuteScalar(Diagnostics, words);
         return words[Diagnostics.Result..];
     }

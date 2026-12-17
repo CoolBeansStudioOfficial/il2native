@@ -13,7 +13,7 @@ const peSources = new Map();
 if (process.argv[3]) {
     peSources.set('pe.json', await readFile(process.argv[3]));
     for (const file of ['pe-webgpu.mjs','pe-batch.mjs','metadata-webgpu.mjs','body-webgpu.mjs',
-        'ssa-webgpu.mjs','dependencies-webgpu.mjs','closure-webgpu.mjs'])
+        'ssa-webgpu.mjs','dependencies-webgpu.mjs','row-map.mjs'])
         peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
 }
 const page = `<!doctype html><script type="module">
@@ -79,12 +79,35 @@ try {
     let typed = 0;
     if (${peSources.size > 0}) {
         const {preparePeBatch} = await import('./pe-batch.mjs');
-        const {plan, arena, expected, metadata, bodies, ssa, dependencies, closure, diagnostics} =
+        const {plan, maps, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
         const batch = preparePeBatch(device, plan);
         const storage = size => device.createBuffer({size, usage:U.STORAGE | U.COPY_SRC | U.COPY_DST});
+        const {prepareRowMap} = await import('./row-map.mjs');
+        const samples = Uint8Array.from(atob(maps.arena), c => c.charCodeAt(0));
+        const data = storage(samples.byteLength);
+        const args = storage(maps.input.length * 4);
+        device.queue.writeBuffer(data, 0, samples);
+        device.queue.writeBuffer(args, 0, new Uint32Array(maps.input));
+        for (const {shader, answers} of maps.variants) {
+            const dst = storage(answers.length * 4);
+            const read = device.createBuffer({size:dst.size, usage:U.MAP_READ | U.COPY_DST});
+            const enc = device.createCommandEncoder();
+            prepareRowMap(device, answers.length, shader).record(enc, data, args, dst);
+            enc.copyBufferToBuffer(dst, 0, read, 0, dst.size);
+            device.queue.submit([enc.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const values = new Uint32Array(read.getMappedRange());
+            answers.forEach((value,i) => {
+                if (values[i] !== value) throw Error('Row map mismatch at ' + i);
+            });
+            read.destroy();
+            dst.destroy();
+        }
+        data.destroy();
+        args.destroy();
         const input = storage(images.length);
         const rows = storage(batch.rowBytes);
         const methods = storage(batch.rowBytes);
@@ -93,6 +116,9 @@ try {
         const bodyRows = storage(batch.rowBytes);
         const typedRows = storage(batch.rowBytes);
         const dependencyRows = storage(plan.count * 16);
+        const initializer = storage(batch.rowBytes);
+        const moduleRows = storage(batch.rowBytes);
+        const ownerRows = storage(batch.rowBytes);
         const closureRows = storage(batch.rowBytes);
         const scratch = storage(batch.scratchBytes);
         const params = storage(batch.parameters.byteLength);
@@ -104,6 +130,7 @@ try {
         const outputs = [
             [rows, batch.rowBytes], [methods, batch.rowBytes], [bodyRows, batch.rowBytes],
             [typedRows, batch.rowBytes], [dependencyRows, plan.count * 16], [closureRows, batch.rowBytes],
+            [moduleRows, batch.rowBytes], [ownerRows, batch.rowBytes],
         ];
         const outputBytes = outputs.reduce((sum, [, size]) => sum + size, 0);
         const result = device.createBuffer({size:outputBytes + diagnostics.length * 4,
@@ -112,7 +139,8 @@ try {
         commands.copyBufferToBuffer(upload, 0, input, 0, input.size);
         commands.copyBufferToBuffer(upload, input.size, params, 0, params.size);
         batch.record(commands, {images:input, rows, methods, signatures, layouts, bodies:bodyRows,
-            ssa:typedRows, dependencies:dependencyRows, closure:closureRows, scratch, parameters:params});
+            ssa:typedRows, dependencies:dependencyRows, closure:closureRows,
+            initializer, moduleBodies:moduleRows, ownerBodies:ownerRows, scratch, parameters:params});
         let resultOffset = 0;
         for (const [buffer, size] of outputs) {
             commands.copyBufferToBuffer(buffer, 0, result, resultOffset, size);
@@ -126,10 +154,10 @@ try {
             throw Error('Device lost: ' + info.reason + ' ' + info.message);
         })]);
         const actual = new Uint32Array(result.getMappedRange());
-        if ([expected,metadata,bodies,ssa,closure].some(values => values.length !== plan.count * 8) ||
+        if ([expected,metadata,bodies,ssa,closure,moduleBodies,ownerBodies].some(values => values.length !== plan.count * 8) ||
             dependencies.length !== plan.count * 4 ||
             diagnostics.length !== plan.count + 1) throw Error('Invalid import oracle length');
-        expected.concat(metadata, bodies, ssa, dependencies, closure, diagnostics).forEach((value,i) => {
+        expected.concat(metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics).forEach((value,i) => {
             if (actual[i] !== value) throw Error('PE word ' + i + ' expected ' + value + ' got ' + actual[i]);
         });
         peRows = plan.count;
@@ -146,7 +174,7 @@ try {
         }
         if (!closed || !pendingInitializers) throw Error("Missing initializer coverage");
         if (!typed || typed >= constants) throw Error('Expected both accepted and rejected constant candidates');
-        for (const buffer of [upload,input,params,signatures,layouts,
+        for (const buffer of [upload,input,params,signatures,layouts,initializer,
             ...outputs.map(([buffer]) => buffer),scratch,result]) buffer.destroy();
     }
     await device.queue.onSubmittedWorkDone();

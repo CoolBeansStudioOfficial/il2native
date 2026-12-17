@@ -8,10 +8,11 @@ using Il2Native.Compiler.Resident;
 internal static class PeHeaderChecks
 {
     private sealed record Vector(byte[] Image, uint[] Expected, uint[] Metadata, uint[] Bodies,
-        uint[] Dependencies, uint[] Closure);
+        uint[] Dependencies, uint[] Closure, uint[] ModuleBodies, uint[] OwnerBodies);
 
     internal static void Run(string? outputPath)
     {
+        var maps = RowMapChecks.Run();
         var valid = new[]
         {
             typeof(Fixture).Assembly.Location,
@@ -32,11 +33,29 @@ internal static class PeHeaderChecks
         }
         vectors.Add(Valid(EntryImages.Build(42, false, ownerInitializer: true)));
         vectors.Add(Valid(EntryImages.Build(42, false, moduleInitializer: true, ownerInitializer: true)));
+        foreach (bool module in new[] { true, false })
+        {
+            byte[] image = EntryImages.Build(42, false, moduleInitializer: module, ownerInitializer: !module);
+            var candidate = Valid(image);
+            uint token = module ? candidate.Dependencies[1] : candidate.Dependencies[2];
+            int rid = checked((int)(token & 0xffffff));
+            int methodOffset = checked((int)candidate.Metadata[1] + (rid - 1) * (int)candidate.Metadata[3]);
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(methodOffset), uint.MaxValue);
+            var failedBody = new uint[] { 7, 0, 0, 0, 0, 0, 0, 0 };
+            vectors.Add(candidate with
+            {
+                Image = image,
+                ModuleBodies = module ? failedBody : candidate.ModuleBodies,
+                OwnerBodies = module ? candidate.OwnerBodies : failedBody,
+                Closure = [7, 0, 0, 0, 0, 0, 0, 0]
+            });
+        }
         byte[] badMethodList = EntryImages.Build(42, false, ownerInitializer: true);
         var malformedOwner = Valid(badMethodList);
         MutateOwnerMethodList(badMethodList);
         vectors.Add(malformedOwner with { Image = badMethodList,
-            Dependencies = [10, 0, 0, 0], Closure = [10, 0, 0, 0, 0, 0, 0, 0] });
+            Dependencies = [10, 0, 0, 0], Closure = [10, 0, 0, 0, 0, 0, 0, 0],
+            ModuleBodies = new uint[8], OwnerBodies = new uint[8] });
         vectors.Add(Valid(EntryImages.Build(-129, false, wideStrings: true)));
         vectors.Add(Valid(EntryImages.Build(128, false, wideBlobs: true)));
         foreach (int value in new[] { -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -128, 127, -129, 128, int.MinValue, int.MaxValue })
@@ -198,6 +217,12 @@ internal static class PeHeaderChecks
             int mismatch = Enumerable.Range(0, expectedDependencies.Length).First(i => result.Dependencies[i] != expectedDependencies[i]);
             throw new Exception($"Dependency row {mismatch / 4}, word {mismatch % 4}: expected {expectedDependencies[mismatch]}, got {result.Dependencies[mismatch]}");
         }
+        var expectedModuleBodies = vectors.SelectMany(vector => vector.ModuleBodies).ToArray();
+        if (!result.ModuleBodies.SequenceEqual(expectedModuleBodies))
+            throw new Exception("Module initializer body rows differ from PEReader oracle");
+        var expectedOwnerBodies = vectors.SelectMany(vector => vector.OwnerBodies).ToArray();
+        if (!result.OwnerBodies.SequenceEqual(expectedOwnerBodies))
+            throw new Exception("Owner initializer body rows differ from PEReader oracle");
         var expectedClosure = vectors.SelectMany(vector => vector.Closure).ToArray();
         if (!result.Closure.SequenceEqual(expectedClosure))
         {
@@ -231,9 +256,11 @@ internal static class PeHeaderChecks
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
-            var plan = new { stages = batch.Stages, d.Count, d.WordCount, d.Result, d.Steps };
-            var vector = new { plan, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
-                bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure, diagnostics };
+            var plan = new { stages = batch.Stages, PeBatch.ClosureMap, PeBatch.ModuleMap, PeBatch.OwnerMap,
+                PeBatch.StatusMap, d.Count, d.WordCount, d.Result, d.Steps };
+            var vector = new { plan, maps, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
+                bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
+                moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));
         }
     }
@@ -265,7 +292,7 @@ internal static class PeHeaderChecks
         var row = new uint[8];
         row[0] = status;
         return new(image, row, [status, 0, 0, 0, 0, 0, 0, 0], [status, 0, 0, 0, 0, 0, 0, 0],
-            new uint[4], [status, 0, 0, 0, 0, 0, 0, 0]);
+            new uint[4], [status, 0, 0, 0, 0, 0, 0, 0], new uint[8], new uint[8]);
     }
 
     private static Vector Valid(byte[] image)
@@ -275,7 +302,8 @@ internal static class PeHeaderChecks
         var body = BodyOracle(image, headers, metadata);
         var dependencies = DependencyOracle(image, headers, body);
         var closure = ClosureOracle(headers, body, dependencies);
-        return new(image, headers, metadata, body, dependencies, closure);
+        var (moduleBody, ownerBody) = InitializerBodies(image, headers, metadata, dependencies);
+        return new(image, headers, metadata, body, dependencies, closure, moduleBody, ownerBody);
     }
 
     private static Vector MetadataInvalid(byte[] changed, uint status)
@@ -284,7 +312,7 @@ internal static class PeHeaderChecks
         var metadata = new uint[8];
         metadata[0] = status;
         return new(changed, headers, metadata, [status, 0, 0, 0, 0, 0, 0, 0],
-            new uint[4], [status, 0, 0, 0, 0, 0, 0, 0]);
+            new uint[4], [status, 0, 0, 0, 0, 0, 0, 0], new uint[8], new uint[8]);
     }
 
     private static uint[] MetadataOracle(byte[] image, uint[] header)
@@ -327,6 +355,20 @@ internal static class PeHeaderChecks
         uint ownerCctor = ownerRid == 1 ? 0 :
             FindCctor(reader, MetadataTokens.TypeDefinitionHandle(ownerRid));
         return [0, moduleCctor, ownerCctor, 0x02000000u | (uint)ownerRid];
+    }
+
+    private static (uint[] Module, uint[] Owner) InitializerBodies(byte[] image, uint[] header,
+        uint[] metadata, uint[] dependencies)
+    {
+        if (dependencies[0] != 0 || metadata[0] != 0) return (new uint[8], new uint[8]);
+        uint[] For(uint token)
+        {
+            if (token == 0) return new uint[8];
+            uint[] initializerHeader = (uint[])header.Clone();
+            initializerHeader[6] = token;
+            return BodyOracle(image, initializerHeader, metadata);
+        }
+        return (For(dependencies[1]), For(dependencies[2]));
     }
 
     private static uint FindCctor(MetadataReader reader, TypeDefinitionHandle type)

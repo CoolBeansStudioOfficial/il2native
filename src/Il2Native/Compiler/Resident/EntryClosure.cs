@@ -3,49 +3,76 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Verifies the closed, local constant-return entry candidate.</summary>
 internal static class EntryClosure
 {
-    private const uint InvariantFailure = 0xffffffff;
+    internal static RowShader Shader()
+    {
+        var words = new WgslWords();
+        var result = new string[8];
+        Define<string, WgslWords>(words, words.Input(4), words.Input(8), words.Input(8),
+            words.Input(4), words.Input(8), words.Input(8), result);
+        return words.Finish(result);
+    }
 
     internal static void Verify(ReadOnlySpan<uint> signature, ReadOnlySpan<uint> body,
-        ReadOnlySpan<uint> ssa, ReadOnlySpan<uint> dependencies, Span<uint> output)
+        ReadOnlySpan<uint> ssa, ReadOnlySpan<uint> dependencies,
+        ReadOnlySpan<uint> moduleBody, ReadOnlySpan<uint> ownerBody, Span<uint> output) =>
+        Define<uint, ScalarWords>(default, signature, body, ssa, dependencies, moduleBody, ownerBody, output);
+
+    private static void Define<T, TOps>(TOps op, ReadOnlySpan<T> signature, ReadOnlySpan<T> body,
+        ReadOnlySpan<T> ssa, ReadOnlySpan<T> dependencies, ReadOnlySpan<T> moduleBody,
+        ReadOnlySpan<T> ownerBody, Span<T> output) where TOps : IWordOps<T>
     {
-        if (signature.Length != 4) throw new ArgumentException("A method signature row contains four words", nameof(signature));
-        if (body.Length != 8) throw new ArgumentException("An entry body row contains eight words", nameof(body));
-        if (ssa.Length != 8) throw new ArgumentException("An SSA row contains eight words", nameof(ssa));
-        if (dependencies.Length != 4) throw new ArgumentException("A dependency row contains four words", nameof(dependencies));
-        if (output.Length != 8) throw new ArgumentException("An entry closure row contains eight words", nameof(output));
-        output.Clear();
+        if (signature.Length != 4 || body.Length != 8 || ssa.Length != 8 || dependencies.Length != 4 ||
+            moduleBody.Length != 8 || ownerBody.Length != 8 || output.Length != 8)
+            throw new ArgumentException("Invalid closure row width");
 
-        if (ssa[0] != 0) { output[0] = ssa[0]; return; }
-        if (ssa[1] == 0 && body[6] == 0)
-        {
-            for (int i = 1; i < ssa.Length; i++)
-                if (ssa[i] != 0) { output[0] = InvariantFailure; return; }
-            return;
-        }
-        if (ssa[1] == 0 || body[6] == 0) { output[0] = InvariantFailure; return; }
+        T zero = op.Literal(0), one = op.Literal(1), invalid = op.Literal(uint.MaxValue);
+        T Present(T value) => op.IfEqual(value, zero, zero, one);
+        T Prior(T error, T otherwise) => op.IfEqual(error, zero, otherwise, error);
+        T Require(T value, T expected, T otherwise) => op.IfEqual(value, expected, otherwise, invalid);
+        T Token(T token, uint table, T otherwise) =>
+            Require(op.And(token, op.Literal(0xff000000)), op.Literal(table),
+                Require(Present(op.And(token, op.Literal(0xffffff))), one, otherwise));
 
-        uint methodToken = signature[3];
-        uint methodRid = methodToken & 0x00ffffff;
-        if (signature[0] == 0 || body[0] != 0 || (methodToken & 0xff000000) != 0x06000000 || methodRid == 0 ||
-            (signature[1] & 0x2450u) != 0x10u || (signature[2] & 0x1037u) != 0 ||
-            body[3] is not (2 or 3 or 6) || body[4] < 1 || body[5] != 0 ||
-            body[6] != 1 || ssa[1] != 1 || ssa[2] != 1 || ssa[3] != body[7] ||
-            ssa[4] != 0 || ssa[5] != 2 || ssa[6] != 0 || ssa[7] != body[3] - 1)
-        { output[0] = InvariantFailure; return; }
+        // Build from lowest to highest priority. Even a valid initializer body
+        // remains pending until its effects have been established.
+        T status = op.IfEqual(op.Or(dependencies[1], dependencies[2]), zero, zero, op.Literal(11));
+        status = Require(Present(dependencies[1]), Present(moduleBody[3]), status);
+        status = Require(Present(dependencies[2]), Present(ownerBody[3]), status);
+        status = Prior(moduleBody[0], Prior(ownerBody[0], status));
+        status = Token(dependencies[3], 0x02000000, status);
+        status = Prior(dependencies[0], status);
 
-        if (dependencies[0] != 0) { output[0] = dependencies[0]; return; }
-        uint ownerToken = dependencies[3];
-        if ((ownerToken & 0xff000000) != 0x02000000 || (ownerToken & 0x00ffffff) == 0)
-        { output[0] = InvariantFailure; return; }
-        if (dependencies[1] != 0 || dependencies[2] != 0)
-        { output[0] = 11; return; }
+        status = Token(signature[3], 0x06000000, status);
+        status = Require(Present(signature[0]), one, status);
+        status = Require(op.And(signature[1], op.Literal(0x2450)), op.Literal(0x10), status);
+        status = Require(op.And(signature[2], op.Literal(0x1037)), zero, status);
+        status = Require(op.Or(body[0], body[5]), zero, status);
+        status = Require(Present(body[4]), one, status);
+        status = Require(body[6], one, status);
+        T size = body[3];
+        T sizeOk = op.IfEqual(size, op.Literal(2), one,
+            op.IfEqual(size, op.Literal(3), one, op.IfEqual(size, op.Literal(6), one, zero)));
+        status = Require(sizeOk, one, status);
+        status = Require(ssa[1], one, status);
+        status = Require(ssa[2], one, status);
+        status = Require(ssa[3], body[7], status);
+        status = Require(op.Or(ssa[4], ssa[6]), zero, status);
+        status = Require(ssa[5], op.Literal(2), status);
+        status = Require(ssa[7], op.Subtract(size, one), status);
 
-        output[1] = 1;
-        output[2] = methodToken;
-        output[3] = ownerToken;
-        output[4] = 1;
-        output[5] = ssa[3];
-        output[6] = ssa[4];
-        output[7] = ssa[7];
+        T payload = zero;
+        for (int i = 1; i < ssa.Length; i++) payload = op.Or(payload, ssa[i]);
+        T candidate = op.Or(ssa[1], body[6]);
+        status = op.IfEqual(candidate, zero, Require(payload, zero, zero), status);
+        status = Prior(ssa[0], status);
+        T accepted = op.IfEqual(status, zero, Present(candidate), zero);
+        output[0] = status;
+        output[1] = accepted;
+        output[2] = op.IfEqual(accepted, one, signature[3], zero);
+        output[3] = op.IfEqual(accepted, one, dependencies[3], zero);
+        output[4] = accepted;
+        output[5] = op.IfEqual(accepted, one, ssa[3], zero);
+        output[6] = op.IfEqual(accepted, one, ssa[4], zero);
+        output[7] = op.IfEqual(accepted, one, ssa[7], zero);
     }
 }
