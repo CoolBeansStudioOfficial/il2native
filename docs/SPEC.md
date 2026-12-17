@@ -878,7 +878,7 @@ target selects the in-house emitter. Both paths use the same project integration
   - reference-count operations removed;
   - build time and build memory.
 - **Where it is measured:** on real programs (the benchmarks, the frames programs, the self-hosted toolchain, the
-  largest test programs), on CI runners, with ratios against a baseline taken on the same runners.
+  largest test programs), on the owner's homelab, with ratios against a baseline taken on the same machines.
 - **A change that slows a benchmark or adds a frame spike is not done.**
 - **Compile time and memory** are first-class. The bar is the whole compilation: faster and in less memory than
   NativeAOT's compilation of the same program for the same target. No change may regress compile time beyond a few
@@ -981,8 +981,8 @@ samples. Report measured gains or regressions without assuming a speedup.
   exist before the change reaches main: nothing known to be broken lands on main.
 - **No new switch for a transformation** (section 7), and no second path kept beside a new one: the old path is
   deleted in the change that replaces it.
-- **Heavy runs go on CI**: suites, benchmarks, the self-host. Local runs are small repros, one heavy job at a time,
-  with a capped heap.
+- **Heavy runs go to the owner's homelab.** Run full suites, benchmarks and self-host builds there over SSH,
+  one heavy job at a time with a capped heap. Keep local runs to focused checks and small reproductions.
 - **Port solved work.** Port from NativeAOT, ILLink and RyuJIT (MIT). NetWasm's code may be read; it is never pasted.
 - **The earlier C#-source front end (cs2wasm) is retired for good.** It is never restored or ported from; CI checks
   that none of it returns.

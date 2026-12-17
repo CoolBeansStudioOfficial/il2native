@@ -52,6 +52,6 @@ takes over, without introducing a second production compilation route.
 
 - One executor is chosen before import and executes the entire build. GPU intermediates, proof records and output fragments stay device-resident until publication. Scalar is the reference implementation of the same dataflow. (§2.2)
 - For every eligible executor, compare complete builds from identical immutable inputs, including diagnostics, metadata and artifacts. Test determinism across schedules and supported operating systems. (§§2.2, 16)
-- Run .NET as the semantic oracle. Keep tests and benchmarks. Do not weaken or delete tests. Heavy suites, full benchmarks and self-host runs belong on CI. (§§16–17)
+- Run .NET as the semantic oracle. Keep tests and benchmarks. Do not weaken or delete tests. Heavy suites, full benchmarks and self-host runs belong on the owner's homelab. (§§15–17)
 - Track measured compile time, peak memory, output size and runtime performance. Compare against NativeAOT on the same target and engine. No unmeasured performance claims. (§§1, 15–16)
 - Release acceptance includes all supported targets, configurable WASM feature constraints, packaging, documentation, source/release integrity, self-hosting and Stride evidence. (§§11, 13–16)
