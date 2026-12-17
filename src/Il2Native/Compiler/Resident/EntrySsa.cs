@@ -1,14 +1,19 @@
 namespace Il2Native.Compiler.Resident;
 
-/// <summary>Creates the minimal SSA row for the supported constant-return entry.</summary>
+/// <summary>Import a parameterless i32 entry and summarize its SSA graph.</summary>
 internal static class EntrySsa
 {
     internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> signature, ReadOnlySpan<T> body, Span<T> row)
-        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+        ReadOnlySpan<T> signature, ReadOnlySpan<T> raw, Span<T> body, Span<T> row)
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (metadata.Length != 8 || signature.Length != 4 || body.Length != 8 || row.Length != 8)
+        if (metadata.Length != 8 || signature.Length != 4 || raw.Length != 8 || body.Length != 8 || row.Length != 8)
             throw new ArgumentException("Invalid SSA row width");
+
+        var graph = IntegerGraph.Import(op, image, raw);
+        raw[..6].CopyTo(body);
+        body[6] = graph.ConstantShape;
+        body[7] = graph.Value;
 
         T zero = op.Literal(0), one = op.Literal(1), two = op.Literal(2), three = op.Literal(3);
         T badBlob = op.Literal(8), unsupported = op.Literal(9);
@@ -31,7 +36,7 @@ internal static class EntrySsa
         status = Require(op.And(signature[2], op.Literal(0x1037)), zero, status);
         status = Require(body[5], zero, status);
         status = op.IfEqual(body[3], zero, unsupported, status);
-        status = op.IfEqual(body[6], zero, zero, status);
+        status = Require(raw[6], zero, status);
 
         T available = op.Subtract(size, index);
         T length = BlobLength(op, first, b, c, d, available);
@@ -41,20 +46,21 @@ internal static class EntrySsa
         T imageSize = image.Length;
         status = op.IfLess(op.Subtract(imageSize, heap), size, badBlob, status);
         status = op.IfLess(imageSize, heap, badBlob, status);
+        status = op.IfEqual(status, zero, graph.Status, status);
         status = op.IfEqual(signature[3], zero, zero, status);
         status = op.IfEqual(body[0], zero, status, body[0]);
 
-        T candidate = op.IfEqual(signature[3], zero, zero, body[6]);
-        T active = op.IfEqual(status, zero, candidate, zero);
+        T active = op.IfEqual(status, zero, signature[3], zero);
         T Emit(T value) => op.IfEqual(active, zero, zero, value);
+        T Summary(T constant, T general) => Emit(op.IfEqual(graph.ConstantShape, one, constant, general));
         row[0] = status;
-        row[1] = Emit(one); // constant opcode
-        row[2] = row[1];    // i32
-        row[3] = Emit(body[7]);
-        row[4] = zero;      // origin
-        row[5] = Emit(two); // return opcode
-        row[6] = zero;      // operand
-        row[7] = Emit(op.Subtract(body[3], one));
+        row[1] = Summary(one, three);
+        row[2] = Emit(one); // i32
+        row[3] = Summary(graph.Value, graph.Instructions);
+        row[4] = zero; // entry offset
+        row[5] = Summary(two, graph.Reached);
+        row[6] = Summary(zero, graph.Edges);
+        row[7] = Emit(graph.LastOffset);
     }
 
     // ECMA-335 compressed unsigned length. Zero denotes an invalid or empty blob.

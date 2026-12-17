@@ -8,7 +8,7 @@ using Il2Native.Compiler.Resident;
 internal static class PeHeaderChecks
 {
     private sealed record Vector(byte[] Image, uint[] Expected, uint[] Metadata, uint[] Bodies,
-        uint[] Dependencies, uint[] Closure, uint[] ModuleBodies, uint[] OwnerBodies);
+        uint[] Dependencies, uint[] Closure, uint[] ModuleBodies, uint[] OwnerBodies, uint[]? Summary = null);
 
     internal static void Run(string? outputPath)
     {
@@ -19,7 +19,7 @@ internal static class PeHeaderChecks
             typeof(Multi).Assembly.Location,
             typeof(Samples.Arithmetic).Assembly.Location
         }.Distinct(StringComparer.OrdinalIgnoreCase).Select(File.ReadAllBytes).Append(BuildPe32Plus()).ToArray();
-        var vectors = valid.Select(Valid).ToList();
+        var vectors = valid.Select(FixtureVector).ToList();
         vectors.Add(Valid(EntryImages.Build(42, false)));
         vectors.Add(Valid(EntryImages.Build(42, true)));
         vectors.Add(Valid(EntryImages.Build(42, false, moduleInitializer: true)));
@@ -106,7 +106,7 @@ internal static class PeHeaderChecks
         {
             var candidate = Valid(EntryImages.Build(value, false));
             candidate.Image[(int)(candidate.Bodies[2] + candidate.Bodies[3] - 1)] = 0;
-            vectors.Add(Valid(candidate.Image));
+            vectors.Add(Rejected(Valid(candidate.Image), 12));
         }
         vectors.Add(Invalid([], 1));
         for (int i = 0; i < 257; i++) vectors.Add(Invalid([unchecked((byte)i)], 1));
@@ -155,7 +155,7 @@ internal static class PeHeaderChecks
             byte[] badMetadata = (byte[])image.Clone();
             int cli = (int)Oracle(image)[3];
             vectors.Add(Invalid(image[..(cli + 71)], 2));
-            vectors.Add(Valid(image));
+            vectors.Add(FixtureVector(image));
             byte[] badLength = (byte[])image.Clone();
             BinaryPrimitives.WriteUInt32LittleEndian(badLength.AsSpan(cli), 71);
             vectors.Add(Invalid(badLength, 2));
@@ -218,24 +218,38 @@ internal static class PeHeaderChecks
             {
                 byte[] validEntry = (byte[])image.Clone();
                 BinaryPrimitives.WriteUInt32LittleEndian(validEntry.AsSpan(cli + 20), 0x06000001);
-                vectors.Add(Valid(validEntry));
+                vectors.Add(FixtureVector(validEntry));
             }
 
             if (optionalSize < 96) throw new Exception("Unexpected short optional header in fixture");
         }
 
-        var signatureErrors = new Dictionary<int, uint>();
         foreach (var (image, status) in EntrySignatureCases.Create())
         {
-            signatureErrors.Add(vectors.Count, status);
-            var candidate = Valid(image);
-            vectors.Add(candidate with { Dependencies = new uint[4], Closure = [status, 0, 0, 0, 0, 0, 0, 0] });
+            vectors.Add(Rejected(Valid(image), status));
         }
+        var graphs = new Dictionary<int, IntegerGraphChecks.Case>();
+        foreach (var sample in IntegerGraphChecks.Valid())
+        {
+            var vector = Valid(EntryImages.Build(0, false, instructions: sample.Il));
+            uint last = sample.Last ?? (uint)sample.Il.Length - 1;
+            graphs.Add(vectors.Count, sample);
+            vectors.Add(vector with
+            {
+                Summary = [0, 3, 1, sample.Instructions, 0, sample.Reached, sample.Edges, last],
+                Dependencies = [0, 0, 0, 0x02000001],
+                Closure = [0, 3, 0x06000001, 0x02000001, 1, sample.Instructions, 0, last]
+            });
+        }
+        foreach (var (il, status) in IntegerGraphChecks.InvalidCases())
+            vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: il)), status));
         var expected = vectors.SelectMany(vector => vector.Expected).ToArray();
-        var batch = PeBatch.Pack(vectors.Select(vector => vector.Image).ToArray());
+        var batch = PeBatch.Pack(vectors.Select(vector => vector.Image).ToArray(), capacity: 256);
         if (batch.Count != vectors.Count || batch.Bytes.Length == 0)
             throw new Exception("PE arena has an invalid packed layout");
         var result = batch.ExecuteScalar();
+        foreach (var (lane, sample) in graphs)
+            IntegerGraphChecks.Verify(sample, vectors[lane].Image, result.Graph, lane * result.GraphWidth);
         var actual = result.Headers;
         if (!actual.SequenceEqual(expected))
         {
@@ -283,8 +297,9 @@ internal static class PeHeaderChecks
         {
             var body = vectors[i].Bodies;
             int start = i * 8;
-            ssa[start] = signatureErrors.GetValueOrDefault(i, body[0]);
-            if (ssa[start] == 0 && body[6] != 0)
+            ssa[start] = body[0];
+            if (vectors[i].Summary is { } summary) summary.CopyTo(ssa, start);
+            else if (ssa[start] == 0 && body[6] != 0)
             {
                 uint[] pair = [0, 1, 1, body[7], 0, 2, 0, body[3] - 1];
                 pair.CopyTo(ssa, start);
@@ -304,8 +319,11 @@ internal static class PeHeaderChecks
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
-            var plan = new { program = PeBatch.WebGpuProgram(), d.Count, d.WordCount, d.Result, d.Steps };
-            var vector = new { plan, maps, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
+            var plan = new { program = batch.WebGpuProgram(), d.Count, d.WordCount, d.Result, d.Steps };
+            var graphRows = Enumerable.Range(0, batch.Count).Where(i => ssa[i * 8 + 1] != 0)
+                .Select(i => new { lane = i, words = result.Graph.AsSpan(i * result.GraphWidth,
+                    checked((int)vectors[i].Bodies[3] * IntegerGraph.Stride)).ToArray() }).ToArray();
+            var vector = new { plan, maps, graphRows, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));
@@ -340,6 +358,27 @@ internal static class PeHeaderChecks
         row[0] = status;
         return new(image, row, [status, 0, 0, 0, 0, 0, 0, 0], [status, 0, 0, 0, 0, 0, 0, 0],
             new uint[4], [status, 0, 0, 0, 0, 0, 0, 0], new uint[8], new uint[8]);
+    }
+
+    private static Vector Rejected(Vector vector, uint status) => vector with
+    {
+        Dependencies = new uint[4], Closure = [status, 0, 0, 0, 0, 0, 0, 0],
+        Summary = [status, 0, 0, 0, 0, 0, 0, 0], ModuleBodies = new uint[8], OwnerBodies = new uint[8]
+    };
+
+    private static Vector FixtureVector(byte[] image)
+    {
+        var vector = Valid(image);
+        if (vector.Bodies[3] == 0 || vector.Bodies[6] != 0) return vector;
+        using var pe = new PEReader(new MemoryStream(image));
+        var reader = pe.GetMetadataReader();
+        var method = reader.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle((int)(vector.Expected[6] & 0xffffff)));
+        if (!reader.GetBlobBytes(method.Signature).AsSpan().SequenceEqual(new byte[] { 0, 0, 8 }) ||
+            vector.Bodies[5] != 0) return Rejected(vector, 9);
+        // The executable fixture calls methods beyond the current integer subset.
+        if (!pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!.Contains((byte)ILOpCode.Call))
+            throw new Exception("Unexpected fixture entry, update its IL oracle");
+        return Rejected(vector, 13);
     }
 
     private static Vector Valid(byte[] image)

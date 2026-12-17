@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 namespace Il2Native.Compiler.Resident;
 
 internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
-    uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics);
+    uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics, uint[] Graph, int GraphWidth);
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -26,17 +26,22 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private static RowSlot[] Slots() => [Headers, Methods, Signatures, Layouts, Bodies, Ssa, Dependencies,
-        Initializer, ModuleBodies, OwnerBodies, Closure, Marks];
+    private readonly RowSlot graph;
+    private static readonly RowSlot Raw = new(12, 8, "raw");
 
-    private PeBatch(int count, byte[] bytes)
+    private RowSlot[] Slots() => [Headers, Methods, Signatures, Layouts, Bodies, Ssa, Dependencies,
+        Initializer, ModuleBodies, OwnerBodies, Closure, Marks, Raw, graph];
+
+    private PeBatch(int count, byte[] bytes, int capacity)
     {
+        if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
+        graph = new(13, checked(capacity * IntegerGraph.Stride), "graph");
         Count = count;
         Bytes = bytes;
         Diagnostics = Compaction.Create(count);
     }
 
-    internal static PeBatch Pack(byte[][] images)
+    internal static PeBatch Pack(byte[][] images, int? capacity = null)
     {
         ArgumentNullException.ThrowIfNull(images);
         if (images.Length == 0) throw new ArgumentException("Missing root assembly", nameof(images));
@@ -52,7 +57,7 @@ internal sealed class PeBatch
             image.CopyTo(bytes, offset);
             offset = checked(offset + image.Length);
         }
-        return new(images.Length, bytes);
+        return new(images.Length, bytes, capacity ?? Math.Max(1, images.Max(x => x.Length)));
     }
 
     private ReadOnlySpan<byte> Image(int lane)
@@ -64,8 +69,8 @@ internal sealed class PeBatch
     }
 
     // The only definition of import order, arguments, results and scratch reuse.
-    private static void Define<T, TOps, TSource, TFrame>(TFrame frame)
-        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    private void Define<T, TOps, TSource, TFrame>(TFrame frame)
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
         where TFrame : IRowFrame<T, TOps, TSource>, allows ref struct
     {
         PeHeaders.Define(frame.Words, frame.Image, frame.Write(Headers));
@@ -73,10 +78,10 @@ internal sealed class PeBatch
         MetadataRows.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Write(Methods),
             frame.Write(Signatures), frame.Write(Layouts));
         frame.EndMap();
-        EntryBody.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Read(Methods), frame.Write(Bodies));
+        EntryBody.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Read(Methods), frame.Write(Raw));
         frame.EndMap();
-        EntrySsa.Define(frame.Words, frame.Image, frame.Read(Methods), frame.Read(Signatures),
-            frame.Read(Bodies), frame.Write(Ssa));
+        EntrySsa.Define(frame.Workspace(graph), frame.Image, frame.Read(Methods), frame.Read(Signatures),
+            frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa));
         frame.EndMap();
         EntryDependencies.Define(frame.Words, frame.Image, frame.Read(Methods), frame.Read(Layouts),
             frame.Read(Ssa), frame.Write(Dependencies));
@@ -100,7 +105,7 @@ internal sealed class PeBatch
         frame.EndMap();
     }
 
-    internal static RowProgram WebGpuProgram()
+    internal RowProgram WebGpuProgram()
     {
         var frame = new WgslFrame(Slots());
         Define<string, WgslWords, WgslWords, WgslFrame>(frame);
@@ -120,6 +125,6 @@ internal sealed class PeBatch
         Compaction.ExecuteScalar(Diagnostics, scratch);
         return new(buffers[Headers.Id], buffers[Methods.Id], buffers[Bodies.Id], buffers[Ssa.Id],
             buffers[Dependencies.Id], buffers[ModuleBodies.Id], buffers[OwnerBodies.Id], buffers[Closure.Id],
-            scratch[Diagnostics.Result..]);
+            scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width);
     }
 }

@@ -79,7 +79,7 @@ try {
     let kernels = 0, dispatches = 0;
     if (${peSources.size > 0}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
-        const {plan, maps, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
+        const {plan, maps, graphRows, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
@@ -126,7 +126,9 @@ try {
         const outputs = ['headers','methods','bodies','ssa','dependencies','closure','moduleBodies','ownerBodies']
             .map(name => [buffers[slots.get(name)], batch.sizes[slots.get(name)]]);
         const outputBytes = outputs.reduce((sum, [, size]) => sum + size, 0);
-        const result = device.createBuffer({size:outputBytes + diagnostics.length * 4,
+        const graph = buffers[slots.get('graph')];
+        const graphOffset = outputBytes + diagnostics.length * 4;
+        const result = device.createBuffer({size:graphOffset + graph.size,
             usage:U.MAP_READ | U.COPY_DST});
         const commands = device.createCommandEncoder();
         commands.copyBufferToBuffer(upload, 0, input, 0, input.size);
@@ -138,6 +140,7 @@ try {
             resultOffset += size;
         }
         commands.copyBufferToBuffer(scratch, plan.result * 4, result, outputBytes, diagnostics.length * 4);
+        commands.copyBufferToBuffer(graph, 0, result, graphOffset, graph.size);
         device.queue.submit([commands.finish()]);
         const validation = await device.popErrorScope();
         if (validation) throw Error(validation.message);
@@ -155,16 +158,26 @@ try {
         const bodyStart = peRows * 16;
         const ssaStart = peRows * 24;
         for (let i = 0; i < peRows; i++) constants += actual[bodyStart + i * 8 + 6];
-        for (let i = 0; i < peRows; i++) typed += actual[ssaStart + i * 8 + 1];
+        for (let i = 0; i < peRows; i++) if (actual[ssaStart + i * 8 + 1]) typed++;
+        if (typed !== graphRows.length) throw Error('Missing graph audit rows');
+        for (const {lane, words} of graphRows) {
+            const base = graphOffset / 4 + lane * (graph.size / 4 / peRows);
+            words.forEach((value,i) => {
+                if (actual[base+i] !== value)
+                    throw Error('Graph lane ' + lane + ' word ' + i + ' expected ' + value + ' got ' + actual[base+i]);
+            });
+        }
 
         const closureStart = peRows * 36;
         for (let i = 0; i < peRows; i++) {
             const status = actual[closureStart + i * 8];
-            if (status === 0 && actual[closureStart + i * 8 + 1] === 1) closed++;
+            if (status === 0 && actual[closureStart + i * 8 + 1]) closed++;
             if (status === 11) pendingInitializers++;
         }
         if (!closed || !pendingInitializers) throw Error("Missing initializer coverage");
-        if (!typed || typed >= constants) throw Error('Expected both accepted and rejected constant candidates');
+        const acceptedConstants = graphRows.filter(({lane}) => actual[ssaStart + lane * 8 + 1] === 1).length;
+        if (!acceptedConstants || acceptedConstants >= constants || typed === acceptedConstants)
+            throw Error('Missing constant or control flow coverage');
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
     }
     await device.queue.onSubmittedWorkDone();

@@ -1,6 +1,6 @@
 namespace Il2Native.Compiler.Resident;
 
-/// <summary>Decode a reached method body and recognize exact integer returns.</summary>
+/// <summary>Locate a reached method body. Instruction decoding belongs to SSA import.</summary>
 internal static class EntryBody
 {
     internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> header,
@@ -34,20 +34,6 @@ internal static class EntryBody
         valid = op.IfFits(headerSize, codeSize, one, section.Remaining, valid, zero);
 
         T code = op.Add(start, headerSize);
-        T opcode = read.Byte(code);
-        T small = op.IfLess(op.Subtract(opcode, C(0x15)), C(10), one, zero);
-        T shortForm = op.And(Eq(codeSize, 3), Eq(opcode, 0x1f));
-        T longForm = op.And(Eq(codeSize, 6), Eq(opcode, 0x20));
-        T constant = op.Or(op.And(Eq(codeSize, 2), small), op.Or(shortForm, longForm));
-        T last = op.Subtract(codeSize, one);
-        constant = op.And(constant, Eq(read.Byte(op.Add(code, last)), 0x2a));
-        constant = op.IfEqual(maxStack, zero, zero, op.And(noSections, constant));
-
-        T signedByte = read.Byte(code, 1);
-        signedByte = op.IfLess(signedByte, C(128), signedByte, op.Or(signedByte, C(0xffffff00)));
-        T value = op.IfEqual(shortForm, one, signedByte, op.Subtract(opcode, C(0x16)));
-        value = op.IfEqual(longForm, one, read.U32(code, 1), value);
-
         T publish = op.And(valid, active);
         T Emit(T word) => op.IfEqual(publish, one, word, zero);
         T status = op.IfEqual(requested, publish, zero, C(7));
@@ -57,7 +43,7 @@ internal static class EntryBody
         row[3] = Emit(codeSize);
         row[4] = Emit(maxStack);
         row[5] = Emit(locals);
-        row[6] = Emit(constant);
-        row[7] = Emit(op.IfEqual(constant, one, value, zero));
+        row[6] = Emit(Eq(noSections, 0));
+        row[7] = zero;
     }
 }

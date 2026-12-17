@@ -1,6 +1,6 @@
 namespace Il2Native.Compiler.Resident;
 
-/// <summary>Verifies the closed, local constant-return entry candidate.</summary>
+/// <summary>Checks a local i32 entry summary before publishing the reached root.</summary>
 internal static class EntryClosure
 {
     internal static void Verify(ReadOnlySpan<uint> signature, ReadOnlySpan<uint> body,
@@ -39,17 +39,27 @@ internal static class EntryClosure
         status = Require(op.And(signature[2], op.Literal(0x1037)), zero, status);
         status = Require(op.Or(body[0], body[5]), zero, status);
         status = Require(Present(body[4]), one, status);
+        status = Require(ssa[2], one, status);
+        status = Require(ssa[4], zero, status);
+        T general = Require(body[6], zero, status);
+        general = op.IfLess(ssa[7], body[3], general, invalid);
+        general = Require(body[7], zero, general);
+        general = Require(Present(ssa[5]), one, general);
+        general = op.IfLess(ssa[3], ssa[5], invalid, general);
+        general = op.IfLess(body[3], ssa[3], invalid, general);
+        general = op.IfLess(op.Add(ssa[5], ssa[5]), ssa[6], invalid, general);
+        general = op.IfLess(ssa[6], op.Subtract(ssa[5], one), invalid, general);
+        status = Require(ssa[7], op.Subtract(body[3], one), status);
         status = Require(body[6], one, status);
         T size = body[3];
         T sizeOk = op.IfEqual(size, op.Literal(2), one,
             op.IfEqual(size, op.Literal(3), one, op.IfEqual(size, op.Literal(6), one, zero)));
         status = Require(sizeOk, one, status);
         status = Require(ssa[1], one, status);
-        status = Require(ssa[2], one, status);
         status = Require(ssa[3], body[7], status);
-        status = Require(op.Or(ssa[4], ssa[6]), zero, status);
+        status = Require(ssa[6], zero, status);
         status = Require(ssa[5], op.Literal(2), status);
-        status = Require(ssa[7], op.Subtract(size, one), status);
+        status = op.IfEqual(ssa[1], op.Literal(3), general, status);
 
         T payload = zero;
         for (int i = 1; i < ssa.Length; i++) payload = op.Or(payload, ssa[i]);
@@ -58,7 +68,7 @@ internal static class EntryClosure
         status = Prior(ssa[0], status);
         T accepted = op.IfEqual(status, zero, Present(candidate), zero);
         output[0] = status;
-        output[1] = accepted;
+        output[1] = op.IfEqual(accepted, one, ssa[1], zero);
         output[2] = op.IfEqual(accepted, one, signature[3], zero);
         output[3] = op.IfEqual(accepted, one, dependencies[3], zero);
         output[4] = accepted;

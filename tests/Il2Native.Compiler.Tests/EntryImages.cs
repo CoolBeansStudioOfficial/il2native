@@ -10,7 +10,7 @@ internal static class EntryImages
     internal static byte[] Build(int value, bool wideHeaps, int maxStack = 1,
         bool wideStrings = false, bool wideBlobs = false,
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
-        int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false)
+        int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null)
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer;
         var metadata = new MetadataBuilder();
@@ -58,6 +58,11 @@ internal static class EntryImages
         int moduleInit = moduleInitializer ? ReturnVoid() : 0;
         var mainBody = Body(il =>
         {
+            if (instructions is not null)
+            {
+                il.CodeBuilder.WriteBytes(instructions);
+                return;
+            }
             il.LoadConstantI4(value);
             il.OpCode(ILOpCode.Ret);
         }, maxStack);

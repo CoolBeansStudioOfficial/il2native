@@ -9,6 +9,7 @@ internal sealed record RowProgram(RowSlot[] Slots, RowShader[] Kernels, RowDispa
 internal interface IRowFrame<T, TOps, TSource> where TSource : allows ref struct
 {
     TOps Words { get; }
+    TOps Workspace(RowSlot slot);
     TSource Image { get; }
     ReadOnlySpan<T> Read(RowSlot slot);
     Span<T> Write(RowSlot slot);
@@ -19,6 +20,7 @@ internal readonly ref struct ScalarFrame(uint[][] buffers, int lane, ReadOnlySpa
     : IRowFrame<uint, ScalarWords, ScalarSlice>
 {
     public ScalarWords Words => default;
+    public ScalarWords Workspace(RowSlot slot) => new(buffers[slot.Id], lane * slot.Width, slot.Width);
     public ScalarSlice Image { get; } = new(image);
     public ReadOnlySpan<uint> Read(RowSlot slot) => Write(slot);
     public Span<uint> Write(RowSlot slot) => buffers[slot.Id].AsSpan(lane * slot.Width, slot.Width);
@@ -37,6 +39,17 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
     private readonly HashSet<int> available = [];
     public WgslWords Words { get; private set; } = new();
     public WgslWords Image => Words;
+
+    public WgslWords Workspace(RowSlot slot)
+    {
+        Check(slot);
+        if (outputs.Count != 0 || inputs.Contains(slot.Id))
+            throw new InvalidOperationException("Indexed output must be first and independent");
+        outputs.Add(slot.Id);
+        values.Add([]);
+        Words.Reserve(slot.Width);
+        return Words;
+    }
 
     private void Check(RowSlot slot)
     {

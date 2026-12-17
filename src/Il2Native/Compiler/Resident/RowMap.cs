@@ -29,8 +29,23 @@ internal interface IWordOps<T>
     T IfLess(T a, T b, T yes, T no);
 }
 
-internal readonly struct ScalarWords : IWordOps<uint>
+// Random access is confined to one lane's private output range. Speculative
+// reads outside that range return zero. A producer must prove every live write.
+internal interface IIndexedWords<T> : IWordOps<T>
 {
+    int Capacity { get; }
+    T Load(T index);
+    void Store(T index, T value, T enabled);
+}
+
+internal readonly struct ScalarWords(uint[] storage, int start, int capacity) : IIndexedWords<uint>
+{
+    public int Capacity => capacity;
+    public uint Load(uint index) => index < capacity ? storage[start + (int)index] : 0;
+    public void Store(uint index, uint value, uint enabled)
+    {
+        if (enabled != 0 && index < capacity) storage[start + (int)index] = value;
+    }
     public uint Literal(uint value) => value;
     public uint And(uint a, uint b) => a & b;
     public uint Or(uint a, uint b) => a | b;
@@ -82,8 +97,26 @@ internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string C
 
 // Specialize a map using symbolic inputs only. No inspection of program data.
 // Each primitive emits one SSA value, so reusing a result never duplicates its computation.
-internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
+internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
 {
+    public int Capacity { get; private set; }
+    internal void Reserve(int width)
+    {
+        if (Capacity != 0 || width <= 0) throw new InvalidOperationException("Invalid indexed output");
+        Capacity = width;
+    }
+
+    public string Load(string index)
+    {
+        if (Capacity == 0) throw new InvalidOperationException("Missing indexed output");
+        return Bind($"select(0u, dst0[lane * {Capacity}u + min({index}, {Capacity - 1}u)], {index} < {Capacity}u)");
+    }
+
+    public void Store(string index, string value, string enabled)
+    {
+        if (Capacity == 0) throw new InvalidOperationException("Missing indexed output");
+        body.Append($"    if ({enabled} != 0u && {index} < {Capacity}u) {{ dst0[lane * {Capacity}u + {index}] = {value}; }}\n");
+    }
     private readonly StringBuilder body = new();
     private readonly List<int> widths = [];
     private int next;
@@ -215,6 +248,12 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
         for (int slot = 0; slot < outputs.Length; slot++)
         {
             var output = outputs[slot];
+            if (slot == 0 && Capacity != 0)
+            {
+                if (output.Length != 0) throw new InvalidOperationException("Overlapping indexed output");
+                sizes[slot] = Capacity;
+                continue;
+            }
             sizes[slot] = output.Length;
             for (int i = 0; i < output.Length; i++)
             {

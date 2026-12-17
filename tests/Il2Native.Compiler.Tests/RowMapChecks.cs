@@ -78,12 +78,12 @@ internal static class RowMapChecks
         incomplete.Write(slot);
         Reject(incomplete.EndMap);
 
-        var first = PeBatch.WebGpuProgram();
-        var second = PeBatch.WebGpuProgram();
+        var first = PeBatch.Pack([[0]]).WebGpuProgram();
+        var second = PeBatch.Pack([[0]]).WebGpuProgram();
         if (System.Text.Json.JsonSerializer.Serialize(first) != System.Text.Json.JsonSerializer.Serialize(second))
             throw new Exception("Unstable generated import program");
         // Main and both initializer bodies must share the same kernel.
-        var bodySlots = first.Slots.Where(s => s.Name is "bodies" or "moduleBodies" or "ownerBodies")
+        var bodySlots = first.Slots.Where(s => s.Name is "raw" or "moduleBodies" or "ownerBodies")
             .Select(s => s.Id).ToHashSet();
         var decoders = first.Dispatches.Where(d => bodySlots.Contains(d.Buffers[^1])).ToArray();
         if (decoders.Length != 3 || decoders.Select(d => d.Kernel).Distinct().Count() != 1)
