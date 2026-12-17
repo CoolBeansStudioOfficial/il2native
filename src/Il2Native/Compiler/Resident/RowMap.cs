@@ -20,7 +20,8 @@ internal interface IWordOps<T>
     T Add(T a, T b);
     T Multiply(T a, T b);
     T IfFits(T start, T count, T stride, T limit, T yes, T no);
-    void Fold<TStep>(T count, scoped Span<T> state, TStep step) where TStep : IRowStep<T>, allows ref struct;
+    // An optional exclusive queue tail is re-read after each step. Count remains a hard bound.
+    void Fold<TStep>(T count, scoped Span<T> state, TStep step, int tailSlot = -1) where TStep : IRowStep<T>, allows ref struct;
     T ShiftLeft(T value, int bits);
     T ShiftRight(T value, int bits);
     T PopCount(T value);
@@ -53,10 +54,10 @@ internal readonly struct ScalarWords(uint[] storage, int start, int capacity) : 
     public uint Multiply(uint a, uint b) => unchecked(a * b);
     public uint IfFits(uint start, uint count, uint stride, uint limit, uint yes, uint no) =>
         start + (ulong)count * stride <= limit ? yes : no;
-    public void Fold<TStep>(uint count, scoped Span<uint> state, TStep step)
+    public void Fold<TStep>(uint count, scoped Span<uint> state, TStep step, int tailSlot = -1)
         where TStep : IRowStep<uint>, allows ref struct
     {
-        for (uint i = 0; i < count; i++) step.Apply(i, state);
+        for (uint i = 0; i < count && (tailSlot < 0 || i < state[tailSlot]); i++) step.Apply(i, state);
     }
     public uint ShiftLeft(uint value, int bits) => value << (bits & 31);
     public uint ShiftRight(uint value, int bits) => value >> (bits & 31);
@@ -147,13 +148,14 @@ internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
     public string IfFits(string start, string count, string stride, string limit, string yes, string no) =>
         Bind($"select({no}, {yes}, {start} <= {limit} && ({stride} == 0u || {count} <= ({limit} - {start}) / max({stride}, 1u)))");
 
-    public void Fold<TStep>(string count, scoped Span<string> state, TStep step)
+    public void Fold<TStep>(string count, scoped Span<string> state, TStep step, int tailSlot = -1)
         where TStep : IRowStep<string>, allows ref struct
     {
         string id = $"loop{next++}";
         for (int i = 0; i < state.Length; i++)
             body.Append($"    var {id}s{i} = {state[i]};\n");
-        body.Append($"    for (var {id} = 0u; {id} < {count}; {id}++) {{\n");
+        string tail = tailSlot < 0 ? "" : $" && {id} < {id}s{tailSlot}";
+        body.Append($"    for (var {id} = 0u; {id} < {count}{tail}; {id}++) {{\n");
         // Snapshot every input before committing results, including permutations.
         for (int i = 0; i < state.Length; i++) state[i] = Bind($"{id}s{i}");
         step.Apply(id, state);

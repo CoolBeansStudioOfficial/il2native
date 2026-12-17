@@ -13,6 +13,8 @@ internal static class IntegerGraphChecks
         yield return new([0x1b, 0x0d, 0x09, 0x2a], 4, 4, 3, 5, Locals: 4);
         yield return new([0x1a, 0x13, 255, 0x11, 255, 0x2a], 4, 4, 3, 4, Locals: 256);
         yield return new([0x18, 0xfe, 14, 0, 1, 0xfe, 12, 0, 1, 0x2a], 4, 4, 3, 2, Locals: 257);
+        // Both successors are reachable in SSA. Execution takes the base case.
+        yield return new([0x16, 0x2c, 6, 0x28, 1, 0, 0, 6, 0x2a, 0x1c, 0x2a], 6, 6, 5, 6);
         // Two assignments join before ldloc.0.
         yield return new([0x16, 0x2d, 4, 0x19, 0x0a, 0x2b, 2, 0x1d, 0x0a, 0x06, 0x2a],
             9, 9, 9, 3, Locals: 1);
@@ -63,6 +65,9 @@ internal static class IntegerGraphChecks
 
     internal static IEnumerable<(byte[] Il, uint Status)> InvalidCases()
     {
+        yield return ([0x28, 1, 0], Invalid);
+        yield return ([0x28, 2, 0, 0, 6, 0x2a], Unsupported);
+        yield return ([0x17, 0x28, 1, 0, 0, 6, 0x2a], Invalid);
         yield return ([0x06, 0x2a], Invalid);
         yield return ([0x02, 0x2a], Invalid);
         yield return ([0xfe, 12, 0], Invalid);
@@ -93,6 +98,13 @@ internal static class IntegerGraphChecks
 
     internal static void Verify(Case sample, byte[] image, uint[] graph, int start)
     {
+        if (sample.Il is [0x16, 0x2c, 6, 0x28, ..])
+        {
+            int call = start + 3 * Stride;
+            if (graph[call + Kind] != Call || graph[call + Literal] != 0x06000001 ||
+                graph[call + In] != 1 || graph[call + Out] != 2 || graph[call + ResultType] != 1)
+                throw new Exception("Invalid recursive call graph");
+        }
         var context = new AssemblyLoadContext(null, isCollectible: true);
         try
         {

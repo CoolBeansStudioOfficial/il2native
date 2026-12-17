@@ -11,7 +11,7 @@ internal static class EntrySsa
             throw new ArgumentException("Invalid SSA row width");
 
         var locals = IntegerSignatures.Locals(op, image, metadata, signature, raw[5], raw[7]);
-        var graph = IntegerGraph.Import(op, image, raw, op.Literal(0), locals.Count);
+        var graph = IntegerGraph.Import(op, image, raw, signature[3], op.Literal(0), locals.Count);
         raw[..6].CopyTo(body);
         body[6] = graph.ConstantShape;
         body[7] = graph.Value;
