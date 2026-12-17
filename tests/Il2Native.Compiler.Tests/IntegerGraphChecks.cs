@@ -4,7 +4,7 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 internal static class IntegerGraphChecks
 {
-    internal record Callee(int Args, byte[] Il, int Locals = 0);
+    internal record Callee(int Args, byte[] Il, int Locals = 0, byte[]? Types = null);
     internal record Case(byte[] Il, uint Instructions, uint Reached, uint Edges, int Result, uint? Last = null,
         int Locals = 0, Callee[]? Callees = null, int Methods = 1, int[]? Order = null);
 
@@ -25,7 +25,22 @@ internal static class IntegerGraphChecks
             .Append(new Callee(1, [0x02, 0x2a])).ToArray();
         yield return new([..calls], 26, 26, 25, 78, Callees: fanout, Methods: 14,
             Order: [1, ..siblings, 14]);
-        // 42 six-byte callers plus a four-byte leaf fill the 256-byte graph budget.
+        // Signed and unsigned extension followed by a logical high-half extraction.
+        foreach (byte convert in new byte[] { 0x6a, 0x6e })
+            yield return new([0x15, convert, 0x1f, 32, 0x64, 0x69, 0x2a], 6, 6, 5, convert == 0x6a ? -1 : 0);
+        foreach (var (convert, value) in new (byte, int)[] { (0x67, -1), (0x68, -1), (0xd1, 65535),
+            (0xd2, 255), (0x69, -1), (0x6d, -1) })
+            yield return new([0x15, 0x6a, convert, 0x2a], 4, 4, 3, value);
+        // Both incoming values are i64, produced at different offsets.
+        yield return new([0x17, 0x2d, 4, 0x18, 0x6a, 0x2b, 2, 0x19, 0x6e, 0x69, 0x2a], 9, 9, 9, 3);
+        // A wide result, a void call preserving its caller's prefix, and a mixed signature.
+        yield return new([0x15, 0x28, 2,0,0,6, 0x69, 0x2a], 4, 4, 3, -1,
+            Callees: [new(1, [0x02, 0x6a, 0x2a], Types: [10,8])], Methods: 2);
+        yield return new([0x1d, 0x17, 0x6a, 0x28, 2,0,0,6, 0x2a], 5, 5, 4, 7,
+            Callees: [new(1, [0x2a], Types: [1,10])], Methods: 2);
+        yield return new([0x1d, 0x6a, 0x18, 0x28, 2,0,0,6, 0x2a], 5, 5, 4, 5,
+            Callees: [new(2, [0x02, 0x03, 0x6a, 0x59, 0x69, 0x2a], Types: [8,10,8])], Methods: 2);
+        // 42 six-byte callers plus a four-byte leaf span 256 IL bytes.
         var chain = Enumerable.Range(3, 41)
             .Select(rid => new Callee(0, [0x28, (byte)rid, 0, 0, 6, 0x2a]))
             .Append(new Callee(0, [0x00, 0x00, 0x1b, 0x2a])).ToArray();
@@ -99,6 +114,13 @@ internal static class IntegerGraphChecks
 
     internal static IEnumerable<(byte[] Il, uint Status)> InvalidCases()
     {
+        yield return ([0x21, 1,2,3,4,5,6,7], Invalid);
+        yield return ([0x17, 0x6a, 0x2a], Invalid); // wrong return width
+        yield return ([0x17, 0x6a, 0x18, 0x58, 0x69, 0x2a], Invalid);
+        yield return ([0x17, 0x18, 0x6a, 0x62, 0x2a], Invalid);
+        yield return ([0x17, 0x6a, 0x45, 0,0,0,0, 0x17, 0x2a], Invalid);
+        // Same depth and top type, incompatible prefix under the top value.
+        yield return ([0x17, 0x2d, 5, 0x18, 0x6a, 0x17, 0x2b, 2, 0x19, 0x17, 0x26, 0x69, 0x2a], Invalid);
         yield return ([0x28, 1, 0], Invalid);
         yield return ([0x28, 2, 0, 0, 6, 0x2a], Unsupported);
         yield return ([0x17, 0x28, 1, 0, 0, 6, 0x2a], Invalid);
@@ -127,7 +149,7 @@ internal static class IntegerGraphChecks
         yield return ([0x16, 0x45, 1,0,0,0, 2,0,0,0, 0x17,0x2a], Invalid);
         // An invalid switch edge is still invalid in a dead block.
         yield return ([0x2b, 10, 0x16, 0x45, 1,0,0,0, 0xff,0xff,0xff,0xff, 0x17,0x2a], Invalid);
-        yield return ([..new byte[255], 0x17, 0x2a], CapacityExceeded);
+        yield return ([..new byte[PeHeaderChecks.GraphBudget - 1], 0x17, 0x2a], CapacityExceeded);
     }
 
     internal static void Verify(Case sample, byte[] image, uint[] graph, int start, int width)
@@ -161,7 +183,7 @@ internal static class IntegerGraphChecks
             var method = context.LoadFromStream(stream).EntryPoint ?? throw new Exception("Missing test entry");
             if (method.Invoke(null, null) is not int actual || actual != sample.Result)
                 throw new Exception("Invalid .NET graph fixture");
-            int imported = Evaluate(graph, start, end, 0x06000001, [], 0);
+            long imported = Evaluate(graph, start, end, 0x06000001, [], 0);
             if (actual != imported) throw new Exception($"Graph returned {imported}, expected {actual}");
         }
         catch (Exception error)
@@ -171,8 +193,27 @@ internal static class IntegerGraphChecks
         finally { context.Unload(); }
     }
 
+    internal static void VerifyFixture(ImportResult result, uint token)
+    {
+        int end = result.GraphWidth - 1;
+        if (result.Graph[end] != 18) throw new Exception($"Expected 18 reached methods, got {result.Graph[end]} (status {result.Ssa[0]})");
+        long actual = Evaluate(result.Graph, 0, end, token, [], 0);
+        if (actual != Fixture.Main()) throw new Exception($"Fixture SSA returned {actual}, expected {Fixture.Main()}");
+    }
+
+    private static long Narrow(long value, uint type) => unchecked(type switch
+    {
+        IntegerSignatures.Boolean or IntegerSignatures.U1 => (byte)value,
+        IntegerSignatures.I1 => (sbyte)value, IntegerSignatures.I2 => (short)value,
+        IntegerSignatures.Char or IntegerSignatures.U2 => (ushort)value,
+        IntegerSignatures.I4 or IntegerSignatures.U4 => (int)value,
+        IntegerSignatures.I8 or IntegerSignatures.U8 => value,
+        IntegerSignatures.Void => 0,
+        _ => throw new Exception($"Unexpected storage type {type}")
+    });
+
     // Test-only execution of block arguments and successor edges. Never reads IL.
-    private static int Evaluate(uint[] graph, int root, int end, uint token, int[] parameters, int depth)
+    private static long Evaluate(uint[] graph, int root, int end, uint token, long[] parameters, int depth)
     {
         if (depth > 64) throw new Exception("Unexpected recursion");
         int slot = end - MethodQueue.Fields;
@@ -183,45 +224,55 @@ internal static class IntegerGraphChecks
         int start = root + (int)graph[slot + 2] * Stride, length = (int)graph[slot + 3];
         if (graph[start + Frame] >> 16 != parameters.Length) throw new Exception("Invalid frame");
         int pc = 0;
-        int[] locals = new int[graph[start + Frame] & 0xffff];
-        var args = Array.Empty<int>();
+        long[] locals = new long[graph[start + Frame] & 0xffff];
+        var args = Array.Empty<long>();
         for (int step = 0; step < 1000; step++)
         {
             if ((uint)pc >= length) throw new Exception("Bad graph successor");
             int row = start + pc * Stride;
             uint Field(int field) => graph[row + field];
-            int Operand(int field) => Field(field) == 0 ? 0 : args[Field(field) - 1];
+            long Operand(int field) => Field(field) == 0 ? 0 : args[Field(field) - 1];
             if (Field(In) != args.Length + 1) throw new Exception("Invalid block argument count");
-            int a = Operand(Left), b = Operand(Right);
+            long a = Operand(Left), b = Operand(Right);
             uint kind = Field(Kind);
-            if (kind == Return) return a;
-            if (kind == StoreLocal) locals[Field(Literal)] = a;
-            if (kind == StoreArgument) parameters[Field(Literal)] = a;
-            int value = unchecked(kind switch
+            uint storage = Field(Storage);
+            if (kind == Return) return Narrow(a, storage);
+            if (kind == StoreLocal) locals[Field(Literal)] = Narrow(a, storage);
+            if (kind == StoreArgument) parameters[Field(Literal)] = Narrow(a, storage);
+            bool wide = Field(ResultType) == 2;
+            int witness = start + ((int)Field(Top) - 1) * Stride;
+            bool wideInput = Field(Top) != 0 && graph[witness + ResultType] == 2;
+            ulong Unsigned(long x) => wideInput ? unchecked((ulong)x) : unchecked((uint)x);
+            long value = unchecked(kind switch
             {
-                LoadArgument => parameters[Field(Literal)], StoreArgument => 0,
+                LoadArgument => Narrow(parameters[Field(Literal)], storage), StoreArgument => 0,
                 Call => Evaluate(graph, root, end, Field(Literal), Field(Arity) == 0 ? [] :
                     args[((int)Field(Left) - 1)..(int)Field(Right)], depth + 1),
+                Constant64 => (long)Field(High) << 32 | Field(Literal),
+                ConvertInteger => storage == IntegerSignatures.U8 ? (long)Unsigned(a) : Narrow(a, storage),
+                ShiftLeft => wide ? a << (int)b : (int)a << (int)b,
+                ShiftRight => wide ? a >> (int)b : (int)a >> (int)b,
+                ShiftRightUn => wide ? a >>> (int)b : (int)a >>> (int)b,
                 Constant => (int)Field(Literal), Dup => a, Add => a + b, Subtract => a - b,
                 LoadLocal => locals[Field(Literal)], StoreLocal => 0,
                 Multiply => a * b, And => a & b, Or => a | b, Xor => a ^ b,
                 Negate => -a, Not => ~a, Nop or Pop or Jump or IfTrue or IfFalse or Switch => 0,
                 >= BranchEqual and <= BranchLtUn => 0,
                 Equal => a == b ? 1 : 0, Greater => a > b ? 1 : 0, Less => a < b ? 1 : 0,
-                GreaterUn => (uint)a > (uint)b ? 1 : 0, LessUn => (uint)a < (uint)b ? 1 : 0,
+                GreaterUn => Unsigned(a) > Unsigned(b) ? 1 : 0, LessUn => Unsigned(a) < Unsigned(b) ? 1 : 0,
                 _ => throw new Exception("Unexpected graph operation")
             });
-            var next = new int[Field(Out) - 1];
-            int prefix = next.Length - (int)Field(ResultType);
+            var next = new long[Field(Out) - 1];
+            int prefix = next.Length - (Field(ResultType) == 0 ? 0 : 1);
             Array.Copy(args, next, prefix);
-            if (Field(ResultType) == 1) next[^1] = value;
+            if (Field(ResultType) != 0) next[^1] = wide ? value : unchecked((int)value);
             args = next;
             bool taken = unchecked(kind switch
             {
                 IfTrue => a != 0, IfFalse => a == 0, BranchEqual => a == b, BranchNe => a != b,
                 BranchGe => a >= b, BranchGt => a > b, BranchLe => a <= b, BranchLt => a < b,
-                BranchGeUn => (uint)a >= (uint)b, BranchGtUn => (uint)a > (uint)b,
-                BranchLeUn => (uint)a <= (uint)b, BranchLtUn => (uint)a < (uint)b,
+                BranchGeUn => Unsigned(a) >= Unsigned(b), BranchGtUn => Unsigned(a) > Unsigned(b),
+                BranchLeUn => Unsigned(a) <= Unsigned(b), BranchLtUn => Unsigned(a) < Unsigned(b),
                 _ => false
             });
             uint dest = kind == Switch && unchecked((uint)a) < Field(Literal)

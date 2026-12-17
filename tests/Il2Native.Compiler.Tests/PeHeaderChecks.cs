@@ -7,6 +7,7 @@ using Il2Native.Compiler.Resident;
 
 internal static class PeHeaderChecks
 {
+    internal const int GraphBudget = 1024;
     private sealed record Vector(byte[] Image, uint[] Expected, uint[] Metadata, uint[] Bodies,
         uint[] Dependencies, uint[] Closure, uint[] ModuleBodies, uint[] OwnerBodies, uint[]? Summary = null);
 
@@ -261,11 +262,19 @@ internal static class PeHeaderChecks
                 first == 2 ? IntegerGraph.Invalid : IntegerGraph.Unsupported));
         }
         foreach (var (callee, status) in new (IntegerGraphChecks.Callee, uint)[] {
+            (new(0, [0x17, 0x2a], Types: [1]), 12), // void must leave an empty stack
+            (new(0, [0x17, 0x2a], Types: [10]), 12),
+            (new(0, [0x17, 0x6a, 0x2a], Types: [10]), 12), // caller expects i32
+            (new(0, [0x17, 0x6a, 0x0a, 0x06, 0x2a], 1), 12),
+            (new(0, [0x17, 0x2a], Types: [12]), 13), // floating point remains unsupported
             (new(1, [0x02, 0x2a]), 12), (new(0, [0x2a]), 12),
             (new(0, [0x17, 0x17, 0x5b, 0x2a]), 13),
-            (new(0, [..new byte[249], 0x17, 0x2a]), 14) })
+            (new(0, [..new byte[GraphBudget - 7], 0x17, 0x2a]), 14) })
             vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: [0x28, 2,0,0,6, 0x2a],
                 callees: [callee])), status));
+        vectors.Add(Rejected(Valid(EntryImages.Build(0, false,
+            instructions: [0x17, 0x28, 2,0,0,6, 0x2a],
+            callees: [new(1, [0x02, 0x69, 0x2a], Types: [8,10])])), IntegerGraph.Invalid));
         foreach (var (il, status) in IntegerGraphChecks.InvalidCases())
             vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: il)), status));
         vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: [0x07, 0x2a], locals: 1)), 12));
@@ -275,10 +284,11 @@ internal static class PeHeaderChecks
         vectors.Add(Rejected(Valid(EntryImages.Build(0, false, maxStack: 1,
             instructions: [0x1b, 0x17, 0x45, 32,0,0,0, ..new byte[128], 0x2a])), IntegerGraph.Invalid));
         var expected = vectors.SelectMany(vector => vector.Expected).ToArray();
-        var batch = PeBatch.Pack(vectors.Select(vector => vector.Image).ToArray(), capacity: 256);
+        var batch = PeBatch.Pack(vectors.Select(vector => vector.Image).ToArray(), capacity: GraphBudget);
         if (batch.Count != vectors.Count || batch.Bytes.Length == 0)
             throw new Exception("PE arena has an invalid packed layout");
         var result = batch.ExecuteScalar();
+        IntegerGraphChecks.VerifyFixture(result, vectors[0].Expected[6]);
         uint[] expectedOwners = [0, 0, 0, 0x02000002, 2, 0, 0, 0x06000003, 0x02000003, 2];
         if (!result.MethodDependencies.AsSpan(neighborLane * result.DependencyWidth, expectedOwners.Length)
             .SequenceEqual(expectedOwners)) throw new Exception("Callee initializer resolved on wrong type");
@@ -419,17 +429,16 @@ internal static class PeHeaderChecks
         var method = reader.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle((int)(vector.Expected[6] & 0xffffff)));
         if (!reader.GetBlobBytes(method.Signature).AsSpan().SequenceEqual(new byte[] { 0, 0, 8 }) ||
             vector.Bodies[5] != 0) return Rejected(vector, 9);
-        // Fixture.Main first reaches Bits, whose non-i32 locals stop import.
-        var code = pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
-        if (code is not [0x20, _, _, _, _, 0x1f, 37, 0x28, ..])
+        // Optimized Fixture.Main is straight-line code with 51 instructions.
+        if (!reader.StringComparer.Equals(method.Name, "Main") || vector.Bodies[3] != 140)
             throw new Exception("Unexpected fixture entry, update its IL oracle");
-        int target = BinaryPrimitives.ReadInt32LittleEndian(code.AsSpan(8));
-        var callee = reader.GetMethodDefinition((MethodDefinitionHandle)MetadataTokens.Handle(target));
-        var locals = pe.GetMethodBody(callee.RelativeVirtualAddress).LocalSignature;
-        if (!reader.StringComparer.Equals(callee.Name, "Bits") || locals.IsNil ||
-            !reader.GetBlobBytes(reader.GetStandaloneSignature(locals).Signature).Skip(2).Any(type => type != 8))
-            throw new Exception("Unexpected fixture callee, update its locals oracle");
-        return Rejected(vector, 9);
+        uint owner = (uint)MetadataTokens.GetToken(method.GetDeclaringType());
+        return vector with
+        {
+            Summary = [0, 3, 1, 51, 0, 51, 50, 139],
+            Dependencies = [0, 0, 0, owner],
+            Closure = [0, 3, vector.Expected[6], owner, 1, 51, 0, 139]
+        };
     }
 
     private static Vector Valid(byte[] image)

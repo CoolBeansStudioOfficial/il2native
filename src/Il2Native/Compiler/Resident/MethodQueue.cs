@@ -69,7 +69,7 @@ internal static class MethodQueue
             T size = op.IfLess(remaining, body[3], zero, body[3]);
             op.Store(op.Add(slot, C(2)), start, one);
             op.Store(op.Add(slot, C(3)), body[3], one);
-            op.Store(op.Add(job, C(8)), args, one);
+            op.Store(op.Add(job, C(8)), token, one);
             op.Store(op.Add(job, C(9)), start, one);
             op.Store(op.Add(job, C(10)), size, one);
             state[Used] = op.Add(start, size);
@@ -89,13 +89,24 @@ internal static class MethodQueue
             T zero = C(0), one = C(1), job = op.Add(jobs, op.Multiply(index, C(Job)));
             Row<T> body = default;
             for (int i = 0; i < 8; i++) body[i] = op.Load(op.Add(job, C((uint)i)));
-            T args = op.Load(op.Add(job, C(8)));
+            T token = op.Load(op.Add(job, C(8)));
+            T rid = op.And(token, C(0xffffff));
+            T at = op.Add(methods[1], op.Multiply(op.Subtract(rid, one), methods[3]));
+            T blob = IntegerSignatures.Blob(op, image, data, at);
+            var signature = IntegerSignatures.List(op, image, methods, blob, locals: false);
+            // EntrySsa separately validates the required parameterless i32 signature.
+            // Decode its body under that contract even for a malformed entry blob.
+            var args = signature with
+            {
+                Count = op.IfEqual(token, data[3], zero, signature.Count),
+                Result = op.IfEqual(token, data[3], C(IntegerSignatures.I4), signature.Result)
+            };
             T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
             var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7]);
             T offset = op.Multiply(start, C(Stride));
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));
             var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, TSource>(window, image, body, args,
-                locals.Count, methods, data, available);
+                locals, methods, data, available);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[6], zero, error, C(IntegerSignatures.Unsupported));
@@ -127,7 +138,10 @@ internal static class MethodQueue
             T zero = op.Literal(0), one = op.Literal(1), stride = op.Literal(Stride);
             T row = op.Add(offset, op.Multiply(pc, stride));
             T live = op.IfEqual(op.Load(op.Add(row, op.Literal(In))), zero, zero, one);
-            T call = op.IfEqual(op.Load(row), op.Literal(Call), live, zero);
+            T isCall = op.IfEqual(op.Load(row), op.Literal(Call), one, zero);
+            // Signature offsets are import scratch, including in dead blocks.
+            op.Store(op.Add(row, op.Literal(High)), zero, isCall);
+            T call = op.And(isCall, live);
             T slot = op.Add(offset, op.Multiply(state[0], stride));
             op.Store(op.Add(slot, op.Literal(Queue)), pc, call);
             state[0] = op.Add(state[0], call);

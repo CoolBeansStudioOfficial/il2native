@@ -65,6 +65,16 @@ internal static class EntryImages
                 p => { for (int i = 0; i < args; i++) p.AddParameter().Type().Int32(); });
             return metadata.GetOrAddBlob(blob);
         }
+        BlobHandle CalleeSignature(IntegerGraphChecks.Callee callee)
+        {
+            if (callee.Types is null) return Signature(true, callee.Args);
+            if (callee.Types.Length != callee.Args + 1) throw new ArgumentException("Invalid test signature");
+            var blob = new BlobBuilder();
+            blob.WriteByte(0);
+            blob.WriteCompressedInteger(callee.Args);
+            blob.WriteBytes(callee.Types);
+            return metadata.GetOrAddBlob(blob);
+        }
         int ReturnVoid() => Body(il => il.OpCode(ILOpCode.Ret), 0);
         int moduleInit = moduleInitializer ? ReturnVoid() : 0;
         var mainBody = Body(il =>
@@ -84,7 +94,7 @@ internal static class EntryImages
         int ordinal = 0;
         foreach (var callee in callees ?? [])
             metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
-                metadata.GetOrAddString($"Helper{ordinal++}"), Signature(true, callee.Args),
+                metadata.GetOrAddString($"Helper{ordinal++}"), CalleeSignature(callee),
                 Body(il => il.CodeBuilder.WriteBytes(callee.Il), 8, callee.Locals), MetadataTokens.ParameterHandle(1));
         for (int i = 0; i < helpers; i++)
             metadata.AddMethodDefinition(MethodAttributes.Private | MethodAttributes.Static, MethodImplAttributes.IL,
