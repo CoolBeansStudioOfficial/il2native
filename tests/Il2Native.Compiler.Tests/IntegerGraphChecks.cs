@@ -26,6 +26,28 @@ internal static class IntegerGraphChecks
             (0x58, 9), (0x59, 5), (0x5a, 14), (0x5f, 2), (0x60, 7), (0x61, 5) })
             yield return new([0x1d, 0x18, opcode, 0x2a], 4, 4, 3, result);
         yield return new([..new byte[254], 0x15, 0x2a], 256, 256, 255, -1);
+
+        // Compare -1 with 1. Signed and unsigned relations disagree.
+        int[] outcomes = [0, 0, 0, 1, 1, 1, 1, 1, 0, 0];
+        for (int i = 0; i < outcomes.Length; i++)
+        {
+            yield return new([0x15, 0x17, (byte)(0x2e + i), 2, 0x16, 0x2a, 0x17, 0x2a], 7, 7, 6, outcomes[i]);
+            yield return new([0x15, 0x17, (byte)(0x3b + i), 2, 0, 0, 0, 0x16, 0x2a, 0x17, 0x2a],
+                7, 7, 6, outcomes[i]);
+        }
+        foreach (var (suffix, result) in new (byte, int)[] { (1, 0), (2, 0), (3, 1), (4, 1), (5, 0) })
+            yield return new([0x15, 0x17, 0xfe, suffix, 0x2a], 4, 4, 3, result);
+        yield return new([0x17, 0x17, 0xfe, 1, 0x2a], 4, 4, 3, 1);
+        foreach (var (selector, result) in new (byte, int)[] { (0x15, 2), (0x16, 3), (0x17, 4), (0x18, 2) })
+            yield return new([selector, 0x45, 2,0,0,0, 2,0,0,0, 4,0,0,0,
+                0x18,0x2a, 0x19,0x2a, 0x1a,0x2a], 8, 8, 7, result);
+        yield return new([0x17, 0x45, 0,0,0,0, 0x1d,0x2a], 4, 4, 3, 7);
+        // Three cases and the default all arrive at the same ret with one argument.
+        yield return new([0x1b, 0x17, 0x45, 3,0,0,0, ..new byte[12], 0x2a], 4, 4, 6, 5);
+        yield return new([0x1b, 0x17, 0x45, 32,0,0,0, ..new byte[128], 0x2a], 4, 4, 35, 5);
+        // The case points backwards to IL_0002. Offsets are relative to IL_000e.
+        yield return new([0x2b, 2, 0x1a, 0x2a, 0x16, 0x45, 1,0,0,0, 0xf4,0xff,0xff,0xff,
+            0x17, 0x2a], 7, 7, 6, 4);
     }
 
     internal static IEnumerable<(byte[] Il, uint Status)> InvalidCases()
@@ -44,6 +66,14 @@ internal static class IntegerGraphChecks
         yield return ([0x2a], Invalid);
         yield return ([0x17, 0x00], Invalid);
         yield return ([0x17, 0x17, 0x5b, 0x2a], Unsupported);
+        yield return ([0xfe], Invalid);
+        yield return ([0x17, 0x2e, 0, 0x2a], Invalid);
+        yield return ([0x16, 0x45, 0xff,0xff,0xff,0xff, 0x17,0x2a], Invalid);
+        yield return ([0x16, 0x45, 2,0,0,0, 0,0,0,0, 0x17,0x2a], Invalid);
+        yield return ([0x16, 0x45, 1,0,0,0, 0xff,0xff,0xff,0xff, 0x17,0x2a], Invalid);
+        yield return ([0x16, 0x45, 1,0,0,0, 2,0,0,0, 0x17,0x2a], Invalid);
+        // An invalid switch edge is still invalid in a dead block.
+        yield return ([0x2b, 10, 0x16, 0x45, 1,0,0,0, 0xff,0xff,0xff,0xff, 0x17,0x2a], Invalid);
         yield return ([..new byte[255], 0x17, 0x2a], CapacityExceeded);
     }
 
@@ -58,6 +88,10 @@ internal static class IntegerGraphChecks
                 throw new Exception("Invalid .NET graph fixture");
             int imported = Evaluate(graph, start, sample.Il.Length);
             if (actual != imported) throw new Exception($"Graph returned {imported}, expected {actual}");
+        }
+        catch (Exception error)
+        {
+            throw new Exception($"Failed entry IL {Convert.ToHexString(sample.Il)}", error);
         }
         finally { context.Unload(); }
     }
@@ -81,7 +115,10 @@ internal static class IntegerGraphChecks
             {
                 Constant => (int)Field(Literal), Dup => a, Add => a + b, Subtract => a - b,
                 Multiply => a * b, And => a & b, Or => a | b, Xor => a ^ b,
-                Negate => -a, Not => ~a, Nop or Pop or Jump or IfTrue or IfFalse => 0,
+                Negate => -a, Not => ~a, Nop or Pop or Jump or IfTrue or IfFalse or Switch => 0,
+                >= BranchEqual and <= BranchLtUn => 0,
+                Equal => a == b ? 1 : 0, Greater => a > b ? 1 : 0, Less => a < b ? 1 : 0,
+                GreaterUn => (uint)a > (uint)b ? 1 : 0, LessUn => (uint)a < (uint)b ? 1 : 0,
                 _ => throw new Exception("Unexpected graph operation")
             });
             var next = new int[Field(Out) - 1];
@@ -89,8 +126,17 @@ internal static class IntegerGraphChecks
             Array.Copy(args, next, prefix);
             if (Field(ResultType) == 1) next[^1] = value;
             args = next;
-            bool taken = kind == IfTrue && a != 0 || kind == IfFalse && a == 0;
-            pc = (int)Field(taken ? Second : First) - 1;
+            bool taken = unchecked(kind switch
+            {
+                IfTrue => a != 0, IfFalse => a == 0, BranchEqual => a == b, BranchNe => a != b,
+                BranchGe => a >= b, BranchGt => a > b, BranchLe => a <= b, BranchLt => a < b,
+                BranchGeUn => (uint)a >= (uint)b, BranchGtUn => (uint)a > (uint)b,
+                BranchLeUn => (uint)a <= (uint)b, BranchLtUn => (uint)a < (uint)b,
+                _ => false
+            });
+            uint dest = kind == Switch && unchecked((uint)a) < Field(Literal)
+                ? graph[row + (1 + a) * Stride + Literal] : Field(taken ? Second : First);
+            pc = (int)dest - 1;
         }
         throw new Exception("Graph did not terminate");
     }

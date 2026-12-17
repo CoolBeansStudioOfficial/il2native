@@ -47,7 +47,8 @@ internal static class EntryClosure
         general = Require(Present(ssa[5]), one, general);
         general = op.IfLess(ssa[3], ssa[5], invalid, general);
         general = op.IfLess(body[3], ssa[3], invalid, general);
-        general = op.IfLess(op.Add(ssa[5], ssa[5]), ssa[6], invalid, general);
+        // Switch tables can have more than two edges per reachable instruction.
+        general = op.IfLess(op.Add(body[3], body[3]), ssa[6], invalid, general);
         general = op.IfLess(ssa[6], op.Subtract(ssa[5], one), invalid, general);
         status = Require(ssa[7], op.Subtract(body[3], one), status);
         status = Require(body[6], one, status);

@@ -14,7 +14,10 @@ internal static class IntegerGraph
         Left = 5, Right = 6, Out = 7, ResultType = 8, Queue = 9, Stride = 10;
     internal const uint Constant = 1, Return = 2, Nop = 3, Dup = 4, Pop = 5,
         Jump = 6, IfFalse = 7, IfTrue = 8, Add = 9, Subtract = 10, Multiply = 11,
-        And = 12, Or = 13, Xor = 14, Negate = 15, Not = 16;
+        And = 12, Or = 13, Xor = 14, Negate = 15, Not = 16,
+        BranchEqual = 17, BranchGe = 18, BranchGt = 19, BranchLe = 20, BranchLt = 21,
+        BranchNe = 22, BranchGeUn = 23, BranchGtUn = 24, BranchLeUn = 25, BranchLtUn = 26,
+        Equal = 27, Greater = 28, GreaterUn = 29, Less = 30, LessUn = 31, Switch = 32;
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
@@ -34,7 +37,7 @@ internal static class IntegerGraph
         op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size));
         T instructions = decode[Count];
         T valid = op.IfEqual(decode[Error], zero, limit, zero);
-        op.Fold(valid, decode, new CheckTargets<T, TOps>(op));
+        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size));
 
         // Each offset can enter the queue only once. A second incoming edge
         // must agree on the whole stack shape, even if its block ran already.
@@ -73,15 +76,21 @@ internal static class IntegerGraph
             T active = op.IfEqual(state[Cursor], pc, Eq(state[Error], 0), zero);
             T at = op.Add(start, pc), code = read.Byte(at);
             T small = Range(code, 0x15, 10);
-            T shortBranch = Range(code, 0x2b, 3), longBranch = Range(code, 0x38, 3);
+            T shortBranch = Range(code, 0x2b, 13), longBranch = Range(code, 0x38, 13);
             T branch = op.Or(shortBranch, longBranch);
             T shortOperand = op.Or(shortBranch, Eq(code, 0x1f));
             T longOperand = op.Or(longBranch, Eq(code, 0x20));
             T length = op.IfEqual(shortOperand, one, C(2), op.IfEqual(longOperand, one, C(5), one));
-            T next = op.Add(pc, length);
             T arg = read.Byte(at, 1);
+            T extended = Eq(code, 0xfe);
+            T table = Eq(code, 0x45);
+            T word = read.U32(at, 1);
+            T tableStart = op.Add(pc, C(5));
+            T fits = op.IfFits(tableStart, word, C(4), size, one, zero);
+            T tableEnd = op.Add(tableStart, op.ShiftLeft(word, 2));
+            T next = op.IfEqual(table, one, tableEnd, op.Add(pc, op.Add(length, extended)));
             T signed = op.IfLess(arg, C(128), arg, op.Or(arg, C(0xffffff00)));
-            T operand = op.IfEqual(longOperand, one, read.U32(at, 1), signed);
+            T operand = op.IfEqual(longOperand, one, word, signed);
             T target = op.Add(next, operand);
             T literal = op.IfEqual(small, one, op.Subtract(code, C(0x16)), operand);
 
@@ -91,7 +100,13 @@ internal static class IntegerGraph
             kind = op.IfEqual(code, C(0x26), C(Pop), kind);
             kind = op.IfEqual(code, C(0x2a), C(Return), kind);
             T branchBase = op.IfEqual(shortBranch, one, C(0x2b), C(0x38));
-            kind = op.IfEqual(branch, one, op.Add(C(Jump), op.Subtract(code, branchBase)), kind);
+            T branchId = op.Subtract(code, branchBase);
+            T branchKind = op.IfLess(branchId, C(3), op.Add(C(Jump), branchId),
+                op.Add(C(BranchEqual - 3), branchId));
+            kind = op.IfEqual(branch, one, branchKind, kind);
+            kind = op.IfEqual(table, one, C(Switch), kind);
+            T compare = op.And(extended, Range(arg, 1, 5));
+            kind = op.IfEqual(compare, one, op.Add(C(Equal - 1), arg), kind);
             kind = op.IfEqual(Range(code, 0x58, 3), one, op.Add(C(Add), op.Subtract(code, C(0x58))), kind);
             kind = op.IfEqual(Range(code, 0x5f, 3), one, op.Add(C(And), op.Subtract(code, C(0x5f))), kind);
             kind = op.IfEqual(code, C(0x65), C(Negate), kind);
@@ -100,9 +115,10 @@ internal static class IntegerGraph
             T fall = op.Or(Eq(kind, Jump), Eq(kind, Return));
             T badTarget = op.IfLess(target, size, zero, branch);
             T badFall = op.IfLess(next, size, zero, Eq(fall, 0));
-            T error = op.IfLess(size, next, C(Invalid),
-                op.IfEqual(op.Or(badTarget, badFall), zero, zero, C(Invalid)));
+            T error = op.IfEqual(op.Or(badTarget, badFall), zero, zero, C(Invalid));
             error = op.IfEqual(kind, zero, C(Unsupported), error);
+            error = op.IfEqual(op.And(table, Eq(fits, 0)), one, C(Invalid), error);
+            error = op.IfLess(size, next, C(Invalid), error);
             state[Error] = op.IfEqual(active, one, error, state[Error]);
             state[Cursor] = op.IfEqual(active, one, next, state[Cursor]);
             state[Last] = op.IfEqual(active, one, pc, state[Last]);
@@ -114,15 +130,18 @@ internal static class IntegerGraph
             first = op.IfEqual(kind, C(Jump), destination, first);
             T second = op.IfEqual(op.And(branch, Eq(fall, 0)), one, destination, zero);
             op.Store(row, op.IfEqual(active, one, kind, zero), one);
-            op.Store(op.Add(row, C(Literal)), op.IfEqual(op.And(active, Eq(kind, Constant)), one, literal, zero), one);
+            T immediate = op.IfEqual(table, one, word, op.IfEqual(kind, C(Constant), literal, zero));
+            op.Store(op.Add(row, C(Literal)), op.IfEqual(active, one, immediate, zero), one);
             op.Store(op.Add(row, C(First)), op.IfEqual(active, one, first, zero), one);
             op.Store(op.Add(row, C(Second)), op.IfEqual(active, one, second, zero), one);
             for (int field = In; field < Stride; field++) op.Store(op.Add(row, C((uint)field)), zero, one);
         }
     }
 
-    private readonly struct CheckTargets<T, TOps>(TOps op) : IRowStep<T> where TOps : IIndexedWords<T>
+    private readonly ref struct CheckTargets<T, TOps, TSource>(TOps op, TSource source, T start, T size)
+        : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
+        private readonly TSource image = source;
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = op.Literal(0), stride = op.Literal(Stride);
@@ -134,6 +153,29 @@ internal static class IntegerGraph
                 T bad = op.IfEqual(op.Load(dest), zero, op.Literal(Invalid), state[Error]);
                 state[Error] = op.IfEqual(edge, zero, state[Error], bad);
             }
+            T count = op.IfEqual(op.Load(row), op.Literal(Switch), op.Load(op.Add(row, op.Literal(Literal))), zero);
+            T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
+            op.Fold(count, state, new CaseTarget<T, TOps, TSource>(op, image, start, size, pc, end));
+        }
+    }
+
+    // A switch has a default edge and N relative offsets from the end of
+    // the whole table. Store normalized edges in the otherwise unused literal
+    // fields at pc+1..pc+N. Those positions remain non-instruction bytes.
+    private readonly ref struct CaseTarget<T, TOps, TSource>(TOps op, TSource source, T start, T size, T pc, T end)
+        : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T table = op.Add(op.Add(start, pc), op.Literal(5));
+            T dest = op.Add(end, image.Gather32(table, index, op.Literal(4)));
+            T stride = op.Literal(Stride), one = op.Literal(1);
+            T kind = op.Load(op.Multiply(dest, stride));
+            T status = op.IfEqual(kind, op.Literal(0), op.Literal(Invalid), state[Error]);
+            state[Error] = op.IfLess(dest, size, status, op.Literal(Invalid));
+            T slot = op.Multiply(op.Add(op.Add(pc, one), index), stride);
+            op.Store(op.Add(slot, op.Literal(Literal)), op.Add(dest, one), one);
         }
     }
 
@@ -152,13 +194,16 @@ internal static class IntegerGraph
             T row = op.Multiply(pc, C(Stride));
             T kind = op.Load(row);
             T depth = op.Subtract(op.Load(Field(row, In)), one);
-            T binary = op.IfLess(op.Subtract(kind, C(Add)), C(6), one, zero);
+            T arithmetic = op.IfLess(op.Subtract(kind, C(Add)), C(6), one, zero);
+            T comparison = op.IfLess(op.Subtract(kind, C(Equal)), C(5), one, zero);
+            T compareBranch = op.IfLess(op.Subtract(kind, C(BranchEqual)), C(10), one, zero);
+            T binary = op.Or(op.Or(arithmetic, comparison), compareBranch);
             T unary = op.Or(Eq(kind, Negate), Eq(kind, Not));
-            T condition = op.Or(Eq(kind, IfFalse), Eq(kind, IfTrue));
+            T condition = op.Or(Eq(kind, Switch), op.Or(Eq(kind, IfFalse), Eq(kind, IfTrue)));
             T consumesOne = op.Or(op.Or(condition, unary), op.Or(Eq(kind, Return), Eq(kind, Pop)));
             T pops = op.IfEqual(binary, one, C(2), consumesOne);
             T need = op.IfEqual(kind, C(Dup), one, pops);
-            T produces = op.Or(op.Or(binary, unary), op.Or(Eq(kind, Constant), Eq(kind, Dup)));
+            T produces = op.Or(op.Or(op.Or(arithmetic, comparison), unary), op.Or(Eq(kind, Constant), Eq(kind, Dup)));
             T remaining = op.Subtract(depth, pops);
             T after = op.Add(remaining, produces);
             T bad = op.IfLess(depth, need, one, zero);
@@ -171,22 +216,37 @@ internal static class IntegerGraph
             op.Store(Field(row, Right), op.IfEqual(binary, one, depth, zero), live);
             op.Store(Field(row, Out), op.Add(after, one), live);
             op.Store(Field(row, ResultType), produces, live); // 1 = i32
-            for (uint field = First; field <= Second; field++)
-            {
-                T edge = op.Load(Field(row, field));
-                T follow = op.IfEqual(edge, zero, zero, live);
-                T dest = op.Subtract(edge, one);
-                T input = Cell(dest, In);
-                T previous = op.Load(input);
-                T tag = op.Add(after, one);
-                T fresh = op.And(follow, Eq(previous, 0));
-                T mismatch = op.IfEqual(previous, zero, zero, op.IfEqual(previous, tag, zero, follow));
-                state[Error] = op.IfEqual(mismatch, one, C(Invalid), state[Error]);
-                op.Store(input, tag, fresh);
-                op.Store(Cell(state[Cursor], Queue), dest, fresh);
-                state[Cursor] = op.Add(state[Cursor], fresh);
-                state[Count] = op.Add(state[Count], follow);
-            }
+            var edges = new Edges<T, TOps>(op, pc, op.Add(after, one), live);
+            edges.Connect(op.Load(Field(row, First)), state);
+            edges.Connect(op.Load(Field(row, Second)), state);
+            T cases = op.IfEqual(op.And(live, Eq(kind, Switch)), one, op.Load(Field(row, Literal)), zero);
+            op.Fold(cases, state, edges);
+        }
+    }
+
+    private readonly struct Edges<T, TOps>(TOps op, T pc, T tag, T live) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        private T Cell(T offset, uint field) =>
+            op.Add(op.Multiply(offset, op.Literal(Stride)), op.Literal(field));
+
+        public void Apply(T index, scoped Span<T> state) =>
+            Connect(op.Load(Cell(op.Add(op.Add(pc, op.Literal(1)), index), Literal)), state);
+
+        internal void Connect(T edge, scoped Span<T> state)
+        {
+            T zero = op.Literal(0), one = op.Literal(1);
+            T follow = op.IfEqual(edge, zero, zero, live);
+            T dest = op.Subtract(edge, one);
+            T input = Cell(dest, In);
+            T previous = op.Load(input);
+            T fresh = op.IfEqual(previous, zero, follow, zero);
+            T mismatch = op.IfEqual(previous, zero, zero, op.IfEqual(previous, tag, zero, follow));
+            state[Error] = op.IfEqual(mismatch, one, op.Literal(Invalid), state[Error]);
+            op.Store(input, tag, fresh);
+            op.Store(Cell(state[Cursor], Queue), dest, fresh);
+            state[Cursor] = op.Add(state[Cursor], fresh);
+            state[Count] = op.Add(state[Count], follow);
         }
     }
 }
