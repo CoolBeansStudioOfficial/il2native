@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.Loader;
 using Il2Native.Compiler.Resident;
 using static Il2Native.Compiler.Resident.IntegerGraph;
@@ -87,7 +88,8 @@ internal static class IntegerGraphChecks
         foreach (var (opcode, result) in new (byte, int)[] {
             (0x58, 9), (0x59, 5), (0x5a, 14), (0x5f, 2), (0x60, 7), (0x61, 5) })
             yield return new([0x1d, 0x18, opcode, 0x2a], 4, 4, 3, result);
-        yield return new([..new byte[254], 0x15, 0x2a], 256, 256, 255, -1);
+        const int budget = PeHeaderChecks.GraphBudget;
+        yield return new([..new byte[budget - 2], 0x15, 0x2a], budget, budget, budget - 1, -1);
 
         // Compare -1 with 1. Signed and unsigned relations disagree.
         int[] outcomes = [0, 0, 0, 1, 1, 1, 1, 1, 0, 0];
@@ -196,10 +198,58 @@ internal static class IntegerGraphChecks
     internal static void VerifyFixture(ImportResult result, uint token)
     {
         int end = result.GraphWidth - 1;
-        if (result.Graph[end] != 18) throw new Exception($"Expected 18 reached methods, got {result.Graph[end]} (status {result.Ssa[0]})");
-        long actual = Evaluate(result.Graph, 0, end, token, [], 0);
-        if (actual != Fixture.Main()) throw new Exception($"Fixture SSA returned {actual}, expected {Fixture.Main()}");
+        var methods = typeof(Fixture).GetMethods(BindingFlags.Static | BindingFlags.DeclaredOnly |
+            BindingFlags.Public | BindingFlags.NonPublic)
+            .Where(m => m.Name != "Unused" && !m.Name.StartsWith("Export", StringComparison.Ordinal))
+            .ToDictionary(m => (uint)m.MetadataToken);
+        if (result.Graph[end] != methods.Count || result.Graph[end - MethodQueue.Fields] != token)
+            throw new Exception($"Incomplete fixture directory (status {result.Ssa[0]})");
+
+        // Compare every reached method separately. Main's checksum alone could
+        // mask compensating errors, or leave a branch of a helper untested.
+        long[] values = [0, 1, -1, 2, -3, 4, 5, 6, 7, 15, 16, 31, 32, 33, 63, 64, 65,
+            127, 128, 255, 256, 32767, 32768, 65535, 65536, int.MinValue, int.MaxValue,
+            0x123456789abcdef, long.MinValue, long.MaxValue, -4294967297L];
+        int cases = 0;
+        for (int i = 0; i < result.Graph[end]; i++)
+        {
+            int slot = end - MethodQueue.Fields * (i + 1);
+            uint target = result.Graph[slot];
+            if (!methods.Remove(target, out var method)) throw new Exception($"Unexpected method {target:x}");
+            var parameters = method.GetParameters();
+            if (result.Graph[slot + 1] != parameters.Length ||
+                result.Graph[slot + 3] != method.GetMethodBody()!.GetILAsByteArray()!.Length)
+                throw new Exception($"Wrong shape for {method.Name}");
+            int samples = parameters.Length switch { 0 => 1, 1 => values.Length, _ => values.Length * 3 };
+            for (int sample = 0; sample < samples; sample++)
+            {
+                object[] inputs = new object[parameters.Length];
+                for (int p = 0; p < inputs.Length; p++)
+                {
+                    long value = values[(sample + p * (1 + sample / values.Length)) % values.Length];
+                    // Bound only loop trip counts. Shift counts keep their full range.
+                    if ((method.Name == "Rotate" && p == 2) || (method.Name == "Accumulate" && p == 0))
+                        value = sample % 13 - 2;
+                    inputs[p] = Box(parameters[p].ParameterType, value);
+                }
+                long expected = Convert.ToInt64(method.Invoke(null, inputs));
+                long actual = Evaluate(result.Graph, 0, end, target, inputs.Select(x => Convert.ToInt64(x)).ToArray(), 0);
+                if (actual != expected)
+                    throw new Exception($"{method.Name}({string.Join(", ", inputs)}) returned {actual}, expected {expected}");
+                cases++;
+            }
+        }
+        Console.WriteLine($"PASS: {cases} resident SSA comparisons against .NET across {result.Graph[end]} methods.");
     }
+
+    private static object Box(Type type, long value) => unchecked(Type.GetTypeCode(type) switch
+    {
+        TypeCode.Int32 => (int)value, TypeCode.Int64 => value,
+        TypeCode.SByte => (sbyte)value, TypeCode.Byte => (byte)value,
+        TypeCode.Int16 => (short)value, TypeCode.UInt16 => (ushort)value,
+        TypeCode.Char => (char)value, TypeCode.Boolean => (value & 1) != 0,
+        _ => throw new Exception($"Unexpected fixture type {type}")
+    });
 
     private static long Narrow(long value, uint type) => unchecked(type switch
     {
@@ -226,7 +276,7 @@ internal static class IntegerGraphChecks
         int pc = 0;
         long[] locals = new long[graph[start + Frame] & 0xffff];
         var args = Array.Empty<long>();
-        for (int step = 0; step < 1000; step++)
+        for (int step = 0; step < 4096; step++)
         {
             if ((uint)pc >= length) throw new Exception("Bad graph successor");
             int row = start + pc * Stride;

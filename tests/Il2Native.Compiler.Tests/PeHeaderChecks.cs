@@ -429,15 +429,30 @@ internal static class PeHeaderChecks
         var method = reader.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle((int)(vector.Expected[6] & 0xffffff)));
         if (!reader.GetBlobBytes(method.Signature).AsSpan().SequenceEqual(new byte[] { 0, 0, 8 }) ||
             vector.Bodies[5] != 0) return Rejected(vector, 9);
-        // Optimized Fixture.Main is straight-line code with 51 instructions.
-        if (!reader.StringComparer.Equals(method.Name, "Main") || vector.Bodies[3] != 140)
-            throw new Exception("Unexpected fixture entry, update its IL oracle");
+        // Count the straight-line entry independently from its PE bytes.
+        var code = pe.GetMethodBody(method.RelativeVirtualAddress).GetILReader();
+        uint count = 0;
+        while (code.RemainingBytes > 0)
+        {
+            var opcode = (ILOpCode)code.ReadByte();
+            count++;
+            switch (opcode)
+            {
+                case ILOpCode.Call or ILOpCode.Ldc_i4: code.ReadInt32(); break;
+                case ILOpCode.Ldc_i4_s: code.ReadSByte(); break;
+                case >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i4_8:
+                case ILOpCode.Add or ILOpCode.Mul or ILOpCode.Sub: break;
+                case ILOpCode.Ret when code.RemainingBytes == 0: break;
+                default: throw new Exception($"Unexpected fixture instruction {opcode}");
+            }
+        }
+        uint last = vector.Bodies[3] - 1;
         uint owner = (uint)MetadataTokens.GetToken(method.GetDeclaringType());
         return vector with
         {
-            Summary = [0, 3, 1, 51, 0, 51, 50, 139],
+            Summary = [0, 3, 1, count, 0, count, count - 1, last],
             Dependencies = [0, 0, 0, owner],
-            Closure = [0, 3, vector.Expected[6], owner, 1, 51, 0, 139]
+            Closure = [0, 3, vector.Expected[6], owner, 1, count, 0, last]
         };
     }
 
