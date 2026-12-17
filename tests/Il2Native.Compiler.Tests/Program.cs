@@ -9,6 +9,11 @@ static byte[] Compile()
     return Compilation.CompileWasm(input);
 }
 
+if (args is ["--import-baseline", var report])
+{
+    ImportBaseline.Run(report);
+    return;
+}
 if (args is ["--compaction-vectors", var outputPath])
 {
     CompactionChecks.Run(outputPath);

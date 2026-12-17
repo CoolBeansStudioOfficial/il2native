@@ -7,7 +7,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve as absolute } from 'node:path';
 
-const vectors = await readFile(process.argv[2]);
+const benchmark = process.argv[2] === '--import-baseline';
+const vectors = benchmark ? '[]' : await readFile(process.argv[2]);
 const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/webgpu.mjs', import.meta.url));
 const peSources = new Map();
 if (process.argv[3]) {
@@ -77,7 +78,41 @@ try {
     let constants = 0;
     let typed = 0;
     let kernels = 0, dispatches = 0, importWorkers = 0;
-    if (${peSources.size > 0}) {
+    const timings = [];
+    if (${benchmark}) {
+        const {prepareRowProgram} = await import('./row-program.mjs');
+        for (const {plan, arena, methods} of await (await fetch('./pe.json')).json()) {
+            const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
+            const start = performance.now();
+            const batch = prepareRowProgram(device, plan);
+            const alloc = size => device.createBuffer({size, usage:U.STORAGE | U.COPY_SRC | U.COPY_DST});
+            const buffers = batch.sizes.map(alloc);
+            const input = alloc(images.length), params = alloc(batch.parameters.byteLength);
+            const graph = plan.program.slots.find(s => s.name === 'graph');
+            const read = device.createBuffer({size:(plan.count+1)*4, usage:U.COPY_DST | U.MAP_READ});
+            const samples = [];
+            let first;
+            for (let iteration = 0; iteration < 26; iteration++) {
+                const before = performance.now();
+                device.queue.writeBuffer(input, 0, images);
+                device.queue.writeBuffer(params, 0, batch.parameters);
+                const enc = device.createCommandEncoder();
+                batch.record(enc, input, buffers, params);
+                enc.copyBufferToBuffer(buffers[plan.program.marks], plan.result*4, read, 0, 4);
+                for (let i = 1; i <= plan.count; i++)
+                    enc.copyBufferToBuffer(buffers[graph.id], (graph.width*i-1)*4, read, i*4, 4);
+                device.queue.submit([enc.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const values = new Uint32Array(read.getMappedRange());
+                if (values[0] || values.subarray(1).some(n => n !== methods)) throw Error('Import mismatch');
+                read.unmap();
+                if (iteration === 0) first = performance.now() - start;
+                if (iteration >= 7) samples.push(performance.now() - before);
+            }
+            timings.push({count:plan.count,first,median:samples.sort((a,b) => a-b)[9]});
+            for (const b of [...buffers, input, params, read]) b.destroy();
+        }
+    } else if (${peSources.size > 0}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
         const {plan, maps, graphRows, methodDependencies, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
@@ -199,8 +234,8 @@ try {
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
     }
     await device.queue.onSubmittedWorkDone();
-    if (errors.length || !cases.length) throw Error(errors.join(' ') || 'No cases');
-    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,kernels,dispatches,importWorkers,constants,typed,closed,pendingInitializers,
+    if (errors.length || (!cases.length && !timings.length)) throw Error(errors.join(' ') || 'No cases');
+    await fetch('./pass', {method:'POST', body:JSON.stringify({timings,cases:cases.length,peRows,kernels,dispatches,importWorkers,constants,typed,closed,pendingInitializers,
         vendor:adapter.info.vendor, architecture:adapter.info.architecture})});
 } catch (e) {
     await fetch('./fail', {method:'POST', body:String(e) + ' ' + e.stack});
@@ -227,7 +262,7 @@ const server = createServer((req, res) => {
 });
 await new Promise((ok, fail) => server.once('error', fail).listen(0, '127.0.0.1', ok));
 const browser = spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    ['--headless', '--enable-gpu', '--no-first-run', '--disable-extensions', '--disable-background-networking',
+    ['--headless', '--enable-gpu', ...(benchmark ? ['--use-angle=d3d11','--ignore-gpu-blocklist','--enable-unsafe-webgpu'] : []), '--no-first-run', '--disable-extensions', '--disable-background-networking',
      '--user-data-dir=' + profile, 'http://127.0.0.1:' + server.address().port + prefix],
     { windowsHide:true, stdio:'ignore' });
 browser.once('error', reject);
