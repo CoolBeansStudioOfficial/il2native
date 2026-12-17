@@ -2,6 +2,8 @@ import { preparePeHeaders } from './pe-webgpu.mjs';
 import { prepareMetadata } from './metadata-webgpu.mjs';
 import { prepareEntryBody } from './body-webgpu.mjs';
 import { prepareEntrySsa } from './ssa-webgpu.mjs';
+import { prepareDependencies } from './dependencies-webgpu.mjs';
+import { prepareClosure } from './closure-webgpu.mjs';
 import { prepareCompaction } from './webgpu.mjs';
 
 // One lane per assembly. The input directory is the only host-generated part of
@@ -23,6 +25,8 @@ export function preparePeBatch(device, plan) {
     const metadata = prepareMetadata(device, count);
     const entry = prepareEntryBody(device, count);
     const typed = prepareEntrySsa(device, count);
+    const scan = prepareDependencies(device, count);
+    const verify = prepareClosure(device, count);
     const diagnostics = prepareCompaction(device, plan);
     const rowBytes = count * 32;
     if (rowBytes > Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize))
@@ -46,14 +50,16 @@ export function preparePeBatch(device, plan) {
         diagnostics.record(encoder, scratch, parameters);
     }
     const stages = plan.stages.slice();
-    function record(encoder, images, rows, methods, signatures, bodies, ssa, scratch, parameters) {
+    function record(encoder, {images, rows, methods, signatures, layouts, bodies, ssa, dependencies, closure, scratch, parameters}) {
         for (const stage of stages) {
             switch (stage) {
                 case 'Headers': headers.record(encoder, images, rows); break;
-                case 'Metadata': metadata.record(encoder, images, rows, methods, signatures); break;
+                case 'Metadata': metadata.record(encoder, images, rows, methods, signatures, layouts); break;
                 case 'EntryBodies': entry.record(encoder, images, rows, methods, bodies); break;
                 case 'EntrySsa': typed.record(encoder, images, methods, signatures, bodies, ssa); break;
-                case 'Diagnostics': compactErrors(encoder, ssa, scratch, parameters); break;
+                case 'Dependencies': scan.record(encoder, images, methods, layouts, ssa, dependencies); break;
+                case 'VerifyClosure': verify.record(encoder, signatures, bodies, ssa, dependencies, closure); break;
+                case 'Diagnostics': compactErrors(encoder, closure, scratch, parameters); break;
                 default: throw new Error('Unknown import stage ' + stage);
             }
         }

@@ -3,8 +3,9 @@ using System.Collections.Immutable;
 
 namespace Il2Native.Compiler.Resident;
 
-internal enum ImportStage { Headers, Metadata, EntryBodies, EntrySsa, Diagnostics }
-internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa, uint[] Diagnostics);
+internal enum ImportStage { Headers, Metadata, EntryBodies, EntrySsa, Dependencies, VerifyClosure, Diagnostics }
+internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
+    uint[] Dependencies, uint[] Closure, uint[] Diagnostics);
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -15,7 +16,8 @@ internal sealed class PeBatch
     internal ReadOnlyMemory<byte> Bytes { get; }
     internal Compaction Diagnostics { get; }
     internal ImmutableArray<ImportStage> Stages { get; } =
-        [ImportStage.Headers, ImportStage.Metadata, ImportStage.EntryBodies, ImportStage.EntrySsa, ImportStage.Diagnostics];
+        [ImportStage.Headers, ImportStage.Metadata, ImportStage.EntryBodies, ImportStage.EntrySsa,
+            ImportStage.Dependencies, ImportStage.VerifyClosure, ImportStage.Diagnostics];
 
     private PeBatch(int count, byte[] bytes)
     {
@@ -55,19 +57,32 @@ internal sealed class PeBatch
     {
         uint[] headers = [], metadata = [], bodies = [], ssa = [], diagnostics = [];
         var signatures = new uint[checked(Count * 4)];
+        var layouts = new uint[checked(Count * RowWords)];
+        var dependencies = new uint[signatures.Length];
+        var closure = new uint[layouts.Length];
         foreach (var stage in Stages)
         {
             switch (stage)
             {
                 case ImportStage.Headers: headers = DecodeHeaders(); break;
-                case ImportStage.Metadata: metadata = DecodeMetadata(headers, signatures); break;
+                case ImportStage.Metadata: metadata = DecodeMetadata(headers, signatures, layouts); break;
                 case ImportStage.EntryBodies: bodies = DecodeBodies(headers, metadata); break;
                 case ImportStage.EntrySsa: ssa = DecodeSsa(metadata, signatures, bodies); break;
-                case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(ssa); break;
+                case ImportStage.Dependencies:
+                    for (int i = 0; i < Count; i++)
+                        EntryDependencies.Scan(Image(i), metadata.AsSpan(i * 8, 8), layouts.AsSpan(i * 8, 8),
+                            ssa.AsSpan(i * 8, 8), dependencies.AsSpan(i * 4, 4));
+                    break;
+                case ImportStage.VerifyClosure:
+                    for (int i = 0; i < Count; i++)
+                        EntryClosure.Verify(signatures.AsSpan(i * 4, 4), bodies.AsSpan(i * 8, 8),
+                            ssa.AsSpan(i * 8, 8), dependencies.AsSpan(i * 4, 4), closure.AsSpan(i * 8, 8));
+                    break;
+                case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(closure); break;
                 default: throw new InvalidOperationException("Unknown import stage");
             }
         }
-        return new(headers, metadata, bodies, ssa, diagnostics);
+        return new(headers, metadata, bodies, ssa, dependencies, closure, diagnostics);
     }
 
     private uint[] DecodeHeaders()
@@ -78,13 +93,13 @@ internal sealed class PeBatch
         return rows;
     }
 
-    private uint[] DecodeMetadata(ReadOnlySpan<uint> headers, Span<uint> signatures)
+    private uint[] DecodeMetadata(ReadOnlySpan<uint> headers, Span<uint> signatures, Span<uint> layouts)
     {
         if (headers.Length != checked(Count * RowWords)) throw new ArgumentException("Invalid PE rows");
         var rows = new uint[headers.Length];
         for (int lane = 0; lane < Count; lane++)
             MetadataRows.Decode(Image(lane), headers.Slice(lane * RowWords, RowWords),
-                rows.AsSpan(lane * RowWords, RowWords), signatures.Slice(lane * 4, 4));
+                rows.AsSpan(lane * RowWords, RowWords), signatures.Slice(lane * 4, 4), layouts.Slice(lane * 8, 8));
         return rows;
     }
 

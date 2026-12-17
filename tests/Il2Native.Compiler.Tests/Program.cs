@@ -21,6 +21,7 @@ if (args is ["--pe-vectors", var peOutput])
 }
 PeHeaderChecks.Run(null);
 EntryExecutionChecks.Run();
+ClosureChecks.Run();
 CompactionChecks.Run(null);
 FreezeChecks.Run();
 var bytes = Compile();

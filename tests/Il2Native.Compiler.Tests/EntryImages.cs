@@ -8,8 +8,10 @@ using System.Reflection.PortableExecutable;
 internal static class EntryImages
 {
     internal static byte[] Build(int value, bool wideHeaps, int maxStack = 1,
-        bool wideStrings = false, bool wideBlobs = false)
+        bool wideStrings = false, bool wideBlobs = false,
+        bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false)
     {
+        separateOwner |= ownerInitializer;
         var metadata = new MetadataBuilder();
         if (wideHeaps || wideStrings) metadata.GetOrAddString(new string('x', 65536));
         if (wideHeaps || wideBlobs) metadata.GetOrAddBlob(new byte[65536]);
@@ -17,24 +19,58 @@ internal static class EntryImages
             metadata.GetOrAddGuid(new Guid("b288d46d-477a-41b4-a25b-284ed269e760")), default, default);
         metadata.AddAssembly(metadata.GetOrAddString("Entry"), new Version(1, 0, 0, 0),
             default, default, 0, AssemblyHashAlgorithm.None);
+        int moduleFirstMethod = 1;
+        int mainRow = moduleFirstMethod + (moduleInitializer ? 1 : 0);
+        int ownerFirstMethod = mainRow;
         metadata.AddTypeDefinition(0, default, metadata.GetOrAddString("<Module>"), default,
-            MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
-        var code = new BlobBuilder();
-        var instructions = new InstructionEncoder(code);
-        instructions.LoadConstantI4(value);
-        instructions.OpCode(ILOpCode.Ret);
+            MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(moduleFirstMethod));
+        if (separateOwner)
+        {
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),
+                new Version(11, 0, 0, 0), default, default, 0, default);
+            var objectType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"),
+                metadata.GetOrAddString("Object"));
+            metadata.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed, default, metadata.GetOrAddString("Owner"), objectType,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(ownerFirstMethod));
+        }
         var bodies = new BlobBuilder();
-        var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(instructions, maxStack: maxStack);
-        var signature = new BlobBuilder();
-        new BlobEncoder(signature).MethodSignature().Parameters(0, r => r.Type().Int32(), _ => { });
+        var stream = new MethodBodyStreamEncoder(bodies);
+        int Body(Action<InstructionEncoder> emit, int stack)
+        {
+            var il = new BlobBuilder();
+            var encoder = new InstructionEncoder(il);
+            emit(encoder);
+            return stream.AddMethodBody(encoder, maxStack: stack);
+        }
+        BlobHandle Signature(bool returnsInt)
+        {
+            var blob = new BlobBuilder();
+            new BlobEncoder(blob).MethodSignature().Parameters(0,
+                result => { if (returnsInt) result.Type().Int32(); else result.Void(); }, _ => { });
+            return metadata.GetOrAddBlob(blob);
+        }
+        int ReturnVoid() => Body(il => il.OpCode(ILOpCode.Ret), 0);
+        int moduleInit = moduleInitializer ? ReturnVoid() : 0;
+        var mainBody = Body(il =>
+        {
+            il.LoadConstantI4(value);
+            il.OpCode(ILOpCode.Ret);
+        }, maxStack);
+        if (moduleInitializer) AddCctor(moduleInit);
         var entry = metadata.AddMethodDefinition(MethodAttributes.Static | MethodAttributes.Public,
-            MethodImplAttributes.IL, metadata.GetOrAddString("Main"), metadata.GetOrAddBlob(signature),
-            offset, MetadataTokens.ParameterHandle(1));
+            MethodImplAttributes.IL, metadata.GetOrAddString("Main"), Signature(true),
+            mainBody, MetadataTokens.ParameterHandle(1));
+        if (ownerInitializer) AddCctor(ReturnVoid());
         var builder = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage),
             new MetadataRootBuilder(metadata), bodies, entryPoint: entry,
             deterministicIdProvider: _ => new BlobContentId(Guid.Empty, 1));
         var image = new BlobBuilder();
         builder.Serialize(image);
         return image.ToArray();
+
+        MethodDefinitionHandle AddCctor(int bodyOffset) =>
+            metadata.AddMethodDefinition(MethodAttributes.Private | MethodAttributes.Static |
+                MethodAttributes.SpecialName | MethodAttributes.RTSpecialName, MethodImplAttributes.IL,
+                metadata.GetOrAddString(".cctor"), Signature(false), bodyOffset, MetadataTokens.ParameterHandle(1));
     }
 }

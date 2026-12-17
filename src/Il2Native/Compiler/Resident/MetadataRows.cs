@@ -8,13 +8,14 @@ internal static class MetadataRows
     private const uint BsJb = 0x424a5342;
 
     internal static void Decode(ReadOnlySpan<byte> image, ReadOnlySpan<uint> header, Span<uint> row,
-        Span<uint> signature)
+        Span<uint> signature, Span<uint> layout)
     {
         if (header.Length != 8) throw new ArgumentException("A PE header row contains eight words", nameof(header));
         if (row.Length != 8) throw new ArgumentException("A metadata row contains eight words", nameof(row));
         if (signature.Length != 4) throw new ArgumentException("Expected four signature words", nameof(signature));
         row.Clear();
         signature.Clear();
+        layout.Clear();
         if (header[0] != 0) { row[0] = header[0]; return; }
 
         ulong root = header[4], rootSize = header[5];
@@ -31,7 +32,8 @@ internal static class MetadataRows
         ushort streamCount = Read16(image, (int)cursor + 2);
         cursor += 4;
 
-        bool hasTables = false, hasBlob = false;
+        bool hasTables = false, hasBlob = false, hasStrings = false;
+        uint stringBase = 0, stringSize = 0;
         uint tablesOffset = 0, tablesSize = 0, blobOffset = 0, blobSize = 0;
         for (int i = 0; i < streamCount; i++)
         {
@@ -49,6 +51,13 @@ internal static class MetadataRows
             { Fail(row, 4); return; }
             bool tables = NameEquals(image.Slice((int)nameStart, length), "#~");
             bool blob = NameEquals(image.Slice((int)nameStart, length), "#Blob");
+            if (NameEquals(image.Slice((int)nameStart, length), "#Strings"))
+            {
+                if (hasStrings) { Fail(row, 4); return; }
+                hasStrings = true;
+                stringBase = checked((uint)(root + offset));
+                stringSize = size;
+            }
             if (tables)
             {
                 if (hasTables) { Fail(row, 4); return; }
@@ -96,9 +105,13 @@ internal static class MetadataRows
             8 + strings + blobs + paramWidth
         ];
         ulong methodOffset = countOffset;
+        uint typeOffset = 0;
         for (int table = 0; table < 6; table++)
+        {
+            if (table == 2) typeOffset = (uint)methodOffset;
             if (!Advance(ref methodOffset, counts[table], strides[table], tableLimit))
             { Fail(row, 5); return; }
+        }
         ulong end = methodOffset;
         if (!Advance(ref end, counts[6], strides[6], tableLimit))
         { Fail(row, 5); return; }
@@ -122,6 +135,16 @@ internal static class MetadataRows
             signature[1] = Read16(image, (int)entryOffset + 6);
             signature[2] = Read16(image, (int)entryOffset + 4);
             signature[3] = token;
+            // MethodPtr changes the meaning of MethodList. Reject this unsupported
+            // indirection at dependency scan instead of treating it as MethodDef.
+            layout[0] = typeOffset;
+            layout[1] = counts[5] == 0 ? counts[2] : 0;
+            layout[2] = (uint)strides[2];
+            layout[3] = (uint)methodWidth;
+            layout[4] = stringBase;
+            layout[5] = stringSize;
+            layout[6] = (uint)strings;
+            layout[7] = methodRow;
         }
 
         row[1] = counts[6] == 0 ? 0 : checked((uint)methodOffset);
