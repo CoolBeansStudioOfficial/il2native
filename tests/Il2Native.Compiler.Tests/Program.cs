@@ -14,6 +14,12 @@ if (args is ["--compaction-vectors", var outputPath])
     CompactionChecks.Run(outputPath);
     return;
 }
+if (args is ["--pe-vectors", var peOutput])
+{
+    PeHeaderChecks.Run(peOutput);
+    return;
+}
+PeHeaderChecks.Run(null);
 CompactionChecks.Run(null);
 FreezeChecks.Run();
 var bytes = Compile();

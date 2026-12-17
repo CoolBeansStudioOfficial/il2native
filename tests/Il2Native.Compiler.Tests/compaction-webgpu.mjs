@@ -9,6 +9,12 @@ import { join, resolve as absolute } from 'node:path';
 
 const vectors = await readFile(process.argv[2]);
 const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/webgpu.mjs', import.meta.url));
+const peSources = new Map();
+if (process.argv[3]) {
+    peSources.set('pe.json', await readFile(process.argv[3]));
+    for (const file of ['pe-webgpu.mjs','pe-batch.mjs'])
+        peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
+}
 const page = `<!doctype html><script type="module">
 try {
     const { prepareCompaction } = await import('./webgpu.mjs');
@@ -66,9 +72,44 @@ try {
             for (const buffer of buffers) buffer.destroy();
         }
     }
+    let peRows = 0;
+    if (${peSources.size > 0}) {
+        const {preparePeBatch} = await import('./pe-batch.mjs');
+        const {plan, arena, expected, diagnostics} = await (await fetch('./pe.json')).json();
+        const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
+        device.pushErrorScope('validation');
+        const batch = preparePeBatch(device, plan);
+        const storage = size => device.createBuffer({size, usage:U.STORAGE | U.COPY_SRC | U.COPY_DST});
+        const input = storage(images.length);
+        const rows = storage(batch.rowBytes);
+        const scratch = storage(batch.scratchBytes);
+        const params = storage(batch.parameters.byteLength);
+        const upload = device.createBuffer({size:input.size + params.size, usage:U.COPY_SRC, mappedAtCreation:true});
+        const bytes = new Uint8Array(upload.getMappedRange());
+        bytes.set(images);
+        bytes.set(new Uint8Array(batch.parameters.buffer), images.length);
+        upload.unmap();
+        const result = device.createBuffer({size:rows.size + diagnostics.length * 4, usage:U.MAP_READ | U.COPY_DST});
+        const commands = device.createCommandEncoder();
+        commands.copyBufferToBuffer(upload, 0, input, 0, input.size);
+        commands.copyBufferToBuffer(upload, input.size, params, 0, params.size);
+        batch.record(commands, input, rows, scratch, params);
+        commands.copyBufferToBuffer(rows, 0, result, 0, rows.size);
+        commands.copyBufferToBuffer(scratch, plan.result * 4, result, rows.size, diagnostics.length * 4);
+        device.queue.submit([commands.finish()]);
+        const validation = await device.popErrorScope();
+        if (validation) throw Error(validation.message);
+        await result.mapAsync(GPUMapMode.READ);
+        const actual = new Uint32Array(result.getMappedRange());
+        expected.concat(diagnostics).forEach((value,i) => {
+            if (actual[i] !== value) throw Error('PE word ' + i + ' expected ' + value + ' got ' + actual[i]);
+        });
+        peRows = plan.count;
+        for (const buffer of [upload,input,params,rows,scratch,result]) buffer.destroy();
+    }
     await device.queue.onSubmittedWorkDone();
     if (errors.length || !cases.length) throw Error(errors.join(' ') || 'No cases');
-    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,
+    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,
         vendor:adapter.info.vendor, architecture:adapter.info.architecture})});
 } catch (e) {
     await fetch('./fail', {method:'POST', body:String(e) + ' ' + e.stack});
@@ -82,6 +123,7 @@ const server = createServer((req, res) => {
     const key = req.url.slice(prefix.length);
     if (key === '') return res.writeHead(200, {'Content-Type':'text/html'}).end(page);
     if (key === 'webgpu.mjs') return res.writeHead(200, {'Content-Type':'text/javascript'}).end(source);
+    if (peSources.has(key)) return res.writeHead(200, {'Content-Type':key.endsWith('.mjs') ? 'text/javascript' : 'application/json'}).end(peSources.get(key));
     if (key === 'vectors') return res.writeHead(200, {'Content-Type':'application/json'}).end(vectors);
     if (req.method !== 'POST' || !['pass','fail'].includes(key)) return res.writeHead(404).end();
     let body = '';
