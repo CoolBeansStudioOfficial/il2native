@@ -1,106 +1,75 @@
-using System.Buffers.Binary;
-
 namespace Il2Native.Compiler.Resident;
 
-/// <summary>Locates and minimally decodes the CLI entry point method body.</summary>
+/// <summary>Decode a reached method body and recognize exact integer returns.</summary>
 internal static class EntryBody
 {
+    internal static RowShader Shader()
+    {
+        var words = new WgslWords();
+        var result = new string[8];
+        Define<string, WgslWords, WgslWords>(words, words, words.Input(8), words.Input(8), result);
+        return words.Finish(result);
+    }
+
     internal static void Decode(ReadOnlySpan<byte> image, ReadOnlySpan<uint> header,
-        ReadOnlySpan<uint> metadata, Span<uint> row)
+        ReadOnlySpan<uint> metadata, Span<uint> row) =>
+        Define<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image), header, metadata, row);
+
+    private static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> header,
+        ReadOnlySpan<T> metadata, Span<T> row)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (header.Length != 8) throw new ArgumentException("A PE header row contains eight words", nameof(header));
-        if (metadata.Length != 8) throw new ArgumentException("A metadata row contains eight words", nameof(metadata));
-        if (row.Length != 8) throw new ArgumentException("An entry body row contains eight words", nameof(row));
-        row.Clear();
-        if (metadata[0] != 0) { row[0] = metadata[0]; return; }
-        if (metadata[6] == 0) return;
-        if (header[0] != 0 || metadata[7] == 0 ||
-            header[1] > int.MaxValue || header[2] > int.MaxValue)
-        { Fail(row); return; }
-        uint rva = metadata[7];
-        if (!PeHeaders.TryMap(image, (int)header[1], (int)header[2], rva, 1, out int first))
-        { Fail(row); return; }
+        if (header.Length != 8 || metadata.Length != 8 || row.Length != 8)
+            throw new ArgumentException("Invalid method body row width");
+        var read = new ImageReader<T, TOps, TSource>(op, image);
+        T C(uint value) => op.Literal(value);
+        T zero = C(0), one = C(1);
+        T Eq(T value, uint n) => op.IfEqual(value, C(n), one, zero);
 
-        byte lead = image[first];
-        int kind = lead & 3;
-        uint headerBytes, codeSize, maxStack, localToken;
-        bool moreSections = false;
-        if (kind == 2)
-        {
-            headerBytes = 1;
-            codeSize = (uint)(lead >> 2);
-            maxStack = 8;
-            localToken = 0;
-        }
-        else if (kind == 3)
-        {
-            if ((rva & 3) != 0 || !PeHeaders.TryMap(image, (int)header[1], (int)header[2], rva, 12, out int fat) ||
-                fat != first)
-            { Fail(row); return; }
-            ushort flagsAndSize = Read16(image, fat);
-            uint dwords = (uint)(flagsAndSize >> 12);
-            if (dwords < 3) { Fail(row); return; }
-            headerBytes = dwords * 4;
-            if (!PeHeaders.TryMap(image, (int)header[1], (int)header[2], rva, headerBytes, out fat) || fat != first)
-            { Fail(row); return; }
-            codeSize = Read32(image, fat + 4);
-            maxStack = Read16(image, fat + 2);
-            localToken = Read32(image, fat + 8);
-            moreSections = (flagsAndSize & 8) != 0;
-        }
-        else
-        {
-            Fail(row);
-            return;
-        }
+        T requested = op.IfEqual(metadata[6], zero, zero, one);
+        T active = op.IfEqual(op.Or(header[0], metadata[0]), zero, requested, zero);
+        T rva = op.IfEqual(active, one, metadata[7], zero);
+        var section = PeSections.Locate(op, image, header[1], header[2], rva);
+        T start = section.File, flags = read.U16(start);
+        T format = op.And(flags, C(3));
+        T TinyOrFat(T tiny, T fat) => op.IfEqual(format, C(2), tiny, fat);
+        T dwords = op.ShiftRight(flags, 12);
+        T fatOk = op.And(Eq(format, 3), Eq(op.And(rva, C(3)), 0));
+        fatOk = op.IfLess(dwords, C(3), zero, fatOk);
+        T valid = TinyOrFat(one, fatOk);
+        T headerSize = TinyOrFat(one, op.ShiftLeft(dwords, 2));
+        T codeSize = TinyOrFat(op.ShiftRight(op.And(flags, C(255)), 2), read.U32(start, 4));
+        T maxStack = TinyOrFat(C(8), read.U16(start, 2));
+        T locals = TinyOrFat(zero, read.U32(start, 8));
+        T noSections = TinyOrFat(one, Eq(op.And(flags, C(8)), 0));
+        valid = op.IfEqual(codeSize, zero, zero, valid);
+        valid = op.IfFits(headerSize, codeSize, one, section.Remaining, valid, zero);
 
-        ulong extent = (ulong)headerBytes + codeSize;
-        if (codeSize == 0 || extent > uint.MaxValue ||
-            (ulong)rva + extent > uint.MaxValue + 1UL ||
-            !PeHeaders.TryMap(image, (int)header[1], (int)header[2], rva, (uint)extent, out int body) ||
-            body != first)
-        { Fail(row); return; }
+        T code = op.Add(start, headerSize);
+        T opcode = read.Byte(code);
+        T small = op.IfLess(op.Subtract(opcode, C(0x15)), C(10), one, zero);
+        T shortForm = op.And(Eq(codeSize, 3), Eq(opcode, 0x1f));
+        T longForm = op.And(Eq(codeSize, 6), Eq(opcode, 0x20));
+        T constant = op.Or(op.And(Eq(codeSize, 2), small), op.Or(shortForm, longForm));
+        T last = op.Subtract(codeSize, one);
+        constant = op.And(constant, Eq(read.Byte(op.Add(code, last)), 0x2a));
+        constant = op.IfEqual(maxStack, zero, zero, op.And(noSections, constant));
 
-        uint constant = 0;
-        bool isConstant = !moreSections && maxStack >= 1 &&
-            TryConstant(image.Slice(body + (int)headerBytes, (int)codeSize), out constant);
-        row[1] = (uint)body;
-        row[2] = checked((uint)(body + (int)headerBytes));
-        row[3] = codeSize;
-        row[4] = maxStack;
-        row[5] = localToken;
-        row[6] = isConstant ? 1u : 0u;
-        row[7] = isConstant ? constant : 0u;
-    }
+        T signedByte = read.Byte(code, 1);
+        signedByte = op.IfLess(signedByte, C(128), signedByte, op.Or(signedByte, C(0xffffff00)));
+        T value = op.IfEqual(shortForm, one, signedByte, op.Subtract(opcode, C(0x16)));
+        value = op.IfEqual(longForm, one, read.U32(code, 1), value);
 
-    private static bool TryConstant(ReadOnlySpan<byte> il, out uint bits)
-    {
-        bits = 0;
-        if (il.Length == 2 && il[1] == 0x2a)
-        {
-            if (il[0] == 0x15) { bits = uint.MaxValue; return true; }
-            if (il[0] is >= 0x16 and <= 0x1e) { bits = (uint)(il[0] - 0x16); return true; }
-        }
-        if (il.Length == 3 && il[0] == 0x1f && il[2] == 0x2a)
-        {
-            bits = unchecked((uint)(int)(sbyte)il[1]);
-            return true;
-        }
-        if (il.Length == 6 && il[0] == 0x20 && il[5] == 0x2a)
-        {
-            bits = BinaryPrimitives.ReadUInt32LittleEndian(il.Slice(1, 4));
-            return true;
-        }
-        return false;
-    }
-
-    private static ushort Read16(ReadOnlySpan<byte> bytes, int offset) =>
-        BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, 2));
-    private static uint Read32(ReadOnlySpan<byte> bytes, int offset) =>
-        BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(offset, 4));
-    private static void Fail(Span<uint> row)
-    {
-        row.Clear();
-        row[0] = 7;
+        T publish = op.And(valid, active);
+        T Emit(T word) => op.IfEqual(publish, one, word, zero);
+        T status = op.IfEqual(requested, publish, zero, C(7));
+        row[0] = op.IfEqual(metadata[0], zero, status, metadata[0]);
+        row[1] = Emit(start);
+        row[2] = Emit(code);
+        row[3] = Emit(codeSize);
+        row[4] = Emit(maxStack);
+        row[5] = Emit(locals);
+        row[6] = Emit(constant);
+        row[7] = Emit(op.IfEqual(constant, one, value, zero));
     }
 }

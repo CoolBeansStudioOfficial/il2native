@@ -17,6 +17,9 @@ internal sealed class PeBatch
     internal Compaction Diagnostics { get; }
     internal static RowShader ClosureMap => EntryClosure.Shader();
     internal static RowShader SsaMap => EntrySsa.Shader();
+    internal static RowShader HeaderMap => PeHeaders.Shader();
+    internal static RowShader MetadataMap => MetadataRows.Shader();
+    internal static RowShader BodyMap => EntryBody.Shader();
     internal static RowShader DependencyMap => EntryDependencies.Shader();
     internal static RowShader ModuleMap => DependencyMethod.Shader(1);
     internal static RowShader OwnerMap => DependencyMethod.Shader(2);

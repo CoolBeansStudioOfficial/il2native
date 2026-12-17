@@ -1,6 +1,3 @@
-import { preparePeHeaders } from './pe-webgpu.mjs';
-import { prepareMetadata } from './metadata-webgpu.mjs';
-import { prepareEntryBody } from './body-webgpu.mjs';
 import { prepareRowMap } from './row-map.mjs';
 import { prepareCompaction } from './webgpu.mjs';
 
@@ -9,9 +6,9 @@ import { prepareCompaction } from './webgpu.mjs';
 export function preparePeBatch(device, plan) {
     const count = plan.count;
     if (!count) throw new RangeError('Missing root assembly');
-    const headers = preparePeHeaders(device, count);
-    const metadata = prepareMetadata(device, count);
-    const entry = prepareEntryBody(device, count);
+    const headers = prepareRowMap(device, count, plan.headerMap);
+    const metadata = prepareRowMap(device, count, plan.metadataMap);
+    const entry = prepareRowMap(device, count, plan.bodyMap);
     const typed = prepareRowMap(device, count, plan.ssaMap);
     const scan = prepareRowMap(device, count, plan.dependencyMap);
     const moduleInit = prepareRowMap(device, count, plan.moduleMap);

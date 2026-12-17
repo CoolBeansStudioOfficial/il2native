@@ -1,159 +1,68 @@
-using System.Buffers.Binary;
-
 namespace Il2Native.Compiler.Resident;
 
 /// <summary>Bounds-checked PE/CLI header decoder for one raw assembly image.</summary>
 internal static class PeHeaders
 {
-    private const uint CliSignature = 0x424a5342;
-
-    internal static void Decode(ReadOnlySpan<byte> image, Span<uint> row)
+    internal static RowShader Shader()
     {
-        if (row.Length != 8) throw new ArgumentException("A PE header row contains eight words", nameof(row));
-        row.Clear();
-
-        // DOS, PE signature, COFF header and optional header are status 1 failures.
-        if (image.Length < 64 || U16(image, 0) != 0x5a4d)
-        {
-            Fail(row, 1);
-            return;
-        }
-        uint peOffset = U32(image, 0x3c);
-        if (peOffset < 64 || !Fits(peOffset, 24, image.Length) ||
-            U32(image, (int)peOffset) != 0x00004550)
-        {
-            Fail(row, 1);
-            return;
-        }
-
-        int coff = checked((int)peOffset + 4);
-        ushort sectionCount = U16(image, coff + 2);
-        ushort optionalSize = U16(image, coff + 16);
-        ulong optionalOffset = (ulong)coff + 20;
-        if (!Fits(optionalOffset, optionalSize, image.Length))
-        {
-            Fail(row, 1);
-            return;
-        }
-
-        int optional = checked((int)optionalOffset);
-        if (optionalSize < 2)
-        {
-            Fail(row, 1);
-            return;
-        }
-        ushort magic = U16(image, optional);
-        int directoryCountOffset;
-        int directoriesOffset;
-        if (magic == 0x10b)
-        {
-            directoryCountOffset = 92;
-            directoriesOffset = 96;
-        }
-        else if (magic == 0x20b)
-        {
-            directoryCountOffset = 108;
-            directoriesOffset = 112;
-        }
-        else
-        {
-            Fail(row, 1);
-            return;
-        }
-        if (optionalSize < directoryCountOffset + 4 ||
-            U32(image, optional + directoryCountOffset) < 15 ||
-            optionalSize < directoriesOffset + 15 * 8)
-        {
-            Fail(row, 1);
-            return;
-        }
-
-        ulong sectionTable = optionalOffset + optionalSize;
-        ulong sectionBytes = (ulong)sectionCount * 40;
-        if (sectionCount == 0 || !Fits(sectionTable, sectionBytes, image.Length))
-        {
-            Fail(row, 2);
-            return;
-        }
-
-        uint cliRva = U32(image, optional + directoriesOffset + 14 * 8);
-        uint cliDirectorySize = U32(image, optional + directoriesOffset + 14 * 8 + 4);
-        if (cliRva == 0 || cliDirectorySize < 72 ||
-            !TryMap(image, (int)sectionTable, sectionCount, cliRva, cliDirectorySize, out int cliFile))
-        {
-            Fail(row, 2);
-            return;
-        }
-
-        uint cliSize = U32(image, cliFile);
-        if (cliSize < 72 || cliSize > cliDirectorySize)
-        {
-            Fail(row, 2);
-            return;
-        }
-        uint metadataRva = U32(image, cliFile + 8);
-        uint metadataSize = U32(image, cliFile + 12);
-        uint flags = U32(image, cliFile + 16);
-        uint entryPoint = U32(image, cliFile + 20);
-        if (metadataRva == 0 ||
-            metadataSize < 20 ||
-            !TryMap(image, (int)sectionTable, sectionCount, metadataRva, metadataSize, out int metadataFile) ||
-            U32(image, metadataFile) != CliSignature)
-        {
-            Fail(row, 3);
-            return;
-        }
-
-        row[0] = 0;
-        row[1] = checked((uint)sectionTable);
-        row[2] = sectionCount;
-        row[3] = checked((uint)cliFile);
-        row[4] = checked((uint)metadataFile);
-        row[5] = metadataSize;
-        row[6] = entryPoint;
-        row[7] = flags;
+        var words = new WgslWords();
+        var row = new string[8];
+        Define<string, WgslWords, WgslWords>(words, words, row);
+        return words.Finish(row);
     }
 
-    internal static bool TryMap(ReadOnlySpan<byte> image, int sectionTable, int sectionCount,
-        uint rva, uint requestSize, out int fileOffset)
+    internal static void Decode(ReadOnlySpan<byte> image, Span<uint> row) =>
+        Define<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image), row);
+
+    private static void Define<T, TOps, TSource>(TOps op, TSource image, Span<T> row)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        fileOffset = 0;
-        if (requestSize - 1 > uint.MaxValue - rva) return false;
-        bool found = false;
-        ulong mapped = 0;
-        for (int i = 0; i < sectionCount; i++)
-        {
-            int header = checked(sectionTable + i * 40);
-            uint virtualSize = U32(image, header + 8);
-            uint virtualAddress = U32(image, header + 12);
-            uint rawSize = U32(image, header + 16);
-            uint rawOffset = U32(image, header + 20);
-            uint extent = Math.Max(virtualSize, rawSize);
-            if (rva < virtualAddress) continue;
-            uint delta = rva - virtualAddress;
-            if (delta >= extent) continue;
-            if (found || delta > rawSize || requestSize > rawSize - delta) return false;
-            mapped = (ulong)rawOffset + delta;
-            if (!Fits(mapped, requestSize, image.Length)) return false;
-            found = true;
-        }
-        if (!found || mapped > int.MaxValue) return false;
-        fileOffset = (int)mapped;
-        return true;
-    }
+        if (row.Length != 8) throw new ArgumentException("Invalid header row width");
+        var read = new ImageReader<T, TOps, TSource>(op, image);
+        T C(uint n) => op.Literal(n);
+        T zero = C(0), one = C(1), length = image.Length;
+        T Eq(T a, T b) => op.IfEqual(a, b, one, zero);
+        T AtLeast(T a, T b) => op.IfLess(a, b, zero, one);
 
-    private static ushort U16(ReadOnlySpan<byte> bytes, int offset) =>
-        BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset, 2));
+        T pe = read.U32(zero, 0x3c);
+        T sections = read.U16(pe, 6), optionalSize = read.U16(pe, 20);
+        T optional = read.At(pe, 24), magic = read.U16(optional);
+        T directories = op.IfEqual(magic, C(0x10b), C(96), C(112));
+        T directoryBase = op.Add(optional, directories);
+        T valid = Eq(read.U16(zero), C(0x5a4d));
+        valid = op.And(valid, AtLeast(pe, C(64)));
+        valid = op.And(valid, read.Fits(pe, C(24), length));
+        valid = op.And(valid, Eq(read.U32(pe), C(0x4550)));
+        valid = op.And(valid, read.Fits(optional, optionalSize, length));
+        valid = op.And(valid, op.Or(Eq(magic, C(0x10b)), Eq(magic, C(0x20b))));
+        valid = op.And(valid, AtLeast(optionalSize, read.At(directories, 15 * 8)));
+        valid = op.And(valid, AtLeast(read.U32(op.Subtract(directoryBase, C(4))), C(15)));
 
-    private static uint U32(ReadOnlySpan<byte> bytes, int offset) =>
-        BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(offset, 4));
+        T table = op.Add(optional, optionalSize);
+        T cliRva = read.U32(directoryBase, 14 * 8), cliSize = read.U32(directoryBase, 14 * 8 + 4);
+        T count = op.IfEqual(valid, one, sections, zero);
+        var cli = PeSections.Locate(op, image, table, count, cliRva);
+        T actualSize = read.U32(cli.File);
+        T cliOk = AtLeast(cli.Remaining, cliSize);
+        cliOk = op.And(cliOk, AtLeast(cliSize, actualSize));
+        cliOk = op.And(cliOk, AtLeast(actualSize, C(72)));
 
-    private static bool Fits(ulong offset, ulong length, int total) =>
-        offset <= (ulong)total && length <= (ulong)total - offset;
+        T rootRva = read.U32(cli.File, 8), size = read.U32(cli.File, 12);
+        var root = PeSections.Locate(op, image, table, op.IfEqual(cliOk, one, count, zero), rootRva);
+        T rootOk = op.And(AtLeast(root.Remaining, size), AtLeast(size, C(20)));
+        rootOk = op.And(rootOk, Eq(read.U32(root.File), C(0x424a5342)));
 
-    private static void Fail(Span<uint> row, uint status)
-    {
-        row.Clear();
+        T status = op.IfEqual(rootOk, one, zero, C(3));
+        status = op.IfEqual(cliOk, one, status, C(2));
+        status = op.IfEqual(valid, one, status, one);
+        T Emit(T value) => op.IfEqual(status, zero, value, zero);
         row[0] = status;
+        row[1] = Emit(table);
+        row[2] = Emit(sections);
+        row[3] = Emit(cli.File);
+        row[4] = Emit(root.File);
+        row[5] = Emit(size);
+        row[6] = Emit(read.U32(cli.File, 20));
+        row[7] = Emit(read.U32(cli.File, 16));
     }
 }

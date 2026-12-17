@@ -136,6 +136,18 @@ internal static class PeHeaderChecks
             BinaryPrimitives.WriteUInt32LittleEndian(badSection.AsSpan(sectionStart + 20), uint.MaxValue);
             vectors.Add(Invalid(badSection, 2));
 
+            if (BinaryPrimitives.ReadUInt16LittleEndian(image.AsSpan(pe + 6)) >= 2)
+            {
+                // Two sections claiming the CLI RVA are ambiguous even when
+                // both map to exactly the same bytes.
+                var overlap = (byte[])image.Clone();
+                image.AsSpan(sectionStart, 40).CopyTo(overlap.AsSpan(sectionStart + 40));
+                vectors.Add(Invalid(overlap, 2));
+            }
+            var virtualOnly = (byte[])image.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(virtualOnly.AsSpan(sectionStart + 16), 0);
+            vectors.Add(Invalid(virtualOnly, 2));
+
             byte[] badCli = (byte[])image.Clone();
             BinaryPrimitives.WriteUInt32LittleEndian(badCli.AsSpan(cliDirectory), uint.MaxValue);
             vectors.Add(Invalid(badCli, 2));
@@ -171,6 +183,23 @@ internal static class PeHeaderChecks
 
             byte[] badTables = (byte[])image.Clone();
             int tables = FindStream(image, metadataRoot, "#~");
+            var reserved = (byte[])image.Clone();
+            reserved[tables + 15] |= 0x80;
+            vectors.Add(MetadataInvalid(reserved, 5));
+            int tableHeader = FindStream(image, metadataRoot, "#~", header: true);
+            var shortCounts = (byte[])image.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(shortCounts.AsSpan(tableHeader + 4), 24);
+            vectors.Add(MetadataInvalid(shortCounts, 5));
+            var badStream = (byte[])image.Clone();
+            BinaryPrimitives.WriteUInt32LittleEndian(badStream.AsSpan(tableHeader), uint.MaxValue);
+            vectors.Add(MetadataInvalid(badStream, 4));
+            var unboundedName = (byte[])image.Clone();
+            unboundedName.AsSpan(tableHeader + 8, 32).Fill(0x41);
+            vectors.Add(MetadataInvalid(unboundedName, 4));
+            var duplicateBlob = (byte[])image.Clone();
+            int guidHeader = FindStream(image, metadataRoot, "#GUID", header: true);
+            "#Blob"u8.CopyTo(duplicateBlob.AsSpan(guidHeader + 8));
+            vectors.Add(MetadataInvalid(duplicateBlob, 4));
             int moduleCount = tables + 24;
             BinaryPrimitives.WriteUInt32LittleEndian(badTables.AsSpan(moduleCount), uint.MaxValue);
             vectors.Add(MetadataInvalid(badTables, 5));
@@ -276,7 +305,8 @@ internal static class PeHeaderChecks
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
             var plan = new { stages = batch.Stages, PeBatch.ClosureMap, PeBatch.ModuleMap, PeBatch.OwnerMap,
-                PeBatch.SsaMap, PeBatch.DependencyMap, PeBatch.StatusMap, d.Count, d.WordCount, d.Result, d.Steps };
+                PeBatch.HeaderMap, PeBatch.MetadataMap, PeBatch.BodyMap, PeBatch.SsaMap, PeBatch.DependencyMap, PeBatch.StatusMap,
+                d.Count, d.WordCount, d.Result, d.Steps };
             var vector = new { plan, maps, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
@@ -479,7 +509,7 @@ internal static class PeHeaderChecks
         return -1;
     }
 
-    private static int FindStream(byte[] image, int root, string target)
+    private static int FindStream(byte[] image, int root, string target, bool header = false)
     {
         int versionLength = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(image.AsSpan(root + 12)));
         int cursor = (root + 16 + versionLength + 3) & ~3;
@@ -493,7 +523,7 @@ internal static class PeHeaderChecks
             while (image[cursor] != 0) cursor++;
             string name = System.Text.Encoding.ASCII.GetString(image, nameStart, cursor - nameStart);
             cursor = (cursor + 4) & ~3;
-            if (name == target) return checked(root + offset);
+            if (name == target) return header ? nameStart - 8 : checked(root + offset);
         }
         throw new Exception($"Missing metadata stream {target}");
     }

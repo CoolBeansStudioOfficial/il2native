@@ -1,8 +1,8 @@
-// A fixed-width row map has one invocation per row and one private output range.
-export function prepareRowMap(device, count, {inputWidths, outputWidth, code, usesArena}) {
+// Each invocation owns one row in every output.
+export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena}) {
     const groupSize = 128;
     const groups = Math.ceil(count / groupSize);
-    const widths = [...inputWidths, outputWidth];
+    const widths = [...inputWidths, ...outputWidths];
     const limits = device.limits;
     if (!Number.isSafeInteger(count) || count < 1 || groups > limits.maxComputeWorkgroupsPerDimension ||
         widths.length + Number(usesArena) > limits.maxStorageBuffersPerShaderStage)
@@ -24,16 +24,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     return {
         record(encoder, ...buffers) {
             const arena = usesArena ? buffers.shift() : null;
-            if (buffers.length !== sizes.length || buffers.slice(0,-1).includes(buffers.at(-1)))
-                throw new TypeError('Row map requires all inputs and an independent output');
+            if (buffers.length !== sizes.length) throw new TypeError('Incorrect row buffer count');
+            for (let i = inputWidths.length; i < buffers.length; i++) {
+                if (buffers[i] === arena || buffers.indexOf(buffers[i]) !== i)
+                    throw new TypeError('Row map outputs must be independent');
+            }
             const entries = buffers.map((buffer, binding) => {
                 const size = sizes[binding];
                 if (!buffer || buffer.size < size) throw new RangeError('Short row buffer');
                 return {binding, resource:{buffer, size}};
             });
             if (usesArena) {
-                if (!arena || arena.size < count * 8 || arena.size > limits.maxStorageBufferBindingSize ||
-                    arena === buffers.at(-1))
+                if (!arena || arena.size < count * 8 || arena.size > limits.maxStorageBufferBindingSize)
                     throw new RangeError('Invalid row map arena');
                 entries.push({binding:entries.length, resource:{buffer:arena}});
             }

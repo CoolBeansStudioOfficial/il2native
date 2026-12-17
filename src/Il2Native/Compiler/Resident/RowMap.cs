@@ -22,6 +22,8 @@ internal interface IWordOps<T>
     T IfFits(T start, T count, T stride, T limit, T yes, T no);
     void Fold<TStep>(T count, scoped Span<T> state, TStep step) where TStep : IRowStep<T>, allows ref struct;
     T ShiftLeft(T value, int bits);
+    T ShiftRight(T value, int bits);
+    T PopCount(T value);
     T Subtract(T a, T b);
     T IfEqual(T a, T b, T yes, T no);
     T IfLess(T a, T b, T yes, T no);
@@ -42,6 +44,8 @@ internal readonly struct ScalarWords : IWordOps<uint>
         for (uint i = 0; i < count; i++) step.Apply(i, state);
     }
     public uint ShiftLeft(uint value, int bits) => value << (bits & 31);
+    public uint ShiftRight(uint value, int bits) => value >> (bits & 31);
+    public uint PopCount(uint value) => (uint)System.Numerics.BitOperations.PopCount(value);
     public uint Subtract(uint a, uint b) => unchecked(a - b);
     public uint IfEqual(uint a, uint b, uint yes, uint no) => a == b ? yes : no;
     public uint IfLess(uint a, uint b, uint yes, uint no) => a < b ? yes : no;
@@ -74,7 +78,7 @@ internal readonly ref struct ScalarSlice(ReadOnlySpan<byte> source) : IByteSlice
     }
 }
 
-internal sealed record RowShader(int[] InputWidths, int OutputWidth, string Code, bool UsesArena);
+internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string Code, bool UsesArena);
 
 // Specialize a map using symbolic inputs only. No inspection of program data.
 // Each primitive emits one SSA value, so reusing a result never duplicates its computation.
@@ -128,6 +132,8 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
         body.Append("    }\n");
     }
     public string ShiftLeft(string value, int bits) => Bind($"{value} << {bits & 31}u");
+    public string ShiftRight(string value, int bits) => Bind($"{value} >> {bits & 31}u");
+    public string PopCount(string value) => Bind($"countOneBits({value})");
     public string Subtract(string a, string b) => Bind($"{a} - {b}");
     public string IfEqual(string a, string b, string yes, string no) =>
         Bind($"select({no}, {yes}, {a} == {b})");
@@ -190,24 +196,33 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
 
         """;
 
-    internal RowShader Finish(ReadOnlySpan<string> output)
+    internal RowShader Finish(string[] output) => FinishRows(output);
+
+    internal RowShader FinishRows(params string[][] outputs)
     {
         var code = new StringBuilder();
         for (int i = 0; i < widths.Count; i++)
             code.Append($"@group(0) @binding({i}) var<storage, read> src{i}: array<u32>;\n");
-        code.Append($"@group(0) @binding({widths.Count}) var<storage, read_write> dst: array<u32>;\n");
+        for (int i = 0; i < outputs.Length; i++)
+            code.Append($"@group(0) @binding({widths.Count + i}) var<storage, read_write> dst{i}: array<u32>;\n");
         if (usesArena)
         {
-            code.Append($"@group(0) @binding({widths.Count + 1}) var<storage, read> arena: array<u32>;\n");
+            code.Append($"@group(0) @binding({widths.Count + outputs.Length}) var<storage, read> arena: array<u32>;\n");
             code.Append(Gather);
         }
         code.Append("fn apply_row(lane: u32) {\n").Append(body);
-        for (int i = 0; i < output.Length; i++)
+        var sizes = new int[outputs.Length];
+        for (int slot = 0; slot < outputs.Length; slot++)
         {
-            if (output[i] is null) throw new InvalidOperationException("Unassigned map result");
-            code.Append($"    dst[lane * {output.Length}u + {i}u] = {output[i]};\n");
+            var output = outputs[slot];
+            sizes[slot] = output.Length;
+            for (int i = 0; i < output.Length; i++)
+            {
+                if (output[i] is null) throw new InvalidOperationException("Unassigned map result");
+                code.Append($"    dst{slot}[lane * {output.Length}u + {i}u] = {output[i]};\n");
+            }
         }
         code.Append("}\n");
-        return new(widths.ToArray(), output.Length, code.ToString(), usesArena);
+        return new(widths.ToArray(), sizes, code.ToString(), usesArena);
     }
 }

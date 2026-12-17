@@ -12,8 +12,7 @@ const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/web
 const peSources = new Map();
 if (process.argv[3]) {
     peSources.set('pe.json', await readFile(process.argv[3]));
-    for (const file of ['pe-webgpu.mjs','pe-batch.mjs','metadata-webgpu.mjs','body-webgpu.mjs',
-        'row-map.mjs'])
+    for (const file of ['pe-batch.mjs','row-map.mjs'])
         peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
 }
 const page = `<!doctype html><script type="module">
@@ -95,7 +94,7 @@ try {
             const dst = storage(answers.length * 4);
             const read = device.createBuffer({size:dst.size, usage:U.MAP_READ | U.COPY_DST});
             const enc = device.createCommandEncoder();
-            prepareRowMap(device, answers.length / shader.outputWidth, shader).record(enc, data, args, dst);
+            prepareRowMap(device, answers.length / shader.outputWidths[0], shader).record(enc, data, args, dst);
             enc.copyBufferToBuffer(dst, 0, read, 0, dst.size);
             device.queue.submit([enc.finish()]);
             await read.mapAsync(GPUMapMode.READ);
