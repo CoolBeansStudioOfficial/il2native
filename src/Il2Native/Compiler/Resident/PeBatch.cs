@@ -15,8 +15,8 @@ internal sealed class PeBatch
 
     private static readonly RowSlot Headers = new(0, 8, "headers");
     private static readonly RowSlot Methods = new(1, 8, "methods");
-    private static readonly RowSlot Signatures = new(2, 8, "signatures");
-    private static readonly RowSlot Layouts = new(3, 8, "layouts");
+    private static readonly RowSlot Signatures = new(2, 16, "signatures");
+    private static readonly RowSlot Raw = new(3, 8, "raw");
     private static readonly RowSlot Bodies = new(4, 8, "bodies");
     private static readonly RowSlot Ssa = new(5, 8, "ssa");
     private static readonly RowSlot Dependencies = new(6, 4, "dependencies");
@@ -27,15 +27,15 @@ internal sealed class PeBatch
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
     private readonly RowSlot graph;
-    private static readonly RowSlot Raw = new(12, 8, "raw");
 
-    private RowSlot[] Slots() => [Headers, Methods, Signatures, Layouts, Bodies, Ssa, Dependencies,
-        Initializer, ModuleBodies, OwnerBodies, Closure, Marks, Raw, graph];
+
+    private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
+        Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph];
 
     private PeBatch(int count, byte[] bytes, int capacity)
     {
         if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
-        graph = new(13, checked(capacity * IntegerGraph.Stride), "graph");
+        graph = new(12, MethodQueue.Width(capacity), "graph");
         Count = count;
         Bytes = bytes;
         Diagnostics = Compaction.Create(count);
@@ -75,15 +75,16 @@ internal sealed class PeBatch
     {
         PeHeaders.Define(frame.Words, frame.Image, frame.Write(Headers));
         frame.EndMap();
+        Span<T> info = frame.Write(Signatures);
         MetadataRows.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Write(Methods),
-            frame.Write(Signatures), frame.Write(Layouts));
+            info[..8], info[8..]);
         frame.EndMap();
         EntryBody.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Read(Methods), frame.Write(Raw));
         frame.EndMap();
         EntrySsa.Define(frame.Workspace(graph), frame.Image, frame.Read(Methods), frame.Read(Signatures),
-            frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa));
+            frame.Read(Headers), frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa));
         frame.EndMap();
-        EntryDependencies.Define(frame.Words, frame.Image, frame.Read(Methods), frame.Read(Layouts),
+        EntryDependencies.Define(frame.Words, frame.Image, frame.Read(Methods), frame.Read(Signatures)[8..],
             frame.Read(Ssa), frame.Write(Dependencies));
         frame.EndMap();
 

@@ -4,8 +4,9 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 internal static class IntegerGraphChecks
 {
+    internal record Callee(int Args, byte[] Il, int Locals = 0);
     internal record Case(byte[] Il, uint Instructions, uint Reached, uint Edges, int Result, uint? Last = null,
-        int Locals = 0);
+        int Locals = 0, Callee[]? Callees = null, int Methods = 1);
 
     internal static IEnumerable<Case> Valid()
     {
@@ -13,6 +14,25 @@ internal static class IntegerGraphChecks
         yield return new([0x1b, 0x0d, 0x09, 0x2a], 4, 4, 3, 5, Locals: 4);
         yield return new([0x1a, 0x13, 255, 0x11, 255, 0x2a], 4, 4, 3, 4, Locals: 256);
         yield return new([0x18, 0xfe, 14, 0, 1, 0xfe, 12, 0, 1, 0x2a], 4, 4, 3, 2, Locals: 257);
+        // 42 six-byte callers plus a four-byte leaf fill the 256-byte graph budget.
+        var chain = Enumerable.Range(3, 41)
+            .Select(rid => new Callee(0, [0x28, (byte)rid, 0, 0, 6, 0x2a]))
+            .Append(new Callee(0, [0x00, 0x00, 0x1b, 0x2a])).ToArray();
+        yield return new([0x28, 2,0,0,6, 0x2a], 2, 2, 1, 5, Callees: chain, Methods: 43);
+        // The first argument is below the second on the evaluation stack.
+        yield return new([0x1d, 0x18, 0x28, 2,0,0,6, 0x2a], 4, 4, 3, 5,
+            Callees: [new(2, [0x02, 0x03, 0x59, 0x2a])], Methods: 2);
+        // Repeated calls, transitive discovery, starg and a callee-local slot.
+        yield return new([0x18, 0x28, 2,0,0,6, 0x28, 2,0,0,6, 0x2a], 4, 4, 3, 4,
+            Callees: [new(1, [0x02, 0x28, 3,0,0,6, 0x0a, 0x06, 0x2a], 1),
+                new(1, [0x02, 0x17, 0x58, 0x10, 0, 0x0e, 0, 0x2a])], Methods: 3);
+        // Factorial exercises recursive invocation with a live stack prefix.
+        yield return new([0x1b, 0x28, 2,0,0,6, 0x2a], 3, 3, 2, 120,
+            Callees: [new(1, [0x02, 0x2c, 11, 0x02, 0x02, 0x17, 0x59, 0x28, 2,0,0,6,
+                0x5a, 0x2a, 0x17, 0x2a])], Methods: 2);
+        // A dead call must not import the unsupported body.
+        yield return new([0x2b, 6, 0x28, 2,0,0,6, 0x2a, 0x1a, 0x2a], 5, 3, 2, 4,
+            Callees: [new(0, [0x17, 0x17, 0x5b, 0x2a])]);
         // Both successors are reachable in SSA. Execution takes the base case.
         yield return new([0x16, 0x2c, 6, 0x28, 1, 0, 0, 6, 0x2a, 0x1c, 0x2a], 6, 6, 5, 6);
         // Two assignments join before ldloc.0.
@@ -96,7 +116,7 @@ internal static class IntegerGraphChecks
         yield return ([..new byte[255], 0x17, 0x2a], CapacityExceeded);
     }
 
-    internal static void Verify(Case sample, byte[] image, uint[] graph, int start)
+    internal static void Verify(Case sample, byte[] image, uint[] graph, int start, int width)
     {
         if (sample.Il is [0x16, 0x2c, 6, 0x28, ..])
         {
@@ -105,6 +125,8 @@ internal static class IntegerGraphChecks
                 graph[call + In] != 1 || graph[call + Out] != 2 || graph[call + ResultType] != 1)
                 throw new Exception("Invalid recursive call graph");
         }
+        int end = start + width - 1;
+        if (graph[end] != sample.Methods) throw new Exception("Wrong reached method count");
         var context = new AssemblyLoadContext(null, isCollectible: true);
         try
         {
@@ -112,7 +134,7 @@ internal static class IntegerGraphChecks
             var method = context.LoadFromStream(stream).EntryPoint ?? throw new Exception("Missing test entry");
             if (method.Invoke(null, null) is not int actual || actual != sample.Result)
                 throw new Exception("Invalid .NET graph fixture");
-            int imported = Evaluate(graph, start, sample.Il.Length);
+            int imported = Evaluate(graph, start, end, 0x06000001, [], 0);
             if (actual != imported) throw new Exception($"Graph returned {imported}, expected {actual}");
         }
         catch (Exception error)
@@ -123,8 +145,16 @@ internal static class IntegerGraphChecks
     }
 
     // Test-only execution of block arguments and successor edges. Never reads IL.
-    private static int Evaluate(uint[] graph, int start, int length)
+    private static int Evaluate(uint[] graph, int root, int end, uint token, int[] parameters, int depth)
     {
+        if (depth > 64) throw new Exception("Unexpected recursion");
+        int slot = end - MethodQueue.Fields;
+        while (slot >= end - MethodQueue.Fields * (int)graph[end] && graph[slot] != token)
+            slot -= MethodQueue.Fields;
+        if (slot < end - MethodQueue.Fields * (int)graph[end] || graph[slot + 1] != parameters.Length)
+            throw new Exception("Invalid call target");
+        int start = root + (int)graph[slot + 2] * Stride, length = (int)graph[slot + 3];
+        if (graph[start + Frame] >> 16 != parameters.Length) throw new Exception("Invalid frame");
         int pc = 0;
         int[] locals = new int[graph[start + Frame] & 0xffff];
         var args = Array.Empty<int>();
@@ -139,8 +169,12 @@ internal static class IntegerGraphChecks
             uint kind = Field(Kind);
             if (kind == Return) return a;
             if (kind == StoreLocal) locals[Field(Literal)] = a;
+            if (kind == StoreArgument) parameters[Field(Literal)] = a;
             int value = unchecked(kind switch
             {
+                LoadArgument => parameters[Field(Literal)], StoreArgument => 0,
+                Call => Evaluate(graph, root, end, Field(Literal), Field(Arity) == 0 ? [] :
+                    args[((int)Field(Left) - 1)..(int)Field(Right)], depth + 1),
                 Constant => (int)Field(Literal), Dup => a, Add => a + b, Subtract => a - b,
                 LoadLocal => locals[Field(Literal)], StoreLocal => 0,
                 Multiply => a * b, And => a & b, Or => a | b, Xor => a ^ b,

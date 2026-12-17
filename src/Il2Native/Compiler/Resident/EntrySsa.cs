@@ -4,14 +4,13 @@ namespace Il2Native.Compiler.Resident;
 internal static class EntrySsa
 {
     internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> signature, ReadOnlySpan<T> raw, Span<T> body, Span<T> row)
+        ReadOnlySpan<T> signature, ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, Span<T> body, Span<T> row)
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (metadata.Length != 8 || signature.Length != 8 || raw.Length != 8 || body.Length != 8 || row.Length != 8)
+        if (metadata.Length != 8 || signature.Length != 16 || raw.Length != 8 || body.Length != 8 || row.Length != 8)
             throw new ArgumentException("Invalid SSA row width");
 
-        var locals = IntegerSignatures.Locals(op, image, metadata, signature, raw[5], raw[7]);
-        var graph = IntegerGraph.Import(op, image, raw, signature[3], op.Literal(0), locals.Count);
+        var graph = MethodQueue.Import(op, image, metadata, signature, headers, raw);
         raw[..6].CopyTo(body);
         body[6] = graph.ConstantShape;
         body[7] = graph.Value;
@@ -20,17 +19,17 @@ internal static class EntrySsa
         var method = IntegerSignatures.List(op, image, metadata, signature[0], locals: false);
         T unsupported = op.Literal(IntegerSignatures.Unsupported);
         T Require(T value, T expected, T status) => op.IfEqual(value, expected, status, unsupported);
-        T status = Require(method.Count, zero, locals.Status);
-        status = Require(op.And(signature[1], op.Literal(0x2450)), op.Literal(0x10), status);
-        status = Require(op.And(signature[2], op.Literal(0x1037)), zero, status);
-        status = op.IfEqual(body[3], zero, unsupported, status);
-        status = Require(raw[6], zero, status);
+        T status = Require(method.Count, zero, zero);
+        status = IntegerSignatures.CheckMethod(op, signature[1], signature[2], status);
         status = op.IfEqual(method.Status, zero, status, method.Status);
         status = op.IfEqual(status, zero, graph.Status, status);
         status = op.IfEqual(signature[3], zero, zero, status);
         status = op.IfEqual(body[0], zero, status, body[0]);
 
         T active = op.IfEqual(status, zero, signature[3], zero);
+        // The directory is usable only when the root signature also passed.
+        T end = op.Literal((uint)(op.Capacity - 1));
+        op.Store(end, zero, op.IfEqual(active, zero, one, zero));
         T Emit(T value) => op.IfEqual(active, zero, zero, value);
         T Summary(T constant, T general) => Emit(op.IfEqual(graph.ConstantShape, one, constant, general));
         row[0] = status;

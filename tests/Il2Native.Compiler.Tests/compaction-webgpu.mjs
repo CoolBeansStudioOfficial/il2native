@@ -160,8 +160,17 @@ try {
         for (let i = 0; i < peRows; i++) constants += actual[bodyStart + i * 8 + 6];
         for (let i = 0; i < peRows; i++) if (actual[ssaStart + i * 8 + 1]) typed++;
         if (typed !== graphRows.length) throw Error('Missing graph audit rows');
-        for (const {lane, words} of graphRows) {
+        for (let lane = 0; lane < peRows; lane++) {
+            const end = graphOffset / 4 + (lane + 1) * (graph.size / 4 / peRows) - 1;
+            if (!actual[ssaStart + lane * 8 + 1] && actual[end])
+                throw Error('Rejected lane exposed a method directory ' + lane);
+        }
+        for (const {lane, words, directory} of graphRows) {
             const base = graphOffset / 4 + lane * (graph.size / 4 / peRows);
+            const tail = base + graph.size / 4 / peRows - directory.length;
+            directory.forEach((value,i) => {
+                if (actual[tail+i] !== value) throw Error('Directory mismatch at lane ' + lane + ' word ' + i);
+            });
             words.forEach((value,i) => {
                 if (actual[base+i] !== value)
                     throw Error('Graph lane ' + lane + ' word ' + i + ' expected ' + value + ' got ' + actual[base+i]);

@@ -19,6 +19,13 @@ internal static class IntegerSignatures
             state[0] = op.IfEqual(image.Read8(op.Add(start, i)), op.Literal(8), state[0], op.Literal(Unsupported));
     }
 
+    internal static T CheckMethod<T, TOps>(TOps op, T attrs, T impl, T status) where TOps : IWordOps<T>
+    {
+        T unsupported = op.Literal(Unsupported);
+        status = op.IfEqual(op.And(attrs, op.Literal(0x2450)), op.Literal(0x10), status, unsupported);
+        return op.IfEqual(op.And(impl, op.Literal(0x1037)), op.Literal(0), status, unsupported);
+    }
+
     internal static (T Status, T Count) Locals<T, TOps, TSource>(TOps op, TSource image,
         ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T token, T init)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct

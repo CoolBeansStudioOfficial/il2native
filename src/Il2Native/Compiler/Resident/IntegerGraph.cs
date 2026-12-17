@@ -13,7 +13,7 @@ namespace Il2Native.Compiler.Resident;
 internal static class IntegerGraph
 {
     internal const int Kind = 0, Literal = 1, First = 2, Second = 3, In = 4,
-        Left = 5, Right = 6, Out = 7, ResultType = 8, Queue = 9, Frame = 10, Stride = 11;
+        Left = 5, Right = 6, Out = 7, ResultType = 8, Queue = 9, Frame = 10, Arity = 11, Stride = 12;
     internal const uint Constant = 1, Return = 2, Nop = 3, Dup = 4, Pop = 5,
         Jump = 6, IfFalse = 7, IfTrue = 8, Add = 9, Subtract = 10, Multiply = 11,
         And = 12, Or = 13, Xor = 14, Negate = 15, Not = 16,
@@ -27,21 +27,22 @@ internal static class IntegerGraph
     private struct State<T> { private T first; }
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
-        Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, T method, T arguments, T locals)
+        Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, T arguments, T locals,
+            ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T available)
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
         T size = body[3];
-        T overflow = op.IfLess(op.Literal((uint)(op.Capacity / Stride)), size, one, zero);
+        T overflow = op.IfLess(available, size, one, zero);
         T limit = op.IfEqual(overflow, zero, size, zero);
         State<T> decode = default;
         decode[Cursor] = decode[Count] = decode[Last] = zero;
         decode[Error] = op.IfEqual(overflow, zero, zero, op.Literal(CapacityExceeded));
-        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, method, arguments, locals));
+        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, arguments, locals));
         op.Store(op.Literal(Frame), op.Or(op.ShiftLeft(arguments, 16), locals), limit);
         T instructions = decode[Count];
         T valid = op.IfEqual(decode[Error], zero, limit, zero);
-        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size));
+        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature));
 
         // Each offset can enter the queue only once. A second incoming edge
         // must agree on the whole stack shape, even if its block ran already.
@@ -64,7 +65,7 @@ internal static class IntegerGraph
             op.IfEqual(shape, one, op.Load(op.Literal(Literal)), zero));
     }
 
-    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, T method, T arguments, T locals)
+    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, T arguments, T locals)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -105,9 +106,7 @@ internal static class IntegerGraph
             kind = op.IfEqual(Range(code, 0x15, 12), one, C(Constant), kind);
             kind = op.IfEqual(code, C(0x25), C(Dup), kind);
             kind = op.IfEqual(code, C(0x26), C(Pop), kind);
-            // Only the current method has a validated signature and resident body so far.
-            T self = op.IfEqual(word, method, Eq(code, 0x28), zero);
-            kind = op.IfEqual(self, one, C(Call), kind);
+            kind = op.IfEqual(code, C(0x28), C(Call), kind);
             kind = op.IfEqual(code, C(0x2a), C(Return), kind);
             T branchBase = op.IfEqual(shortBranch, one, C(0x2b), C(0x38));
             T branchId = op.Subtract(code, branchBase);
@@ -155,7 +154,7 @@ internal static class IntegerGraph
             first = op.IfEqual(kind, C(Jump), destination, first);
             T second = op.IfEqual(op.And(branch, Eq(fall, 0)), one, destination, zero);
             op.Store(row, op.IfEqual(active, one, kind, zero), one);
-            T immediate = op.IfEqual(op.Or(table, self), one, word, op.IfEqual(kind, C(Constant), literal, zero));
+            T immediate = op.IfEqual(op.Or(table, Eq(kind, Call)), one, word, op.IfEqual(kind, C(Constant), literal, zero));
             immediate = op.IfEqual(slot, one, ordinal, immediate);
             op.Store(op.Add(row, C(Literal)), op.IfEqual(active, one, immediate, zero), one);
             op.Store(op.Add(row, C(First)), op.IfEqual(active, one, first, zero), one);
@@ -164,10 +163,12 @@ internal static class IntegerGraph
         }
     }
 
-    private readonly ref struct CheckTargets<T, TOps, TSource>(TOps op, TSource source, T start, T size)
+    private readonly ref struct CheckTargets<T, TOps, TSource>(TOps op, TSource source, T start, T size,
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
+        private readonly ReadOnlySpan<T> methods = metadata, info = signature;
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = op.Literal(0), stride = op.Literal(Stride);
@@ -179,9 +180,38 @@ internal static class IntegerGraph
                 T bad = op.IfEqual(op.Load(dest), zero, op.Literal(Invalid), state[Error]);
                 state[Error] = op.IfEqual(edge, zero, state[Error], bad);
             }
+            T call = op.IfEqual(op.Load(row), op.Literal(Call), op.Literal(1), zero);
+            op.Fold(call, state, new Resolve<T, TOps, TSource>(op, image, methods, info, row));
             T count = op.IfEqual(op.Load(row), op.Literal(Switch), op.Load(op.Add(row, op.Literal(Literal))), zero);
             T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
             op.Fold(count, state, new CaseTarget<T, TOps, TSource>(op, image, start, size, pc, end));
+        }
+    }
+
+    private readonly ref struct Resolve<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
+        ReadOnlySpan<T> signature, T row) : IRowStep<T>
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        private readonly ReadOnlySpan<T> methods = metadata, info = signature;
+
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = C(0), token = op.Load(op.Add(row, C(Literal)));
+            T rid = op.And(token, C(0xffffff));
+            T at = op.Add(methods[1], op.Multiply(op.Subtract(rid, C(1)), methods[3]));
+            var read = new ImageReader<T, TOps, TSource>(op, image);
+            T sig = op.Add(op.Add(at, C(8)), info[7]);
+            T blob = op.IfEqual(info[6], C(2), read.U16(sig), read.U32(sig));
+            T valid = op.IfEqual(op.ShiftRight(token, 24), C(6), C(1), zero);
+            valid = op.IfLess(methods[2], rid, zero, op.IfEqual(rid, zero, zero, valid));
+            var args = IntegerSignatures.List(op, image, methods, op.IfEqual(valid, zero, zero, blob), false);
+            T error = IntegerSignatures.CheckMethod(op, read.U16(at, 6), read.U16(at, 4), args.Status);
+            error = op.IfEqual(error, C(IntegerSignatures.Unsupported), C(Unsupported), error);
+            error = op.IfEqual(valid, zero, C(Unsupported), error);
+            state[Error] = op.IfEqual(state[Error], zero, error, state[Error]);
+            op.Store(op.Add(row, C(Arity)), args.Count, C(1));
         }
     }
 
@@ -229,6 +259,7 @@ internal static class IntegerGraph
             T consumesOne = op.Or(op.Or(condition, unary), op.Or(Eq(kind, Return), Eq(kind, Pop)));
             consumesOne = op.Or(consumesOne, op.Or(Eq(kind, StoreArgument), Eq(kind, StoreLocal)));
             T pops = op.IfEqual(binary, one, C(2), consumesOne);
+            pops = op.IfEqual(kind, C(Call), op.Load(Field(row, Arity)), pops);
             T need = op.IfEqual(kind, C(Dup), one, pops);
             T produces = op.Or(op.Or(op.Or(arithmetic, comparison), unary), op.Or(Eq(kind, Constant), Eq(kind, Dup)));
             produces = op.Or(produces, op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal)));
@@ -241,8 +272,11 @@ internal static class IntegerGraph
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);
             T live = op.And(active, Eq(bad, 0));
             T lhs = op.IfEqual(need, zero, zero, op.Subtract(depth, binary));
+            // Calls consume the inclusive SSA operand range Left..Right in argument order.
+            T range = op.IfEqual(pops, zero, zero, Eq(kind, Call));
+            lhs = op.IfEqual(range, one, op.Add(remaining, one), lhs);
             op.Store(Field(row, Left), lhs, live);
-            op.Store(Field(row, Right), op.IfEqual(binary, one, depth, zero), live);
+            op.Store(Field(row, Right), op.IfEqual(op.Or(binary, range), one, depth, zero), live);
             op.Store(Field(row, Out), op.Add(after, one), live);
             op.Store(Field(row, ResultType), produces, live); // 1 = i32
             var edges = new Edges<T, TOps>(op, pc, op.Add(after, one), live);

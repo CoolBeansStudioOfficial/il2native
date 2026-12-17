@@ -11,7 +11,7 @@ internal static class EntryImages
         bool wideStrings = false, bool wideBlobs = false,
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
-        int locals = 0, bool initLocals = true)
+        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null)
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer;
         var metadata = new MetadataBuilder();
@@ -57,11 +57,12 @@ internal static class EntryImages
             return stream.AddMethodBody(encoder, maxStack: stack, localVariablesSignature: handle,
                 attributes: initLocals ? MethodBodyAttributes.InitLocals : MethodBodyAttributes.None);
         }
-        BlobHandle Signature(bool returnsInt)
+        BlobHandle Signature(bool returnsInt, int args = 0)
         {
             var blob = new BlobBuilder();
-            new BlobEncoder(blob).MethodSignature().Parameters(0,
-                result => { if (returnsInt) result.Type().Int32(); else result.Void(); }, _ => { });
+            new BlobEncoder(blob).MethodSignature().Parameters(args,
+                result => { if (returnsInt) result.Type().Int32(); else result.Void(); },
+                p => { for (int i = 0; i < args; i++) p.AddParameter().Type().Int32(); });
             return metadata.GetOrAddBlob(blob);
         }
         int ReturnVoid() => Body(il => il.OpCode(ILOpCode.Ret), 0);
@@ -80,6 +81,11 @@ internal static class EntryImages
         var entry = metadata.AddMethodDefinition(MethodAttributes.Static | MethodAttributes.Public,
             MethodImplAttributes.IL, metadata.GetOrAddString("Main"), Signature(true),
             mainBody, MetadataTokens.ParameterHandle(1));
+        int ordinal = 0;
+        foreach (var callee in callees ?? [])
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString($"Helper{ordinal++}"), Signature(true, callee.Args),
+                Body(il => il.CodeBuilder.WriteBytes(callee.Il), 8, callee.Locals), MetadataTokens.ParameterHandle(1));
         for (int i = 0; i < helpers; i++)
             metadata.AddMethodDefinition(MethodAttributes.Private | MethodAttributes.Static, MethodImplAttributes.IL,
                 metadata.GetOrAddString($".cctor{i}"), Signature(false), ReturnVoid(), MetadataTokens.ParameterHandle(1));

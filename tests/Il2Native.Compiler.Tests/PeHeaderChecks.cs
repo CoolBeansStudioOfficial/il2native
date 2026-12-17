@@ -232,7 +232,7 @@ internal static class PeHeaderChecks
         foreach (var sample in IntegerGraphChecks.Valid())
         {
             var vector = Valid(EntryImages.Build(0, sample.Locals == 257, maxStack: 8,
-                instructions: sample.Il, locals: sample.Locals));
+                instructions: sample.Il, locals: sample.Locals, callees: sample.Callees));
             uint last = sample.Last ?? (uint)sample.Il.Length - 1;
             graphs.Add(vectors.Count, sample);
             vectors.Add(vector with
@@ -242,6 +242,12 @@ internal static class PeHeaderChecks
                 Closure = [0, 3, 0x06000001, 0x02000001, 1, sample.Instructions, 0, last]
             });
         }
+        foreach (var (callee, status) in new (IntegerGraphChecks.Callee, uint)[] {
+            (new(1, [0x02, 0x2a]), 12), (new(0, [0x2a]), 12),
+            (new(0, [0x17, 0x17, 0x5b, 0x2a]), 13),
+            (new(0, [..new byte[249], 0x17, 0x2a]), 14) })
+            vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: [0x28, 2,0,0,6, 0x2a],
+                callees: [callee])), status));
         foreach (var (il, status) in IntegerGraphChecks.InvalidCases())
             vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: il)), status));
         vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: [0x07, 0x2a], locals: 1)), 12));
@@ -255,8 +261,11 @@ internal static class PeHeaderChecks
         if (batch.Count != vectors.Count || batch.Bytes.Length == 0)
             throw new Exception("PE arena has an invalid packed layout");
         var result = batch.ExecuteScalar();
+        for (int i = 0; i < batch.Count; i++)
+            if (result.Ssa[i * 8 + 1] == 0 && result.Graph[(i + 1) * result.GraphWidth - 1] != 0)
+                throw new Exception($"Rejected lane {i} exposed a method directory");
         foreach (var (lane, sample) in graphs)
-            IntegerGraphChecks.Verify(sample, vectors[lane].Image, result.Graph, lane * result.GraphWidth);
+            IntegerGraphChecks.Verify(sample, vectors[lane].Image, result.Graph, lane * result.GraphWidth, result.GraphWidth);
         var actual = result.Headers;
         if (!actual.SequenceEqual(expected))
         {
@@ -328,8 +337,15 @@ internal static class PeHeaderChecks
             var d = batch.Diagnostics;
             var plan = new { program = batch.WebGpuProgram(), d.Count, d.WordCount, d.Result, d.Steps };
             var graphRows = Enumerable.Range(0, batch.Count).Where(i => ssa[i * 8 + 1] != 0)
-                .Select(i => new { lane = i, words = result.Graph.AsSpan(i * result.GraphWidth,
-                    checked((int)vectors[i].Bodies[3] * IntegerGraph.Stride)).ToArray() }).ToArray();
+                .Select(i =>
+                {
+                    var lane = result.Graph.AsSpan(i * result.GraphWidth, result.GraphWidth);
+                    int methods = checked((int)lane[^1]);
+                    if (methods < 1) throw new Exception("Missing method directory");
+                    var directory = lane[^(methods * MethodQueue.Fields + 1)..];
+                    int size = checked((int)(directory[2] + directory[3]) * IntegerGraph.Stride);
+                    return new { lane = i, words = lane[..size].ToArray(), directory = directory.ToArray() };
+                }).ToArray();
             var vector = new { plan, maps, graphRows, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
@@ -382,10 +398,17 @@ internal static class PeHeaderChecks
         var method = reader.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle((int)(vector.Expected[6] & 0xffffff)));
         if (!reader.GetBlobBytes(method.Signature).AsSpan().SequenceEqual(new byte[] { 0, 0, 8 }) ||
             vector.Bodies[5] != 0) return Rejected(vector, 9);
-        // The executable fixture calls methods beyond the current integer subset.
-        if (!pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!.Contains((byte)ILOpCode.Call))
+        // Fixture.Main first reaches Bits, whose non-i32 locals stop import.
+        var code = pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!;
+        if (code is not [0x20, _, _, _, _, 0x1f, 37, 0x28, ..])
             throw new Exception("Unexpected fixture entry, update its IL oracle");
-        return Rejected(vector, 13);
+        int target = BinaryPrimitives.ReadInt32LittleEndian(code.AsSpan(8));
+        var callee = reader.GetMethodDefinition((MethodDefinitionHandle)MetadataTokens.Handle(target));
+        var locals = pe.GetMethodBody(callee.RelativeVirtualAddress).LocalSignature;
+        if (!reader.StringComparer.Equals(callee.Name, "Bits") || locals.IsNil ||
+            !reader.GetBlobBytes(reader.GetStandaloneSignature(locals).Signature).Skip(2).Any(type => type != 8))
+            throw new Exception("Unexpected fixture callee, update its locals oracle");
+        return Rejected(vector, 9);
     }
 
     private static Vector Valid(byte[] image)
