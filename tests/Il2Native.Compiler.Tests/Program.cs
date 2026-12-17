@@ -102,7 +102,10 @@ static byte[] CompileMulti(bool reverse, WasmTarget? target = null)
     return module;
 }
 var multiBytes = CompileMulti(false);
-var target64 = new WasmTarget(AddressWidth.Bits64, InitialPages: 2, MaximumPages: 65537);
+var target64 = new WasmTarget(AddressWidth.Bits64, InitialPages: 2, MaximumPages: 65537,
+    BulkMemory: FeaturePolicy.Forbidden);
+try { CompileMulti(false, new(StackBytes: 65536)); throw new Exception("Oversized stack accepted"); }
+catch (ArgumentException e) when (e.Message.Contains("Stack region exceeds")) { }
 var multi64 = CompileMulti(false, target64);
 if (!multi64.SequenceEqual(CompileMulti(true, target64))) throw new Exception("Unstable wasm64 output");
 foreach (var invalidTarget in new WasmTarget[] { new(InitialPages: 65537), new(MaximumPages: 0),
@@ -255,13 +258,28 @@ node.ArgumentList.Add("""
     const app = load(bytes), lib = load(libraryBytes);
     assert.deepEqual(Object.keys(lib), ['bits_λ', 'wide_64']);
     const multi = load(multiBytes);
-    assert.deepEqual(Object.keys(multi), ['address', 'attempt', 'cast', 'convert', 'distance', 'evaluate', 'index', 'init', 'integer', 'native', 'order', 'peek', 'poke', 'progress', 'ratio', 'reset', 'scan', 'single', 'step', 'swap', 'truncate']);
+    assert.deepEqual(Object.keys(multi), ['address', 'allocations', 'attempt', 'cast', 'convert', 'distance', 'evaluate', 'frame', 'index', 'init', 'integer', 'native', 'order', 'peek', 'poke', 'progress', 'ratio', 'reset', 'scan', 'single', 'step', 'swap', 'truncate']);
     const large = load(multi64);
     assert.equal(memories.get(large).grow(65535n), 2n);
     for (const instance of [multi, large]) {
         const wide = instance === large;
         const pointer = x => wide ? BigInt(x) : x;
         const view = new DataView(memories.get(instance).buffer);
+        const layout = contract(new WebAssembly.Module(Buffer.from(wide ? multi64 : multiBytes, 'base64')));
+        assert.equal(layout.used.bulkMemory, !wide);
+        assert.equal(layout.stackBytes, 32768);
+        new Uint8Array(view.buffer, layout.stackBase, layout.stackBytes).fill(0xff);
+        assert.equal(instance.frame(0, 0, 0), 1);
+        for (let i = 0; i < 8; i++) {
+            assert.equal(instance.frame(2047, 3, 0), 0);
+            assert.equal(reports.pop().Type, 'System.DivideByZeroException');
+            assert.equal(instance.frame(2047, 3, 2), 84);
+        }
+        assert.equal(instance.frame(8192, 0, 1), 107);
+        assert.equal(instance.allocations(2048), 1);
+        assert.equal(instance.allocations(2048), 1);
+        assert.throws(() => load(wide ? multi64 : multiBytes).allocations(2049), WebAssembly.RuntimeError);
+        assert.throws(() => load(wide ? multi64 : multiBytes).frame(8193, 0, 1), WebAssembly.RuntimeError);
         const p = (wide ? 2**32 : 0) + 43;
         const addr = pointer(p);
         const stride = wide ? 8 : 4;
@@ -414,5 +432,6 @@ Console.WriteLine($"PASS: {vectors.Count() + wide.Count()} export cases each on 
 Console.WriteLine($"PASS: {vectors.Count()} transitive calls, {multiBytes.Length} identical bytes across reference orders.");
 Console.WriteLine($"PASS: {integers.Count} integer arithmetic cases, including exception sites and recovery.");
 Console.WriteLine($"PASS: {casts.Count} checked conversion cases.");
+Console.WriteLine("PASS: aligned stackalloc in loops and recursive calls, fault unwinding, zeroing and exhaustion.");
 Console.WriteLine("PASS: wasm32 and wasm64 native casts, indirect memory access above 4 GiB on wasm64, bounds and feature contracts.");
 Console.WriteLine($"PASS: {floats.Length * 3 + conversions.Count() + truncations.Length} floating-point comparisons.");

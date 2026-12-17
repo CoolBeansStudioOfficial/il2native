@@ -67,6 +67,11 @@ internal sealed class Solution
                     exceptional = true;
                     safe = false;
                 }
+                else if (op.Kind == Op.StackAllocate)
+                {
+                    // Allocation can exhaust the frame stack even if its result is dropped.
+                    safe = false;
+                }
                 else if (op.Kind == Op.StoreStatic)
                 {
                     fields.Add(op.Field.Id);

@@ -3,6 +3,35 @@ using Samples;
 
 public static class Multi
 {
+    [UnmanagedCallersOnly(EntryPoint = "allocations")]
+    public static unsafe int Allocations(int count)
+    {
+        byte* first = null;
+        for (int i = 0; i < count; i++)
+        {
+#pragma warning disable CA2014 // Exercise localloc lifetime across a loop backedge.
+            byte* current = stackalloc byte[3];
+#pragma warning restore CA2014
+            if (i == 0) first = current;
+            if (((nuint)current & 15) != 0 || current[2] != 0) return -1;
+            current[2] = (byte)(i + 1);
+        }
+        return first[2];
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "frame")]
+    public static int ExportFrame(int count, int depth, int divisor) => Frame(count, depth, divisor);
+
+    public static unsafe int Frame(int count, int depth, int divisor)
+    {
+        int* buffer = stackalloc int[count];
+        if (count == 0) return buffer == null ? 1 : -1;
+        int old = buffer[count - 1];
+        buffer[count - 1] = depth + 7;
+        int child = depth == 0 ? 100 / divisor : Frame(count, depth - 1, divisor);
+        return old + child + buffer[count - 1];
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "index")]
     public static unsafe long Index(nint* p, int index, nint replacement)
     {

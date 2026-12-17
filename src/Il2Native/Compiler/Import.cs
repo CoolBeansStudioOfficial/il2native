@@ -403,6 +403,19 @@ internal static class Import
                     Operation op;
                     switch (code)
                     {
+                        case 0xfe0f:
+                            int size = Pop();
+                            if (stack.Count != 0 || ops[size].Type.IsFloat())
+                                throw new BadImageFormatException("Invalid localloc stack");
+                            if (ops[size].Type == Scalar.I32 && width == AddressWidth.Bits64)
+                            {
+                                ops.Add(new(Op.ExtendUnsigned, offset, size, Type: native));
+                                size = ops.Count - 1;
+                            }
+                            if (ops[size].Type != native)
+                                throw new BadImageFormatException("Expected native localloc size");
+                            op = new(Op.StackAllocate, offset, size, Type: native);
+                            break;
                         case 0xfe1c:
                             op = new(Op.Constant, offset, Constant: SizeOf(metadata, operand));
                             break;
@@ -605,7 +618,7 @@ internal static class Import
                 0 or >= 0x15 and <= 0x1e or 0x25 or 0x26 or 0x2a or >= 0x46 and <= 0x4f
                     or >= 0x52 and <= 0x6e or 0xdf
                     or 0x76 or >= 0x82 and <= 0x8b or >= 0xb3 and <= 0xba
-                    or >= 0xd1 and <= 0xdb or 0xe0 or >= 0xfe01 and <= 0xfe05 => 0,
+                    or >= 0xd1 and <= 0xdb or 0xe0 or 0xfe0f or >= 0xfe01 and <= 0xfe05 => 0,
                 _ => throw new NotSupportedException($"IL_{offset:X4}, opcode 0x{code:X2}")
             };
             if (code is >= 0x2b and <= 0x44)

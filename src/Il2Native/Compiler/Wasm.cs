@@ -12,6 +12,20 @@ internal static class Wasm
         if (imports != 0 && target.Exceptions == FeaturePolicy.Forbidden)
             throw new NotSupportedException("Throwing methods require WASM exception handling for this lowering");
         bool memory64 = target.Width == AddressWidth.Bits64;
+        var pointer = memory64 ? Scalar.I64 : Scalar.I32;
+        static bool NeedsFrame(BodyJob job) => job.Body.Operations.Any(op => op.Kind == Op.StackAllocate);
+        bool stack = plan.Jobs.Any(NeedsFrame);
+        bool bulk = stack && target.BulkMemory != FeaturePolicy.Forbidden;
+        long top = 0;
+        if (stack)
+        {
+            if (target.StackBase <= 0 || target.StackBytes <= 0 || target.StackBase % 16 != 0 || target.StackBytes % 16 != 0
+                || target.StackBase > long.MaxValue - target.StackBytes)
+                throw new ArgumentException("Stack region must be positive and aligned to 16 bytes");
+            top = target.StackBase + target.StackBytes;
+            if ((!memory64 && top > uint.MaxValue) || ((top - 1) >> 16) >= target.InitialPages)
+                throw new ArgumentException("Stack region exceeds initial memory or address width");
+        }
         var wrapped = new Dictionary<Definition, int>();
         var module = new Bytes { 0, 97, 115, 109, 1, 0, 0, 0 };
         static byte Encoding(Scalar type) => type.StackType() switch
@@ -66,7 +80,8 @@ internal static class Wasm
         var globals = new Dictionary<FieldId, int>();
         var storage = new Bytes();
         int initializerCount = plan.Jobs.Count(job => job.Body.IsInitializer);
-        storage.Number(plan.Statics.Length + initializerCount);
+        int sp = plan.Statics.Length + initializerCount;
+        storage.Number(sp + (stack ? 1 : 0));
         foreach (var (field, initialValue) in plan.Statics)
         {
             globals.Add(field.Id, globals.Count);
@@ -77,6 +92,13 @@ internal static class Wasm
         }
         for (int i = 0; i < initializerCount; i++)
             storage.AddRange([0x7f, 1, 0x41, 0, 0x0b]);
+        if (stack)
+        {
+            storage.Add(Encoding(pointer));
+            storage.Add(1);
+            storage.Constant(pointer, memory64 ? top : unchecked((int)top));
+            storage.Add(0x0b);
+        }
         int nextGuard = plan.Statics.Length;
         var functions = new Bytes();
         functions.Number(indices.Count + wrapped.Count);
@@ -129,6 +151,9 @@ internal static class Wasm
             }
             for (int i = arity; i < fixedCount; i++) Declare(body.Operations[i].Type, 1);
             for (int k = 0; k < kinds.Length; k++) Declare(kinds[k], peak[k]);
+            bool frame = NeedsFrame(job);
+            int saved = fixedCount + peak.Sum();
+            if (frame) Declare(pointer, 1);
             bytes.Number(groups.Count);
             foreach (var group in groups)
             {
@@ -146,6 +171,22 @@ internal static class Wasm
                 bytes.Number(guard);
                 bytes.AddRange([0x04, 0x40, 0x0f, 0x0b, 0x41, 1, 0x24]);
                 bytes.Number(guard);
+            }
+            void RestoreFrame()
+            {
+                bytes.Add(0x20);
+                bytes.Number(saved);
+                bytes.Add(0x24);
+                bytes.Number(sp);
+            }
+            if (frame)
+            {
+                bytes.Add(0x23);
+                bytes.Number(sp);
+                bytes.Add(0x21);
+                bytes.Number(saved);
+                // Catch the managed fault payload, restore the caller's stack and propagate it.
+                if (job.MayThrow) bytes.AddRange([0x02, 0x7f, 0x1f, 0x40, 1, 0, 0, 0]);
             }
             if (dispatch)
             {
@@ -241,6 +282,9 @@ internal static class Wasm
                             Load(op.Left);
                             bytes.Add(op.Kind switch { Op.Wrap => 0xa7, Op.Extend => 0xac, _ => 0xad });
                             break;
+                        case Op.StackAllocate:
+                            bytes.Allocate(pointer, sp, Local(op.Left), Local(i), target.StackBase, bulk);
+                            break;
                         case Op.LoadIndirect or Op.StoreIndirect:
                             bytes.CheckAddress(op, Local(op.Left), memory64, body.Id, sites);
                             Load(op.Left);
@@ -316,6 +360,7 @@ internal static class Wasm
                 }
                 if (block.Taken < 0)
                 {
+                    if (frame) RestoreFrame();
                     if (block.Value >= 0) Observable(block.Value);
                     bytes.Add(0x0f);
                     continue;
@@ -356,6 +401,12 @@ internal static class Wasm
                 bytes.Number(body.Blocks.Length - b - 1);
             }
             if (dispatch) bytes.AddRange([0x0b, 0x00]);
+            if (frame && job.MayThrow)
+            {
+                bytes.AddRange([0x0b, 0x00, 0x0b]);
+                RestoreFrame();
+                bytes.AddRange([0x08, 0]);
+            }
             bytes.Add(0x0b);
             code.Payload(bytes);
         }
@@ -386,7 +437,7 @@ internal static class Wasm
             tags.Number(signatures.Count);
             module.Section(13, tags);
         }
-        if (globals.Count + initializerCount > 0) module.Section(6, storage);
+        if (sp > 0 || stack) module.Section(6, storage);
         var exports = new Bytes();
         exports.Number(plan.Exports.Length);
         foreach (var export in plan.Exports)
@@ -403,9 +454,11 @@ internal static class Wasm
         {
             abi = "il2native-core", addressBits = (int)target.Width,
             initialPages = target.InitialPages, maximumPages = target.MaximumPages,
+            stackBase = stack ? target.StackBase : 0, stackBytes = stack ? target.StackBytes : 0,
             required = new { memory64 = memory64 || target.Memory64 == FeaturePolicy.Required,
+                bulkMemory = bulk || target.BulkMemory == FeaturePolicy.Required,
                 exceptions = imports != 0 || target.Exceptions == FeaturePolicy.Required },
-            used = new { memory64, exceptions = imports != 0 }
+            used = new { memory64, bulkMemory = bulk, exceptions = imports != 0 }
         }));
         module.Section(0, contract);
         if (sites.Count > 0)
@@ -436,6 +489,60 @@ internal static class Wasm
             Constant(Scalar.I32, sites.Count);
             sites.Add(new(type, message, method.Module, method.Row, offset));
             AddRange([0x08, 0, 0x0b]);
+        }
+
+        internal void Allocate(Scalar type, int sp, int size, int cursor, long bottom, bool bulk)
+        {
+            bool wide = type == Scalar.I64;
+            void Get(int slot) { Add(0x20); Number(slot); }
+            void StackPointer() { Add(0x23); Number(sp); }
+            Get(size);
+            Add(wide ? (byte)0x50 : (byte)0x45);
+            AddRange([0x04, wide ? (byte)0x7e : (byte)0x7f]);
+            Constant(type, 0);
+            Add(0x05);
+            // Compare before subtraction. The aligned lower bound also covers padding.
+            Get(size);
+            StackPointer();
+            Constant(type, wide ? bottom : unchecked((int)bottom));
+            Add(wide ? (byte)0x7d : (byte)0x6b);
+            Add(wide ? (byte)0x56 : (byte)0x4b);
+            AddRange([0x04, 0x40, 0x00, 0x0b]); // fatal stack exhaustion
+            StackPointer();
+            Get(size);
+            Add(wide ? (byte)0x7d : (byte)0x6b);
+            Constant(type, -16);
+            Add(wide ? (byte)0x83 : (byte)0x71);
+            Add(0x24);
+            Number(sp);
+            StackPointer();
+            if (bulk)
+            {
+                Constant(Scalar.I32, 0);
+                Get(size);
+                AddRange([0xfc, 11, 0]); // memory.fill
+            }
+            else
+            {
+                Add(0x21);
+                Number(cursor);
+                AddRange([0x03, 0x40]);
+                Get(cursor);
+                Constant(Scalar.I32, 0);
+                AddRange([0x3a, 0, 0]);
+                Get(cursor);
+                Constant(type, 1);
+                Add(wide ? (byte)0x7c : (byte)0x6a);
+                Add(0x22);
+                Number(cursor);
+                StackPointer();
+                Get(size);
+                Add(wide ? (byte)0x7c : (byte)0x6a);
+                Add(wide ? (byte)0x54 : (byte)0x49);
+                AddRange([0x0d, 0, 0x0b]);
+            }
+            StackPointer();
+            Add(0x0b);
         }
 
         internal void CheckAddress(Operation op, int address, bool wide, Definition method, List<FaultSite> sites)

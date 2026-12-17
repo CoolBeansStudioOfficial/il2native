@@ -30,7 +30,7 @@ internal enum Op { Wrap, Extend, ExtendUnsigned, Parameter, Constant, Call, Load
     CheckedAdd, CheckedAddUnsigned, CheckedMultiply, CheckedMultiplyUnsigned,
     CheckedSubtract, CheckedSubtractUnsigned,
     CheckedConvert, CheckedConvertUnsignedSource,
-    LoadIndirect, StoreIndirect, Copy,
+    LoadIndirect, StoreIndirect, Copy, StackAllocate,
     FloatDivide, FloatConvert, FloatConvertUnsigned, TruncateSigned, TruncateUnsigned,
     TruncateI8, TruncateU8, TruncateI16, TruncateU16,
     And, Or, Xor, ShiftLeft, ShiftRight, ShiftRightUnsigned, Negate, Complement,
