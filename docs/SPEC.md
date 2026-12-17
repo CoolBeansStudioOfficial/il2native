@@ -254,6 +254,19 @@ immutable inputs and configuration
     → plan → lower → encode → link → publish artifacts and diagnostics
 ```
 
+**One implementation.** Define the entire compiler once as a functional dataflow. For a given build,
+every eligible executor runs that same definition. It specifies each operation, its inputs and outputs,
+dependencies, guards, effects and convergence rules. A shared list of stages calling separately written
+CPU and GPU passes violates this requirement even if their results agree.
+
+Executors implement general computational primitives and map the shared definition to their devices.
+They may specialize storage, vectorization, scheduling, synchronization and dispatch, or generate
+device-specific code from the definition. They must contain no compiler-specific decisions about IL,
+SSA, reachability, ownership, optimization, plugins, target encoding or linking. Target-specific rules
+belong to the shared compiler. For example, changing an ownership rule changes one definition and takes
+effect on every eligible executor. Only a new computational primitive can require new executor support
+for that rule.
+
 **Selection.** The preference order for the complete pipeline is:
 
 1. GPU
@@ -270,7 +283,7 @@ There is no public optimization switch for placement.
 
 Build execution is independent of the output target. A scalar host can emit SIMD instructions, and GPU
 compilation can produce a scalar program. The application acquires no dependency on the build executor.
-Scalar implements the complete pipeline and serves as the reference for differential tests. It uses the
+Scalar runs the complete shared definition and serves as the reference for differential tests. It uses the
 same dataflow even where a scalar-specific algorithm would be faster.
 
 **Residency.** On GPU, transfer inputs once at entry. Keep all intermediate program data, decisions, work
@@ -892,6 +905,10 @@ samples. Report measured gains or regressions without assuming a speedup.
 
 ### 16.2 Compiler checks
 
+- **Single implementation** checks that each production compiler operation traces to one shared
+  definition across executors. Audit device-specific code for independently authored compiler rules.
+  Exercise a change to a shared rule using existing primitives and verify that every eligible executor
+  picks it up without executor source edits. Independent test oracles cannot serve as production passes.
 - **Executor equivalence** compares complete compilations from identical inputs in every eligible mode
   (section 2.2). Check facts, proofs, selected bodies, diagnostics, manifests, source maps and bytes.
   Separate test runs may return audit records at completion. Exercise sparse and dense regions, recursive
