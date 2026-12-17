@@ -13,7 +13,7 @@ const peSources = new Map();
 if (process.argv[3]) {
     peSources.set('pe.json', await readFile(process.argv[3]));
     for (const file of ['pe-webgpu.mjs','pe-batch.mjs','metadata-webgpu.mjs','body-webgpu.mjs',
-        'ssa-webgpu.mjs','dependencies-webgpu.mjs','row-map.mjs'])
+        'dependencies-webgpu.mjs','row-map.mjs'])
         peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
 }
 const page = `<!doctype html><script type="module">

@@ -16,6 +16,7 @@ internal sealed class PeBatch
     internal ReadOnlyMemory<byte> Bytes { get; }
     internal Compaction Diagnostics { get; }
     internal static RowShader ClosureMap => EntryClosure.Shader();
+    internal static RowShader SsaMap => EntrySsa.Shader();
     internal static RowShader ModuleMap => DependencyMethod.Shader(1);
     internal static RowShader OwnerMap => DependencyMethod.Shader(2);
     private static T Status<T>(ReadOnlySpan<T> row) => row[0];

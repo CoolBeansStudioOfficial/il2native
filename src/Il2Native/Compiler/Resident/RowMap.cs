@@ -11,6 +11,8 @@ internal interface IWordOps<T>
     T Literal(uint value);
     T And(T a, T b);
     T Or(T a, T b);
+    T Add(T a, T b);
+    T ShiftLeft(T value, int bits);
     T Subtract(T a, T b);
     T IfEqual(T a, T b, T yes, T no);
     T IfLess(T a, T b, T yes, T no);
@@ -21,6 +23,8 @@ internal readonly struct ScalarWords : IWordOps<uint>
     public uint Literal(uint value) => value;
     public uint And(uint a, uint b) => a & b;
     public uint Or(uint a, uint b) => a | b;
+    public uint Add(uint a, uint b) => unchecked(a + b);
+    public uint ShiftLeft(uint value, int bits) => value << (bits & 31);
     public uint Subtract(uint a, uint b) => unchecked(a - b);
     public uint IfEqual(uint a, uint b, uint yes, uint no) => a == b ? yes : no;
     public uint IfLess(uint a, uint b, uint yes, uint no) => a < b ? yes : no;
@@ -30,12 +34,16 @@ internal readonly struct ScalarWords : IWordOps<uint>
 // word yields zero. Consumers that admit zero as data must check bounds separately.
 internal interface IByteSlice<T>
 {
+    T Length { get; }
+    T Read8(T offset);
     T Gather32(T start, T index, T stride);
 }
 
 internal readonly ref struct ScalarSlice(ReadOnlySpan<byte> source) : IByteSlice<uint>
 {
     private readonly ReadOnlySpan<byte> bytes = source;
+    public uint Length => (uint)bytes.Length;
+    public uint Read8(uint offset) => offset < Length ? bytes[(int)offset] : 0u;
 
     public uint Gather32(uint start, uint index, uint stride)
     {
@@ -76,11 +84,28 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
     public string Literal(uint value) => value.ToString(CultureInfo.InvariantCulture) + "u";
     public string And(string a, string b) => Bind($"{a} & {b}");
     public string Or(string a, string b) => Bind($"{a} | {b}");
+    public string Add(string a, string b) => Bind($"{a} + {b}");
+    public string ShiftLeft(string value, int bits) => Bind($"{value} << {bits & 31}u");
     public string Subtract(string a, string b) => Bind($"{a} - {b}");
     public string IfEqual(string a, string b, string yes, string no) =>
         Bind($"select({no}, {yes}, {a} == {b})");
     public string IfLess(string a, string b, string yes, string no) =>
         Bind($"select({no}, {yes}, {a} < {b})");
+
+    public string Length
+    {
+        get
+        {
+            usesArena = true;
+            return Bind("arena[lane * 2u + 1u]");
+        }
+    }
+
+    public string Read8(string offset)
+    {
+        usesArena = true;
+        return Bind($"read8(lane, {offset})");
+    }
 
     public string Gather32(string start, string index, string stride)
     {
@@ -89,6 +114,12 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
     }
 
     private const string Gather = """
+        fn read8(lane: u32, offset: u32) -> u32 {
+            if (offset >= arena[lane * 2u + 1u]) { return 0u; }
+            let address = arena[lane * 2u] + offset;
+            return (arena[address >> 2u] >> ((address & 3u) * 8u)) & 255u;
+        }
+
         fn gather32(lane: u32, start: u32, index: u32, stride: u32) -> u32 {
             let length = arena[lane * 2u + 1u];
             if (length < 4u || start > length - 4u ||

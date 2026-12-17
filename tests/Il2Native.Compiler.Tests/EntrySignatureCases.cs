@@ -63,6 +63,32 @@ internal static class EntrySignatureCases
                 byte[] other = (byte[])image.Clone();
                 WriteIndex(other, signatureColumn, blobIndexSize, 1);
                 yield return (other, 9);
+
+                // Use the framework's encoder at each width transition. Place
+                // the blob exactly against the heap end, then shorten it by one.
+                int heapSize = reader.GetHeapSize(HeapIndex.Blob);
+                foreach (int length in new[] { 127, 128, 16383, 16384 })
+                {
+                    var prefix = new BlobBuilder();
+                    prefix.WriteCompressedInteger(length);
+                    foreach (int shortfall in new[] { 0, 1 })
+                    {
+                        var boundary = (byte[])image.Clone();
+                        int index = heapSize - length - prefix.Count + shortfall;
+                        WriteIndex(boundary, signatureColumn, blobIndexSize, index);
+                        prefix.ToArray().CopyTo(boundary, metadataFile + blobHeap + index);
+                        yield return (boundary, shortfall == 0 ? 9u : 8u);
+                    }
+                }
+                foreach (byte[] prefix in new byte[][]
+                {
+                    [0x80, 0x7f], [0xc0, 0, 0x3f, 0xff], [0xdf, 0xff, 0xff, 0xff], [0xe0, 0, 0, 3]
+                })
+                {
+                    var malformed = (byte[])other.Clone();
+                    prefix.CopyTo(malformed, metadataFile + blobHeap + 1);
+                    yield return (malformed, 8);
+                }
             }
 
             byte[] badCallKind = (byte[])image.Clone();

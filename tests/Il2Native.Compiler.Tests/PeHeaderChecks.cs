@@ -257,7 +257,7 @@ internal static class PeHeaderChecks
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
             var plan = new { stages = batch.Stages, PeBatch.ClosureMap, PeBatch.ModuleMap, PeBatch.OwnerMap,
-                PeBatch.StatusMap, d.Count, d.WordCount, d.Result, d.Steps };
+                PeBatch.SsaMap, PeBatch.StatusMap, d.Count, d.WordCount, d.Result, d.Steps };
             var vector = new { plan, maps, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
