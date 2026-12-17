@@ -10,6 +10,10 @@ internal interface IRowFrame<T, TOps, TSource> where TSource : allows ref struct
 {
     TOps Words { get; }
     TOps Workspace(RowSlot slot);
+    TOps Source(RowSlot slot);
+    // Each part reads the parent row and owns a disjoint slice of its output.
+    int Iterations(int parts);
+    Span<T> WritePart(RowSlot slot, int parts, int iteration, out T part);
     TSource Image { get; }
     ReadOnlySpan<T> Read(RowSlot slot);
     Span<T> Write(RowSlot slot);
@@ -21,6 +25,14 @@ internal readonly ref struct ScalarFrame(uint[][] buffers, int lane, ReadOnlySpa
 {
     public ScalarWords Words => default;
     public ScalarWords Workspace(RowSlot slot) => new(buffers[slot.Id], lane * slot.Width, slot.Width);
+    public ScalarWords Source(RowSlot slot) => Workspace(slot);
+    public int Iterations(int parts) => parts;
+    public Span<uint> WritePart(RowSlot slot, int parts, int iteration, out uint part)
+    {
+        part = (uint)iteration;
+        int width = slot.Width / parts;
+        return Write(slot).Slice(iteration * width, width);
+    }
     public ScalarSlice Image { get; } = new(image);
     public ReadOnlySpan<uint> Read(RowSlot slot) => Write(slot);
     public Span<uint> Write(RowSlot slot) => buffers[slot.Id].AsSpan(lane * slot.Width, slot.Width);
@@ -51,6 +63,26 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
         return Words;
     }
 
+    public WgslWords Source(RowSlot slot)
+    {
+        Check(slot);
+        if (!available.Contains(slot.Id) || outputs.Contains(slot.Id))
+            throw new InvalidOperationException("Missing or aliased input");
+        inputs.Add(slot.Id);
+        Words.BindSource(slot.Width);
+        return Words;
+    }
+
+    public int Iterations(int parts) => 1;
+    public Span<string> WritePart(RowSlot slot, int parts, int iteration, out string part)
+    {
+        if (parts < 1 || slot.Width % parts != 0 || iteration != 0 || outputs.Count != 0)
+            throw new InvalidOperationException("Invalid partition");
+        Words.Parts = parts;
+        part = "part";
+        return Output(slot, slot.Width / parts);
+    }
+
     private void Check(RowSlot slot)
     {
         if ((uint)slot.Id >= (uint)slots.Length || slot != slots[slot.Id] || slot.Width <= 0)
@@ -66,13 +98,16 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
         return Words.Input(slot.Width);
     }
 
-    public Span<string> Write(RowSlot slot)
+    public Span<string> Write(RowSlot slot) => Words.Parts == 1
+        ? Output(slot, slot.Width) : throw new InvalidOperationException("Unpartitioned output");
+
+    private Span<string> Output(RowSlot slot, int width)
     {
         Check(slot);
         if (inputs.Contains(slot.Id) || outputs.Contains(slot.Id))
             throw new InvalidOperationException($"Aliased output {slot.Name}");
         outputs.Add(slot.Id);
-        var row = new string[slot.Width];
+        var row = new string[width];
         values.Add(row);
         return row;
     }

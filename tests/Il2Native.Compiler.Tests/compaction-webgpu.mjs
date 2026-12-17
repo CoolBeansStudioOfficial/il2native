@@ -79,7 +79,7 @@ try {
     let kernels = 0, dispatches = 0;
     if (${peSources.size > 0}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
-        const {plan, maps, graphRows, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
+        const {plan, maps, graphRows, methodDependencies, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
@@ -123,9 +123,14 @@ try {
         bytes.set(images);
         bytes.set(new Uint8Array(batch.parameters.buffer), images.length);
         upload.unmap();
-        const outputs = ['headers','methods','bodies','ssa','dependencies','closure','moduleBodies','ownerBodies']
+        const outputs = ['headers','methods','bodies','ssa','dependencies','closure','moduleBodies','ownerBodies','methodDependencies']
             .map(name => [buffers[slots.get(name)], batch.sizes[slots.get(name)]]);
         const outputBytes = outputs.reduce((sum, [, size]) => sum + size, 0);
+        const dependencySlot = slots.get('methodDependencies');
+        const producer = plan.program.dispatches.find(step => step.buffers.at(-1) === dependencySlot);
+        if (!producer || plan.program.kernels[producer.kernel].parts < 43 ||
+            methodDependencies.length * 4 !== batch.sizes[dependencySlot])
+            throw Error('Missing intra-assembly method dispatch');
         const graph = buffers[slots.get('graph')];
         const graphOffset = outputBytes + diagnostics.length * 4;
         const result = device.createBuffer({size:graphOffset + graph.size,
@@ -151,7 +156,7 @@ try {
         if ([expected,metadata,bodies,ssa,closure,moduleBodies,ownerBodies].some(values => values.length !== plan.count * 8) ||
             dependencies.length !== plan.count * 4 ||
             diagnostics.length !== plan.count + 1) throw Error('Invalid import oracle length');
-        expected.concat(metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics).forEach((value,i) => {
+        expected.concat(metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, methodDependencies, diagnostics).forEach((value,i) => {
             if (actual[i] !== value) throw Error('PE word ' + i + ' expected ' + value + ' got ' + actual[i]);
         });
         peRows = plan.count;

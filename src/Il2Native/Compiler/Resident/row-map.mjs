@@ -1,10 +1,12 @@
 // Each invocation owns one row in every output.
-export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena}) {
+export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena, parts = 1}) {
     const groupSize = 128;
-    const groups = Math.ceil(count / groupSize);
+    const items = count * parts;
+    const groups = Math.ceil(items / groupSize);
     const widths = [...inputWidths, ...outputWidths];
     const limits = device.limits;
-    if (!Number.isSafeInteger(count) || count < 1 || groups > limits.maxComputeWorkgroupsPerDimension ||
+    if (!Number.isSafeInteger(parts) || parts < 1 || items > 0xffffffff ||
+        !Number.isSafeInteger(count) || count < 1 || groups > limits.maxComputeWorkgroupsPerDimension ||
         widths.length + Number(usesArena) > limits.maxStorageBuffersPerShaderStage)
         throw new RangeError('Row map exceeds WebGPU dispatch limits');
     const sizes = widths.map(width => {
@@ -17,7 +19,7 @@ export function prepareRowMap(device, count, {inputWidths, outputWidths, code, u
     const module = device.createShaderModule({code: code + `
 @compute @workgroup_size(${groupSize})
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x < ${count}u) { apply_row(id.x); }
+    if (id.x < ${items}u) { apply_row(id.x); }
 }`});
     const pipeline = device.createComputePipeline({layout:'auto', compute:{module, entryPoint:'main'}});
     const layout = pipeline.getBindGroupLayout(0);

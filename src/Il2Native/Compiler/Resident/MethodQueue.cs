@@ -65,18 +65,7 @@ internal static class MethodQueue
             error = op.IfEqual(body[6], zero, error, C(IntegerSignatures.Unsupported));
             error = op.IfEqual(body[0], zero, error, body[0]);
 
-            // Root initializer dependencies are published in the following map.
-            // Never close over a callee with unresolved initializer effects.
-            Row<T> layout = default, summary = default, dependencies = default;
-            data[8..].CopyTo(layout);
-            layout[7] = op.And(token, C(0xffffff));
-            summary[0] = error;
-            summary[1] = head;
-            EntryDependencies.Define(op, image, methods, layout, summary, dependencies[..4]);
-            T pending = op.IfEqual(op.Or(dependencies[1], dependencies[2]), zero, zero, C(11));
-            T dependency = op.IfEqual(dependencies[0], zero, pending, dependencies[0]);
-            state[Error] = op.IfEqual(error, zero, dependency, error);
-
+            state[Error] = error;
             state[4] = op.IfEqual(head, zero, graph.Instructions, state[4]);
             state[5] = op.IfEqual(head, zero, graph.Reached, state[5]);
             state[6] = op.IfEqual(head, zero, graph.Edges, state[6]);

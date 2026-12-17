@@ -15,16 +15,15 @@ internal static class EntryDependencies
     private struct MethodState<T> { private T first; }
 
     internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> layout, ReadOnlySpan<T> ssa, Span<T> output)
+        ReadOnlySpan<T> layout, T entry, T active, Span<T> output)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (metadata.Length != 8 || layout.Length != 8 || ssa.Length != 8 || output.Length != 4)
+        if (metadata.Length != 8 || layout.Length != 8 || output.Length != 4)
             throw new ArgumentException("Invalid dependency row width");
 
         T zero = op.Literal(0), one = op.Literal(1), limit = op.Literal(0x1000000);
-        T typeCount = layout[1], methodCount = metadata[2], entry = layout[7], length = image.Length;
+        T typeCount = layout[1], methodCount = metadata[2], length = image.Length;
         T Width(T width, T ok) => op.IfEqual(width, op.Literal(2), ok, op.IfEqual(width, op.Literal(4), ok, zero));
-        T active = op.IfEqual(ssa[0], zero, op.IfEqual(ssa[1], zero, zero, one), zero);
         T valid = Width(layout[3], Width(layout[6], active));
         valid = op.IfLess(typeCount, limit, valid, zero);
         valid = op.IfLess(methodCount, limit, valid, zero);

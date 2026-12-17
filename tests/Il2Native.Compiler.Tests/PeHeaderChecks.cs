@@ -228,6 +228,16 @@ internal static class PeHeaderChecks
         {
             vectors.Add(Rejected(Valid(image), status));
         }
+        // The entry type has no initializer. Only its callee belongs to Neighbor.
+        int neighborLane = vectors.Count;
+        var neighbor = Valid(EntryImages.Build(0, false, neighborInitializer: true,
+            instructions: [0x28, 2,0,0,6, 0x2a], callees: [new(0, [0x17, 0x2a])]));
+        vectors.Add(neighbor with
+        {
+            Summary = [0, 3, 1, 2, 0, 2, 1, 5],
+            Dependencies = [11, 0, 0, 0], Closure = [11, 0, 0, 0, 0, 0, 0, 0]
+        });
+
         var graphs = new Dictionary<int, IntegerGraphChecks.Case>();
         foreach (var sample in IntegerGraphChecks.Valid())
         {
@@ -261,6 +271,9 @@ internal static class PeHeaderChecks
         if (batch.Count != vectors.Count || batch.Bytes.Length == 0)
             throw new Exception("PE arena has an invalid packed layout");
         var result = batch.ExecuteScalar();
+        uint[] expectedOwners = [0, 0, 0, 0x02000002, 2, 0, 0, 0x06000003, 0x02000003, 2];
+        if (!result.MethodDependencies.AsSpan(neighborLane * result.DependencyWidth, expectedOwners.Length)
+            .SequenceEqual(expectedOwners)) throw new Exception("Callee initializer resolved on wrong type");
         for (int i = 0; i < batch.Count; i++)
             if (result.Ssa[i * 8 + 1] == 0 && result.Graph[(i + 1) * result.GraphWidth - 1] != 0)
                 throw new Exception($"Rejected lane {i} exposed a method directory");
@@ -346,7 +359,7 @@ internal static class PeHeaderChecks
                     int size = checked((int)(directory[2] + directory[3]) * IntegerGraph.Stride);
                     return new { lane = i, words = lane[..size].ToArray(), directory = directory.ToArray() };
                 }).ToArray();
-            var vector = new { plan, maps, graphRows, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
+            var vector = new { plan, maps, graphRows, result.MethodDependencies, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));

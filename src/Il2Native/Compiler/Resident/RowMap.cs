@@ -94,21 +94,35 @@ internal readonly ref struct ScalarSlice(ReadOnlySpan<byte> source) : IByteSlice
     }
 }
 
-internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string Code, bool UsesArena);
+internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string Code, bool UsesArena, int Parts = 1);
 
 // Specialize a map using symbolic inputs only. No inspection of program data.
 // Each primitive emits one SSA value, so reusing a result never duplicates its computation.
 internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
 {
     public int Capacity { get; private set; }
+    private int source = -1;
+    internal int Parts { get; set; } = 1;
+    internal void BindSource(int width)
+    {
+        if (source >= 0 || Capacity != 0) throw new InvalidOperationException("Duplicate indexed binding");
+        source = widths.Count;
+        widths.Add(width);
+    }
+
     internal void Reserve(int width)
     {
-        if (Capacity != 0 || width <= 0) throw new InvalidOperationException("Invalid indexed output");
+        if (source >= 0 || Capacity != 0 || width <= 0) throw new InvalidOperationException("Invalid indexed output");
         Capacity = width;
     }
 
     public string Load(string index)
     {
+        if (source >= 0)
+        {
+            int width = widths[source];
+            return Bind($"select(0u, src{source}[lane * {width}u + min({index}, {width - 1}u)], {index} < {width}u)");
+        }
         if (Capacity == 0) throw new InvalidOperationException("Missing indexed output");
         return Bind($"select(0u, dst0[lane * {Capacity}u + min({index}, {Capacity - 1}u)], {index} < {Capacity}u)");
     }
@@ -245,7 +259,8 @@ internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
             code.Append($"@group(0) @binding({widths.Count + outputs.Length}) var<storage, read> arena: array<u32>;\n");
             code.Append(Gather);
         }
-        code.Append("fn apply_row(lane: u32) {\n").Append(body);
+        code.Append("fn apply_row(item: u32) {\n");
+        code.Append($"    let lane = item / {Parts}u;\n    let part = item % {Parts}u;\n").Append(body);
         var sizes = new int[outputs.Length];
         for (int slot = 0; slot < outputs.Length; slot++)
         {
@@ -256,14 +271,14 @@ internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
                 sizes[slot] = Capacity;
                 continue;
             }
-            sizes[slot] = output.Length;
+            sizes[slot] = checked(output.Length * Parts);
             for (int i = 0; i < output.Length; i++)
             {
                 if (output[i] is null) throw new InvalidOperationException("Unassigned map result");
-                code.Append($"    dst{slot}[lane * {output.Length}u + {i}u] = {output[i]};\n");
+                code.Append($"    dst{slot}[item * {output.Length}u + {i}u] = {output[i]};\n");
             }
         }
         code.Append("}\n");
-        return new(widths.ToArray(), sizes, code.ToString(), usesArena);
+        return new(widths.ToArray(), sizes, code.ToString(), usesArena, Parts);
     }
 }

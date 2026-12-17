@@ -19,6 +19,9 @@ internal static class IntegerGraphChecks
             .Select(rid => new Callee(0, [0x28, (byte)rid, 0, 0, 6, 0x2a]))
             .Append(new Callee(0, [0x00, 0x00, 0x1b, 0x2a])).ToArray();
         yield return new([0x28, 2,0,0,6, 0x2a], 2, 2, 1, 5, Callees: chain, Methods: 43);
+        // Two sibling methods share a caller but have no dependency on one another.
+        yield return new([0x28, 2,0,0,6, 0x28, 3,0,0,6, 0x58, 0x2a], 4, 4, 3, 7,
+            Callees: [new(0, [0x19, 0x2a]), new(0, [0x1a, 0x2a])], Methods: 3);
         // The first argument is below the second on the evaluation stack.
         yield return new([0x1d, 0x18, 0x28, 2,0,0,6, 0x2a], 4, 4, 3, 5,
             Callees: [new(2, [0x02, 0x03, 0x59, 0x2a])], Methods: 2);

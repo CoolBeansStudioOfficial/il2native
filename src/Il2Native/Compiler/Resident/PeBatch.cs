@@ -3,7 +3,8 @@ using System.Buffers.Binary;
 namespace Il2Native.Compiler.Resident;
 
 internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
-    uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics, uint[] Graph, int GraphWidth);
+    uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics, uint[] Graph, int GraphWidth,
+    uint[] MethodDependencies, int DependencyWidth);
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -26,16 +27,18 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph;
+    private readonly RowSlot graph, methodDependencies;
 
 
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
-        Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph];
+        Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies];
 
     private PeBatch(int count, byte[] bytes, int capacity)
     {
         if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
         graph = new(12, MethodQueue.Width(capacity), "graph");
+        // Each additional reachable MethodDef requires a distinct five-byte call site.
+        methodDependencies = new(13, checked((1 + capacity / 5) * DependencyMap.Width), "methodDependencies");
         Count = count;
         Bytes = bytes;
         Diagnostics = Compaction.Create(count);
@@ -84,8 +87,15 @@ internal sealed class PeBatch
         EntrySsa.Define(frame.Workspace(graph), frame.Image, frame.Read(Methods), frame.Read(Signatures),
             frame.Read(Headers), frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa));
         frame.EndMap();
-        EntryDependencies.Define(frame.Words, frame.Image, frame.Read(Methods), frame.Read(Signatures)[8..],
-            frame.Read(Ssa), frame.Write(Dependencies));
+        int parts = methodDependencies.Width / DependencyMap.Width;
+        for (int i = 0; i < frame.Iterations(parts); i++)
+        {
+            var output = frame.WritePart(methodDependencies, parts, i, out T part);
+            DependencyMap.Resolve(frame.Source(graph), frame.Image, frame.Read(Methods),
+                frame.Read(Signatures)[8..], graph.Width, part, output);
+        }
+        frame.EndMap();
+        DependencyMap.Join<T, TOps>(frame.Source(methodDependencies), frame.Write(Dependencies));
         frame.EndMap();
 
         // Each initializer lookup consumes the previous scan. Reuse the temporary
@@ -126,6 +136,6 @@ internal sealed class PeBatch
         Compaction.ExecuteScalar(Diagnostics, scratch);
         return new(buffers[Headers.Id], buffers[Methods.Id], buffers[Bodies.Id], buffers[Ssa.Id],
             buffers[Dependencies.Id], buffers[ModuleBodies.Id], buffers[OwnerBodies.Id], buffers[Closure.Id],
-            scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width);
+            scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width, buffers[methodDependencies.Id], methodDependencies.Width);
     }
 }
