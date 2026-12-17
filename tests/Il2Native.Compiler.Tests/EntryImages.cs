@@ -7,7 +7,7 @@ using System.Reflection.PortableExecutable;
 // decoding to account for layout changes before and within MethodDef.
 internal static class EntryImages
 {
-    internal static byte[] Build(int value, bool wideHeaps)
+    internal static byte[] Build(int value, bool wideHeaps, int maxStack = 1)
     {
         var metadata = new MetadataBuilder();
         if (wideHeaps)
@@ -26,7 +26,7 @@ internal static class EntryImages
         instructions.LoadConstantI4(value);
         instructions.OpCode(ILOpCode.Ret);
         var bodies = new BlobBuilder();
-        var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(instructions, maxStack: 1);
+        var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(instructions, maxStack: maxStack);
         var signature = new BlobBuilder();
         new BlobEncoder(signature).MethodSignature().Parameters(0, r => r.Type().Int32(), _ => { });
         var entry = metadata.AddMethodDefinition(MethodAttributes.Static | MethodAttributes.Public,

@@ -3,8 +3,8 @@ using System.Collections.Immutable;
 
 namespace Il2Native.Compiler.Resident;
 
-internal enum ImportStage { Headers, Metadata, Diagnostics }
-internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Diagnostics);
+internal enum ImportStage { Headers, Metadata, EntryBodies, Diagnostics }
+internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Diagnostics);
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -15,7 +15,7 @@ internal sealed class PeBatch
     internal ReadOnlyMemory<byte> Bytes { get; }
     internal Compaction Diagnostics { get; }
     internal ImmutableArray<ImportStage> Stages { get; } =
-        [ImportStage.Headers, ImportStage.Metadata, ImportStage.Diagnostics];
+        [ImportStage.Headers, ImportStage.Metadata, ImportStage.EntryBodies, ImportStage.Diagnostics];
 
     private PeBatch(int count, byte[] bytes)
     {
@@ -53,18 +53,19 @@ internal sealed class PeBatch
 
     internal ImportResult ExecuteScalar()
     {
-        uint[] headers = [], metadata = [], diagnostics = [];
+        uint[] headers = [], metadata = [], bodies = [], diagnostics = [];
         foreach (var stage in Stages)
         {
             switch (stage)
             {
                 case ImportStage.Headers: headers = DecodeHeaders(); break;
                 case ImportStage.Metadata: metadata = DecodeMetadata(headers); break;
-                case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(metadata); break;
+                case ImportStage.EntryBodies: bodies = DecodeBodies(headers, metadata); break;
+                case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(bodies); break;
                 default: throw new InvalidOperationException("Unknown import stage");
             }
         }
-        return new(headers, metadata, diagnostics);
+        return new(headers, metadata, bodies, diagnostics);
     }
 
     private uint[] DecodeHeaders()
@@ -83,6 +84,18 @@ internal sealed class PeBatch
             MetadataRows.Decode(Image(lane), headers.Slice(lane * RowWords, RowWords),
                 rows.AsSpan(lane * RowWords, RowWords));
         return rows;
+    }
+
+    private uint[] DecodeBodies(ReadOnlySpan<uint> headers, ReadOnlySpan<uint> metadata)
+    {
+        var bodies = new uint[checked(Count * RowWords)];
+        for (int lane = 0; lane < Count; lane++)
+        {
+            int start = lane * RowWords;
+            EntryBody.Decode(Image(lane), headers.Slice(start, RowWords), metadata.Slice(start, RowWords),
+                bodies.AsSpan(start, RowWords));
+        }
+        return bodies;
     }
 
     private uint[] CompactDiagnostics(ReadOnlySpan<uint> rows)

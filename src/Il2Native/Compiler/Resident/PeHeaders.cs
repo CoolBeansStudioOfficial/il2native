@@ -114,7 +114,7 @@ internal static class PeHeaders
         row[7] = flags;
     }
 
-    private static bool TryMap(ReadOnlySpan<byte> image, int sectionTable, int sectionCount,
+    internal static bool TryMap(ReadOnlySpan<byte> image, int sectionTable, int sectionCount,
         uint rva, uint requestSize, out int fileOffset)
     {
         fileOffset = 0;

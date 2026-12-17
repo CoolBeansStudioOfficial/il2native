@@ -20,6 +20,7 @@ if (args is ["--pe-vectors", var peOutput])
     return;
 }
 PeHeaderChecks.Run(null);
+EntryExecutionChecks.Run();
 CompactionChecks.Run(null);
 FreezeChecks.Run();
 var bytes = Compile();

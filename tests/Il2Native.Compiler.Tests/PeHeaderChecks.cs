@@ -7,7 +7,7 @@ using Il2Native.Compiler.Resident;
 
 internal static class PeHeaderChecks
 {
-    private sealed record Vector(byte[] Image, uint[] Expected, uint[] Metadata);
+    private sealed record Vector(byte[] Image, uint[] Expected, uint[] Metadata, uint[] Bodies);
 
     internal static void Run(string? outputPath)
     {
@@ -20,6 +20,36 @@ internal static class PeHeaderChecks
         var vectors = valid.Select(Valid).ToList();
         vectors.Add(Valid(EntryImages.Build(42, false)));
         vectors.Add(Valid(EntryImages.Build(42, true)));
+        foreach (int value in new[] { -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -128, 127, -129, 128, int.MinValue, int.MaxValue })
+        {
+            vectors.Add(Valid(EntryImages.Build(value, false)));
+            vectors.Add(Valid(EntryImages.Build(value, false, maxStack: 9)));
+        }
+        foreach (int mode in new[] { 0, 1, 2, 3, 4 })
+        {
+            byte[] malformed = EntryImages.Build(42, false, maxStack: 9);
+            var expectedVector = Valid(malformed);
+            int bodyFile = checked((int)expectedVector.Bodies[1]);
+            switch (mode)
+            {
+                case 0: malformed[bodyFile] = 0; break;
+                case 1: BinaryPrimitives.WriteUInt32LittleEndian(malformed.AsSpan(bodyFile + 4), uint.MaxValue); break;
+                case 2: malformed[bodyFile + 1] = 0x20; break; // Short fat header.
+                case 3: malformed[bodyFile] = 2; break; // Zero-length tiny body.
+                case 4:
+                    // A valid MethodDef pointing outside every file-backed section.
+                    BinaryPrimitives.WriteUInt32LittleEndian(malformed.AsSpan((int)expectedVector.Metadata[6]), 0x7ffffff0);
+                    expectedVector.Metadata[7] = 0x7ffffff0;
+                    break;
+            }
+            vectors.Add(expectedVector with { Image = malformed, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] });
+        }
+        foreach (int value in new[] { 1, -7, int.MaxValue })
+        {
+            var candidate = Valid(EntryImages.Build(value, false));
+            candidate.Image[(int)(candidate.Bodies[2] + candidate.Bodies[3] - 1)] = 0;
+            vectors.Add(Valid(candidate.Image));
+        }
         vectors.Add(Invalid([], 1));
         for (int i = 0; i < 257; i++) vectors.Add(Invalid([unchecked((byte)i)], 1));
 
@@ -127,7 +157,15 @@ internal static class PeHeaderChecks
             throw new Exception($"Metadata row {mismatch / 8}, word {mismatch % 8}: expected {expectedMetadata[mismatch]}, got {actualMetadata[mismatch]}");
         }
 
-        var failed = Enumerable.Range(0, batch.Count).Where(i => expectedMetadata[i * 8] != 0).Select(i => (uint)i).ToArray();
+        var expectedBodies = vectors.SelectMany(vector => vector.Bodies).ToArray();
+        var actualBodies = result.Bodies;
+        if (!actualBodies.SequenceEqual(expectedBodies))
+        {
+            int mismatch = Enumerable.Range(0, expectedBodies.Length).First(i => actualBodies[i] != expectedBodies[i]);
+            throw new Exception($"Body row {mismatch / 8}, word {mismatch % 8}: expected {expectedBodies[mismatch]}, got {actualBodies[mismatch]}");
+        }
+
+        var failed = Enumerable.Range(0, batch.Count).Where(i => expectedBodies[i * 8] != 0).Select(i => (uint)i).ToArray();
         uint[] diagnostics = new uint[batch.Count + 1];
         diagnostics[0] = (uint)failed.Length;
         failed.CopyTo(diagnostics, 1);
@@ -140,7 +178,7 @@ internal static class PeHeaderChecks
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
             var plan = new { stages = batch.Stages, d.Count, d.WordCount, d.Result, d.Steps };
-            var vector = new { plan, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata, diagnostics };
+            var vector = new { plan, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata, bodies = expectedBodies, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));
         }
     }
@@ -171,13 +209,14 @@ internal static class PeHeaderChecks
     {
         var row = new uint[8];
         row[0] = status;
-        return new(image, row, [status, 0, 0, 0, 0, 0, 0, 0]);
+        return new(image, row, [status, 0, 0, 0, 0, 0, 0, 0], [status, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     private static Vector Valid(byte[] image)
     {
         var headers = Oracle(image);
-        return new(image, headers, MetadataOracle(image, headers));
+        var metadata = MetadataOracle(image, headers);
+        return new(image, headers, metadata, BodyOracle(image, headers, metadata));
     }
 
     private static Vector MetadataInvalid(byte[] changed, uint status)
@@ -185,7 +224,7 @@ internal static class PeHeaderChecks
         var headers = Oracle(changed);
         var metadata = new uint[8];
         metadata[0] = status;
-        return new(changed, headers, metadata);
+        return new(changed, headers, metadata, [status, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     private static uint[] MetadataOracle(byte[] image, uint[] header)
@@ -213,6 +252,66 @@ internal static class PeHeaderChecks
         return [0,
             methodCount == 0 ? 0 : checked(header[4] + (uint)methodOffset), checked((uint)methodCount), checked((uint)methodStride),
             checked(header[4] + (uint)blobOffset), checked((uint)blobSize), entryOffset, entryRva];
+    }
+
+    private static uint[] BodyOracle(byte[] image, uint[] header, uint[] metadata)
+    {
+        if (metadata[0] != 0) return [metadata[0], 0, 0, 0, 0, 0, 0, 0];
+        if (header[6] == 0) return new uint[8];
+        using var pe = new PEReader(new MemoryStream(image));
+        var reader = pe.GetMetadataReader();
+        int row = checked((int)(header[6] & 0xffffff));
+        if (row == 0 || row > reader.MethodDefinitions.Count) return [6, 0, 0, 0, 0, 0, 0, 0];
+        var method = reader.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle(row));
+        int rva = method.RelativeVirtualAddress;
+        int file = RvaToFile(image, rva);
+        if (rva == 0 || file < 0) return [7, 0, 0, 0, 0, 0, 0, 0];
+        if (file >= image.Length) return [7, 0, 0, 0, 0, 0, 0, 0];
+
+        var body = pe.GetMethodBody(rva);
+        var il = body.GetILReader();
+        int codeStart = file + ((image[file] & 3) == 2 ? 1 : (image[file + 1] >> 4) * 4);
+        int value = 0;
+        bool constant = body.ExceptionRegions.IsEmpty && body.MaxStack >= 1 &&
+            ConstantBody(body.GetILBytes(), out value);
+        return [0, (uint)file, (uint)codeStart, (uint)il.Length, (uint)body.MaxStack,
+            body.LocalSignature.IsNil ? 0u : (uint)MetadataTokens.GetToken(body.LocalSignature),
+            constant ? 1u : 0u, constant ? unchecked((uint)value) : 0u];
+    }
+
+    private static bool ConstantBody(ReadOnlySpan<byte> il, out int value)
+    {
+        value = 0;
+        if (il.Length == 2 && il[1] == 0x2a && il[0] is >= 0x15 and <= 0x1e)
+        {
+            value = il[0] - 0x16;
+            return true;
+        }
+        if (il.Length == 3 && il[0] == 0x1f && il[2] == 0x2a)
+        {
+            value = unchecked((sbyte)il[1]);
+            return true;
+        }
+        if (il.Length == 6 && il[0] == 0x20 && il[5] == 0x2a)
+        {
+            value = BinaryPrimitives.ReadInt32LittleEndian(il[1..]);
+            return true;
+        }
+        return false;
+    }
+
+    private static int RvaToFile(byte[] image, int rva)
+    {
+        if (rva <= 0) return -1;
+        using var pe = new PEReader(new MemoryStream(image));
+        foreach (var section in pe.PEHeaders.SectionHeaders)
+        {
+            uint delta = unchecked((uint)rva - (uint)section.VirtualAddress);
+            if (rva >= section.VirtualAddress && delta < section.SizeOfRawData &&
+                (ulong)section.PointerToRawData + delta < (ulong)image.Length)
+                return checked(section.PointerToRawData + (int)delta);
+        }
+        return -1;
     }
 
     private static int FindStream(byte[] image, int root, string target)

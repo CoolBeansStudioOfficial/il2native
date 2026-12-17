@@ -1,5 +1,6 @@
 import { preparePeHeaders } from './pe-webgpu.mjs';
 import { prepareMetadata } from './metadata-webgpu.mjs';
+import { prepareEntryBody } from './body-webgpu.mjs';
 import { prepareCompaction } from './webgpu.mjs';
 
 // One lane per assembly. The input directory is the only host-generated part of
@@ -19,6 +20,7 @@ export function preparePeBatch(device, plan) {
     if (!count) throw new RangeError('Missing root assembly');
     const headers = preparePeHeaders(device, count);
     const metadata = prepareMetadata(device, count);
+    const entry = prepareEntryBody(device, count);
     const diagnostics = prepareCompaction(device, plan);
     const rowBytes = count * 32;
     if (rowBytes > Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize))
@@ -26,11 +28,11 @@ export function preparePeBatch(device, plan) {
     const project = device.createComputePipeline({layout:'auto', compute:{
         module:device.createShaderModule({code:projectStatus}), entryPoint:'project'
     }});
-    function compactErrors(encoder, methods, scratch, parameters) {
+    function compactErrors(encoder, bodies, scratch, parameters) {
         const group = device.createBindGroup({
             layout:project.getBindGroupLayout(0),
             entries:[
-                {binding:0, resource:{buffer:methods, size:rowBytes}},
+                {binding:0, resource:{buffer:bodies, size:rowBytes}},
                 {binding:1, resource:{buffer:scratch, size:count * 4}}
             ]
         });
@@ -42,12 +44,13 @@ export function preparePeBatch(device, plan) {
         diagnostics.record(encoder, scratch, parameters);
     }
     const stages = plan.stages.slice();
-    function record(encoder, images, rows, methods, scratch, parameters) {
+    function record(encoder, images, rows, methods, bodies, scratch, parameters) {
         for (const stage of stages) {
             switch (stage) {
                 case 'Headers': headers.record(encoder, images, rows); break;
                 case 'Metadata': metadata.record(encoder, images, rows, methods); break;
-                case 'Diagnostics': compactErrors(encoder, methods, scratch, parameters); break;
+                case 'EntryBodies': entry.record(encoder, images, rows, methods, bodies); break;
+                case 'Diagnostics': compactErrors(encoder, bodies, scratch, parameters); break;
                 default: throw new Error('Unknown import stage ' + stage);
             }
         }
