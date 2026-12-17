@@ -79,7 +79,7 @@ internal static class MetadataRows
         Span<T> row, Span<T> signature, Span<T> layout)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (header.Length != 8 || row.Length != 8 || signature.Length != 4 || layout.Length != 8)
+        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 8)
             throw new ArgumentException("Invalid metadata row width");
         var read = new ImageReader<T, TOps, TSource>(op, image);
         T C(uint n) => op.Literal(n);
@@ -148,6 +148,27 @@ internal static class MetadataRows
         T methodOffset = position;
         Advance(methods, methodStride);
 
+        // Walk tables 7..16 to locate StandAloneSig. A coded index widens
+        // when any referenced table exhausts the bits remaining after its tag.
+        T parameters = counts[8], memberRefs = counts[10], security = counts[14], locals = counts[17];
+        T parent = Width(Max(Max(types, refs), Max(Max(counts[26], methods), counts[27])), 8192);
+        T attributeRows = zero;
+        ReadOnlySpan<int> attributeTables = [6,4,1,2,8,9,10,0,14,23,20,17,26,27,32,35,38,39,40,42,44,43];
+        foreach (int table in attributeTables) attributeRows = Max(attributeRows, counts[table]);
+        T typeWidth = Width(types);
+        Advance(counts[7], Width(parameters));
+        Advance(parameters, op.Add(four, strings));
+        Advance(counts[9], op.Add(typeWidth, typeRef));
+        Advance(memberRefs, op.Add(parent, op.Add(strings, blobs)));
+        Advance(counts[11], op.Add(op.Add(two, blobs), Width(Max(Max(fields, parameters), counts[23]), 16384)));
+        Advance(counts[12], op.Add(blobs, op.Add(Width(attributeRows, 2048), Width(Max(methods, memberRefs), 8192))));
+        Advance(counts[13], op.Add(blobs, Width(Max(fields, parameters), 32768)));
+        Advance(security, op.Add(op.Add(two, blobs), Width(Max(Max(types, methods), counts[32]), 16384)));
+        Advance(counts[15], op.Add(C(6), typeWidth));
+        Advance(counts[16], op.Add(four, fieldWidth));
+        T localOffset = position;
+        Advance(locals, blobs);
+
         T token = header[6], rid = op.And(token, C(0xffffff));
         T entry = op.Add(methodOffset, op.Multiply(op.Subtract(rid, one), methodStride));
         T rva = read.U32(entry);
@@ -179,6 +200,10 @@ internal static class MetadataRows
         signature[1] = Entry(read.U16(entry, 6));
         signature[2] = Entry(read.U16(entry, 4));
         signature[3] = hasEntry;
+        signature[4] = Entry(localOffset);
+        signature[5] = Entry(locals);
+        signature[6] = Entry(blobs);
+        signature[7] = Entry(strings);
         layout[0] = Entry(typeOffset);
         // MethodPtr changes MethodList semantics. Reject that indirection during scan.
         layout[1] = Entry(op.IfEqual(pointers, zero, types, zero));

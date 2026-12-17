@@ -37,7 +37,8 @@ internal static class EntryClosure
         status = Require(Present(signature[0]), one, status);
         status = Require(op.And(signature[1], op.Literal(0x2450)), op.Literal(0x10), status);
         status = Require(op.And(signature[2], op.Literal(0x1037)), zero, status);
-        status = Require(op.Or(body[0], body[5]), zero, status);
+        status = Require(body[0], zero, status);
+        status = op.IfEqual(body[5], zero, status, Token(body[5], 0x11000000, status));
         status = Require(Present(body[4]), one, status);
         status = Require(ssa[2], one, status);
         status = Require(ssa[4], zero, status);

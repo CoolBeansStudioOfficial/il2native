@@ -44,6 +44,6 @@ internal static class EntryBody
         row[4] = Emit(maxStack);
         row[5] = Emit(locals);
         row[6] = Emit(Eq(noSections, 0));
-        row[7] = zero;
+        row[7] = Emit(TinyOrFat(zero, Eq(op.And(flags, C(0x10)), 0x10))); // InitLocals
     }
 }

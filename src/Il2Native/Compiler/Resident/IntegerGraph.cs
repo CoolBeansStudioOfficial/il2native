@@ -8,23 +8,26 @@ namespace Il2Native.Compiler.Resident;
 // then the result (local definition depth + 1) when the operation produces one.
 // This is block-argument SSA: a back edge supplies arguments to the same block
 // without rewriting its uses. A zero depth tag means unreachable, not empty.
+// Frame arguments and locals are a separate block-argument prefix on every
+// edge. A store substitutes its operand at the specified index for that edge.
 internal static class IntegerGraph
 {
     internal const int Kind = 0, Literal = 1, First = 2, Second = 3, In = 4,
-        Left = 5, Right = 6, Out = 7, ResultType = 8, Queue = 9, Stride = 10;
+        Left = 5, Right = 6, Out = 7, ResultType = 8, Queue = 9, Frame = 10, Stride = 11;
     internal const uint Constant = 1, Return = 2, Nop = 3, Dup = 4, Pop = 5,
         Jump = 6, IfFalse = 7, IfTrue = 8, Add = 9, Subtract = 10, Multiply = 11,
         And = 12, Or = 13, Xor = 14, Negate = 15, Not = 16,
         BranchEqual = 17, BranchGe = 18, BranchGt = 19, BranchLe = 20, BranchLt = 21,
         BranchNe = 22, BranchGeUn = 23, BranchGtUn = 24, BranchLeUn = 25, BranchLtUn = 26,
-        Equal = 27, Greater = 28, GreaterUn = 29, Less = 30, LessUn = 31, Switch = 32;
+        Equal = 27, Greater = 28, GreaterUn = 29, Less = 30, LessUn = 31, Switch = 32,
+        LoadLocal = 33, StoreLocal = 34, LoadArgument = 35, StoreArgument = 36;
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
     private struct State<T> { private T first; }
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
-        Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body)
+        Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, T arguments, T locals)
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -34,7 +37,8 @@ internal static class IntegerGraph
         State<T> decode = default;
         decode[Cursor] = decode[Count] = decode[Last] = zero;
         decode[Error] = op.IfEqual(overflow, zero, zero, op.Literal(CapacityExceeded));
-        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size));
+        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, arguments, locals));
+        op.Store(op.Literal(Frame), op.Or(op.ShiftLeft(arguments, 16), locals), limit);
         T instructions = decode[Count];
         T valid = op.IfEqual(decode[Error], zero, limit, zero);
         op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size));
@@ -60,7 +64,7 @@ internal static class IntegerGraph
             op.IfEqual(shape, one, op.Load(op.Literal(Literal)), zero));
     }
 
-    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size)
+    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, T arguments, T locals)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -78,11 +82,14 @@ internal static class IntegerGraph
             T small = Range(code, 0x15, 10);
             T shortBranch = Range(code, 0x2b, 13), longBranch = Range(code, 0x38, 13);
             T branch = op.Or(shortBranch, longBranch);
-            T shortOperand = op.Or(shortBranch, Eq(code, 0x1f));
+            T shortSlot = op.Or(op.Or(Eq(code, 0x0e), Eq(code, 0x10)), op.Or(Eq(code, 0x11), Eq(code, 0x13)));
+            T shortOperand = op.Or(shortSlot, op.Or(shortBranch, Eq(code, 0x1f)));
             T longOperand = op.Or(longBranch, Eq(code, 0x20));
             T length = op.IfEqual(shortOperand, one, C(2), op.IfEqual(longOperand, one, C(5), one));
             T arg = read.Byte(at, 1);
             T extended = Eq(code, 0xfe);
+            T wideSlot = op.And(extended, op.Or(op.Or(Eq(arg, 9), Eq(arg, 11)), op.Or(Eq(arg, 12), Eq(arg, 14))));
+            length = op.IfEqual(wideSlot, one, C(3), length);
             T table = Eq(code, 0x45);
             T word = read.U32(at, 1);
             T tableStart = op.Add(pc, C(5));
@@ -112,11 +119,26 @@ internal static class IntegerGraph
             kind = op.IfEqual(code, C(0x65), C(Negate), kind);
             kind = op.IfEqual(code, C(0x66), C(Not), kind);
 
+            T loadArg = op.Or(Range(code, 2, 4), op.Or(Eq(code, 0x0e), op.And(extended, Eq(arg, 9))));
+            T storeArg = op.Or(Eq(code, 0x10), op.And(extended, Eq(arg, 11)));
+            T loadLocal = op.Or(Range(code, 6, 4), op.Or(Eq(code, 0x11), op.And(extended, Eq(arg, 12))));
+            T storeLocal = op.Or(Range(code, 10, 4), op.Or(Eq(code, 0x13), op.And(extended, Eq(arg, 14))));
+            kind = op.IfEqual(loadArg, one, C(LoadArgument), kind);
+            kind = op.IfEqual(storeArg, one, C(StoreArgument), kind);
+            kind = op.IfEqual(loadLocal, one, C(LoadLocal), kind);
+            kind = op.IfEqual(storeLocal, one, C(StoreLocal), kind);
+            T argSlot = op.Or(loadArg, storeArg);
+            T slot = op.Or(argSlot, op.Or(loadLocal, storeLocal));
+            T ordinal = op.And(op.Subtract(code, C(2)), C(3));
+            ordinal = op.IfEqual(shortSlot, one, arg, op.IfEqual(wideSlot, one, read.U16(at, 2), ordinal));
+            T slotCount = op.IfEqual(argSlot, one, arguments, locals);
+
             T fall = op.Or(Eq(kind, Jump), Eq(kind, Return));
             T badTarget = op.IfLess(target, size, zero, branch);
             T badFall = op.IfLess(next, size, zero, Eq(fall, 0));
             T error = op.IfEqual(op.Or(badTarget, badFall), zero, zero, C(Invalid));
             error = op.IfEqual(kind, zero, C(Unsupported), error);
+            error = op.IfLess(ordinal, slotCount, error, op.IfEqual(slot, one, C(Invalid), error));
             error = op.IfEqual(op.And(table, Eq(fits, 0)), one, C(Invalid), error);
             error = op.IfLess(size, next, C(Invalid), error);
             state[Error] = op.IfEqual(active, one, error, state[Error]);
@@ -131,6 +153,7 @@ internal static class IntegerGraph
             T second = op.IfEqual(op.And(branch, Eq(fall, 0)), one, destination, zero);
             op.Store(row, op.IfEqual(active, one, kind, zero), one);
             T immediate = op.IfEqual(table, one, word, op.IfEqual(kind, C(Constant), literal, zero));
+            immediate = op.IfEqual(slot, one, ordinal, immediate);
             op.Store(op.Add(row, C(Literal)), op.IfEqual(active, one, immediate, zero), one);
             op.Store(op.Add(row, C(First)), op.IfEqual(active, one, first, zero), one);
             op.Store(op.Add(row, C(Second)), op.IfEqual(active, one, second, zero), one);
@@ -201,9 +224,11 @@ internal static class IntegerGraph
             T unary = op.Or(Eq(kind, Negate), Eq(kind, Not));
             T condition = op.Or(Eq(kind, Switch), op.Or(Eq(kind, IfFalse), Eq(kind, IfTrue)));
             T consumesOne = op.Or(op.Or(condition, unary), op.Or(Eq(kind, Return), Eq(kind, Pop)));
+            consumesOne = op.Or(consumesOne, op.Or(Eq(kind, StoreArgument), Eq(kind, StoreLocal)));
             T pops = op.IfEqual(binary, one, C(2), consumesOne);
             T need = op.IfEqual(kind, C(Dup), one, pops);
             T produces = op.Or(op.Or(op.Or(arithmetic, comparison), unary), op.Or(Eq(kind, Constant), Eq(kind, Dup)));
+            produces = op.Or(produces, op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal)));
             T remaining = op.Subtract(depth, pops);
             T after = op.Add(remaining, produces);
             T bad = op.IfLess(depth, need, one, zero);

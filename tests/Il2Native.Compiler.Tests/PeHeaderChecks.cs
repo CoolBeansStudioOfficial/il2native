@@ -231,7 +231,8 @@ internal static class PeHeaderChecks
         var graphs = new Dictionary<int, IntegerGraphChecks.Case>();
         foreach (var sample in IntegerGraphChecks.Valid())
         {
-            var vector = Valid(EntryImages.Build(0, false, maxStack: 8, instructions: sample.Il));
+            var vector = Valid(EntryImages.Build(0, sample.Locals == 257, maxStack: 8,
+                instructions: sample.Il, locals: sample.Locals));
             uint last = sample.Last ?? (uint)sample.Il.Length - 1;
             graphs.Add(vectors.Count, sample);
             vectors.Add(vector with
@@ -243,6 +244,8 @@ internal static class PeHeaderChecks
         }
         foreach (var (il, status) in IntegerGraphChecks.InvalidCases())
             vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: il)), status));
+        vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: [0x07, 0x2a], locals: 1)), 12));
+        vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: [0x06, 0x2a], locals: 1, initLocals: false)), 9));
         // A fat body preserves the declared maxstack. This switch needs both
         // the carried value and the selector, so maxstack 1 must be rejected.
         vectors.Add(Rejected(Valid(EntryImages.Build(0, false, maxStack: 1,

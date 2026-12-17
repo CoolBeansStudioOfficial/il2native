@@ -10,7 +10,8 @@ internal static class EntryImages
     internal static byte[] Build(int value, bool wideHeaps, int maxStack = 1,
         bool wideStrings = false, bool wideBlobs = false,
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
-        int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null)
+        int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
+        int locals = 0, bool initLocals = true)
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer;
         var metadata = new MetadataBuilder();
@@ -40,12 +41,21 @@ internal static class EntryImages
         }
         var bodies = new BlobBuilder();
         var stream = new MethodBodyStreamEncoder(bodies);
-        int Body(Action<InstructionEncoder> emit, int stack)
+        int Body(Action<InstructionEncoder> emit, int stack, int localCount = 0)
         {
             var il = new BlobBuilder();
             var encoder = new InstructionEncoder(il);
             emit(encoder);
-            return stream.AddMethodBody(encoder, maxStack: stack);
+            StandaloneSignatureHandle handle = default;
+            if (localCount > 0)
+            {
+                var signature = new BlobBuilder();
+                var slots = new BlobEncoder(signature).LocalVariableSignature(localCount);
+                for (int i = 0; i < localCount; i++) slots.AddVariable().Type().Int32();
+                handle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(signature));
+            }
+            return stream.AddMethodBody(encoder, maxStack: stack, localVariablesSignature: handle,
+                attributes: initLocals ? MethodBodyAttributes.InitLocals : MethodBodyAttributes.None);
         }
         BlobHandle Signature(bool returnsInt)
         {
@@ -65,7 +75,7 @@ internal static class EntryImages
             }
             il.LoadConstantI4(value);
             il.OpCode(ILOpCode.Ret);
-        }, maxStack);
+        }, maxStack, locals);
         if (moduleInitializer) AddCctor(moduleInit);
         var entry = metadata.AddMethodDefinition(MethodAttributes.Static | MethodAttributes.Public,
             MethodImplAttributes.IL, metadata.GetOrAddString("Main"), Signature(true),

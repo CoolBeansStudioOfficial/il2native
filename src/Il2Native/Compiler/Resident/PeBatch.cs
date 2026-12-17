@@ -15,7 +15,7 @@ internal sealed class PeBatch
 
     private static readonly RowSlot Headers = new(0, 8, "headers");
     private static readonly RowSlot Methods = new(1, 8, "methods");
-    private static readonly RowSlot Signatures = new(2, 4, "signatures");
+    private static readonly RowSlot Signatures = new(2, 8, "signatures");
     private static readonly RowSlot Layouts = new(3, 8, "layouts");
     private static readonly RowSlot Bodies = new(4, 8, "bodies");
     private static readonly RowSlot Ssa = new(5, 8, "ssa");
@@ -98,7 +98,7 @@ internal sealed class PeBatch
                 frame.Write(slot == 1 ? ModuleBodies : OwnerBodies));
             frame.EndMap();
         }
-        EntryClosure.Define(frame.Words, frame.Read(Signatures), frame.Read(Bodies), frame.Read(Ssa),
+        EntryClosure.Define(frame.Words, frame.Read(Signatures)[..4], frame.Read(Bodies), frame.Read(Ssa),
             frame.Read(Dependencies), frame.Read(ModuleBodies), frame.Read(OwnerBodies), frame.Write(Closure));
         frame.EndMap();
         frame.Write(Marks)[0] = frame.Read(Closure)[0];

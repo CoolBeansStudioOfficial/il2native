@@ -1,0 +1,95 @@
+using System.Runtime.CompilerServices;
+
+namespace Il2Native.Compiler.Resident;
+
+// Formats currently admitted by the integer importer: static default-convention
+// methods returning i32, and initialized i32 locals. Other valid signatures
+// remain unsupported rather than being interpreted as integer storage.
+internal static class IntegerSignatures
+{
+    internal const uint Malformed = 8, Unsupported = 9;
+    [InlineArray(1)]
+    private struct Check<T> { private T first; }
+
+    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source, T start)
+        : IRowStep<T> where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        public void Apply(T i, scoped Span<T> state) =>
+            state[0] = op.IfEqual(image.Read8(op.Add(start, i)), op.Literal(8), state[0], op.Literal(Unsupported));
+    }
+
+    internal static (T Status, T Count) Locals<T, TOps, TSource>(TOps op, TSource image,
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T token, T init)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T zero = op.Literal(0), one = op.Literal(1);
+        T rid = op.And(token, op.Literal(0xffffff));
+        T width = signature[6];
+        T at = op.Add(signature[4], op.Multiply(op.Subtract(rid, one), width));
+        var read = new ImageReader<T, TOps, TSource>(op, image);
+        T index = op.IfEqual(width, op.Literal(2), read.U16(at), read.U32(at));
+        T enabled = op.IfEqual(op.And(token, op.Literal(0xff000000)), op.Literal(0x11000000), one, zero);
+        enabled = op.IfLess(signature[5], rid, zero, enabled);
+        enabled = op.IfEqual(rid, zero, zero, enabled);
+        var list = List(op, image, metadata, op.IfEqual(enabled, one, index, zero), locals: true);
+        T status = op.IfEqual(init, one, list.Status, op.Literal(Unsupported));
+        status = op.IfEqual(enabled, one, status, op.Literal(Malformed));
+        status = op.IfEqual(token, zero, zero, status);
+        return (status, op.IfEqual(status, zero, list.Count, zero));
+    }
+
+    internal static (T Status, T Count) List<T, TOps, TSource>(TOps op, TSource image,
+        ReadOnlySpan<T> metadata, T index, bool locals)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T C(uint n) => op.Literal(n);
+        T zero = C(0), one = C(1);
+        T heap = metadata[4], size = metadata[5], start = op.Add(heap, index);
+        var read = new ImageReader<T, TOps, TSource>(op, image);
+        T first = read.Byte(start);
+        T length = Compressed(op, first, read.Byte(start, 1), read.Byte(start, 2),
+            read.Byte(start, 3), op.Subtract(size, index));
+        T prefix = op.IfLess(first, C(128), one, op.IfLess(first, C(192), C(2), C(4)));
+        T payload = op.Add(start, prefix);
+        T countAt = read.At(payload, 1);
+        T lead = read.Byte(countAt);
+        T count = Compressed(op, lead, read.Byte(countAt, 1), read.Byte(countAt, 2),
+            read.Byte(countAt, 3), C(uint.MaxValue));
+        T countWidth = op.IfLess(lead, C(128), one, op.IfLess(lead, C(192), C(2), C(4)));
+        T fixedBytes = op.Add(C(locals ? 1u : 2u), countWidth);
+        T invalid = C(Malformed), unsupported = C(Unsupported);
+        T status = op.IfEqual(read.Byte(payload), C(locals ? 7u : 0u), zero, unsupported);
+        status = op.IfEqual(length, op.Add(fixedBytes, count), status, unsupported);
+        status = op.IfLess(C(65535), count, unsupported, status);
+        if (!locals)
+            status = op.IfEqual(image.Read8(op.Add(countAt, countWidth)), C(8), status, unsupported);
+        status = op.IfEqual(lead, zero, status, op.IfEqual(count, zero, unsupported, status));
+        status = op.IfEqual(length, zero, invalid, status);
+        status = op.IfLess(index, size, status, invalid);
+        status = op.IfEqual(index, zero, invalid, status);
+        status = op.IfFits(heap, size, one, image.Length, status, invalid);
+        Check<T> check = default;
+        check[0] = status;
+        op.Fold(op.IfEqual(status, zero, count, zero), check,
+            new Element<T, TOps, TSource>(op, image, op.Add(payload, fixedBytes)));
+        return (check[0], op.IfEqual(check[0], zero, count, zero));
+    }
+
+    // ECMA-335 compressed unsigned integer. The caller distinguishes zero from an invalid prefix.
+    private static T Compressed<T, TOps>(TOps op, T a, T b, T c, T d, T available)
+        where TOps : IWordOps<T>
+    {
+        T zero = op.Literal(0), minTwo = op.Literal(0x80), minFour = op.Literal(0x4000);
+        T pair = op.Or(op.ShiftLeft(op.And(a, op.Literal(0x3f)), 8), b);
+        T quad = op.Or(op.Or(op.ShiftLeft(op.And(a, op.Literal(0x1f)), 24), op.ShiftLeft(b, 16)),
+            op.Or(op.ShiftLeft(c, 8), d));
+        T Fits(T length, uint prefix) =>
+            op.IfLess(available, op.Add(length, op.Literal(prefix)), zero, length);
+        T shortForm = Fits(a, 1);
+        T mediumForm = op.IfLess(pair, minTwo, zero, Fits(pair, 2));
+        T longForm = op.IfLess(quad, minFour, zero, Fits(quad, 4));
+        return op.IfLess(a, minTwo, shortForm,
+            op.IfLess(a, op.Literal(0xc0), mediumForm, op.IfLess(a, op.Literal(0xe0), longForm, zero)));
+    }
+}

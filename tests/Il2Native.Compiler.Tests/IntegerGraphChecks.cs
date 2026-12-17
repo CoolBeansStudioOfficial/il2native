@@ -4,10 +4,21 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 internal static class IntegerGraphChecks
 {
-    internal record Case(byte[] Il, uint Instructions, uint Reached, uint Edges, int Result, uint? Last = null);
+    internal record Case(byte[] Il, uint Instructions, uint Reached, uint Edges, int Result, uint? Last = null,
+        int Locals = 0);
 
     internal static IEnumerable<Case> Valid()
     {
+        yield return new([0x06, 0x2a], 2, 2, 1, 0, Locals: 1);
+        yield return new([0x1b, 0x0d, 0x09, 0x2a], 4, 4, 3, 5, Locals: 4);
+        yield return new([0x1a, 0x13, 255, 0x11, 255, 0x2a], 4, 4, 3, 4, Locals: 256);
+        yield return new([0x18, 0xfe, 14, 0, 1, 0xfe, 12, 0, 1, 0x2a], 4, 4, 3, 2, Locals: 257);
+        // Two assignments join before ldloc.0.
+        yield return new([0x16, 0x2d, 4, 0x19, 0x0a, 0x2b, 2, 0x1d, 0x0a, 0x06, 0x2a],
+            9, 9, 9, 3, Locals: 1);
+        // A local survives a backward branch with an empty evaluation stack.
+        yield return new([0x1b, 0x0a, 0x06, 0x17, 0x59, 0x0a, 0x06, 0x2d, 0xf9, 0x06, 0x2a],
+            10, 10, 10, 0, Locals: 1);
         // Both paths enter the same ret with one i32 argument.
         yield return new([0x17, 0x2d, 3, 0x18, 0x2b, 1, 0x19, 0x2a], 6, 6, 6, 3);
         yield return new([0x16, 0x2d, 3, 0x18, 0x2b, 1, 0x19, 0x2a], 6, 6, 6, 2);
@@ -52,6 +63,9 @@ internal static class IntegerGraphChecks
 
     internal static IEnumerable<(byte[] Il, uint Status)> InvalidCases()
     {
+        yield return ([0x06, 0x2a], Invalid);
+        yield return ([0x02, 0x2a], Invalid);
+        yield return ([0xfe, 12, 0], Invalid);
         yield return ([0x20, 1, 2], Invalid); // truncated literal
         yield return ([0x17, 0x2d], Invalid);
         yield return ([0x38, 1, 0], Invalid);
@@ -100,6 +114,7 @@ internal static class IntegerGraphChecks
     private static int Evaluate(uint[] graph, int start, int length)
     {
         int pc = 0;
+        int[] locals = new int[graph[start + Frame] & 0xffff];
         var args = Array.Empty<int>();
         for (int step = 0; step < 1000; step++)
         {
@@ -111,9 +126,11 @@ internal static class IntegerGraphChecks
             int a = Operand(Left), b = Operand(Right);
             uint kind = Field(Kind);
             if (kind == Return) return a;
+            if (kind == StoreLocal) locals[Field(Literal)] = a;
             int value = unchecked(kind switch
             {
                 Constant => (int)Field(Literal), Dup => a, Add => a + b, Subtract => a - b,
+                LoadLocal => locals[Field(Literal)], StoreLocal => 0,
                 Multiply => a * b, And => a & b, Or => a | b, Xor => a ^ b,
                 Negate => -a, Not => ~a, Nop or Pop or Jump or IfTrue or IfFalse or Switch => 0,
                 >= BranchEqual and <= BranchLtUn => 0,
