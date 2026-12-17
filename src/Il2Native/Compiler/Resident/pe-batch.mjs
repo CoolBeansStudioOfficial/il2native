@@ -1,7 +1,6 @@
 import { preparePeHeaders } from './pe-webgpu.mjs';
 import { prepareMetadata } from './metadata-webgpu.mjs';
 import { prepareEntryBody } from './body-webgpu.mjs';
-import { prepareDependencies } from './dependencies-webgpu.mjs';
 import { prepareRowMap } from './row-map.mjs';
 import { prepareCompaction } from './webgpu.mjs';
 
@@ -14,7 +13,7 @@ export function preparePeBatch(device, plan) {
     const metadata = prepareMetadata(device, count);
     const entry = prepareEntryBody(device, count);
     const typed = prepareRowMap(device, count, plan.ssaMap);
-    const scan = prepareDependencies(device, count);
+    const scan = prepareRowMap(device, count, plan.dependencyMap);
     const moduleInit = prepareRowMap(device, count, plan.moduleMap);
     const ownerInit = prepareRowMap(device, count, plan.ownerMap);
     const verify = prepareRowMap(device, count, plan.closureMap);

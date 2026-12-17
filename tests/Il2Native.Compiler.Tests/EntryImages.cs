@@ -9,9 +9,10 @@ internal static class EntryImages
 {
     internal static byte[] Build(int value, bool wideHeaps, int maxStack = 1,
         bool wideStrings = false, bool wideBlobs = false,
-        bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false)
+        bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
+        int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false)
     {
-        separateOwner |= ownerInitializer;
+        separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer;
         var metadata = new MetadataBuilder();
         if (wideHeaps || wideStrings) metadata.GetOrAddString(new string('x', 65536));
         if (wideHeaps || wideBlobs) metadata.GetOrAddBlob(new byte[65536]);
@@ -21,7 +22,6 @@ internal static class EntryImages
             default, default, 0, AssemblyHashAlgorithm.None);
         int moduleFirstMethod = 1;
         int mainRow = moduleFirstMethod + (moduleInitializer ? 1 : 0);
-        int ownerFirstMethod = mainRow;
         metadata.AddTypeDefinition(0, default, metadata.GetOrAddString("<Module>"), default,
             MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(moduleFirstMethod));
         if (separateOwner)
@@ -30,8 +30,13 @@ internal static class EntryImages
                 new Version(11, 0, 0, 0), default, default, 0, default);
             var objectType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"),
                 metadata.GetOrAddString("Object"));
-            metadata.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed, default, metadata.GetOrAddString("Owner"), objectType,
-                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(ownerFirstMethod));
+            void AddType(string name, int firstMethod) => metadata.AddTypeDefinition(
+                TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed,
+                default, metadata.GetOrAddString(name), objectType,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(firstMethod));
+            for (int i = 0; i < emptyTypes; i++) AddType($"Empty{i}", mainRow);
+            AddType("Owner", mainRow);
+            if (neighborInitializer) AddType("Neighbor", mainRow + 1 + helpers + (ownerInitializer ? 1 : 0));
         }
         var bodies = new BlobBuilder();
         var stream = new MethodBodyStreamEncoder(bodies);
@@ -60,7 +65,11 @@ internal static class EntryImages
         var entry = metadata.AddMethodDefinition(MethodAttributes.Static | MethodAttributes.Public,
             MethodImplAttributes.IL, metadata.GetOrAddString("Main"), Signature(true),
             mainBody, MetadataTokens.ParameterHandle(1));
+        for (int i = 0; i < helpers; i++)
+            metadata.AddMethodDefinition(MethodAttributes.Private | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString($".cctor{i}"), Signature(false), ReturnVoid(), MetadataTokens.ParameterHandle(1));
         if (ownerInitializer) AddCctor(ReturnVoid());
+        if (neighborInitializer) AddCctor(ReturnVoid());
         var builder = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage),
             new MetadataRootBuilder(metadata), bodies, entryPoint: entry,
             deterministicIdProvider: _ => new BlobContentId(Guid.Empty, 1));

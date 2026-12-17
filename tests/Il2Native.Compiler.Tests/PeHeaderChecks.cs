@@ -33,6 +33,25 @@ internal static class PeHeaderChecks
         }
         vectors.Add(Valid(EntryImages.Build(42, false, ownerInitializer: true)));
         vectors.Add(Valid(EntryImages.Build(42, false, moduleInitializer: true, ownerInitializer: true)));
+        foreach (bool withOwner in new[] { false, true })
+        {
+            var many = Valid(EntryImages.Build(42, withOwner, ownerInitializer: withOwner,
+                emptyTypes: 257, helpers: 129, neighborInitializer: true));
+            if (many.Dependencies[3] != 0x02000103 || many.Dependencies[2] != (withOwner ? 0x06000083u : 0u))
+                throw new Exception("Unexpected owner or initializer in multi-type fixture");
+            vectors.Add(many);
+        }
+        // Move Neighbor's initializer into Owner's range by making Neighbor empty.
+        var duplicate = Valid(EntryImages.Build(42, false, ownerInitializer: true, neighborInitializer: true));
+        using (var pe = new PEReader(new MemoryStream(duplicate.Image)))
+        {
+            var reader = pe.GetMetadataReader();
+            int last = pe.PEHeaders.MetadataStartOffset + reader.GetTableMetadataOffset(TableIndex.TypeDef)
+                + 3 * reader.GetTableRowSize(TableIndex.TypeDef) - 2;
+            BinaryPrimitives.WriteUInt16LittleEndian(duplicate.Image.AsSpan(last), 4);
+        }
+        vectors.Add(duplicate with { Dependencies = [10, 0, 0, 0], OwnerBodies = new uint[8],
+            Closure = [10, 0, 0, 0, 0, 0, 0, 0] });
         foreach (bool module in new[] { true, false })
         {
             byte[] image = EntryImages.Build(42, false, moduleInitializer: module, ownerInitializer: !module);
@@ -257,7 +276,7 @@ internal static class PeHeaderChecks
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
             var plan = new { stages = batch.Stages, PeBatch.ClosureMap, PeBatch.ModuleMap, PeBatch.OwnerMap,
-                PeBatch.SsaMap, PeBatch.StatusMap, d.Count, d.WordCount, d.Result, d.Steps };
+                PeBatch.SsaMap, PeBatch.DependencyMap, PeBatch.StatusMap, d.Count, d.WordCount, d.Result, d.Steps };
             var vector = new { plan, maps, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };

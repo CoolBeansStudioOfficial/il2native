@@ -4,6 +4,12 @@ using System.Globalization;
 
 namespace Il2Native.Compiler.Resident;
 
+// One iteration sees the previous state and updates its own lane only.
+internal interface IRowStep<T>
+{
+    void Apply(T index, scoped Span<T> state);
+}
+
 // Total operations on unsigned 32-bit lanes. Both arms of a selection must be safe
 // to evaluate, including on inactive rows.
 internal interface IWordOps<T>
@@ -12,6 +18,9 @@ internal interface IWordOps<T>
     T And(T a, T b);
     T Or(T a, T b);
     T Add(T a, T b);
+    T Multiply(T a, T b);
+    T IfFits(T start, T count, T stride, T limit, T yes, T no);
+    void Fold<TStep>(T count, scoped Span<T> state, TStep step) where TStep : IRowStep<T>, allows ref struct;
     T ShiftLeft(T value, int bits);
     T Subtract(T a, T b);
     T IfEqual(T a, T b, T yes, T no);
@@ -24,6 +33,14 @@ internal readonly struct ScalarWords : IWordOps<uint>
     public uint And(uint a, uint b) => a & b;
     public uint Or(uint a, uint b) => a | b;
     public uint Add(uint a, uint b) => unchecked(a + b);
+    public uint Multiply(uint a, uint b) => unchecked(a * b);
+    public uint IfFits(uint start, uint count, uint stride, uint limit, uint yes, uint no) =>
+        start + (ulong)count * stride <= limit ? yes : no;
+    public void Fold<TStep>(uint count, scoped Span<uint> state, TStep step)
+        where TStep : IRowStep<uint>, allows ref struct
+    {
+        for (uint i = 0; i < count; i++) step.Apply(i, state);
+    }
     public uint ShiftLeft(uint value, int bits) => value << (bits & 31);
     public uint Subtract(uint a, uint b) => unchecked(a - b);
     public uint IfEqual(uint a, uint b, uint yes, uint no) => a == b ? yes : no;
@@ -36,6 +53,7 @@ internal interface IByteSlice<T>
 {
     T Length { get; }
     T Read8(T offset);
+    T IndexOfZero(T start, T length);
     T Gather32(T start, T index, T stride);
 }
 
@@ -44,6 +62,9 @@ internal readonly ref struct ScalarSlice(ReadOnlySpan<byte> source) : IByteSlice
     private readonly ReadOnlySpan<byte> bytes = source;
     public uint Length => (uint)bytes.Length;
     public uint Read8(uint offset) => offset < Length ? bytes[(int)offset] : 0u;
+    public uint IndexOfZero(uint start, uint length) =>
+        (ulong)start + length <= Length
+            ? unchecked((uint)bytes.Slice((int)start, (int)length).IndexOf((byte)0)) : uint.MaxValue;
 
     public uint Gather32(uint start, uint index, uint stride)
     {
@@ -85,6 +106,27 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
     public string And(string a, string b) => Bind($"{a} & {b}");
     public string Or(string a, string b) => Bind($"{a} | {b}");
     public string Add(string a, string b) => Bind($"{a} + {b}");
+    public string Multiply(string a, string b) => Bind($"{a} * {b}");
+    public string IfFits(string start, string count, string stride, string limit, string yes, string no) =>
+        Bind($"select({no}, {yes}, {start} <= {limit} && ({stride} == 0u || {count} <= ({limit} - {start}) / max({stride}, 1u)))");
+
+    public void Fold<TStep>(string count, scoped Span<string> state, TStep step)
+        where TStep : IRowStep<string>, allows ref struct
+    {
+        string id = $"loop{next++}";
+        for (int i = 0; i < state.Length; i++)
+            body.Append($"    var {id}s{i} = {state[i]};\n");
+        body.Append($"    for (var {id} = 0u; {id} < {count}; {id}++) {{\n");
+        // Snapshot every input before committing results, including permutations.
+        for (int i = 0; i < state.Length; i++) state[i] = Bind($"{id}s{i}");
+        step.Apply(id, state);
+        for (int i = 0; i < state.Length; i++)
+        {
+            body.Append($"    {id}s{i} = {state[i]};\n");
+            state[i] = $"{id}s{i}";
+        }
+        body.Append("    }\n");
+    }
     public string ShiftLeft(string value, int bits) => Bind($"{value} << {bits & 31}u");
     public string Subtract(string a, string b) => Bind($"{a} - {b}");
     public string IfEqual(string a, string b, string yes, string no) =>
@@ -107,6 +149,12 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
         return Bind($"read8(lane, {offset})");
     }
 
+    public string IndexOfZero(string start, string length)
+    {
+        usesArena = true;
+        return Bind($"index_of_zero(lane, {start}, {length})");
+    }
+
     public string Gather32(string start, string index, string stride)
     {
         usesArena = true;
@@ -118,6 +166,15 @@ internal sealed class WgslWords : IWordOps<string>, IByteSlice<string>
             if (offset >= arena[lane * 2u + 1u]) { return 0u; }
             let address = arena[lane * 2u] + offset;
             return (arena[address >> 2u] >> ((address & 3u) * 8u)) & 255u;
+        }
+
+        fn index_of_zero(lane: u32, start: u32, length: u32) -> u32 {
+            let size = arena[lane * 2u + 1u];
+            if (start > size || length > size - start) { return 0xffffffffu; }
+            for (var i = 0u; i < length; i++) {
+                if (read8(lane, start + i) == 0u) { return i; }
+            }
+            return 0xffffffffu;
         }
 
         fn gather32(lane: u32, start: u32, index: u32, stride: u32) -> u32 {
