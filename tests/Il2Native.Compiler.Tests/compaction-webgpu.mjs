@@ -12,7 +12,7 @@ const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/web
 const peSources = new Map();
 if (process.argv[3]) {
     peSources.set('pe.json', await readFile(process.argv[3]));
-    for (const file of ['pe-webgpu.mjs','pe-batch.mjs','metadata-webgpu.mjs','body-webgpu.mjs'])
+    for (const file of ['pe-webgpu.mjs','pe-batch.mjs','metadata-webgpu.mjs','body-webgpu.mjs','ssa-webgpu.mjs'])
         peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
 }
 const page = `<!doctype html><script type="module">
@@ -74,9 +74,10 @@ try {
     }
     let peRows = 0;
     let constants = 0;
+    let typed = 0;
     if (${peSources.size > 0}) {
         const {preparePeBatch} = await import('./pe-batch.mjs');
-        const {plan, arena, expected, metadata, bodies, diagnostics} = await (await fetch('./pe.json')).json();
+        const {plan, arena, expected, metadata, bodies, ssa, diagnostics} = await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
         const batch = preparePeBatch(device, plan);
@@ -84,7 +85,9 @@ try {
         const input = storage(images.length);
         const rows = storage(batch.rowBytes);
         const methods = storage(batch.rowBytes);
+        const signatures = storage(plan.count * 16);
         const bodyRows = storage(batch.rowBytes);
+        const typedRows = storage(batch.rowBytes);
         const scratch = storage(batch.scratchBytes);
         const params = storage(batch.parameters.byteLength);
         const upload = device.createBuffer({size:input.size + params.size, usage:U.COPY_SRC, mappedAtCreation:true});
@@ -92,13 +95,13 @@ try {
         bytes.set(images);
         bytes.set(new Uint8Array(batch.parameters.buffer), images.length);
         upload.unmap();
-        const outputs = [rows, methods, bodyRows];
+        const outputs = [rows, methods, bodyRows, typedRows];
         const result = device.createBuffer({size:outputs.length * batch.rowBytes + diagnostics.length * 4,
             usage:U.MAP_READ | U.COPY_DST});
         const commands = device.createCommandEncoder();
         commands.copyBufferToBuffer(upload, 0, input, 0, input.size);
         commands.copyBufferToBuffer(upload, input.size, params, 0, params.size);
-        batch.record(commands, input, rows, methods, bodyRows, scratch, params);
+        batch.record(commands, input, rows, methods, signatures, bodyRows, typedRows, scratch, params);
         outputs.forEach((buffer, i) => commands.copyBufferToBuffer(buffer, 0, result, i * batch.rowBytes, batch.rowBytes));
         commands.copyBufferToBuffer(scratch, plan.result * 4, result, outputs.length * batch.rowBytes, diagnostics.length * 4);
         device.queue.submit([commands.finish()]);
@@ -108,19 +111,20 @@ try {
             throw Error('Device lost: ' + info.reason + ' ' + info.message);
         })]);
         const actual = new Uint32Array(result.getMappedRange());
-        if ([expected,metadata,bodies].some(values => values.length !== plan.count * 8) ||
+        if ([expected,metadata,bodies,ssa].some(values => values.length !== plan.count * 8) ||
             diagnostics.length !== plan.count + 1) throw Error('Invalid import oracle length');
-        expected.concat(metadata, bodies, diagnostics).forEach((value,i) => {
+        expected.concat(metadata, bodies, ssa, diagnostics).forEach((value,i) => {
             if (actual[i] !== value) throw Error('PE word ' + i + ' expected ' + value + ' got ' + actual[i]);
         });
         peRows = plan.count;
         for (let i = 0; i < peRows; i++) constants += actual[peRows * 16 + i * 8 + 6];
-        if (!constants) throw Error('No integer return bodies verified');
-        for (const buffer of [upload,input,params,...outputs,scratch,result]) buffer.destroy();
+        for (let i = 0; i < peRows; i++) typed += actual[peRows * 24 + i * 8 + 1];
+        if (!typed || typed >= constants) throw Error('Expected both accepted and rejected constant candidates');
+        for (const buffer of [upload,input,params,signatures,...outputs,scratch,result]) buffer.destroy();
     }
     await device.queue.onSubmittedWorkDone();
     if (errors.length || !cases.length) throw Error(errors.join(' ') || 'No cases');
-    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,constants,
+    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,constants,typed,
         vendor:adapter.info.vendor, architecture:adapter.info.architecture})});
 } catch (e) {
     await fetch('./fail', {method:'POST', body:String(e) + ' ' + e.stack});

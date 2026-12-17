@@ -18,7 +18,8 @@ internal static class EntryExecutionChecks
                     throw new Exception("Generated entry failed .NET execution");
                 var batch = PeBatch.Pack([image]);
                 var result = batch.ExecuteScalar();
-                if (result.Diagnostics[0] != 0 || result.Bodies[6] != 1 || result.Bodies[7] != unchecked((uint)expected))
+                if (result.Diagnostics[0] != 0 || result.Ssa[1] != 1 || result.Ssa[2] != 1 ||
+                    result.Ssa[5] != 2 || result.Ssa[6] != 0 || result.Ssa[3] != unchecked((uint)expected))
                     throw new Exception($"Decoded return value differs from .NET for {value}");
                 // An otherwise identical body ending in a different instruction cannot
                 // use the single-constant transfer, even when its first bytes match.

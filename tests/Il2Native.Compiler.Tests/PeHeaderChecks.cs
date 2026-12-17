@@ -20,6 +20,8 @@ internal static class PeHeaderChecks
         var vectors = valid.Select(Valid).ToList();
         vectors.Add(Valid(EntryImages.Build(42, false)));
         vectors.Add(Valid(EntryImages.Build(42, true)));
+        vectors.Add(Valid(EntryImages.Build(-129, false, wideStrings: true)));
+        vectors.Add(Valid(EntryImages.Build(128, false, wideBlobs: true)));
         foreach (int value in new[] { -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, -128, 127, -129, 128, int.MinValue, int.MaxValue })
         {
             vectors.Add(Valid(EntryImages.Build(value, false)));
@@ -137,6 +139,12 @@ internal static class PeHeaderChecks
             if (optionalSize < 96) throw new Exception("Unexpected short optional header in fixture");
         }
 
+        var signatureErrors = new Dictionary<int, uint>();
+        foreach (var (image, status) in EntrySignatureCases.Create())
+        {
+            signatureErrors.Add(vectors.Count, status);
+            vectors.Add(Valid(image));
+        }
         var expected = vectors.SelectMany(vector => vector.Expected).ToArray();
         var batch = PeBatch.Pack(vectors.Select(vector => vector.Image).ToArray());
         if (batch.Count != vectors.Count || batch.Bytes.Length == 0)
@@ -165,7 +173,21 @@ internal static class PeHeaderChecks
             throw new Exception($"Body row {mismatch / 8}, word {mismatch % 8}: expected {expectedBodies[mismatch]}, got {actualBodies[mismatch]}");
         }
 
-        var failed = Enumerable.Range(0, batch.Count).Where(i => expectedBodies[i * 8] != 0).Select(i => (uint)i).ToArray();
+        var ssa = new uint[expectedBodies.Length];
+        for (int i = 0; i < batch.Count; i++)
+        {
+            var body = vectors[i].Bodies;
+            int start = i * 8;
+            ssa[start] = signatureErrors.GetValueOrDefault(i, body[0]);
+            if (ssa[start] == 0 && body[6] != 0)
+            {
+                uint[] pair = [0, 1, 1, body[7], 0, 2, 0, body[3] - 1];
+                pair.CopyTo(ssa, start);
+            }
+            if (!result.Ssa.AsSpan(start, 8).SequenceEqual(ssa.AsSpan(start, 8)))
+                throw new Exception($"SSA row {i}: expected {string.Join(',', ssa[start..(start+8)])}, got {string.Join(',', result.Ssa[start..(start+8)])}");
+        }
+        var failed = Enumerable.Range(0, batch.Count).Where(i => ssa[i * 8] != 0).Select(i => (uint)i).ToArray();
         uint[] diagnostics = new uint[batch.Count + 1];
         diagnostics[0] = (uint)failed.Length;
         failed.CopyTo(diagnostics, 1);
@@ -178,7 +200,8 @@ internal static class PeHeaderChecks
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var d = batch.Diagnostics;
             var plan = new { stages = batch.Stages, d.Count, d.WordCount, d.Result, d.Steps };
-            var vector = new { plan, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata, bodies = expectedBodies, diagnostics };
+            var vector = new { plan, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
+                bodies = expectedBodies, ssa, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));
         }
     }

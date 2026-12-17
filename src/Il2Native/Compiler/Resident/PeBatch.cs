@@ -3,8 +3,8 @@ using System.Collections.Immutable;
 
 namespace Il2Native.Compiler.Resident;
 
-internal enum ImportStage { Headers, Metadata, EntryBodies, Diagnostics }
-internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Diagnostics);
+internal enum ImportStage { Headers, Metadata, EntryBodies, EntrySsa, Diagnostics }
+internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa, uint[] Diagnostics);
 
 // One immutable upload. The directory contains only byte offsets and lengths.
 // The executor discovers every PE-specific fact from the bytes on its own.
@@ -15,7 +15,7 @@ internal sealed class PeBatch
     internal ReadOnlyMemory<byte> Bytes { get; }
     internal Compaction Diagnostics { get; }
     internal ImmutableArray<ImportStage> Stages { get; } =
-        [ImportStage.Headers, ImportStage.Metadata, ImportStage.EntryBodies, ImportStage.Diagnostics];
+        [ImportStage.Headers, ImportStage.Metadata, ImportStage.EntryBodies, ImportStage.EntrySsa, ImportStage.Diagnostics];
 
     private PeBatch(int count, byte[] bytes)
     {
@@ -53,19 +53,21 @@ internal sealed class PeBatch
 
     internal ImportResult ExecuteScalar()
     {
-        uint[] headers = [], metadata = [], bodies = [], diagnostics = [];
+        uint[] headers = [], metadata = [], bodies = [], ssa = [], diagnostics = [];
+        var signatures = new uint[checked(Count * 4)];
         foreach (var stage in Stages)
         {
             switch (stage)
             {
                 case ImportStage.Headers: headers = DecodeHeaders(); break;
-                case ImportStage.Metadata: metadata = DecodeMetadata(headers); break;
+                case ImportStage.Metadata: metadata = DecodeMetadata(headers, signatures); break;
                 case ImportStage.EntryBodies: bodies = DecodeBodies(headers, metadata); break;
-                case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(bodies); break;
+                case ImportStage.EntrySsa: ssa = DecodeSsa(metadata, signatures, bodies); break;
+                case ImportStage.Diagnostics: diagnostics = CompactDiagnostics(ssa); break;
                 default: throw new InvalidOperationException("Unknown import stage");
             }
         }
-        return new(headers, metadata, bodies, diagnostics);
+        return new(headers, metadata, bodies, ssa, diagnostics);
     }
 
     private uint[] DecodeHeaders()
@@ -76,13 +78,13 @@ internal sealed class PeBatch
         return rows;
     }
 
-    private uint[] DecodeMetadata(ReadOnlySpan<uint> headers)
+    private uint[] DecodeMetadata(ReadOnlySpan<uint> headers, Span<uint> signatures)
     {
         if (headers.Length != checked(Count * RowWords)) throw new ArgumentException("Invalid PE rows");
         var rows = new uint[headers.Length];
         for (int lane = 0; lane < Count; lane++)
             MetadataRows.Decode(Image(lane), headers.Slice(lane * RowWords, RowWords),
-                rows.AsSpan(lane * RowWords, RowWords));
+                rows.AsSpan(lane * RowWords, RowWords), signatures.Slice(lane * 4, 4));
         return rows;
     }
 
@@ -96,6 +98,18 @@ internal sealed class PeBatch
                 bodies.AsSpan(start, RowWords));
         }
         return bodies;
+    }
+
+    private uint[] DecodeSsa(ReadOnlySpan<uint> metadata, ReadOnlySpan<uint> signatures, ReadOnlySpan<uint> bodies)
+    {
+        var rows = new uint[checked(Count * RowWords)];
+        for (int lane = 0; lane < Count; lane++)
+        {
+            int start = lane * RowWords;
+            EntrySsa.Decode(Image(lane), metadata.Slice(start, RowWords), signatures.Slice(lane * 4, 4),
+                bodies.Slice(start, RowWords), rows.AsSpan(start, RowWords));
+        }
+        return rows;
     }
 
     private uint[] CompactDiagnostics(ReadOnlySpan<uint> rows)

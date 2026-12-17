@@ -7,11 +7,14 @@ internal static class MetadataRows
 {
     private const uint BsJb = 0x424a5342;
 
-    internal static void Decode(ReadOnlySpan<byte> image, ReadOnlySpan<uint> header, Span<uint> row)
+    internal static void Decode(ReadOnlySpan<byte> image, ReadOnlySpan<uint> header, Span<uint> row,
+        Span<uint> signature)
     {
         if (header.Length != 8) throw new ArgumentException("A PE header row contains eight words", nameof(header));
         if (row.Length != 8) throw new ArgumentException("A metadata row contains eight words", nameof(row));
+        if (signature.Length != 4) throw new ArgumentException("Expected four signature words", nameof(signature));
         row.Clear();
+        signature.Clear();
         if (header[0] != 0) { row[0] = header[0]; return; }
 
         ulong root = header[4], rootSize = header[5];
@@ -114,6 +117,11 @@ internal static class MetadataRows
             { Fail(row, 5); return; }
             entryRva = Read32(image, (int)entryOffset);
             if (entryRva == 0) { Fail(row, 6); return; }
+            int signatureIndex = (int)entryOffset + 8 + strings;
+            signature[0] = blobs == 2 ? Read16(image, signatureIndex) : Read32(image, signatureIndex);
+            signature[1] = Read16(image, (int)entryOffset + 6);
+            signature[2] = Read16(image, (int)entryOffset + 4);
+            signature[3] = token;
         }
 
         row[1] = counts[6] == 0 ? 0 : checked((uint)methodOffset);

@@ -8,6 +8,7 @@ const COUNT: u32 = ${count}u;
 @group(0) @binding(0) var<storage, read> arena: array<u32>;
 @group(0) @binding(1) var<storage, read> headers: array<u32>;
 @group(0) @binding(2) var<storage, read_write> rows: array<u32>;
+@group(0) @binding(3) var<storage, read_write> signatures: array<vec4<u32>>;
 ${peReads}
 
 fn fail(base: u32, status: u32) {
@@ -31,6 +32,7 @@ fn table_count(base: u32, start: u32, low: u32, high: u32, id: u32) -> u32 {
 fn Main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lane = gid.x;
     if (lane >= COUNT) { return; }
+    signatures[lane] = vec4<u32>(0u);
     let row = lane * 8u;
     let header = lane * 8u;
     let status = headers[header];
@@ -152,6 +154,11 @@ fn Main(@builtin(global_invocation_id) gid: vec3<u32>) {
         entryFileOffset = rvaOffset;
         entryRva = u32le(imageBase, rvaOffset);
         if (entryRva == 0u) { fail(row, 6u); return; }
+        let sig = rvaOffset + 8u + stringWidth;
+        var blobIndex = u16(imageBase, sig);
+        if (blobWidth == 4u) { blobIndex = u32le(imageBase, sig); }
+        signatures[lane] = vec4<u32>(blobIndex, u16(imageBase, rvaOffset + 6u),
+            u16(imageBase, rvaOffset + 4u), token);
     }
     rows[row] = 0u;
     rows[row + 1u] = select(0u, methodOffsetInTables, methodCount != 0u);
@@ -180,12 +187,12 @@ export function prepareMetadata(device, count) {
     });
     const layout = pipeline.getBindGroupLayout(0);
     return {
-        record(encoder, images, headers, rows) {
-            if (!encoder || !images || !headers || !rows)
-                throw new TypeError('encoder, images, headers and rows are required');
+        record(encoder, images, headers, rows, signatures) {
+            if (!encoder || !images || !headers || !rows || !signatures)
+                throw new TypeError('Missing metadata dispatch resource');
             if (images.size > device.limits.maxStorageBufferBindingSize ||
                 headers.size < rowBytes || headers.size > device.limits.maxStorageBufferBindingSize ||
-                rows.size < rowBytes || rows.size > device.limits.maxStorageBufferBindingSize)
+                signatures.size < count * 16 || rows.size < rowBytes || rows.size > device.limits.maxStorageBufferBindingSize)
                 throw new RangeError('metadata storage binding size is invalid');
             const group = device.createBindGroup({
                 layout,
@@ -193,6 +200,7 @@ export function prepareMetadata(device, count) {
                     { binding: 0, resource: { buffer: images, offset: 0, size: images.size } },
                     { binding: 1, resource: { buffer: headers, offset: 0, size: rowBytes } },
                     { binding: 2, resource: { buffer: rows, offset: 0, size: rowBytes } },
+                    { binding: 3, resource: { buffer: signatures, size: count * 16 } },
                 ],
             });
             const pass = encoder.beginComputePass();

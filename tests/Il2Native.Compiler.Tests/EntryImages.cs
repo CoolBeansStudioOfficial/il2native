@@ -7,14 +7,12 @@ using System.Reflection.PortableExecutable;
 // decoding to account for layout changes before and within MethodDef.
 internal static class EntryImages
 {
-    internal static byte[] Build(int value, bool wideHeaps, int maxStack = 1)
+    internal static byte[] Build(int value, bool wideHeaps, int maxStack = 1,
+        bool wideStrings = false, bool wideBlobs = false)
     {
         var metadata = new MetadataBuilder();
-        if (wideHeaps)
-        {
-            metadata.GetOrAddString(new string('x', 65536));
-            metadata.GetOrAddBlob(new byte[65536]);
-        }
+        if (wideHeaps || wideStrings) metadata.GetOrAddString(new string('x', 65536));
+        if (wideHeaps || wideBlobs) metadata.GetOrAddBlob(new byte[65536]);
         metadata.AddModule(0, metadata.GetOrAddString("Entry.exe"),
             metadata.GetOrAddGuid(new Guid("b288d46d-477a-41b4-a25b-284ed269e760")), default, default);
         metadata.AddAssembly(metadata.GetOrAddString("Entry"), new Version(1, 0, 0, 0),
