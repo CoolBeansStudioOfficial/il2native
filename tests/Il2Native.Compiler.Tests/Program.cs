@@ -9,6 +9,12 @@ static byte[] Compile()
     return Compilation.CompileWasm(input);
 }
 
+if (args is ["--compaction-vectors", var outputPath])
+{
+    CompactionChecks.Run(outputPath);
+    return;
+}
+CompactionChecks.Run(null);
 FreezeChecks.Run();
 var bytes = Compile();
 using var contractInput = File.OpenRead(typeof(Fixture).Assembly.Location);
