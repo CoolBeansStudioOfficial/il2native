@@ -3,18 +3,7 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Bounds-checked PE/CLI header decoder for one raw assembly image.</summary>
 internal static class PeHeaders
 {
-    internal static RowShader Shader()
-    {
-        var words = new WgslWords();
-        var row = new string[8];
-        Define<string, WgslWords, WgslWords>(words, words, row);
-        return words.Finish(row);
-    }
-
-    internal static void Decode(ReadOnlySpan<byte> image, Span<uint> row) =>
-        Define<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image), row);
-
-    private static void Define<T, TOps, TSource>(TOps op, TSource image, Span<T> row)
+    internal static void Define<T, TOps, TSource>(TOps op, TSource image, Span<T> row)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         if (row.Length != 8) throw new ArgumentException("Invalid header row width");

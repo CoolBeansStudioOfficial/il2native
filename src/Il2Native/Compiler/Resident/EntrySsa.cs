@@ -3,19 +3,7 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Creates the minimal SSA row for the supported constant-return entry.</summary>
 internal static class EntrySsa
 {
-    internal static RowShader Shader()
-    {
-        var words = new WgslWords();
-        var result = new string[8];
-        Define<string, WgslWords, WgslWords>(words, words, words.Input(8), words.Input(4), words.Input(8), result);
-        return words.Finish(result);
-    }
-
-    internal static void Decode(ReadOnlySpan<byte> image, ReadOnlySpan<uint> metadata,
-        ReadOnlySpan<uint> signature, ReadOnlySpan<uint> body, Span<uint> row) =>
-        Define<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image), metadata, signature, body, row);
-
-    private static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
+    internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
         ReadOnlySpan<T> signature, ReadOnlySpan<T> body, Span<T> row)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {

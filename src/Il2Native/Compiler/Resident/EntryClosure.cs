@@ -3,21 +3,12 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Verifies the closed, local constant-return entry candidate.</summary>
 internal static class EntryClosure
 {
-    internal static RowShader Shader()
-    {
-        var words = new WgslWords();
-        var result = new string[8];
-        Define<string, WgslWords>(words, words.Input(4), words.Input(8), words.Input(8),
-            words.Input(4), words.Input(8), words.Input(8), result);
-        return words.Finish(result);
-    }
-
     internal static void Verify(ReadOnlySpan<uint> signature, ReadOnlySpan<uint> body,
         ReadOnlySpan<uint> ssa, ReadOnlySpan<uint> dependencies,
         ReadOnlySpan<uint> moduleBody, ReadOnlySpan<uint> ownerBody, Span<uint> output) =>
         Define<uint, ScalarWords>(default, signature, body, ssa, dependencies, moduleBody, ownerBody, output);
 
-    private static void Define<T, TOps>(TOps op, ReadOnlySpan<T> signature, ReadOnlySpan<T> body,
+    internal static void Define<T, TOps>(TOps op, ReadOnlySpan<T> signature, ReadOnlySpan<T> body,
         ReadOnlySpan<T> ssa, ReadOnlySpan<T> dependencies, ReadOnlySpan<T> moduleBody,
         ReadOnlySpan<T> ownerBody, Span<T> output) where TOps : IWordOps<T>
     {

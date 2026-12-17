@@ -5,20 +5,6 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Resolve the CLI tables, entry signature and declaring-type layout in one pass.</summary>
 internal static class MetadataRows
 {
-    internal static RowShader Shader()
-    {
-        var words = new WgslWords();
-        var row = new string[8];
-        var signature = new string[4];
-        var layout = new string[8];
-        Define<string, WgslWords, WgslWords>(words, words, words.Input(8), row, signature, layout);
-        return words.FinishRows(row, signature, layout);
-    }
-
-    internal static void Decode(ReadOnlySpan<byte> image, ReadOnlySpan<uint> header, Span<uint> row,
-        Span<uint> signature, Span<uint> layout) =>
-        Define<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image), header, row, signature, layout);
-
     private const int Cursor = 0, Valid = 1, Tables = 2, Blobs = 4, Strings = 6;
     [InlineArray(8)]
     private struct Streams<T> { private T first; }
@@ -89,7 +75,7 @@ internal static class MetadataRows
         }
     }
 
-    private static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> header,
+    internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> header,
         Span<T> row, Span<T> signature, Span<T> layout)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {

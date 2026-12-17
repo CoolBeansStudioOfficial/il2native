@@ -4,23 +4,7 @@ namespace Il2Native.Compiler.Resident;
 // serves as a nonzero method identity. Only the RVA is needed to decode IL.
 internal static class DependencyMethod
 {
-    internal static RowShader Shader(int slot)
-    {
-        var words = new WgslWords();
-        var result = new string[8];
-        Define<string, WgslWords, WgslWords>(words, words, words.Input(8), words.Input(4)[slot], result);
-        return words.Finish(result);
-    }
-
-    internal static void Decode(ReadOnlySpan<byte> image, ReadOnlySpan<uint> header,
-        ReadOnlySpan<uint> metadata, uint token, Span<uint> row)
-    {
-        Span<uint> method = stackalloc uint[8];
-        Define<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image), metadata, token, method);
-        EntryBody.Decode(image, header, method, row);
-    }
-
-    private static void Define<T, TOps, TSource>(TOps op, TSource source,
+    internal static void Define<T, TOps, TSource>(TOps op, TSource source,
         ReadOnlySpan<T> metadata, T token, Span<T> result)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {

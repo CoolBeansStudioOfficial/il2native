@@ -12,7 +12,7 @@ const source = await readFile(new URL('../../src/Il2Native/Compiler/Resident/web
 const peSources = new Map();
 if (process.argv[3]) {
     peSources.set('pe.json', await readFile(process.argv[3]));
-    for (const file of ['pe-batch.mjs','row-map.mjs'])
+    for (const file of ['row-program.mjs','row-map.mjs'])
         peSources.set(file, await readFile(new URL('../../src/Il2Native/Compiler/Resident/' + file, import.meta.url)));
 }
 const page = `<!doctype html><script type="module">
@@ -76,13 +76,16 @@ try {
     let peRows = 0;
     let constants = 0;
     let typed = 0;
+    let kernels = 0, dispatches = 0;
     if (${peSources.size > 0}) {
-        const {preparePeBatch} = await import('./pe-batch.mjs');
+        const {prepareRowProgram} = await import('./row-program.mjs');
         const {plan, maps, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
-        const batch = preparePeBatch(device, plan);
+        const batch = prepareRowProgram(device, plan);
+        kernels = plan.program.kernels.length;
+        dispatches = plan.program.dispatches.length;
         const storage = size => device.createBuffer({size, usage:U.STORAGE | U.COPY_SRC | U.COPY_DST});
         const {prepareRowMap} = await import('./row-map.mjs');
         const samples = Uint8Array.from(atob(maps.arena), c => c.charCodeAt(0));
@@ -108,38 +111,27 @@ try {
         data.destroy();
         args.destroy();
         const input = storage(images.length);
-        const rows = storage(batch.rowBytes);
-        const methods = storage(batch.rowBytes);
-        const signatures = storage(plan.count * 16);
-        const layouts = storage(batch.rowBytes);
-        const bodyRows = storage(batch.rowBytes);
-        const typedRows = storage(batch.rowBytes);
-        const dependencyRows = storage(plan.count * 16);
-        const initializer = storage(batch.rowBytes);
-        const moduleRows = storage(batch.rowBytes);
-        const ownerRows = storage(batch.rowBytes);
-        const closureRows = storage(batch.rowBytes);
-        const scratch = storage(batch.scratchBytes);
+        const buffers = batch.sizes.map(storage);
+        // A previous build may have left arbitrary words in reused storage.
+        for (const buffer of buffers)
+            device.queue.writeBuffer(buffer, 0, new Uint32Array(buffer.size / 4).fill(0xdeadbeef));
+        const scratch = buffers[plan.program.marks];
+        const slots = new Map(plan.program.slots.map(slot => [slot.name, slot.id]));
         const params = storage(batch.parameters.byteLength);
         const upload = device.createBuffer({size:input.size + params.size, usage:U.COPY_SRC, mappedAtCreation:true});
         const bytes = new Uint8Array(upload.getMappedRange());
         bytes.set(images);
         bytes.set(new Uint8Array(batch.parameters.buffer), images.length);
         upload.unmap();
-        const outputs = [
-            [rows, batch.rowBytes], [methods, batch.rowBytes], [bodyRows, batch.rowBytes],
-            [typedRows, batch.rowBytes], [dependencyRows, plan.count * 16], [closureRows, batch.rowBytes],
-            [moduleRows, batch.rowBytes], [ownerRows, batch.rowBytes],
-        ];
+        const outputs = ['headers','methods','bodies','ssa','dependencies','closure','moduleBodies','ownerBodies']
+            .map(name => [buffers[slots.get(name)], batch.sizes[slots.get(name)]]);
         const outputBytes = outputs.reduce((sum, [, size]) => sum + size, 0);
         const result = device.createBuffer({size:outputBytes + diagnostics.length * 4,
             usage:U.MAP_READ | U.COPY_DST});
         const commands = device.createCommandEncoder();
         commands.copyBufferToBuffer(upload, 0, input, 0, input.size);
         commands.copyBufferToBuffer(upload, input.size, params, 0, params.size);
-        batch.record(commands, {images:input, rows, methods, signatures, layouts, bodies:bodyRows,
-            ssa:typedRows, dependencies:dependencyRows, closure:closureRows,
-            initializer, moduleBodies:moduleRows, ownerBodies:ownerRows, scratch, parameters:params});
+        batch.record(commands, input, buffers, params);
         let resultOffset = 0;
         for (const [buffer, size] of outputs) {
             commands.copyBufferToBuffer(buffer, 0, result, resultOffset, size);
@@ -173,12 +165,11 @@ try {
         }
         if (!closed || !pendingInitializers) throw Error("Missing initializer coverage");
         if (!typed || typed >= constants) throw Error('Expected both accepted and rejected constant candidates');
-        for (const buffer of [upload,input,params,signatures,layouts,initializer,
-            ...outputs.map(([buffer]) => buffer),scratch,result]) buffer.destroy();
+        for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
     }
     await device.queue.onSubmittedWorkDone();
     if (errors.length || !cases.length) throw Error(errors.join(' ') || 'No cases');
-    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,constants,typed,closed,pendingInitializers,
+    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,kernels,dispatches,constants,typed,closed,pendingInitializers,
         vendor:adapter.info.vendor, architecture:adapter.info.architecture})});
 } catch (e) {
     await fetch('./fail', {method:'POST', body:String(e) + ' ' + e.stack});

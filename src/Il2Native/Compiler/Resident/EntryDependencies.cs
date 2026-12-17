@@ -5,18 +5,6 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Finds the module and declaring-type initializer dependencies of one method.</summary>
 internal static class EntryDependencies
 {
-    internal static RowShader Shader()
-    {
-        var words = new WgslWords();
-        var result = new string[4];
-        Define<string, WgslWords, WgslWords>(words, words, words.Input(8), words.Input(8), words.Input(8), result);
-        return words.Finish(result);
-    }
-
-    internal static void Scan(ReadOnlySpan<byte> image, ReadOnlySpan<uint> metadata,
-        ReadOnlySpan<uint> layout, ReadOnlySpan<uint> ssa, Span<uint> output) =>
-        Define<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image), metadata, layout, ssa, output);
-
     private const int Previous = 0, ModuleEnd = 1, OwnerRid = 2, OwnerStart = 3, OwnerEnd = 4, TablesValid = 5;
     private const int Initializer = 0, NamesValid = 1;
 
@@ -26,7 +14,7 @@ internal static class EntryDependencies
     [InlineArray(2)]
     private struct MethodState<T> { private T first; }
 
-    private static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
+    internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
         ReadOnlySpan<T> layout, ReadOnlySpan<T> ssa, Span<T> output)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {

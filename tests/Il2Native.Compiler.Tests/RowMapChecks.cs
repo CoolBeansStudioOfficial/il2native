@@ -18,6 +18,7 @@ internal static class RowMapChecks
 
     internal static object Run()
     {
+        CheckProgram();
         byte[] bytes = [1, 2, 3, 4, 5, 6, 7];
         uint[] input = [0,0,1, 0,1,1, 2,0,1, 0,1,3, 4,0,1, 0,0x40000000,4, 0,1,0, 0,0,1];
         uint[] expected = [0x04030201, 0x05040302, 0x06050403, 0x07060504, 0, 0, 0x04030201, 0];
@@ -51,5 +52,41 @@ internal static class RowMapChecks
             variants.Add(new { shader = words.Finish([value, ..swap]), answers });
         }
         return new { arena = batch.Bytes.ToArray(), input, variants };
+    }
+
+    private static void CheckProgram()
+    {
+        var slot = new RowSlot(0, 1, "value");
+        static void Reject(Action action)
+        {
+            try { action(); }
+            catch (InvalidOperationException) { return; }
+            throw new Exception("Invalid row program accepted");
+        }
+
+        var frame = new WgslFrame([slot]);
+        Reject(() => frame.Read(slot));
+        Reject(() => frame.Write(slot with { Width = 2 }));
+        frame.Write(slot)[0] = frame.Words.Literal(7);
+        Reject(() => frame.Write(slot));
+        Reject(() => frame.Finish(slot));
+        frame.EndMap();
+        frame.Read(slot);
+        Reject(() => frame.Write(slot));
+
+        var incomplete = new WgslFrame([slot]);
+        incomplete.Write(slot);
+        Reject(incomplete.EndMap);
+
+        var first = PeBatch.WebGpuProgram();
+        var second = PeBatch.WebGpuProgram();
+        if (System.Text.Json.JsonSerializer.Serialize(first) != System.Text.Json.JsonSerializer.Serialize(second))
+            throw new Exception("Unstable generated import program");
+        // Main and both initializer bodies must share the same kernel.
+        var bodySlots = first.Slots.Where(s => s.Name is "bodies" or "moduleBodies" or "ownerBodies")
+            .Select(s => s.Id).ToHashSet();
+        var decoders = first.Dispatches.Where(d => bodySlots.Contains(d.Buffers[^1])).ToArray();
+        if (decoders.Length != 3 || decoders.Select(d => d.Kernel).Distinct().Count() != 1)
+            throw new Exception("Method body dispatches lost kernel sharing");
     }
 }
