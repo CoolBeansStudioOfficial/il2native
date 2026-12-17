@@ -6,7 +6,7 @@ internal static class IntegerGraphChecks
 {
     internal record Callee(int Args, byte[] Il, int Locals = 0);
     internal record Case(byte[] Il, uint Instructions, uint Reached, uint Edges, int Result, uint? Last = null,
-        int Locals = 0, Callee[]? Callees = null, int Methods = 1);
+        int Locals = 0, Callee[]? Callees = null, int Methods = 1, int[]? Order = null);
 
     internal static IEnumerable<Case> Valid()
     {
@@ -14,6 +14,17 @@ internal static class IntegerGraphChecks
         yield return new([0x1b, 0x0d, 0x09, 0x2a], 4, 4, 3, 5, Locals: 4);
         yield return new([0x1a, 0x13, 255, 0x11, 255, 0x2a], 4, 4, 3, 4, Locals: 256);
         yield return new([0x18, 0xfe, 14, 0, 1, 0xfe, 12, 0, 1, 0x2a], 4, 4, 3, 2, Locals: 257);
+        // More siblings than workers. All twelve discover the same leaf, which
+        // must appear once, after the siblings already queued in reverse RID order.
+        int[] siblings = [..Enumerable.Range(2, 12).Reverse()];
+        List<byte> calls = [0x16];
+        foreach (int rid in siblings) calls.AddRange([0x28, (byte)rid, 0, 0, 6, 0x58]);
+        calls.Add(0x2a);
+        var fanout = Enumerable.Range(1, 12)
+            .Select(i => new Callee(0, [..new byte[i % 3], 0x1f, (byte)i, 0x28, 14,0,0,6, 0x2a]))
+            .Append(new Callee(1, [0x02, 0x2a])).ToArray();
+        yield return new([..calls], 26, 26, 25, 78, Callees: fanout, Methods: 14,
+            Order: [1, ..siblings, 14]);
         // 42 six-byte callers plus a four-byte leaf fill the 256-byte graph budget.
         var chain = Enumerable.Range(3, 41)
             .Select(rid => new Callee(0, [0x28, (byte)rid, 0, 0, 6, 0x2a]))
@@ -130,6 +141,19 @@ internal static class IntegerGraphChecks
         }
         int end = start + width - 1;
         if (graph[end] != sample.Methods) throw new Exception("Wrong reached method count");
+        if (sample.Order is { } order)
+        {
+            int offset = 0;
+            for (int i = 0; i < order.Length; i++)
+            {
+                int slot = end - (i + 1) * MethodQueue.Fields;
+                int rid = order[i];
+                int length = rid == 1 ? sample.Il.Length : sample.Callees![rid - 2].Il.Length;
+                if (graph[slot] != 0x06000000 + rid || graph[slot + 2] != offset || graph[slot + 3] != length)
+                    throw new Exception("Unstable directory order or overlapping method ranges");
+                offset += length;
+            }
+        }
         var context = new AssemblyLoadContext(null, isCollectible: true);
         try
         {

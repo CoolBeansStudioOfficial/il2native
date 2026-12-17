@@ -252,6 +252,14 @@ internal static class PeHeaderChecks
                 Closure = [0, 3, 0x06000001, 0x02000001, 1, sample.Instructions, 0, last]
             });
         }
+        // Both siblings fail. Directory order decides which failure is reported.
+        foreach (byte first in new byte[] { 2, 3 })
+        {
+            byte[] calls = [0x28, first,0,0,6, 0x28, (byte)(5 - first),0,0,6, 0x58, 0x2a];
+            vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: calls,
+                callees: [new(0, [0x2a]), new(0, [0x17, 0x17, 0x5b, 0x2a])])),
+                first == 2 ? IntegerGraph.Invalid : IntegerGraph.Unsupported));
+        }
         foreach (var (callee, status) in new (IntegerGraphChecks.Callee, uint)[] {
             (new(1, [0x02, 0x2a]), 12), (new(0, [0x2a]), 12),
             (new(0, [0x17, 0x17, 0x5b, 0x2a]), 13),

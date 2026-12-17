@@ -39,8 +39,39 @@ internal interface IIndexedWords<T> : IWordOps<T>
     void Store(T index, T value, T enabled);
 }
 
-internal readonly struct ScalarWords(uint[] storage, int start, int capacity) : IIndexedWords<uint>
+// Plan disjoint work in queue order, synchronize, then merge in the same
+// order. Only the merge advances the head and extends or cancels the queue.
+internal interface IWorker<T>
 {
+    void Run(T index);
+}
+
+internal interface IQueueWords<T> : IIndexedWords<T>
+{
+    void Drain<TPlan, TWork, TJoin>(int width, scoped Span<T> state, int head, int tail,
+        TPlan plan, TWork work, TJoin join)
+        where TPlan : IRowStep<T>, allows ref struct
+        where TWork : IWorker<T>, allows ref struct
+        where TJoin : IRowStep<T>, allows ref struct;
+}
+
+internal readonly struct ScalarWords(uint[] storage, int start, int capacity) : IQueueWords<uint>
+{
+    public void Drain<TPlan, TWork, TJoin>(int width, scoped Span<uint> state, int head, int tail,
+        TPlan plan, TWork work, TJoin join)
+        where TPlan : IRowStep<uint>, allows ref struct
+        where TWork : IWorker<uint>, allows ref struct
+        where TJoin : IRowStep<uint>, allows ref struct
+    {
+        while (state[head] < state[tail])
+        {
+            uint count = Math.Min((uint)width, state[tail] - state[head]);
+            Fold(count, state, plan);
+            for (uint i = 0; i < count; i++) work.Run(i);
+            Fold(count, state, join);
+        }
+    }
+
     public int Capacity => capacity;
     public uint Load(uint index) => index < capacity ? storage[start + (int)index] : 0;
     public void Store(uint index, uint value, uint enabled)
@@ -94,14 +125,48 @@ internal readonly ref struct ScalarSlice(ReadOnlySpan<byte> source) : IByteSlice
     }
 }
 
-internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string Code, bool UsesArena, int Parts = 1);
+internal sealed record RowShader(int[] InputWidths, int[] OutputWidths, string Code, bool UsesArena, int Parts = 1, int Team = 1);
 
 // Specialize a map using symbolic inputs only. No inspection of program data.
 // Each primitive emits one SSA value, so reusing a result never duplicates its computation.
-internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
+internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
 {
     public int Capacity { get; private set; }
+    private int team = 1;
     private int source = -1;
+
+    public void Drain<TPlan, TWork, TJoin>(int width, scoped Span<string> state, int head, int tail,
+        TPlan plan, TWork work, TJoin join)
+        where TPlan : IRowStep<string>, allows ref struct
+        where TWork : IWorker<string>, allows ref struct
+        where TJoin : IRowStep<string>, allows ref struct
+    {
+        if (team != 1 || width < 2 || Parts != 1 || Capacity == 0)
+            throw new InvalidOperationException("Expected one cooperative queue per workspace");
+        team = width;
+        for (int i = 0; i < state.Length; i++)
+        {
+            body.Append($"    var q{i} = {state[i]};\n");
+            state[i] = $"q{i}";
+        }
+        body.Append("    loop {\n    if (worker == 0u) {\n");
+        body.Append($"    batchCount = min({width}u, q{tail} - min(q{head}, q{tail}));\n");
+        Fold("batchCount", state, plan);
+        for (int i = 0; i < state.Length; i++) body.Append($"    q{i} = {state[i]};\n");
+        body.Append("    }\n    storageBarrier();\n    let n = workgroupUniformLoad(&batchCount);\n");
+        body.Append("    if (n == 0u) { break; }\n    if (worker < n) {\n");
+        work.Run("worker");
+        body.Append("    }\n    storageBarrier();\n    if (worker == 0u) {\n");
+        for (int i = 0; i < state.Length; i++) state[i] = $"q{i}";
+        Fold("n", state, join);
+        for (int i = 0; i < state.Length; i++)
+        {
+            body.Append($"    q{i} = {state[i]};\n");
+            state[i] = $"q{i}";
+        }
+        body.Append("    }\n    }\n    if (worker != 0u) { return; }\n");
+    }
+
     internal int Parts { get; set; } = 1;
     internal void BindSource(int width)
     {
@@ -259,7 +324,9 @@ internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
             code.Append($"@group(0) @binding({widths.Count + outputs.Length}) var<storage, read> arena: array<u32>;\n");
             code.Append(Gather);
         }
-        code.Append("fn apply_row(item: u32) {\n");
+        if (team > 1)
+            code.Append("var<workgroup> batchCount: u32;\nfn apply_row(item: u32, worker: u32) {\n");
+        else code.Append("fn apply_row(item: u32) {\n");
         code.Append($"    let lane = item / {Parts}u;\n    let part = item % {Parts}u;\n").Append(body);
         var sizes = new int[outputs.Length];
         for (int slot = 0; slot < outputs.Length; slot++)
@@ -279,6 +346,6 @@ internal sealed class WgslWords : IIndexedWords<string>, IByteSlice<string>
             }
         }
         code.Append("}\n");
-        return new(widths.ToArray(), sizes, code.ToString(), usesArena, Parts);
+        return new(widths.ToArray(), sizes, code.ToString(), usesArena, Parts, team);
     }
 }

@@ -1,11 +1,12 @@
-// Each invocation owns one row in every output.
-export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena, parts = 1}) {
-    const groupSize = 128;
+// A cooperative map assigns one entire workgroup to each row.
+export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena, parts = 1, team = 1}) {
+    const groupSize = team > 1 ? team : 128;
     const items = count * parts;
-    const groups = Math.ceil(items / groupSize);
+    const groups = team > 1 ? items : Math.ceil(items / groupSize);
     const widths = [...inputWidths, ...outputWidths];
     const limits = device.limits;
-    if (!Number.isSafeInteger(parts) || parts < 1 || items > 0xffffffff ||
+    if (!Number.isSafeInteger(team) || team < 1 || team > limits.maxComputeWorkgroupSizeX ||
+        team > limits.maxComputeInvocationsPerWorkgroup || !Number.isSafeInteger(parts) || parts < 1 || items > 0xffffffff ||
         !Number.isSafeInteger(count) || count < 1 || groups > limits.maxComputeWorkgroupsPerDimension ||
         widths.length + Number(usesArena) > limits.maxStorageBuffersPerShaderStage)
         throw new RangeError('Row map exceeds WebGPU dispatch limits');
@@ -18,9 +19,11 @@ export function prepareRowMap(device, count, {inputWidths, outputWidths, code, u
     });
     const module = device.createShaderModule({code: code + `
 @compute @workgroup_size(${groupSize})
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+${team > 1 ? `fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) worker: u32) {
+    apply_row(group.x, worker);
+}` : `fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x < ${items}u) { apply_row(id.x); }
-}`});
+}`}`});
     const pipeline = device.createComputePipeline({layout:'auto', compute:{module, entryPoint:'main'}});
     const layout = pipeline.getBindGroupLayout(0);
     return {

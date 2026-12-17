@@ -9,9 +9,12 @@ namespace Il2Native.Compiler.Resident;
 internal static class MethodQueue
 {
     internal const int Fields = 4;
-    internal static int Width(int bytes) => checked(bytes * (Stride + Fields) + 1);
-    private const int Tail = 0, Used = 1, Error = 2, Fresh = 3;
-    [InlineArray(10)]
+    // Each worker receives one body row, arity, start and reserved length.
+    // Its summary replaces the body row before the ordered join.
+    private const int Workers = 8, Job = 11, Scratch = Workers * Job;
+    internal static int Width(int bytes) => checked(bytes * (Stride + Fields) + Scratch + 1);
+    private const int Tail = 0, Used = 1, Error = 2, Fresh = 3, Head = 10;
+    [InlineArray(11)]
     private struct State<T> { private T first; }
     [InlineArray(8)]
     private struct Row<T> { private T first; }
@@ -19,43 +22,76 @@ internal static class MethodQueue
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
             ReadOnlySpan<T> headers, ReadOnlySpan<T> raw)
-        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+        where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
-        T capacity = op.Literal((uint)((op.Capacity - 1) / (Stride + Fields)));
+        T capacity = op.Literal((uint)((op.Capacity - 1 - Scratch) / (Stride + Fields)));
         T end = op.Literal((uint)(op.Capacity - 1));
         T first = op.Subtract(end, op.Literal(Fields));
-        op.Store(first, info[3], one);
-        op.Store(op.Add(first, one), zero, one);
+        T jobs = op.Multiply(capacity, op.Literal(Stride));
         State<T> state = default;
-        for (int i = 0; i < 10; i++) state[i] = zero;
+        for (int i = 0; i < 11; i++) state[i] = zero;
         state[Tail] = op.IfEqual(info[3], zero, zero, one);
-        op.Fold(capacity, state, new Process<T, TOps, TSource>(op, image, metadata, info, headers, raw,
-            capacity, first), tailSlot: Tail);
+        op.Drain(Workers, state, Head, Tail,
+            new Reserve<T, TOps, TSource>(op, image, metadata, headers, raw, info[3], capacity, first, jobs),
+            new ImportBody<T, TOps, TSource>(op, image, metadata, info, jobs),
+            new Merge<T, TOps>(op, capacity, first, jobs));
         op.Store(end, state[Tail], one);
         return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9]);
     }
 
-    private readonly ref struct Process<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> info, ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, T capacity, T first)
+    private readonly ref struct Reserve<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
+        ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, T root, T capacity, T first, T jobs)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
-        private readonly ReadOnlySpan<T> methods = metadata, data = info, header = headers, entry = raw;
+        private readonly ReadOnlySpan<T> methods = metadata, header = headers, entry = raw;
         private T C(uint n) => op.Literal(n);
 
-        public void Apply(T head, scoped Span<T> state)
+        public void Apply(T index, scoped Span<T> state)
         {
-            T zero = C(0), one = C(1);
+            T zero = C(0), one = C(1), head = op.Add(state[Head], index);
             T slot = op.Subtract(first, op.Multiply(head, C(Fields)));
-            T token = op.Load(slot), args = op.Load(op.Add(slot, one));
+            T token = op.IfEqual(head, zero, root, op.Load(slot));
+            T args = op.IfEqual(head, zero, zero, op.Load(op.Add(slot, one)));
+            op.Store(slot, token, one);
+            op.Store(op.Add(slot, one), args, one);
             Row<T> selected = default, body = default;
             DependencyMethod.Define(op, image, methods, op.IfEqual(head, zero, zero, token), selected);
             EntryBody.Define(op, image, header, selected, body);
-            for (int i = 0; i < 8; i++) body[i] = op.IfEqual(head, zero, entry[i], body[i]);
+            T job = op.Add(jobs, op.Multiply(index, C(Job)));
+            for (int i = 0; i < 8; i++)
+            {
+                body[i] = op.IfEqual(head, zero, entry[i], body[i]);
+                op.Store(op.Add(job, C((uint)i)), body[i], one);
+            }
+            T start = state[Used], remaining = op.Subtract(capacity, start);
+            T size = op.IfLess(remaining, body[3], zero, body[3]);
+            op.Store(op.Add(slot, C(2)), start, one);
+            op.Store(op.Add(slot, C(3)), body[3], one);
+            op.Store(op.Add(job, C(8)), args, one);
+            op.Store(op.Add(job, C(9)), start, one);
+            op.Store(op.Add(job, C(10)), size, one);
+            state[Used] = op.Add(start, size);
+        }
+    }
 
+    private readonly ref struct ImportBody<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
+        ReadOnlySpan<T> info, T jobs) : IWorker<T>
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        private readonly ReadOnlySpan<T> methods = metadata, data = info;
+        private T C(uint n) => op.Literal(n);
+
+        public void Run(T index)
+        {
+            T zero = C(0), one = C(1), job = op.Add(jobs, op.Multiply(index, C(Job)));
+            Row<T> body = default;
+            for (int i = 0; i < 8; i++) body[i] = op.Load(op.Add(job, C((uint)i)));
+            T args = op.Load(op.Add(job, C(8)));
+            T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
             var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7]);
-            T start = state[Used], available = op.Subtract(capacity, start);
             T offset = op.Multiply(start, C(Stride));
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));
             var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, TSource>(window, image, body, args,
@@ -65,18 +101,53 @@ internal static class MethodQueue
             error = op.IfEqual(body[6], zero, error, C(IntegerSignatures.Unsupported));
             error = op.IfEqual(body[0], zero, error, body[0]);
 
-            state[Error] = error;
-            state[4] = op.IfEqual(head, zero, graph.Instructions, state[4]);
-            state[5] = op.IfEqual(head, zero, graph.Reached, state[5]);
-            state[6] = op.IfEqual(head, zero, graph.Edges, state[6]);
-            state[7] = op.IfEqual(head, zero, graph.LastOffset, state[7]);
-            state[8] = op.IfEqual(head, zero, graph.ConstantShape, state[8]);
-            state[9] = op.IfEqual(head, zero, graph.Value, state[9]);
-            op.Store(op.Add(slot, C(2)), start, one);
-            op.Store(op.Add(slot, C(3)), body[3], one);
-            T size = op.IfEqual(state[Error], zero, body[3], zero);
-            state[Used] = op.Add(start, size);
-            op.Fold(size, state, new Discover<T, TOps>(op, offset, capacity, first));
+            // Stack propagation is complete. Reuse its queue column to compact
+            // live call offsets in IL order, independently in each worker.
+            CallCount<T> calls = default;
+            calls[0] = zero;
+            op.Fold(op.IfEqual(error, zero, available, zero), calls, new Collect<T, TOps>(op, offset));
+            op.Store(op.Add(job, C(7)), calls[0], one);
+            op.Store(job, error, one);
+            op.Store(op.Add(job, one), graph.Instructions, one);
+            op.Store(op.Add(job, C(2)), graph.Reached, one);
+            op.Store(op.Add(job, C(3)), graph.Edges, one);
+            op.Store(op.Add(job, C(4)), graph.LastOffset, one);
+            op.Store(op.Add(job, C(5)), graph.ConstantShape, one);
+            op.Store(op.Add(job, C(6)), graph.Value, one);
+        }
+    }
+
+    [InlineArray(1)]
+    private struct CallCount<T> { private T first; }
+
+    private readonly struct Collect<T, TOps>(TOps op, T offset) : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        public void Apply(T pc, scoped Span<T> state)
+        {
+            T zero = op.Literal(0), one = op.Literal(1), stride = op.Literal(Stride);
+            T row = op.Add(offset, op.Multiply(pc, stride));
+            T live = op.IfEqual(op.Load(op.Add(row, op.Literal(In))), zero, zero, one);
+            T call = op.IfEqual(op.Load(row), op.Literal(Call), live, zero);
+            T slot = op.Add(offset, op.Multiply(state[0], stride));
+            op.Store(op.Add(slot, op.Literal(Queue)), pc, call);
+            state[0] = op.Add(state[0], call);
+        }
+    }
+
+    private readonly struct Merge<T, TOps>(TOps op, T capacity, T first, T jobs) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = C(0), job = op.Add(jobs, op.Multiply(index, C(Job)));
+            state[Error] = op.IfEqual(state[Error], zero, op.Load(job), state[Error]);
+            for (int i = 1; i <= 6; i++)
+                state[i + 3] = op.IfEqual(state[Head], zero, op.Load(op.Add(job, C((uint)i))), state[i + 3]);
+            state[Head] = op.Add(state[Head], C(1));
+            T offset = op.Multiply(op.Load(op.Add(job, C(9))), C(Stride));
+            T count = op.IfEqual(state[Error], zero, op.Load(op.Add(job, C(7))), zero);
+            op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first));
             state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
         }
     }
@@ -84,15 +155,15 @@ internal static class MethodQueue
     private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
-        public void Apply(T pc, scoped Span<T> state)
+        public void Apply(T index, scoped Span<T> state)
         {
-            T zero = op.Literal(0), one = op.Literal(1);
-            T row = op.Add(offset, op.Multiply(pc, op.Literal(Stride)));
-            T live = op.IfEqual(op.Load(op.Add(row, op.Literal(In))), zero, zero, one);
-            T call = op.IfEqual(op.Load(row), op.Literal(Call), live, zero);
+            T zero = op.Literal(0), one = op.Literal(1), stride = op.Literal(Stride);
+            T candidate = op.Add(offset, op.Multiply(index, stride));
+            T pc = op.Load(op.Add(candidate, op.Literal(Queue)));
+            T row = op.Add(offset, op.Multiply(pc, stride));
             T token = op.Load(op.Add(row, op.Literal(Literal)));
-            state[Fresh] = call;
-            op.Fold(op.IfEqual(call, zero, zero, state[Tail]), state, new Find<T, TOps>(op, first, token));
+            state[Fresh] = one;
+            op.Fold(state[Tail], state, new Find<T, TOps>(op, first, token));
             T room = op.IfLess(state[Tail], capacity, one, zero);
             T append = op.And(room, state[Fresh]);
             T slot = op.Subtract(first, op.Multiply(state[Tail], op.Literal(Fields)));

@@ -73,7 +73,7 @@ internal sealed class PeBatch
 
     // The only definition of import order, arguments, results and scratch reuse.
     private void Define<T, TOps, TSource, TFrame>(TFrame frame)
-        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+        where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
         where TFrame : IRowFrame<T, TOps, TSource>, allows ref struct
     {
         PeHeaders.Define(frame.Words, frame.Image, frame.Write(Headers));

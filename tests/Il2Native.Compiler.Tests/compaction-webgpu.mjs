@@ -76,7 +76,7 @@ try {
     let peRows = 0;
     let constants = 0;
     let typed = 0;
-    let kernels = 0, dispatches = 0;
+    let kernels = 0, dispatches = 0, importWorkers = 0;
     if (${peSources.size > 0}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
         const {plan, maps, graphRows, methodDependencies, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
@@ -131,6 +131,10 @@ try {
         if (!producer || plan.program.kernels[producer.kernel].parts < 43 ||
             methodDependencies.length * 4 !== batch.sizes[dependencySlot])
             throw Error('Missing intra-assembly method dispatch');
+        const importer = plan.program.dispatches.find(step => step.buffers.includes(slots.get('graph')));
+        importWorkers = plan.program.kernels[importer.kernel].team;
+        if (!(importWorkers > 1 && importWorkers < 12))
+            throw Error('Expected cooperative SSA import spanning multiple batches');
         const graph = buffers[slots.get('graph')];
         const graphOffset = outputBytes + diagnostics.length * 4;
         const result = device.createBuffer({size:graphOffset + graph.size,
@@ -196,7 +200,7 @@ try {
     }
     await device.queue.onSubmittedWorkDone();
     if (errors.length || !cases.length) throw Error(errors.join(' ') || 'No cases');
-    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,kernels,dispatches,constants,typed,closed,pendingInitializers,
+    await fetch('./pass', {method:'POST', body:JSON.stringify({cases:cases.length,peRows,kernels,dispatches,importWorkers,constants,typed,closed,pendingInitializers,
         vendor:adapter.info.vendor, architecture:adapter.info.architecture})});
 } catch (e) {
     await fetch('./fail', {method:'POST', body:String(e) + ' ' + e.stack});
