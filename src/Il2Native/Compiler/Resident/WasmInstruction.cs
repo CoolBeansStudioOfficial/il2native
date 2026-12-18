@@ -32,7 +32,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T shift = Range(kind, ShiftLeft, 3), convert = op.Or(Eq(kind, ConvertInteger), checkedConversion);
         T input = Field(RegisterPlan.Input);
         T floatInput = IsFloatStack(op, input);
-        T floatMath = op.And(floatInput, Range(kind, Add, 3));
+        T floatMath = op.And(IsFloatStack(op, result), FloatArithmeticOp(op, kind));
         T singleMath = op.And(floatMath, Eq(result, SingleStack));
         T floatCompare = op.And(floatInput, op.Or(branch, comparison));
         T floatNegate = op.And(floatInput, Eq(kind, Negate));
@@ -42,7 +42,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T unsignedSource = Eq(kind, ConvertOvfUn);
         T narrowResult = wide ? Eq(result, 1) : op.Or(Eq(result, 1), Eq(result, 4));
         T shortShift = op.And(shift, narrowResult);
-        T division = Division(op, kind), checkedSum = CheckedSum(op, kind);
+        T division = op.And(Division(op, kind), Eq(FloatDivision(op, kind, result), 0));
+        T checkedSum = CheckedSum(op, kind);
         T checkedProduct = CheckedProduct(op, kind);
         T faultableBinary = op.Or(division, op.Or(checkedSum, checkedProduct));
         T integerFault = op.Or(faultableBinary, checkedConversion);
@@ -278,7 +279,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
             w.Index(one, 0x20, left); w.B(0xbf); w.When(single, 0xb6);
             w.Index(one, 0x20, right); w.B(0xbf); w.When(single, 0xb6);
             T first = op.IfEqual(single, one, op.Literal(0x92), op.Literal(0xa0));
-            w.Byte(op.Add(first, op.Subtract(kind, op.Literal(Add))), one);
+            T offset = op.IfEqual(kind, op.Literal(Divide), op.Literal(3), op.Subtract(kind, op.Literal(Add)));
+            w.Byte(op.Add(first, offset), one);
             w.When(single, 0xbb);
             w.B(0xbd);
             state[0] = w.Position;

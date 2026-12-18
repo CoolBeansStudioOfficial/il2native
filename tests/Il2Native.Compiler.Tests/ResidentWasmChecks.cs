@@ -221,6 +221,7 @@ internal static class ResidentWasmChecks
         foreach (var test in FinallyDestinations().Concat(TwoFinallyCases())) yield return test;
         yield return (Entry(ExceptionPrograms.FinallyWithOutsideArrays), ExceptionPrograms.FinallyWithOutsideArrays());
         yield return (Entry(ExceptionPrograms.FinallyWithMixedCalls), ExceptionPrograms.FinallyWithMixedCalls());
+        yield return (Entry(ExceptionPrograms.FinallyCallsFloatDivision), ExceptionPrograms.FinallyCallsFloatDivision());
     }
 
     private static byte[] ClosedPrimitiveInstances(bool wideHeaps = false)
@@ -351,6 +352,8 @@ internal static class ResidentWasmChecks
         results.Add((0, 0));
         images.Add(Entry(ExceptionPrograms.FinallyCallsDivision));
         results.Add((0, IntegerSignatures.Unsupported));
+        images.Add(Entry(ExceptionPrograms.FinallyCallsFloatDivision));
+        results.Add((ExceptionPrograms.FinallyCallsFloatDivision(), 0));
         faults[images.Count] = WasmArrays.Exhausted;
         images.Add(Entry(ArrayPrograms.Exhaust));
         results.Add((0, 0));
@@ -650,6 +653,16 @@ internal static class ResidentWasmChecks
             (OpCodes.Mul, float.MaxValue, 2, true, true, double.PositiveInfinity),
             (OpCodes.Mul, double.MaxValue, 2, false, false, double.PositiveInfinity),
             (OpCodes.Mul, 0, double.PositiveInfinity, false, false, double.NaN),
+            (OpCodes.Div, 1, 3, true, true, (double)(1f / 3f)),
+            (OpCodes.Div, 1, 3, true, false, 1.0 / 3),
+            (OpCodes.Div, -1, 3, false, true, -1.0 / 3),
+            (OpCodes.Div, 1, 0.0, true, true, double.PositiveInfinity),
+            (OpCodes.Div, 1, -0.0, true, true, double.NegativeInfinity),
+            (OpCodes.Div, 1, -0.0, false, false, double.NegativeInfinity),
+            (OpCodes.Div, 0, 0, false, false, double.NaN),
+            (OpCodes.Div, double.PositiveInfinity, double.PositiveInfinity, false, false, double.NaN),
+            (OpCodes.Div, float.Epsilon, 2, true, true, 0),
+            (OpCodes.Div, float.Epsilon, 2, true, false, (double)float.Epsilon / 2),
         })
             yield return Build((bytes, il) =>
             {

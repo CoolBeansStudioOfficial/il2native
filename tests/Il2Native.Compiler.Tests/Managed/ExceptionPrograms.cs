@@ -90,6 +90,20 @@ public static class ExceptionPrograms
         return state;
     }
 
+    private static int DivideFloatBy(int denominator)
+    {
+        double quotient = 1.0 / denominator;
+        return quotient == double.PositiveInfinity ? 40 : 0;
+    }
+
+    public static int FinallyCallsFloatDivision()
+    {
+        int state = 0;
+        try { state = DivideFloatBy(state); }
+        finally { state += 2; }
+        return state;
+    }
+
     public static int FinallyWithProtectedArray()
     {
         int state = 1;

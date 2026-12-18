@@ -64,7 +64,8 @@ internal static class ResidentEffects
             T kind = plan.IfEqual(live, zero, zero, graph.Load(row));
             T direct = plan.IfLess(plan.Subtract(kind, plan.Literal(IntegerGraph.NewArray)), plan.Literal(4),
                 plan.Literal(EffectMayThrow), zero);
-            direct = plan.Or(direct, plan.Multiply(IntegerGraph.FaultableInteger(plan, kind), plan.Literal(EffectMayThrow)));
+            T result = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.ResultType)));
+            direct = plan.Or(direct, plan.Multiply(IntegerGraph.FaultableInteger(plan, kind, result), plan.Literal(EffectMayThrow)));
             T calls = plan.IfEqual(kind, plan.Literal(IntegerGraph.Call), plan.Literal(EffectHasCall), zero);
             T arity = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.Arity)));
             T protectedSite = plan.And(arity, plan.Literal(IntegerGraph.ProtectedCall));

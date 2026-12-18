@@ -60,6 +60,18 @@ internal static class IntegerGraph
     internal static T FaultableBinary<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
         op.Or(Division(op, kind), op.Or(CheckedSum(op, kind), CheckedProduct(op, kind)));
 
+    internal static T FloatArithmeticOp<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+        op.Or(op.IfLess(op.Subtract(kind, op.Literal(Add)), op.Literal(3), op.Literal(1), op.Literal(0)),
+            op.IfEqual(kind, op.Literal(Divide), op.Literal(1), op.Literal(0)));
+
+    internal static T FloatDivision<T, TOps>(TOps op, T kind, T result) where TOps : IWordOps<T> =>
+        op.IfEqual(kind, op.Literal(Divide), IsFloatStack(op, result), op.Literal(0));
+
+    internal static T FaultableInteger<T, TOps>(TOps op, T kind, T result) where TOps : IWordOps<T> =>
+        op.IfEqual(FloatDivision(op, kind, result), op.Literal(1), op.Literal(0), FaultableInteger(op, kind));
+
+    // The untyped EH shape check deliberately remains conservative until
+    // it can consume the typed exceptional-continuation proof.
     internal static T FaultableInteger<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
         op.Or(FaultableBinary(op, kind), CheckedConversion(op, kind));
 
@@ -506,7 +518,7 @@ internal static class IntegerGraph
             T left = Node(op, below, ResultType);
             T floatInput = IsFloatStack(op, right), floatLeft = IsFloatStack(op, left);
             T bothFloat = op.And(floatInput, floatLeft);
-            T floatMath = op.IfLess(op.Subtract(kind, C(Add)), C(3), one, zero);
+            T floatMath = FloatArithmeticOp(op, kind);
             T singleMath = op.And(Eq(left, SingleStack), Eq(right, SingleStack));
             // ECMA-335 III.2/4/5: i32 and native int may mix for arithmetic,
             // bitwise operations and comparisons. Arithmetic keeps native width.

@@ -82,7 +82,8 @@ internal static class RegisterPlan
             T retained = op.IfEqual(transfer, one, op.Load(action), op.Load(mask));
             op.Store(mask, op.IfEqual(rewind, one, retained, zero), boundary);
             T array = op.IfLess(op.Subtract(kind, C(IntegerGraph.NewArray)), C(4), one, zero);
-            T faultable = op.Or(op.Or(call, array), IntegerGraph.FaultableInteger(op, kind));
+            T result = op.Load(op.Add(row, C(Result)));
+            T faultable = op.Or(op.Or(call, array), IntegerGraph.FaultableInteger(op, kind, result));
             T ret = op.IfEqual(kind, C(IntegerGraph.Return), one, zero);
             T owns = op.IfEqual(mode, zero, zero, one);
             T fault = op.IfEqual(op.And(owns, faultable), one, C(RestoreOnFault), zero);
@@ -148,9 +149,12 @@ internal static class RegisterPlan
             T missing = op.IfLess(id, count, zero, call);
             T end = op.IfEqual(kind, C(IntegerGraph.EndFinally), one, zero);
             T leave = op.IfEqual(kind, C(IntegerGraph.Leave), one, zero);
-            T integerFault = IntegerGraph.FaultableInteger(op, kind);
+            T result = Field(row, IntegerGraph.ResultType);
+            T integerFault = IntegerGraph.FaultableInteger(op, kind, result);
             state[4] = op.Or(state[4], op.Multiply(integerFault, C(HasFaults)));
-            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one, op.Or(op.Or(end, integerFault), IntegerGraph.FloatOps(op, kind)));
+            T supportedExtra = op.Or(IntegerGraph.FloatOps(op, kind), IntegerGraph.FloatDivision(op, kind, result));
+            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one,
+                op.Or(op.Or(end, integerFault), supportedExtra));
             T outEmpty = op.IfEqual(Field(row, IntegerGraph.Out), one, one, zero);
             T edgePresent = op.IfEqual(Field(row, IntegerGraph.First), zero, zero, one);
             T badEdge = op.IfEqual(op.And(outEmpty, edgePresent), one, zero, op.Or(leave, end));
@@ -198,7 +202,7 @@ internal static class RegisterPlan
             T retained = op.IfEqual(arity, zero, roots, op.And(roots, prefix));
             op.Store(op.Add(dst, C(Second)), op.IfEqual(call, one, retained,
                 op.Subtract(Field(row, IntegerGraph.Second), one)), one);
-            op.Store(op.Add(dst, C(Result)), Field(row, IntegerGraph.ResultType), one);
+            op.Store(op.Add(dst, C(Result)), result, one);
             op.Store(op.Add(dst, C(Input)), input, one);
             op.Store(op.Add(dst, C(Arity)), arity, one);
         }
