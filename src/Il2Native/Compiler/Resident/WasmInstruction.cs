@@ -140,6 +140,12 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T empty = op.And(ret, nothing);
         w.When(empty, 0x42); w.When(empty, 0);
         Restore(ref w, op.And(ret, owns));
+        // A returned owner outlives this invocation. Publish its extent
+        // above the restored mark for callers with conservative frames.
+        // A null or an alias below the mark needs no cursor adjustment.
+        T carry = op.And(op.And(ret, owns), Eq(storage, IntegerSignatures.IntArray));
+        var returned = new Protect(op, zero, zero, op.Add(count, C(3)), op.Add(ip, one));
+        returned.Emit(ref w, left, carry);
         w.When(ret, 0x0f);
         T restart = op.Or(Eq(kind, Jump), op.Or(conditional, table));
         w.When(restart, 0x0c); w.When(restart, 1);
@@ -157,11 +163,18 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
     {
         public void Apply(T index, scoped Span<T> state)
         {
-            T active = op.Literal(1), search = allocate;
+            T active = op.Literal(1);
             T below = op.Subtract(state[1], active);
             T slot = op.PopCount(op.Subtract(below, op.And(below, state[1])));
             state[1] = op.And(below, state[1]);
             var w = new WasmWriter<T, TOps>(op, state[0]);
+            Emit(ref w, slot, active);
+            state[0] = w.Position;
+        }
+
+        internal void Emit(ref WasmWriter<T, TOps> w, T slot, T active)
+        {
+            T search = op.And(allocate, active);
             w.Index(active, 0x20, slot);
             w.Index(active, 0x20, mark);
             w.Optional(active, 0x5a, 0x04, 0x40); // unsigned base >= invocation mark
@@ -177,7 +190,6 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
             w.Optional(active, 0x24, WasmArrays.Top);
             w.Optional(search, 0x0c, 2);
             w.Optional(active, 0x0b, 0x0b);
-            state[0] = w.Position;
         }
 
         private void End(ref WasmWriter<T, TOps> w, T slot, T active)

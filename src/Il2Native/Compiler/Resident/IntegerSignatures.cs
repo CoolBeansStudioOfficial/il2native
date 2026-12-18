@@ -108,7 +108,14 @@ internal static class IntegerSignatures
         status = op.IfLess(C(65535), count, unsupported, status);
         T result = locals ? zero : image.Read8(op.Add(countAt, countWidth));
         if (!locals)
-            status = op.IfLess(op.Subtract(result, one), C(U8), status, unsupported);
+        {
+            T array = op.IfEqual(result, C(IntArray), one, zero);
+            T element = image.Read8(op.Add(payload, fixedBytes));
+            T vector = op.IfEqual(element, C(I4), array, zero);
+            status = op.IfLess(op.Subtract(result, one), C(U8), status,
+                op.IfEqual(vector, one, status, unsupported));
+            fixedBytes = op.Add(fixedBytes, array);
+        }
         status = op.IfEqual(lead, zero, status, op.IfEqual(count, zero, unsupported, status));
         status = op.IfEqual(length, zero, invalid, status);
         status = op.IfLess(index, size, status, invalid);

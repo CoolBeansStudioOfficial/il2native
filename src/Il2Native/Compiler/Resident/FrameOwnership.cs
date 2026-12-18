@@ -3,7 +3,7 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 namespace Il2Native.Compiler.Resident;
 
-// Scalar arrays cannot escape the closed graph. A call transfers protection
+// Scalar arrays can cross method boundaries only through typed calls and returns. A call transfers protection
 // for last-use stack arguments to the callee. Other live aliases remain
 // protected by the caller's mark. Every exit restores the incoming mark.
 internal static class FrameOwnership
@@ -116,7 +116,7 @@ internal static class FrameOwnership
             safe = op.Or(safe, op.Or(Is(IfTrue), Is(IfFalse)));
             safe = op.Or(safe, op.Or(Is(Equal), op.Or(Is(BranchEqual), Is(BranchNe))));
             safe = op.IfEqual(storage, C(IntegerSignatures.IntArray),
-                op.Or(safe, op.Or(Is(StoreLocal), Is(StoreArgument))), safe);
+                op.Or(safe, op.Or(Is(Return), op.Or(Is(StoreLocal), Is(StoreArgument)))), safe);
             safe = op.IfEqual(i, C(1), op.Or(safe, Is(LoadElement)), safe);
             safe = op.IfEqual(i, C(2), op.Or(safe, Is(StoreElement)), safe);
             T escape = op.IfEqual(type, C(3), op.IfEqual(safe, C(0), C(Escape), state[1]), state[1]);

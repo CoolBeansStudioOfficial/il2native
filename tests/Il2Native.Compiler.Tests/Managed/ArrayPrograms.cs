@@ -185,6 +185,35 @@ public static class ArrayPrograms
     }
 
     public static int OtherType() => new byte[4].Length;
+    static int[] Produce(int size, int seed)
+    {
+        var a = new int[size];
+        a[0] = seed;
+        return a;
+    }
+
+    static int[] Forward(int depth, int[] a) => depth == 0 ? a : Forward(depth - 1, a);
+
+    public static int Returned()
+    {
+        var first = Forward(10, Produce(3000, 40));
+        var other = Produce(3000, 2);
+        return first[0] + other[0];
+    }
+
+    static int[] Either(int[] a, int select) => select == 0 ? a : Produce(3000, 2);
+
+    public static int ReturnedAlias()
+    {
+        var a = Produce(3000, 10);
+        var alias = Either(a, 0);
+        alias[0] = 40;
+        return Either(a, 1)[0] + a[0];
+    }
+
+    static int[]? NoValue() => null;
+    public static int ReturnedNull() => NoValue()!.Length;
+
     static int[] Escaping() => new int[1];
     public static int Escape() => Escaping().Length;
 }
