@@ -31,9 +31,9 @@ internal static class PeHeaderChecks
         }
         foreach (var (rid, instantiation, status) in new (byte, byte[], uint)[]
         {
-            (1, [0x0a, 1, 8], IntegerGraph.Unsupported), // Local MethodDef parent.
-            (2, [0x0a, 1, 8], IntegerGraph.Unsupported), // MemberRef parent.
-            (3, [0x0a, 1, 8], IntegerGraph.Unsupported), // Same local definition, different substitution.
+            (1, [0x0a, 1, 8], SsaRows.Unsupported), // Local MethodDef parent.
+            (2, [0x0a, 1, 8], SsaRows.Unsupported), // MemberRef parent.
+            (3, [0x0a, 1, 8], SsaRows.Unsupported), // Same local definition, different substitution.
             (4, [0x0a, 1, 8], IntegerGraph.Invalid),     // Absent MethodSpec row.
             (1, [0x07, 1, 8], IntegerGraph.Invalid),     // Non-instantiation signature.
             (1, [0x0a, 2, 8], IntegerGraph.Invalid),     // Truncated argument sequence.
@@ -41,8 +41,8 @@ internal static class PeHeaderChecks
             (1, [0x0a, 1], IntegerGraph.Invalid),        // No argument bytes.
             (1, [0x0a, 1, 1], IntegerGraph.Invalid),     // Void is not an argument.
             (1, [0x0a, 1, 8, 10], IntegerGraph.Invalid), // Trailing type after a complete unary substitution.
-            (1, [0x0a, 1, 0x1d, 8], IntegerGraph.Unsupported), // Array binding remains symbolic.
-            (1, [0x0a, 1, 0x1e, 0], IntegerGraph.Unsupported), // No method parameter in the caller.
+            (1, [0x0a, 1, 0x1d, 8], SsaRows.Unsupported), // Array binding remains symbolic.
+            (1, [0x0a, 1, 0x1e, 0], SsaRows.Unsupported), // No method parameter in the caller.
             (1, [0x0a, 0x80, 1, 8], IntegerGraph.Invalid) // Noncanonical encoded arity.
         })
             vectors.Add(Rejected(Valid(EntryImages.Build(42, wideHeaps: rid == 2,
@@ -364,7 +364,7 @@ internal static class PeHeaderChecks
             byte[] calls = [0x28, first,0,0,6, 0x28, (byte)(5 - first),0,0,6, 0x58, 0x2a];
             vectors.Add(Rejected(Valid(EntryImages.Build(0, false, instructions: calls,
                 callees: [new(0, [0x2a]), new(0, [0x17, 0x6b, 0xc3, 0x26, 0x17, 0x2a])])),
-                first == 2 ? IntegerGraph.Invalid : IntegerGraph.Unsupported));
+                first == 2 ? IntegerGraph.Invalid : SsaRows.Unsupported));
         }
         foreach (var (callee, status) in new (IntegerGraphChecks.Callee, uint)[] {
             (new(0, [0x17, 0x2a], Types: [1]), 12), // void must leave an empty stack

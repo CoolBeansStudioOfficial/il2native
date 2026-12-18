@@ -45,4 +45,6 @@ internal static class SsaRows
         T link = src.IfEqual(inner, src.Literal(1), src.Literal(InnerFinallyLink), src.Literal(High));
         return (src.Load(src.Add(row, target)), src.Load(src.Add(row, link)));
     }
+
+    internal const uint Unsupported = 13, CapacityExceeded = 14;
 }

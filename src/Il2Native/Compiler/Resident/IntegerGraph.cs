@@ -14,7 +14,7 @@ namespace Il2Native.Compiler.Resident;
 // edge. A store substitutes its operand at the specified index for that edge.
 internal static class IntegerGraph
 {
-    internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
+    internal const uint Invalid = 12;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
     private struct State<T> { private T first; }

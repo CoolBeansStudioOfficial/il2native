@@ -1,3 +1,5 @@
+using static Il2Native.Compiler.Resident.DeclarationScan;
+using static Il2Native.Compiler.Resident.TemplateQueueLayout;
 using static Il2Native.Compiler.Resident.MethodDirectory;
 using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Runtime.CompilerServices;
@@ -14,14 +16,14 @@ internal static class MethodQueue
     internal const uint ReusedTemplate = 0x40000000;
     // Each worker receives one body row, arity, start and reserved length.
     // Its summary replaces the body row before the ordered join.
-    private const int Workers = 8, Job = 13, Scratch = Workers * Job;
+
     // A MethodDef occupies at least 14 bytes. Reserve a reverse index by RID
     // without inspecting metadata before executor selection.
     internal static int Width(int bytes, int maxImage) =>
         checked(bytes * (Stride + Fields) + Scratch + maxImage / 14 + 1);
-    private const int Tail = 0, Used = 1, Error = 2, ProtectedCalls = 3, Head = 10, SymbolicInstances = 11;
+
     internal static int DiagnosticMethodIndex(int bytes) => checked(MethodDirectory.EffectFlagIndex(bytes) + 1);
-    private const int DiagnosticMethod = 12;
+
     [InlineArray(13)]
     private struct State<T> { private T first; }
     [InlineArray(8)]
@@ -121,7 +123,7 @@ internal static class MethodQueue
             T length = op.IfEqual(template, one, op.Load(op.Add(known, C(3))), entrySize);
             T start = state[Used], remaining = op.Subtract(capacity, start);
             T size = op.IfLess(remaining, length, zero, length);
-            T copyStatus = op.IfEqual(size, length, zero, C(IntegerGraph.CapacityExceeded));
+            T copyStatus = op.IfEqual(size, length, zero, C(SsaRows.CapacityExceeded));
             for (int i = 0; i < 8; i++)
             {
                 T import = op.IfEqual(main, one, entry[i], body[i]);
@@ -202,7 +204,7 @@ internal static class MethodQueue
             var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, ImageWindow<T, TOps, TSource>>(window, image, body, args,
                 locals, methods, data, parameters, op.IfEqual(verified, one, available, zero), templateArgument, linked);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
-            error = op.IfEqual(verified, one, error, C(IntegerGraph.Unsupported));
+            error = op.IfEqual(verified, one, error, C(SsaRows.Unsupported));
 
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[0], zero, error, body[0]);
@@ -264,148 +266,6 @@ internal static class MethodQueue
             T slot = op.Add(offset, op.Multiply(state[0], stride));
             op.Store(op.Add(slot, op.Literal(Queue)), pc, call);
             state[0] = op.Add(state[0], call);
-        }
-    }
-
-    private readonly struct Merge<T, TOps>(TOps op, T capacity, T first, T jobs) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        private T C(uint n) => op.Literal(n);
-        public void Apply(T index, scoped Span<T> state)
-        {
-            T zero = C(0), job = op.Add(jobs, op.Multiply(index, C(Job)));
-            T firstError = op.IfEqual(state[Error], zero, C(1), zero);
-            T slot = op.Subtract(first, op.Multiply(state[Head], C(Fields)));
-            T token = op.Load(slot);
-            state[Error] = op.IfEqual(firstError, C(1), op.Load(job), state[Error]);
-            state[ProtectedCalls] = op.Or(state[ProtectedCalls], op.Load(op.Add(job, C(8))));
-            for (int i = 1; i <= 6; i++)
-                state[i + 3] = op.IfEqual(state[Head], zero, op.Load(op.Add(job, C((uint)i))), state[i + 3]);
-            state[Head] = op.Add(state[Head], C(1));
-            T offset = op.Multiply(op.Load(op.Add(job, C(9))), C(Stride));
-            T source = op.Load(op.Add(job, C(12)));
-            T copy = op.IfEqual(state[Error], zero, op.IfEqual(source, zero, zero,
-                op.Multiply(op.Load(op.Add(job, C(10))), C(Stride))), zero);
-            // The canonical job merged first. Exact calls stay bound in
-            // each copy; forwarded method-parameter calls are rebound below
-            // without reimporting the shared IL or changing the template.
-            op.Fold(copy, state, new CopyTemplate<T, TOps>(op,
-                op.Multiply(op.Subtract(source, C(1)), C(Stride)), offset));
-            T copied = op.IfEqual(source, zero, zero, C(1));
-            T count = op.IfEqual(state[Error], zero,
-                op.IfEqual(copied, C(1), op.Load(op.Add(job, C(10))), op.Load(op.Add(job, C(7)))), zero);
-            T substitution = op.And(op.Load(op.Add(job, C(11))), C(CallSubstitutionMask));
-            op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs, copied, substitution));
-            T locate = op.IfEqual(state[Error], zero, zero, firstError);
-            state[DiagnosticMethod] = op.IfEqual(locate, C(1), token, state[DiagnosticMethod]);
-            state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
-        }
-    }
-
-    private readonly struct SpecializeInstance<T, TOps>(TOps op, T first) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        private T C(uint n) => op.Literal(n);
-        public void Apply(T index, scoped Span<T> state)
-        {
-            T slot = op.Subtract(first, op.Multiply(index, C(Fields)));
-            T packed = op.Load(op.Add(slot, C(1)));
-            T substitution = op.ShiftRight(op.And(packed, C(CallSubstitutionMask)), 16);
-            T active = op.IfEqual(substitution, C(0), C(0),
-                op.IfEqual(op.And(packed, C(CallArityMask)), C(1), C(1), C(0)));
-            T start = op.Load(op.Add(slot, C(2)));
-            T size = op.IfEqual(active, C(1), op.Load(op.Add(slot, C(3))), C(0));
-            op.Fold(size, state, new SpecializeRow<T, TOps>(op, start, substitution));
-        }
-    }
-
-    private readonly struct SpecializeRow<T, TOps>(TOps op, T start, T substitution) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        private T C(uint n) => op.Literal(n);
-        public void Apply(T pc, scoped Span<T> state)
-        {
-            T row = op.Multiply(op.Add(start, pc), C(Stride));
-            T storage = op.Add(row, C(Storage)), result = op.Add(row, C(ResultType));
-            T replaceStorage = op.IfEqual(op.Load(storage), C(SsaStorage.GenericParameter0), C(1), C(0));
-            T replaceResult = op.IfEqual(op.Load(result), C(SsaStorage.GenericStackType), C(1), C(0));
-            op.Store(storage, substitution, replaceStorage);
-            op.Store(result, IntegerSignatures.Stack(op, substitution), replaceResult);
-        }
-    }
-
-    private readonly struct CopyTemplate<T, TOps>(TOps op, T source, T target) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        public void Apply(T index, scoped Span<T> state) =>
-            op.Store(op.Add(target, index), op.Load(op.Add(source, index)), op.Literal(1));
-    }
-
-    private static T Key<T, TOps>(TOps op, T jobs, T token) where TOps : IIndexedWords<T> =>
-        op.Add(op.Add(jobs, op.Literal(Scratch - 1)), op.And(token, op.Literal(0xffffff)));
-
-    [InlineArray(1)]
-    private struct Instance<T> { private T first; }
-
-    // The reverse RID index is still sufficient for nongeneric definitions.
-    // For the first closed subset, compare exact substitutions in the
-    // initialized prefix. No hash or MethodSpec alias establishes equality.
-    private readonly struct FindInstance<T, TOps>(TOps op, T first, T token, T substitution, T unfound)
-        : IRowStep<T> where TOps : IIndexedWords<T>
-    {
-        public void Apply(T index, scoped Span<T> state)
-        {
-            T one = op.Literal(1), zero = op.Literal(0);
-            T slot = op.Subtract(first, op.Multiply(index, op.Literal(Fields)));
-            T sameToken = op.IfEqual(op.Load(slot), token, one, zero);
-            T existing = op.And(op.Load(op.Add(slot, one)), op.Literal(CallSubstitutionMask));
-            T matches = op.IfEqual(existing, substitution, sameToken, zero);
-            state[0] = op.IfEqual(state[0], unfound, op.IfEqual(matches, one, index, unfound), state[0]);
-        }
-    }
-
-    private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first, T jobs, T copied, T instanceSubstitution) : IRowStep<T>
-        where TOps : IIndexedWords<T>
-    {
-        public void Apply(T index, scoped Span<T> state)
-        {
-            T zero = op.Literal(0), one = op.Literal(1), stride = op.Literal(Stride);
-            T candidate = op.Add(offset, op.Multiply(index, stride));
-            T pc = op.IfEqual(copied, one, index, op.Load(op.Add(candidate, op.Literal(Queue))));
-            T row = op.Add(offset, op.Multiply(pc, stride));
-            T token = op.Load(op.Add(row, op.Literal(Literal)));
-            var (packed, substitution, forwarded) = BindCallShape(op, op.Load(op.Add(row, op.Literal(Arity))),
-                instanceSubstitution);
-            T live = op.IfEqual(op.Load(op.Add(row, op.Literal(In))), zero, zero, one);
-            T call = op.IfEqual(op.Load(row), op.Literal(Call), live, zero);
-            T active = op.IfEqual(copied, one, op.And(forwarded, call), one);
-            T missing = op.And(active, op.And(forwarded, op.IfEqual(instanceSubstitution, zero, one, zero)));
-            state[Error] = op.IfEqual(missing, one, op.Literal(IntegerGraph.Unsupported), state[Error]);
-            active = op.IfEqual(missing, one, zero, active);
-            token = op.IfEqual(active, one, token, zero);
-
-            T ordinary = op.IfEqual(substitution, zero, one, zero);
-            // Storage can contain arbitrary previous-build data. A hint only
-            // counts if it names the same token inside the initialized prefix.
-            T key = Key(op, jobs, token), hint = op.Load(key);
-            T safe = op.IfLess(hint, state[Tail], hint, zero);
-            T known = op.Subtract(first, op.Multiply(safe, op.Literal(Fields)));
-            T hintMatch = op.IfEqual(op.Load(known), token,
-                op.IfEqual(op.And(op.Load(op.Add(known, one)), op.Literal(CallSubstitutionMask)), zero, one, zero), zero);
-            Instance<T> instance = default;
-            instance[0] = op.IfEqual(op.And(ordinary, hintMatch), one, safe, state[Tail]);
-            op.Fold(op.IfEqual(op.And(active, op.IfEqual(ordinary, one, zero, one)), one, state[Tail], zero), instance,
-                new FindInstance<T, TOps>(op, first, token, substitution, state[Tail]));
-            T id = instance[0];
-            T fresh = op.IfEqual(id, state[Tail], one, zero);
-            T append = op.IfLess(state[Tail], capacity, op.And(fresh, active), zero);
-            op.Store(key, id, op.And(ordinary, append));
-            op.Store(op.Add(row, op.Literal(High)), op.Add(id, one), active);
-            T slot = op.Subtract(first, op.Multiply(state[Tail], op.Literal(Fields)));
-            op.Store(slot, token, append);
-            op.Store(op.Add(slot, one), packed, append);
-            state[Tail] = op.Add(state[Tail], append);
-            state[Error] = op.IfEqual(active, one, op.IfEqual(append, fresh, state[Error], op.Literal(IntegerGraph.CapacityExceeded)), state[Error]);
         }
     }
 }

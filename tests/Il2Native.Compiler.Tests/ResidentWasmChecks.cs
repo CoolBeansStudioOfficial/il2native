@@ -32,7 +32,7 @@ internal static class ResidentWasmChecks
         var semantic = middle.GetMetadataReader();
         if (semantic.AssemblyReferences.Select(h => semantic.GetString(semantic.GetAssemblyReference(h).Name))
                 .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
-            !new[] { "ResidentFreeze", "ResidentSolution", "RegisterPlan" }.All(type =>
+            !new[] { "DeclarationScan", "ResidentFreeze", "ResidentSolution", "RegisterPlan" }.All(type =>
                 semantic.TypeDefinitions.Any(h => semantic.GetString(semantic.GetTypeDefinition(h).Name) == type)))
             throw new Exception("Freeze, solution and lowering must compile against shared contracts alone");
         foreach (var module in new[] { metadata, semantic })
@@ -461,7 +461,7 @@ internal static class ResidentWasmChecks
         images.Add(Entry(GenericPrograms.Combined));
         results.Add((GenericPrograms.Combined(), 0));
         images.Add(Entry(GenericPrograms.ConstrainedCall));
-        results.Add((GenericPrograms.ConstrainedCall(), IntegerGraph.Unsupported));
+        results.Add((GenericPrograms.ConstrainedCall(), SsaRows.Unsupported));
         images.Add(Entry(GenericPrograms.SymbolicFlow));
         results.Add((GenericPrograms.SymbolicFlow(), 0));
         var forwarded = Entry(GenericPrograms.ForwardedFlow);
@@ -475,7 +475,7 @@ internal static class ResidentWasmChecks
         images.Add(EntryImages.Build(0, false, maxStack: 2, genericMetadata: true,
             unconstrainedGeneric: true, genericIdentity: true, genericArithmetic: true,
             instructions: [0x1f, 21, 0x28, 1, 0, 0, 0x2b, 0x2a]));
-        results.Add((0, IntegerGraph.Unsupported));
+        results.Add((0, SsaRows.Unsupported));
         images.Add(SubstitutedGenericCalls(locals: true));
         results.Add((42, 0));
         images.Add(SubstitutedGenericCalls(mismatch: true));
@@ -525,7 +525,7 @@ internal static class ResidentWasmChecks
         images.Add(LeaveWithArray(retain: true));
         results.Add((17, 0));
         images.Add(Entry(ArrayPrograms.OtherType));
-        results.Add((0, IntegerGraph.Unsupported));
+        results.Add((0, SsaRows.Unsupported));
         int library = images.Count;
         images.Add(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll")));
         results.Add((0, 0));
@@ -700,7 +700,7 @@ internal static class ResidentWasmChecks
         if (!results.Artifact(0).SequenceEqual(module) || !results.Artifact(2).SequenceEqual(module) ||
             results.Publication[2] != MemberBinding.Unresolved || results.Publication[3] != 0 ||
             results.Publication[6] != MemberBinding.Unresolved || results.Publication[7] != 0 ||
-            results.Publication[8] != IntegerGraph.Unsupported || results.Publication[9] != 0)
+            results.Publication[8] != SsaRows.Unsupported || results.Publication[9] != 0)
             throw new Exception("Cross-lane binding error");
         var normalIds = VerifyLinkedMethodIds(results, 0, [root, bridge, leaf]);
         var reversedIds = VerifyLinkedMethodIds(results, 2, [root, leaf, bridge]);
@@ -1183,7 +1183,7 @@ internal static class ResidentWasmChecks
             wideNative = new { upload = ResidentCompiler.Upload(wideNative), artifacts },
             stableMethods = StableMethodVectors(),
             linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module, linked.Diagnostics,
-                unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };
+                unresolved = MemberBinding.Unresolved, unsupported = SsaRows.Unsupported, expected = ArrayPrograms.Linked() } };
     }
 
     private static object StableMethodVectors()
