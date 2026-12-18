@@ -8,6 +8,9 @@ namespace Il2Native.Compiler.Resident;
 internal static class ResidentWasm
 {
     internal const uint OutputFull = 17;
+    // The two feature bytes use the same bit assignments. A feature used by
+    // emitted code also becomes part of the minimum host contract.
+    private const uint Memory64 = 1, BulkMemory = 2, ExceptionHandling = 4;
     [InlineArray(1)]
     internal struct Cursor<T> { private T first; }
 
@@ -98,6 +101,15 @@ internal static class ResidentWasm
         T version = w.Begin();
         foreach (byte b in "\u0009il2native"u8) w.B(b);
         w.B(1); w.B(1); w.B((uint)target.Width);
+        // The resident array backend emits scalar fills, and protected
+        // normal exits use ordinary branches, not WASM exception opcodes.
+        uint used = target.Width == AddressWidth.Bits64 ? Memory64 : 0;
+        uint required = used;
+        if (target.Memory64 == FeaturePolicy.Required) required |= Memory64;
+        if (target.BulkMemory == FeaturePolicy.Required) required |= BulkMemory;
+        if (target.Exceptions == FeaturePolicy.Required) required |= ExceptionHandling;
+        w.B(required);
+        w.B(used);
         w.End(version);
         T overflow = dst.IfLess(C(checked((uint)dst.Capacity * 4)), w.Position, C(OutputFull), zero);
         T status = dst.IfEqual(prior, zero, overflow, prior);

@@ -4,8 +4,24 @@ import {readFile} from 'node:fs/promises';
 if (process.argv.length !== 3) throw Error('Usage: node tools/run-resident.mjs module.wasm');
 const module = await WebAssembly.compile(await readFile(process.argv[2]));
 const [section] = WebAssembly.Module.customSections(module, 'il2native');
-const [version, abi, width] = new Uint8Array(section);
-if (version !== 1 || abi !== 1 || ![32, 64].includes(width)) throw Error('Unknown resident ABI');
+const contract = new Uint8Array(section);
+const [version, abi, width, required = width === 64 ? 1 : 0, used = width === 64 ? 1 : 0] = contract;
+if (!section || ![3, 5].includes(contract.length) || version !== 1 || abi !== 1 ||
+    ![32, 64].includes(width) || (required & ~7) || (used & ~required) ||
+    Boolean(used & 1) !== (width === 64)) throw Error('Unknown resident ABI or feature contract');
+
+// Probe binary features, not JS API names. The exnref type is 0x69.
+const header = [0, 97, 115, 109, 1, 0, 0, 0];
+const probes = [
+    [1, 'memory64', [5, 3, 1, 4, 0]],
+    [2, 'bulk memory', [1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 5, 3, 1, 0, 0,
+        10, 13, 1, 11, 0, 0x41, 0, 0x41, 0, 0x41, 0, 0xfc, 0x0b, 0, 0x0b]],
+    [4, 'exnref exception handling', [1, 5, 1, 0x60, 1, 0x69, 0]],
+];
+for (const [bit, name, body] of probes) {
+    if ((required & bit) && !WebAssembly.validate(Uint8Array.from([...header, ...body])))
+        throw Error('Resident module requires unsupported ' + name);
+}
 const memory = new WebAssembly.Memory(width === 64 ? {address:'i64', initial:1n} : {initial:1});
 const instance = await WebAssembly.instantiate(module, {env:{memory}});
 instance.exports.start();

@@ -532,7 +532,8 @@ internal static class ResidentWasmChecks
             .Concat(WideProgramCases().Select(v => v.Image))
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
-            new WasmTarget(Width: AddressWidth.Bits64));
+            new WasmTarget(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
+                Exceptions: FeaturePolicy.Required));
         var wideOutput = wideNative.ExecuteScalar();
         return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide,
             wideNative = new { upload = ResidentCompiler.Upload(wideNative),
@@ -616,6 +617,21 @@ internal static class ResidentWasmChecks
         byte[] image = File.ReadAllBytes(typeof(Fixture).Assembly.Location);
         byte[] module = ResidentCompiler.CompileWasm(image);
         if (!module.SequenceEqual(cases[0].Bytes)) throw new Exception("Placement changed module bytes");
+        // The ABI section must distinguish the actual instruction subset
+        // from a caller-requested minimum host capability.
+        void CheckCapabilities(WasmTarget target, byte[] expected)
+        {
+            var bytes = ResidentCompiler.CompileWasm(image, target);
+            int name = bytes.AsSpan().LastIndexOf("il2native"u8);
+            if (name < 0 || !bytes.AsSpan(name + 9).SequenceEqual(expected))
+                throw new Exception("Incorrect WASM host capability contract");
+        }
+        CheckCapabilities(new(), [1, 1, 32, 0, 0]);
+        CheckCapabilities(new(Memory64: FeaturePolicy.Required), [1, 1, 32, 1, 0]);
+        CheckCapabilities(new(BulkMemory: FeaturePolicy.Required), [1, 1, 32, 2, 0]);
+        CheckCapabilities(new(Exceptions: FeaturePolicy.Required), [1, 1, 32, 4, 0]);
+        CheckCapabilities(new(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
+            Exceptions: FeaturePolicy.Required), [1, 1, 64, 7, 1]);
         var shortBuffer = PeBatch.Pack([image], target: new(), outputBytes: 64).ExecuteScalar();
         if (shortBuffer.Publication is not [ResidentWasm.OutputFull, 0] || shortBuffer.Diagnostics[0] != 1)
             throw new Exception("Partial module published");
