@@ -5,13 +5,14 @@ namespace Il2Native.Compiler.Resident;
 internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
     uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics, uint[] Graph, int GraphWidth,
     uint[] MethodDependencies, int DependencyWidth, uint[] Publication, uint[] Modules, int ModuleWords,
-    uint[] Signatures, uint[] Origins, ReadOnlyMemory<byte> Input, uint[] MethodIds, int MethodIdWidth)
+    uint[] Signatures, uint[] Origins, ReadOnlyMemory<byte> Input, uint[] MethodIds, int MethodIdWidth,
+    IReadOnlyDictionary<uint, ResidentDiagnostic> ReportCatalog)
 {
     internal ResidentDiagnostic? Diagnostic(int lane)
     {
         uint status = Publication[2 * lane];
         if (status == 0) return null;
-        var diagnostic = ResidentDiagnostics.Catalog.GetValueOrDefault(status, ResidentDiagnostics.Unknown);
+        var diagnostic = ReportCatalog.GetValueOrDefault(status, ResidentDiagnostics.Unknown);
         int at = DiagnosticOriginRow.Width * lane;
         uint token = Origins[at + 1];
         if (token == 0) return diagnostic;
@@ -53,6 +54,7 @@ internal sealed class PeBatch
     internal int Count { get; }
     internal ReadOnlyMemory<byte> Bytes { get; }
     internal Compaction Diagnostics { get; }
+    internal IReadOnlyDictionary<uint, ResidentDiagnostic> ReportCatalog { get; }
 
     private static readonly RowSlot Headers = new(0, 8, "headers");
     private static readonly RowSlot Methods = new(1, 8, "methods");
@@ -74,7 +76,7 @@ internal sealed class PeBatch
     private readonly int assemblyCount;
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
-    private readonly WasmTarget? target;
+    private readonly IResidentEmitter? target;
     private readonly int graphCapacity, exportSlots, exportImageWords;
 
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
@@ -84,7 +86,7 @@ internal sealed class PeBatch
         ..(target is null ? Array.Empty<RowSlot>() : [origins, solution, frozen, semanticIds, jobs, encoded]),
         ..(target is not null && assemblyCount != 0 ? [moduleOrder] : Array.Empty<RowSlot>())];
 
-    private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes, int assemblyCount = 0)
+    private PeBatch(int count, byte[] bytes, int capacity, int maxImage, IResidentEmitter? target, int? outputBytes, int assemblyCount = 0)
     {
         this.assemblyCount = assemblyCount;
         if (assemblyCount != 0) catalog = new(20, checked(assemblyCount * ImageCatalog.Width), "catalog");
@@ -95,15 +97,15 @@ internal sealed class PeBatch
         int directory = target is null ? 1 + capacity / 5 : Math.Min(capacity, 1 + maxImage / 14);
         methodDependencies = new(13, checked(directory * DependencyMap.Width), "methodDependencies");
         this.target = target;
+        ReportCatalog = ResidentDiagnostics.Catalog(target);
         if (target is not null)
         {
-            target.Validate();
             origins = new(assemblyCount == 0 ? 20 : 21, DiagnosticOriginRow.Width, "diagnosticOrigins");
             solution = new(origins.Id + 1, ResidentSolution.Width(capacity), "solution");
             frozen = new(solution.Id + 1, ResidentFreeze.Width, "frozen");
             semanticIds = new(frozen.Id + 1, ResidentMethodIds.Width(capacity), "semanticIds");
             jobs = new(semanticIds.Id + 1, ResidentJobs.Width, "jobs");
-            encoded = new(jobs.Id + 1, ResidentWasm.FragmentWords, "encoded");
+            encoded = new(jobs.Id + 1, target.FragmentWords, "encoded");
             if (assemblyCount != 0) moduleOrder = new(encoded.Id + 1,
                 checked(assemblyCount * ModuleRanks.Width), "moduleOrder");
             int budget = outputBytes ?? checked(capacity * 128 + 256);
@@ -121,7 +123,7 @@ internal sealed class PeBatch
         Diagnostics = Compaction.Create(count);
     }
 
-    internal static PeBatch Pack(byte[][] images, int? capacity = null, WasmTarget? target = null, int? outputBytes = null, int assemblyCount = 0)
+    internal static PeBatch Pack(byte[][] images, int? capacity = null, IResidentEmitter? target = null, int? outputBytes = null, int assemblyCount = 0)
     {
         ArgumentNullException.ThrowIfNull(images);
         if (images.Length == 0) throw new ArgumentException("Missing root assembly", nameof(images));
@@ -141,7 +143,7 @@ internal sealed class PeBatch
         return new(images.Length, bytes, capacity ?? Math.Max(1, maxImage), maxImage, target, outputBytes, assemblyCount);
     }
 
-    internal static PeBatch Link(byte[] root, IReadOnlyList<byte[]> references, WasmTarget target)
+    internal static PeBatch Link(byte[] root, IReadOnlyList<byte[]> references, IResidentEmitter target)
     {
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(references);
@@ -169,7 +171,7 @@ internal sealed class PeBatch
         return bytes;
     }
 
-    internal static PeBatch LinkBatch(byte[][][] programs, WasmTarget target)
+    internal static PeBatch LinkBatch(byte[][][] programs, IResidentEmitter target)
     {
         if (programs.Length == 0 || programs[0].Length == 0 ||
             programs.Any(p => p.Length != programs[0].Length))
@@ -321,16 +323,13 @@ internal sealed class PeBatch
             RegisterPlan.Define(frame.Update(registers),
                 new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)),
                 new ResidentSolution.View<T, TOps>(frame.Source(solution), frame.Source(semanticIds)),
-                new ResidentJobs.View<T, TOps>(frame.Read(jobs)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
+                new ResidentJobs.View<T, TOps>(frame.Read(jobs)), frame.Write(Lowered), target.WidePointers);
             frame.EndMap();
-            WasmLayout layout = new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
-                target.StackBase, target.StackBytes, target.Memory64 == FeaturePolicy.Required,
-                target.BulkMemory == FeaturePolicy.Required, target.Exceptions == FeaturePolicy.Required);
-            ResidentWasm.Encode(frame.Workspace(modules),
+            target.Encode(frame.Workspace(modules),
                 new LowModule<T, TOps>(frame.Source(registers), new(frame.Source(exports)), frame.Read(Lowered)),
-                layout, frame.Write(encoded));
+                frame.Write(encoded));
             frame.EndMap();
-            ResidentWasm.Link(frame.Update(modules), frame.Read(encoded), layout, frame.Write(Publication));
+            target.Link(frame.Update(modules), frame.Read(encoded), frame.Write(Publication));
             frame.EndMap();
         }
         if (target is not null)
@@ -362,6 +361,6 @@ internal sealed class PeBatch
             buffers[Dependencies.Id], buffers[ModuleBodies.Id], buffers[OwnerBodies.Id], buffers[Closure.Id],
             scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width, buffers[methodDependencies.Id], methodDependencies.Width,
             target is null ? [] : buffers[Publication.Id], target is null ? [] : buffers[modules.Id], modules.Width, buffers[Signatures.Id],
-            target is null ? [] : buffers[origins.Id], Bytes, target is null ? [] : buffers[semanticIds.Id], semanticIds.Width);
+            target is null ? [] : buffers[origins.Id], Bytes, target is null ? [] : buffers[semanticIds.Id], semanticIds.Width, ReportCatalog);
     }
 }

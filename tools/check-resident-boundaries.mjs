@@ -31,6 +31,8 @@ const probes = active ? [
     ['ActiveWasm', 'IlContext', 'CS0234', type('global::Il2Native.IL.Types.IlContext'), 'Types']
 ] : [
     ['Front', 'LowPlan', 'CS0246', type('LowPlan')],
+    ['Front', 'FeaturePolicy', 'CS0246', type('FeaturePolicy')],
+    ['Middle', 'FeaturePolicy', 'CS0246', type('FeaturePolicy')],
     ['Middle', 'IntegerGraph', 'CS0246', type('IntegerGraph')],
     ['Middle', 'WasmLayout', 'CS0246', type('WasmLayout')],
     ['Wasm', 'SsaRows', 'CS0246', type('SsaRows')],

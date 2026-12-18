@@ -14,7 +14,7 @@ public static class ResidentCompiler
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         options.Converters.Add(new JsonStringEnumConverter());
-        return JsonSerializer.Serialize(Upload(PeBatch.Link(assembly, references, target ?? new WasmTarget())), options);
+        return JsonSerializer.Serialize(Upload(PeBatch.Link(assembly, references, (target ?? WasmTarget.Default).Bind())), options);
     }
 
     internal static object Upload(PeBatch batch)
@@ -24,7 +24,7 @@ public static class ResidentCompiler
         {
             plan = new { program = batch.WebGpuProgram(), d.Count, d.WordCount, d.Result, d.Steps },
             arena = batch.Bytes.ToArray(),
-            diagnostics = ResidentDiagnostics.Catalog,
+            diagnostics = batch.ReportCatalog,
             unknownDiagnostic = ResidentDiagnostics.Unknown
         };
     }
@@ -39,6 +39,6 @@ public static class ResidentCompiler
 
     public static byte[] CompileWasm(byte[] assembly, IReadOnlyList<byte[]> references, WasmTarget? target)
     {
-        return PeBatch.Link(assembly, references, target ?? new WasmTarget()).ExecuteScalar().Artifact(0);
+        return PeBatch.Link(assembly, references, (target ?? WasmTarget.Default).Bind()).ExecuteScalar().Artifact(0);
     }
 }

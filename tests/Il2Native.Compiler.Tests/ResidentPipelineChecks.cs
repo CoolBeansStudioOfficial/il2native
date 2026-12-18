@@ -93,10 +93,10 @@ internal static class ResidentPipelineChecks
         byte[] input = EntryImages.Build(42, false);
         var calls = new[]
         {
-            PeBatch.Pack([input], target: new()),
-            PeBatch.Pack([input], target: new(AddressWidth.Bits64, InitialPages: 2)),
-            PeBatch.Pack([[0]], target: new()),
-            PeBatch.Pack([input], target: new(), outputBytes: 16)
+            PeBatch.Pack([input], target: new WasmTarget().Bind()),
+            PeBatch.Pack([input], target: new WasmTarget(AddressWidth.Bits64, InitialPages: 2).Bind()),
+            PeBatch.Pack([[0]], target: new WasmTarget().Bind()),
+            PeBatch.Pack([input], target: new WasmTarget().Bind(), outputBytes: 16)
         };
         static (uint Status, byte[] Output) Run(PeBatch batch)
         {

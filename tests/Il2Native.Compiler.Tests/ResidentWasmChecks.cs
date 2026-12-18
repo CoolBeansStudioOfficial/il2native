@@ -38,6 +38,10 @@ internal static class ResidentWasmChecks
         if (!References(runner.GetMetadataReader()).SetEquals([primitives, scanContract, lowContract,
             "Il2Native.Compiler.Wasm", "Il2Native.Compiler.Middle", "Il2Native.Compiler.Front"]))
             throw new Exception("The resident runner must invoke the separately compiled phases");
+        var composition = runner.GetMetadataReader();
+        if (typeof(WasmTarget).Assembly != typeof(ResidentWasm).Assembly ||
+            composition.TypeReferences.Any(h => composition.GetString(composition.GetTypeReference(h).Name) is "FeaturePolicy" or "WasmLayout" or "ResidentWasm"))
+            throw new Exception("Only the actual WASM backend may interpret its feature policy or layout");
         using var middle = OpenRuntimeAssembly(typeof(ResidentFreeze), "Il2Native.Compiler.Middle");
         var semantic = middle.GetMetadataReader();
         if (!References(semantic).SetEquals([primitives, scanContract, lowContract]) ||
@@ -114,15 +118,15 @@ internal static class ResidentWasmChecks
             ArithmeticChecks.Division(words, ResidentOps.Divide, ResidentOps.FloatStack, true).PairFault != 0)
             throw new Exception("IEEE division must not have managed integer guards");
         var input = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
-        var program = PeBatch.Pack([input], target: new()).WebGpuProgram();
+        var program = PeBatch.Pack([input], target: new WasmTarget().Bind()).WebGpuProgram();
         var reference = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Bridge.dll"));
         VerifyModuleVersions(input, reference);
         foreach (var rowProgram in new[]
         {
             program,
-            PeBatch.Pack([input], target: new(AddressWidth.Bits64)).WebGpuProgram(),
-            PeBatch.Link(input, [reference], new()).WebGpuProgram(),
-            PeBatch.Link(input, [reference], new(AddressWidth.Bits64)).WebGpuProgram()
+            PeBatch.Pack([input], target: new WasmTarget(AddressWidth.Bits64).Bind()).WebGpuProgram(),
+            PeBatch.Link(input, [reference], new WasmTarget().Bind()).WebGpuProgram(),
+            PeBatch.Link(input, [reference], new WasmTarget(AddressWidth.Bits64).Bind()).WebGpuProgram()
         })
         {
             ResidentPipelineChecks.Verify(rowProgram);
@@ -148,7 +152,7 @@ internal static class ResidentWasmChecks
         WasmTarget alternative = new(InitialPages: 3, MaximumPages: 5, Exceptions: FeaturePolicy.Required,
             StackBase: 65536, StackBytes: 8192, BulkMemory: FeaturePolicy.Required);
         ResidentPipelineChecks.VerifyBackendPolicyIsolation(program,
-            PeBatch.Pack([input], target: alternative).WebGpuProgram());
+            PeBatch.Pack([input], target: alternative.Bind()).WebGpuProgram());
         ResidentPipelineChecks.RejectHiddenPlannerInput(program);
         ResidentPipelineChecks.VerifyAttemptIsolation();
         int output = program.Slots.Single(slot => slot.Name == "modules").Id;
@@ -183,7 +187,7 @@ internal static class ResidentWasmChecks
     {
         foreach (var (first, second) in new[] { (root, reference), (reference, root) })
         {
-            var arena = PeBatch.Link(first, [second], new()).Bytes;
+            var arena = PeBatch.Link(first, [second], new WasmTarget().Bind()).Bytes;
             var bundle = new ScalarSlice(PeBatch.Image(arena.Span, 0));
             var images = new[] { first, second };
             for (int slot = 0; slot < images.Length; slot++)
@@ -211,7 +215,7 @@ internal static class ResidentWasmChecks
     {
         byte[] root = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
         byte[] reference = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Bridge.dll"));
-        var fixture = PeBatch.LinkBatch([[root, reference], [reference, root]], new());
+        var fixture = PeBatch.LinkBatch([[root, reference], [reference, root]], new WasmTarget().Bind());
         var plan = fixture.WebGpuProgram();
         var slot = plan.Slots.Single(s => s.Name == "catalog");
         var dispatch = plan.Dispatches.Single(s => s.Buffers.SequenceEqual([slot.Id]));
@@ -447,7 +451,7 @@ internal static class ResidentWasmChecks
                 throw new Exception("Incorrect CLR primitive MethodSpec oracle");
         }
         finally { context.Unload(); }
-        var result = PeBatch.Pack([image], PeHeaderChecks.GraphBudget, new WasmTarget()).ExecuteScalar();
+        var result = PeBatch.Pack([image], PeHeaderChecks.GraphBudget, new WasmTarget().Bind()).ExecuteScalar();
         if (result.Graph[^1] != 4 || result.Graph[MethodQueue.DecodedTemplateIndex(PeHeaderChecks.GraphBudget)] != 3)
             throw new Exception("Four closed instances must come from exactly three decoded definitions");
         int end = result.Graph.Length - 1;
@@ -461,7 +465,7 @@ internal static class ResidentWasmChecks
             if (result.Graph[firstInstruction] != ResidentOps.Call || result.Graph[firstInstruction + SsaRows.High] != 4)
                 throw new Exception("A shared template lost its frozen call binding");
         }
-        var linkedBatch = PeBatch.LinkBatch([[image]], new WasmTarget());
+        var linkedBatch = PeBatch.LinkBatch([[image]], new WasmTarget().Bind());
         var linked = linkedBatch.ExecuteScalar();
         int linkedCapacity = PeBatch.Image(linkedBatch.Bytes.Span, 0).Length;
         if (linked.Publication[0] != 0 ||
@@ -663,7 +667,7 @@ internal static class ResidentWasmChecks
             images.Add(EntryImages.Build(0, false, instructions: il));
             results.Add((0, status));
         }
-        var batch = PeBatch.Pack(images.ToArray(), PeHeaderChecks.GraphBudget, new());
+        var batch = PeBatch.Pack(images.ToArray(), PeHeaderChecks.GraphBudget, new WasmTarget().Bind());
         var output = batch.ExecuteScalar();
         var cases = results.Select((test, lane) =>
         {
@@ -695,7 +699,7 @@ internal static class ResidentWasmChecks
         var root = Entry(ArrayPrograms.Linked);
         var bridge = File.ReadAllBytes(typeof(Samples.Numeric).Assembly.Location);
         var leaf = File.ReadAllBytes(typeof(Fixture).Assembly.Location);
-        var batch = PeBatch.Link(root, [bridge, leaf], new());
+        var batch = PeBatch.Link(root, [bridge, leaf], new WasmTarget().Bind());
         var imported = batch.ExecuteScalar();
         var module = imported.Artifact(0);
         int tail = imported.Graph.Length - 1;
@@ -719,7 +723,7 @@ internal static class ResidentWasmChecks
             throw new Exception("Unrelated version changed binding");
         foreach (byte[][] refs in new byte[][][] { [bridge], [leaf], [bridge, bridge, leaf], [bridge, wrongVersion], [bridge, leaf[..128]] })
         {
-            var result = PeBatch.Link(root, refs, new()).ExecuteScalar();
+            var result = PeBatch.Link(root, refs, new WasmTarget().Bind()).ExecuteScalar();
             if (result.Publication is not [MemberBinding.Unresolved, 0])
                 throw new Exception($"Unexpected binding failure {result.Publication[0]}");
         }
@@ -745,7 +749,7 @@ internal static class ResidentWasmChecks
         }
         var lanes = PeBatch.LinkBatch([[root, bridge, leaf], [root, bridge, wrongVersion], [root, leaf, bridge],
             [cyclicScope, bridge, leaf], [Entry(ArrayPrograms.LinkedConstraint), bridge, leaf],
-            [root, wrongVersion, bridge]], new());
+            [root, wrongVersion, bridge]], new WasmTarget().Bind());
         var results = lanes.ExecuteScalar();
         if (!results.Artifact(0).SequenceEqual(module) || !results.Artifact(2).SequenceEqual(module) ||
             results.Publication[2] != MemberBinding.Unresolved || results.Publication[3] != 0 ||
@@ -1207,7 +1211,7 @@ internal static class ResidentWasmChecks
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
-                Exceptions: FeaturePolicy.Required));
+                Exceptions: FeaturePolicy.Required).Bind());
         var wideOutput = wideNative.ExecuteScalar();
         return (wideNative, Enumerable.Range(0, wideInputs.Length).Select(wideOutput.Artifact).ToArray());
     }
@@ -1243,7 +1247,7 @@ internal static class ResidentWasmChecks
                 0x28, (byte)(reversed ? 2 : 3), 0, 0, 6, 0x58, 0x2a],
             callees: [new(0, [0x19, 0x2a]), new(0, [0x1b, 0x2a])]);
         const int budget = 96;
-        var fixture = PeBatch.Pack([Make(false), Make(true), SubstitutedGenericCalls()], budget, new());
+        var fixture = PeBatch.Pack([Make(false), Make(true), SubstitutedGenericCalls()], budget, new WasmTarget().Bind());
         var tested = fixture.ExecuteScalar();
         uint[][] expected = [[0, 1, 2], [0, 2, 1], [0, 1, 2]];
         uint[] decoded = [3, 3, 2];
@@ -1735,8 +1739,16 @@ internal static class ResidentWasmChecks
         byte[] requiresEh = CheckCapabilities(new(Exceptions: FeaturePolicy.Required), [1, 1, 32, 4, 0]);
         byte[] requiresAll = CheckCapabilities(new(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
             Exceptions: FeaturePolicy.Required), [1, 1, 64, 7, 1]);
+        // A wasm32 module may still require a memory64-capable host. The
+        // incompatible reverse case cannot be published.
+        bool incompatible = false;
+        try { ResidentCompiler.CompileWasm(image, new(Width: AddressWidth.Bits64, Memory64: FeaturePolicy.Forbidden)); }
+        catch (NotSupportedException ex) when (ex.Message == "wasm64 requires memory64 for linear memory") { incompatible = true; }
+        if (!incompatible) throw new Exception("Forbidden memory64 was accepted for a wasm64 module");
+        if (requiresEh.AsSpan().SequenceEqual(module))
+            throw new Exception("A required host feature did not change the artifact contract");
         VerifyHostContract(module, requiresEh, requiresAll, cases[0].Expected);
-        var shortBuffer = PeBatch.Pack([image], target: new(), outputBytes: 64).ExecuteScalar();
+        var shortBuffer = PeBatch.Pack([image], target: new WasmTarget().Bind(), outputBytes: 64).ExecuteScalar();
         if (shortBuffer.Publication is not [ResidentWasm.OutputFull, 0] || shortBuffer.Diagnostics[0] != 1 ||
             shortBuffer.Diagnostic(0)?.Origin is not null)
             throw new Exception("Partial module published");
@@ -1770,7 +1782,7 @@ internal static class ResidentWasmChecks
             Wide = ResidentCompiler.CompileWasm(Entry(pair.Program), new WasmTarget(Width: AddressWidth.Bits64, StackBytes: pair.Bytes))
         }).ToArray();
         int loopValue = ArrayPrograms.LoopAllocation();
-        var invalidLayout = PeBatch.Pack([sorter], target: new WasmTarget(StackBase: 0)).ExecuteScalar();
+        var invalidLayout = PeBatch.Pack([sorter], target: new WasmTarget(StackBase: 0).Bind()).ExecuteScalar();
         if (invalidLayout.Publication is not [20, 0]) throw new Exception("Null region base accepted");
         byte[] wideSort = ResidentCompiler.CompileWasm(sorter, new WasmTarget(Width: AddressWidth.Bits64,
             StackBytes: peak, BulkMemory: FeaturePolicy.Forbidden));

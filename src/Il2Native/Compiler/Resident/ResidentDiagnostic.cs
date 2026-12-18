@@ -45,8 +45,8 @@ public sealed class ResidentCompilationException : NotSupportedException
 // formatting it after publication does not read or interpret intermediate state.
 internal static class ResidentDiagnostics
 {
-    internal static IReadOnlyDictionary<uint, ResidentDiagnostic> Catalog { get; } =
-        new Dictionary<uint, ResidentDiagnostic>
+    private static readonly Dictionary<uint, ResidentDiagnostic> Common =
+        new()
         {
             [1] = Error("ILN1001", "Invalid PE header."),
             [2] = Error("ILN1002", "Invalid CLI header."),
@@ -64,20 +64,26 @@ internal static class ResidentDiagnostics
             [SsaRows.CapacityExceeded] = Error("ILN1014", "The resident IL graph exceeded its capacity."),
             [ResidentFreeze.NoEntry] = Error("ILN1015", "No eligible entry point or export was found."),
             [ResidentFreeze.UndeclaredCall] = Error("ILN1016", "A reachable direct call has no matching declaration at Program freeze."),
-            [ResidentWasm.OutputFull] = Error("ILN1017", "The WASM module exceeded the emission buffer."),
             [FrameOwnership.Escape] = Error("ILN1018", "An array lifetime could not be proved within the supported ownership model."),
             [FrameOwnership.InvalidPlan] = Error("ILN1019", "The array lifetime plan did not pass verification."),
-            [ResidentWasm.InvalidRegion] = Error("ILN1020", "The managed stack region has an invalid base or size for the target's initial memory."),
-            [ExportRoots.Invalid] = Error("ILN1021", "Invalid or unsupported WASM export declaration."),
+            [ExportRoots.Invalid] = Error("ILN1021", "Invalid or unsupported native export declaration."),
             [MemberBinding.Unresolved] = Error("ILN1022", "A referenced member could not be bound uniquely."),
             [RegisterPlan.InvalidOperation] = Error("ILN1023", "A reachable operation did not pass lowering verification."),
             [ResidentFreeze.InvalidDirectory] = Error("ILN1024", "The scanned method directory failed Program freeze verification."),
             [ResidentFreeze.DuplicateIdentity] = Error("ILN1025", "Two reached methods have the same canonical identity."),
             [ResidentJobs.Unrooted] = Error("ILN1026", "A planned job has no verified demand from a root."),
-            [ResidentWasm.InvalidFragments] = Error("ILN1027", "The encoded WASM section ranges do not form a linkable module."),
             [MemberBinding.InvalidCallSite] = Error("ILN1028", "A template worker reported a call outside its checked live body."),
             [uint.MaxValue] = Error("ILN1099", "The resident compiler could not validate its entry closure.")
         };
+
+    internal static IReadOnlyDictionary<uint, ResidentDiagnostic> Catalog(IResidentEmitter? emitter)
+    {
+        if (emitter is null) return Common;
+        var codes = new Dictionary<uint, ResidentDiagnostic>(Common);
+        foreach (var diagnostic in emitter.Diagnostics)
+            codes.Add(diagnostic.Status, Error(diagnostic.Id, diagnostic.Message));
+        return codes;
+    }
 
     internal static ResidentDiagnostic Unknown { get; } = Error("ILN1000", "The executor published an unknown failure code.");
 

@@ -21,7 +21,7 @@ internal static class ImportBaseline
                 callees: Enumerable.Range(0, siblings).Select(i =>
                     new IntegerGraphChecks.Callee(0, [0x1f,(byte)i,0x17,0x58,0x2a])).ToArray());
             var images = Enumerable.Repeat(image, count).ToArray();
-            PeBatch Batch() => PeBatch.Pack(images, budget, emit ? new WasmTarget() : null);
+            PeBatch Batch() => PeBatch.Pack(images, budget, emit ? new WasmTarget().Bind() : null);
             byte[]? legacy = null, resident = null;
             void Legacy()
             {
