@@ -15,6 +15,28 @@ internal static class ResidentWasmChecks
     internal static void CheckEncoderInputs()
     {
         var words = new ScalarWords([], 0, 0);
+        (uint Cli, uint Mode)[] storage =
+        [
+            (IntegerSignatures.Void, LowStorage.NoValue),
+            (IntegerSignatures.Boolean, LowStorage.Truncate8Zero),
+            (IntegerSignatures.Char, LowStorage.Truncate16Zero),
+            (IntegerSignatures.I1, LowStorage.Truncate8Signed),
+            (IntegerSignatures.U1, LowStorage.Truncate8Zero),
+            (IntegerSignatures.I2, LowStorage.Truncate16Signed),
+            (IntegerSignatures.U2, LowStorage.Truncate16Zero),
+            (IntegerSignatures.U4, LowStorage.Identity),
+            (IntegerSignatures.U8, LowStorage.UnsignedWide),
+            (IntegerSignatures.R4, LowStorage.RoundToSingle),
+            (IntegerSignatures.R8, LowStorage.Double),
+            (IntegerSignatures.IntArray, LowStorage.Reference)
+        ];
+        foreach (var (cli, mode) in storage)
+            if (RegisterPlan.NormalizeStorage(words, cli, false) != mode ||
+                RegisterPlan.NormalizeStorage(words, cli, true) != mode)
+                throw new Exception("Storage type did not lower to the expected target-neutral action");
+        if (RegisterPlan.NormalizeStorage(words, IntegerSignatures.NativeUInt, false) != LowStorage.Identity ||
+            RegisterPlan.NormalizeStorage(words, IntegerSignatures.NativeUInt, true) != LowStorage.UnsignedWide)
+            throw new Exception("Native integer storage lost its bound pointer width");
         foreach (bool native64 in new[] { false, true })
         foreach (uint width in new uint[] { 1, 2, 4 })
         {

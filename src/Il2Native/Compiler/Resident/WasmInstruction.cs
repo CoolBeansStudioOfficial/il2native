@@ -19,15 +19,15 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         var w = new WasmWriter<T, TOps>(op, state[0]);
         T zero = C(0), one = C(1), kind = Field(RegisterPlan.Kind);
         T left = Field(RegisterPlan.Left), right = Field(RegisterPlan.Right);
-        T literal = Field(RegisterPlan.Immediate), storage = Field(RegisterPlan.Storage);
+        T literal = Field(RegisterPlan.Immediate), storage = Field(RegisterPlan.StorageMode);
         T result = Field(RegisterPlan.Result);
         T call = Eq(kind, Call), ret = Eq(kind, Return);
         T load = op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal));
         T store = op.Or(Eq(kind, StoreArgument), Eq(kind, StoreLocal));
-        T floatStorage = IntegerSignatures.IsFloat(op, storage);
+        T floatStorage = Range(storage, LowStorage.RoundToSingle, 2);
         T floatStore = op.And(op.Or(store, ret), floatStorage);
         T floatArgument = op.And(Eq(kind, LoadArgument), floatStorage);
-        T singleStorage = Eq(storage, IntegerSignatures.R4);
+        T singleStorage = Eq(storage, LowStorage.RoundToSingle);
         T branch = Range(kind, BranchEqual, 10), comparison = Range(kind, Equal, 5);
         T cond = Range(kind, IfFalse, 2), table = Eq(kind, Switch);
         T arithmetic = Range(kind, Add, 6), unary = Range(kind, Negate, 2);
@@ -58,7 +58,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T widenLeft = Eq(op.And(coercions, C(ArithmeticChecks.WidenLeft)), ArithmeticChecks.WidenLeft);
         T widenRight = Eq(op.And(coercions, C(ArithmeticChecks.WidenRight)), ArithmeticChecks.WidenRight);
         T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, faultableBinary)));
-        T nothing = Eq(storage, IntegerSignatures.Void);
+        T nothing = Eq(storage, LowStorage.NoValue);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(op.Or(convert, floatConversion), Eq(kind, Dup)))));
         hasLeft = op.Or(hasLeft, op.And(ret, Eq(nothing, 0)));
 
@@ -198,17 +198,15 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         Restore(ref w, op.And(check, Eq(op.And(action, C(RegisterPlan.RestoreOnFault)), RegisterPlan.RestoreOnFault)), markLocal);
         w.Optional(check, 0x42, 0, 0x0f, 0x0b);
 
-        // CLI small integers truncate at a storage boundary, then extend on
-        // load. Native integers stay distinct in the IR; their physical
-        // width is selected here, alongside the module's memory width.
-        T zeroExtend = Eq(storage, IntegerSignatures.U8);
-        if (wide) zeroExtend = op.Or(zeroExtend, Eq(storage, IntegerSignatures.NativeUInt));
+        // The low IR selects how to normalize storage; only the WASM
+        // instructions used to express that normalization are chosen here.
+        T zeroExtend = Eq(storage, LowStorage.UnsignedWide);
         T unsigned = op.Or(extendInput, op.And(input32, op.And(Eq(kind, ConvertInteger), zeroExtend)));
         w.When(unsigned, 0xa7); w.When(unsigned, 0xad);
-        T narrow = Range(storage, IntegerSignatures.Boolean, 6);
-        T bits8 = op.Or(Eq(storage, IntegerSignatures.Boolean), Range(storage, IntegerSignatures.I1, 2));
+        T narrow = Range(storage, LowStorage.Truncate8Zero, 4);
+        T bits8 = Range(storage, LowStorage.Truncate8Zero, 2);
         T distance = op.IfEqual(bits8, one, C(56), C(48));
-        T signed = op.Or(Eq(storage, IntegerSignatures.I1), Eq(storage, IntegerSignatures.I2));
+        T signed = op.Or(Eq(storage, LowStorage.Truncate8Signed), Eq(storage, LowStorage.Truncate16Signed));
         w.When(narrow, 0x42); w.Byte(distance, narrow); w.When(narrow, 0x86);
         w.When(narrow, 0x42); w.Byte(distance, narrow);
         w.Byte(op.IfEqual(signed, one, C(0x87), C(0x88)), narrow);

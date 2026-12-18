@@ -7,10 +7,10 @@ namespace Il2Native.Compiler.Resident;
 // without copies. Calls receive a contiguous range and a frozen method index.
 internal static class RegisterPlan
 {
-    internal const int Kind = 0, Immediate = 1, High = 2, Storage = 3, Left = 4, Right = 5,
+    internal const int Kind = 0, Immediate = 1, High = 2, StorageMode = 3, Left = 4, Right = 5,
         Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
     // Integral binary-division rows have no immediate, storage or call arity.
-    internal const int FaultKinds = Arity, PairLeftLow = Immediate, PairLeftHigh = High, PairRight = Storage;
+    internal const int FaultKinds = Arity, PairLeftLow = Immediate, PairLeftHigh = High, PairRight = StorageMode;
     // A checked conversion has one operand, no immediate and no call arity.
     internal const int RangeMinLow = Immediate, RangeMinHigh = High, RangeLimitLow = Right, RangeLimitHigh = Arity;
     internal const int ConversionFlags = Input;
@@ -89,8 +89,8 @@ internal static class RegisterPlan
             T owns = op.IfEqual(mode, zero, zero, one);
             T fault = op.IfEqual(op.And(owns, faultable), one, C(RestoreOnFault), zero);
             T exit = op.IfEqual(op.And(owns, ret), one, C(RestoreOnReturn), zero);
-            T returnedArray = op.IfEqual(op.Load(op.Add(row, C(Storage))),
-                C(IntegerSignatures.IntArray), one, zero);
+            T returnedArray = op.IfEqual(op.Load(op.Add(row, C(StorageMode))),
+                C(LowStorage.Reference), one, zero);
             T carry = op.IfEqual(op.And(op.And(owns, ret), returnedArray), one, C(CarryReturn), zero);
             op.Store(action, op.Or(op.Or(rewind, fault), op.Or(exit, carry)), op.Or(faultable, ret));
         }
@@ -186,7 +186,8 @@ internal static class RegisterPlan
             T leftNode = op.Multiply(op.Add(start, op.Subtract(leftNodeId, one)), C(IntegerGraph.Stride));
 
             op.Store(op.Add(dst, C(High)), op.IfEqual(boundary, one, roots, high), one);
-            op.Store(op.Add(dst, C(Storage)), Field(row, IntegerGraph.Storage), one);
+            T storage = Field(row, IntegerGraph.Storage);
+            op.Store(op.Add(dst, C(StorageMode)), NormalizeStorage(op, storage, native64), one);
             op.Store(op.Add(dst, C(Left)), Register(Field(row, IntegerGraph.Left)), one);
             op.Store(op.Add(dst, C(Right)), Register(Field(row, IntegerGraph.Right)), one);
             op.Store(op.Add(dst, C(Destination)), Register(size), one);
@@ -207,12 +208,31 @@ internal static class RegisterPlan
                 new LowerDivision<T, TOps>(op, dst, kind, result,
                     Field(row, IntegerGraph.Left), Field(row, IntegerGraph.Right), length, native64));
             op.Fold(IntegerGraph.CheckedConversion(op, kind), state,
-                new LowerConversion<T, TOps>(op, dst, kind, input, Field(row, IntegerGraph.Storage),
+                new LowerConversion<T, TOps>(op, dst, kind, input, storage,
                     Field(row, IntegerGraph.Left), length, native64));
             op.Fold(checkedBinary, state,
                 new LowerOverflow<T, TOps>(op, dst, kind, result, Field(leftNode, IntegerGraph.ResultType), input,
                     Field(row, IntegerGraph.Left), Field(row, IntegerGraph.Right), length, native64));
         }
+    }
+
+    internal static T NormalizeStorage<T, TOps>(TOps op, T storage, bool native64) where TOps : IWordOps<T>
+    {
+        T C(uint value) => op.Literal(value);
+        T Pick(uint cli, uint low, T other) => op.IfEqual(storage, C(cli), C(low), other);
+        T mode = C(LowStorage.Identity);
+        if (native64) mode = Pick(IntegerSignatures.NativeUInt, LowStorage.UnsignedWide, mode);
+        mode = Pick(IntegerSignatures.U8, LowStorage.UnsignedWide, mode);
+        mode = Pick(IntegerSignatures.Void, LowStorage.NoValue, mode);
+        mode = Pick(IntegerSignatures.IntArray, LowStorage.Reference, mode);
+        mode = Pick(IntegerSignatures.R4, LowStorage.RoundToSingle, mode);
+        mode = Pick(IntegerSignatures.R8, LowStorage.Double, mode);
+        mode = Pick(IntegerSignatures.Boolean, LowStorage.Truncate8Zero, mode);
+        mode = Pick(IntegerSignatures.U1, LowStorage.Truncate8Zero, mode);
+        mode = Pick(IntegerSignatures.I1, LowStorage.Truncate8Signed, mode);
+        mode = Pick(IntegerSignatures.Char, LowStorage.Truncate16Zero, mode);
+        mode = Pick(IntegerSignatures.U2, LowStorage.Truncate16Zero, mode);
+        return Pick(IntegerSignatures.I2, LowStorage.Truncate16Signed, mode);
     }
 
     private readonly struct LowerOverflow<T, TOps>(TOps op, T row, T kind, T width, T lhsType, T rhsType,
