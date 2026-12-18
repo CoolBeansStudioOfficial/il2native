@@ -261,6 +261,27 @@ try {
         if (!acceptedConstants || acceptedConstants >= constants || typed === acceptedConstants)
             throw Error('Missing constant or control flow coverage');
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
+        // Run the production catalog kernel by itself as a test, so we can
+        // compare module-version words with the .NET oracle after completion.
+        const versions = wasm.moduleVersions;
+        const versionImages = Uint8Array.from(atob(versions.arena), c => c.charCodeAt(0));
+        const versionSource = storage(versionImages.byteLength);
+        const versionTarget = storage(versions.expected.length * versions.stride * 4);
+        const versionRead = device.createBuffer({size:versionTarget.size, usage:U.MAP_READ | U.COPY_DST});
+        device.queue.writeBuffer(versionSource, 0, versionImages);
+        const versionEncoder = device.createCommandEncoder();
+        prepareRowMap(device, versions.count, versions.shader).record(versionEncoder, versionSource, versionTarget);
+        versionEncoder.copyBufferToBuffer(versionTarget, 0, versionRead, 0, versionTarget.size);
+        device.queue.submit([versionEncoder.finish()]);
+        await versionRead.mapAsync(GPUMapMode.READ);
+        const versionWords = new Uint32Array(versionRead.getMappedRange());
+        for (const [row, expectedVersion] of versions.expected.entries()) {
+            const offset = row * versions.stride + versions.first;
+            if (expectedVersion.some((word, i) => word !== versionWords[offset + i]))
+                throw Error('Module version mismatch in catalog row ' + row);
+        }
+        versionRead.unmap();
+        for (const buffer of [versionSource,versionTarget,versionRead]) buffer.destroy();
         await fetch('./imported', {method:'POST'});
         const {compileResident} = await import('./resident-wasm.mjs');
         const linkedArtifacts = await compileResident(device, wasm.linked.upload);

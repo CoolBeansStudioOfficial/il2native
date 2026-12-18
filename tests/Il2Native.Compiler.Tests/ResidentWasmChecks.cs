@@ -68,6 +68,7 @@ internal static class ResidentWasmChecks
         var input = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
         var program = PeBatch.Pack([input], target: new()).WebGpuProgram();
         var reference = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Bridge.dll"));
+        VerifyModuleVersions(input, reference);
         foreach (var rowProgram in new[]
         {
             program,
@@ -119,6 +120,47 @@ internal static class ResidentWasmChecks
             !program.Dispatches[lowerIndex].Buffers.Take(program.Kernels[program.Dispatches[lowerIndex].Kernel].InputWidths.Length).Contains(solved) ||
             dispatch.Buffers.Contains(solved))
             throw new Exception("Semantic proofs must flow through lowering, not straight to the encoder");
+    }
+
+    private static void VerifyModuleVersions(byte[] root, byte[] reference)
+    {
+        foreach (var (first, second) in new[] { (root, reference), (reference, root) })
+        {
+            var arena = PeBatch.Link(first, [second], new()).Bytes;
+            var bundle = new ScalarSlice(PeBatch.Image(arena.Span, 0));
+            var images = new[] { first, second };
+            for (int slot = 0; slot < images.Length; slot++)
+            {
+                ImageCatalog.Record<uint> record = default;
+                ImageCatalog.Decode(default(ScalarWords), bundle, images.Length, (uint)slot, record);
+                uint[] expected = ExpectedModuleVersion(images[slot]);
+                var version = record[ImageCatalog.Version..ImageCatalog.Header];
+                if (!version.SequenceEqual(expected))
+                    throw new Exception("Module identity must be independent of the input directory slot");
+            }
+        }
+    }
+
+    private static uint[] ExpectedModuleVersion(byte[] image)
+    {
+        using var pe = new PEReader(new MemoryStream(image));
+        var reader = pe.GetMetadataReader();
+        var guid = reader.GetGuid(reader.GetModuleDefinition().Mvid).ToByteArray();
+        return [1, .. Enumerable.Range(0, 4).Select(word =>
+            BinaryPrimitives.ReadUInt32LittleEndian(guid.AsSpan(word * 4)))];
+    }
+
+    private static object ModuleVersionVectors()
+    {
+        byte[] root = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
+        byte[] reference = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Bridge.dll"));
+        var fixture = PeBatch.LinkBatch([[root, reference], [reference, root]], new());
+        var plan = fixture.WebGpuProgram();
+        var slot = plan.Slots.Single(s => s.Name == "catalog");
+        var dispatch = plan.Dispatches.Single(s => s.Buffers.SequenceEqual([slot.Id]));
+        return new { shader = plan.Kernels[dispatch.Kernel], arena = fixture.Bytes.ToArray(), fixture.Count,
+            stride = ImageCatalog.Width, first = ImageCatalog.Version,
+            expected = new[] { root, reference, reference, root }.Select(ExpectedModuleVersion).ToArray() };
     }
 
     private static byte[] Entry(Func<int> program)
@@ -1121,7 +1163,7 @@ internal static class ResidentWasmChecks
         var (batch, cases) = Compile();
         var linked = Link();
         var (wideNative, artifacts) = WideNativeOutput();
-        return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide,
+        return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide, moduleVersions = ModuleVersionVectors(),
             wideNative = new { upload = ResidentCompiler.Upload(wideNative), artifacts },
             linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module, linked.Diagnostics,
                 unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };

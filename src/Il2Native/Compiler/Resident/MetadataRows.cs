@@ -5,13 +5,14 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Resolve the CLI tables, entry signature and declaring-type layout in one pass.</summary>
 internal static class MetadataRows
 {
-    private const int Cursor = 0, Valid = 1, Tables = 2, Blobs = 4, Strings = 6;
+    private const int Cursor = 0, Valid = 1, Tables = 2, Blobs = 4, Strings = 6, Guids = 8;
     // Each table has a checked offset, row count, stride and owner index width.
     internal const int GenericParam = 0, MethodSpec = 4, GenericConstraint = 8, GenericWords = 12;
-    [InlineArray(8)]
+    internal const int VersionWords = 5; // present plus the full ModuleVersionId
+    [InlineArray(10)]
     private struct Streams<T> { private T first; }
 
-    private readonly ref struct StreamStep<T, TOps, TSource>(TOps op, TSource source, T root, T size)
+    private readonly ref struct StreamStep<T, TOps, TSource>(TOps op, TSource source, T root, T size, bool moduleIdentity)
         : IRowStep<T> where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -38,6 +39,8 @@ internal static class MetadataRows
             Match(state, Tables, name, length, "#~"u8, address, bytes);
             Match(state, Blobs, name, length, "#Blob"u8, address, bytes);
             Match(state, Strings, name, length, "#Strings"u8, address, bytes);
+            if (moduleIdentity)
+                Match(state, Guids, name, length, "#GUID"u8, address, bytes);
         }
 
         private void Match(scoped Span<T> state, int slot, T name, T length,
@@ -78,11 +81,13 @@ internal static class MetadataRows
     }
 
     internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> header,
-        Span<T> row, Span<T> signature, Span<T> layout, Span<T> nesting = default, Span<T> generics = default)
+        Span<T> row, Span<T> signature, Span<T> layout, Span<T> nesting = default, Span<T> generics = default,
+        Span<T> moduleVersion = default)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 22 ||
-            (!nesting.IsEmpty && nesting.Length != 3) || (!generics.IsEmpty && generics.Length != GenericWords))
+            (!nesting.IsEmpty && nesting.Length != 3) || (!generics.IsEmpty && generics.Length != GenericWords) ||
+            (!moduleVersion.IsEmpty && moduleVersion.Length != VersionWords))
             throw new ArgumentException("Invalid metadata row width");
         var read = new ImageReader<T, TOps, TSource>(op, image);
         T C(uint n) => op.Literal(n);
@@ -104,9 +109,9 @@ internal static class MetadataRows
         Streams<T> streams = default;
         streams[Cursor] = cursor;
         streams[Valid] = valid;
-        for (int i = 2; i < 8; i++) streams[i] = zero;
+        for (int i = 2; i < 10; i++) streams[i] = zero;
         op.Fold(op.IfEqual(valid, one, count, zero), streams,
-            new StreamStep<T, TOps, TSource>(op, image, root, size));
+            new StreamStep<T, TOps, TSource>(op, image, root, size, !moduleVersion.IsEmpty));
 
         T tables = streams[Tables], blob = streams[Blobs];
         T directoryOk = op.IfEqual(tables, zero, zero, streams[Valid]);
@@ -141,7 +146,25 @@ internal static class MetadataRows
             tablesOk = op.IfFits(position, rows, stride, end, tablesOk, zero);
             position = op.Add(position, op.Multiply(rows, stride));
         }
+        T moduleAt = position;
         Advance(modules, op.Add(op.Add(two, strings), op.Multiply(C(3), guids)));
+        if (!moduleVersion.IsEmpty)
+        {
+            // The Module row's GUID index is one-based, including for a
+            // wide heap. Guard the full range before exposing its value.
+            T guidIndexAt = op.Add(op.Add(moduleAt, two), strings);
+            T guidIndex = op.IfEqual(guids, two, read.U16(guidIndexAt), read.U32(guidIndexAt));
+            T guidBase = streams[Guids], index = op.Subtract(guidIndex, one);
+            T present = op.And(directoryOk, tablesOk);
+            present = op.IfEqual(modules, one, present, zero);
+            present = op.IfEqual(guidBase, zero, zero, present);
+            present = op.IfFits(zero, guidIndex, C(16), streams[Guids + 1], present, zero);
+            present = op.IfEqual(guidIndex, zero, zero, present);
+            T guidAt = op.Add(guidBase, op.Multiply(index, C(16)));
+            moduleVersion[0] = present;
+            for (uint word = 0; word < 4; word++)
+                moduleVersion[(int)word + 1] = op.IfEqual(present, one, read.U32(guidAt, word * 4), zero);
+        }
         T refsAt = position;
         Advance(refs, op.Add(scope, names));
         T typeOffset = position;
