@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Buffers.Binary;
 using System.Reflection.PortableExecutable;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Text.Json;
@@ -18,6 +19,145 @@ internal static class ResidentWasmChecks
         BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(pe.PEHeaders.CorHeaderStartOffset + 20),
             program.Method.MetadataToken);
         return image;
+    }
+
+    private static IEnumerable<(byte[] Image, int Narrow, int Wide)> NativeConversions()
+    {
+        foreach (var (value, shortInput) in new[] { (-1L, true), (0x180000000L, false) })
+        foreach (bool signedNative in new[] { false, true })
+        foreach (bool signedResult in new[] { false, true })
+        {
+            var raw = new List<byte>();
+            raw.Add(shortInput ? (byte)0x20 : (byte)0x21);
+            for (int i = 0; i < (shortInput ? 4 : 8); i++) raw.Add(unchecked((byte)(value >> (i * 8))));
+            raw.AddRange([(byte)(signedNative ? 0xd3 : 0xe0), 0x0a, 0x06, (byte)(signedResult ? 0x6a : 0x6e),
+                0x1f, 32, 0x63, 0x69, 0x2a]); // Expose the converted high 32 bits.
+
+            var oracle = new DynamicMethod("NativeConversion", typeof(int), Type.EmptyTypes);
+            var il = oracle.GetILGenerator();
+            if (shortInput) il.Emit(OpCodes.Ldc_I4, (int)value); else il.Emit(OpCodes.Ldc_I8, value);
+            il.Emit(signedNative ? OpCodes.Conv_I : OpCodes.Conv_U);
+            il.DeclareLocal(typeof(nint));
+            il.Emit(OpCodes.Stloc_0);
+            il.Emit(OpCodes.Ldloc_0);
+            il.Emit(signedResult ? OpCodes.Conv_I8 : OpCodes.Conv_U8);
+            il.Emit(OpCodes.Ldc_I4, 32);
+            il.Emit(OpCodes.Shr_Un);
+            il.Emit(OpCodes.Conv_I4);
+            il.Emit(OpCodes.Ret);
+            int native = oracle.CreateDelegate<Func<int>>()();
+            int narrow = signedResult && unchecked((int)value) < 0 ? -1 : 0;
+            int wide = shortInput && !signedNative ? 0 : (int)(value >> 32);
+            if (native != (IntPtr.Size == 4 ? narrow : wide))
+                throw new Exception($"Native conversion formula disagreed with .NET: {value}, {signedNative}, {signedResult}, {native}");
+            yield return (EntryImages.Build(0, false, maxStack: 2, instructions: raw.ToArray(), locals: 1, nativeLocals: true), narrow, wide);
+        }
+    }
+
+    private static IEnumerable<(byte[] Image, int Narrow, int Wide)> NativeArithmetic()
+    {
+        const int BothNative = 0, LeftI32 = 1, RightI32 = 2, NativeShiftCount = 3;
+        (OpCode Op, long Left, long Right, bool Unary, bool Shift, bool High, int Narrow, int Wide, int Form)[] cases =
+        [
+            (OpCodes.Add, 0x17fffffffL, 1, false, false, true, -1, 1, BothNative),
+            (OpCodes.Sub, 0x180000000L, 1, false, false, true, 0, 1, BothNative),
+            (OpCodes.Mul, 0x140000000L, 2, false, false, true, -1, 2, BothNative),
+            (OpCodes.And, 0x1ffffffffL, 0x180000000L, false, false, true, -1, 1, BothNative),
+            (OpCodes.Shl, 1, 32, false, true, false, 1, 0, BothNative),
+            (OpCodes.Shr, 0x180000000L, 32, false, true, false, int.MinValue, 1, BothNative),
+            (OpCodes.Shr_Un, 0x180000000L, 31, false, true, false, 1, 3, BothNative),
+            (OpCodes.Neg, 0x180000001L, 0, true, false, true, 0, -2, BothNative),
+            (OpCodes.Cgt_Un, -1, 0x100000001L, false, false, false, 1, 1, BothNative),
+            (OpCodes.Clt, -2147483649L, 0, false, false, false, 0, 1, BothNative),
+            (OpCodes.Add, -1, 0x100000001L, false, false, true, 0, 1, LeftI32),
+            (OpCodes.Sub, 0x100000000L, -1, false, false, true, 0, 1, RightI32),
+            (OpCodes.And, 0x100000001L, -1, false, false, true, 0, 1, RightI32),
+            (OpCodes.Cgt_Un, -1, 0x100000001L, false, false, false, 1, 1, LeftI32),
+            (OpCodes.Ceq, 0xffffffffL, -1, false, false, false, 1, 0, RightI32),
+            (OpCodes.Shl, 1, 32, false, true, false, 1, 0, NativeShiftCount),
+        ];
+        foreach (var c in cases)
+        {
+            var raw = new List<byte>();
+            var oracle = new DynamicMethod("NativeArithmetic", typeof(int), Type.EmptyTypes);
+            var il = oracle.GetILGenerator();
+            void Emit(OpCode opcode)
+            {
+                if (opcode.Size == 2) raw.Add((byte)(unchecked((ushort)opcode.Value) >> 8));
+                raw.Add(unchecked((byte)opcode.Value));
+                il.Emit(opcode);
+            }
+            void Native(long value)
+            {
+                raw.Add(0x21);
+                for (int i = 0; i < 8; i++) raw.Add(unchecked((byte)(value >> (i * 8))));
+                il.Emit(OpCodes.Ldc_I8, value);
+                Emit(OpCodes.Conv_I);
+            }
+            void Count(byte n)
+            {
+                raw.AddRange([0x1f, n]);
+                il.Emit(OpCodes.Ldc_I4_S, (sbyte)n);
+            }
+            void Int32(int value)
+            {
+                raw.Add(0x20);
+                for (int i = 0; i < 4; i++) raw.Add(unchecked((byte)(value >> (i * 8))));
+                il.Emit(OpCodes.Ldc_I4, value);
+            }
+            if (c.Form == LeftI32) Int32((int)c.Left); else Native(c.Left);
+            if (c.Shift && c.Form != NativeShiftCount) Count((byte)c.Right);
+            else if (c.Form == RightI32) Int32((int)c.Right);
+            else if (!c.Unary) Native(c.Right);
+            Emit(c.Op);
+            if (c.High)
+            {
+                Emit(OpCodes.Conv_I8);
+                Count(32);
+                Emit(OpCodes.Shr_Un);
+            }
+            Emit(OpCodes.Conv_I4);
+            Emit(OpCodes.Ret);
+            int native = oracle.CreateDelegate<Func<int>>()();
+            if (native != (IntPtr.Size == 4 ? c.Narrow : c.Wide))
+                throw new Exception($"Native arithmetic formula disagreed with .NET: {c.Op}, {native}");
+            yield return (EntryImages.Build(0, false, maxStack: 2, instructions: raw.ToArray()), c.Narrow, c.Wide);
+        }
+    }
+
+    private static IEnumerable<(byte[] Image, int Narrow, int Wide)> NativeCases() =>
+        NativeConversions().Concat(NativeArithmetic());
+
+    private static IEnumerable<(byte[] Image, int Narrow, uint WideFault)> NativeArrays()
+    {
+        foreach (var (entry, narrow, fault) in new (Func<int>, int, uint)[]
+        {
+            (ArrayPrograms.NativeRead, 57, WasmArrays.Bounds),
+            (ArrayPrograms.NativeWrite, 65, WasmArrays.Bounds),
+            (ArrayPrograms.NativeAllocate, 73, WasmArrays.Overflow)
+        })
+        {
+            try
+            {
+                if (entry() != narrow || IntPtr.Size != 4)
+                    throw new Exception("Incorrect .NET native array oracle result");
+            }
+            catch (IndexOutOfRangeException) when (IntPtr.Size == 8 && fault == WasmArrays.Bounds) { }
+            catch (OverflowException) when (IntPtr.Size == 8 && fault == WasmArrays.Overflow) { }
+            // Roslyn inserts conv.i8; conv.ovf.i after loading the nint
+            // local. That round trip is an identity at either width. Remove
+            // it in the fixture to exercise the IL native operand itself.
+            var image = Entry(entry);
+            var il = entry.Method.GetMethodBody()!.GetILAsByteArray()!;
+            int at = image.AsSpan().IndexOf(il);
+            byte[] pattern = [fault == WasmArrays.Overflow ? (byte)0xd3 : (byte)0x06, 0x6a, 0xd4];
+            int conversion = il.AsSpan().IndexOf(pattern);
+            if (at < 0 || at != image.AsSpan().LastIndexOf(il) || conversion < 0 ||
+                conversion != il.AsSpan().LastIndexOf(pattern))
+                throw new Exception($"Unexpected {entry.Method.Name} IL fixture: {Convert.ToHexString(il)}");
+            image.AsSpan(at + conversion + 1, 2).Clear(); // nop; nop
+            yield return (image, narrow, fault);
+        }
     }
 
     private static (PeBatch Batch, Case[] Cases) Compile()
@@ -76,6 +216,16 @@ internal static class ResidentWasmChecks
                 locals: sample.Locals, callees: sample.Callees));
             results.Add((sample.Result, 0));
         }
+        foreach (var (input, narrow, _) in NativeCases())
+        {
+            images.Add(input);
+            results.Add((narrow, 0));
+        }
+        foreach (var (input, narrow, _) in NativeArrays())
+        {
+            images.Add(input);
+            results.Add((narrow, 0));
+        }
         images.Add(EntryImages.Build(42, false, ownerInitializer: true));
         results.Add((0, 11));
         foreach (var (il, status) in IntegerGraphChecks.InvalidCases())
@@ -127,10 +277,32 @@ internal static class ResidentWasmChecks
             if (result.Publication is not [MemberBinding.Unresolved, 0])
                 throw new Exception($"Unexpected binding failure {result.Publication[0]}");
         }
-        var lanes = PeBatch.LinkBatch([[root, bridge, leaf], [root, bridge, wrongVersion], [root, leaf, bridge]], new());
+        var cyclicScope = root.ToArray();
+        using (var pe = new PEReader(new MemoryStream(cyclicScope)))
+        {
+            var md = pe.GetMetadataReader();
+            var nested = md.TypeReferences.Single(handle =>
+            {
+                var type = md.GetTypeReference(handle);
+                if (md.GetString(type.Name) != "Numeric" || type.ResolutionScope.Kind != HandleKind.TypeReference)
+                    return false;
+                var middle = md.GetTypeReference((TypeReferenceHandle)type.ResolutionScope);
+                return middle.ResolutionScope.Kind == HandleKind.TypeReference &&
+                    md.GetString(md.GetTypeReference((TypeReferenceHandle)middle.ResolutionScope).Name) == "Left";
+            });
+            // The small fixture uses a two-byte ResolutionScope index. Make the
+            // nested reference name itself rather than its enclosing type.
+            int rid = MetadataTokens.GetRowNumber(nested), size = md.GetTableRowSize(TableIndex.TypeRef);
+            if (size != 6) throw new Exception("Unexpected TypeRef width for the nested fixture");
+            int at = pe.PEHeaders.MetadataStartOffset + md.GetTableMetadataOffset(TableIndex.TypeRef) + (rid - 1) * size;
+            BinaryPrimitives.WriteUInt16LittleEndian(cyclicScope.AsSpan(at), checked((ushort)((rid << 2) | 3)));
+        }
+        var lanes = PeBatch.LinkBatch([[root, bridge, leaf], [root, bridge, wrongVersion], [root, leaf, bridge],
+            [cyclicScope, bridge, leaf]], new());
         var results = lanes.ExecuteScalar();
         if (!results.Artifact(0).SequenceEqual(module) || !results.Artifact(2).SequenceEqual(module) ||
-            results.Publication[2] != MemberBinding.Unresolved || results.Publication[3] != 0)
+            results.Publication[2] != MemberBinding.Unresolved || results.Publication[3] != 0 ||
+            results.Publication[6] != MemberBinding.Unresolved || results.Publication[7] != 0)
             throw new Exception("Cross-lane binding error");
         return (lanes, module);
     }
@@ -139,7 +311,14 @@ internal static class ResidentWasmChecks
     {
         var (batch, cases) = Compile();
         var linked = Link();
+        var native = NativeCases().ToArray();
+        var wideInputs = native.Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image)).Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
+        var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
+            new WasmTarget(Width: AddressWidth.Bits64));
+        var wideOutput = wideNative.ExecuteScalar();
         return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide,
+            wideNative = new { upload = ResidentCompiler.Upload(wideNative),
+                artifacts = wideInputs.Select((v, i) => wideOutput.Artifact(i)).ToArray() },
             linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module,
                 unresolved = MemberBinding.Unresolved, expected = ArrayPrograms.Linked() } };
     }
@@ -219,11 +398,20 @@ internal static class ResidentWasmChecks
         if (invalidLayout.Publication is not [20, 0]) throw new Exception("Null region base accepted");
         byte[] wideSort = ResidentCompiler.CompileWasm(sorter, new WasmTarget(Width: AddressWidth.Bits64,
             StackBytes: peak, BulkMemory: FeaturePolicy.Forbidden));
+        var native64 = NativeCases().Select(input => new {
+            Expected = input.Wide, Bytes = ResidentCompiler.CompileWasm(input.Image, new WasmTarget(Width: AddressWidth.Bits64))
+        }).ToArray();
+        var wideArrays = NativeArrays().Select(input => new { Fault = input.WideFault,
+            Bytes = ResidentCompiler.CompileWasm(input.Image, new WasmTarget(Width: AddressWidth.Bits64))
+        }).ToArray();
+        byte[] nativeLibrary = File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location);
+        var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
+        var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -265,11 +453,23 @@ internal static class ResidentWasmChecks
             run(exact, cases[1].Expected, new WebAssembly.Memory({initial:1}), 0, 12, 2124);
             run(shortRegion, 0, new WebAssembly.Memory({initial:1}), 2, 12, 2123);
             run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
+            for (const t of native64) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
+            for (const t of wideArrays) run(t.Bytes, 0, new WebAssembly.Memory({address:'i64', initial:1n}), t.Fault);
             run(wideSort, cases[1].Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
+            const narrowExports = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(nativeLibrary32, 'base64')),
+                {env:{memory:new WebAssembly.Memory({initial:1})}}).exports;
+            narrowExports.start();
+            assert.equal(narrowExports.native_i(-2147483648), -2147483648);
+            assert.equal(narrowExports.native_u(-1), -1);
+            const wideExports = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(nativeLibrary64, 'base64')),
+                {env:{memory:new WebAssembly.Memory({address:'i64', initial:1n})}}).exports;
+            wideExports.start();
+            assert.equal(wideExports.native_i(-0x180000000n), -0x180000000n);
+            assert.equal(wideExports.native_u(0x180000000n), 0x180000000n);
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {
@@ -277,8 +477,8 @@ internal static class ResidentWasmChecks
             throw new TimeoutException("Resident WASM did not terminate");
         }
         if (node.ExitCode != 0) throw new Exception("Resident WASM execution failed");
-        Console.WriteLine($"PASS: resident three-assembly calls = {linkedValue}, overloads, reference order, identity and ambiguity checks.");
+        Console.WriteLine($"PASS: resident three-assembly calls = {linkedValue}, overloads, reference order, identity, ambiguity and cyclic scope checks.");
         Console.WriteLine($"PASS: {Bits.Length + Wide.Length} resident export comparisons each on executable and library.");
-        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
+        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2 + native64.Length + wideArrays.Length} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
     }
 }

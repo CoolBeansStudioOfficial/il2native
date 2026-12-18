@@ -4,7 +4,7 @@ namespace Il2Native.Compiler.Resident;
 internal static class EntrySsa
 {
     internal static void Define<T, TOps, TSource, TBytes>(TOps op, int capacity, TSource image, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> signature, ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, Span<T> body, Span<T> row, bool includeExports, TOps exports,
+        ReadOnlySpan<T> signature, ReadOnlySpan<T> headers, ReadOnlySpan<T> generics, ReadOnlySpan<T> raw, Span<T> body, Span<T> row, bool includeExports, TOps exports,
         TBytes bytes, bool linked, TOps catalog)
         where TBytes : IByteSlice<T>, allows ref struct
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
@@ -12,7 +12,7 @@ internal static class EntrySsa
         if (metadata.Length != 8 || signature.Length != 30 || raw.Length != 8 || body.Length != 8 || row.Length != 8)
             throw new ArgumentException("Invalid SSA row width");
 
-        var graph = MethodQueue.Import(op, capacity, bytes, metadata, signature, headers, raw, includeExports, exports, linked, catalog);
+        var graph = MethodQueue.Import(op, capacity, bytes, metadata, signature, headers, generics, raw, includeExports, exports, linked, catalog);
         raw[..6].CopyTo(body);
         body[6] = graph.ConstantShape;
         body[7] = graph.Value;

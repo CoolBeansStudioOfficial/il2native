@@ -11,9 +11,11 @@ internal static class EntryImages
         bool wideStrings = false, bool wideBlobs = false,
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
-        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null)
+        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false)
     {
-        separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer;
+        separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata;
+        TypeDefinitionHandle owner = default;
+        AssemblyReferenceHandle runtime = default;
         var metadata = new MetadataBuilder();
         if (wideHeaps || wideStrings) metadata.GetOrAddString(new string('x', 65536));
         if (wideHeaps || wideBlobs) metadata.GetOrAddBlob(new byte[65536]);
@@ -27,16 +29,16 @@ internal static class EntryImages
             MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(moduleFirstMethod));
         if (separateOwner)
         {
-            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),
+            runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"),
                 new Version(11, 0, 0, 0), default, default, 0, default);
             var objectType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"),
                 metadata.GetOrAddString("Object"));
-            void AddType(string name, int firstMethod) => metadata.AddTypeDefinition(
+            TypeDefinitionHandle AddType(string name, int firstMethod) => metadata.AddTypeDefinition(
                 TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed,
                 default, metadata.GetOrAddString(name), objectType,
                 MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(firstMethod));
             for (int i = 0; i < emptyTypes; i++) AddType($"Empty{i}", mainRow);
-            AddType("Owner", mainRow);
+            owner = AddType("Owner", mainRow);
             if (neighborInitializer) AddType("Neighbor", mainRow + 1 + helpers + (ownerInitializer ? 1 : 0));
         }
         var bodies = new BlobBuilder();
@@ -51,7 +53,11 @@ internal static class EntryImages
             {
                 var signature = new BlobBuilder();
                 var slots = new BlobEncoder(signature).LocalVariableSignature(localCount);
-                for (int i = 0; i < localCount; i++) slots.AddVariable().Type().Int32();
+                for (int i = 0; i < localCount; i++)
+                {
+                    var local = slots.AddVariable().Type();
+                    if (nativeLocals) local.IntPtr(); else local.Int32();
+                }
                 handle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(signature));
             }
             return stream.AddMethodBody(encoder, maxStack: stack, localVariablesSignature: handle,
@@ -101,6 +107,27 @@ internal static class EntryImages
                 metadata.GetOrAddString($".cctor{i}"), Signature(false), ReturnVoid(), MetadataTokens.ParameterHandle(1));
         if (ownerInitializer) AddCctor(ReturnVoid());
         if (neighborInitializer) AddCctor(ReturnVoid());
+        if (genericMetadata)
+        {
+            var name = metadata.GetOrAddString("Generic");
+            var sig = metadata.GetOrAddBlob(new byte[] { 0x10, 1, 0, 8 }); // Generic arity 1, no args, int result.
+            var generic = metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static,
+                MethodImplAttributes.IL, name, sig, Body(il =>
+                {
+                    il.LoadConstantI4(123);
+                    il.OpCode(ILOpCode.Ret);
+                }, 1), MetadataTokens.ParameterHandle(1));
+            var parameter = metadata.AddGenericParameter(generic, GenericParameterAttributes.None,
+                metadata.GetOrAddString("T"), 0);
+            var comparable = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"),
+                metadata.GetOrAddString("IComparable"));
+            metadata.AddGenericParameterConstraint(parameter, comparable);
+            var reference = metadata.AddMemberReference(owner, name, sig);
+            metadata.AddMethodSpecification(useNonGenericOwner ? entry : generic,
+                metadata.GetOrAddBlob(methodSpec ?? [0x0a, 1, 8]));
+            metadata.AddMethodSpecification(reference, metadata.GetOrAddBlob(new byte[] { 0x0a, 1, 10 }));
+            metadata.AddMethodSpecification(generic, metadata.GetOrAddBlob(new byte[] { 0x0a, 1, 10 }));
+        }
         var builder = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage),
             new MetadataRootBuilder(metadata), bodies, entryPoint: entry,
             deterministicIdProvider: _ => new BlobContentId(Guid.Empty, 1));

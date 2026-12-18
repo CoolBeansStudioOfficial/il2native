@@ -33,7 +33,7 @@ internal static class IntegerGraph
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, IntegerList<T> arguments, IntegerList<T> locals,
-            ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, T available, bool linked = false)
+            ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, ReadOnlySpan<T> generics, T available, bool linked = false)
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -47,7 +47,7 @@ internal static class IntegerGraph
         op.Store(op.Literal(Frame), op.Or(op.ShiftLeft(arguments.Count, 16), locals.Count), limit);
         T instructions = decode[Count];
         T valid = op.IfEqual(decode[Error], zero, limit, zero);
-        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature, linked));
+        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature, generics, linked));
 
         // Each offset can enter the queue only once. A second incoming edge
         // must agree on the whole stack shape, even if its block ran already.
@@ -137,6 +137,8 @@ internal static class IntegerGraph
             conversion = op.IfEqual(code, C(0x6e), C(IntegerSignatures.U8), conversion);
             conversion = op.IfEqual(code, C(0xd1), C(IntegerSignatures.U2), conversion);
             conversion = op.IfEqual(code, C(0xd2), C(IntegerSignatures.U1), conversion);
+            conversion = op.IfEqual(code, C(0xd3), C(IntegerSignatures.NativeInt), conversion);
+            conversion = op.IfEqual(code, C(0xe0), C(IntegerSignatures.NativeUInt), conversion);
             kind = op.IfEqual(conversion, zero, kind, C(ConvertInteger));
 
             kind = op.IfEqual(code, C(0x8d), C(NewArray), kind);
@@ -204,11 +206,11 @@ internal static class IntegerGraph
     }
 
     private readonly ref struct CheckTargets<T, TOps, TSource>(TOps op, TSource source, T start, T size,
-        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, bool linked)
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, ReadOnlySpan<T> generics, bool linked)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
-        private readonly ReadOnlySpan<T> methods = metadata, info = signature;
+        private readonly ReadOnlySpan<T> methods = metadata, info = signature, genericTables = generics;
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = op.Literal(0), stride = op.Literal(Stride);
@@ -223,10 +225,30 @@ internal static class IntegerGraph
             T allocation = op.IfEqual(op.Load(row), op.Literal(NewArray), op.Literal(1), zero);
             op.Fold(allocation, state, new ResolveArray<T, TOps, TSource>(op, image, methods, info, row));
             T call = op.IfEqual(op.Load(row), op.Literal(Call), op.Literal(1), zero);
-            op.Fold(call, state, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
+            T operand = op.Load(op.Add(row, op.Literal(Literal)));
+            T spec = op.And(call, op.IfEqual(op.ShiftRight(operand, 24), op.Literal(0x2b), op.Literal(1), zero));
+            op.Fold(op.Subtract(call, spec), state, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
+            op.Fold(spec, state, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand));
             T count = op.IfEqual(op.Load(row), op.Literal(Switch), op.Load(op.Add(row, op.Literal(Literal))), zero);
             T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
             op.Fold(count, state, new CaseTarget<T, TOps, TSource>(op, image, start, size, pc, end));
+        }
+    }
+
+    private readonly ref struct CheckMethodSpec<T, TOps, TSource>(TOps op, TSource source,
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token) : IRowStep<T>
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        private readonly ReadOnlySpan<T> methods = metadata, signature = info, tables = generics;
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = op.Literal(0);
+            var spec = GenericMethodSpec.Read(op, image, methods, signature, tables, token);
+            // Do not collapse an instance to its definition token. Binding the
+            // substitution into a template precedes support for executing it.
+            T status = op.IfEqual(spec.Valid, zero, op.Literal(Invalid), op.Literal(Unsupported));
+            state[Error] = op.IfEqual(state[Error], zero, status, state[Error]);
         }
     }
 
@@ -373,14 +395,18 @@ internal static class IntegerGraph
             T right = Node(op, top, ResultType);
             T below = Node(op, top, Parent);
             T left = Node(op, below, ResultType);
+            // ECMA-335 III.2/4/5: i32 and native int may mix for arithmetic,
+            // bitwise operations and comparisons. Arithmetic keeps native width.
+            T mixedNative = op.Or(op.And(Eq(left, 1), Eq(right, 4)), op.And(Eq(left, 4), Eq(right, 1)));
             T produced = op.Or(Eq(kind, Constant), comparison);
             produced = op.IfEqual(kind, C(Constant64), C(2), produced);
-            produced = op.IfEqual(arithmetic, one, left, produced);
+            T numericResult = op.IfEqual(op.And(mixedNative, Eq(shift, 0)), one, C(4), left);
+            produced = op.IfEqual(arithmetic, one, numericResult, produced);
             produced = op.IfEqual(op.Or(unary, Eq(kind, Dup)), one, right, produced);
             T typed = op.Or(op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal)),
                 op.Or(Eq(kind, ConvertInteger), Eq(kind, Call)));
             produced = op.IfEqual(typed, one, storage, produced);
-            // Stack kinds 3 and 4 are a managed int[] reference and a native length.
+            // Stack kinds 3 and 4 are a managed int[] reference and a native integer.
             produced = op.IfEqual(op.Or(allocate, Eq(kind, Null)), one, C(3), produced);
             produced = op.IfEqual(length, one, C(4), op.IfEqual(get, one, one, produced));
             T produces = op.IfEqual(produced, zero, zero, one);
@@ -389,22 +415,24 @@ internal static class IntegerGraph
             T bad = op.IfLess(depth, need, one, zero);
             bad = op.IfLess(maxStack, after, one, bad);
             bad = op.IfEqual(kind, C(Return), op.IfEqual(depth, retCount, bad, one), bad);
-            T expected = op.IfEqual(shift, one, one, left);
-            bad = op.IfEqual(right, expected, bad, op.Or(binary, bad));
+            T same = op.IfEqual(left, right, one, zero);
+            T compatible = op.IfEqual(shift, one, op.Or(Eq(right, 1), Eq(right, 4)), op.Or(same, mixedNative));
+            bad = op.IfEqual(compatible, one, bad, op.Or(binary, bad));
             bad = op.IfEqual(right, one, bad, op.Or(Eq(kind, Switch), bad));
             T third = Node(op, Node(op, below, Parent), ResultType);
-            bad = op.IfEqual(right, one, bad, op.Or(bad, op.Or(allocate, op.Or(get, put))));
+            bad = op.IfEqual(right, one, bad, op.Or(bad, put));
+            T loadIndex = op.Or(Eq(right, 1), Eq(right, 4));
+            bad = op.IfEqual(loadIndex, one, bad, op.Or(bad, op.Or(allocate, get)));
             bad = op.IfEqual(right, C(3), bad, op.Or(bad, length));
             bad = op.IfEqual(left, C(3), bad, op.Or(bad, get));
-            bad = op.IfEqual(op.And(Eq(third, 3), Eq(left, 1)), one, bad, op.Or(bad, put));
-            // Only equality and inequality may compare references. A native
-            // array length must be converted explicitly before arithmetic.
+            T storeIndex = op.Or(Eq(left, 1), Eq(left, 4));
+            bad = op.IfEqual(op.And(Eq(third, 3), storeIndex), one, bad, op.Or(bad, put));
+            // Only equality and inequality may compare references. Native
+            // integers remain a distinct numeric stack kind until lowering.
             T equality = op.Or(Eq(kind, Equal), op.Or(Eq(kind, BranchEqual), Eq(kind, BranchNe)));
             T numeric = op.Or(arithmetic, op.And(op.Or(comparison, compareBranch), Eq(equality, 0)));
-            bad = op.IfLess(left, C(3), bad, op.Or(bad, numeric));
+            bad = op.IfEqual(left, C(4), bad, op.IfLess(left, C(3), bad, op.Or(bad, numeric)));
             bad = op.IfEqual(right, C(3), op.Or(bad, unary), bad);
-            T nonConversion = op.Or(binary, op.Or(Eq(kind, Negate), Eq(kind, Not)));
-            bad = op.IfEqual(right, C(4), op.Or(bad, nonConversion), bad);
             T store = op.Or(Eq(kind, StoreLocal), Eq(kind, StoreArgument));
             bad = op.IfEqual(right, storage, bad, op.Or(bad, op.Or(store, Eq(kind, Return))));
             State<T> consumed = default;

@@ -141,7 +141,7 @@ try {
         }
     } else if (${peSources.size > 0}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
-        const {plan, maps, wasm, graphRows, methodDependencies, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
+        const {plan, maps, wasm, graphRows, methodDependencies, signatures, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
@@ -185,7 +185,7 @@ try {
         bytes.set(images);
         bytes.set(new Uint8Array(batch.parameters.buffer), images.length);
         upload.unmap();
-        const outputs = ['headers','methods','bodies','ssa','dependencies','closure','moduleBodies','ownerBodies','methodDependencies']
+        const outputs = ['headers','methods','bodies','ssa','dependencies','closure','moduleBodies','ownerBodies','methodDependencies','signatures']
             .map(name => [buffers[slots.get(name)], batch.sizes[slots.get(name)]]);
         const outputBytes = outputs.reduce((sum, [, size]) => sum + size, 0);
         const dependencySlot = slots.get('methodDependencies');
@@ -222,7 +222,7 @@ try {
         if ([expected,metadata,bodies,ssa,closure,moduleBodies,ownerBodies].some(values => values.length !== plan.count * 8) ||
             dependencies.length !== plan.count * 4 ||
             diagnostics.length !== plan.count + 1) throw Error('Invalid import oracle length');
-        expected.concat(metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, methodDependencies, diagnostics).forEach((value,i) => {
+        expected.concat(metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, methodDependencies, signatures, diagnostics).forEach((value,i) => {
             if (actual[i] !== value) throw Error('PE word ' + i + ' expected ' + value + ' got ' + actual[i]);
         });
         peRows = plan.count;
@@ -261,13 +261,14 @@ try {
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
         await fetch('./imported', {method:'POST'});
         const {compileResident} = await import('./resident-wasm.mjs');
-        const [linked, wrong, reverse] = await compileResident(device, wasm.linked.upload);
+        const [linked, wrong, reverse, cyclic] = await compileResident(device, wasm.linked.upload);
         const expectedModule = Uint8Array.from(atob(wasm.linked.module), c => c.charCodeAt(0));
         if (linked.status !== 0 || linked.bytes.length !== expectedModule.length ||
             linked.bytes.some((v,i) => v !== expectedModule[i])) throw Error('Linked artifact mismatch ' + linked.status);
         if (reverse.status !== 0 || reverse.bytes.length !== expectedModule.length ||
             reverse.bytes.some((v,i) => v !== expectedModule[i])) throw Error('Reference order changed artifact');
         if (wrong.status !== wasm.linked.unresolved || wrong.bytes.length) throw Error('Wrong assembly identity accepted');
+        if (cyclic.status !== wasm.linked.unresolved || cyclic.bytes.length) throw Error('Cyclic TypeRef scope accepted');
         const multi = await WebAssembly.instantiate(linked.bytes, {env:{memory:new WebAssembly.Memory({initial:1})}});
         multi.instance.exports.start();
         if (multi.instance.exports.main() !== wasm.linked.expected) throw Error('Wrong linked result');
@@ -296,6 +297,13 @@ try {
             if ((instance.exports.fault?.value ?? 0) !== test.fault) throw Error('Wrong fault for lane ' + lane);
             executed++;
         }
+        await fetch('./wasm32', {method:'POST'});
+        const native64 = await compileResident(device, wasm.wideNative.upload);
+        for (const [lane, {status, bytes}] of native64.entries()) {
+            const reference = Uint8Array.from(atob(wasm.wideNative.artifacts[lane]), c => c.charCodeAt(0));
+            if (status || bytes.length !== reference.length || bytes.some((v,i) => v !== reference[i]))
+                throw Error('Wasm64 native integer artifact mismatch at lane ' + lane);
+        }
     }
     await device.queue.onSubmittedWorkDone();
     if (errors.length || (!cases.length && !timings.length)) throw Error(errors.join(' ') || 'No cases');
@@ -317,9 +325,10 @@ const server = createServer((req, res) => {
     if (peSources.has(key)) return res.writeHead(200, {'Content-Type':key.endsWith('.mjs') ? 'text/javascript' : 'application/json'}).end(peSources.get(key));
     if (key === 'vectors') return res.writeHead(200, {'Content-Type':'application/json'}).end(vectors);
     if (req.method === 'POST' && !benchmark &&
-        ((stage === 'import' && key === 'imported') || (stage === 'link' && key === 'linked'))) {
+        ((stage === 'import' && key === 'imported') || (stage === 'link' && key === 'linked') ||
+         (stage === 'single-assembly compilation' && key === 'wasm32'))) {
         console.log('Completed WebGPU ' + stage);
-        stage = key === 'imported' ? 'link' : 'single-assembly compilation';
+        stage = key === 'imported' ? 'link' : key === 'linked' ? 'single-assembly compilation' : 'wasm64 equivalence';
         timer.refresh();
         return res.end();
     }

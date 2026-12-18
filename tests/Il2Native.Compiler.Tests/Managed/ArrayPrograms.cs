@@ -1,9 +1,35 @@
 // Tests select each method as the PE entry point in an isolated copy.
 public static class ArrayPrograms
 {
+    public static int NativeRead()
+    {
+        var data = new int[2];
+        data[1] = 57;
+        nint index = unchecked((nint)0x100000001L);
+        return data[index];
+    }
+
+    public static int NativeWrite()
+    {
+        var data = new int[2];
+        nint index = unchecked((nint)0x100000001L);
+        data[index] = 65;
+        return data[1];
+    }
+
+    public static int NativeAllocate()
+    {
+        nint count = unchecked((nint)0x4000000000000001L);
+        var data = new int[count];
+        data[0] = 73;
+        return data[0];
+    }
+
     public static int Linked()
     {
         int left = Samples.Numeric.Compute(0x12345678, 17);
+        left += Samples.Left.Middle.Numeric.Compute(0x1234, 5);
+        left -= Samples.Right.Middle.Numeric.Compute(0x5678, 9);
         long right = Samples.Numeric.Compute(-4294967297L, 3);
         return left + (int)right + Samples.Numeric.Compute(123, 9);
     }

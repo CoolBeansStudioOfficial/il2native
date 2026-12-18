@@ -62,10 +62,18 @@ internal static class WasmArrays
             var w = new WasmWriter<T, TOps>(op, state[0]);
             T mark = w.Begin();
             w.Bytes(1, 2, 0x7e); // length parameter, base and cursor locals
-            w.Bytes(0x20, 0, 0x42, 0, 0x53);
+            w.Bytes(0x20, 0);
+            if (target.Width == AddressWidth.Bits32) w.Bytes(0x42, 0, 0x53);
+            else
+            {
+                // .NET checks the native length before using a 32-bit array
+                // length. An unsigned comparison also rejects negatives.
+                w.Integer(op.Literal(1), op.Literal(int.MaxValue), op.Literal(0));
+                w.B(0x56);
+            }
             FailIf(ref w, Overflow);
-            // Compare the byte demand against remaining capacity before adding
-            // it to the base. A length is a sign-extended i32.
+            // Compute byte demand only after the length has passed the range
+            // check; a large positive native value must not wrap to fit.
             w.Bytes(0x20, 0, 0x42, 1, 0x7c, 0x42, 2, 0x86);
             ulong limit = unchecked((ulong)target.StackBase + (uint)target.StackBytes);
             w.Integer(op.Literal(1), op.Literal((uint)limit), op.Literal((uint)(limit >> 32)));

@@ -4,7 +4,7 @@ using static Il2Native.Compiler.Resident.ImageCatalog;
 namespace Il2Native.Compiler.Resident;
 
 // Resolve reached direct MemberRef calls. Restrict this path to unsigned,
-// neutral-culture assemblies and public, top-level types. Signatures in the
+// neutral-culture assemblies and publicly visible declaring types. Signatures in the
 // supported subset contain only primitive codes, so byte equality is exact.
 internal static class MemberBinding
 {
@@ -13,8 +13,10 @@ internal static class MemberBinding
     [InlineArray(3)]
     private struct Match<T> { private T first; }
     private readonly record struct Slice<T>(T At, T Size);
+    [InlineArray(4)]
+    private struct Chain<T> { private T first; }
     private readonly record struct Request<T>(T Version, Slice<T> Assembly, Slice<T> Namespace,
-        Slice<T> Type, Slice<T> Method, Slice<T> Signature);
+        Slice<T> Type, Slice<T> Method, Slice<T> Signature, T TypeRid);
 
     private readonly ref struct Reader<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> record)
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
@@ -27,6 +29,10 @@ internal static class MemberBinding
         internal T At(T start, T ordinal, T stride) => op.Add(start, op.Multiply(ordinal, stride));
         internal T I(int field) => data[Info + field];
         internal T M(int field) => data[Methods + field];
+        internal T N(int field) => data[Nesting + field];
+        internal T RefRow(T rid) => At(I(16), op.Subtract(rid, C(1)), op.Add(I(18), op.Add(I(7), I(7))));
+        internal T DefRow(T rid) => At(I(8), op.Subtract(rid, C(1)), I(10));
+        internal T ValidRid(T rid, T count) => op.IfLess(op.Subtract(rid, C(1)), count, C(1), C(0));
         internal T Absolute(T at) => op.Add(data[0], at);
         internal T Index(T at, T width)
         {
@@ -48,7 +54,10 @@ internal static class MemberBinding
             T first = bytes.Read8(start);
             T size = IntegerSignatures.Compressed(op, first, bytes.Read8(Add(start, 1)),
                 bytes.Read8(Add(start, 2)), bytes.Read8(Add(start, 3)), available);
-            return new(op.Add(start, op.IfLess(first, C(128), C(1), op.IfLess(first, C(192), C(2), C(4)))), size);
+            // Empty or out-of-range signatures cannot match another invalid blob.
+            T valid = op.IfEqual(index, C(0), C(0), size);
+            return new(op.Add(start, op.IfLess(first, C(128), C(1), op.IfLess(first, C(192), C(2), C(4)))),
+                op.IfEqual(valid, C(0), C(uint.MaxValue), size));
         }
         internal T Same(Slice<T> a, Slice<T> b)
         {
@@ -107,28 +116,59 @@ internal static class MemberBinding
             T zero = C(0), one = C(1);
             T member = r.At(r.I(22), op.Subtract(token, C(0x0a000001)), op.Add(r.I(24), op.Add(r.I(7), r.I(6))));
             T parent = r.Index(member, r.I(24)), name = op.Add(member, r.I(24));
-            T typeId = op.Subtract(op.ShiftRight(parent, 3), one);
-            T valid = op.IfLess(typeId, r.I(17), r.Eq(op.And(parent, C(7)), 1), zero);
-            T type = r.At(r.I(16), typeId, op.Add(r.I(18), op.Add(r.I(7), r.I(7))));
-            T scope = r.Index(type, r.I(18)), typeName = op.Add(type, r.I(18));
-            T assemblyId = op.Subtract(op.ShiftRight(scope, 2), one);
-            valid = op.IfLess(assemblyId, r.I(20), op.And(valid, r.Eq(op.And(scope, C(3)), 2)), zero);
+            T typeRid = op.ShiftRight(parent, 3);
+            T valid = op.And(r.ValidRid(op.And(token, C(0xffffff)), r.I(23)),
+                op.And(r.ValidRid(typeRid, r.I(17)), r.Eq(op.And(parent, C(7)), 1)));
+            T type = r.RefRow(typeRid), typeName = op.Add(type, r.I(18));
+            T scope = r.Index(type, r.I(18)), tag = op.And(scope, C(3)), scopeRid = op.ShiftRight(scope, 2);
+            // Nested TypeRefs name their parent in ResolutionScope. A chain must
+            // terminate at an AssemblyRef; the row count bounds malformed cycles.
+            Chain<T> chain = default;
+            chain[0] = scopeRid;
+            chain[1] = op.IfEqual(tag, C(2), scopeRid, zero);
+            chain[2] = zero;
+            T follow = op.And(valid, op.And(r.Eq(tag, 3), r.ValidRid(scopeRid, r.I(17))));
+            chain[3] = op.IfEqual(follow, one, r.I(17), zero);
+            op.Fold(r.I(17), chain, new FindAssembly<T, TOps, TSource>(op, bytes, data), 3);
+            T assemblyId = op.Subtract(chain[1], one);
+            valid = op.IfLess(assemblyId, r.I(20), valid, zero);
             T assembly = r.At(r.I(19), assemblyId, r.I(21));
             T assemblyName = op.Add(r.Add(assembly, 12), r.I(6));
             valid = op.And(valid, r.Eq(r.Index(r.Add(assembly, 12), r.I(6)), 0));
             valid = op.And(valid, r.Eq(r.Index(op.Add(assemblyName, r.I(7)), r.I(7)), 0));
             valid = op.And(valid, r.Eq(r.Index(r.Add(assembly, 8), C(4)), 0));
             var request = new Request<T>(r.Absolute(assembly), r.Name(assemblyName), r.Name(op.Add(typeName, r.I(7))),
-                r.Name(typeName), r.Name(name), r.Blob(op.Add(name, r.I(7))));
+                r.Name(typeName), r.Name(name), r.Blob(op.Add(name, r.I(7))), typeRid);
             op.Fold(op.IfEqual(valid, one, C((uint)(catalog.Capacity / Width)), zero), state,
-                new Assembly<T, TOps, TSource>(op, catalog, bytes, request));
+                new Assembly<T, TOps, TSource>(op, catalog, bytes, data, request));
         }
     }
 
-    private readonly ref struct Assembly<T, TOps, TSource>(TOps op, TOps catalog, TSource source, Request<T> key) : IRowStep<T>
+    private readonly ref struct FindAssembly<T, TOps, TSource>(TOps op, TSource source,
+        ReadOnlySpan<T> record) : IRowStep<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource bytes = source;
+        private readonly ReadOnlySpan<T> data = record;
+        public void Apply(T i, scoped Span<T> state)
+        {
+            var r = new Reader<T, TOps, TSource>(op, bytes, data);
+            T zero = op.Literal(0), one = op.Literal(1);
+            T scope = r.Index(r.RefRow(state[0]), r.I(18));
+            T tag = op.And(scope, op.Literal(3)), rid = op.ShiftRight(scope, 2);
+            state[0] = rid;
+            state[1] = op.IfEqual(tag, op.Literal(2), rid, zero);
+            T more = op.And(r.Eq(tag, 3), r.ValidRid(rid, r.I(17)));
+            state[3] = op.IfEqual(more, one, state[3], zero);
+        }
+    }
+
+    private readonly ref struct Assembly<T, TOps, TSource>(TOps op, TOps catalog, TSource source,
+        ReadOnlySpan<T> caller, Request<T> key) : IRowStep<T>
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource bytes = source;
+        private readonly ReadOnlySpan<T> from = caller;
         private T C(uint n) => op.Literal(n);
         public void Apply(T i, scoped Span<T> state)
         {
@@ -141,23 +181,33 @@ internal static class MemberBinding
             ok = op.And(ok, r.Eq(r.Index(r.Add(identity, 16), r.I(6)), 0));
             ok = op.And(ok, r.Eq(r.Index(op.Add(name, r.I(7)), r.I(7)), 0));
             state[0] = op.Add(state[0], ok);
-            op.Fold(op.IfEqual(ok, C(1), r.I(9), C(0)), state, new Type<T, TOps, TSource>(op, bytes, row, key));
+            op.Fold(op.IfEqual(ok, C(1), r.I(9), C(0)), state, new Type<T, TOps, TSource>(op, bytes, row, from, key));
         }
     }
 
     private readonly ref struct Type<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> record,
-        Request<T> key) : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+        ReadOnlySpan<T> caller, Request<T> key) : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource bytes = source;
         private readonly ReadOnlySpan<T> data = record;
+        private readonly ReadOnlySpan<T> from = caller;
         private T C(uint n) => op.Literal(n);
         public void Apply(T i, scoped Span<T> state)
         {
             var r = new Reader<T, TOps, TSource>(op, bytes, data);
-            T type = r.At(r.I(8), i, r.I(10)), name = r.Add(type, 4);
-            T ok = r.Eq(op.And(r.Index(type, C(4)), C(7)), 1);
-            ok = op.And(ok, r.Same(key.Type, r.Name(name)));
-            ok = op.And(ok, r.Same(key.Namespace, r.Name(op.Add(name, r.I(7)))));
+            var f = new Reader<T, TOps, TSource>(op, bytes, from);
+            T rid = r.Add(i, 1), type = r.DefRow(rid), name = r.Add(type, 4);
+            T ok = op.And(r.Same(key.Type, r.Name(name)), r.Same(key.Namespace, r.Name(op.Add(name, r.I(7)))));
+            Chain<T> chain = default;
+            chain[0] = key.TypeRid;
+            chain[1] = rid;
+            T tag = op.And(f.Index(f.RefRow(key.TypeRid), f.I(18)), C(3));
+            T visible = op.And(r.Index(type, C(4)), C(7));
+            chain[2] = op.And(ok, op.And(r.Eq(tag, 2), r.Eq(visible, 1)));
+            T nested = op.And(ok, op.And(r.Eq(tag, 3), r.Eq(visible, 2)));
+            chain[3] = op.IfEqual(nested, C(1), f.I(17), C(0));
+            op.Fold(f.I(17), chain, new MatchType<T, TOps, TSource>(op, bytes, data, from), 3);
+            ok = chain[2];
             T list = op.Subtract(op.Add(type, r.I(10)), r.I(11));
             T first = r.Index(list, r.I(11)), limit = r.Add(r.M(2), 1);
             T end = op.IfLess(r.Add(i, 1), r.I(9), r.Index(op.Add(list, r.I(10)), r.I(11)), limit);
@@ -165,6 +215,54 @@ internal static class MemberBinding
             ok = op.IfEqual(first, C(0), C(0), ok);
             op.Fold(op.IfEqual(ok, C(1), op.Subtract(end, first), C(0)), state,
                 new Method<T, TOps, TSource>(op, bytes, data, key, first));
+        }
+    }
+
+    private readonly ref struct MatchType<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> record,
+        ReadOnlySpan<T> caller) : IRowStep<T>
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource bytes = source;
+        private readonly ReadOnlySpan<T> data = record, from = caller;
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T i, scoped Span<T> state)
+        {
+            var r = new Reader<T, TOps, TSource>(op, bytes, data);
+            var f = new Reader<T, TOps, TSource>(op, bytes, from);
+            T reference = f.RefRow(state[0]), definition = r.DefRow(state[1]);
+            T scope = f.Index(reference, f.I(18)), tag = op.And(scope, C(3));
+            T refName = op.Add(reference, f.I(18)), defName = r.Add(definition, 4);
+            T same = op.And(r.Same(f.Name(refName), r.Name(defName)),
+                r.Same(f.Name(op.Add(refName, f.I(7))), r.Name(op.Add(defName, r.I(7)))));
+            T visibility = op.And(r.Index(definition, C(4)), C(7));
+            state[2] = op.And(same, op.And(r.Eq(tag, 2), r.Eq(visibility, 1)));
+
+            Match<T> owner = default;
+            owner[0] = owner[1] = owner[2] = C(0);
+            T nested = op.And(same, op.And(r.Eq(tag, 3), r.Eq(visibility, 2)));
+            op.Fold(op.IfEqual(nested, C(1), r.N(1), C(0)), owner,
+                new Enclosing<T, TOps, TSource>(op, bytes, data, state[1]));
+            state[0] = op.ShiftRight(scope, 2);
+            state[1] = owner[1];
+            T more = op.And(r.Eq(owner[0], 1),
+                op.And(f.ValidRid(state[0], f.I(17)), r.ValidRid(state[1], r.I(9))));
+            state[3] = op.IfEqual(more, C(1), state[3], C(0));
+        }
+    }
+
+    private readonly ref struct Enclosing<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> record,
+        T child) : IRowStep<T>
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource bytes = source;
+        private readonly ReadOnlySpan<T> data = record;
+        public void Apply(T i, scoped Span<T> state)
+        {
+            var r = new Reader<T, TOps, TSource>(op, bytes, data);
+            T width = r.N(2), row = r.At(r.N(0), i, op.Add(width, width));
+            T found = op.IfEqual(r.Index(row, width), child, op.Literal(1), op.Literal(0));
+            state[0] = op.Add(state[0], found);
+            state[1] = op.IfEqual(found, op.Literal(1), r.Index(op.Add(row, width), width), state[1]);
         }
     }
 

@@ -10,12 +10,16 @@ internal static class IntegerSignatures
 {
     internal const uint Malformed = 8, Unsupported = 9;
     internal const uint Void = 1, Boolean = 2, Char = 3, I1 = 4, U1 = 5, I2 = 6, U2 = 7,
-        I4 = 8, U4 = 9, I8 = 10, U8 = 11, IntArray = 0x1d;
+        I4 = 8, U4 = 9, I8 = 10, U8 = 11, NativeInt = 0x18, NativeUInt = 0x19, IntArray = 0x1d;
 
     internal static T Stack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
         op.IfLess(type, op.Literal(Boolean), op.Literal(0),
             op.IfLess(type, op.Literal(I8), op.Literal(1),
-                op.IfEqual(type, op.Literal(IntArray), op.Literal(3), op.Literal(2))));
+                op.IfEqual(type, op.Literal(IntArray), op.Literal(3),
+                    op.IfLess(op.Subtract(type, op.Literal(NativeInt)), op.Literal(2), op.Literal(4), op.Literal(2)))));
+
+    private static T IsNative<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
+        op.IfLess(op.Subtract(type, op.Literal(NativeInt)), op.Literal(2), op.Literal(1), op.Literal(0));
 
     internal static T Blob<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> info, T at)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
@@ -37,7 +41,7 @@ internal static class IntegerSignatures
             T type = image.Read8(state[1]), one = op.Literal(1);
             T array = op.IfEqual(type, op.Literal(IntArray), one, op.Literal(0));
             T valid = op.IfLess(op.Subtract(type, op.Literal(Boolean)), op.Literal(U8 - Boolean + 1),
-                one, op.IfEqual(image.Read8(op.Add(state[1], one)), op.Literal(I4), array, op.Literal(0)));
+                one, op.Or(IsNative(op, type), op.IfEqual(image.Read8(op.Add(state[1], one)), op.Literal(I4), array, op.Literal(0))));
             state[0] = op.IfEqual(valid, one, state[0], op.Literal(Unsupported));
             state[1] = op.Add(state[1], op.Add(one, array));
         }
@@ -113,7 +117,7 @@ internal static class IntegerSignatures
             T element = image.Read8(op.Add(payload, fixedBytes));
             T vector = op.IfEqual(element, C(I4), array, zero);
             status = op.IfLess(op.Subtract(result, one), C(U8), status,
-                op.IfEqual(vector, one, status, unsupported));
+                op.IfEqual(op.Or(vector, IsNative(op, result)), one, status, unsupported));
             fixedBytes = op.Add(fixedBytes, array);
         }
         status = op.IfEqual(lead, zero, status, op.IfEqual(count, zero, unsupported, status));

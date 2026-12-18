@@ -24,7 +24,7 @@ internal static class MethodQueue
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, int budget, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
-            ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, bool includeExports, TOps exports, bool linked, TOps catalog)
+            ReadOnlySpan<T> headers, ReadOnlySpan<T> generics, ReadOnlySpan<T> raw, bool includeExports, TOps exports, bool linked, TOps catalog)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -40,7 +40,7 @@ internal static class MethodQueue
         state[Tail] = op.Add(state[Tail], extra);
         op.Drain(Workers, state, Head, Tail,
             new Reserve<T, TOps, TSource>(op, image, metadata, headers, raw, info[3], capacity, first, jobs, includeExports, exports, extra, linked, catalog),
-            new ImportBody<T, TOps, TSource>(op, image, metadata, info, jobs, linked, catalog),
+            new ImportBody<T, TOps, TSource>(op, image, metadata, info, generics, jobs, linked, catalog),
             new Merge<T, TOps>(op, capacity, first, jobs));
         op.Store(end, state[Tail], one);
         return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9]);
@@ -109,11 +109,11 @@ internal static class MethodQueue
     }
 
     private readonly ref struct ImportBody<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> info, T jobs, bool linked, TOps catalog) : IWorker<T>
+        ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T jobs, bool linked, TOps catalog) : IWorker<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource bytes = source;
-        private readonly ReadOnlySpan<T> rootMethods = metadata, rootInfo = info;
+        private readonly ReadOnlySpan<T> rootMethods = metadata, rootInfo = info, rootGenerics = generics;
         private T C(uint n) => op.Literal(n);
 
         public void Run(T index)
@@ -144,7 +144,7 @@ internal static class MethodQueue
             T offset = op.Multiply(start, C(Stride));
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));
             var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, ImageWindow<T, TOps, TSource>>(window, image, body, args,
-                locals, methods, data, available, linked);
+                locals, methods, data, linked ? record[ImageCatalog.Generics..] : rootGenerics, available, linked);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[6], zero, error, C(IntegerSignatures.Unsupported));

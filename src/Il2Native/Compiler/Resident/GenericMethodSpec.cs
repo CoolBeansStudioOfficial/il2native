@@ -1,0 +1,72 @@
+namespace Il2Native.Compiler.Resident;
+
+// Read the checked MethodSpec envelope (ECMA-335 II.22.29 and II.23.2.15).
+// The owner token is local to the defining image of the row. Arguments are
+// still a slice: binding and validating the types requires a generic context.
+internal static class GenericMethodSpec
+{
+    internal static (T Valid, T Owner, T Arity, T Start, T End) Read<T, TOps, TSource>(
+        TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T C(uint n) => op.Literal(n);
+        T zero = C(0), one = C(1), two = C(2), four = C(4);
+        var read = new ImageReader<T, TOps, TSource>(op, image);
+        var specs = generics[MetadataRows.MethodSpec..MetadataRows.GenericConstraint];
+        T rid = op.And(token, C(0xffffff)), ordinal = op.Subtract(rid, one);
+        T at = op.Add(specs[0], op.Multiply(ordinal, specs[2]));
+        T ownerWidth = specs[3], blobWidth = info[6];
+        T Width(T width) => op.IfEqual(width, two, one, op.IfEqual(width, four, one, zero));
+        T valid = op.IfLess(ordinal, specs[1], op.And(Width(ownerWidth), Width(blobWidth)), zero);
+        valid = op.IfEqual(op.ShiftRight(token, 24), C(0x2b), valid, zero);
+        T owner = op.IfEqual(ownerWidth, two, read.U16(at), read.U32(at));
+        T ownerRid = op.ShiftRight(owner, 1), kind = op.And(owner, one);
+        T ownerLimit = op.IfEqual(kind, zero, metadata[2], info[23]);
+        valid = op.IfLess(op.Subtract(ownerRid, one), ownerLimit, valid, zero);
+        T ownerToken = op.Or(ownerRid, op.IfEqual(kind, zero, C(0x06000000), C(0x0a000000)));
+
+        T column = op.Add(at, ownerWidth);
+        T index = op.IfEqual(blobWidth, two, read.U16(column), read.U32(column));
+        var (payload, length) = Blob(op, image, metadata, index);
+        T countAt = op.Add(payload, one), first = read.Byte(countAt);
+        T arity = IntegerSignatures.Compressed(op, first, read.Byte(countAt, 1), read.Byte(countAt, 2),
+            read.Byte(countAt, 3), op.IfEqual(length, zero, zero, op.Subtract(length, one)));
+        T start = op.Add(countAt, Prefix(op, first)), end = op.Add(payload, length);
+        valid = op.IfEqual(read.Byte(payload), C(0x0a), valid, zero);
+        valid = op.IfEqual(arity, zero, zero, valid);
+
+        // A MethodDef and a MemberRef store the generic method signature in
+        // different tables but impose the same arity contract on a MethodSpec.
+        T ownerOrdinal = op.Subtract(ownerRid, one);
+        T definition = op.Add(metadata[1], op.Multiply(ownerOrdinal, metadata[3]));
+        T defBlob = IntegerSignatures.Blob(op, image, info, definition);
+        T refStride = op.Add(info[24], op.Add(info[7], blobWidth));
+        T refSig = op.Subtract(op.Add(info[22], op.Multiply(ownerRid, refStride)), blobWidth);
+        T refBlob = op.IfEqual(blobWidth, two, read.U16(refSig), read.U32(refSig));
+        var (ownerSig, ownerLength) = Blob(op, image, metadata, op.IfEqual(kind, zero, defBlob, refBlob));
+        T ownerCount = op.Add(ownerSig, one), ownerFirst = read.Byte(ownerCount);
+        T ownerArity = IntegerSignatures.Compressed(op, ownerFirst, read.Byte(ownerCount, 1),
+            read.Byte(ownerCount, 2), read.Byte(ownerCount, 3), C(uint.MaxValue));
+        T minimum = op.Add(Prefix(op, ownerFirst), C(3)); // Header, arity, parameter count, result.
+        valid = op.IfLess(ownerLength, minimum, zero, valid);
+        valid = op.IfEqual(op.And(read.Byte(ownerSig), C(0x10)), C(0x10), valid, zero);
+        valid = op.IfEqual(ownerArity, arity, valid, zero);
+
+        T Keep(T value) => op.IfEqual(valid, one, value, zero);
+        return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end));
+    }
+
+    private static T Prefix<T, TOps>(TOps op, T lead) where TOps : IWordOps<T> =>
+        op.IfLess(lead, op.Literal(128), op.Literal(1), op.IfLess(lead, op.Literal(192), op.Literal(2), op.Literal(4)));
+
+    private static (T Start, T Length) Blob<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata, T index)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        var read = new ImageReader<T, TOps, TSource>(op, image);
+        T zero = op.Literal(0), bound = metadata[5], blob = op.Add(metadata[4], index);
+        T left = op.IfLess(index, bound, op.Subtract(bound, index), zero);
+        T lead = read.Byte(blob);
+        T length = IntegerSignatures.Compressed(op, lead, read.Byte(blob, 1), read.Byte(blob, 2), read.Byte(blob, 3), left);
+        return (op.Add(blob, Prefix(op, lead)), op.IfEqual(index, zero, zero, length));
+    }
+}

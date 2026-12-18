@@ -22,6 +22,29 @@ internal static class PeHeaderChecks
         }.Distinct(StringComparer.OrdinalIgnoreCase).Select(File.ReadAllBytes).Append(BuildPe32Plus()).ToArray();
         var vectors = valid.Select(FixtureVector).ToList();
         vectors.Add(Valid(EntryImages.Build(42, false)));
+        var genericLanes = new Dictionary<int, byte[]>();
+        foreach (bool wide in new[] { false, true })
+        {
+            var image = EntryImages.Build(42, wide, genericMetadata: true);
+            genericLanes.Add(vectors.Count, image);
+            vectors.Add(Valid(image));
+        }
+        foreach (var (rid, instantiation, status) in new (byte, byte[], uint)[]
+        {
+            (1, [0x0a, 1, 8], IntegerGraph.Unsupported), // Local MethodDef parent.
+            (2, [0x0a, 1, 8], IntegerGraph.Unsupported), // MemberRef parent.
+            (3, [0x0a, 1, 8], IntegerGraph.Unsupported), // Same local definition, different substitution.
+            (4, [0x0a, 1, 8], IntegerGraph.Invalid),     // Absent MethodSpec row.
+            (1, [0x07, 1, 8], IntegerGraph.Invalid),     // Non-instantiation signature.
+            (1, [0x0a, 2, 8], IntegerGraph.Invalid),     // Truncated argument sequence.
+            (1, [0x0a, 2, 8, 10], IntegerGraph.Invalid), // Definition has only one type parameter.
+            (1, [0x0a, 0x80, 1, 8], IntegerGraph.Invalid) // Noncanonical encoded arity.
+        })
+            vectors.Add(Rejected(Valid(EntryImages.Build(42, wideHeaps: rid == 2,
+                instructions: [0x28, rid, 0, 0, 0x2b, 0x2a], genericMetadata: true, methodSpec: instantiation)), status));
+        vectors.Add(Rejected(Valid(EntryImages.Build(42, false,
+            instructions: [0x28, 1, 0, 0, 0x2b, 0x2a], genericMetadata: true,
+            useNonGenericOwner: true)), IntegerGraph.Invalid));
         vectors.Add(Valid(EntryImages.Build(42, true)));
         vectors.Add(Valid(EntryImages.Build(42, false, moduleInitializer: true)));
         vectors.Add(Valid(EntryImages.Build(42, false, separateOwner: true)));
@@ -360,7 +383,37 @@ internal static class PeHeaderChecks
         failed.CopyTo(diagnostics, 1);
         if (!result.Diagnostics.SequenceEqual(diagnostics))
             throw new Exception("Header errors lost their source order");
-        Console.WriteLine($"PASS: {batch.Count} PE/CLI rows, {failed.Length} ordered diagnostics.");
+        int signatureWords = PeBatch.GenericStart + MetadataRows.GenericWords;
+        foreach (var (lane, image) in genericLanes)
+        {
+            using var pe = new PEReader(new MemoryStream(image));
+            var reader = pe.GetMetadataReader();
+            var signature = result.Signatures.AsSpan(lane * signatureWords, signatureWords);
+            var facts = signature[PeBatch.GenericStart..];
+            (TableIndex Table, int Count, int OwnerWidth)[] tables =
+                [(TableIndex.GenericParam, 1, 2), (TableIndex.MethodSpec, 3, 2), (TableIndex.GenericParamConstraint, 1, 2)];
+            for (int i = 0; i < tables.Length; i++)
+            {
+                var (table, count, ownerWidth) = tables[i];
+                uint[] row = [(uint)(pe.PEHeaders.MetadataStartOffset + reader.GetTableMetadataOffset(table)),
+                    (uint)count, (uint)reader.GetTableRowSize(table), (uint)ownerWidth];
+                if (reader.GetTableRowCount(table) != count || !facts.Slice(i * 4, 4).SequenceEqual(row))
+                    throw new Exception($"Incorrect generic metadata layout in {table}");
+            }
+            for (int rid = 1; rid <= tables[1].Count; rid++)
+            {
+                var handle = MetadataTokens.MethodSpecificationHandle(rid);
+                var spec = reader.GetMethodSpecification(handle);
+                var envelope = GenericMethodSpec.Read<uint, ScalarWords, ScalarSlice>(default, new ScalarSlice(image),
+                    result.Metadata.AsSpan(lane * 8, 8), signature[..30], facts, (uint)MetadataTokens.GetToken(handle));
+                var oracle = reader.GetBlobReader(spec.Signature);
+                if (oracle.ReadByte() != 0x0a || envelope.Valid != 1 ||
+                    envelope.Owner != (uint)MetadataTokens.GetToken(spec.Method) || envelope.Arity != (uint)oracle.ReadCompressedInteger() ||
+                    !image.AsSpan((int)envelope.Start, (int)(envelope.End - envelope.Start)).SequenceEqual(oracle.ReadBytes(oracle.RemainingBytes)))
+                    throw new Exception($"Incorrect MethodSpec parent or arguments for row {rid}");
+            }
+        }
+        Console.WriteLine($"PASS: {batch.Count} PE/CLI rows, {failed.Length} ordered diagnostics, generic tables with narrow and wide heaps.");
         if (outputPath is not null)
         {
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -378,7 +431,7 @@ internal static class PeHeaderChecks
                     return new { lane = i, words = lane[..size].ToArray(), directory = directory.ToArray() };
                 }).ToArray();
             var wasm = ResidentWasmChecks.Vectors();
-            var vector = new { plan, maps, wasm, graphRows, result.MethodDependencies, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
+            var vector = new { plan, maps, wasm, graphRows, result.MethodDependencies, result.Signatures, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));

@@ -6,7 +6,7 @@ namespace Il2Native.Compiler.Resident;
 // Execute straight-line successors by falling through. Nonlinear edges update
 // the program counter and branch back to the enclosing dispatch loop.
 internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc,
-    T method, T helpers, T managed, T owns, T mode) : IRowStep<T>
+    T method, T helpers, T managed, T owns, T mode, bool wide) : IRowStep<T>
     where TOps : IQueueWords<T>
 {
     private T C(uint n) => op.Literal(n);
@@ -28,7 +28,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T cond = Range(kind, IfFalse, 2), table = Eq(kind, Switch);
         T arithmetic = Range(kind, Add, 6), unary = Range(kind, Negate, 2);
         T shift = Range(kind, ShiftLeft, 3), convert = Eq(kind, ConvertInteger);
-        T shortShift = op.And(shift, Eq(result, 1));
+        T narrowResult = wide ? Eq(result, 1) : op.Or(Eq(result, 1), Eq(result, 4));
+        T shortShift = op.And(shift, narrowResult);
         T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, shift));
         T nothing = Eq(storage, IntegerSignatures.Void);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
@@ -123,8 +124,13 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Optional(check, 0x42, 0, 0x0f, 0x0b);
 
         // CLI small integers truncate at a storage boundary, then extend on
-        // load. A u64 conversion from i32 zero-extends the low 32 bits.
-        T unsigned = op.And(convert, op.And(Eq(storage, IntegerSignatures.U8), Eq(Field(RegisterPlan.Input), 1)));
+        // load. Native integers stay distinct in the IR; their physical
+        // width is selected here, alongside the module's memory width.
+        T input = Field(RegisterPlan.Input);
+        T input32 = wide ? Eq(input, 1) : op.Or(Eq(input, 1), Eq(input, 4));
+        T zeroExtend = Eq(storage, IntegerSignatures.U8);
+        if (wide) zeroExtend = op.Or(zeroExtend, Eq(storage, IntegerSignatures.NativeUInt));
+        T unsigned = op.And(convert, op.And(zeroExtend, input32));
         w.When(unsigned, 0xa7); w.When(unsigned, 0xad);
         T narrow = Range(storage, IntegerSignatures.Boolean, 6);
         T bits8 = op.Or(Eq(storage, IntegerSignatures.Boolean), Range(storage, IntegerSignatures.I1, 2));
@@ -133,8 +139,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(narrow, 0x42); w.Byte(distance, narrow); w.When(narrow, 0x86);
         w.When(narrow, 0x42); w.Byte(distance, narrow);
         w.Byte(op.IfEqual(signed, one, C(0x87), C(0x88)), narrow);
-        T wrap = Eq(result, 1);
-        w.When(wrap, 0xa7); w.When(wrap, 0xac);
+        w.When(narrowResult, 0xa7); w.When(narrowResult, 0xac);
         w.Index(store, 0x21, literal);
         w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(RegisterPlan.Destination));
         T empty = op.And(ret, nothing);

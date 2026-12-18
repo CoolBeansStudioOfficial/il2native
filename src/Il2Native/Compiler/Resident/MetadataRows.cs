@@ -6,6 +6,8 @@ namespace Il2Native.Compiler.Resident;
 internal static class MetadataRows
 {
     private const int Cursor = 0, Valid = 1, Tables = 2, Blobs = 4, Strings = 6;
+    // Each table has a checked offset, row count, stride and owner index width.
+    internal const int GenericParam = 0, MethodSpec = 4, GenericConstraint = 8, GenericWords = 12;
     [InlineArray(8)]
     private struct Streams<T> { private T first; }
 
@@ -76,10 +78,11 @@ internal static class MetadataRows
     }
 
     internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> header,
-        Span<T> row, Span<T> signature, Span<T> layout)
+        Span<T> row, Span<T> signature, Span<T> layout, Span<T> nesting = default, Span<T> generics = default)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 22)
+        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 22 ||
+            (!nesting.IsEmpty && nesting.Length != 3) || (!generics.IsEmpty && generics.Length != GenericWords))
             throw new ArgumentException("Invalid metadata row width");
         var read = new ImageReader<T, TOps, TSource>(op, image);
         T C(uint n) => op.Literal(n);
@@ -197,6 +200,45 @@ internal static class MetadataRows
         T assembliesAt = position, assemblyStride = op.Add(C(12), op.Add(names, op.Add(blobs, blobs)));
         Advance(counts[35], assemblyStride);
         T assemblies = op.IfEqual(tablesOk, one, counts[35], zero);
+        if (!nesting.IsEmpty || !generics.IsEmpty)
+        {
+            Advance(counts[36], op.Add(four, Width(counts[35])));
+            Advance(counts[37], op.Add(C(12), Width(counts[35])));
+            Advance(counts[38], op.Add(four, op.Add(strings, blobs)));
+            T implementation = Width(Max(counts[38], Max(counts[35], counts[39])), 16384);
+            Advance(counts[39], op.Add(C(8), op.Add(names, implementation)));
+            Advance(counts[40], op.Add(C(8), op.Add(strings, implementation)));
+            T nestedAt = position, nestedStride = op.Add(typeWidth, typeWidth);
+            Advance(counts[41], nestedStride);
+            T validNesting = op.And(tablesOk, directoryOk);
+            if (!nesting.IsEmpty)
+            {
+                nesting[0] = op.IfEqual(validNesting, one, nestedAt, zero);
+                nesting[1] = op.IfEqual(validNesting, one, counts[41], zero);
+                nesting[2] = typeWidth;
+            }
+            if (!generics.IsEmpty)
+            {
+                // ECMA-335 II.22: definitions, call-site substitutions and
+                // constraints are distinct rows, not interchangeable tokens.
+                T parametersAt = position, parameterOwner = Width(Max(types, methods), 32768);
+                T parameterStride = op.Add(four, op.Add(parameterOwner, strings));
+                Advance(counts[42], parameterStride);
+                T specsAt = position, specOwner = Width(Max(methods, memberRefs), 32768);
+                T specStride = op.Add(specOwner, blobs);
+                Advance(counts[43], specStride);
+                T constraintsAt = position, constraintOwner = Width(counts[42]);
+                T constraintStride = op.Add(constraintOwner, typeRef);
+                Advance(counts[44], constraintStride);
+                T genericOk = op.And(directoryOk, tablesOk);
+                WriteGeneric(op, generics[GenericParam..MethodSpec], genericOk,
+                    parametersAt, counts[42], parameterStride, parameterOwner);
+                WriteGeneric(op, generics[MethodSpec..GenericConstraint], genericOk,
+                    specsAt, counts[43], specStride, specOwner);
+                WriteGeneric(op, generics[GenericConstraint..], genericOk,
+                    constraintsAt, counts[44], constraintStride, constraintOwner);
+            }
+        }
         tablesOk = methodTablesOk;
 
         T token = header[6], rid = op.And(token, C(0xffffff));
@@ -257,5 +299,16 @@ internal static class MetadataRows
         layout[19] = Emit(ownerWidth);
         layout[20] = Emit(ctorWidth);
         layout[21] = Emit(op.IfEqual(counts[32], one, op.IfEqual(assemblies, zero, zero, identity), zero));
+    }
+
+    private static void WriteGeneric<T, TOps>(TOps op, Span<T> row, T valid, T at, T count, T stride, T owner)
+        where TOps : IWordOps<T>
+    {
+        T zero = op.Literal(0), one = op.Literal(1);
+        valid = op.IfEqual(count, zero, zero, valid);
+        row[0] = op.IfEqual(valid, one, at, zero);
+        row[1] = op.IfEqual(valid, one, count, zero);
+        row[2] = op.IfEqual(valid, one, stride, zero);
+        row[3] = op.IfEqual(valid, one, owner, zero);
     }
 }
