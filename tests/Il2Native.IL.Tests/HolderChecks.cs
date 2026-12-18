@@ -41,7 +41,7 @@ static class HolderChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load(name);
-        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd());
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget());
         ProgramSolution? sol = null;
         for (int round = 0; round < 2; round++)
         {

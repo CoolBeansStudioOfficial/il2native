@@ -41,8 +41,8 @@ public sealed partial class IlCompiler
 
     /// <summary>The same as <c>foreach case: if (tid is one of Ids) Body();</c>, then on to what follows. Each Body leaves
     /// (a return or a trap) and never falls through, as the chains' bodies already do.
-    /// A span wider than the back end's largest branch table (IBackEnd.MaxBranchTableTargets) keeps the chain.</summary>
-    internal void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null) => EmitIdSwitch(e, tid, cases, what, null, BackEnd.MaxBranchTableTargets);
+    /// A span wider than the back end's largest branch table (TargetCapabilities.MaxBranchTableTargets) keeps the chain.</summary>
+    internal void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what = null) => EmitIdSwitch(e, tid, cases, what, null, Target.MaxBranchTableTargets);
 
     /// <summary>force: true, the table wherever it fits; false, the chain; null, by the rule (IdSwitchProbe's modes).</summary>
     static void EmitIdSwitch(LowBuilder e, int tid, List<(IReadOnlyCollection<int> Ids, Action Body)> cases, string? what, bool? force, int maxTargets)

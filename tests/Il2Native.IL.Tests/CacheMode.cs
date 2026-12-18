@@ -179,7 +179,7 @@ static class CacheRunner
             var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies([Build.CoreLib(), dll]);
             ctx.SetCoreLib();
-            var c = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = p.Checked };
+            var c = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = p.Checked };
             c.LiveCounter = ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
             return c.Compile(ctx.Load(p.Name).EntryPoint!);
         }
@@ -191,7 +191,7 @@ static class CacheRunner
             ctx.SetCoreLib();
             var entry = ctx.Load(p.Name).EntryPoint!;
             var lines = p.Source.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
-            var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = p.Checked, KeepEscape = true };
+            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = p.Checked, KeepEscape = true };
             if (lines.Any(l => l.StartsWith("// live: "))) comp.CountObjects = true;
             foreach (var l in lines) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);
             if (File.Exists(Path.Combine(fw!, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw!, "il2native.natives.txt"));

@@ -24,7 +24,7 @@ if (args.Length == 4 && args[0] == "framework")
     ctx.AddAssemblies(refs.Append(dll));
     ctx.SetCoreLib();
     var entry = ctx.Load(Path.GetFileNameWithoutExtension(args[2])).EntryPoint!;
-    var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };
+    var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };
     if (File.Exists(Path.Combine(dir, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2native.natives.txt"));
     File.WriteAllBytes(args[3], comp.Compile(entry));
     foreach (var w in comp.Warnings.Distinct().OrderBy(w => w)) Console.Error.WriteLine("warning: " + w);

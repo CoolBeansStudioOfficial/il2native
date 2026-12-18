@@ -69,7 +69,7 @@ static class ParallelChecks
             ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
-            var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };
+            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };
             if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
             return comp;
         }

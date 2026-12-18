@@ -84,7 +84,7 @@ public sealed partial class IlCompiler
     /// <summary>The host-import modules any round imported (shared by the rounds, as the linked libraries are).</summary>
     SortedSet<string> _hostModules = new(StringComparer.Ordinal);
 
-    void CarryOverLibraries(IlCompiler next) { next._linkedLibraries = _linkedLibraries; next._hostModules = _hostModules; next._webOutput = _webOutput; next.WebBackend = WebBackend; next.UseNativeInputs(_nativeInputs); }
+    void CarryOverLibraries(IlCompiler next) { next._linkedLibraries = _linkedLibraries; next._hostModules = _hostModules; next.UseNativeInputs(_nativeInputs); }
 
     /// <summary>The files a host needs beside the module: the native libraries' WASM builds any round linked and the
     /// JavaScript of the host-import modules the program uses.</summary>
@@ -179,9 +179,10 @@ public sealed partial class IlCompiler
         var glue = new StringBuilder();
         foreach (var mod in _hostModules)
             if (_hostGlue.TryGetValue(mod, out var file)) glue.Append(mod).Append('\t').Append(System.IO.Path.GetFileName(file)).Append('\n');
-        // (the binding backend's generated host code: WebBindings.cs)
-        AddWebBindingFiles();
-        foreach (var (mod, file) in _webOutput.Modules) glue.Append(mod).Append('\t').Append(file).Append('\n');
+        // Only the declared ABI and selected bindings cross the phase boundary.
+        Module.HostBindings = MakeHostBindingPlan();
+        if (Module.HostBindings is { } plan)
+            glue.Append(plan.Target.ImportModule).Append('\t').Append(plan.Target.FileName).Append('\n');
         if (glue.Length > 0) Module.Sections.Add(new LowSection("il2native.hostimports", Encoding.UTF8.GetBytes(glue.ToString())));
         if (!_nativeLibraries.Values.Any(l => l.Used)) return;
         var sb = new StringBuilder();

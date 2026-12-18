@@ -8,10 +8,10 @@ internal static class LegacyPipeline
     // Focused tests set up the middle end themselves; use the production driver
     // for the handoff, rather than keeping a second encoding path in lowering.
     internal static byte[] Compile(this IlCompiler compiler, MethodDesc entry) =>
-        Il2NativeCompiler.Encode(compiler.Lower(entry), compiler.BackEnd).Bytes;
+        Il2NativeCompiler.Encode(compiler.Lower(entry), TestConfiguration.NewBackEnd()).Bytes;
 
     internal static void LoadNatives(this IlCompiler compiler, string path) =>
-        compiler.UseNativeInputs(Il2NativeCompiler.PrepareNativeInputs(compiler.BackEnd, path, []));
+        compiler.UseNativeInputs(Il2NativeCompiler.PrepareNativeInputs(TestConfiguration.NewBackEnd(), path, []));
 
     internal static void CopyNativeLibraries(this IlCompiler compiler, string dir)
     {

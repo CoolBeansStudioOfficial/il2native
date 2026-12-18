@@ -86,7 +86,7 @@ public static class Il2NativeCompiler
         Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
         if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
             return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
-        var c = new IlCompiler(ctx, backEnd) { Checked = o.Checked, MaxPages = o.MaxPages, WebBackend = webBackend };
+        var c = new IlCompiler(ctx, DescribeTarget(backEnd, webBackend)) { Checked = o.Checked, MaxPages = o.MaxPages };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
         c.ProgramModule = main;
         foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));
@@ -100,15 +100,17 @@ public static class Il2NativeCompiler
         var lowered = c.Lower(entry);
         var diagnostics = c.Diagnostics.Distinct().ToList();
         var files = c.FilesBesideModule().ToList();
-        var generated = c.GeneratedFilesBesideModule().ToList();
         var output = Encode(lowered, backEnd);
         var bytes = o.SourceMapUrl == null ? output.Bytes :
             WithCustomSection(output.Bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(o.SourceMapUrl));
         return new CompileResult
         {
-            Module = bytes, Diagnostics = diagnostics, SourceMap = output.SourceMap, Files = files, GeneratedFiles = generated
+            Module = bytes, Diagnostics = diagnostics, SourceMap = output.SourceMap, Files = files, GeneratedFiles = output.GeneratedFiles
         };
     }
+
+    internal static TargetCapabilities DescribeTarget(IBackEnd backEnd, IHostGlue? glue) =>
+        new(backEnd.PointerSize, backEnd.MaxBranchTableTargets, glue?.Description);
 
     internal static NativeInputs PrepareNativeInputs(IBackEnd backEnd, string? runtimeTable, IEnumerable<string> appDirectories)
     {

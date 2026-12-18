@@ -113,7 +113,7 @@ static class BorrowChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load("borrows_releases");
-        var solver = new Solver(new IlCompiler(ctx, TestConfiguration.NewBackEnd()));
+        var solver = new Solver(new IlCompiler(ctx, TestConfiguration.BuildTarget()));
         solver.Root(mod.EntryPoint!);
         solver.Reach();
         var sol = solver.Solve();
@@ -144,7 +144,7 @@ static class BorrowChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load("borrows");
-        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd());
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget());
         var solver = new Solver(comp);
         solver.Root(mod.EntryPoint!);
         solver.Reach();

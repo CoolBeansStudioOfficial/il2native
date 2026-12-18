@@ -215,6 +215,13 @@ public sealed class WasmTarget : IBackEnd
     public BackEndOutput Compile(LowModule module, BackEndOptions options)
     {
         var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });
-        return new BackEndOutput { Bytes = o.Bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems };
+        var result = new BackEndOutput { Bytes = o.Bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems };
+        if (result.Problems.Count == 0 && module.HostBindings is { } bindings)
+        {
+            if (HostGlue(bindings.Target.Name) is not { } glue || glue.Description != bindings.Target)
+                throw new InvalidOperationException("The low module's host ABI does not match the selected target.");
+            result.GeneratedFiles = [(bindings.Target.FileName, glue.Generate(bindings.Bindings, bindings.Layout))];
+        }
+        return result;
     }
 }

@@ -187,7 +187,7 @@ static class PluginFeatureChecks
             var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
-            var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked };
+            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
             if (plugin != null) comp.Plugins.Add(plugin);
             if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
             return (comp, ctx.Load("plugfeat").EntryPoint!);
@@ -254,7 +254,7 @@ static class PluginFeatureChecks
             ctx.AddAssemblies(refs.Append(tdll));
             ctx.SetCoreLib();
             var tp = new ThreadsPlugin();
-            var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked };
+            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
             comp.Plugins.Add(tp);
             if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
             try { comp.Compile(ctx.Load("plugthreads").EntryPoint!); }

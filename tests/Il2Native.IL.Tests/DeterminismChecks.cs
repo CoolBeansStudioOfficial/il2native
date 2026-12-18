@@ -50,7 +50,7 @@ static class DeterminismChecks
                 var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
                 ctx.AddAssemblies(refs.Append(dll));
                 ctx.SetCoreLib();
-                var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked };
+                var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
                 if (File.Exists(Path.Combine(dir, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2native.natives.txt"));
                 return EndToEnd.Dump("det_program", comp.Compile(ctx.Load("det_program").EntryPoint!));
             }

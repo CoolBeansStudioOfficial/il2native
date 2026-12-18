@@ -1,4 +1,4 @@
-// Run after the normal resident build, which restores the phase projects.
+// Run after restoring the resident phase projects, or the active IL project with --active.
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -14,11 +14,17 @@ const targets = join(folder, 'Boundary.targets');
 const projects = {
     Front:'Compiler.Front',
     Middle:'Compiler.Middle',
-    Wasm:'Compiler.Backend'
+    Wasm:'Compiler.Backend',
+    Active:'IL'
 };
 const environment = {...process.env, DOTNET_CLI_UI_LANGUAGE:'en-US'};
 const type = name => 'internal static object Read() => typeof(' + name + ');';
-const probes = [
+const active = process.argv[2] === '--active';
+if (process.argv.length > (active ? 3 : 2)) throw Error('Expected no argument, or --active');
+const probes = active ? [
+    ['Active', 'IBackEnd', 'CS0246', type('IBackEnd')],
+    ['Active', 'IHostGlue', 'CS0246', type('IHostGlue')]
+] : [
     ['Front', 'LowPlan', 'CS0246', type('LowPlan')],
     ['Middle', 'IntegerGraph', 'CS0246', type('IntegerGraph')],
     ['Middle', 'WasmLayout', 'CS0246', type('WasmLayout')],
@@ -32,7 +38,7 @@ const probes = [
 
 try {
     for (const [phase, symbol, error, body] of probes) {
-        const assembly = 'Il2Native.Compiler.' + phase;
+        const assembly = active ? 'Il2Native.IL' : 'Il2Native.Compiler.' + phase;
         const project = join('src', 'Il2Native', projects[phase], assembly + '.csproj');
         writeFileSync(src, 'namespace Il2Native.Compiler.Resident; internal static class RejectedPhaseAccess { ' + body + ' }');
         writeFileSync(targets, '<Project><ItemGroup Condition="\'$(MSBuildProjectName)\' == \'' + assembly + '\'">' +

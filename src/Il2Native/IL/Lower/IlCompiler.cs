@@ -115,9 +115,9 @@ public sealed partial class IlCompiler
 
     // The driver chooses one back end. Private legacy passes share this build's
     // preparation memo; a separately created compiler never inherits it.
-    sealed class BuildAttempt(IBackEnd backEnd)
+    sealed class BuildAttempt(TargetCapabilities target)
     {
-        internal IBackEnd BackEnd { get; } = backEnd ?? throw new ArgumentNullException(nameof(backEnd));
+        internal TargetCapabilities Target { get; } = target ?? throw new ArgumentNullException(nameof(target));
         internal PreinitManager? Preinit;
         internal Il2Native.IL.Reach.ImportCache? CompletedImports;
     }
@@ -125,12 +125,12 @@ public sealed partial class IlCompiler
     readonly BuildAttempt _attempt;
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
-    public IlCompiler(IlContext ctx, IBackEnd backEnd) : this(ctx, new BuildAttempt(backEnd)) { }
+    public IlCompiler(IlContext ctx, TargetCapabilities target) : this(ctx, new BuildAttempt(target)) { }
 
     IlCompiler(IlContext ctx, BuildAttempt attempt)
     {
-        if (attempt.BackEnd.PointerSize != ctx.Target.PointerSize)
-            throw new ArgumentException("The back end's pointer width must match the type-system layout.", nameof(ctx));
+        if (attempt.Target.PointerSize != ctx.Target.PointerSize)
+            throw new ArgumentException("The target's pointer width must match the type-system layout.", nameof(ctx));
         _ctx = ctx;
         _attempt = attempt;
         Module.Tags.Add(ExceptionTag);
@@ -536,9 +536,7 @@ public sealed partial class IlCompiler
         return new(Module, optimize);
     }
 
-    // The backend still supplies legacy target services (library discovery and
-    // host binding policy). It is never invoked here to encode the module.
-    internal IBackEnd BackEnd => _attempt.BackEnd;
+    internal TargetCapabilities Target => _attempt.Target;
 
     static LowSig Sig(MethodDesc m)
     {

@@ -74,20 +74,26 @@ static class TypeSystemChecks
         c.True("metadata context owns no preinitialization memo", typeof(IlContext).GetField("PreinitState") == null);
         var firstWriter = TestConfiguration.NewBackEnd();
         var secondWriter = TestConfiguration.NewBackEnd();
-        var first = new Il2Native.IL.Lower.IlCompiler(ctx, firstWriter);
-        var second = new Il2Native.IL.Lower.IlCompiler(ctx, secondWriter);
-        c.True("each compilation receives its own back end",
-            ReferenceEquals(first.BackEnd, firstWriter) && ReferenceEquals(second.BackEnd, secondWriter) &&
-            !ReferenceEquals(first.BackEnd, second.BackEnd));
+        var firstTarget = TestConfiguration.BuildTarget(firstWriter);
+        var secondTarget = TestConfiguration.BuildTarget(secondWriter);
+        var first = new Il2Native.IL.Lower.IlCompiler(ctx, firstTarget);
+        var second = new Il2Native.IL.Lower.IlCompiler(ctx, secondTarget);
+        c.True("each compilation receives only its own target description",
+            ReferenceEquals(first.Target, firstTarget) && ReferenceEquals(second.Target, secondTarget) &&
+            !ReferenceEquals(first.Target, second.Target));
         bool rejected = false;
-        try { _ = new Il2Native.IL.Lower.IlCompiler(otherLayout, firstWriter); }
+        try { _ = new Il2Native.IL.Lower.IlCompiler(otherLayout, firstTarget); }
         catch (ArgumentException ex) { rejected = ex.ParamName == "ctx"; }
-        c.True("the build rejects a back end with another pointer width", rejected);
+        c.True("the build rejects a target with another pointer width", rejected);
+        var middleRefs = typeof(Il2Native.IL.Lower.IlCompiler).Assembly.GetReferencedAssemblies();
+        c.True("the active middle end cannot reference a callable backend",
+            !middleRefs.Any(a => a.Name is "Il2Native.BackEndContract" or "Il2Native.Wasm" or "Il2Native.Driver") &&
+            typeof(IBackEnd).Assembly != typeof(LowModule).Assembly);
         c.True("type-system context takes only the target descriptor",
             typeof(IlContext).GetConstructors().SelectMany(x => x.GetParameters()).Select(x => x.ParameterType)
                 .SequenceEqual([typeof(TargetDetails)]));
         var recording = new RecordingBackEnd(firstWriter);
-        var lowering = new Il2Native.IL.Lower.IlCompiler(ctx, recording);
+        var lowering = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget(recording));
         var sideModule = new NativeLibrary { Name = "boundary", Path = "libboundary.wasm" };
         sideModule.Functions["ping"] = new LowSig([VK.I32], [VK.I64]);
         recording.NativeFiles.Libraries.Add(sideModule);

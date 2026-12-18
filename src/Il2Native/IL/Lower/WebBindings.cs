@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
 using Il2Native.IL.Ir;
@@ -26,21 +27,10 @@ namespace Il2Native.IL.Lower;
 // WebBinding.Track until the host settles it (il2native_web_resolve<n>, il2native_web_reject).
 public sealed partial class IlCompiler
 {
-    /// <summary>The build's host glue (CompileOptions.WebBinding): the back end's (IBackEnd.HostGlue), its first unless set.</summary>
-    internal IHostGlue WebBackend { get => _webGlue ??= BackEnd.HostGlue(BackEnd.HostGlues[0])!; set => _webGlue = value; }
-    IHostGlue? _webGlue;
-
-    /// <summary>The host files the final round's bindings need, shared by the rounds (each round writes it; the last wins).</summary>
-    sealed class WebOutput { public readonly List<(string Name, byte[] Content)> Files = []; public readonly List<(string Module, string File)> Modules = []; }
-    WebOutput _webOutput = new();
-
     readonly Dictionary<string, WebBinding> _webBindings = new(StringComparer.Ordinal);
     readonly Dictionary<string, LowFunction> _webImports = new(StringComparer.Ordinal);
     readonly Dictionary<TypeDesc, WebCallback> _webCallbacks = new();
     readonly Dictionary<string, LowFunction> _webExports = new(StringComparer.Ordinal);
-
-    /// <summary>The generated host files (name, content) a host needs beside the module.</summary>
-    public IEnumerable<(string Name, byte[] Content)> GeneratedFilesBesideModule() => _webOutput.Files;
 
     const string InteropNs = "Il2Native.Interop";
 
@@ -97,17 +87,12 @@ public sealed partial class IlCompiler
         };
         if (shape != null) return WebUnsupported(m, shape);
         b.Field = WebField(b);
-        b.Host = HostOf(b);
-        if (!WebBackend.Accepts(b.Host, out var refused))
-        {
-            Warn(DiagnosticIds.WebBindingUnsupported, $"P/Invoke {m}: the web binding backend '{WebBackend.Name}' does not serve it ({refused}); the call throws NotSupportedException", m);
-            return Thrower(m, "System", "NotSupportedException", $"The web binding backend '{WebBackend.Name}' does not serve {m}: {refused}.");
-        }
+        if (Target.HostGlue is not { } host) return WebUnsupported(m, "a web binding on this target");
         _webBindings.TryAdd(b.Field, b);
         b = _webBindings[b.Field];
         PrepareUses(b);
         if (!_webImports.TryGetValue(b.Field, out var import))
-            _webImports[b.Field] = import = Module.AddImport(WebBackend.ImportModule, b.Field, $"web {b.Field}", WebImportType(b));
+            _webImports[b.Field] = import = Module.AddImport(host.ImportModule, b.Field, $"web {b.Field}", WebImportType(b));
         return EmitWebStub(m, b, import);
     }
 
@@ -148,37 +133,16 @@ public sealed partial class IlCompiler
         _ = strIn;
     }
 
-    readonly Dictionary<WebCallback, HostCallback> _hostCallbacks = new();
+    /// <summary>Give the backend a complete immutable binding, after every export is known.</summary>
+    static HostBinding HostOf(WebBinding b) => new(b.Method.ToString()!, b.Entry, (HostKind)(int)b.Kind,
+        b.Identity, b.AllowShared, b.Body, [.. b.ParamNames], [.. b.Params.Select(HostOf)], HostOf(b.Result), b.Field,
+        b.Uses.ToImmutableSortedDictionary(StringComparer.Ordinal));
 
-    /// <summary>The binding in the IR's terms, for the back end's host glue.</summary>
-    HostBinding HostOf(WebBinding b) => new()
-    {
-        Name = b.Method.ToString()!, Entry = b.Entry, Kind = (HostKind)(int)b.Kind, Identity = b.Identity, AllowShared = b.AllowShared,
-        Body = b.Body, ParamNames = b.ParamNames, Params = HostOf(b.Params), Result = HostOf(b.Result), Field = b.Field,
-    };
-
-    HostType HostOf(WebType t) => new((HostValue)(int)t.Kind, t.Letter)
+    static HostType HostOf(WebType t) => new((HostValue)(int)t.Kind, t.Letter)
     {
         IsArray = t.IsArray, IsReadOnly = t.IsReadOnly, Inner = t.Inner is { } i ? HostOf(i) : null,
-        Callback = t.Callback is { } cb ? HostOf(cb) : null,
+        Callback = t.Callback is { } cb ? new(cb.Delegate.ToString()!, [.. cb.Params.Select(HostOf)], HostOf(cb.Result), cb.Index, cb.Export) : null,
     };
-
-    HostType[] HostOf(WebType[] ts)
-    {
-        var r = new HostType[ts.Length];
-        for (int i = 0; i < ts.Length; i++) r[i] = HostOf(ts[i]);
-        return r;
-    }
-
-    HostCallback HostOf(WebCallback cb)
-    {
-        if (_hostCallbacks.TryGetValue(cb, out var h)) return h;
-        h = new HostCallback { Name = cb.Delegate.ToString()!, Params = [], Result = null!, Index = cb.Index, Export = cb.Export };
-        _hostCallbacks[cb] = h;
-        h.Params = HostOf(cb.Params);
-        h.Result = HostOf(cb.Result);
-        return h;
-    }
 
     LowFunction WebUnsupported(MethodDesc m, string what)
     {
@@ -544,19 +508,10 @@ public sealed partial class IlCompiler
         return cb.Export;
     }
 
-    /// <summary>The host files of the final round's bindings, written by the backend (after lowering, before the sections).</summary>
-    void AddWebBindingFiles()
-    {
-        _webOutput.Files.Clear();
-        _webOutput.Modules.Clear();
-        if (_webBindings.Count == 0) return;
-        var layout = new HostLayout(StringCharsOffsetWeb, StringLengthOffsetWeb);
-        foreach (var (module, file, content) in WebBackend.HostFiles(_webBindings.Values.OrderBy(b => b.Field, StringComparer.Ordinal).Select(b => b.Host).ToList(), layout))
-        {
-            _webOutput.Files.Add((file, content));
-            _webOutput.Modules.Add((module, file));
-        }
-    }
+    HostBindingPlan? MakeHostBindingPlan() => _webBindings.Count == 0 ? null :
+        new(Target.HostGlue ?? throw new InvalidOperationException("Bindings have no declared host ABI."),
+            [.. _webBindings.Values.OrderBy(b => b.Field, StringComparer.Ordinal).Select(HostOf)],
+            new HostLayout(StringCharsOffsetWeb, StringLengthOffsetWeb));
 
     int StringCharsOffsetWeb => IlContext.FieldOffset(((MetadataType)_ctx.GetWellKnownType(WellKnownType.String)).GetField("_firstChar"u8)!);
     int StringLengthOffsetWeb => IlContext.FieldOffset(((MetadataType)_ctx.GetWellKnownType(WellKnownType.String)).GetField("_stringLength"u8)!);
@@ -622,10 +577,8 @@ internal sealed class WebBinding
     public WebType[] Params = [];
     public WebType Result = null!;
     public string Field = "";
-    /// <summary>The binding in the IR's terms (HostBindings.cs), for the back end's host glue.</summary>
-    public HostBinding Host = null!;
     /// <summary>The exports the host code of this binding calls (PrepareUses).</summary>
-    public SortedDictionary<string, string> Uses => Host.Uses;
+    public readonly SortedDictionary<string, string> Uses = new(StringComparer.Ordinal);
 
     /// <summary>The interface (the entry before its last dot) and the member (after it).</summary>
     public string Interface => Entry.LastIndexOf('.') is int d and >= 0 ? Entry[..d] : Entry;

@@ -102,7 +102,7 @@ static class CacheChecks
         var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
-        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { KeepLowerer = true };
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { KeepLowerer = true };
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         var sw = Stopwatch.StartNew();
         comp.Compile(ctx.Load(name).EntryPoint!);

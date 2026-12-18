@@ -61,7 +61,7 @@ static class IdiomDataflowChecks
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
-        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd());
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget());
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         var h = (IDataflowHost)comp;
         var roots = h.Roots(entry).Append(entry).Distinct().ToList();

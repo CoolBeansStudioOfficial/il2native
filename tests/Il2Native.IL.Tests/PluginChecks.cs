@@ -63,7 +63,7 @@ static class PluginChecks
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
-        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked, StateExports = true };
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked, StateExports = true };
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         byte[] wasm;
         try { wasm = comp.Compile(entry); }
@@ -91,7 +91,7 @@ static class PluginChecks
         ctx.SetCoreLib();
         var entry = ctx.Load(asm).EntryPoint!;
         var plugin = new InvisiblePlugin();
-        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked };
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
         comp.Plugins.Add(plugin);
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         byte[] wasm;

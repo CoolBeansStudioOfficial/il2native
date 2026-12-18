@@ -13,6 +13,9 @@ on:
       - 'tools/run-resident.mjs'
       - 'tools/check-resident-boundaries.mjs'
       - 'il2native.sln'
+      - 'src/Il2Native/IL/Il2Native.IL.csproj'
+      - 'src/Il2Native/Core/Il2Native.Core.csproj'
+      - 'src/Il2Native/BackEndContract/**'
       - 'src/Il2Native/Compiler/**'
       - 'src/Il2Native/Compiler.Backend/**'
       - 'src/Il2Native/Compiler.Contracts/**'
@@ -49,6 +52,10 @@ jobs:
         run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release --no-build -- --resident-determinism resident-${{ runner.os }}.txt
       - name: Reject forbidden cross-phase references in the actual projects
         run: node tools/check-resident-boundaries.mjs
+      - name: Reject callable backend interfaces from the active IL project
+        run: |
+          dotnet restore src/Il2Native/IL/Il2Native.IL.csproj
+          node tools/check-resident-boundaries.mjs --active
       - uses: actions/upload-artifact@v4
         with:
           name: resident-${{ runner.os }}

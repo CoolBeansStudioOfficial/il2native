@@ -68,7 +68,7 @@ static class TrimWarningChecks
             var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
-            var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked };
+            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
             if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
             comp.Compile(ctx.Load("trimwarn").EntryPoint!);
             return comp.Diagnostics.Distinct().Where(d => d.Id is "IL2026" or "IL3050" or "IL3002").Select(d => d.ToString()).ToList();
@@ -150,7 +150,7 @@ static class TrimWarningChecks
             var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(lib).Append(dll));
             ctx.SetCoreLib();
-            var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = EndToEnd.s_checked };
+            var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget()) { Checked = EndToEnd.s_checked };
             comp.ExportModules.Add(ctx.Load("Lib"));
             if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
             return EndToEnd.Run(comp.Compile(ctx.Load("libmembers").EntryPoint!), "libmembers", live: false).Trim();

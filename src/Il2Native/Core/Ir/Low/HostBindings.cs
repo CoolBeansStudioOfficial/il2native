@@ -1,6 +1,6 @@
 #nullable enable
 using System;
-using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 
 namespace Il2Native.IL.Ir;
@@ -46,35 +46,13 @@ public sealed record HostType(HostValue Kind, char Letter)
 }
 
 /// <summary>A delegate type the host calls back: its export.</summary>
-public sealed class HostCallback
-{
-    /// <summary>The delegate type's name (for the glue's comments).</summary>
-    public required string Name;
-    public required HostType[] Params;
-    public required HostType Result;
-    public int Index;
-    public string Export = "";
-}
+public sealed record HostCallback(string Name, ImmutableArray<HostType> Params, HostType Result, int Index, string Export);
 
-/// <summary>A binding: one member's identity, signature and plan.</summary>
-public sealed class HostBinding
+/// <summary>A binding's identity, calling convention and referenced exports, without managed types.</summary>
+public sealed record HostBinding(string Name, string Entry, HostKind Kind, bool Identity, bool AllowShared, string? Body,
+    ImmutableArray<string> ParamNames, ImmutableArray<HostType> Params, HostType Result, string Field,
+    ImmutableSortedDictionary<string, string> Uses)
 {
-    /// <summary>The bound method's name (for the glue's comments).</summary>
-    public required string Name;
-    public required string Entry;
-    public HostKind Kind;
-    public bool Identity;
-    /// <summary>WebMember(AllowShared = true): spans cross as views even over shared memory (no copy).</summary>
-    public bool AllowShared;
-    public string? Body;
-    public string[] ParamNames = [];
-    public HostType[] Params = [];
-    public HostType Result = null!;
-    public string Field = "";
-    /// <summary>The module's exports the host code of this binding calls, by role (error, string, thread, release_ref,
-    /// reject, cb&lt;n&gt;, resolve:&lt;code&gt;).</summary>
-    public readonly SortedDictionary<string, string> Uses = new(StringComparer.Ordinal);
-
     /// <summary>The interface (the entry before its last dot) and the member (after it).</summary>
     public string Interface => Entry.LastIndexOf('.') is int d and >= 0 ? Entry[..d] : Entry;
     public string Member => Entry.LastIndexOf('.') is int d and >= 0 ? Entry[(d + 1)..] : Entry;
@@ -83,13 +61,11 @@ public sealed class HostBinding
 /// <summary>Where a string's length and chars are (the host reads them in place).</summary>
 public sealed record HostLayout(int StringChars, int StringLength);
 
-/// <summary>A back end's host glue: which bindings it serves, the module the imports are of (each import's field is the
-/// binding's, its type the crossing's), and the host files once lowering is done.</summary>
-public interface IHostGlue
-{
-    string Name { get; }
-    string ImportModule { get; }
-    bool Accepts(HostBinding b, out string? why);
-    /// <summary>The host files: (import module, file name, content), deterministic.</summary>
-    IEnumerable<(string Module, string File, byte[] Content)> HostFiles(IReadOnlyList<HostBinding> bindings, HostLayout layout);
-}
+/// <summary>Host binding ABI facts resolved with the target, not a code generator.</summary>
+public sealed record HostGlueDescription(string Name, string ImportModule, string FileName);
+
+/// <summary>Resolved target capabilities used in target-independent lowering.</summary>
+public sealed record TargetCapabilities(int PointerSize, int MaxBranchTableTargets, HostGlueDescription? HostGlue);
+
+/// <summary>The host binding part of the low module, produced complete before emission.</summary>
+public sealed record HostBindingPlan(HostGlueDescription Target, ImmutableArray<HostBinding> Bindings, HostLayout Layout);

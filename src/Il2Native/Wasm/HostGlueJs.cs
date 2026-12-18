@@ -15,16 +15,10 @@ namespace Il2Native.Wasm;
 // functions in the order of their fields, names written as JSON string literals.
 public sealed class HostGlueJs : IHostGlue
 {
-    public string Name => "js";
-    public string ImportModule => "web.glue";
-    const string File = "web.glue.mjs";
+    public HostGlueDescription Description { get; } = new("js", "web.glue", "web.glue.mjs");
 
-    public bool Accepts(HostBinding b, out string? why) { why = null; return true; }
-
-    public IEnumerable<(string Module, string File, byte[] Content)> HostFiles(IReadOnlyList<HostBinding> bindings, HostLayout layout)
-    {
-        yield return (ImportModule, File, Encoding.UTF8.GetBytes(Glue(bindings, layout)));
-    }
+    public byte[] Generate(IReadOnlyList<HostBinding> bindings, HostLayout layout) =>
+        Encoding.UTF8.GetBytes(Glue(bindings, layout));
 
     // ------------------------------------------------------------------ the glue
 

@@ -168,7 +168,7 @@ static class SplitChecks
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var mod = ctx.Load(name);
-        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd());
+        var comp = new IlCompiler(ctx, TestConfiguration.BuildTarget());
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         return SolveTwice(comp, mod);
     }
@@ -194,7 +194,7 @@ static class SplitChecks
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load(name);
-        var (sol, g) = SolveTwice(new IlCompiler(ctx, TestConfiguration.NewBackEnd()), mod);
+        var (sol, g) = SolveTwice(new IlCompiler(ctx, TestConfiguration.BuildTarget()), mod);
         return (sol, g, mod);
     }
 }
