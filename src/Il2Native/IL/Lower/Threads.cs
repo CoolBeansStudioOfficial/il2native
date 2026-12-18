@@ -39,7 +39,7 @@ public sealed partial class IlCompiler
     sealed class ThreadsSeen : Exception { public bool Early; }
     bool _restarted;
 
-    public byte[] Compile(MethodDesc entry)
+    internal LoweredProgram Lower(MethodDesc? entry)
     {
         _attempt.CompletedImports = null;
         // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs. A program assembly that
@@ -50,22 +50,22 @@ public sealed partial class IlCompiler
         if (!_keepGenerations) { s_solveSaw.Clear(); s_threadedSolve = false; }
         for (int pass = 0; ; pass++)
         {
-            byte[] bytes; List<string> early;
-            try { (bytes, early) = CompilePass(entry); }
+            LoweredProgram lowered; List<string> early;
+            try { (lowered, early) = CompilePass(entry); }
             catch (PredictionMissed) when (!_keepGenerations && pass == 0)
             {
                 s_predicted = false;
                 if (s_traceThreads) Console.Error.WriteLine($"features: {Seen.FirstChance} predicted and not reached by the first solve: compiled again without the guess");
                 s_speculationOff = true;
-                try { return CompilePass(entry).Bytes; }
+                try { return CompilePass(entry).Program; }
                 finally { s_speculationOff = false; }
             }
             // (a feature or the threads turned on when the reach marked its method (EarlyStop), and no solve found it reached: the
             // program is compiled again with no early stop, so that the module is the one the solve's stops make)
-            if (_keepGenerations || pass > 0 || s_speculationOff || early.Count == 0 || Confirmed(early)) return bytes;
+            if (_keepGenerations || pass > 0 || s_speculationOff || early.Count == 0 || Confirmed(early)) return lowered;
             if (s_traceThreads) Console.Error.WriteLine($"features: {string.Join(", ", early)} turned on at the mark and found by no solve: compiled again without early stops");
             s_speculationOff = true;
-            try { return CompilePass(entry).Bytes; }
+            try { return CompilePass(entry).Program; }
             finally { s_speculationOff = false; }
         }
     }
@@ -93,7 +93,7 @@ public sealed partial class IlCompiler
     static bool s_predicted;
     sealed class PredictionMissed : Exception;
 
-    (byte[] Bytes, List<string> Early) CompilePass(MethodDesc entry)
+    (LoweredProgram Program, List<string> Early) CompilePass(MethodDesc? entry)
     {
         if (!_keepGenerations) s_predicted = false;
         if (!_keepGenerations && !s_speculationOff) s_refersModules = null;
@@ -123,15 +123,15 @@ public sealed partial class IlCompiler
             // (a restart can find another feature left out: compiled again with that one on too)
             for (bool restart = false; ; restart = true)
             {
-                var bytes = CompileOnce(entry, restart);
-                if (bytes != null) return (bytes, [.. s_early]);
+                var lowered = CompileOnce(entry, restart);
+                if (lowered != null) return (lowered, [.. s_early]);
             }
         }
         finally { if (!_keepGenerations) { Ir.Constants.Generations = false; Ir.Constants.FirstChance = false; Ir.Constants.Frames = false; } }
     }
 
     /// <summary>One attempt of Compile's loop: the module, or null when a feature the build left out was reached (then turned on).</summary>
-    byte[]? CompileOnce(MethodDesc entry, bool restart)
+    LoweredProgram? CompileOnce(MethodDesc? entry, bool restart)
     {
         try
         {
@@ -147,10 +147,10 @@ public sealed partial class IlCompiler
             if (threaded) Ir.Constants.Threads = true;
             try
             {
-                var bytes = again.Compile(entry);
+                var lowered = again.Lower(entry);
                 Diagnostics.AddRange(again.Diagnostics);
-                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
-                return bytes;
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
+                return lowered;
             }
             finally { if (threaded) Ir.Constants.Threads = wasThreads; }
         }
@@ -294,7 +294,7 @@ public sealed partial class IlCompiler
         return false;
     }
 
-    byte[] CompileCore(MethodDesc entry)
+    LoweredProgram CompileCore(MethodDesc? entry)
     {
         if (_round != 0 || _restarted) return CompileOnce(entry);
         Ir.Constants.Threads = false;
@@ -308,10 +308,10 @@ public sealed partial class IlCompiler
             try
             {
                 var again = NewRestart(true);
-                var bytes = again.Compile(entry);
+                var lowered = again.Lower(entry);
                 Diagnostics.AddRange(again.Diagnostics);
-                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape; SourceMap = again.SourceMap;
-                return bytes;
+                FinalTypes = again.FinalTypes; FinalEscape = again.FinalEscape;
+                return lowered;
             }
             finally { Ir.Constants.Threads = false; }
         }

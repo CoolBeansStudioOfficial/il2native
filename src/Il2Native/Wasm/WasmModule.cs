@@ -91,7 +91,7 @@ internal sealed class WasmModule
     static readonly List<string>? s_sizesFile = Environment.GetEnvironmentVariable("IL2NATIVE_SIZES_FILE") is { Length: > 0 } ? [] : null;
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_DUMP") is { Length: > 0 } d ? d : null;
     /// <summary>The module's number for each internal type id (Driver.AssignTypeIds).</summary>
-    public Func<int, int>? TypeIdMap;
+    public ReadOnlyMemory<int> TypeIds;
     readonly HashSet<int> _deadTable = [];
     WasmFunction? _tableTrap;
 
@@ -108,9 +108,6 @@ internal sealed class WasmModule
     /// <summary>Type-check every function (Validator) in Encode: a checked build (CompileOptions.Checked) and
     /// IL2NATIVE_VALIDATE=1. The problems found are the build's errors (ValidationProblems).</summary>
     public bool ValidateAlways;
-    /// <summary>Whether a trace shows the line of a source position (the program's own files; .NET shows none for the
-    /// library's frames). Null: every position counts.</summary>
-    public Func<int, bool>? PosShown;
     public readonly List<string> ValidationProblems = [];
 
     void Validate(string when)
@@ -167,8 +164,6 @@ internal sealed class WasmModule
         return may;
     }
 
-    /// <summary>Runs on the optimized bodies before they are encoded (measurement: IL2NATIVE_COUNT_RC's site counters).</summary>
-    public Action<IEnumerable<WasmFunction>>? AfterOptimize;
     public WasmGlobal? StackPointer;
     /// <summary>The lowest address of the running thread's stack (Frames.cs).</summary>
     public WasmGlobal? StackLo;
@@ -308,7 +303,6 @@ internal sealed class WasmModule
             EachFunction(f => ColdExits.Run(f));
             Step("float stores, no return");
             // (the bodies that differ only in constants share one in the middle end: IL/Opt/ShareConstants.cs)
-            AfterOptimize?.Invoke(Functions.Where(f => !f.IsImport));
             Step("merge, forwards");
             if (validate) Validate("after optimization");
         }
@@ -589,7 +583,7 @@ internal sealed class WasmModule
             case >= Op.MemoryAtomicNotify and <= Op.I32AtomicRmw16CmpxchgU: b.U32((int)ins.Imm2); b.U32((int)ins.Imm); break;
             case Op.MemorySize: case Op.MemoryGrow: b.Byte(0); break;
             case Op.I32Const:
-                b.S32(ins.Ref is IAddress a ? a.Address + (int)ins.Imm : ins.Ref is TypeIdRef tr ? TypeIdMap!(tr.Id) : (int)ins.Imm); break;
+                b.S32(ins.Ref is IAddress a ? a.Address + (int)ins.Imm : ins.Ref is TypeIdRef tr ? TypeIds.Span[tr.Id] : (int)ins.Imm); break;
             case Op.I64Const: b.S64(ins.Imm); break;
             case Op.F32Const: b.Bytes(BitConverter.GetBytes((int)ins.Imm)); break;
             case Op.F64Const: b.Bytes(BitConverter.GetBytes(ins.Imm)); break;

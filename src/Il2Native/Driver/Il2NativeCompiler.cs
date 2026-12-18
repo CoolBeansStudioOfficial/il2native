@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection.Metadata;
 using System.Text;
+using Il2Native.IL.Ir;
 using Il2Native.IL.Lower;
 using Il2Native.IL.Types;
 
@@ -96,9 +97,26 @@ public static class Il2NativeCompiler
         c.FindNativeLibraries(appFiles.Append(mainPath).Select(Path.GetDirectoryName).Distinct()!);
         if (entry == null && !c.HasExports(null))
             return Failed("IL2N0004", $"{mainPath} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
-        var bytes = c.Compile(entry);
-        if (o.SourceMapUrl != null) bytes = WithCustomSection(bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(o.SourceMapUrl));
-        return new CompileResult { Module = bytes, Diagnostics = c.Diagnostics.Distinct().ToList(), SourceMap = c.SourceMap, Files = c.FilesBesideModule().ToList(), GeneratedFiles = c.GeneratedFilesBesideModule().ToList() };
+        var lowered = c.Lower(entry);
+        var diagnostics = c.Diagnostics.Distinct().ToList();
+        var files = c.FilesBesideModule().ToList();
+        var generated = c.GeneratedFilesBesideModule().ToList();
+        var output = Encode(lowered, backEnd);
+        var bytes = o.SourceMapUrl == null ? output.Bytes :
+            WithCustomSection(output.Bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(o.SourceMapUrl));
+        return new CompileResult
+        {
+            Module = bytes, Diagnostics = diagnostics, SourceMap = output.SourceMap, Files = files, GeneratedFiles = generated
+        };
+    }
+
+    internal static BackEndOutput Encode(LoweredProgram program, IBackEnd backEnd)
+    {
+        var output = backEnd.Compile(program.Module, new BackEndOptions { Optimize = program.Optimize });
+        PhaseLog.Mark("back end");
+        if (output.Problems.Count > 0)
+            throw new InvalidOperationException("invalid module:\n" + string.Join("\n", output.Problems.Take(10)));
+        return output;
     }
 
     static CompileResult Failed(string id, string message) => new() { Diagnostics = [new Diagnostic(DiagnosticSeverity.Error, id, message)] };

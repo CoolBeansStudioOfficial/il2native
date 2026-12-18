@@ -10,7 +10,7 @@ using Internal.TypeSystem;
 namespace Il2Native.IL.Lower;
 
 /// <summary>Executed counts per count site: IL2NATIVE_COUNT_RC=1.
-/// The sites are counted where they end up, after the back end's passes (Module.AfterOptimize): every call of
+/// The sites are counted where they end up, after the middle end's low-stage passes: every call of
 /// rt.retain and rt.release in the module, in the program's, the library's, the runtime's and the generated functions
 /// (destroy, dispatch, the struct helpers), gets a counter of its own. A call to a struct helper (rt.retain_struct,
 /// rt.release_struct) is a site too, of calls: tools/il-rcstats.mjs charges the helper's own count operations to the

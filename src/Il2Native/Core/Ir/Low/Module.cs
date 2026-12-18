@@ -13,7 +13,7 @@ public interface IAddress { int Address { get; } bool Immortal => false; }
 public sealed class FixedAddress(int a) : IAddress { public int Address { get; } = a; }
 
 /// <summary>A type id as a low constant's symbol: the compiler numbers the types the program needs only at the end
-/// (IlCompiler's type ids), and a back end writes that number (<see cref="LowModule.TypeIdMap"/>).</summary>
+/// (IlCompiler's type ids), and a back end writes that number (<see cref="LowModule.TypeIds"/>).</summary>
 public sealed class TypeIdRef
 {
     public readonly int Id;
@@ -216,9 +216,9 @@ public sealed class LowModule
     }
 
     /// <summary>The module's number for each internal type id.</summary>
-    public Func<int, int>? TypeIdMap;
+    public ReadOnlyMemory<int> TypeIds;
     /// <summary>Whether a trace shows the line of a source position (the program's own files). Null: every one.</summary>
-    public Func<int, bool>? PosShown;
+    public int? TracePositionCount;
     public LowGlobal? StackPointer;
     public LowGlobal? StackLo;
     /// <summary>The release function, and for a type's id the destruction of its objects when that only frees them.</summary>
@@ -228,8 +228,6 @@ public sealed class LowModule
     public LowFunction? FreeFn, FreeFixedFn;
     /// <summary>Shared generic code's canonical forms (the constant-sharing pass).</summary>
     public Func<bool, LowFunction>? Canon;
-    /// <summary>Called with the functions once the middle end's module passes are done.</summary>
-    public Action<IEnumerable<LowFunction>>? AfterOptimize;
     /// <summary>Check every body with the verifier between the passes (a checked build, IL2NATIVE_VALIDATE=1).</summary>
     public bool ValidateAlways;
     public readonly List<string> ValidationProblems = [];

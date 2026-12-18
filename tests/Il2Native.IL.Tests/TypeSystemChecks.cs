@@ -29,6 +29,24 @@ static class TypeSystemChecks
         public class Program { public static void Main() { } }
         """;
 
+    private sealed class RecordingBackEnd(IBackEnd real) : IBackEnd
+    {
+        internal int Encodes { get; private set; }
+        internal LowModule? Consumed { get; private set; }
+        public string Target => real.Target;
+        public int PointerSize => real.PointerSize;
+        public int MaxBranchTableTargets => real.MaxBranchTableTargets;
+        public IReadOnlyList<string> HostGlues => real.HostGlues;
+        public IHostGlue? HostGlue(string name) => real.HostGlue(name);
+        public NativeLibraryFiles FindNativeLibraries(string dir) => real.FindNativeLibraries(dir);
+        public BackEndOutput Compile(LowModule module, BackEndOptions options)
+        {
+            Encodes++;
+            Consumed = module;
+            return real.Compile(module, options);
+        }
+    }
+
     public static void Run(Checks c)
     {
         var lib = Build.CoreLib();
@@ -62,6 +80,18 @@ static class TypeSystemChecks
         c.True("type-system context takes only the target descriptor",
             typeof(IlContext).GetConstructors().SelectMany(x => x.GetParameters()).Select(x => x.ParameterType)
                 .SequenceEqual([typeof(TargetDetails)]));
+        var recording = new RecordingBackEnd(firstWriter);
+        var lowering = new Il2Native.IL.Lower.IlCompiler(ctx, recording);
+        var lowered = lowering.Lower(m.EntryPoint);
+        c.True("the verified low result does not invoke the encoder",
+            recording.Encodes == 0 && lowered.Module.ValidateAlways && lowered.Module.ValidationProblems.Count == 0);
+        c.True("the low handoff does not carry middle-end callbacks",
+            lowered.Module.Canon == null && lowered.Module.LeafDestroy == null && lowered.Module.FlatDestroy == null &&
+            !lowered.Module.TypeIds.IsEmpty);
+        var emitted = Il2NativeCompiler.Encode(lowered, recording);
+        c.True("only the driver encodes the exact low module, once",
+            recording.Encodes == 1 && ReferenceEquals(recording.Consumed, lowered.Module) &&
+            emitted.Bytes.Length > 0 && emitted.Problems.Count == 0);
         c.Eq("IntPtr size", ((DefType)ctx.GetWellKnownType(WellKnownType.IntPtr)).InstanceFieldSize.AsInt, 4);
 
         c.Section("reach: receiver facts and discovered classes");

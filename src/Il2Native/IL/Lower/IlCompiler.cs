@@ -204,7 +204,7 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ the whole program
 
-    byte[] CompileOnce(MethodDesc? entry)
+    LoweredProgram CompileOnce(MethodDesc? entry)
     {
         PhaseLog.Watch();
         // (plugins: run once, before the compile's first round, PluginHooks.cs)
@@ -212,14 +212,14 @@ public sealed partial class IlCompiler
         using var ownedImports = Il2Native.IL.Reach.ImportCache.On && _round == 0 ? new Il2Native.IL.Reach.ImportCache() : null;
         if (ownedImports != null) { Facts.Cache = ownedImports; ConfigureImportCache(ownedImports); }
         // (the whole program to its fixed point by the dataflow engine (Reach/Dataflow), lowered once from its facts)
-        byte[] result;
+        LoweredProgram result;
         if (_round == 0 && !Il2Native.IL.Reach.ProgramFacts.Off) result = CompileDataflow(entry);
         else
         {
             // Without the dataflow engine, the program is reached and lowered once.
-            var only = Reach(entry);
+            Reach(entry);
             _solver?.CheckEncodable();
-            result = Emit(only);
+            result = SealLowProgram();
             FinalTypes = FinalTypeMap(); FinalEscape = _escape;
         }
         if (_round == 0) _attempt.CompletedImports = ownedImports;
@@ -480,7 +480,7 @@ public sealed partial class IlCompiler
         return main;
     }
 
-    byte[] Emit(LowFunction? main)
+    LoweredProgram SealLowProgram()
     {
         if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, impl cache {_impl.Count}, preinit scans {(_attempt.Preinit is PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
         // (IL2NATIVE_THREADS_COMPARE=1: where the interim late-function rule (FunctionLowering.LateMethod) still decides something the
@@ -507,10 +507,10 @@ public sealed partial class IlCompiler
         AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
         AddProgramSections(); // (the version section and the project's and packages' sections: Sections.cs)
         PhaseLog.Mark($"r{_round} late parts, layout");
-        Module.TypeIdMap = id => _finalIds[id];
+        Module.TypeIds = _finalIds;
         Module.ValidateAlways = true;
         if (MaxPages > 0) Module.MemoryMaxPages = MaxPages;
-        Module.PosShown = p => p >= 0 && p < _positions.Count; // il-runtime: positions are the program's own (DebugInfo.cs)
+        Module.TracePositionCount = _positions.Count; // The program's own positions (DebugInfo.cs).
         // (the back end's passes for a build with no threads: no memory-size syncs, the counts' common case written out where they are done)
         Module.UsesThreads = Ir.Constants.Threads || Environment.GetEnvironmentVariable("IL2NATIVE_IL_THREAD_PASSES") == "1";
         Module.CountFastPaths = !Checked && Environment.GetEnvironmentVariable("IL2NATIVE_IL_WATCH") is not { Length: > 0 };
@@ -523,7 +523,6 @@ public sealed partial class IlCompiler
         if (optimize) LowPasses.Run(Module);
         // (the stores of floats are .NET's NaN in every build: SPEC 8's meaning, which the optimized passes give too)
         else Il2Native.IL.Opt.FloatStores.Run(Module);
-        Module.AfterOptimize?.Invoke(Module.Functions);
         RcStats?.Instrument(Module.Functions);
         PhaseLog.Mark($"r{_round} low passes");
         // (IL2NATIVE_DUMP_LOW=name: the low stage of the functions whose name contains it, as the back end gets it)
@@ -531,18 +530,16 @@ public sealed partial class IlCompiler
             foreach (var f in Module.Functions.Where(f => f.Name.Contains(dl))) Console.Error.WriteLine(LowText.Print(f));
         if (Module.ValidateAlways) Module.Verify("before the back end");
         if (Module.ValidationProblems.Count > 0) throw new InvalidOperationException("invalid module:\n" + string.Join("\n", Module.ValidationProblems.Take(10)));
-        var output = BackEnd.Compile(Module, new BackEndOptions { Optimize = optimize });
-        PhaseLog.Mark($"r{_round} back end");
-        if (output.Problems.Count > 0) throw new InvalidOperationException("invalid module:\n" + string.Join("\n", output.Problems.Take(10)));
-        SourceMap = output.SourceMap;
-        return output.Bytes;
+        // Drop middle-end capabilities before handing this module to the writer.
+        Module.Canon = null;
+        Module.LeafDestroy = null;
+        Module.FlatDestroy = null;
+        return new(Module, optimize);
     }
 
-    /// <summary>The target's back end (SPEC 2): the only way from the IR's low stage to an output. Set by the driver.</summary>
-    public IBackEnd BackEnd => _attempt.BackEnd;
-
-    /// <summary>The output's source map (SPEC 4.2): Source Map v3, as the back end writes it. Set by the compile; null before it.</summary>
-    public string? SourceMap { get; private set; }
+    // The backend still supplies legacy target services (library discovery and
+    // host binding policy). It is never invoked here to encode the module.
+    internal IBackEnd BackEnd => _attempt.BackEnd;
 
     static LowSig Sig(MethodDesc m)
     {

@@ -63,7 +63,6 @@ internal sealed class LowTranslation
     public readonly WasmModule Wasm = new();
     public readonly Dictionary<LowFunction, WasmFunction> Functions = [];
     readonly Dictionary<LowFunction, WasmFunction> _holders = [];
-    readonly Dictionary<WasmFunction, LowFunction> _back = [];
     public readonly Dictionary<LowGlobal, WasmGlobal> Globals = [];
     public readonly Dictionary<LowTag, WasmTag> Tags = [];
     public readonly Dictionary<LowData, DataSegment> Data = [];
@@ -120,8 +119,7 @@ internal sealed class LowTranslation
         w.TableExport = m.ExportTable ? "__indirect_function_table" : null;
         w.UsesThreads = m.UsesThreads;
         w.CountFastPaths = m.CountFastPaths;
-        w.TypeIdMap = m.TypeIdMap;
-        w.PosShown = m.PosShown;
+        w.TypeIds = m.TypeIds;
         foreach (var g in m.Globals)
         {
             var wg = g.Role == LowGlobalRole.StackPointer
@@ -160,7 +158,6 @@ internal sealed class LowTranslation
                 FieldStoreSet = f.FieldStoreSet, NoFieldHoist = f.NoFieldHoist,
             };
             t.Functions[f] = wf;
-            t._back[wf] = f;
             w.Functions.Add(wf);
         }
         foreach (var f in m.Functions) if (f.ForwardTo != null) t.Fn(f).ForwardTo = t.Fn(f.ForwardTo);
@@ -172,7 +169,6 @@ internal sealed class LowTranslation
         }
         if (m.StackPointer != null) w.StackPointer = t.Global(m.StackPointer);
         if (m.StackLo != null) w.StackLo = t.Global(m.StackLo);
-        if (m.AfterOptimize is { } after) w.AfterOptimize = fns => after(fns.Where(t._back.ContainsKey).Select(f => t._back[f]));
 
         // the bodies (on a thread of a large stack: the structuring recurses along the dominator tree)
         Exception? failure = null;

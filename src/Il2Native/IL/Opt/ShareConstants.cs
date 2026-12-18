@@ -88,7 +88,7 @@ public static class ShareConstants
             // (the hashes on every core, then numbered in order: lld's ICF rounds)
             var hashes = new (ulong, ulong)[live.Count];
             var prev = cls;
-            BodyKey.Each(live.Count, i => hashes[i] = Hash(live[i], prev, mayThrow, m.PosShown, lend, symbols));
+            BodyKey.Each(live.Count, i => hashes[i] = Hash(live[i], prev, mayThrow, m.TracePositionCount, lend, symbols));
             for (int i = 0; i < live.Count; i++)
             {
                 var f = live[i];
@@ -108,8 +108,8 @@ public static class ShareConstants
         foreach (var l in byCls.Values)
         {
             if (l.Count < 2) continue;
-            var first = Stream(l[0], cls, mayThrow, m.PosShown, lend, symbols);
-            var g = l.Where((f, i) => i == 0 || Stream(f, cls, mayThrow, m.PosShown, lend, symbols).SequenceEqual(first)).ToList();
+            var first = Stream(l[0], cls, mayThrow, m.TracePositionCount, lend, symbols);
+            var g = l.Where((f, i) => i == 0 || Stream(f, cls, mayThrow, m.TracePositionCount, lend, symbols).SequenceEqual(first)).ToList();
             if (g.Count > 1) groups.Add(g);
         }
         return groups;
@@ -119,10 +119,10 @@ public static class ShareConstants
     static bool IsStub(LowFunction f) => f.Body!.Blocks.Count == 1 && f.Body.Blocks[0].Code is var code && code.Count >= 2
         && code[^2] is { Op: Opc.Call, X: LowFunction { Name: var n } } && n.StartsWith("shared ", StringComparison.Ordinal) && code.Take(code.Count - 2).All(x => x.Op == Opc.Const);
 
-    static (ulong, ulong) Hash(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols)
+    static (ulong, ulong) Hash(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, int? tracePositionCount, bool lend, BodyKey.Symbols symbols)
     {
         ulong a = 14695981039346656037UL, b = 0x9E3779B97F4A7C15UL;
-        Key(f, cls, mayThrow, posShown, lend, symbols, v =>
+        Key(f, cls, mayThrow, tracePositionCount, lend, symbols, v =>
         {
             a = (a ^ (ulong)v) * 1099511628211UL;
             b = (b + (ulong)v) * 0xC2B2AE3D27D4EB4FUL; b ^= b >> 29;
@@ -130,10 +130,10 @@ public static class ShareConstants
         return (a, b);
     }
 
-    static List<long> Stream(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols)
+    static List<long> Stream(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, int? tracePositionCount, bool lend, BodyKey.Symbols symbols)
     {
         var l = new List<long>();
-        Key(f, cls, mayThrow, posShown, lend, symbols, l.Add);
+        Key(f, cls, mayThrow, tracePositionCount, lend, symbols, l.Add);
         return l;
     }
 
@@ -143,7 +143,7 @@ public static class ShareConstants
     /// another function of the same signature at a place (through the table, the callee's index a hidden parameter), and
     /// may read at offsets that differ (a thread static's place in the thread's block: the offset a hidden parameter
     /// added to the address).</summary>
-    static void Key(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, Func<int, bool>? posShown, bool lend, BodyKey.Symbols symbols, Action<long> o)
+    static void Key(LowFunction f, Dictionary<LowFunction, int> cls, HashSet<LowFunction> mayThrow, int? tracePositionCount, bool lend, BodyKey.Symbols symbols, Action<long> o)
     {
         var body = f.Body!;
         o(-1); foreach (var p in f.Sig.Params) o((long)p);
@@ -184,7 +184,7 @@ public static class ShareConstants
             foreach (var a in n.A) o(ni.TryGetValue(a, out int k) ? k : -11);
             if (n.Scope != 0) { o(-12); o(n.Scope); }
             if (n.Probes != 0) { o(-13); o(n.Probes); }
-            if (framed && !s_ignorePos && n.Pos >= 0 && (posShown == null || posShown(n.Pos))) { o(-14); o(n.Pos); }
+            if (framed && !s_ignorePos && n.Pos >= 0 && (tracePositionCount == null || n.Pos < tracePositionCount.Value)) { o(-14); o(n.Pos); }
             if (n.Op == Opc.Const && n.Kind == VK.I32) return;
             if (fam && IsLoad(n)) return;
             o(n.I); o(BitConverter.DoubleToInt64Bits(n.D));

@@ -436,7 +436,7 @@ public sealed partial class IlCompiler
     /// <summary>IL2NATIVE_DATAFLOW=1: the program reached by the dataflow engine (Reach/Dataflow), lowered once over its final
     /// facts; the memory solve's late needs resume the engine.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    byte[] CompileDataflow(MethodDesc? entry)
+    LoweredProgram CompileDataflow(MethodDesc? entry)
     {
         var sw = Stopwatch.StartNew();
         // (the engine's imports are a compiler of their own: what they record into its facts is the engine's, not lowering's)
@@ -657,12 +657,12 @@ public sealed partial class IlCompiler
                 if (discovery) { discoverNext = false; if (trace) Report($"discovery round {resume + 1} found nothing more"); continue; }
                 c.WriteLinkSites();
                 c._solver?.CheckEncodable();
-                var bytes = c.Emit(c._main);
+                var lowered = c.SealLowProgram();
                 DataflowResumes = resume - discCount;
                 ReportMisses(c, entry);
                 c.ReportRequiresWarnings(r);
                 Diagnostics.AddRange(c.Diagnostics);
-                FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape; SourceMap = c.SourceMap;
+                FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape;
                 if (KeepLowerer) Lowerer = c;
                 if (trace) Report($"lowered after {resume} resumes, {c._functions.Count} functions");
                 // (IL2NATIVE_DATAFLOW_READS=text: each node whose name contains text, its arguments' cells and its last reads, as MethodSource.Probe)
@@ -677,7 +677,7 @@ public sealed partial class IlCompiler
                             Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
                         }
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_GRAPH") is { Length: > 0 } g) { using var w = new System.IO.StreamWriter(g); r.WriteGraph(w); }
-                return bytes;
+                return lowered;
             }
             finally { RoundFacts.Current = before; }
         }
