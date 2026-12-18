@@ -8,8 +8,9 @@ namespace Il2Native.Compiler.Resident;
 internal static class RegisterPlan
 {
     internal const int Kind = 0, Immediate = 1, High = 2, Storage = 3, Left = 4, Right = 5,
-        Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11;
-    internal const int ZeroFault = 12, PairFault = 13, PairLeftLow = 14, PairLeftHigh = 15, PairRight = 16, Stride = 17;
+        Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
+    // Integral binary-division rows have no immediate, storage or call arity.
+    internal const int FaultKinds = Arity, PairLeftLow = Immediate, PairLeftHigh = High, PairRight = Storage;
     // Calls, array operations and returns have no second successor.
     // Scratch caller roots become verified actions after callee modes are known.
     internal const int RegionActions = Second;
@@ -161,16 +162,7 @@ internal static class RegisterPlan
             T badResume = op.Or(selectorInvalid, destinationInvalid);
             T invalid = op.IfEqual(depth, zero, zero,
                 op.IfEqual(known, one, op.Or(op.Or(badEdge, badHandlerStack), badResume), one));
-            var guards = ArithmeticChecks.Division(op, kind, result, native64);
-            T lhs = Field(row, IntegerGraph.Left), rhs = Field(row, IntegerGraph.Right);
-            T operands = op.And(op.IfLess(op.Subtract(lhs, one), length, one, zero),
-                op.IfLess(op.Subtract(rhs, one), length, one, zero));
-            T integerWidth = op.IfEqual(result, one, one, op.IfEqual(result, C(2), one,
-                op.IfEqual(result, C(4), one, zero)));
-            T badGuard = op.IfEqual(guards.ZeroFault, zero, zero,
-                op.IfEqual(op.And(operands, integerWidth), one, zero, one));
-            T error = op.IfEqual(op.Or(invalid, badGuard), one, C(InvalidOperation),
-                op.IfEqual(missing, one, C(Unresolved), zero));
+            T error = op.IfEqual(invalid, one, C(InvalidOperation), op.IfEqual(missing, one, C(Unresolved), zero));
             state[0] = op.IfEqual(state[0], zero, error, state[0]);
             T local = op.IfLess(op.Subtract(kind, C(IntegerGraph.LoadLocal)), C(2), one, zero);
             literal = op.IfEqual(local, one, op.Add(literal, args), literal);
@@ -209,12 +201,32 @@ internal static class RegisterPlan
             op.Store(op.Add(dst, C(Result)), result, one);
             op.Store(op.Add(dst, C(Input)), input, one);
             op.Store(op.Add(dst, C(Arity)), arity, one);
-            op.Store(op.Add(dst, C(ZeroFault)), guards.ZeroFault, one);
-            op.Store(op.Add(dst, C(PairFault)), guards.PairFault, one);
-            T hasPair = op.IfEqual(guards.PairFault, zero, zero, one);
-            op.Store(op.Add(dst, C(PairLeftLow)), guards.PairLeftLow, hasPair);
-            op.Store(op.Add(dst, C(PairLeftHigh)), guards.PairLeftHigh, hasPair);
-            op.Store(op.Add(dst, C(PairRight)), guards.PairRight, hasPair);
+            op.Fold(ArithmeticChecks.IsIntegralDivision(op, kind, result), state,
+                new LowerDivision<T, TOps>(op, dst, kind, result,
+                    Field(row, IntegerGraph.Left), Field(row, IntegerGraph.Right), length, native64));
+        }
+    }
+
+    private readonly struct LowerDivision<T, TOps>(TOps op, T row, T kind, T width, T lhs, T rhs, T length, bool native64)
+        : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = C(0), one = C(1);
+            T operands = op.And(op.IfLess(op.Subtract(lhs, one), length, one, zero),
+                op.IfLess(op.Subtract(rhs, one), length, one, zero));
+            T integerWidth = op.IfEqual(width, one, one, op.IfEqual(width, C(2), one,
+                op.IfEqual(width, C(4), one, zero)));
+            T valid = op.And(operands, integerWidth);
+            state[0] = op.IfEqual(op.Or(valid, op.IfEqual(state[0], zero, zero, one)), one,
+                state[0], C(InvalidOperation));
+            var guards = ArithmeticChecks.Division(op, kind, width, native64);
+            op.Store(op.Add(row, C(FaultKinds)), op.Or(guards.ZeroFault, op.ShiftLeft(guards.PairFault, 2)), one);
+            op.Store(op.Add(row, C(PairLeftLow)), guards.PairLeftLow, one);
+            op.Store(op.Add(row, C(PairLeftHigh)), guards.PairLeftHigh, one);
+            op.Store(op.Add(row, C(PairRight)), guards.PairRight, one);
         }
     }
 }

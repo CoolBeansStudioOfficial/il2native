@@ -11,13 +11,16 @@ internal static class ArithmeticChecks
 {
     internal const uint DivideByZero = 1, Overflow = 2;
 
+    internal static T IsIntegralDivision<T, TOps>(TOps op, T kind, T width) where TOps : IWordOps<T> =>
+        op.And(IntegerGraph.Division(op, kind),
+            op.IfEqual(IntegerGraph.FloatDivision(op, kind, width), op.Literal(0), op.Literal(1), op.Literal(0)));
+
     internal static ConditionalFaults<T> Division<T, TOps>(TOps op, T kind, T width, bool native64)
         where TOps : IWordOps<T>
     {
         T C(uint n) => op.Literal(n);
         T zero = C(0), one = C(1);
-        T integer = op.And(IntegerGraph.Division(op, kind),
-            op.IfEqual(IntegerGraph.FloatDivision(op, kind, width), zero, one, zero));
+        T integer = IsIntegralDivision(op, kind, width);
         T signed = op.And(integer,
             op.IfEqual(op.And(op.Subtract(kind, C(IntegerGraph.Divide)), one), zero, one, zero));
         T narrow = op.IfEqual(width, one, one, native64 ? zero : op.IfEqual(width, C(4), one, zero));

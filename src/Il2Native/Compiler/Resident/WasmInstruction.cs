@@ -84,7 +84,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T action = op.IfEqual(op.And(managed, op.Or(op.Or(call, array), op.Or(ret, integerFault))),
             one, Field(RegisterPlan.RegionActions), zero);
         T release = Eq(op.And(action, C(RegisterPlan.RestoreOnFault)), RegisterPlan.RestoreOnFault);
-        EmitBinaryGuards(ref w, left, right, release, markLocal);
+        state[0] = w.Position;
+        op.Fold(division, state, new BinaryGuards(this, left, right, release, markLocal));
+        w.Position = state[0];
         T add = Range(kind, AddOvf, 2);
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
         EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
@@ -347,15 +349,24 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         (Greater, 0x64, 0), (GreaterUn, 0x65, 1), (Less, 0x63, 0), (LessUn, 0x66, 1)
     ];
 
-    private void EmitBinaryGuards(ref WasmWriter<T, TOps> w, T left, T right, T release, T mark)
+    private readonly struct BinaryGuards(WasmInstruction<T, TOps> instruction, T left, T right, T release, T mark)
+        : IRowStep<T>
     {
-        T fault = Field(RegisterPlan.ZeroFault);
+        public void Apply(T index, scoped Span<T> state) =>
+            state[0] = instruction.EmitBinaryGuards(state[0], left, right, release, mark);
+    }
+
+    private T EmitBinaryGuards(T cursor, T left, T right, T release, T mark)
+    {
+        var w = new WasmWriter<T, TOps>(op, cursor);
+        T kinds = Field(RegisterPlan.FaultKinds);
+        T fault = op.And(kinds, C(3));
         T enabled = Eq(Eq(fault, 0), 0);
         w.Index(enabled, 0x20, right);
         w.When(enabled, 0x50);
         EncodeFault(ref w, enabled, TransportFault(fault), release, mark);
 
-        fault = Field(RegisterPlan.PairFault);
+        fault = op.ShiftRight(kinds, 2);
         enabled = Eq(Eq(fault, 0), 0);
         w.Index(enabled, 0x20, left);
         w.Integer(enabled, Field(RegisterPlan.PairLeftLow), Field(RegisterPlan.PairLeftHigh));
@@ -368,6 +379,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Integer(op.And(enabled, Eq(shortConst, 0)), rhs, op.Subtract(C(0), op.ShiftRight(rhs, 31)));
         w.Optional(enabled, 0x51, 0x71);
         EncodeFault(ref w, enabled, TransportFault(fault), release, mark);
+        return w.Position;
     }
 
     private T TransportFault(T fault) => op.IfEqual(fault, C(ArithmeticChecks.DivideByZero),
