@@ -25,7 +25,7 @@ internal static class ResidentWasmChecks
         images.Add(File.ReadAllBytes(typeof(Radix).Assembly.Location));
         results.Add((Radix.Main(), 0));
         var faults = new Dictionary<int, int>();
-        foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive,
+        foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive, ArrayPrograms.LoopAllocation,
             ArrayPrograms.Empty, ArrayPrograms.Singleton, ArrayPrograms.Large, ArrayPrograms.Below,
             ArrayPrograms.Above, ArrayPrograms.Missing, ArrayPrograms.EmptyWrite, ArrayPrograms.Negative })
         {
@@ -40,7 +40,7 @@ internal static class ResidentWasmChecks
         faults[images.Count] = WasmArrays.Exhausted;
         images.Add(Entry(ArrayPrograms.Exhaust));
         results.Add((0, 0));
-        images.Add(Entry(ArrayPrograms.LoopAllocation));
+        images.Add(Entry(ArrayPrograms.LoopAlias));
         results.Add((0, FrameOwnership.RepeatedAllocation));
         images.Add(Entry(ArrayPrograms.OtherType));
         results.Add((0, IntegerGraph.Unsupported));
@@ -98,14 +98,19 @@ internal static class ResidentWasmChecks
         byte[] sorter = File.ReadAllBytes(typeof(Radix).Assembly.Location);
         byte[] exact = ResidentCompiler.CompileWasm(sorter, new WasmTarget(StackBytes: peak));
         byte[] shortRegion = ResidentCompiler.CompileWasm(sorter, new WasmTarget(StackBytes: peak - 1));
+        byte[] rewind = ResidentCompiler.CompileWasm(Entry(ArrayPrograms.LoopAllocation),
+            new WasmTarget(StackBytes: 804));
+        int loopValue = ArrayPrograms.LoopAllocation();
+        var invalidLayout = PeBatch.Pack([sorter], target: new WasmTarget(StackBase: 0)).ExecuteScalar();
+        if (invalidLayout.Publication is not [20, 0]) throw new Exception("Null region base accepted");
         byte[] wideSort = ResidentCompiler.CompileWasm(sorter, new WasmTarget(Width: AddressWidth.Bits64,
             StackBytes: peak, BulkMemory: FeaturePolicy.Forbidden));
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {cases,wide,exact,shortRegion,wideSort} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-            function run(bytes, expected, memory, fault = 0, repeat = 2) {
+            const {cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
                 assert.equal(WebAssembly.Module.customSections(mod,'il2native').length, 1);
@@ -115,18 +120,22 @@ internal static class ResidentWasmChecks
                     new Uint8Array(memory.buffer).fill(0xa5);
                     assert.equal(e.main(), expected);
                     assert.equal(e.fault?.value ?? 0, fault);
-                    assert.equal(new Uint8Array(memory.buffer)[32767], 0xa5);
+                    if (fault) assert.ok(e.faultOffset.value > 0 || e.faultMethod.value > 0);
+                    const bytes = new Uint8Array(memory.buffer);
+                    assert.equal(bytes[32767], 0xa5);
+                    if (limit < 32768) assert.equal(bytes[32768 + limit], 0xa5);
                 }
             }
             for (const test of cases)
                 if (!test.Status) run(test.Bytes, test.Expected, new WebAssembly.Memory({initial:1}), test.Fault, test.Fault ? 150 : 2);
-            run(exact, cases[1].Expected, new WebAssembly.Memory({initial:1}), 0, 12);
-            run(shortRegion, 0, new WebAssembly.Memory({initial:1}), 2, 12);
+            run(exact, cases[1].Expected, new WebAssembly.Memory({initial:1}), 0, 12, 2124);
+            run(shortRegion, 0, new WebAssembly.Memory({initial:1}), 2, 12, 2123);
+            run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
             run(wideSort, cases[1].Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { cases, wide, exact, shortRegion, wideSort });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {
@@ -134,6 +143,6 @@ internal static class ResidentWasmChecks
             throw new TimeoutException("Resident WASM did not terminate");
         }
         if (node.ExitCode != 0) throw new Exception("Resident WASM execution failed");
-        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules and wasm64 fixture, Main = {cases[0].Expected}, {module.Length} bytes.");
+        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules and two wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
     }
 }

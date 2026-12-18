@@ -54,7 +54,7 @@ internal static class RegisterPlan
             op.Store(op.Add(slot, C(1)), length, C(1));
             op.Store(op.Add(slot, C(2)), args, C(1));
             op.Store(op.Add(slot, C(3)), op.Add(frame, state[1]), C(1));
-            op.Store(op.Add(slot, C(4)), proof.Owns, C(1));
+            op.Store(op.Add(slot, C(4)), proof.Mode, C(1));
         }
     }
 

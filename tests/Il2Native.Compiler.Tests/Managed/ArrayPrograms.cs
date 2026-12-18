@@ -60,10 +60,25 @@ public static class ArrayPrograms
     public static int LoopAllocation()
     {
         int sum = 0;
-        for (int i = 0; i < 10; i++)
+        for (int i = 0; i < 200; i++)
         {
-            var a = new int[i];
-            sum += a.Length;
+            var a = new int[i + 1];
+            a[i] = i;
+            sum += a.Length + a[i] + a[0];
+        }
+        return sum;
+    }
+
+    public static int LoopAlias()
+    {
+        int[]? prior = null;
+        int sum = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            var a = new int[1];
+            a[0] = i;
+            if (prior != null) sum += prior[0];
+            prior = a;
         }
         return sum;
     }

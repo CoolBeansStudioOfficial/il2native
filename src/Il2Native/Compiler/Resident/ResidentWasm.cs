@@ -134,7 +134,8 @@ internal static class ResidentWasm
             {
                 T mark = w.Begin();
                 T registers = src.Load(op.Add(entry, C(3)));
-                T owns = src.Load(op.Add(entry, C(4)));
+                T mode = src.Load(op.Add(entry, C(4)));
+                T owns = op.IfEqual(mode, C(0), C(0), C(1));
                 w.Byte(op.Add(C(2), owns), C(1));
                 w.U(op.Subtract(registers, args)); w.B(0x7e);
                 w.B(1); w.B(0x7f);
@@ -143,7 +144,7 @@ internal static class ResidentWasm
                 w.B(0x03); w.B(0x40);
                 state[0] = w.Position;
                 op.Fold(src.Load(op.Add(entry, C(1))), state,
-                    new Block<T, TOps>(op, src, src.Load(entry), registers, index, src.Load(end), managed, owns));
+                    new Block<T, TOps>(op, src, src.Load(entry), registers, index, src.Load(end), managed, owns, mode));
                 w.Position = state[0];
                 w.B(0); w.B(0x0b); w.B(0); w.B(0x0b);
                 w.End(mark);
@@ -161,14 +162,14 @@ internal static class ResidentWasm
         }
     }
 
-    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T count, T managed, T owns) : IRowStep<T>
+    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T count, T managed, T owns, T mode) : IRowStep<T>
         where TOps : IQueueWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T row = op.Multiply(op.Add(start, pc), op.Literal(Stride));
             T enabled = op.IfEqual(src.Load(row), op.Literal(0), op.Literal(0), op.Literal(1));
-            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc, method, count, managed, owns));
+            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc, method, count, managed, owns, mode));
         }
     }
 }

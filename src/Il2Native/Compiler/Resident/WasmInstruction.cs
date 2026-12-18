@@ -5,7 +5,7 @@ namespace Il2Native.Compiler.Resident;
 // Execute straight-line successors by falling through. Nonlinear edges update
 // the program counter and branch back to the enclosing dispatch loop.
 internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc,
-    T method, T count, T managed, T owns) : IRowStep<T>
+    T method, T count, T managed, T owns, T mode) : IRowStep<T>
     where TOps : IQueueWords<T>
 {
     private T C(uint n) => op.Literal(n);
@@ -81,6 +81,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
 
         T array = Range(kind, NewArray, 4);
         T element = Range(kind, LoadElement, 2);
+        Restore(ref w, op.And(Eq(kind, NewArray), Eq(mode, FrameOwnership.Rewind)));
         w.Index(array, 0x20, left);
         w.Index(element, 0x20, op.Add(left, one));
         w.Index(Eq(kind, StoreElement), 0x20, right);
