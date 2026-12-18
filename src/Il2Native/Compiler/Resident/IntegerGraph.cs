@@ -544,7 +544,8 @@ internal static class IntegerGraph
             T numericLeft = op.Or(op.IfLess(left, C(3), one, zero), op.Or(Eq(left, 4), floatCompare));
             bad = op.IfEqual(numericLeft, one, bad, op.Or(bad, numeric));
             bad = op.IfEqual(right, C(3), op.Or(bad, unary), bad);
-            T allowedFloatUnary = op.Or(Eq(kind, Negate), op.Or(Eq(kind, ConvertR4), Eq(kind, ConvertR8)));
+            T allowedFloatUnary = op.Or(CheckedConversion(op, kind),
+                op.Or(Eq(kind, Negate), op.Or(Eq(kind, ConvertR4), Eq(kind, ConvertR8))));
             bad = op.Or(bad, op.And(floatInput, op.And(unary, Eq(allowedFloatUnary, 0))));
             bad = op.Or(bad, op.And(floatInput, condition));
             T store = op.Or(Eq(kind, StoreLocal), Eq(kind, StoreArgument));

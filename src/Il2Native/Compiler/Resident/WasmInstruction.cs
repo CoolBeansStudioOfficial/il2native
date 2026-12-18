@@ -82,7 +82,12 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
         EmitSumGuard(ref w, kind, checkedSum, add, sumOpcode, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
         EmitProductGuard(ref w, kind, checkedProduct, narrowResult, left, right, widenLeft, widenRight, release, markLocal);
-        EmitConversionGuard(ref w, checkedConversion, unsignedSource, input32, storage, left, release, markLocal);
+        T checkedFloat = op.And(checkedConversion, floatInput);
+        T conversionTarget = ResolveIntegerStorage(storage);
+        T unsignedTarget = Eq(op.And(conversionTarget, one), 1);
+        EmitConversionGuard(ref w, op.And(checkedConversion, Eq(floatInput, 0)), unsignedSource,
+            input32, conversionTarget, left, release, markLocal);
+        EmitFloatToIntegerGuard(ref w, checkedFloat, conversionTarget, left, release, markLocal);
 
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
@@ -111,6 +116,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), integerUnary);
         w.Optional(floatNegate, 0x9a, 0xbd);
         EmitFloatConversion(ref w, floatConversion, kind, floatInput, input32);
+        w.When(checkedFloat, 0xbf);
+        w.Byte(op.Add(C(0xb0), unsignedTarget), checkedFloat); // i64.trunc_f64_s/u, range already proved
         w.Byte(op.Add(op.IfEqual(shortShift, one, C(0x74), C(0x86)), op.Subtract(kind, C(ShiftLeft))), shift);
         w.Byte(op.Add(op.IfEqual(narrowResult, one, C(0x6d), C(0x7f)), op.Subtract(kind, C(Divide))), division);
         w.When(narrowBinary, 0xac);
@@ -389,14 +396,18 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         (IntegerSignatures.I8, long.MinValue, long.MaxValue), (IntegerSignatures.U8, 0, ulong.MaxValue)
     ];
 
-    private void EmitConversionGuard(ref WasmWriter<T, TOps> w, T enabled, T unsignedSource, T input32,
-        T storage, T input, T release, T mark)
+    private T ResolveIntegerStorage(T storage)
     {
-        T one = C(1), loMin = C(0), hiMin = C(0), loMax = C(0), hiMax = C(0);
         T target = op.IfEqual(storage, C(IntegerSignatures.NativeInt),
             C(wide ? IntegerSignatures.I8 : IntegerSignatures.I4), storage);
-        target = op.IfEqual(storage, C(IntegerSignatures.NativeUInt),
+        return op.IfEqual(storage, C(IntegerSignatures.NativeUInt),
             C(wide ? IntegerSignatures.U8 : IntegerSignatures.U4), target);
+    }
+
+    private void EmitConversionGuard(ref WasmWriter<T, TOps> w, T enabled, T unsignedSource, T input32,
+        T target, T input, T release, T mark)
+    {
+        T one = C(1), loMin = C(0), hiMin = C(0), loMax = C(0), hiMax = C(0);
         foreach (var (type, min, max) in ConversionBounds)
         {
             T kind = Eq(target, type);
@@ -419,6 +430,37 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Integer(enabled, loMax, hiMax);
         T unsigned = op.Or(unsignedSource, Eq(op.And(target, one), 1));
         w.Byte(op.IfEqual(unsigned, one, C(0x56), C(0x55)), enabled);
+        FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
+    }
+
+    private void EmitFloatToIntegerGuard(ref WasmWriter<T, TOps> w, T enabled,
+        T target, T input, T release, T mark)
+    {
+        T one = C(1), loMin = C(0), hiMin = C(0), loEnd = C(0), hiEnd = C(0);
+        foreach (var (type, min, max) in ConversionBounds)
+        {
+            T match = Eq(target, type);
+            ulong minBits = BitConverter.DoubleToUInt64Bits(min);
+            // An exclusive power-of-two bound is representable even when
+            // the greatest allowed integer rounds up when converted to f64.
+            double end = max == ulong.MaxValue ? 18446744073709551616.0 : (double)(max + 1);
+            ulong endBits = BitConverter.DoubleToUInt64Bits(end);
+            loMin = op.IfEqual(match, one, C((uint)minBits), loMin);
+            hiMin = op.IfEqual(match, one, C((uint)(minBits >> 32)), hiMin);
+            loEnd = op.IfEqual(match, one, C((uint)endBits), loEnd);
+            hiEnd = op.IfEqual(match, one, C((uint)(endBits >> 32)), hiEnd);
+        }
+        // Truncate before testing representability, so e.g. -0.75 can
+        // convert to unsigned zero. Unordered comparisons reject NaN.
+        w.Index(enabled, 0x20, input);
+        w.Optional(enabled, 0xbf, 0x9d);
+        w.Integer(enabled, loMin, hiMin);
+        w.Optional(enabled, 0xbf, 0x66, 0x45); // !(trunc(x) >= minimum)
+        FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
+        w.Index(enabled, 0x20, input);
+        w.Optional(enabled, 0xbf, 0x9d);
+        w.Integer(enabled, loEnd, hiEnd);
+        w.Optional(enabled, 0xbf, 0x63, 0x45); // !(trunc(x) < end)
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
     }
 
