@@ -112,8 +112,8 @@ internal static class FrameOwnership
         {
             T row = op.Add(graph, op.Multiply(op.Subtract(state[0], C(1)), C(Stride)));
             T type = op.Load(op.Add(row, C(ResultType)));
-            // Leave has no protected regions in the supported graph. Each
-            // consumed stack reference is discarded, not transferred.
+            // Protected leaves are admitted only for reference-free finally
+            // plans. In other methods a consumed stack reference is discarded.
             T discard = op.Or(Is(Pop), Is(Leave));
             T safe = op.Or(Is(Call), op.Or(discard, Is(ArrayLength)));
             safe = op.Or(safe, op.Or(Is(IfTrue), Is(IfFalse)));

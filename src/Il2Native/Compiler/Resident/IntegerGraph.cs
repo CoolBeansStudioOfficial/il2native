@@ -25,7 +25,7 @@ internal static class IntegerGraph
         Equal = 27, Greater = 28, GreaterUn = 29, Less = 30, LessUn = 31, Switch = 32,
         LoadLocal = 33, StoreLocal = 34, LoadArgument = 35, StoreArgument = 36, Call = 37,
         Constant64 = 38, ShiftLeft = 39, ShiftRight = 40, ShiftRightUn = 41, ConvertInteger = 42,
-        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50;
+        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50, EndFinally = 51;
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
@@ -39,19 +39,21 @@ internal static class IntegerGraph
         T zero = op.Literal(0), one = op.Literal(1);
         T size = body[3];
         T overflow = op.IfLess(available, size, one, zero);
-        // Do not give protected methods a normal-only graph. Lowering a leave
-        // there requires explicit finally continuations and ownership edges.
         T protectedBody = body[6];
-        T limit = op.IfEqual(op.Or(overflow, protectedBody), zero, size, zero);
+        T limit = op.IfEqual(overflow, zero, size, zero);
         State<T> decode = default;
         decode[Cursor] = decode[Count] = decode[Last] = zero;
-        decode[Error] = op.IfEqual(protectedBody, zero,
-            op.IfEqual(overflow, zero, zero, op.Literal(CapacityExceeded)), op.Literal(Unsupported));
-        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, arguments, locals));
+        decode[Error] = op.IfEqual(overflow, zero, zero, op.Literal(CapacityExceeded));
+        op.Fold(limit, decode, new Decode<T, TOps, TSource>(op, image, body[2], size, arguments, locals, protectedBody));
+        // Unsupported protected bodies never acquire a normal-only graph.
+        decode[Error] = op.IfEqual(protectedBody, zero, decode[Error],
+            op.IfEqual(decode[Error], zero, zero, op.Literal(IntegerSignatures.Unsupported)));
         op.Store(op.Literal(Frame), op.Or(op.ShiftLeft(arguments.Count, 16), locals.Count), limit);
         T instructions = decode[Count];
         T valid = op.IfEqual(decode[Error], zero, limit, zero);
         op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature, generics, linked));
+        op.Fold(op.IfEqual(decode[Error], zero, protectedBody, zero), decode,
+            new FinallyEdges.Prepare<T, TOps, TSource>(op, image, body));
 
         // Each offset can enter the queue only once. A second incoming edge
         // must agree on the whole stack shape, even if its block ran already.
@@ -74,7 +76,7 @@ internal static class IntegerGraph
             op.IfEqual(shape, one, op.Load(op.Literal(Literal)), zero));
     }
 
-    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, IntegerList<T> arguments, IntegerList<T> locals)
+    private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, IntegerList<T> arguments, IntegerList<T> locals, T protectedBody)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -160,6 +162,7 @@ internal static class IntegerGraph
             kind = op.IfEqual(code, C(0x9e), C(StoreElement), kind);
             kind = op.IfEqual(code, C(0x14), C(Null), kind);
             kind = op.IfEqual(code, C(0x7a), C(Throw), kind);
+            kind = op.IfEqual(op.And(protectedBody, Eq(code, 0xdc)), one, C(EndFinally), kind);
             T loadArg = op.Or(Range(code, 2, 4), op.Or(Eq(code, 0x0e), op.And(extended, Eq(arg, 9))));
             T storeArg = op.Or(Eq(code, 0x10), op.And(extended, Eq(arg, 11)));
             T loadLocal = op.Or(Range(code, 6, 4), op.Or(Eq(code, 0x11), op.And(extended, Eq(arg, 12))));
@@ -182,7 +185,7 @@ internal static class IntegerGraph
             storage = op.IfEqual(kind, C(Return), arguments.Result, storage);
 
             T jump = op.Or(Eq(kind, Jump), leave);
-            T fall = op.Or(jump, op.Or(Eq(kind, Return), Eq(kind, Throw)));
+            T fall = op.Or(jump, op.Or(op.Or(Eq(kind, Return), Eq(kind, Throw)), Eq(kind, EndFinally)));
             T badTarget = op.IfLess(target, size, zero, branch);
             T badFall = op.IfLess(next, size, zero, Eq(fall, 0));
             T error = op.IfEqual(op.Or(badTarget, badFall), zero, zero, C(Invalid));
@@ -439,6 +442,7 @@ internal static class IntegerGraph
             T bad = op.IfLess(depth, need, one, zero);
             bad = op.IfLess(maxStack, after, one, bad);
             bad = op.IfEqual(kind, C(Return), op.IfEqual(depth, retCount, bad, one), bad);
+            bad = op.IfEqual(kind, C(EndFinally), op.IfEqual(depth, zero, bad, one), bad);
             T same = op.IfEqual(left, right, one, zero);
             T compatible = op.IfEqual(shift, one, op.Or(Eq(right, 1), Eq(right, 4)), op.Or(same, mixedNative));
             bad = op.IfEqual(compatible, one, bad, op.Or(binary, bad));

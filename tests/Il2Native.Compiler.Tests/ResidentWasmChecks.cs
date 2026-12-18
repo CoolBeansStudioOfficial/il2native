@@ -250,6 +250,30 @@ internal static class ResidentWasmChecks
             images.Add(input);
             results.Add((narrow, 0));
         }
+        if (ExceptionPrograms.SimpleFinallyOnLeave() != 25)
+            throw new Exception("Incorrect .NET normal finally oracle");
+        images.Add(Entry(ExceptionPrograms.SimpleFinallyOnLeave));
+        results.Add((25, 0));
+        images.Add(Entry(ExceptionPrograms.FinallyViaCall));
+        results.Add((ExceptionPrograms.FinallyViaCall(), 0));
+        foreach (bool split in new[] { false, true })
+        foreach (int choice in new[] { 0, 1 })
+        {
+            var image = EntryImages.Build(0, false, maxStack: 2, locals: 1, exceptionPadding: 0,
+                finallyChoice: choice, splitFinallyContinuation: split);
+            int expected = choice == 0 ? 25 : split ? 135 : 35;
+            var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+            try
+            {
+                using var bytes = new MemoryStream(image, writable: false);
+                if (context.LoadFromStream(bytes).EntryPoint?.Invoke(null, null) is not int value || value != expected)
+                    throw new Exception("Incorrect .NET multi-leave fixture");
+            }
+            finally { context.Unload(); }
+            images.Add(image);
+            results.Add((expected, split ? IntegerSignatures.Unsupported : 0));
+        }
+
         // First exercise the same fixtures under the CLR. The resident subset
         // must not publish an artifact until its exception edges can preserve them.
         foreach (var (program, expected) in new (Func<int>, int)[]

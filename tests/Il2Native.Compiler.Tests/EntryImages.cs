@@ -11,7 +11,8 @@ internal static class EntryImages
         bool wideStrings = false, bool wideBlobs = false,
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
-        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally, bool intArrayFixture = false)
+        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally, bool intArrayFixture = false,
+        int finallyChoice = -1, bool splitFinallyContinuation = false)
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata || intArrayFixture ||
             (exceptionPadding >= 0 && exceptionKind == ExceptionRegionKind.Catch);
@@ -100,9 +101,23 @@ internal static class EntryImages
                 var handlerStart = il.DefineLabel();
                 var handlerEnd = il.DefineLabel();
                 var filterStart = il.DefineLabel();
+                var otherChoice = il.DefineLabel();
+                var otherContinuation = il.DefineLabel();
                 il.MarkLabel(tryStart);
                 for (int i = 0; i < exceptionPadding + 1; i++) il.OpCode(ILOpCode.Nop);
-                il.Branch(ILOpCode.Leave, handlerEnd);
+                if (finallyChoice >= 0)
+                {
+                    il.LoadConstantI4(finallyChoice);
+                    il.Branch(ILOpCode.Brtrue, otherChoice);
+                    il.LoadConstantI4(2);
+                    il.StoreLocal(0);
+                    il.Branch(ILOpCode.Leave, handlerEnd);
+                    il.MarkLabel(otherChoice);
+                    il.LoadConstantI4(3);
+                    il.StoreLocal(0);
+                    il.Branch(ILOpCode.Leave, splitFinallyContinuation ? otherContinuation : handlerEnd);
+                }
+                else il.Branch(ILOpCode.Leave, handlerEnd);
                 il.MarkLabel(tryEnd);
                 il.MarkLabel(filterStart);
                 if (exceptionKind == ExceptionRegionKind.Filter)
@@ -117,10 +132,31 @@ internal static class EntryImages
                     il.OpCode(ILOpCode.Pop);
                     il.Branch(ILOpCode.Leave, handlerEnd);
                 }
-                else il.OpCode(ILOpCode.Endfinally);
+                else
+                {
+                    if (finallyChoice >= 0)
+                    {
+                        il.LoadLocal(0);
+                        il.LoadConstantI4(10);
+                        il.OpCode(ILOpCode.Mul);
+                        il.LoadConstantI4(5);
+                        il.OpCode(ILOpCode.Add);
+                        il.StoreLocal(0);
+                    }
+                    il.OpCode(ILOpCode.Endfinally);
+                }
                 il.MarkLabel(handlerEnd);
-                il.LoadConstantI4(value);
+                if (finallyChoice >= 0) il.LoadLocal(0);
+                else il.LoadConstantI4(value);
                 il.OpCode(ILOpCode.Ret);
+                if (splitFinallyContinuation)
+                {
+                    il.MarkLabel(otherContinuation);
+                    il.LoadLocal(0);
+                    il.LoadConstantI4(100);
+                    il.OpCode(ILOpCode.Add);
+                    il.OpCode(ILOpCode.Ret);
+                }
                 switch (exceptionKind)
                 {
                     case ExceptionRegionKind.Catch:

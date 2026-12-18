@@ -81,7 +81,17 @@ internal static class PeHeaderChecks
                     throw new Exception("Exception fixture did not execute correctly under .NET");
             }
             finally { runtime.Unload(); }
-            vectors.Add(Rejected(sample, IntegerSignatures.Unsupported));
+            if (kind == ExceptionRegionKind.Finally)
+            {
+                uint instructions = (uint)padding + 5, last = sample.Bodies[3] - 1;
+                vectors.Add(sample with
+                {
+                    Summary = [0, 3, 1, instructions, 0, instructions, instructions - 1, last],
+                    Dependencies = [0, 0, 0, 0x02000001],
+                    Closure = [0, 3, sample.Expected[6], 0x02000001, 1, instructions, 0, last]
+                });
+            }
+            else vectors.Add(Rejected(sample, IntegerSignatures.Unsupported));
             exceptionInputs.Add(image);
             exceptionArgs.AddRange([(uint)(aligned + 4), fat ? 1u : 0u]);
             exceptionAnswers.AddRange([(uint)kind, (uint)section.TryOffset, (uint)section.TryLength,

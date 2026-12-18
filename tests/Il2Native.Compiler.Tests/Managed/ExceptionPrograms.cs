@@ -23,6 +23,22 @@ public static class ExceptionPrograms
 
     private static bool ThrowFromFilter() => throw new ArgumentException();
 
+    public static int SimpleFinallyOnLeave()
+    {
+        int state = 1;
+        try
+        {
+            state = 2;
+            goto Done;
+        }
+        finally { state = state * 10 + 5; }
+
+    Done:
+        return state;
+    }
+
+    public static int FinallyViaCall() => SimpleFinallyOnLeave() + 1;
+
     public static int NestedFinallyOnLeave()
     {
         int state = 1;

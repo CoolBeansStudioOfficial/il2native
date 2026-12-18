@@ -147,7 +147,6 @@ internal static class MethodQueue
                 locals, methods, data, linked ? record[ImageCatalog.Generics..] : rootGenerics, available, linked);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
-            error = op.IfEqual(body[6], zero, error, C(IntegerSignatures.Unsupported));
             error = op.IfEqual(body[0], zero, error, body[0]);
 
             // Stack propagation is complete. Reuse its queue column to compact
