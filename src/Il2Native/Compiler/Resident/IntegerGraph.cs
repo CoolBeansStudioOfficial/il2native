@@ -44,6 +44,20 @@ internal static class IntegerGraph
     internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
     internal const int FinallyResumeSelector = High; // endfinally only
     internal const uint ProtectedCall = 0x80000000, CallArityMask = 0xffff, CallSubstitutionMask = 0x00ff0000;
+    internal const uint CallShapeMask = CallArityMask | CallSubstitutionMask;
+
+    // A forwarded generic parameter is bound against the caller, not against
+    // a provisional callee row. Scan uses this key and freeze checks it.
+    internal static (T Shape, T Substitution, T Forwarded) BindCallShape<T, TOps>(TOps op, T site, T caller)
+        where TOps : IWordOps<T>
+    {
+        T arity = op.And(site, op.Literal(CallArityMask));
+        T argument = op.And(site, op.Literal(CallSubstitutionMask));
+        T forwarded = op.IfEqual(argument, op.Literal(IntegerSignatures.GenericParameter0 << 16),
+            op.Literal(1), op.Literal(0));
+        T closed = op.IfEqual(forwarded, op.Literal(1), op.And(caller, op.Literal(CallSubstitutionMask)), argument);
+        return (op.Or(arity, closed), closed, forwarded);
+    }
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     internal static T Division<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
         op.IfLess(op.Subtract(kind, op.Literal(Divide)), op.Literal(4), op.Literal(1), op.Literal(0));

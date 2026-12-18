@@ -375,10 +375,8 @@ internal static class MethodQueue
             T pc = op.IfEqual(copied, one, index, op.Load(op.Add(candidate, op.Literal(Queue))));
             T row = op.Add(offset, op.Multiply(pc, stride));
             T token = op.Load(op.Add(row, op.Literal(Literal)));
-            T packed = op.And(op.Load(op.Add(row, op.Literal(Arity))),
-                op.Literal(CallArityMask | CallSubstitutionMask));
-            T argument = op.And(packed, op.Literal(CallSubstitutionMask));
-            T forwarded = op.IfEqual(argument, op.Literal(IntegerSignatures.GenericParameter0 << 16), one, zero);
+            var (packed, substitution, forwarded) = BindCallShape(op, op.Load(op.Add(row, op.Literal(Arity))),
+                instanceSubstitution);
             T live = op.IfEqual(op.Load(op.Add(row, op.Literal(In))), zero, zero, one);
             T call = op.IfEqual(op.Load(row), op.Literal(Call), live, zero);
             T active = op.IfEqual(copied, one, op.And(forwarded, call), one);
@@ -386,8 +384,7 @@ internal static class MethodQueue
             state[Error] = op.IfEqual(missing, one, op.Literal(Unsupported), state[Error]);
             active = op.IfEqual(missing, one, zero, active);
             token = op.IfEqual(active, one, token, zero);
-            T substitution = op.IfEqual(forwarded, one, instanceSubstitution, argument);
-            packed = op.Or(op.And(packed, op.Literal(CallArityMask)), substitution);
+
             T ordinary = op.IfEqual(substitution, zero, one, zero);
             // Storage can contain arbitrary previous-build data. A hint only
             // counts if it names the same token inside the initialized prefix.

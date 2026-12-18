@@ -1132,6 +1132,31 @@ internal static class ResidentWasmChecks
         Check(ResidentFreeze.InvalidDirectory, token, index: method + 3, replacement: uint.MaxValue);
         Check(ResidentFreeze.InvalidDirectory, token, index: method + 2, replacement: 1);
         Check(ResidentFreeze.InvalidDirectory, index: end, replacement: uint.MaxValue);
+
+        // A valid index and matching MethodDef are not enough: change only
+        // the closed instantiation while keeping the arity and token equal.
+        var generic = PeBatch.Pack([Entry(GenericPrograms.EchoTwoWidths)], capacity).ExecuteScalar();
+        int genericEnd = generic.GraphWidth - 1;
+        int EntryAt(int index) => genericEnd - (index + 1) * MethodQueue.Fields;
+        var directCalls = Enumerable.Range(0, (int)generic.Graph[EntryAt(0) + 3])
+            .Select(i => (Pc: i, Row: ((int)generic.Graph[EntryAt(0) + 2] + i) * IntegerGraph.Stride))
+            .Where(site => generic.Graph[site.Row + IntegerGraph.In] != 0 && generic.Graph[site.Row] == IntegerGraph.Call)
+            .ToArray();
+        var different = (from first in directCalls
+                         from second in directCalls
+                         where generic.Graph[first.Row + IntegerGraph.High] != generic.Graph[second.Row + IntegerGraph.High] &&
+                            generic.Graph[first.Row + IntegerGraph.Literal] == generic.Graph[second.Row + IntegerGraph.Literal]
+                         select (first, second)).First();
+        int firstTarget = different.first.Row + IntegerGraph.High, secondTarget = different.second.Row + IntegerGraph.High;
+        var genericGraph = new ScalarWords(generic.Graph, 0, generic.GraphWidth);
+        Span<uint> genericHeader = stackalloc uint[ResidentFreeze.Width];
+        ResidentFreeze.Define(default(ScalarWords), genericGraph, capacity, generic.Closure, genericHeader);
+        if (genericHeader[0] != 0) throw new Exception("Valid closed calls did not freeze");
+        generic.Graph[firstTarget] = generic.Graph[secondTarget];
+        ResidentFreeze.Define(default(ScalarWords), genericGraph, capacity, generic.Closure, genericHeader);
+        if (genericHeader[0] != ResidentFreeze.UndeclaredCall || genericHeader[1] != 0 ||
+            genericHeader[4] != generic.Graph[EntryAt(0)] || genericHeader[5] != different.first.Pc)
+            throw new Exception("Freeze accepted a call to a different closed instantiation of the same MethodDef");
     }
 
     private static void VerifyLifetimePlan()
