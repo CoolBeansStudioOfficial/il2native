@@ -32,7 +32,7 @@ internal static class ResidentWasmChecks
         var semantic = middle.GetMetadataReader();
         if (semantic.AssemblyReferences.Select(h => semantic.GetString(semantic.GetAssemblyReference(h).Name))
                 .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
-            !new[] { "EntryClosure", "DeclarationScan", "ResidentFreeze", "ResidentSolution", "MemoryPlacement", "RegisterPlan" }.All(type =>
+            !new[] { "EntryClosure", "EntryGraphPublication", "DeclarationScan", "ResidentFreeze", "ResidentSolution", "MemoryPlacement", "RegisterPlan" }.All(type =>
                 semantic.TypeDefinitions.Any(h => semantic.GetString(semantic.GetTypeDefinition(h).Name) == type)))
             throw new Exception("Freeze, solution and lowering must compile against shared contracts alone");
         using var front = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
@@ -127,6 +127,7 @@ internal static class ResidentWasmChecks
                 throw new Exception("WASM encoding must receive only the verified low module");
         }
         ResidentPipelineChecks.RejectHiddenPlannerInput(program);
+        ResidentPipelineChecks.VerifyAttemptIsolation();
         int output = program.Slots.Single(slot => slot.Name == "modules").Id;
         var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output) && d.Update == -1);
         int Slot(string name) => program.Slots.Single(slot => slot.Name == name).Id;

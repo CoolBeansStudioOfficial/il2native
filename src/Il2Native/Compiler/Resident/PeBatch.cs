@@ -55,7 +55,9 @@ internal sealed class PeBatch
     private static readonly RowSlot Headers = new(0, 8, "headers");
     private static readonly RowSlot Methods = new(1, 8, "methods");
     internal const int GenericStart = 38;
-    private static readonly RowSlot Signatures = new(2, GenericStart + MetadataRows.GenericWords, "signatures");
+    private const int EntryStatusAt = GenericStart + MetadataRows.GenericWords;
+    internal const int SignatureWords = EntryStatusAt + 1;
+    private static readonly RowSlot Signatures = new(2, SignatureWords, "signatures");
     private static readonly RowSlot Raw = new(3, 8, "raw");
     private static readonly RowSlot Bodies = new(4, 8, "bodies");
     private static readonly RowSlot Ssa = new(5, 8, "ssa");
@@ -213,8 +215,12 @@ internal sealed class PeBatch
         // Carry headers with metadata to keep cooperative import at eight bindings.
         var headers = frame.Read(Headers);
         headers.CopyTo(info[30..GenericStart]);
-        MetadataRows.Define(frame.Words, Root(frame.Words, frame.Image, frame.Words.Literal(0)), headers, frame.Write(Methods),
-            info[..8], info[8..30], generics: info[GenericStart..]);
+        var rootImage = Root(frame.Words, frame.Image, frame.Words.Literal(0));
+        var methods = frame.Write(Methods);
+        MetadataRows.Define(frame.Words, rootImage, headers, methods,
+            info[..8], info[8..30], generics: info[GenericStart..EntryStatusAt]);
+        info[EntryStatusAt] = TemplateImporter.EntryStatus<T, TOps, ImageWindow<T, TOps, TSource>>(
+            frame.Words, rootImage, methods, info[..4]);
         frame.EndMap();
         if (target is not null)
         {
@@ -229,8 +235,8 @@ internal sealed class PeBatch
         ImageCatalog.Record<T> main = default;
         if (linked) ImageCatalog.Read(library, frame.Words.Literal(0), main);
         var workspace = frame.Workspace(graph);
-        EntrySsa.Define(workspace, graphCapacity, Root(frame.Words, frame.Image, frame.Words.Literal(0)), linked ? main[ImageCatalog.Methods..ImageCatalog.Info] : frame.Read(Methods),
-            data[..30], data[30..GenericStart], data[GenericStart..], frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa), target is not null,
+        EntrySsa.Define(workspace, graphCapacity, data[EntryStatusAt], linked ? main[ImageCatalog.Methods..ImageCatalog.Info] : frame.Read(Methods),
+            data[..30], data[30..GenericStart], data[GenericStart..EntryStatusAt], frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa), target is not null,
             target is null ? default! : frame.Source(exports), frame.Image, linked, library);
         frame.EndMap();
         int parts = methodDependencies.Width / DependencyMap.Width;
@@ -271,7 +277,7 @@ internal sealed class PeBatch
             // Only their checked byte ranges leave the device at publication.
             var words = frame.Words;
             var source = frame.Source(graph);
-            T zero = words.Literal(0), token = source.Load(words.Literal((uint)MethodQueue.DiagnosticMethodIndex(graphCapacity)));
+            T zero = words.Literal(0), token = source.Load(words.Literal((uint)MethodDirectory.DiagnosticMethodIndex(graphCapacity)));
             var freeze = frame.Read(frozen);
             token = words.IfEqual(freeze[4], zero, token, freeze[4]);
             var (part, local) = linked ? ImageCatalog.Origin(frame.Source(catalog), token) : (zero, token);

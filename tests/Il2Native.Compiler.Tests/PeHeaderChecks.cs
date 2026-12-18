@@ -465,13 +465,13 @@ internal static class PeHeaderChecks
         failed.CopyTo(diagnostics, 1);
         if (!result.Diagnostics.SequenceEqual(diagnostics))
             throw new Exception("Header errors lost their source order");
-        int signatureWords = PeBatch.GenericStart + MetadataRows.GenericWords;
+        int signatureWords = PeBatch.SignatureWords;
         foreach (var (lane, image) in genericLanes)
         {
             using var pe = new PEReader(new MemoryStream(image));
             var reader = pe.GetMetadataReader();
             var signature = result.Signatures.AsSpan(lane * signatureWords, signatureWords);
-            var facts = signature[PeBatch.GenericStart..];
+            var facts = signature.Slice(PeBatch.GenericStart, MetadataRows.GenericWords);
             (TableIndex Table, int Count, int OwnerWidth)[] tables =
                 [(TableIndex.GenericParam, 1, 2), (TableIndex.MethodSpec, 3, 2), (TableIndex.GenericParamConstraint, 1, 2)];
             for (int i = 0; i < tables.Length; i++)

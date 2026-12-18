@@ -21,7 +21,7 @@ internal static class MethodQueue
     internal static int Width(int bytes, int maxImage) =>
         checked(bytes * (Stride + Fields) + Scratch + maxImage / 14 + 1);
 
-    internal static int DiagnosticMethodIndex(int bytes) => checked(MethodDirectory.EffectFlagIndex(bytes) + 1);
+
 
     internal static int DecodedTemplateIndex(int capacity) => checked(MethodDirectory.EffectFlagIndex(capacity) + 2);
 
@@ -29,7 +29,7 @@ internal static class MethodQueue
     private struct State<T> { private T first; }
 
 
-    internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value, T DiagnosticToken)
+    internal static ScannedEntry<T>
         Import<T, TOps, TSource>(TOps op, int budget, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
             ReadOnlySpan<T> headers, ReadOnlySpan<T> generics, ReadOnlySpan<T> raw, bool includeExports, TOps exports, bool linked, TOps catalog)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
@@ -61,6 +61,6 @@ internal static class MethodQueue
         // Only test audit runs read this counter at completion. Later
         // compiler passes do not schedule work from it.
         op.Store(op.Add(jobs, op.Literal(2)), state[TemplatesDecoded], one);
-        return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9], state[DiagnosticMethod]);
+        return new(state[Error], state[4], state[5], state[6], state[7], state[8], state[9], state[DiagnosticMethod]);
     }
 }

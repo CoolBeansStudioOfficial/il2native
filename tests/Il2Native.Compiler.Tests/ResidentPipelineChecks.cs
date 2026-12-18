@@ -1,3 +1,4 @@
+using Il2Native.Compiler;
 using Il2Native.Compiler.Resident;
 
 // Check the real map definition used by the scalar and device executors, not
@@ -60,6 +61,42 @@ internal static class ResidentPipelineChecks
                 throw new InvalidOperationException($"Resident pass {i}: expected {expected[i]}; found {actual}");
             seen.UnionWith(outputs);
         }
+    }
+
+    internal static void VerifyAttemptIsolation()
+    {
+        byte[] input = EntryImages.Build(42, false);
+        var calls = new[]
+        {
+            PeBatch.Pack([input], target: new()),
+            PeBatch.Pack([input], target: new(AddressWidth.Bits64, InitialPages: 2)),
+            PeBatch.Pack([[0]], target: new()),
+            PeBatch.Pack([input], target: new(), outputBytes: 16)
+        };
+        static (uint Status, byte[] Output) Run(PeBatch batch)
+        {
+            var result = batch.ExecuteScalar();
+            return (result.Publication[0], result.Publication[0] == 0 ? result.Artifact(0) : []);
+        }
+
+        var before = calls.Select(Run).ToArray();
+        if (before[0].Status != 0 || before[1].Status != 0 || before[2].Status == 0 ||
+            before[3].Status != ResidentWasm.OutputFull || before[0].Output.SequenceEqual(before[1].Output))
+            throw new Exception("Attempt isolation fixtures did not cover distinct successes and failures");
+
+        // Feed the same immutable batches through overlapping builds and
+        // alternate failure order. A rejected attempt must not leak semantic
+        // flags, a partially produced module, or a reused cursor.
+        Parallel.For(0, 8, lane =>
+        {
+            for (int i = 0; i < calls.Length; i++)
+            {
+                int index = (lane + (lane % 2 == 0 ? i : calls.Length - i)) % calls.Length;
+                var current = Run(calls[index]);
+                if (current.Status != before[index].Status || !current.Output.SequenceEqual(before[index].Output))
+                    throw new Exception("Concurrent compilation attempts changed one another");
+            }
+        });
     }
 
     internal static void RejectHiddenPlannerInput(RowProgram program)

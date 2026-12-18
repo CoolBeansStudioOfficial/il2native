@@ -10,6 +10,20 @@ namespace Il2Native.Compiler.Resident;
 // to its queue or select how a declaration will be emitted.
 internal static class TemplateImporter
 {
+    // Publish the current resident entry signature contract with the front
+    // end metadata facts. Scan and its coordinator never decode the blob.
+    internal static T EntryStatus<T, TOps, TSource>(TOps op, TSource image,
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T zero = op.Literal(0), unsupported = op.Literal(IntegerSignatures.Unsupported);
+        var method = IntegerSignatures.List(op, image, metadata, signature[0], locals: false);
+        T count = op.IfEqual(method.Count, zero, zero, unsupported);
+        T result = op.IfEqual(method.Result, op.Literal(SsaStorage.I4), count, unsupported);
+        T status = IntegerSignatures.CheckMethod(op, signature[1], signature[2], result);
+        return op.IfEqual(method.Status, zero, status, method.Status);
+    }
+
     internal readonly ref struct BodySource<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
         ReadOnlySpan<T> headers, bool linked, TOps catalog)
         : ITemplateBodySource<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct

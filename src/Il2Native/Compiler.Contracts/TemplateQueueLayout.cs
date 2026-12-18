@@ -14,6 +14,9 @@ internal static class TemplateQueueLayout
 [InlineArray(8)]
 internal struct TemplateBody<T> { private T first; }
 
+internal readonly record struct ScannedEntry<T>(T Status, T Instructions, T Reached, T Edges, T LastOffset,
+    T ConstantShape, T Value, T DiagnosticToken);
+
 internal interface ITemplateBodySource<T>
 {
     void Describe(T definition, T suppressed, scoped Span<T> body);

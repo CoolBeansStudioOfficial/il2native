@@ -6,6 +6,7 @@ internal static class MethodDirectory
     // Set by scan, after its last worker retires. Consumers read the
     // published flag, not the work queue.
     internal static int EffectFlagIndex(int capacity) => checked(capacity * SsaRows.Stride);
+    internal static int DiagnosticMethodIndex(int capacity) => checked(EffectFlagIndex(capacity) + 1);
 }
 
 internal static class ModuleRanks
