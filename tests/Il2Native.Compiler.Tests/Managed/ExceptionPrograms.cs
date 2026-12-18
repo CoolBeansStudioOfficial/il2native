@@ -74,6 +74,41 @@ public static class ExceptionPrograms
         return array[0];
     }
 
+    public static int NestedFinallyWithTwoDestinations() => NestedSplit(0) + NestedSplit(1);
+
+    private static int NestedSplit(int choice)
+    {
+        int state = 1;
+        try
+        {
+            try
+            {
+                if (choice == 0) goto InnerDone;
+                goto Done;
+            }
+            finally { state = state * 10 + 2; }
+        InnerDone:
+            state = state * 10 + 4;
+        }
+        finally { state = state * 10 + 3; }
+    Done:
+        return state;
+    }
+
+    public static int NestedThenOuterLeave()
+    {
+        int state = 1;
+        try
+        {
+            try { goto InnerDone; }
+            finally { state = state * 10 + 2; }
+        InnerDone:
+            state = state * 10 + 4;
+        }
+        finally { state = state * 10 + 3; }
+        return state;
+    }
+
     public static int NestedFinallyOnLeave()
     {
         int state = 1;

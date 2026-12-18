@@ -3,12 +3,16 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 namespace Il2Native.Compiler.Resident;
 
-// Normal-unwind subset: one finally and no throwing operation. Direct calls
-// remain provisional until the frozen call graph proves their effects.
+// Normal-unwind subset: one finally or a statically routed nested pair.
+// Direct calls are provisional until the frozen graph proves they cannot throw.
 // Install explicit verified continuations before SSA traversal.
 internal static class FinallyEdges
 {
-    [InlineArray(5)]
+    // Each handler summary stores its first target, presence of endfinally,
+    // and whether another leave needs a different target.
+    private const int Shape = 0, Outer = 1, RouteHead = 4, Inner = 5;
+    private const int Target = 0, HasEnd = 1, Multiple = 2;
+    [InlineArray(8)]
     private struct Plan<T> { private T first; }
 
     internal readonly ref struct Prepare<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> body)
@@ -18,7 +22,12 @@ internal static class FinallyEdges
         private readonly ReadOnlySpan<T> method = body;
         private T C(uint n) => op.Literal(n);
         private T Eq(T value, uint n) => op.IfEqual(value, C(n), C(1), C(0));
-        private T Boundary(T at) => Eq(Eq(op.Load(op.Multiply(at, C(Stride))), 0), 0);
+        private T Boundary(T at, T size)
+        {
+            T inside = op.IfLess(at, size, C(1), C(0));
+            T row = op.Multiply(op.IfEqual(inside, C(1), at, C(0)), C(Stride));
+            return op.And(inside, Eq(Eq(op.Load(row), 0), 0));
+        }
 
         public void Apply(T i, scoped Span<T> state)
         {
@@ -28,31 +37,66 @@ internal static class FinallyEdges
             T rawLength = op.Subtract(end, method[1]);
             T aligned = op.Add(end, op.And(op.Subtract(zero, rawLength), C(3)));
             // EntryBody already verified all extra sections. Only accept one
-            // EH section, with one fully decoded finally clause.
+            // EH section with one or two fully decoded finally clauses.
             T kind = read.Byte(aligned), fat = Eq(op.And(kind, C(0x40)), 0x40);
             T sectionBytes = op.IfEqual(fat, one, op.ShiftRight(read.U32(aligned), 8), read.Byte(aligned, 1));
-            var (flags, first, count, handler, handlerSize, _) =
-                MethodSections.ReadClause(op, image, op.Add(aligned, C(4)), fat);
-            T shape = op.And(Eq(op.And(kind, C(0xbf)), 1), Eq(flags, 2));
-            shape = op.And(shape, op.IfEqual(sectionBytes, op.IfEqual(fat, one, C(28), C(16)), one, zero));
-            T tryEnd = op.Add(first, count), handlerEnd = op.Add(handler, handlerSize);
-            T ranges = op.And(Boundary(first), Boundary(handler));
-            ranges = op.And(ranges, op.IfEqual(tryEnd, size, one, Boundary(tryEnd)));
-            ranges = op.And(ranges, op.IfEqual(handlerEnd, size, one, Boundary(handlerEnd)));
-            shape = op.And(shape, ranges);
+            T width = op.IfEqual(fat, one, C(24), C(12)), first = op.Add(aligned, C(4));
+            T single = op.Add(C(4), width);
+            T nested = op.IfEqual(sectionBytes, op.Add(single, width), one, zero);
+            T eh = Eq(op.And(kind, C(0xbf)), 1);
+            T section = op.And(eh, op.Or(nested, op.IfEqual(sectionBytes, single, one, zero)));
+            // Malformed shapes may still evaluate inactive reads in the shared
+            // word program. Use the verified PE header as a safe base.
+            T at = op.IfEqual(section, one, first, zero);
+            var a = Read(at, fat, size, out T aValid);
+            T second = op.IfEqual(op.And(section, nested), one, op.Add(first, width), at);
+            var b = Read(second, fat, size, out T bValid);
+            T aOuter = Contains(a, b);
+            T nestedShape = op.And(bValid, op.Or(aOuter, Contains(b, a)));
+            T shape = op.And(op.And(section, aValid), op.IfEqual(nested, one, nestedShape, one));
+            T ordered = op.Or(Eq(nested, 0), aOuter);
+            Region<T> outer = Choose(ordered, a, b), inner = Choose(ordered, b, a);
 
             Plan<T> plan = default;
-            plan[0] = shape;
-            plan[1] = plan[2] = plan[3] = plan[4] = zero;
-            var region = new Region<T>(first, count, handler, handlerSize);
-            op.Fold(op.IfEqual(shape, one, size, zero), plan, new Check<T, TOps>(op, region));
-            T valid = op.And(plan[0], op.And(Eq(Eq(plan[1], 0), 0), plan[2]));
-            // Commit the edges only after validation of the entire method.
+            plan[Shape] = shape;
+            for (int slot = 1; slot < 8; slot++) plan[slot] = zero;
+            op.Fold(op.IfEqual(shape, one, size, zero), plan, new Check<T, TOps>(op, outer, inner, nested));
+            T outerReady = op.And(Eq(Eq(plan[Outer + Target], 0), 0), plan[Outer + HasEnd]);
+            T innerReady = op.And(Eq(Eq(plan[Inner + Target], 0), 0), plan[Inner + HasEnd]);
+            // The existing single resume local cannot encode a multi-destination
+            // chain. Until chained routes are explicit, both nested legs must
+            // have a single verified successor.
+            T staticChain = op.And(op.And(innerReady, Eq(plan[Outer + Multiple], 0)), Eq(plan[Inner + Multiple], 0));
+            T valid = op.And(op.And(plan[Shape], outerReady), op.IfEqual(nested, one, staticChain, one));
             T publish = op.IfEqual(valid, one, size, zero);
-            op.Fold(publish, plan, new InstallLeaves<T, TOps>(op, region));
-            op.Fold(publish, plan, new InstallEnds<T, TOps>(op));
+            op.Fold(publish, plan, new InstallLeaves<T, TOps>(op, outer, inner, nested));
+            op.Fold(publish, plan, new InstallEnds<T, TOps>(op, inner, nested));
             state[1] = op.IfEqual(valid, one, state[1], C(IntegerSignatures.Unsupported));
         }
+
+        private Region<T> Read(T at, T fat, T size, out T ok)
+        {
+            var (flags, first, count, handler, handlerSize, _) = MethodSections.ReadClause(op, image, at, fat);
+            T one = C(1);
+            T tryEnd = op.Add(first, count), handlerEnd = op.Add(handler, handlerSize);
+            ok = op.And(Eq(flags, 2), Eq(Eq(handler, 0), 0)); // The entry edge may not start inside a handler.
+            ok = op.And(ok, op.And(Boundary(first, size), Boundary(handler, size)));
+            ok = op.And(ok, op.IfEqual(tryEnd, size, one, Boundary(tryEnd, size)));
+            ok = op.And(ok, op.IfEqual(handlerEnd, size, one, Boundary(handlerEnd, size)));
+            return new Region<T>(first, count, handler, handlerSize);
+        }
+
+        private T Contains(Region<T> outer, Region<T> inner)
+        {
+            T one = C(1), zero = C(0);
+            T tryFits = op.IfFits(op.Subtract(inner.Start, outer.Start), inner.Length, one, outer.Length, one, zero);
+            T handlerFits = op.IfFits(op.Subtract(inner.Handler, outer.Start), inner.HandlerLength, one, outer.Length, one, zero);
+            return op.And(tryFits, handlerFits);
+        }
+
+        private Region<T> Choose(T first, Region<T> a, Region<T> b) => new(
+            op.IfEqual(first, C(1), a.Start, b.Start), op.IfEqual(first, C(1), a.Length, b.Length),
+            op.IfEqual(first, C(1), a.Handler, b.Handler), op.IfEqual(first, C(1), a.HandlerLength, b.HandlerLength));
     }
 
     private readonly record struct Region<T>(T Start, T Length, T Handler, T HandlerLength)
@@ -64,12 +108,13 @@ internal static class FinallyEdges
         }
     }
 
-    private readonly struct Check<T, TOps>(TOps op, Region<T> region) : IRowStep<T> where TOps : IIndexedWords<T>
+    private readonly struct Check<T, TOps>(TOps op, Region<T> outer, Region<T> inner, T nested) : IRowStep<T>
+        where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
         private T Eq(T value, uint n) => op.IfEqual(value, C(n), C(1), C(0));
         private T Field(T at, uint field) => op.Load(op.Add(at, C(field)));
-        private T Edge(T source, T target, T fallthrough)
+        private T Edge(Region<T> region, T source, T target, T fallthrough)
         {
             T zero = C(0), one = C(1);
             T dest = op.Subtract(target, one), destRegion = region.Classify(op, dest);
@@ -82,60 +127,86 @@ internal static class FinallyEdges
         {
             T zero = C(0), one = C(1), row = op.Multiply(pc, C(Stride)), kind = Field(row, Kind);
             T a = Field(row, First), b = Field(row, Second);
-            T source = region.Classify(op, pc), dest = region.Classify(op, op.Subtract(a, one));
             T leave = Eq(kind, Leave), end = Eq(kind, EndFinally);
-            T exit = op.And(leave, op.And(Eq(source, 1), Eq(dest, 0)));
+            var (primary, exitOuter, endOuter) = Flow(outer, pc, kind, a, b, leave, end);
+            var (secondary, exitInner, endInner) = Flow(inner, pc, kind, a, b, leave, end);
+            T handlerEnd = op.Or(endOuter, op.And(nested, endInner));
+            T validFlow = op.And(primary, op.IfEqual(nested, one, secondary, one));
+            validFlow = op.IfEqual(end, one, handlerEnd, validFlow);
             T safeOp = op.IfLess(kind, C(NewArray), one, zero);
             safeOp = op.And(safeOp, Eq(Eq(kind, Switch), 0));
             safeOp = op.Or(safeOp, op.Or(leave, end));
             safeOp = op.And(safeOp, Eq(Eq(Field(row, Storage), IntegerSignatures.IntArray), 0));
 
-            T ordinary = op.And(Edge(source, a, Eq(Eq(kind, Jump), 0)), Edge(source, b, zero));
+            state[Shape] = op.IfEqual(kind, zero, state[Shape], op.And(state[Shape], op.And(safeOp, validFlow)));
+            Record(state, Outer, exitOuter, endOuter, a);
+            // A leave exiting both tries reaches the outer handler after the
+            // inner finally. The original target belongs to the outer handler.
+            T next = op.IfEqual(exitOuter, one, op.Add(outer.Handler, one), a);
+            Record(state, Inner, op.And(nested, exitInner), endInner, next);
+        }
+
+        private (T Valid, T Exit, T End) Flow(Region<T> region, T pc, T kind, T a, T b, T leave, T end)
+        {
+            T zero = C(0), one = C(1);
+            T source = region.Classify(op, pc), dest = region.Classify(op, op.Subtract(a, one));
+            T exit = op.And(leave, op.And(Eq(source, 1), Eq(dest, 0)));
+            T ordinary = op.And(Edge(region, source, a, Eq(Eq(kind, Jump), 0)), Edge(region, source, b, zero));
             T allowedLeave = op.And(Eq(Eq(a, 0), 0), op.And(Eq(Eq(source, 2), 0), Eq(Eq(dest, 2), 0)));
             allowedLeave = op.And(allowedLeave, op.IfEqual(source, dest, one, exit));
             T flow = op.IfEqual(leave, one, allowedLeave, ordinary);
-            flow = op.IfEqual(end, one, Eq(source, 2), flow);
-            flow = op.IfEqual(kind, C(Return), Eq(source, 0), flow);
-            T first = Eq(state[1], 0);
-            T different = op.IfEqual(state[1], a, zero, Eq(first, 0));
-            T valid = op.And(safeOp, flow);
-            state[0] = op.IfEqual(kind, zero, state[0], op.And(state[0], valid));
-            state[3] = op.Or(state[3], op.And(exit, different));
-            state[1] = op.IfEqual(op.And(exit, first), one, a, state[1]);
-            state[2] = op.Or(state[2], end);
+            return (op.IfEqual(kind, C(Return), Eq(source, 0), flow), exit, op.And(end, Eq(source, 2)));
+        }
+
+        private void Record(scoped Span<T> state, int slot, T exit, T end, T target)
+        {
+            T first = Eq(state[slot + Target], 0);
+            T different = op.IfEqual(state[slot + Target], target, C(0), Eq(first, 0));
+            state[slot + Multiple] = op.Or(state[slot + Multiple], op.And(exit, different));
+            state[slot + Target] = op.IfEqual(op.And(exit, first), C(1), target, state[slot + Target]);
+            state[slot + HasEnd] = op.Or(state[slot + HasEnd], end);
         }
     }
 
-    private readonly struct InstallLeaves<T, TOps>(TOps op, Region<T> region) : IRowStep<T>
+    private readonly struct InstallLeaves<T, TOps>(TOps op, Region<T> outer, Region<T> inner, T nested) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = op.Literal(0), one = op.Literal(1), row = op.Multiply(pc, op.Literal(Stride));
             T field = op.Add(row, op.Literal(First)), kind = op.Load(row), target = op.Load(field);
-            T source = region.Classify(op, pc), dest = region.Classify(op, op.Subtract(target, one));
-            T exit = op.IfEqual(kind, op.Literal(Leave),
-                op.IfEqual(source, one, op.IfEqual(dest, zero, one, zero), zero), zero);
-            T dynamic = op.And(exit, state[3]);
+            T exit = Exit(outer, pc, target, kind);
+            T exitInner = op.And(nested, Exit(inner, pc, target, kind));
+            T dynamic = op.And(exit, state[Outer + Multiple]);
             // Leave rows themselves carry the continuation list. First goes to
             // the handler, Literal is the original target, High links an
             // earlier leave. The first target is also a direct EndFinally edge.
-            T link = op.IfEqual(target, state[1], zero, dynamic);
+            T link = op.IfEqual(target, state[Outer + Target], zero, dynamic);
             op.Store(op.Add(row, op.Literal(Literal)), target, dynamic);
-            op.Store(op.Add(row, op.Literal(High)), state[4], link);
-            state[4] = op.IfEqual(link, one, op.Add(pc, one), state[4]);
-            op.Store(field, op.Add(region.Handler, one), exit);
+            op.Store(op.Add(row, op.Literal(High)), state[RouteHead], link);
+            state[RouteHead] = op.IfEqual(link, one, op.Add(pc, one), state[RouteHead]);
+            T handler = op.IfEqual(exitInner, one, inner.Handler, outer.Handler);
+            op.Store(field, op.Add(handler, one), op.Or(exit, exitInner));
+        }
+
+        private T Exit(Region<T> region, T pc, T target, T kind)
+        {
+            T zero = op.Literal(0), one = op.Literal(1);
+            T source = region.Classify(op, pc), dest = region.Classify(op, op.Subtract(target, one));
+            return op.IfEqual(kind, op.Literal(Leave),
+                op.IfEqual(source, one, op.IfEqual(dest, zero, one, zero), zero), zero);
         }
     }
 
-    private readonly struct InstallEnds<T, TOps>(TOps op) : IRowStep<T> where TOps : IIndexedWords<T>
+    private readonly struct InstallEnds<T, TOps>(TOps op, Region<T> inner, T nested) : IRowStep<T> where TOps : IIndexedWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = op.Literal(0), one = op.Literal(1), row = op.Multiply(pc, op.Literal(Stride));
             T end = op.IfEqual(op.Load(row), op.Literal(EndFinally), one, zero);
-            op.Store(op.Add(row, op.Literal(First)), state[1], end);
-            op.Store(op.Add(row, op.Literal(Literal)), state[4], end);
+            T inside = op.And(nested, op.IfEqual(inner.Classify(op, pc), op.Literal(2), one, zero));
+            op.Store(op.Add(row, op.Literal(First)), op.IfEqual(inside, one, state[Inner + Target], state[Outer + Target]), end);
+            op.Store(op.Add(row, op.Literal(Literal)), state[RouteHead], end);
         }
     }
 }
