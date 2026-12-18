@@ -79,7 +79,7 @@ internal static class MetadataRows
         Span<T> row, Span<T> signature, Span<T> layout)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 14)
+        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 21)
             throw new ArgumentException("Invalid metadata row width");
         var read = new ImageReader<T, TOps, TSource>(op, image);
         T C(uint n) => op.Literal(n);
@@ -160,9 +160,12 @@ internal static class MetadataRows
         Advance(counts[7], Width(parameters));
         Advance(parameters, op.Add(four, strings));
         Advance(counts[9], op.Add(typeWidth, typeRef));
+        T membersAt = position;
         Advance(memberRefs, op.Add(parent, op.Add(strings, blobs)));
         Advance(counts[11], op.Add(op.Add(two, blobs), Width(Max(Max(fields, parameters), counts[23]), 16384)));
-        Advance(counts[12], op.Add(blobs, op.Add(Width(attributeRows, 2048), Width(Max(methods, memberRefs), 8192))));
+        T attributesAt = position, ownerWidth = Width(attributeRows, 2048);
+        T ctorWidth = Width(Max(methods, memberRefs), 8192);
+        Advance(counts[12], op.Add(blobs, op.Add(ownerWidth, ctorWidth)));
         Advance(counts[13], op.Add(blobs, Width(Max(fields, parameters), 32768)));
         Advance(security, op.Add(op.Add(two, blobs), Width(Max(Max(types, methods), counts[32]), 16384)));
         Advance(counts[15], op.Add(C(6), typeWidth));
@@ -226,24 +229,31 @@ internal static class MetadataRows
         signature[1] = Entry(read.U16(entry, 6));
         signature[2] = Entry(read.U16(entry, 4));
         signature[3] = hasEntry;
-        signature[4] = Entry(localOffset);
-        signature[5] = Entry(locals);
-        signature[6] = Entry(blobs);
-        signature[7] = Entry(strings);
-        layout[0] = Entry(typeOffset);
+        signature[4] = Emit(localOffset);
+        signature[5] = Emit(locals);
+        signature[6] = Emit(blobs);
+        signature[7] = Emit(strings);
+        layout[0] = Emit(typeOffset);
         // MethodPtr changes MethodList semantics. Reject that indirection during scan.
-        layout[1] = Entry(op.IfEqual(pointers, zero, types, zero));
-        layout[2] = Entry(typeStride);
-        layout[3] = Entry(methodWidth);
-        layout[4] = Entry(streams[Strings]);
-        layout[5] = Entry(streams[Strings + 1]);
-        layout[6] = Entry(strings);
-        layout[7] = Entry(rid);
-        layout[8] = Entry(refsAt);
-        layout[9] = Entry(refs);
-        layout[10] = Entry(scope);
-        layout[11] = Entry(assembliesAt);
-        layout[12] = Entry(assemblies);
-        layout[13] = Entry(assemblyStride);
+        layout[1] = Emit(op.IfEqual(pointers, zero, types, zero));
+        layout[2] = Emit(typeStride);
+        layout[3] = Emit(methodWidth);
+        layout[4] = Emit(streams[Strings]);
+        layout[5] = Emit(streams[Strings + 1]);
+        layout[6] = Emit(strings);
+        layout[7] = Emit(rid);
+        layout[8] = Emit(refsAt);
+        layout[9] = Emit(refs);
+        layout[10] = Emit(scope);
+        layout[11] = Emit(assembliesAt);
+        layout[12] = Emit(assemblies);
+        layout[13] = Emit(assemblyStride);
+        layout[14] = Emit(membersAt);
+        layout[15] = Emit(memberRefs);
+        layout[16] = Emit(parent);
+        layout[17] = Emit(attributesAt);
+        layout[18] = Emit(counts[12]);
+        layout[19] = Emit(ownerWidth);
+        layout[20] = Emit(ctorWidth);
     }
 }

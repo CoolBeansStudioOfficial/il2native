@@ -24,7 +24,7 @@ internal static class MethodQueue
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, int budget, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
-            ReadOnlySpan<T> headers, ReadOnlySpan<T> raw)
+            ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, bool includeExports, TOps exports)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T zero = op.Literal(0), one = op.Literal(1);
@@ -35,16 +35,34 @@ internal static class MethodQueue
         State<T> state = default;
         for (int i = 0; i < 11; i++) state[i] = zero;
         state[Tail] = op.IfEqual(info[3], zero, zero, one);
+        T extra = includeExports ? exports.Load(one) : zero;
+        state[Error] = includeExports ? exports.Load(zero) : zero;
+        state[Tail] = op.Add(state[Tail], extra);
         op.Drain(Workers, state, Head, Tail,
-            new Reserve<T, TOps, TSource>(op, image, metadata, headers, raw, info[3], capacity, first, jobs),
+            new Reserve<T, TOps, TSource>(op, image, metadata, headers, raw, info[3], capacity, first, jobs, includeExports, exports, extra),
             new ImportBody<T, TOps, TSource>(op, image, metadata, info, jobs),
             new Merge<T, TOps>(op, capacity, first, jobs));
         op.Store(end, state[Tail], one);
         return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9]);
     }
 
+    private readonly struct Seed<T, TOps>(TOps op, TOps exports, T first, T jobs) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T one = op.Literal(1), id = op.Add(index, exports.Load(op.Literal(2)));
+            T row = op.Add(op.Literal(ExportRoots.Header), op.Multiply(index, op.Literal(ExportRoots.Stride)));
+            T slot = op.Subtract(first, op.Multiply(id, op.Literal(Fields)));
+            T token = exports.Load(row);
+            op.Store(slot, token, one);
+            op.Store(op.Add(slot, one), exports.Load(op.Add(row, one)), one);
+            op.Store(Key(op, jobs, token), id, one);
+        }
+    }
+
     private readonly ref struct Reserve<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, T root, T capacity, T first, T jobs)
+        ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, T root, T capacity, T first, T jobs, bool includeExports, TOps exports, T extra)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -54,19 +72,24 @@ internal static class MethodQueue
         public void Apply(T index, scoped Span<T> state)
         {
             T zero = C(0), one = C(1), head = op.Add(state[Head], index);
+            // Seed the entire prefix before any worker may discover calls,
+            // including roots beyond the first cooperative workgroup.
+            if (includeExports)
+                op.Fold(op.IfEqual(head, zero, extra, zero), state, new Seed<T, TOps>(op, exports, first, jobs));
             T slot = op.Subtract(first, op.Multiply(head, C(Fields)));
-            T token = op.IfEqual(head, zero, root, op.Load(slot));
-            T args = op.IfEqual(head, zero, zero, op.Load(op.Add(slot, one)));
+            T main = op.IfEqual(root, zero, zero, op.IfEqual(head, zero, one, zero));
+            T token = op.IfEqual(main, one, root, op.Load(slot));
+            T args = op.IfEqual(main, one, zero, op.Load(op.Add(slot, one)));
             op.Store(slot, token, one);
             op.Store(Key(op, jobs, token), head, one);
             op.Store(op.Add(slot, one), args, one);
             Row<T> selected = default, body = default;
-            DependencyMethod.Define(op, image, methods, op.IfEqual(head, zero, zero, token), selected);
+            DependencyMethod.Define(op, image, methods, op.IfEqual(main, one, zero, token), selected);
             EntryBody.Define(op, image, header, selected, body);
             T job = op.Add(jobs, op.Multiply(index, C(Job)));
             for (int i = 0; i < 8; i++)
             {
-                body[i] = op.IfEqual(head, zero, entry[i], body[i]);
+                body[i] = op.IfEqual(main, one, entry[i], body[i]);
                 op.Store(op.Add(job, C((uint)i)), body[i], one);
             }
             T start = state[Used], remaining = op.Subtract(capacity, start);

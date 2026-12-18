@@ -270,7 +270,16 @@ try {
             if (status) continue;
             const {instance} = await WebAssembly.instantiate(bytes, {env:{memory:new WebAssembly.Memory({initial:1})}});
             instance.exports.start();
-            if (instance.exports.main() !== test.expected) throw Error('Wrong WASM result for lane ' + lane);
+            if (lane === 1 && (instance.exports.twice(-21) !== -42 || instance.exports.nothing() !== undefined ||
+                instance.exports['δοκιμή'](20) !== 41)) throw Error('Incorrect multi-batch export');
+            if (lane === 0 || test.library) {
+                if (('main' in instance.exports) === test.library) throw Error('Incorrect CLI entry presence');
+                for (const [x,n,y] of wasm.bits)
+                    if (instance.exports['bits_λ'](x,n) !== y) throw Error('Wrong i32 export result');
+                for (const [x,n,y] of wasm.wide)
+                    if (instance.exports.wide_64(+n,BigInt(x)) !== BigInt(y)) throw Error('Wrong i64 export result');
+            }
+            if (!test.library && instance.exports.main() !== test.expected) throw Error('Wrong WASM result for lane ' + lane);
             if ((instance.exports.fault?.value ?? 0) !== test.fault) throw Error('Wrong fault for lane ' + lane);
             executed++;
         }
@@ -289,7 +298,7 @@ const { promise, resolve, reject } = Promise.withResolvers();
 const server = createServer((req, res) => {
     if (!req.url.startsWith(prefix)) return res.writeHead(404).end();
     const key = req.url.slice(prefix.length);
-    if (key === '') return res.writeHead(200, {'Content-Type':'text/html'}).end(page);
+    if (key === '') return res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end(page);
     if (key === 'webgpu.mjs') return res.writeHead(200, {'Content-Type':'text/javascript'}).end(source);
     if (peSources.has(key)) return res.writeHead(200, {'Content-Type':key.endsWith('.mjs') ? 'text/javascript' : 'application/json'}).end(peSources.get(key));
     if (key === 'vectors') return res.writeHead(200, {'Content-Type':'application/json'}).end(vectors);

@@ -131,7 +131,7 @@ internal static class IntegerSignatures
     }
 
     // ECMA-335 compressed unsigned integer. The caller distinguishes zero from an invalid prefix.
-    private static T Compressed<T, TOps>(TOps op, T a, T b, T c, T d, T available)
+    internal static T Compressed<T, TOps>(TOps op, T a, T b, T c, T d, T available)
         where TOps : IWordOps<T>
     {
         T zero = op.Literal(0), minTwo = op.Literal(0x80), minFour = op.Literal(0x4000);

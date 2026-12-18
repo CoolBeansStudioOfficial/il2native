@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Il2Native.Compiler.Resident;
 
-/// <summary>Compile integers and nonescaping int[] arrays in a single assembly from Main.</summary>
+/// <summary>Compile a single assembly from Main and named UnmanagedCallersOnly roots.</summary>
 public static class ResidentCompiler
 {
     /// <summary>Prepare the immutable upload for compileResident in resident-wasm.mjs.</summary>
@@ -27,7 +27,7 @@ public static class ResidentCompiler
 
     /// <summary>Execute the complete resident definition on the scalar executor.</summary>
     /// <remarks>For modules with array operations, inspect the exported fault
-    /// global after main. Zero means success. Values 1..4 denote overflow,
+    /// global after each entry or named export. Zero means success. Values 1..4 denote overflow,
     /// region exhaustion, null reference and out of bounds. faultMethod is the
     /// zero-based directory index and faultOffset is its IL byte offset.</remarks>
     public static byte[] CompileWasm(byte[] assembly, WasmTarget? target = null)

@@ -9,7 +9,7 @@ internal readonly ref struct ArrayElement<T, TOps, TSource>(TOps op, TSource sou
     private readonly ReadOnlySpan<T> info = layout, methods = metadata;
     private T C(uint n) => op.Literal(n);
 
-    private T Index(T at, T width)
+    internal T Index(T at, T width)
     {
         var read = new ImageReader<T, TOps, TSource>(op, image);
         return op.IfEqual(width, C(2), read.U16(at), read.U32(at));
@@ -24,9 +24,11 @@ internal readonly ref struct ArrayElement<T, TOps, TSource>(TOps op, TSource sou
         return valid;
     }
 
-    private T Name(T at, ReadOnlySpan<byte> text) => Match(info[12], info[13], Index(at, info[7]), text);
+    internal T Name(T at, ReadOnlySpan<byte> text) => Match(info[12], info[13], Index(at, info[7]), text);
 
-    internal T Int32(T token)
+    internal T Int32(T token) => RuntimeType(token, "Int32\0"u8, "System\0"u8, "System.Runtime\0"u8);
+
+    internal T RuntimeType(T token, ReadOnlySpan<byte> type, ReadOnlySpan<byte> ns, ReadOnlySpan<byte> assemblyName)
     {
         T zero = C(0), one = C(1), rid = op.Subtract(token, C(0x01000001));
         T strings = info[7], width = info[18];
@@ -36,10 +38,10 @@ internal readonly ref struct ArrayElement<T, TOps, TSource>(TOps op, TSource sou
         valid = op.IfEqual(op.And(scope, C(3)), C(2), valid, zero);
         T assembly = op.Subtract(op.ShiftRight(scope, 2), one);
         valid = op.IfLess(assembly, info[20], valid, zero);
-        valid = op.And(valid, Name(name, "Int32\0"u8));
-        valid = op.And(valid, Name(op.Add(name, strings), "System\0"u8));
+        valid = op.And(valid, Name(name, type));
+        valid = op.And(valid, Name(op.Add(name, strings), ns));
         T key = op.Add(op.Add(info[19], op.Multiply(assembly, info[21])), C(12));
-        valid = op.And(valid, Name(op.Add(key, info[6]), "System.Runtime\0"u8));
+        valid = op.And(valid, Name(op.Add(key, info[6]), assemblyName));
         ReadOnlySpan<byte> runtimeKey = [8, 0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a];
         return op.And(valid, Match(methods[4], methods[5], Index(key, info[6]), runtimeKey));
     }

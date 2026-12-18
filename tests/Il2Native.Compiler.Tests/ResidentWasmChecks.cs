@@ -7,7 +7,7 @@ using Il2Native.Compiler.Resident;
 
 internal static class ResidentWasmChecks
 {
-    private sealed record Case(int Expected, uint Status, byte[] Bytes, int Fault);
+    private sealed record Case(int Expected, uint Status, byte[] Bytes, int Fault, bool Library);
 
     private static byte[] Entry(Func<int> program)
     {
@@ -46,6 +46,28 @@ internal static class ResidentWasmChecks
         results.Add((0, 0));
         images.Add(Entry(ArrayPrograms.OtherType));
         results.Add((0, IntegerGraph.Unsupported));
+        int library = images.Count;
+        images.Add(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll")));
+        results.Add((0, 0));
+        foreach (var source in new[] { images[0], images[library] })
+        {
+            var duplicate = source.ToArray();
+            int offset = duplicate.AsSpan().IndexOf("wide_64"u8);
+            "bits_λ"u8.CopyTo(duplicate.AsSpan(offset));
+            images.Add(duplicate);
+            results.Add((0, ExportRoots.Invalid));
+            foreach (byte[] malformed in new byte[][] { [0xff], [0xc0, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80] })
+            {
+                var invalid = source.ToArray();
+                malformed.CopyTo(invalid, offset);
+                images.Add(invalid);
+                results.Add((0, ExportRoots.Invalid));
+            }
+            var truncated = source.ToArray();
+            truncated[offset - 1] = 63;
+            images.Add(truncated);
+            results.Add((0, ExportRoots.Invalid));
+        }
         foreach (var sample in IntegerGraphChecks.Valid())
         {
             images.Add(EntryImages.Build(0, false, maxStack: 8, instructions: sample.Il,
@@ -66,17 +88,24 @@ internal static class ResidentWasmChecks
             if (output.Publication[2 * lane] != test.Status ||
                 (output.Publication[2 * lane + 1] == 0) != (test.Status != 0))
                 throw new Exception($"Unexpected module publication for lane {lane}: {output.Publication[2 * lane]}");
-            return new Case(test.Value, test.Status, test.Status == 0 ? output.Artifact(lane) : [], faults.GetValueOrDefault(lane));
+            return new Case(test.Value, test.Status, test.Status == 0 ? output.Artifact(lane) : [], faults.GetValueOrDefault(lane), lane == library);
         }).ToArray();
         if (output.Diagnostics[0] != cases.Count(c => c.Status != 0))
             throw new Exception("Compilation failures missing from diagnostics");
         return (batch, cases);
     }
 
+    private static readonly int[][] Bits = (from x in new[] { int.MinValue, -65537, -32768, -129, -1, 0, 1, 127, 255, 65535, int.MaxValue }
+        from count in new[] { -65, -1, 0, 1, 7, 15, 31, 32, 33, 63, 64, 65 }
+        select new[] { x, count, Fixture.Bits(x, count) }).ToArray();
+    private static readonly string[][] Wide = (from x in new[] { long.MinValue, -4294967297L, -1, 0, 1, 4294967297L, long.MaxValue }
+        from count in new[] { 0, 1, 3 }
+        select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() }).ToArray();
+
     internal static object Vectors()
     {
         var (batch, cases) = Compile();
-        return new { upload = ResidentCompiler.Upload(batch), cases };
+        return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide };
     }
 
     private static void VerifyLifetimePlan()
@@ -156,7 +185,7 @@ internal static class ResidentWasmChecks
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -174,7 +203,21 @@ internal static class ResidentWasmChecks
                 }
             }
             for (const test of cases)
-                if (!test.Status) run(test.Bytes, test.Expected, new WebAssembly.Memory({initial:1}), test.Fault, test.Fault ? 150 : 2);
+                if (!test.Status && !test.Library) run(test.Bytes, test.Expected, new WebAssembly.Memory({initial:1}), test.Fault, test.Fault ? 150 : 2);
+            const batch = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(cases[1].Bytes,'base64')),
+                {env:{memory:new WebAssembly.Memory({initial:1})}}).exports;
+            batch.start();
+            assert.equal(batch.twice(-21), -42);
+            assert.equal(batch.nothing(), undefined);
+            assert.equal(batch['δοκιμή'](20), 41);
+            for (const test of [cases[0], cases.find(t => t.Library)]) {
+                const mod = new WebAssembly.Module(Buffer.from(test.Bytes, 'base64'));
+                const e = new WebAssembly.Instance(mod,{env:{memory:new WebAssembly.Memory({initial:1})}}).exports;
+                assert.equal('main' in e, !test.Library);
+                e.start();
+                for (const [x,n,y] of Bits) assert.equal(e['bits_λ'](x,n),y);
+                for (const [x,n,y] of Wide) assert.equal(e.wide_64(+n,BigInt(x)),BigInt(y));
+            }
             for (const t of limits) {
                 run(t.Fit, t.Expected, new WebAssembly.Memory({initial:1}), 0, 3, t.Bytes);
                 run(t.Short, 0, new WebAssembly.Memory({initial:1}), 2, 3, t.Bytes - 1);
@@ -187,7 +230,7 @@ internal static class ResidentWasmChecks
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {
@@ -195,6 +238,7 @@ internal static class ResidentWasmChecks
             throw new TimeoutException("Resident WASM did not terminate");
         }
         if (node.ExitCode != 0) throw new Exception("Resident WASM execution failed");
+        Console.WriteLine($"PASS: {Bits.Length + Wide.Length} resident export comparisons each on executable and library.");
         Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
     }
 }

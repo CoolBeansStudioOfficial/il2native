@@ -28,7 +28,7 @@ internal sealed class PeBatch
 
     private static readonly RowSlot Headers = new(0, 8, "headers");
     private static readonly RowSlot Methods = new(1, 8, "methods");
-    private static readonly RowSlot Signatures = new(2, 22, "signatures");
+    private static readonly RowSlot Signatures = new(2, 37, "signatures");
     private static readonly RowSlot Raw = new(3, 8, "raw");
     private static readonly RowSlot Bodies = new(4, 8, "bodies");
     private static readonly RowSlot Ssa = new(5, 8, "ssa");
@@ -39,7 +39,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph, methodDependencies, registers, modules, live;
+    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports;
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
     private readonly WasmTarget? target;
@@ -47,15 +47,16 @@ internal sealed class PeBatch
 
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
-        ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication, live])];
+        ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication, live, exports])];
 
     private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes)
     {
         if (capacity < 1) throw new ArgumentOutOfRangeException(nameof(capacity));
         graphCapacity = capacity;
         graph = new(12, MethodQueue.Width(capacity, maxImage), "graph");
-        // Each additional reachable MethodDef requires a distinct five-byte call site.
-        methodDependencies = new(13, checked((1 + capacity / 5) * DependencyMap.Width), "methodDependencies");
+        // Export roots need no call site. Every MethodDef requires at least 14 bytes.
+        int directory = target is null ? 1 + capacity / 5 : Math.Min(capacity, 1 + maxImage / 14);
+        methodDependencies = new(13, checked(directory * DependencyMap.Width), "methodDependencies");
         this.target = target;
         if (target is not null)
         {
@@ -63,6 +64,7 @@ internal sealed class PeBatch
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");
+            exports = new(19, checked(ExportRoots.Header + (directory - 1) * ExportRoots.Stride), "exports");
             live = new(18, capacity, "live");
             modules = new(16, budget / 4, "modules");
         }
@@ -107,13 +109,23 @@ internal sealed class PeBatch
         PeHeaders.Define(frame.Words, frame.Image, frame.Write(Headers));
         frame.EndMap();
         Span<T> info = frame.Write(Signatures);
-        MetadataRows.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Write(Methods),
-            info[..8], info[8..]);
+        // Carry headers with metadata to keep cooperative import at eight bindings.
+        var headers = frame.Read(Headers);
+        headers.CopyTo(info[29..]);
+        MetadataRows.Define(frame.Words, frame.Image, headers, frame.Write(Methods),
+            info[..8], info[8..29]);
         frame.EndMap();
+        if (target is not null)
+        {
+            ExportRoots.Define(frame.Workspace(exports), frame.Image, frame.Read(Methods), frame.Read(Signatures));
+            frame.EndMap();
+        }
         EntryBody.Define(frame.Words, frame.Image, frame.Read(Headers), frame.Read(Methods), frame.Write(Raw));
         frame.EndMap();
-        EntrySsa.Define(frame.Workspace(graph), graphCapacity, frame.Image, frame.Read(Methods), frame.Read(Signatures),
-            frame.Read(Headers), frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa));
+        var data = frame.Read(Signatures);
+        EntrySsa.Define(frame.Workspace(graph), graphCapacity, frame.Image, frame.Read(Methods), data[..29],
+            data[29..], frame.Read(Raw), frame.Write(Bodies), frame.Write(Ssa), target is not null,
+            target is null ? default! : frame.Source(exports));
         frame.EndMap();
         int parts = methodDependencies.Width / DependencyMap.Width;
         for (int i = 0; i < frame.Iterations(parts); i++)
@@ -147,7 +159,7 @@ internal sealed class PeBatch
             RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width,
                 frame.Read(Closure), frame.Write(Lowered));
             frame.EndMap();
-            ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), registers.Width,
+            ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), frame.Source(exports), frame.Image, registers.Width,
                 frame.Read(Lowered), target, frame.Write(Publication));
             frame.EndMap();
         }

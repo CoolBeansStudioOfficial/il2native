@@ -3,6 +3,8 @@ namespace Il2Native.Compiler.Resident;
 /// <summary>Checks a local i32 entry summary before publishing the reached root.</summary>
 internal static class EntryClosure
 {
+    internal const uint Library = 4;
+
     internal static void Verify(ReadOnlySpan<uint> signature, ReadOnlySpan<uint> body,
         ReadOnlySpan<uint> ssa, ReadOnlySpan<uint> dependencies,
         ReadOnlySpan<uint> moduleBody, ReadOnlySpan<uint> ownerBody, Span<uint> output) =>
@@ -33,6 +35,9 @@ internal static class EntryClosure
         status = Token(dependencies[3], 0x02000000, status);
         status = Prior(dependencies[0], status);
 
+        // Library methods were independently signature-checked during root
+        // discovery and imported as ordinary callees. No CLI entry contract.
+        T exports = Require(signature[3], zero, status);
         status = Token(signature[3], 0x06000000, status);
         status = Require(Present(signature[0]), one, status);
         status = Require(op.And(signature[1], op.Literal(0x2450)), op.Literal(0x10), status);
@@ -67,6 +72,7 @@ internal static class EntryClosure
         for (int i = 1; i < ssa.Length; i++) payload = op.Or(payload, ssa[i]);
         T candidate = op.Or(ssa[1], body[6]);
         status = op.IfEqual(candidate, zero, Require(payload, zero, zero), status);
+        status = op.IfEqual(ssa[1], op.Literal(Library), exports, status);
         status = Prior(ssa[0], status);
         T accepted = op.IfEqual(status, zero, Present(candidate), zero);
         output[0] = status;

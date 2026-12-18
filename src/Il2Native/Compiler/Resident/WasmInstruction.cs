@@ -6,7 +6,7 @@ namespace Il2Native.Compiler.Resident;
 // Execute straight-line successors by falling through. Nonlinear edges update
 // the program counter and branch back to the enclosing dispatch loop.
 internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc,
-    T method, T count, T managed, T owns, T mode) : IRowStep<T>
+    T method, T helpers, T managed, T owns, T mode) : IRowStep<T>
     where TOps : IQueueWords<T>
 {
     private T C(uint n) => op.Literal(n);
@@ -97,7 +97,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         pending[0] = w.Position;
         pending[1] = roots;
         op.Fold(op.PopCount(roots), pending,
-            new Protect(op, allocate, left, op.Add(count, C(3)), op.Add(ip, C(1))));
+            new Protect(op, allocate, left, op.Add(helpers, one), op.Add(ip, C(1))));
         w.Position = pending[0];
         w.When(search, 0x0b);
         w.Index(call, 0x10, literal);
@@ -108,7 +108,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(array, 0x20, left);
         w.Index(element, 0x20, op.Add(left, one));
         w.Index(Eq(kind, StoreElement), 0x20, right);
-        T helper = op.Add(op.Add(count, C(2)), op.Subtract(kind, C(NewArray)));
+        T helper = op.Add(helpers, op.Subtract(kind, C(NewArray)));
         w.Index(array, 0x10, helper);
 
         // The originating operation records its location. Callers preserve
@@ -144,7 +144,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         // above the restored mark for callers with conservative frames.
         // A null or an alias below the mark needs no cursor adjustment.
         T carry = op.And(op.And(ret, owns), Eq(storage, IntegerSignatures.IntArray));
-        var returned = new Protect(op, zero, zero, op.Add(count, C(3)), op.Add(ip, one));
+        var returned = new Protect(op, zero, zero, op.Add(helpers, one), op.Add(ip, one));
         returned.Emit(ref w, left, carry);
         w.When(ret, 0x0f);
         T restart = op.Or(Eq(kind, Jump), op.Or(conditional, table));
