@@ -30,7 +30,12 @@ internal static class IntegerGraph
         AddOvf = 56, AddOvfUn = 57, SubtractOvf = 58, SubtractOvfUn = 59,
         MultiplyOvf = 60, MultiplyOvfUn = 61, ConvertOvf = 62, ConvertOvfUn = 63,
         ConstantR4 = 64, ConstantR8 = 65, ConvertR4 = 66, ConvertR8 = 67, ConvertRUn = 68;
-    internal const uint FloatStack = 6; // transient CLI F, not a storage type
+    // Both represent CLI F. Retain the precision that CLR arithmetic uses
+    // instead of treating every intermediate as a double.
+    internal const uint FloatStack = 6, SingleStack = 7;
+
+    internal static T IsFloatStack<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+        op.IfLess(op.Subtract(kind, op.Literal(FloatStack)), op.Literal(2), op.Literal(1), op.Literal(0));
 
     internal static T FloatOps<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
         op.IfLess(op.Subtract(kind, op.Literal(ConstantR4)), op.Literal(5), op.Literal(1), op.Literal(0));
@@ -499,19 +504,26 @@ internal static class IntegerGraph
             T right = Node(op, top, ResultType);
             T below = Node(op, top, Parent);
             T left = Node(op, below, ResultType);
+            T floatInput = IsFloatStack(op, right), floatLeft = IsFloatStack(op, left);
+            T bothFloat = op.And(floatInput, floatLeft);
+            T floatMath = op.IfLess(op.Subtract(kind, C(Add)), C(3), one, zero);
+            T singleMath = op.And(Eq(left, SingleStack), Eq(right, SingleStack));
             // ECMA-335 III.2/4/5: i32 and native int may mix for arithmetic,
             // bitwise operations and comparisons. Arithmetic keeps native width.
             T mixedNative = op.Or(op.And(Eq(left, 1), Eq(right, 4)), op.And(Eq(left, 4), Eq(right, 1)));
             T produced = op.Or(Eq(kind, Constant), comparison);
             produced = op.IfEqual(kind, C(Constant64), C(2), produced);
             T numericResult = op.IfEqual(op.And(mixedNative, Eq(shift, 0)), one, C(4), left);
+            numericResult = op.IfEqual(bothFloat, one, op.IfEqual(singleMath, one, C(SingleStack), C(FloatStack)), numericResult);
             produced = op.IfEqual(arithmetic, one, numericResult, produced);
             produced = op.IfEqual(op.Or(unary, Eq(kind, Dup)), one, right, produced);
             T typed = op.Or(op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal)),
                 op.Or(convert, Eq(kind, Call)));
             produced = op.IfEqual(typed, one, storage, produced);
             T floatConstant = op.Or(Eq(kind, ConstantR4), Eq(kind, ConstantR8));
-            produced = op.IfEqual(op.Or(floatConversion, floatConstant), one, C(FloatStack), produced);
+            T roundedSingle = op.Or(Eq(kind, ConstantR4), Eq(kind, ConvertR4));
+            produced = op.IfEqual(op.Or(floatConversion, floatConstant), one,
+                op.IfEqual(roundedSingle, one, C(SingleStack), C(FloatStack)), produced);
             // Stack kinds 3 and 4 are a managed int[] reference and a native integer.
             produced = op.IfEqual(op.Or(allocate, Eq(kind, Null)), one, C(3), produced);
             produced = op.IfEqual(length, one, C(4), op.IfEqual(get, one, one, produced));
@@ -524,7 +536,8 @@ internal static class IntegerGraph
             bad = op.IfEqual(kind, C(Return), op.IfEqual(depth, retCount, bad, one), bad);
             bad = op.IfEqual(kind, C(EndFinally), op.IfEqual(depth, zero, bad, one), bad);
             T same = op.IfEqual(left, right, one, zero);
-            T compatible = op.IfEqual(shift, one, op.Or(Eq(right, 1), Eq(right, 4)), op.Or(same, mixedNative));
+            T compatible = op.IfEqual(shift, one, op.Or(Eq(right, 1), Eq(right, 4)),
+                op.Or(bothFloat, op.Or(same, mixedNative)));
             bad = op.IfEqual(compatible, one, bad, op.Or(binary, bad));
             bad = op.IfEqual(right, one, bad, op.Or(Eq(kind, Switch), bad));
             T third = Node(op, Node(op, below, Parent), ResultType);
@@ -539,9 +552,8 @@ internal static class IntegerGraph
             // integers remain a distinct numeric stack kind until lowering.
             T equality = op.Or(Eq(kind, Equal), op.Or(Eq(kind, BranchEqual), Eq(kind, BranchNe)));
             T numeric = op.Or(arithmetic, op.And(op.Or(comparison, compareBranch), Eq(equality, 0)));
-            T floatInput = Eq(right, FloatStack);
-            T floatCompare = op.And(Eq(left, FloatStack), op.Or(comparison, compareBranch));
-            T numericLeft = op.Or(op.IfLess(left, C(3), one, zero), op.Or(Eq(left, 4), floatCompare));
+            T floatNumeric = op.And(bothFloat, op.Or(floatMath, op.Or(comparison, compareBranch)));
+            T numericLeft = op.Or(op.IfLess(left, C(3), one, zero), op.Or(Eq(left, 4), floatNumeric));
             bad = op.IfEqual(numericLeft, one, bad, op.Or(bad, numeric));
             bad = op.IfEqual(right, C(3), op.Or(bad, unary), bad);
             T allowedFloatUnary = op.Or(CheckedConversion(op, kind),
@@ -549,7 +561,9 @@ internal static class IntegerGraph
             bad = op.Or(bad, op.And(floatInput, op.And(unary, Eq(allowedFloatUnary, 0))));
             bad = op.Or(bad, op.And(floatInput, condition));
             T store = op.Or(Eq(kind, StoreLocal), Eq(kind, StoreArgument));
-            bad = op.IfEqual(right, storage, bad, op.Or(bad, op.Or(store, Eq(kind, Return))));
+            T floatStore = op.And(Eq(kind, StoreLocal), op.And(floatInput, IsFloatStack(op, storage)));
+            T sameStorage = op.Or(floatStore, op.IfEqual(right, storage, one, zero));
+            bad = op.IfEqual(sameStorage, one, bad, op.Or(bad, op.Or(store, Eq(kind, Return))));
             State<T> consumed = default;
             T prefix = op.IfEqual(pops, zero, top, op.IfEqual(binary, one, Node(op, below, Parent), below));
             prefix = op.IfEqual(get, one, Node(op, below, Parent), prefix);
@@ -620,8 +634,14 @@ internal static class IntegerGraph
     {
         public void Apply(T index, scoped Span<T> state)
         {
-            state[2] = op.IfEqual(Node(op, state[0], ResultType), Node(op, state[1], ResultType),
-                state[2], op.Literal(1));
+            T left = Node(op, state[0], ResultType), right = Node(op, state[1], ResultType);
+            T zero = op.Literal(0), invalid = op.Literal(Invalid);
+            // A precision-changing F merge needs a data-flow join, not
+            // whichever predecessor was visited first. Defer that case.
+            T floatJoin = op.And(IsFloatStack(op, left), IsFloatStack(op, right));
+            state[2] = op.IfEqual(left, right, state[2],
+                op.IfEqual(floatJoin, zero, invalid,
+                    op.IfEqual(state[2], zero, op.Literal(Unsupported), state[2])));
             state[0] = Node(op, state[0], Parent);
             state[1] = Node(op, state[1], Parent);
         }
@@ -644,7 +664,8 @@ internal static class IntegerGraph
             T input = Cell(dest, In);
             T previous = op.Load(input);
             T fresh = op.IfEqual(previous, zero, follow, zero);
-            T mismatch = op.IfEqual(previous, zero, zero, op.IfEqual(previous, tag, zero, follow));
+            T mismatch = op.IfEqual(previous, zero, zero,
+                op.IfEqual(previous, tag, zero, op.Multiply(follow, op.Literal(Invalid))));
             State<T> check = default;
             check[0] = op.Load(Cell(dest, Top));
             check[1] = output;
@@ -654,7 +675,7 @@ internal static class IntegerGraph
             T compare = op.IfEqual(check[0], output, zero, joined);
             op.Fold(op.IfEqual(compare, one, op.Subtract(tag, one), zero), check, new Match<T, TOps>(op));
             op.Store(Cell(dest, Top), output, fresh);
-            state[Error] = op.IfEqual(check[2], one, op.Literal(Invalid), state[Error]);
+            state[Error] = op.IfEqual(check[2], zero, state[Error], check[2]);
             op.Store(input, tag, fresh);
             op.Store(Cell(state[Cursor], Queue), dest, fresh);
             state[Cursor] = op.Add(state[Cursor], fresh);

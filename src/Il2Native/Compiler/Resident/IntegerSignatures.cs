@@ -16,7 +16,9 @@ internal static class IntegerSignatures
 
     internal static T Stack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
         op.IfEqual(type, op.Literal(GenericParameter0), op.Literal(GenericStackType),
-            op.IfEqual(IsFloat(op, type), op.Literal(1), op.Literal(IntegerGraph.FloatStack), ConcreteStack(op, type)));
+            op.IfEqual(IsFloat(op, type), op.Literal(1),
+                op.IfEqual(type, op.Literal(R4), op.Literal(IntegerGraph.SingleStack), op.Literal(IntegerGraph.FloatStack)),
+                ConcreteStack(op, type)));
 
     internal static T IsFloat<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
         op.IfLess(op.Subtract(type, op.Literal(R4)), op.Literal(2), op.Literal(1), op.Literal(0));

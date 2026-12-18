@@ -31,7 +31,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T checkedConversion = CheckedConversion(op, kind);
         T shift = Range(kind, ShiftLeft, 3), convert = op.Or(Eq(kind, ConvertInteger), checkedConversion);
         T input = Field(RegisterPlan.Input);
-        T floatInput = Eq(input, FloatStack);
+        T floatInput = IsFloatStack(op, input);
+        T floatMath = op.And(floatInput, Range(kind, Add, 3));
+        T singleMath = op.And(floatMath, Eq(result, SingleStack));
         T floatCompare = op.And(floatInput, op.Or(branch, comparison));
         T floatNegate = op.And(floatInput, Eq(kind, Negate));
         T integerUnary = op.And(unary, Eq(floatNegate, 0));
@@ -101,17 +103,21 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(integerUnary, 0x42);
         w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), integerUnary);
         w.Index(load, 0x20, literal);
-        LoadInteger(ref w, op.And(hasLeft, Eq(floatStore, 0)), left, widenLeft);
+        T regularOperands = Eq(op.Or(floatStore, floatMath), 0);
+        LoadInteger(ref w, op.And(hasLeft, regularOperands), left, widenLeft);
         w.When(op.Or(floatNegate, floatCompare), 0xbf);
         T narrowBinary = op.Or(shortShift, op.And(division, narrowResult));
         w.When(narrowBinary, 0xa7);
-        LoadInteger(ref w, binary, right, widenRight);
+        LoadInteger(ref w, op.And(binary, regularOperands), right, widenRight);
         w.When(floatCompare, 0xbf);
         w.When(narrowBinary, 0xa7);
 
         T math = op.Add(C(0x7c), op.Subtract(kind, C(Add)));
         math = op.IfEqual(Range(kind, And, 3), one, op.Add(C(0x83), op.Subtract(kind, C(And))), math);
-        w.Byte(math, arithmetic);
+        w.Byte(math, op.And(arithmetic, Eq(floatMath, 0)));
+        state[0] = w.Position;
+        op.Fold(floatMath, state, new FloatArithmetic(op, kind, left, right, singleMath));
+        w.Position = state[0];
         w.Byte(sumOpcode, checkedSum);
         w.When(checkedProduct, 0x7e);
         w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), integerUnary);
@@ -260,6 +266,22 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
             w.Index(active, 0x20, slot);
             w.Index(active, 0x10, helper);
             w.Optional(active, 0x42, 1, 0x7c, 0x42, 2, 0x86, 0x7c);
+        }
+    }
+
+    private readonly struct FloatArithmetic(TOps op, T kind, T left, T right, T single) : IRowStep<T>
+    {
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T one = op.Literal(1);
+            var w = new WasmWriter<T, TOps>(op, state[0]);
+            w.Index(one, 0x20, left); w.B(0xbf); w.When(single, 0xb6);
+            w.Index(one, 0x20, right); w.B(0xbf); w.When(single, 0xb6);
+            T first = op.IfEqual(single, one, op.Literal(0x92), op.Literal(0xa0));
+            w.Byte(op.Add(first, op.Subtract(kind, op.Literal(Add))), one);
+            w.When(single, 0xbb);
+            w.B(0xbd);
+            state[0] = w.Position;
         }
     }
 

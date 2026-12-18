@@ -633,6 +633,46 @@ internal static class ResidentWasmChecks
                 Op(bytes, il, OpCodes.Ceq); Op(bytes, il, OpCodes.Ret);
             });
 
+        foreach (var (op, left, right, leftSingle, rightSingle, expected) in
+            new (OpCode, double, double, bool, bool, double)[]
+        {
+            (OpCodes.Add, 16777216, 1, true, true, 16777216),
+            (OpCodes.Add, 16777216, 1, true, false, 16777217),
+            (OpCodes.Add, 16777216, 1, false, true, 16777217),
+            (OpCodes.Add, 9007199254740992, 1, false, false, 9007199254740992),
+            (OpCodes.Sub, 16777216, -1, true, true, 16777216),
+            (OpCodes.Sub, 16777216, -1, false, true, 16777217),
+            (OpCodes.Sub, 1, 3, true, false, -2),
+            (OpCodes.Mul, 4097, 4097, true, true, 16785408),
+            (OpCodes.Mul, 4097, 4097, true, false, 16785409),
+            (OpCodes.Mul, float.Epsilon, 0.5, true, true, 0),
+            (OpCodes.Mul, float.Epsilon, 0.5, true, false, (double)float.Epsilon / 2),
+            (OpCodes.Mul, float.MaxValue, 2, true, true, double.PositiveInfinity),
+            (OpCodes.Mul, double.MaxValue, 2, false, false, double.PositiveInfinity),
+            (OpCodes.Mul, 0, double.PositiveInfinity, false, false, double.NaN),
+        })
+            yield return Build((bytes, il) =>
+            {
+                Literal(bytes, il, left, leftSingle);
+                Literal(bytes, il, right, rightSingle);
+                Op(bytes, il, op);
+                Literal(bytes, il, expected, false);
+                Op(bytes, il, double.IsNaN(expected) ? OpCodes.Clt_Un : OpCodes.Ceq);
+                Op(bytes, il, OpCodes.Ret);
+            });
+
+        // An intermediate must retain single precision through dup and
+        // negation, not only directly after ldc.r4 or conv.r4.
+        yield return Build((bytes, il) =>
+        {
+            Literal(bytes, il, -8388608, true);
+            Op(bytes, il, OpCodes.Dup); Op(bytes, il, OpCodes.Add); Op(bytes, il, OpCodes.Neg);
+            Literal(bytes, il, 1, true);
+            Op(bytes, il, OpCodes.Add);
+            Literal(bytes, il, 16777216, false);
+            Op(bytes, il, OpCodes.Ceq); Op(bytes, il, OpCodes.Ret);
+        });
+
         yield return Build((bytes, il) =>
         {
             Literal(bytes, il, -16777217, false);

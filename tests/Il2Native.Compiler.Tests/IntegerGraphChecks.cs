@@ -138,6 +138,9 @@ internal static class IntegerGraphChecks
         yield return ([0x2b, 1, 0x22, 0, 0, 0, 0, 0x26, 0x17, 0x2a], Invalid);
         yield return ([0x17, 0x6b, 0x2c, 0, 0x17, 0x2a], Invalid);
         yield return ([0x17, 0x18, 0x6b, 0xfe, 1, 0x2a], Invalid);
+        // One F32 and one F64 predecessor reach the same stack slot.
+        // The resident compiler must defer rather than use visit-order precision.
+        yield return ([0x17, 0x2d, 4, 0x17, 0x6b, 0x2b, 2, 0x17, 0x6c, 0x26, 0x17, 0x2a], Unsupported);
         yield return ([0x17, 0x5b, 0x2a], Invalid);
         yield return ([0x17, 0x17, 0x6a, 0x5e, 0x2a], Invalid);
         yield return ([0x17, 0x6a, 0x2a], Invalid); // wrong return width
