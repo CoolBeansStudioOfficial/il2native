@@ -79,6 +79,15 @@ internal static class ResidentWasmChecks
             var slotNames = rowProgram.Slots.ToDictionary(slot => slot.Id, slot => slot.Name);
             var emitter = rowProgram.Dispatches.Single(d => d.Buffers.Any(id => slotNames[id] == "modules"));
             var kernel = rowProgram.Kernels[emitter.Kernel];
+            int analysisAt = Array.FindIndex(rowProgram.Dispatches, step =>
+                step.Buffers.Skip(rowProgram.Kernels[step.Kernel].InputWidths.Length)
+                    .Any(id => slotNames[id] == "live"));
+            int originsAt = Array.FindIndex(rowProgram.Dispatches, step =>
+                step.Buffers.Skip(rowProgram.Kernels[step.Kernel].InputWidths.Length)
+                    .Any(id => slotNames[id] == "diagnosticOrigins"));
+            if (originsAt < 0 || analysisAt <= originsAt ||
+                rowProgram.Dispatches.Skip(analysisAt).Any(step => rowProgram.Kernels[step.Kernel].UsesArena))
+                throw new Exception("No phase from liveness onward may access the input assembly arena");
             if (kernel.UsesArena ||
                 !emitter.Buffers.Take(kernel.InputWidths.Length).Select(id => slotNames[id])
                     .SequenceEqual(["registers", "exports", "lowered"]) ||

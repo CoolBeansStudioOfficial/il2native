@@ -250,24 +250,8 @@ internal sealed class PeBatch
         {
             ResidentFreeze.Define(frame.Words, frame.Source(graph), graphCapacity, frame.Read(Closure), frame.Write(frozen));
             frame.EndMap();
-            ReferenceLiveness.Define(frame.Workspace(live),
-                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)));
-            frame.EndMap();
-            ResidentSolution.Define(frame.Workspace(solution),
-                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live));
-            frame.EndMap();
-            RegisterPlan.Define(frame.Workspace(registers),
-                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live),
-                new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
-            frame.EndMap();
-            ResidentWasm.Define(frame.Workspace(modules),
-                new LowModule<T, TOps>(frame.Source(registers), new(frame.Source(exports)), frame.Read(Lowered)),
-                new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
-                    target.StackBase, target.StackBytes, target.Memory64 == FeaturePolicy.Required,
-                    target.BulkMemory == FeaturePolicy.Required, target.Exceptions == FeaturePolicy.Required),
-                frame.Write(Publication));
-            frame.EndMap();
-            // Read only by the final diagnostic consumer, never by the host mid-build.
+            // Finish looking up diagnostic source facts before analysis.
+            // Only their checked byte ranges leave the device at publication.
             var words = frame.Words;
             var source = frame.Source(graph);
             T zero = words.Literal(0), token = source.Load(words.Literal((uint)MethodQueue.DiagnosticMethodIndex(graphCapacity)));
@@ -291,6 +275,23 @@ internal sealed class PeBatch
                 DiagnosticNames.Define(words, frame.Image, zero, origin[1],
                     frame.Read(Methods), frame.Read(Signatures)[..30], origin[2..]);
             }
+            frame.EndMap();
+            ReferenceLiveness.Define(frame.Workspace(live),
+                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)));
+            frame.EndMap();
+            ResidentSolution.Define(frame.Workspace(solution),
+                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live));
+            frame.EndMap();
+            RegisterPlan.Define(frame.Workspace(registers),
+                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live),
+                new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
+            frame.EndMap();
+            ResidentWasm.Define(frame.Workspace(modules),
+                new LowModule<T, TOps>(frame.Source(registers), new(frame.Source(exports)), frame.Read(Lowered)),
+                new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
+                    target.StackBase, target.StackBytes, target.Memory64 == FeaturePolicy.Required,
+                    target.BulkMemory == FeaturePolicy.Required, target.Exceptions == FeaturePolicy.Required),
+                frame.Write(Publication));
             frame.EndMap();
         }
         frame.Write(Marks)[0] = frame.Read(target is null ? Closure : Publication)[0];
