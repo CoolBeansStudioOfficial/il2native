@@ -378,35 +378,17 @@ public sealed partial class IlCompiler
             // (the types of other assemblies the library takes typeof of (ldtoken): its names are looked up on those, as the binder's predefined types (its
             // own types it calls, and Expression's factory names over Expression doubled f196's compile); not every type it
             // refers to, which for System.Linq.Expressions is most of the framework)
-            var refs = new HashSet<TypeDesc>();
-            var md = lm.MetadataReader;
-            foreach (var mh in md.MethodDefinitions)
-            {
-                if (lm.GetObject(mh, NotFoundBehavior.ReturnNull) is not EcmaMethod em || Internal.IL.EcmaMethodIL.Create(em) is not { } il) continue;
-                var rd = new Internal.IL.ILReader(il.GetILBytes());
-                while (rd.HasNext)
-                {
-                    var op = rd.ReadILOpcode();
-                    if (op != Internal.IL.ILOpcode.ldtoken) { rd.Skip(op); continue; }
-                    var h = MetadataTokens.EntityHandle(rd.ReadILToken());
-                    if (h.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification && lm.GetObject(h, NotFoundBehavior.ReturnNull) is TypeDesc tt) { var td = tt.GetTypeDefinition(); if ((td as MetadataType)?.Module != lm) refs.Add(td); }
-                }
-            }
-            scope.Libraries.Add((refs, names));
+            scope.Libraries.Add((_attempt.Sources.ReadModule(lm).ExternalTypeTokens, names));
         }
         _literalScopeKey = key;
         if (s_traceMembers) Console.Error.WriteLine($"literal member names: program {scope.Program.Count}, {string.Join(", ", scope.Libraries.Select(l => l.Names.Count + " over " + l.Refs.Count + " types"))} from {key}");
         return _literalScope = scope;
     }
 
-    static void Literals(EcmaModule m, HashSet<string> into)
+    void Literals(EcmaModule m, HashSet<string> into)
     {
-        var md = m.MetadataReader;
-        for (var h = MetadataTokens.UserStringHandle(1); !h.IsNil; h = md.GetNextHandle(h))
-        {
-            var str = md.GetUserString(h);
-            if (str.Length is > 0 and < 128) into.Add(str);
-        }
+        foreach (var text in _attempt.Sources.ReadModule(m).UserStrings)
+            if (text.Length is > 0 and < 128) into.Add(text);
     }
 
     /// <summary>The literal names a type's members are kept by: the program's, and those of each library that takes typeof of the type (not of a
@@ -414,7 +396,7 @@ public sealed partial class IlCompiler
     sealed class LiteralScope
     {
         public readonly HashSet<string> Program = new(StringComparer.Ordinal);
-        public readonly List<(HashSet<TypeDesc> Refs, HashSet<string> Names)> Libraries = [];
+        public readonly List<(IReadOnlySet<TypeDesc> Refs, HashSet<string> Names)> Libraries = [];
         public bool Has(MetadataType t, string name)
         {
             if (Program.Contains(name)) return true;

@@ -139,6 +139,40 @@ static class ImporterChecks
         var m = ctx.Load("shapes");
         var type = (MetadataType)m.GetType(""u8, "M"u8);
         CheckDefinitionSources(c, ctx, (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Generic"));
+        var lexical = Build.Program("moduleLexical", """
+            .assembly extern System.Private.CoreLib {}
+            .assembly moduleLexical {}
+            .module moduleLexical.dll
+            .class public Box extends [System.Private.CoreLib]System.Object {}
+            .class public Program extends [System.Private.CoreLib]System.Object
+            {
+                .method public static void Main() cil managed
+                {
+                    .entrypoint
+                    .maxstack 1
+                    ldtoken [System.Private.CoreLib]System.String
+                    pop
+                    ldtoken Box
+                    pop
+                    ldstr "reflection name inventory"
+                    pop
+                    ret
+                }
+            }
+            """);
+        ctx.AddAssemblies([lexical]);
+        var lexicalModule = ctx.Load("moduleLexical");
+        var sources = new DefinitionSources(ctx);
+        var metadata = sources.ReadModule(lexicalModule);
+        c.True("front publishes raw user strings independently of imported method bodies",
+            metadata.UserStrings.Contains("reflection name inventory") && sources.Count == 0);
+        c.True("front resolves external type tokens but not type definitions in the same module",
+            metadata.ExternalTypeTokens.Contains(ctx.GetWellKnownType(WellKnownType.String)) &&
+            !metadata.ExternalTypeTokens.Contains(lexicalModule.GetType(""u8, "Box"u8)));
+        c.True("readers share the same immutable module source facts within this attempt",
+            ReferenceEquals(metadata, sources.ReadModule(lexicalModule)));
+        sources.Clear();
+        c.True("the next lifetime does not share mutable module source state", !ReferenceEquals(metadata, sources.ReadModule(lexicalModule)));
         Body Import(string name)
         {
             var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);

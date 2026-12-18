@@ -12,6 +12,14 @@ namespace Il2Native.IL.Types;
 internal sealed class DefinitionSources(TypeSystemContext context)
 {
     readonly ConcurrentDictionary<EcmaMethod, Lazy<MethodSourceShape>> _sources = new();
+    readonly ConcurrentDictionary<EcmaModule, ModuleSourceFacts> _modules = new();
+
+    internal ModuleSourceFacts ReadModule(EcmaModule module)
+    {
+        if (!ReferenceEquals(module.Context, context))
+            throw new InvalidOperationException("A module came from another compilation's type context.");
+        return _modules.GetOrAdd(module, static m => new ModuleSourceFacts(m));
+    }
 
     internal MethodSourceShape Read(MethodIL method)
     {
@@ -33,5 +41,9 @@ internal sealed class DefinitionSources(TypeSystemContext context)
 
     internal int Count => _sources.Count;
 
-    internal void Clear() => _sources.Clear();
+    internal void Clear()
+    {
+        _sources.Clear();
+        _modules.Clear();
+    }
 }
