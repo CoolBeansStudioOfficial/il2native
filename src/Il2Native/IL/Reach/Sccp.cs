@@ -343,11 +343,12 @@ public sealed class Sccp
     /// <summary>The engine reads ('a', m, -1) for a load of a primitive's value field through this (null: not that load).</summary>
     Val? ReceiverField(Node n)
     {
-        if (RoundFacts.Current == null || Dataflow.DispatchFacts.Off || !Dataflow.DispatchFacts.Wired || _oracle is not ProgramFacts || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
+        if (RoundFacts.Current == null || _oracle is not ProgramFacts { Previous: { } facts } || n.A.Length == 0 || n.A[0] is not { Op: Opc.Arg, I: 0 }) return null;
         var m = _body.Method;
         if (!IsPrimitiveMethod(m)) return null;
         // (ldarg.0; ldfld m_value, or ldarg.0; ldind of the primitive itself)
         if (n.Op == Opc.LdFld ? n.X is not FieldDesc { IsStatic: false } f || f.OwningType != m.OwningType : n.Type != m.OwningType) return null;
+        if (!facts.CanReadPrimitiveReceiver(m)) return null;
         var v = _oracle.Arg(_body, -1);
         if (Trace) Console.Error.WriteLine($"values: {m} reads its receiver: {v}");
         return v;

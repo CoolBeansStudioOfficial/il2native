@@ -38,6 +38,23 @@ public sealed class RoundFacts
     /// subtype is Top. Only the engine's own view is optimistic: lowering's, from the fixed point, is not.</summary>
     public bool Optimistic;
 
+    /// <summary>This predecessor supplied receiver values for readonly primitive instance methods.</summary>
+    internal bool HasPrimitiveReceiverFacts { get; init; }
+
+    internal static RoundFacts FromScanResult(Result result, Func<FieldDesc, Val?>? preinit = null) => new()
+    {
+        PreinitValue = preinit,
+        HasPrimitiveReceiverFacts = result.Value(DispatchFacts.PrimitiveReceiverProvider).Equals(Val.Of(1)),
+    };
+
+    internal bool CanReadPrimitiveReceiver(MethodDesc method)
+    {
+        CurLog?.Add(('q', method, 0, PrimitiveReceiverAnswer));
+        return HasPrimitiveReceiverFacts;
+    }
+
+    string PrimitiveReceiverAnswer => HasPrimitiveReceiverFacts ? "1" : "0";
+
     /// <summary>The view of the node the engine is processing on this thread. The answers are the live
     /// view's (Optimistic: Top is the optimistic end). Nothing is written on read: no memo, no shared log (the import cache's log is
     /// per thread), so imports can run on several threads at once.</summary>
@@ -71,6 +88,7 @@ public sealed class RoundFacts
         'j' => View.Implements((((MethodDesc, MethodDesc))key).Item1, (((MethodDesc, MethodDesc))key).Item2) ? "1" : "0",
         'h' => HasReturnCore((MethodDesc)key) ? "1" : "0",
         'o' => Optimistic ? "1" : "0",
+        'q' => PrimitiveReceiverAnswer,
         _ => throw new InvalidOperationException("read " + kind),
     };
 

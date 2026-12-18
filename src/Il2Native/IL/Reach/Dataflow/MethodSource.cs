@@ -66,12 +66,12 @@ public sealed class MethodSource : IDependencySource
 
     public MethodSource(IDataflowHost host, IReadOnlyList<MethodDesc> roots)
     {
-        DispatchFacts.Wired = true;   // (values' receiver cells are contributed: DispatchFacts.Contribute, UnknownReceiver)
+
         _host = host;
         _roots = roots;
         var p = host.ProgramFacts;
         // (the engine's view of the facts: every read a cell of the engine, through the node being processed)
-        _view = new RoundFacts { Optimistic = true, PreinitValue = p.PreinitStatic };
+        _view = new RoundFacts { Optimistic = true, PreinitValue = p.PreinitStatic, HasPrimitiveReceiverFacts = !DispatchFacts.Off };
         p.Previous = _view;
         // (the idioms run in the engine: their fact-guarded rules are monotone and declare their helpers as replacements)
         p.NoIdioms = false;
@@ -94,6 +94,7 @@ public sealed class MethodSource : IDependencySource
                 case GvmUseNode { Slot: var def, Inst: var inst }: Slot(_host.TypeSystem.GetInstantiatedMethod(def, inst), facts, sink); break;
                 case InitNode { Type: var t }: Init(t, sink); break;
                 case RootNode:
+                    if (_view.HasPrimitiveReceiverFacts) sink.Contribute(DispatchFacts.PrimitiveReceiverProvider, Val.Of(1));
                     foreach (var m in _roots) { sink.Static(new MethodNode(m), "root"); Unknown(m, sink); }
                     sink.Static(new ConstructedNode(StringType), "the runtime's strings");
                     break;

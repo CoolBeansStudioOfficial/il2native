@@ -31,9 +31,8 @@ public static class DispatchFacts
     static readonly bool s_break = Environment.GetEnvironmentVariable("IL2NATIVE_DISPATCH_FACTS_BREAK") == "1";
     public static bool NoImplReceivers = Environment.GetEnvironmentVariable("IL2NATIVE_NO_IMPL_RECEIVERS") == "1";
 
-    /// <summary>Set by MethodSource when it contributes the dispatch facts (core-dispatch.patch): until then no source
-    /// contributes the receiver cells ('a', m, -1), so Sccp does not read them.</summary>
-    public static volatile bool Wired;
+    /// <summary>The scanner publishing this fact owns the primitive receiver cells ('a', m, -1).</summary>
+    internal static readonly Cell PrimitiveReceiverProvider = new('q', "primitive receiver facts");
 
     /// <summary>A method reached other than by a call an import recorded (MethodSource.Unknown, reflection's ways in): for a
     /// primitive's method, the value behind its receiver is unknown too.</summary>

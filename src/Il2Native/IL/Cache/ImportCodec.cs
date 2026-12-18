@@ -22,8 +22,8 @@ namespace Il2Native.IL.Cache;
 /// framework (<see cref="NamesProgram"/>), which decides its invalidation tier.</summary>
 internal sealed class ImportCodec
 {
-    /// <summary>The format's version (the first byte of every entry): a change of layout takes a new number.</summary>
-    public const byte Version = 6;
+    /// <summary>The entry format and cache-premise version (the first byte of every entry).</summary>
+    public const byte Version = 7; // Require the primitive receiver provider premise in new entries.
 
     readonly SymbolCodec _s;
     readonly Func<ModuleDesc, bool> _isFramework;

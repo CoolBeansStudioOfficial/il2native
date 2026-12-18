@@ -530,7 +530,7 @@ public sealed partial class IlCompiler
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)
-            c.Facts.Previous = new RoundFacts { PreinitValue = c.Facts.PreinitStatic };
+            c.Facts.Previous = RoundFacts.FromScanResult(r, c.Facts.PreinitStatic);
             // (the solve covers every live method and constructed type: lowering takes their imports from it)
             c._seedMethods = [];
             c._seedTypes = [];
