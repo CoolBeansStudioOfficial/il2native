@@ -424,7 +424,8 @@ internal static class ResidentWasmChecks
         }
         finally { context.Unload(); }
         var result = PeBatch.Pack([image], PeHeaderChecks.GraphBudget, new WasmTarget()).ExecuteScalar();
-        if (result.Graph[^1] != 4) throw new Exception("Closed instantiations did not receive exact shared ordinals");
+        if (result.Graph[^1] != 4 || result.Graph[MethodQueue.DecodedTemplateIndex(PeHeaderChecks.GraphBudget)] != 3)
+            throw new Exception("Four closed instances must come from exactly three decoded definitions");
         int end = result.Graph.Length - 1;
         int i4 = end - MethodDirectory.Fields * 2, i8 = end - MethodDirectory.Fields * 3;
         if (result.Graph[i4] != result.Graph[i8] ||
@@ -436,8 +437,12 @@ internal static class ResidentWasmChecks
             if (result.Graph[firstInstruction] != ResidentOps.Call || result.Graph[firstInstruction + SsaRows.High] != 4)
                 throw new Exception("A shared template lost its frozen call binding");
         }
-        var linked = PeBatch.LinkBatch([[image]], new WasmTarget()).ExecuteScalar();
-        if (linked.Publication[0] != 0 || !linked.Artifact(0).SequenceEqual(result.Artifact(0)))
+        var linkedBatch = PeBatch.LinkBatch([[image]], new WasmTarget());
+        var linked = linkedBatch.ExecuteScalar();
+        int linkedCapacity = PeBatch.Image(linkedBatch.Bytes.Span, 0).Length;
+        if (linked.Publication[0] != 0 ||
+            linked.Graph[MethodQueue.DecodedTemplateIndex(linkedCapacity)] != 3 ||
+            !linked.Artifact(0).SequenceEqual(result.Artifact(0)))
             throw new Exception("Linked import changed local closed-instance identity");
         return image;
     }
@@ -487,7 +492,7 @@ internal static class ResidentWasmChecks
         results.Add((GenericPrograms.SymbolicFlow(), 0));
         var forwarded = Entry(GenericPrograms.ForwardedFlow);
         var closure = PeBatch.Pack([forwarded], PeHeaderChecks.GraphBudget).ExecuteScalar();
-        if (closure.Graph[^1] != 6)
+        if (closure.Graph[^1] != 6 || closure.Graph[MethodQueue.DecodedTemplateIndex(PeHeaderChecks.GraphBudget)] != 4)
             throw new Exception("Forwarded recursive instances did not close by definition and substitution");
         images.Add(forwarded);
         results.Add((GenericPrograms.ForwardedFlow(), 0));
@@ -1213,18 +1218,24 @@ internal static class ResidentWasmChecks
             instructions: [0x28, (byte)(reversed ? 3 : 2), 0, 0, 6,
                 0x28, (byte)(reversed ? 2 : 3), 0, 0, 6, 0x58, 0x2a],
             callees: [new(0, [0x19, 0x2a]), new(0, [0x1b, 0x2a])]);
-        var fixture = PeBatch.Pack([Make(false), Make(true)], 64, new());
+        const int budget = 96;
+        var fixture = PeBatch.Pack([Make(false), Make(true), SubstitutedGenericCalls()], budget, new());
         var tested = fixture.ExecuteScalar();
-        uint[][] expected = [[0, 1, 2], [0, 2, 1]];
+        uint[][] expected = [[0, 1, 2], [0, 2, 1], [0, 1, 2]];
+        uint[] decoded = [3, 3, 2];
+        int templateIndex = MethodQueue.DecodedTemplateIndex(budget);
         for (int lane = 0; lane < fixture.Count; lane++)
         {
+            if (tested.Graph[lane * tested.GraphWidth + templateIndex] != decoded[lane])
+                throw new Exception("Unexpected actual template decoding count");
             var ids = new ScalarWords(tested.MethodIds, lane * tested.MethodIdWidth, tested.MethodIdWidth);
             for (int physical = 0; physical < expected[lane].Length; physical++)
                 if (ResidentMethodIds.Stable(ids, (uint)physical) != expected[lane][physical])
                     throw new Exception("The actual pipeline must assign canonical ids when calls arrive in reverse order");
         }
         return new { upload = ResidentCompiler.Upload(fixture), expected, stride = tested.MethodIdWidth,
-            ordinalStride = ResidentMethodIds.OrdinalStride, inverse = ResidentMethodIds.InverseField };
+            ordinalStride = ResidentMethodIds.OrdinalStride, inverse = ResidentMethodIds.InverseField,
+            decoded, templateIndex };
     }
 
     private static (ResidentFreeze.View<uint, ScalarWords> Program, ScalarWords Ids) Freeze(ScalarWords graph,

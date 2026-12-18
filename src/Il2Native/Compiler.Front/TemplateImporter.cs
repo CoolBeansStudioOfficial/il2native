@@ -122,6 +122,9 @@ internal static class TemplateImporter
             op.Store(op.Add(job, C(4)), graph.LastOffset, one);
             op.Store(op.Add(job, C(5)), graph.ConstantShape, one);
             op.Store(op.Add(job, C(6)), graph.Value, one);
+            // A reused template has no decoded instructions. Count the
+            // actual importer work, not the number of requested instances.
+            op.Store(op.Add(job, C(DecodedTemplate)), op.IfEqual(graph.Instructions, zero, zero, one), one);
         }
     }
 

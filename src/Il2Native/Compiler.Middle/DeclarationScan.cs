@@ -23,6 +23,7 @@ internal static class DeclarationScan
             T token = op.Load(slot);
             state[Error] = op.IfEqual(firstError, C(1), op.Load(job), state[Error]);
             state[ProtectedCalls] = op.Or(state[ProtectedCalls], op.Load(op.Add(job, C(8))));
+            state[TemplatesDecoded] = op.Add(state[TemplatesDecoded], op.Load(op.Add(job, C(DecodedTemplate))));
             for (int i = 1; i <= 6; i++)
                 state[i + 3] = op.IfEqual(state[Head], zero, op.Load(op.Add(job, C((uint)i))), state[i + 3]);
             state[Head] = op.Add(state[Head], C(1));

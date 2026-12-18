@@ -23,7 +23,9 @@ internal static class MethodQueue
 
     internal static int DiagnosticMethodIndex(int bytes) => checked(MethodDirectory.EffectFlagIndex(bytes) + 1);
 
-    [InlineArray(13)]
+    internal static int DecodedTemplateIndex(int capacity) => checked(MethodDirectory.EffectFlagIndex(capacity) + 2);
+
+    [InlineArray(StateWidth)]
     private struct State<T> { private T first; }
 
 
@@ -38,7 +40,7 @@ internal static class MethodQueue
         T first = op.Subtract(end, op.Literal(Fields));
         T jobs = op.Multiply(capacity, op.Literal(Stride));
         State<T> state = default;
-        for (int i = 0; i < 13; i++) state[i] = zero;
+        for (int i = 0; i < StateWidth; i++) state[i] = zero;
         state[Tail] = op.IfEqual(info[3], zero, zero, one);
         T extra = includeExports ? exports.Load(one) : zero;
         state[Error] = includeExports ? exports.Load(zero) : zero;
@@ -56,6 +58,9 @@ internal static class MethodQueue
         op.Fold(project, state, new SpecializeInstance<T, TOps>(op, first));
         op.Store(end, state[Tail], one);
         op.Store(jobs, state[ProtectedCalls], one);
+        // Only test audit runs read this counter at completion. Later
+        // compiler passes do not schedule work from it.
+        op.Store(op.Add(jobs, op.Literal(2)), state[TemplatesDecoded], one);
         return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9], state[DiagnosticMethod]);
     }
 }

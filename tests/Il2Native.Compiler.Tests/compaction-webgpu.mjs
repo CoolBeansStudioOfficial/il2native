@@ -320,12 +320,17 @@ try {
         const stableParams = storage(stableProgram.parameters.byteLength);
         const stableRows = stableProgram.sizes.map(storage);
         const stableIds = stablePlan.program.slots.find(slot => slot.name === 'semanticIds');
-        const stableResult = device.createBuffer({size:stableRows[stableIds.id].size, usage:U.MAP_READ | U.COPY_DST});
+        const graphAudit = stablePlan.program.slots.find(slot => slot.name === 'graph');
+        const stableSize = stableRows[stableIds.id].size;
+        const stableResult = device.createBuffer({size:stableSize + stablePlan.count * 4, usage:U.MAP_READ | U.COPY_DST});
         device.queue.writeBuffer(stableInput, 0, stableImages);
         device.queue.writeBuffer(stableParams, 0, stableProgram.parameters);
         const stableEncoder = device.createCommandEncoder();
         stableProgram.record(stableEncoder, stableInput, stableRows, stableParams);
-        stableEncoder.copyBufferToBuffer(stableRows[stableIds.id], 0, stableResult, 0, stableResult.size);
+        stableEncoder.copyBufferToBuffer(stableRows[stableIds.id], 0, stableResult, 0, stableSize);
+        for (let lane = 0; lane < stablePlan.count; lane++)
+            stableEncoder.copyBufferToBuffer(stableRows[graphAudit.id], (lane * graphAudit.width + stable.templateIndex) * 4,
+                stableResult, stableSize + lane * 4, 4);
         device.queue.submit([stableEncoder.finish()]);
         await stableResult.mapAsync(GPUMapMode.READ);
         const stableWords = new Uint32Array(stableResult.getMappedRange());
@@ -333,6 +338,8 @@ try {
             if (expected.some((id, physical) =>
                 stableWords[lane * stable.stride + physical * stable.ordinalStride + stable.inverse] !== id))
                 throw Error('Semantic method identities disagree with the independent order in lane ' + lane);
+        if (stable.decoded.some((count, lane) => stableWords[stableSize / 4 + lane] !== count))
+            throw Error('Unexpected template decoding count on the device');
         stableResult.unmap();
         for (const buffer of [stableInput,stableParams,...stableRows,stableResult]) buffer.destroy();
         await fetch('./stable', {method:'POST'});
