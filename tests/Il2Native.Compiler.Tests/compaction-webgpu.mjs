@@ -310,6 +310,32 @@ try {
         if (multi.instance.exports.main() !== wasm.linked.expected) throw Error('Wrong linked result');
         executed++;
         await fetch('./linked', {method:'POST'});
+        // A separate complete build reads back the frozen id map for audit.
+        // Normal builds still publish only their final artifacts.
+        const stable = wasm.stableMethods;
+        const stablePlan = stable.upload.plan;
+        const stableProgram = prepareRowProgram(device, stablePlan);
+        const stableImages = Uint8Array.from(atob(stable.upload.arena), c => c.charCodeAt(0));
+        const stableInput = storage(stableImages.byteLength);
+        const stableParams = storage(stableProgram.parameters.byteLength);
+        const stableRows = stableProgram.sizes.map(storage);
+        const stableIds = stablePlan.program.slots.find(slot => slot.name === 'semanticIds');
+        const stableResult = device.createBuffer({size:stableRows[stableIds.id].size, usage:U.MAP_READ | U.COPY_DST});
+        device.queue.writeBuffer(stableInput, 0, stableImages);
+        device.queue.writeBuffer(stableParams, 0, stableProgram.parameters);
+        const stableEncoder = device.createCommandEncoder();
+        stableProgram.record(stableEncoder, stableInput, stableRows, stableParams);
+        stableEncoder.copyBufferToBuffer(stableRows[stableIds.id], 0, stableResult, 0, stableResult.size);
+        device.queue.submit([stableEncoder.finish()]);
+        await stableResult.mapAsync(GPUMapMode.READ);
+        const stableWords = new Uint32Array(stableResult.getMappedRange());
+        for (const [lane, expected] of stable.expected.entries())
+            if (expected.some((id, physical) =>
+                stableWords[lane * stable.stride + physical * stable.ordinalStride + stable.inverse] !== id))
+                throw Error('Semantic method identities disagree with the independent order in lane ' + lane);
+        stableResult.unmap();
+        for (const buffer of [stableInput,stableParams,...stableRows,stableResult]) buffer.destroy();
+        await fetch('./stable', {method:'POST'});
         const artifacts = await compileResident(device, wasm.upload);
         for (const [lane, {status, bytes, diagnostic}] of artifacts.entries()) {
             const test = wasm.cases[lane];
@@ -363,9 +389,11 @@ const server = createServer((req, res) => {
     if (key === 'vectors') return res.writeHead(200, {'Content-Type':'application/json'}).end(vectors);
     if (req.method === 'POST' && !benchmark &&
         ((stage === 'import' && key === 'imported') || (stage === 'link' && key === 'linked') ||
+         (stage === 'stable method audit' && key === 'stable') ||
          (stage === 'single-assembly compilation' && key === 'wasm32'))) {
         console.log('Completed WebGPU ' + stage);
-        stage = key === 'imported' ? 'link' : key === 'linked' ? 'single-assembly compilation' : 'wasm64 equivalence';
+        stage = key === 'imported' ? 'link' : key === 'linked' ? 'stable method audit' :
+                key === 'stable' ? 'single-assembly compilation' : 'wasm64 equivalence';
         timer.refresh();
         return res.end();
     }

@@ -5,16 +5,16 @@ namespace Il2Native.Compiler.Resident;
 // Close the current resident direct-call subset before any analysis can run.
 // The body rows and directory stay in place as inputs to later maps. The
 // published header is separate from the queue's mutable slots.
-// Directory ordinals are currently first-use order, not §2.1.3 semantic ids.
+// Body ordinals describe physical storage; semantic ids are published separately.
 internal static class ResidentFreeze
 {
-    internal const uint NoEntry = 15, UndeclaredCall = 16, InvalidDirectory = 24;
+    internal const uint NoEntry = 15, UndeclaredCall = 16, InvalidDirectory = 24, DuplicateIdentity = 25;
     internal const int Width = 6; // status, method count, directory end, effects flag, caller token, IL offset
 
     [InlineArray(4)]
     private struct CheckState<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps words, TOps graph, int capacity,
+    internal static void Define<T, TOps>(TOps words, TOps graph, TOps modules, int moduleCount, int capacity,
         ReadOnlySpan<T> closure, Span<T> output) where TOps : IIndexedWords<T>
     {
         T zero = words.Literal(0), one = words.Literal(1);
@@ -28,7 +28,9 @@ internal static class ResidentFreeze
         state[1] = state[2] = state[3] = zero;
         T active = words.IfEqual(state[0], zero, count, zero);
         words.Fold(active, state, new CheckMethod<T, TOps>(words, graph, end, count, limit));
-        T status = state[0];
+        T reached = words.IfEqual(state[0], zero, count, zero);
+        T duplicate = ResidentMethodIds.Define(words, graph, modules, moduleCount, end, reached);
+        T status = words.IfEqual(duplicate, one, words.Literal(DuplicateIdentity), state[0]);
         output[0] = status;
         output[1] = words.IfEqual(status, zero, count, zero);
         output[2] = end;

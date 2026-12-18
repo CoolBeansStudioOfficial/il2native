@@ -59,6 +59,7 @@ internal static class ResidentDiagnostics
             [MemberBinding.Unresolved] = Error("ILN1022", "A referenced member could not be bound uniquely."),
             [RegisterPlan.InvalidOperation] = Error("ILN1023", "A reachable operation did not pass lowering verification."),
             [ResidentFreeze.InvalidDirectory] = Error("ILN1024", "The scanned method directory failed Program freeze verification."),
+            [ResidentFreeze.DuplicateIdentity] = Error("ILN1025", "Two reached methods have the same canonical identity."),
             [uint.MaxValue] = Error("ILN1099", "The resident compiler could not validate its entry closure.")
         };
 

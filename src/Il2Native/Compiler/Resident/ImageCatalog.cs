@@ -28,7 +28,7 @@ internal readonly ref struct ImageWindow<T, TOps, TSource>(TOps op, TSource sour
 
 internal static class ImageCatalog
 {
-    internal const int Version = 3, Header = Version + MetadataRows.VersionWords, Methods = Header + 8, Info = Methods + 8, Nesting = Info + 30,
+    internal const int Version = 3, ModuleName = Version + MetadataRows.VersionWords, Header = ModuleName + 1, Methods = Header + 8, Info = Methods + 8, Nesting = Info + 30,
         Generics = Nesting + 3, Width = Generics + MetadataRows.GenericWords;
     [InlineArray(Width)]
     internal struct Record<T> { private T first; }
@@ -54,7 +54,7 @@ internal static class ImageCatalog
         var image = new ImageWindow<T, TOps, TSource>(op, bytes, record[0], record[1]);
         PeHeaders.Define(op, image, record[Header..Methods]);
         MetadataRows.Define(op, image, record[Header..Methods], record[Methods..Info],
-            record[Info..(Info + 8)], record[(Info + 8)..Nesting], record[Nesting..Generics], record[Generics..], record[Version..Header]);
+            record[Info..(Info + 8)], record[(Info + 8)..Nesting], record[Nesting..Generics], record[Generics..], record[Version..ModuleName], record[ModuleName..Header]);
     }
 
     internal static void Read<T, TOps>(TOps catalog, T row, Span<T> result) where TOps : IIndexedWords<T>

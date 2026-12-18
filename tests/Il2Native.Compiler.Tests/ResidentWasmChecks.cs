@@ -134,7 +134,7 @@ internal static class ResidentWasmChecks
                 ImageCatalog.Record<uint> record = default;
                 ImageCatalog.Decode(default(ScalarWords), bundle, images.Length, (uint)slot, record);
                 uint[] expected = ExpectedModuleVersion(images[slot]);
-                var version = record[ImageCatalog.Version..ImageCatalog.Header];
+                var version = record[ImageCatalog.Version..ImageCatalog.ModuleName];
                 if (!version.SequenceEqual(expected))
                     throw new Exception("Module identity must be independent of the input directory slot");
             }
@@ -690,6 +690,10 @@ internal static class ResidentWasmChecks
             results.Publication[6] != MemberBinding.Unresolved || results.Publication[7] != 0 ||
             results.Publication[8] != IntegerGraph.Unsupported || results.Publication[9] != 0)
             throw new Exception("Cross-lane binding error");
+        var normalIds = VerifyLinkedMethodIds(results, 0, [root, bridge, leaf]);
+        var reversedIds = VerifyLinkedMethodIds(results, 2, [root, leaf, bridge]);
+        if (!normalIds.SequenceEqual(reversedIds))
+            throw new Exception("Input reference order changed the frozen semantic identities");
         var origins = Enumerable.Range(0, lanes.Count).Select(results.Diagnostic).ToArray();
         uint compute = (uint)typeof(Samples.Numeric).GetMethod(nameof(Samples.Numeric.Compute), [typeof(int), typeof(int)])!.MetadataToken;
         uint constrained = (uint)typeof(Samples.Numeric).GetMethod(nameof(Samples.Numeric.NeedsStruct))!.MetadataToken;
@@ -1165,25 +1169,111 @@ internal static class ResidentWasmChecks
         var (wideNative, artifacts) = WideNativeOutput();
         return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide, moduleVersions = ModuleVersionVectors(),
             wideNative = new { upload = ResidentCompiler.Upload(wideNative), artifacts },
+            stableMethods = StableMethodVectors(),
             linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module, linked.Diagnostics,
                 unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };
     }
 
-    private static ResidentFreeze.View<uint, ScalarWords> Freeze(ScalarWords graph,
+    private static object StableMethodVectors()
+    {
+        byte[] Make(bool reversed) => EntryImages.Build(0, false, maxStack: 2,
+            instructions: [0x28, (byte)(reversed ? 3 : 2), 0, 0, 6,
+                0x28, (byte)(reversed ? 2 : 3), 0, 0, 6, 0x58, 0x2a],
+            callees: [new(0, [0x19, 0x2a]), new(0, [0x1b, 0x2a])]);
+        var fixture = PeBatch.Pack([Make(false), Make(true)], 64, new());
+        var tested = fixture.ExecuteScalar();
+        uint[][] expected = [[0, 1, 2], [0, 2, 1]];
+        for (int lane = 0; lane < fixture.Count; lane++)
+        {
+            var ids = new ScalarWords(tested.MethodIds, lane * tested.MethodIdWidth, tested.MethodIdWidth);
+            for (int physical = 0; physical < expected[lane].Length; physical++)
+                if (ResidentMethodIds.Stable(ids, (uint)physical) != expected[lane][physical])
+                    throw new Exception("The actual pipeline must assign canonical ids when calls arrive in reverse order");
+        }
+        return new { upload = ResidentCompiler.Upload(fixture), expected, stride = tested.MethodIdWidth,
+            ordinalStride = ResidentMethodIds.OrdinalStride, inverse = ResidentMethodIds.InverseField };
+    }
+
+    private static (ResidentFreeze.View<uint, ScalarWords> Program, ScalarWords Ids) Freeze(ScalarWords graph,
         int capacity, ReadOnlySpan<uint> closure)
     {
         Span<uint> header = stackalloc uint[ResidentFreeze.Width];
-        ResidentFreeze.Define(default(ScalarWords), graph, capacity, closure, header);
-        return new(graph, header);
+        var ids = new ScalarWords(new uint[ResidentMethodIds.Width(capacity)], 0, ResidentMethodIds.Width(capacity));
+        ResidentFreeze.Define(ids, graph, default, 0, capacity, closure, header);
+        return (new(graph, header), ids);
     }
 
     private static ResidentSolution.View<uint, ScalarWords> Solve(ResidentFreeze.View<uint, ScalarWords> program,
-        ScalarWords live, int capacity)
+        ScalarWords live, ScalarWords ids, int capacity)
     {
         var words = new uint[ResidentSolution.Width(capacity)];
         var facts = new ScalarWords(words, 0, words.Length);
-        ResidentSolution.Define(facts, program, live);
-        return new(facts);
+        ResidentSolution.Define(facts, program, live, ids);
+        return new(facts, ids);
+    }
+
+    private static (uint M0, uint M1, uint M2, uint M3, uint Rid, uint Shape)[] VerifyLinkedMethodIds(
+        ImportResult result, int lane, byte[][] modules)
+    {
+        var versions = modules.Select(ExpectedModuleVersion).ToArray();
+        var bases = new uint[modules.Length];
+        for (int i = 1; i < bases.Length; i++) bases[i] = bases[i - 1] + (uint)modules[i - 1].Length / 14;
+        int end = (lane + 1) * result.GraphWidth - 1, count = (int)result.Graph[end];
+        var ids = new ScalarWords(result.MethodIds, lane * result.MethodIdWidth, result.MethodIdWidth);
+        var expected = new (uint, uint, uint, uint, uint, uint)[count];
+        var byId = new (uint, uint, uint, uint, uint, uint)[count];
+        for (int i = 0; i < count; i++)
+        {
+            int entry = end - (i + 1) * MethodQueue.Fields;
+            uint global = result.Graph[entry] & 0xffffffu;
+            int slot = Array.FindLastIndex(bases, basis => basis < global);
+            var v = versions[slot];
+            expected[i] = (v[1], v[2], v[3], v[4], global - bases[slot],
+                result.Graph[entry + 1] & IntegerGraph.CallSubstitutionMask);
+            uint id = ResidentMethodIds.Stable(ids, (uint)i);
+            if (id >= count || ResidentMethodIds.Physical(ids, id) != i)
+                throw new Exception("Frozen identity maps are not inverse dense permutations");
+            byId[id] = expected[i];
+        }
+        Array.Sort(expected);
+        if (!byId.SequenceEqual(expected)) throw new Exception("Methods were not ordered by semantic key");
+        return byId;
+    }
+
+    private static void VerifyUnlinkedMethodIds()
+    {
+        const int capacity = 40, width = capacity * (IntegerGraph.Stride + MethodQueue.Fields) + 1;
+        var random = new Random(12018);
+        var keys = Enumerable.Range(0, 37).Select(i => (Rid: (uint)(1 + i / 4), Shape: (uint)(i % 4) << 16)).ToArray();
+        var physical = keys.ToArray();
+        for (int pass = 0; pass < 48; pass++)
+        {
+            if (pass != 0) random.Shuffle(physical.AsSpan());
+            var graph = new uint[width];
+            graph[^1] = (uint)physical.Length;
+            for (int i = 0; i < physical.Length; i++)
+            {
+                int entry = width - 1 - (i + 1) * MethodQueue.Fields;
+                graph[entry] = 0x06000000 | physical[i].Rid;
+                graph[entry + 1] = physical[i].Shape;
+                graph[entry + 2] = (uint)i;
+                graph[entry + 3] = 1;
+            }
+            var (program, ids) = Freeze(new ScalarWords(graph, 0, width), capacity, [0u, 1u]);
+            if (program.Prior != 0 || program.Count != physical.Length)
+                throw new Exception("Valid semantic keys failed freeze");
+            for (int i = 0; i < physical.Length; i++)
+                if (physical[ResidentMethodIds.Physical(ids, (uint)i)] != keys[i] ||
+                    ResidentMethodIds.Stable(ids, ResidentMethodIds.Physical(ids, (uint)i)) != i)
+                    throw new Exception("Discovery order changed a frozen method id");
+
+            // Inject the same declared key at two body ordinals.
+            graph[width - 1 - 2 * MethodQueue.Fields] = graph[width - 1 - MethodQueue.Fields];
+            graph[width - 2 * MethodQueue.Fields] = graph[width - MethodQueue.Fields];
+            var duplicate = Freeze(new ScalarWords(graph, 0, width), capacity, [0u, 1u]).Program;
+            if (duplicate.Prior != ResidentFreeze.DuplicateIdentity || duplicate.Count != 0)
+                throw new Exception("Duplicate semantic method key acquired a physical tie-break");
+        }
     }
 
     private static void VerifyFreezeGate()
@@ -1208,7 +1298,8 @@ internal static class ResidentWasmChecks
             if (index >= 0) data[index] = replacement;
             var graph = new ScalarWords(data, 0, data.Length);
             Span<uint> header = stackalloc uint[ResidentFreeze.Width];
-            ResidentFreeze.Define(default(ScalarWords), graph, capacity, imported.Closure, header);
+            var ids = new ScalarWords(new uint[ResidentMethodIds.Width(capacity)], 0, ResidentMethodIds.Width(capacity));
+            ResidentFreeze.Define(ids, graph, default, 0, capacity, imported.Closure, header);
             var program = new ResidentFreeze.View<uint, ScalarWords>(graph, header);
             if (program.Prior != expected || program.Count != (expected == 0 ? imported.Graph[end] : 0) ||
                 header[4] != origin || header[5] != offset)
@@ -1220,7 +1311,7 @@ internal static class ResidentWasmChecks
             ReferenceLiveness.Define(live, program);
             if (expected != 0 && masks.Any(mask => mask != 42))
                 throw new Exception("Liveness ran after a failed freeze");
-            var solution = Solve(program, live, capacity);
+            var solution = Solve(program, live, ids, capacity);
             var lowered = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
             RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live, solution, status);
@@ -1253,10 +1344,11 @@ internal static class ResidentWasmChecks
         int firstTarget = different.first.Row + IntegerGraph.High, secondTarget = different.second.Row + IntegerGraph.High;
         var genericGraph = new ScalarWords(generic.Graph, 0, generic.GraphWidth);
         Span<uint> genericHeader = stackalloc uint[ResidentFreeze.Width];
-        ResidentFreeze.Define(default(ScalarWords), genericGraph, capacity, generic.Closure, genericHeader);
+        var genericIds = new ScalarWords(new uint[ResidentMethodIds.Width(capacity)], 0, ResidentMethodIds.Width(capacity));
+        ResidentFreeze.Define(genericIds, genericGraph, default, 0, capacity, generic.Closure, genericHeader);
         if (genericHeader[0] != 0) throw new Exception("Valid closed calls did not freeze");
         generic.Graph[firstTarget] = generic.Graph[secondTarget];
-        ResidentFreeze.Define(default(ScalarWords), genericGraph, capacity, generic.Closure, genericHeader);
+        ResidentFreeze.Define(genericIds, genericGraph, default, 0, capacity, generic.Closure, genericHeader);
         if (genericHeader[0] != ResidentFreeze.UndeclaredCall || genericHeader[1] != 0 ||
             genericHeader[4] != generic.Graph[EntryAt(0)] || genericHeader[5] != different.first.Pc)
             throw new Exception("Freeze accepted a call to a different closed instantiation of the same MethodDef");
@@ -1269,7 +1361,7 @@ internal static class ResidentWasmChecks
         var graph = new ScalarWords(data.Graph, 0, data.GraphWidth);
         var masks = new uint[capacity];
         var live = new ScalarWords(masks, 0, capacity);
-        var program = Freeze(graph, capacity, data.Closure);
+        var (program, ids) = Freeze(graph, capacity, data.Closure);
         ReferenceLiveness.Define(live, program);
         int site = Array.FindIndex(masks, mask => mask != 0);
         if (site < 0) throw new Exception("Missing loop lifetime");
@@ -1277,7 +1369,7 @@ internal static class ResidentWasmChecks
         {
             var words = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
-            var solution = Solve(program, live, capacity);
+            var solution = Solve(program, live, ids, capacity);
             if (solution.Ownership(0).Error != expected)
                 throw new Exception("The semantic solution did not validate lifetime support");
             RegisterPlan.Define(new ScalarWords(words, 0, words.Length), program, live, solution, status);
@@ -1321,9 +1413,9 @@ internal static class ResidentWasmChecks
             var lowered = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
             change(imported.Graph, row);
-            var program = Freeze(graph, capacity, imported.Closure);
+            var (program, ids) = Freeze(graph, capacity, imported.Closure);
             RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live,
-                Solve(program, live, capacity), status);
+                Solve(program, live, ids, capacity), status);
             if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
                 throw new Exception("Unlowerable IR must not reach publication");
         }
@@ -1425,6 +1517,7 @@ internal static class ResidentWasmChecks
     {
         CheckCanonicalFloatStore();
         VerifyDiagnosticNames();
+        VerifyUnlinkedMethodIds();
         VerifyFreezeGate();
         VerifyLifetimePlan();
         VerifyOperationGate();
