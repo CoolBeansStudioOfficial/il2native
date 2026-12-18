@@ -325,6 +325,10 @@ public sealed class MethodSource : IDependencySource
             foreach (var x in s.ReplacedSlots)
                 sink.Static(x.HasInstantiation && !x.IsGenericMethodDefinition ? new GvmUseNode(x.GetMethodDefinition(), x.Instantiation)
                     : s_noReplacedSlotSets ? new SlotUseNode(x) : new SlotSetNode(x), "slot of a replaced call");
+        foreach (var intrinsic in s.Intrinsics)
+            if (Il2Native.IL.Lower.IlCompiler.DynamicDelegateStorageKey(intrinsic) is { } storage
+                && (executable == null || executable(intrinsic)))
+                sink.Static(new KeyNode(storage), "dynamic delegate storage demand");
         foreach (var dt in s.DelegateInvokes)
             foreach (var x in dt.GetMethods())
                 if (Il2Native.IL.Lower.IlCompiler.IsDelegateInvoke(x)) sink.Contribute(new Cell('r', x), Val.Bottom);
