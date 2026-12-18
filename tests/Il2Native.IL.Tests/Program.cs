@@ -21,7 +21,7 @@ if (args.Length == 4 && args[0] == "framework")
     var dir = args[1];
     var refs = Directory.GetFiles(dir, "*.dll");
     var dll = Build.Compile(Path.GetFileNameWithoutExtension(args[2]), [File.ReadAllText(args[2])], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
-    var ctx = new Il2Native.IL.Types.IlContext();
+    var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
     ctx.AddAssemblies(refs.Append(dll));
     ctx.SetCoreLib();
     var entry = ctx.Load(Path.GetFileNameWithoutExtension(args[2])).EntryPoint!;
@@ -38,7 +38,7 @@ if (args.Length == 2 && args[0] == "preinit-scan")
     // (every static constructor of the framework's CoreLib and libraries interpreted, no module made: the outcome of each)
     var fdir = args[1];
     var frefs = Directory.GetFiles(fdir, "*.dll");
-    var fctx = new Il2Native.IL.Types.IlContext();
+    var fctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
     fctx.AddAssemblies(frefs);
     fctx.SetCoreLib();
     foreach (var line in Il2Native.IL.Lower.IlCompiler.PreinitScan(fctx, (Internal.TypeSystem.Ecma.EcmaModule)fctx.SystemModule)) Console.WriteLine(line);

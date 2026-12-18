@@ -195,7 +195,7 @@ static class SolverChecks
     {
         var refs = Directory.GetFiles(dir, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
@@ -222,7 +222,7 @@ static class SolverChecks
             // and with them the comparers only they construct (IL2NATIVE_NO_GENERICS_FOLD=1 brings them back)
             var refs = Directory.GetFiles(dir, "*.dll");
             var dll = Build.Compile("solver_comparers", [Comparers], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var solver = new Solver(new IlCompiler(ctx));
@@ -371,7 +371,7 @@ static class SolverChecks
         {
             var refs = Directory.GetFiles(dir, "*.dll");
             var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var entry = ctx.Load(name).EntryPoint!;

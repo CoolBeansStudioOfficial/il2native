@@ -66,7 +66,7 @@ static class ParallelChecks
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
         IlCompiler Fresh(out IlContext ctx)
         {
-            ctx = new IlContext();
+            ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var comp = new IlCompiler(ctx) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };

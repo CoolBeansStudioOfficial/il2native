@@ -139,7 +139,7 @@ static class NeedsChecks
         {
             var refs = Directory.GetFiles(dir, "*.dll");
             var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(dir, "System.Private.CoreLib.dll")).ToArray());
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var entry = ctx.Load(name).EntryPoint!;

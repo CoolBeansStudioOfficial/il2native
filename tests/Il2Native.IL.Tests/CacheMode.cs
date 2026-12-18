@@ -176,7 +176,7 @@ static class CacheRunner
     {
         if (p.Kind == "stub")
         {
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies([Build.CoreLib(), dll]);
             ctx.SetCoreLib();
             var c = new IlCompiler(ctx) { Checked = p.Checked };
@@ -186,7 +186,7 @@ static class CacheRunner
         if (p.Kind == "rt") return RuntimePrograms.Compile(fw!, p.Name.Replace(".checked", ""), dll, p.Checked);
         {
             var refs = Directory.GetFiles(fw!, "*.dll");
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var entry = ctx.Load(p.Name).EntryPoint!;

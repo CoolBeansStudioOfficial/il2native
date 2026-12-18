@@ -37,7 +37,7 @@ static class HolderChecks
     {
         var lib = Build.CoreLib();
         var prog = Build.Program(name, Source);
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load(name);

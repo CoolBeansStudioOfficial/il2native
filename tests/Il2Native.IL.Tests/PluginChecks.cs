@@ -59,7 +59,7 @@ static class PluginChecks
         var game = File.ReadAllText(gameFile);
         var refs = Directory.GetFiles(fw, "*.dll");
         var dll = Build.Compile(name, [game, Stub], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
@@ -86,7 +86,7 @@ static class PluginChecks
         var refs = Directory.GetFiles(fw, "*.dll");
         string asm = debug ? "arenadbg" : "arena";
         var dll = Build.Compile(asm, [game, Stub], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray(), debug: debug);
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(asm).EntryPoint!;

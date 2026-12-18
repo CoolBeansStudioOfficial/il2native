@@ -57,7 +57,7 @@ static class IdiomDataflowChecks
     {
         var refs = Directory.GetFiles(fw, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-        var ctx = new Il2Native.IL.Types.IlContext();
+        var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;

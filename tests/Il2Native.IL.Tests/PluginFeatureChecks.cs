@@ -184,7 +184,7 @@ static class PluginFeatureChecks
         var dll = Build.Compile("plugfeat", [Program], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
         (IlCompiler, MethodDesc) Make(IPlugin? plugin)
         {
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
@@ -250,7 +250,7 @@ static class PluginFeatureChecks
         var tdll = Build.Compile("plugthreads", [ThreadedProgram], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
         List<string>? Threads()
         {
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(tdll));
             ctx.SetCoreLib();
             var tp = new ThreadsPlugin();

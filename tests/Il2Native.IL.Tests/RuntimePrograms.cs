@@ -33,7 +33,7 @@ static class RuntimePrograms
     public static byte[] Compile(string dir, string name, string dll, bool isChecked, List<string>? warnings = null)
     {
         var refs = Directory.GetFiles(dir, "*.dll");
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;

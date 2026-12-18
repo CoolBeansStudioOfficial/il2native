@@ -33,12 +33,8 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// not depend on a round's facts, so every round reads them.</summary>
     public object? PreinitState;
 
-    /// <summary>A context for the compiler's default back end's target (IlCompiler.DefaultBackEnd): the middle end names no
-    /// target of its own (SPEC 2).</summary>
-    public IlContext() : this(Il2Native.IL.Lower.IlCompiler.DefaultBackEnd ?? throw new InvalidOperationException("no back end: set IlCompiler.DefaultBackEnd, or give the context the target's")) { }
-
-    /// <summary>A context for this back end's target.</summary>
-    public IlContext(Il2Native.IL.Ir.IBackEnd backEnd) : base(backEnd.TypeSystemTarget) { }
+    /// <summary>Import and lay out metadata using the build's explicit type-system target, without an emitter.</summary>
+    public IlContext(TargetDetails target) : base(target) { }
 
     /// <summary>Makes the assemblies at these paths loadable (by their file's simple name); the first named
     /// <paramref name="coreLib"/> is the system module.</summary>
@@ -182,7 +178,7 @@ public sealed class IlContext : MetadataTypeSystemContext
 
     /// <summary>Where a canonical template's objects keep the id of their exact type.</summary>
     /// (A universal template's: the word after the fields of its first base whose layout is fixed; its own fields follow it at run time.)
-    public static int HiddenIdOffset(DefType t) => IsUniversalTemplate(t) ? Lower.IlCompiler.UniversalHiddenOffset(t) : t.InstanceByteCountUnaligned.AsInt - 4;
+    public static int HiddenIdOffset(DefType t) => IsUniversalTemplate(t) ? UniversalHiddenOffset(t) : t.InstanceByteCountUnaligned.AsInt - 4;
 
     public override bool SupportsCanon => true;
     public override bool SupportsUniversalCanon => UniversalEnabled;
@@ -259,10 +255,20 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// is laid out as the 12-byte header, so a class's fields follow it), from the start of the value for a struct.</summary>
     public static int FieldOffset(FieldDesc f) => f.Offset.AsInt;
 
+    /// <summary>Where a universal template's objects keep their exact id: the word after the fields of its first base whose layout does not
+    /// depend on a universal argument (its own fields, laid out at run time, follow the word).</summary>
+    internal static int UniversalHiddenOffset(TypeDesc t)
+    {
+        var b = t.BaseType;
+        while (b != null && HasUniversal(b)) b = b.BaseType;
+        int end = b is DefType bd ? bd.InstanceByteCountUnaligned.AsInt : ObjectHeader;
+        return (end + 3) & ~3;
+    }
+
     /// <summary>The bytes an object of this class takes, header included; a value type's size.</summary>
     /// (A universal template's objects: the fixed part, up to and with the hidden word; a made instance's size is its run-time layout's, DynLayout.InstanceSize.)
     public static int InstanceSize(DefType t) =>
-        IsUniversalTemplate(t) && !t.IsValueType ? Lower.IlCompiler.UniversalHiddenOffset(t) + 4
+        IsUniversalTemplate(t) && !t.IsValueType ? UniversalHiddenOffset(t) + 4
         : HasUniversal(t) && t.IsValueType ? 0
         : t.IsValueType ? t.InstanceFieldSize.AsInt : t.InstanceByteCount.AsInt;
 }

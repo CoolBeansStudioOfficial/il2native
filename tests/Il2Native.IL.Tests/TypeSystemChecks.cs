@@ -30,7 +30,7 @@ static class TypeSystemChecks
     {
         var lib = Build.CoreLib();
         var prog = Build.Program("types", Source);
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var m = ctx.Load("types");
@@ -40,6 +40,13 @@ static class TypeSystemChecks
 
         c.Section("type system: wasm32 target");
         c.Eq("pointer size", ctx.Target.PointerSize, 4);
+        var nativeLayout = new TargetDetails(TargetArchitecture.X64, TargetOS.Linux, TargetAbi.NativeAot);
+        var otherLayout = new IlContext(nativeLayout);
+        c.Eq("independent explicit layout", otherLayout.Target.PointerSize, 8);
+        c.Eq("first layout stays unchanged", ctx.Target.PointerSize, 4);
+        c.True("type-system context takes only the target descriptor",
+            typeof(IlContext).GetConstructors().SelectMany(x => x.GetParameters()).Select(x => x.ParameterType)
+                .SequenceEqual([typeof(TargetDetails)]));
         c.Eq("IntPtr size", ((DefType)ctx.GetWellKnownType(WellKnownType.IntPtr)).InstanceFieldSize.AsInt, 4);
 
         c.Section("type system: instance layout (header 12 bytes, NativeAOT's auto layout)");

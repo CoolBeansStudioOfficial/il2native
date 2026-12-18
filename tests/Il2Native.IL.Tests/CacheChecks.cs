@@ -99,7 +99,7 @@ static class CacheChecks
             : File.ReadAllText(Path.Combine(EndToEnd.RepoRoot, "tools", "bench", "Programs.cs")) + "\nstatic class IlMain { static void Main() => Bench.RunAll(); }";
         var refs = Directory.GetFiles(fw, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var comp = new IlCompiler(ctx) { KeepLowerer = true };
@@ -143,7 +143,7 @@ static class CacheChecks
         foreach (var t in types) if (t is MetadataType mt && !mt.IsGenericDefinition) fields.AddRange(mt.GetFields());
 
         var s1 = new SymbolCodec(ctx);
-        var ctx2 = new IlContext();
+        var ctx2 = new IlContext(TestConfiguration.Browser32);
         ctx2.AddAssemblies(ctx.AssemblyPaths);
         ctx2.SetCoreLib();
         var s2 = new SymbolCodec(ctx2);

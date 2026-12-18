@@ -109,7 +109,7 @@ static class BorrowChecks
     {
         var lib = Build.CoreLib();
         var prog = Build.Program("borrows_releases", ReleaseSource);
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load("borrows_releases");
@@ -140,7 +140,7 @@ static class BorrowChecks
         RunReleases(c);
         var lib = Build.CoreLib();
         var prog = Build.Program("borrows", Source);
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load("borrows");

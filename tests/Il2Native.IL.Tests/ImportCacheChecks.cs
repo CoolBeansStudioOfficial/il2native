@@ -79,7 +79,7 @@ static class ImportCacheChecks
         // compile here keeps its file open)
         var asm = name + "_importcache";
         if (!s_built.TryGetValue(name, out var prog)) s_built[name] = prog = Build.Program(asm, Source(name));
-        var ctx = new Il2Native.IL.Types.IlContext();
+        var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var entry = ctx.Load(asm).EntryPoint ?? throw new Exception(name + " has no entry point");
@@ -226,7 +226,7 @@ static class ImportCacheChecks
     /// <summary>A context over every assembly beside the CoreLib, with the CoreLib and <paramref name="name"/>'s program loaded.</summary>
     static Il2Native.IL.Types.IlContext SideContext(string name, out EcmaModule program)
     {
-        var ctx = new Il2Native.IL.Types.IlContext();
+        var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(Directory.GetFiles(SharedDir(), "*.dll").OrderBy(f => f, StringComparer.Ordinal));
         ctx.SetCoreLib();
         program = (EcmaModule)ctx.Load(name + "_side");

@@ -17,7 +17,7 @@ static class WaveChecks
 {
     public static void Run(Checks c, string fw)
     {
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(Directory.GetFiles(fw, "*.dll"));
         ctx.SetCoreLib();
         var sys = ctx.SystemModule!;

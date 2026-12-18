@@ -120,7 +120,7 @@ static class GroupChecks
         if (Groups.Off) { c.Info("IL2NATIVE_NO_GROUPS=1: skipped"); return; }
         var lib = Build.CoreLib();
         var prog = Build.Program("groups", Source);
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var mod = ctx.Load("groups");

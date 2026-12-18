@@ -65,7 +65,7 @@ static class TrimWarningChecks
         var dll = Build.Compile("trimwarn", [Program], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
         List<string> Warnings()
         {
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };
@@ -147,7 +147,7 @@ static class TrimWarningChecks
         var dll = Build.Compile("libmembers", [MembersProgram], core.Append(lib).ToArray());
         string RunIt()
         {
-            var ctx = new IlContext();
+            var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(lib).Append(dll));
             ctx.SetCoreLib();
             var comp = new IlCompiler(ctx) { Checked = EndToEnd.s_checked };

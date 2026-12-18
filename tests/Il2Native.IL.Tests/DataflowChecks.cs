@@ -146,7 +146,7 @@ static class DataflowChecks
             {
                 var refs = System.IO.Directory.GetFiles(fw, "*.dll");
                 var dll = Build.Compile(name, [source], refs.Where(r => !System.IO.Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(System.IO.Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-                var ctx = new Il2Native.IL.Types.IlContext();
+                var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
                 ctx.AddAssemblies(refs.Append(dll));
                 ctx.SetCoreLib();
                 return new Il2Native.IL.Lower.IlCompiler(ctx).DataflowRun(ctx.Load(name).EntryPoint!, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false, FreshFirst = false });
@@ -205,7 +205,7 @@ static class DataflowChecks
             // returns what CreateInstanceMono gives, Bottom; without it, Top, and its callers' code after the call never runs)
             {
                 var refs = System.IO.Directory.GetFiles(fw, "*.dll");
-                var ctx = new Il2Native.IL.Types.IlContext();
+                var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
                 ctx.AddAssemblies(refs);
                 ctx.SetCoreLib();
                 var rt = (Internal.TypeSystem.MetadataType)ctx.SystemModule.GetType("System"u8, "RuntimeType"u8);

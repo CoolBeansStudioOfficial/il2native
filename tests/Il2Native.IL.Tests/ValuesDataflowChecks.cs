@@ -93,7 +93,7 @@ static class ValuesDataflowChecks
     {
         var refs = Directory.GetFiles(fw, "*.dll");
         var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-        var ctx = new Il2Native.IL.Types.IlContext();
+        var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
@@ -169,7 +169,7 @@ static class ValuesDataflowChecks
         c.Eq("778 IsList<string>(a List<string>) proved, IsList<object>(a List<string>) kept", string.Join(",", canon.CastsIn("Program.IsList<string>").Concat(canon.CastsIn("Program.IsList<object>"))), "True,False");
         c.True("778 no type test in a canonical body is proved", canon.Casts.Where(kv => kv.Key.Method.Contains("__Canon", StringComparison.Ordinal)).All(kv => !kv.Value));
         {
-            var ctx = new Il2Native.IL.Types.IlContext();
+            var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(Directory.GetFiles(fw, "*.dll"));
             ctx.SetCoreLib();
             var str = ctx.GetWellKnownType(Internal.TypeSystem.WellKnownType.String);
@@ -229,7 +229,7 @@ static class ValuesDataflowChecks
         {
             // (the rule itself, on DispatchFacts.Contribute: a call in the final body whose block does not run yet, so no receiver
             // was recorded, contributes nothing to its receiver cell; once its block runs, either its receiver or Bottom)
-            var ctx = new Il2Native.IL.Types.IlContext();
+            var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(Directory.GetFiles(fw, "*.dll"));
             ctx.SetCoreLib();
             var i64 = (MetadataType)ctx.GetWellKnownType(WellKnownType.Int64);

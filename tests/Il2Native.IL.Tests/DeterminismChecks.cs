@@ -47,7 +47,7 @@ static class DeterminismChecks
             // (each compile in a fresh context, as each run of the command line is)
             byte[] Compile()
             {
-                var ctx = new Il2Native.IL.Types.IlContext();
+                var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
                 ctx.AddAssemblies(refs.Append(dll));
                 ctx.SetCoreLib();
                 var comp = new Il2Native.IL.Lower.IlCompiler(ctx) { Checked = EndToEnd.s_checked };

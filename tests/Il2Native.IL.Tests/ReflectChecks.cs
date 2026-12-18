@@ -37,7 +37,7 @@ static class ReflectChecks
     {
         var refs = Directory.GetFiles(fw, "*.dll");
         var dll = Build.Compile(asName, [src], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray());
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(asName).EntryPoint!;

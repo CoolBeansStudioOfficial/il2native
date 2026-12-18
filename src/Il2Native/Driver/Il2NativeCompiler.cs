@@ -64,8 +64,10 @@ public static class Il2NativeCompiler
         var mainPath = Path.GetFullPath(o.MainAssembly);
         if (!File.Exists(Path.Combine(o.Framework, "System.Private.CoreLib.dll")))
             return Failed("IL2N0003", $"no framework directory with System.Private.CoreLib.dll: {o.Framework}");
+        var typeTarget = new Internal.TypeSystem.TargetDetails(Internal.TypeSystem.TargetArchitecture.Wasm32,
+            Internal.TypeSystem.TargetOS.Browser, Internal.TypeSystem.TargetAbi.Unknown);
+        var ctx = new IlContext(typeTarget);
         var backEnd = new Il2Native.Wasm.WasmTarget();
-        var ctx = new IlContext(backEnd);
         var appDir = Path.GetDirectoryName(mainPath)!;
         var frameworkFiles = Directory.GetFiles(o.Framework, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
         var names = frameworkFiles.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);

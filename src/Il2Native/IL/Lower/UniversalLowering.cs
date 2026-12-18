@@ -268,16 +268,6 @@ public sealed partial class IlCompiler
         _ => false,
     };
 
-    /// <summary>Where a universal template's objects keep their exact id: the word after the fields of its first base whose layout does not
-    /// depend on a universal argument (its own fields, laid out at run time, follow the word).</summary>
-    internal static int UniversalHiddenOffset(TypeDesc t)
-    {
-        var b = t.BaseType;
-        while (b != null && IlContext.HasUniversal(b)) b = b.BaseType;
-        int end = b is DefType bd ? bd.InstanceByteCountUnaligned.AsInt : IlContext.ObjectHeader;
-        return (end + 3) & ~3;
-    }
-
     /// <summary>The destroy of a universal template's object (the destroy writer calls it; true: done): its fields' references released through
     /// the made type's layout, then the object and its size on the stack for the free, as the destroy of an exact type leaves them.</summary>
     internal bool TryUniversalDestroy(LowBuilder e, TypeDesc x)
@@ -644,7 +634,7 @@ public sealed partial class IlCompiler
                 swritten++;
             }
             int e = defTable + 7 * i;
-            w[e] = final(def); w[e + 1] = def.IsValueType ? 0 : UniversalHiddenOffset(tmpl) + 4; w[e + 2] = written;
+            w[e] = final(def); w[e + 1] = def.IsValueType ? 0 : IlContext.UniversalHiddenOffset(tmpl) + 4; w[e + 2] = written;
             Reloc(e + 3, at);
             w[e + 4] = def.IsValueType ? 1 : 0;
             w[e + 5] = swritten; Reloc(e + 6, sat);

@@ -12,8 +12,6 @@ public interface IBackEnd
     string Target { get; }
     /// <summary>The bytes a pointer takes on the target: the layouts are computed for it.</summary>
     int PointerSize { get; }
-    /// <summary>The target as the type system knows it (architecture, OS, ABI): its layouts are computed for it.</summary>
-    Internal.TypeSystem.TargetDetails TypeSystemTarget { get; }
     /// <summary>The most targets a branch table (BrTable) may have on the target: a dispatch wider than that is a chain of
     /// tests.</summary>
     int MaxBranchTableTargets { get; }

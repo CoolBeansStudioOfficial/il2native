@@ -40,7 +40,7 @@ static class ImporterChecks
     {
         var lib = Build.CoreLib();
         var prog = Build.Program("shapes", Source);
-        var ctx = new IlContext();
+        var ctx = new IlContext(TestConfiguration.Browser32);
         ctx.AddAssemblies([lib, prog]);
         ctx.SetCoreLib();
         var m = ctx.Load("shapes");
@@ -110,7 +110,7 @@ static class ImporterChecks
         }
         const int Small = 6000, Large = 24000;
         var prog = Build.Program("huge", "public static class H {\n" + Method("Small", Small) + Method("Large", Large) + "}\npublic class Program { public static void Main() { } }\n");
-        var hctx = new IlContext();
+        var hctx = new IlContext(TestConfiguration.Browser32);
         hctx.AddAssemblies([lib, prog]);
         hctx.SetCoreLib();
         var type = (MetadataType)hctx.Load("huge").GetType(""u8, "H"u8);
