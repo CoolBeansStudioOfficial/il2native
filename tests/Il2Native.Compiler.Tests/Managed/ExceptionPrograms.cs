@@ -39,6 +39,41 @@ public static class ExceptionPrograms
 
     public static int FinallyViaCall() => SimpleFinallyOnLeave() + 1;
 
+    public static int FinallyWithPureCall()
+    {
+        int state = 1;
+        try { state = PureChain(state); }
+        finally { state = state * 10 + 5; }
+        return state;
+    }
+
+    public static int FinallyWithUnrelatedArray()
+    {
+        var array = new int[1];
+        array[0] = 7;
+        return array[0] + FinallyWithPureCall();
+    }
+
+    public static int FinallyWithEffectfulCall()
+    {
+        int state = 1;
+        try { state = ArrayChain(state); }
+        finally { state = state * 10 + 5; }
+        return state;
+    }
+
+    private static int PureChain(int value) => PureLeaf(value);
+    private static int PureLeaf(int value) => value <= 1 ? value + 2 : PureChain(value - 1) + 1;
+
+    private static int ArrayChain(int value) => ArrayCycle(value);
+    private static int ArrayCycle(int value) => value <= 1 ? ArrayLeaf(value) : ArrayChain(value - 1);
+    private static int ArrayLeaf(int value)
+    {
+        var array = new int[value];
+        array[0] = 4;
+        return array[0];
+    }
+
     public static int NestedFinallyOnLeave()
     {
         int state = 1;

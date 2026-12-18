@@ -12,10 +12,11 @@ internal static class RegisterPlan
     internal const int CallerRoots = Second; // calls have no second successor
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint NoEntry = 15, Unresolved = 16, InvalidOperation = 23;
-    internal const uint OwnershipMask = 3, FinallyResume = 4;
+    internal const uint OwnershipMask = 3, FinallyResume = 4,
+        EffectMayThrow = 8, EffectHasFinally = 16, EffectHasCall = 32;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
 
-    [InlineArray(4)]
+    [InlineArray(5)]
     private struct State<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps dst, TOps src, TOps live, int graphWidth, ReadOnlySpan<T> closure, Span<T> status)
@@ -26,9 +27,12 @@ internal static class RegisterPlan
         T count = src.Load(end);
         State<T> state = default;
         state[0] = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
-        state[1] = state[2] = state[3] = zero;
+        state[1] = state[2] = state[3] = state[4] = zero;
         dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
             new LowerMethod<T, TOps>(dst, src, live, end, count));
+        T needsProof = dst.IfEqual(state[0], zero, dst.And(state[2], state[4]), zero);
+        T effects = ResidentEffects.Verify(dst, src, end, count, needsProof);
+        state[0] = dst.IfEqual(state[0], zero, effects, state[0]);
         dst.Store(dst.Literal((uint)(dst.Capacity - 1)), dst.IfEqual(state[0], zero, count, zero), one);
         status[0] = state[0];
         status[1] = state[2];
@@ -56,7 +60,10 @@ internal static class RegisterPlan
             op.Store(op.Add(slot, C(1)), length, C(1));
             op.Store(op.Add(slot, C(2)), args, C(1));
             op.Store(op.Add(slot, C(3)), op.Add(frame, state[1]), C(1));
-            op.Store(op.Add(slot, C(4)), op.Or(proof.Mode, state[3]), C(1));
+            T flags = op.Or(op.Or(proof.Mode, state[3]), op.IfEqual(proof.Managed, C(1), C(EffectMayThrow), C(0)));
+            op.Store(op.Add(slot, C(4)), flags, C(1));
+            T proofMask = C(EffectHasFinally | EffectHasCall);
+            state[4] = op.IfEqual(op.And(flags, proofMask), proofMask, C(1), state[4]);
         }
     }
 
@@ -79,8 +86,10 @@ internal static class RegisterPlan
             T literal = Field(row, IntegerGraph.Literal);
             T resume = op.IfEqual(kind, C(IntegerGraph.EndFinally),
                 op.IfEqual(literal, zero, zero, C(FinallyResume)), zero);
-            state[3] = op.Or(state[3], resume);
             T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
+            T hasFinally = op.IfEqual(kind, C(IntegerGraph.EndFinally), C(EffectHasFinally), zero);
+            T hasCall = op.IfEqual(call, one, C(EffectHasCall), zero);
+            state[3] = op.Or(state[3], op.Or(resume, op.Or(hasFinally, hasCall)));
             T id = op.Subtract(Field(row, IntegerGraph.High), one);
             T missing = op.IfLess(id, count, zero, call);
             T end = op.IfEqual(kind, C(IntegerGraph.EndFinally), one, zero);

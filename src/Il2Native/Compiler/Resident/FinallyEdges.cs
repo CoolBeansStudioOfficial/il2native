@@ -3,9 +3,9 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 namespace Il2Native.Compiler.Resident;
 
-// Normal-unwind subset: one finally, with no operation
-// in the method that can throw in the supported integer model. Keep the IL
-// transfer kinds; prove and install their explicit edges before SSA traversal.
+// Normal-unwind subset: one finally and no throwing operation. Direct calls
+// remain provisional until the frozen call graph proves their effects.
+// Install explicit verified continuations before SSA traversal.
 internal static class FinallyEdges
 {
     [InlineArray(5)]
@@ -85,7 +85,7 @@ internal static class FinallyEdges
             T source = region.Classify(op, pc), dest = region.Classify(op, op.Subtract(a, one));
             T leave = Eq(kind, Leave), end = Eq(kind, EndFinally);
             T exit = op.And(leave, op.And(Eq(source, 1), Eq(dest, 0)));
-            T safeOp = op.And(op.IfLess(kind, C(NewArray), one, zero), Eq(Eq(kind, Call), 0));
+            T safeOp = op.IfLess(kind, C(NewArray), one, zero);
             safeOp = op.And(safeOp, Eq(Eq(kind, Switch), 0));
             safeOp = op.Or(safeOp, op.Or(leave, end));
             safeOp = op.And(safeOp, Eq(Eq(Field(row, Storage), IntegerSignatures.IntArray), 0));

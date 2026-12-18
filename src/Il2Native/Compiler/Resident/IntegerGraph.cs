@@ -75,6 +75,15 @@ internal static class IntegerGraph
         work[Error] = decode[Error];
         work[Count] = work[Last] = zero;
         op.Fold(run, work, new Visit<T, TOps, TSource>(op, image, body[4], arguments.Result, size), tailSlot: Cursor);
+        // A protected call requires a marker in the reachable graph so the
+        // later effect verifier can gate publication. Reject unusual shapes
+        // with a dead EndFinally until their exceptional graph is present.
+        State<T> protectedShape = default;
+        protectedShape[0] = protectedShape[1] = protectedShape[2] = protectedShape[3] = zero;
+        T check = op.IfEqual(work[Error], zero, protectedBody, zero);
+        op.Fold(op.IfEqual(check, one, size, zero), protectedShape, new ProtectedShape<T, TOps>(op));
+        T missing = op.And(protectedShape[0], op.IfEqual(protectedShape[1], zero, one, zero));
+        work[Error] = op.IfEqual(missing, one, op.Literal(IntegerSignatures.Unsupported), work[Error]);
 
         // Preserve the compact constant summary as a projection of this graph.
         T shape = op.IfEqual(instructions, op.Literal(2), one, zero);
@@ -84,6 +93,19 @@ internal static class IntegerGraph
         shape = op.IfEqual(op.Or(work[Error], body[6]), zero, shape, zero);
         return (work[Error], instructions, work[Cursor], work[Count], decode[Last], shape,
             op.IfEqual(shape, one, op.Load(op.Literal(Literal)), zero));
+    }
+
+    private readonly struct ProtectedShape<T, TOps>(TOps op) : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        public void Apply(T pc, scoped Span<T> state)
+        {
+            T zero = op.Literal(0), one = op.Literal(1);
+            T row = op.Multiply(pc, op.Literal(Stride));
+            T live = op.Load(op.Add(row, op.Literal(In)));
+            T kind = op.IfEqual(live, zero, zero, op.Load(row));
+            state[0] = op.IfEqual(kind, op.Literal(Call), one, state[0]);
+            state[1] = op.IfEqual(kind, op.Literal(EndFinally), one, state[1]);
+        }
     }
 
     private readonly ref struct Decode<T, TOps, TSource>(TOps op, TSource source, T start, T size, IntegerList<T> arguments, IntegerList<T> locals, T protectedBody)

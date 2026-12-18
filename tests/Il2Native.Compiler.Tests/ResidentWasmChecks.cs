@@ -276,6 +276,17 @@ internal static class ResidentWasmChecks
         results.Add((25, 0));
         images.Add(Entry(ExceptionPrograms.FinallyViaCall));
         results.Add((ExceptionPrograms.FinallyViaCall(), 0));
+        foreach (var (program, expected, status) in new (Func<int>, int, uint)[]
+        {
+            (ExceptionPrograms.FinallyWithPureCall, 35, 0),
+            (ExceptionPrograms.FinallyWithUnrelatedArray, 42, 0),
+            (ExceptionPrograms.FinallyWithEffectfulCall, 45, IntegerSignatures.Unsupported)
+        })
+        {
+            if (program() != expected) throw new Exception("Incorrect .NET effect oracle");
+            images.Add(Entry(program));
+            results.Add((expected, status));
+        }
         foreach (var (image, expected) in FinallyDestinations())
         {
             images.Add(image);
