@@ -21,7 +21,7 @@ namespace Il2Native.IL.Memory;
 /// is ever written by a plain store while its container is a member;</item>
 /// <item>the answers do not change during a round's lowering (they are made once from the round's solution).</item>
 /// </list>
-/// Groups.cs (the owner-chain proofs) replaces the default by setting <see cref="StoreKinds.Provider"/>: it may
+/// A solved program carries its owner-chain proofs in GroupFacts. They may
 /// remove edges (fewer cycle-capable types, fewer Inside slots) and give a site a cheaper kind (Down, Fresh, Iso, the
 /// part kinds) where its proof holds; lowering reads only this interface.</summary>
 public interface IGroupFacts
@@ -76,11 +76,18 @@ public static class StoreKinds
 {
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_GROUPS") == "1";
 
-    /// <summary>Groups.cs's facts for a round's solution and its constructed types (null: the default below).</summary>
-    public static Func<ProgramSolution?, IReadOnlyList<TypeDesc>, IGroupFacts>? Provider;
+    /// <summary>Use this solution's group facts, or its conservative derivation when no solve is available.
+    /// Runtime availability is a property of this program, not of another build's solve.</summary>
+    public static IGroupFacts For(ProgramSolution? sol, IReadOnlyList<TypeDesc> constructed)
+    {
+        if (Off || !HasGroupRuntime(constructed)) return NoGroups.Instance;
+        return sol?.GroupFacts is { } facts ? new GroupFactsAdapter(facts) : SimpleGroups.Build(sol, constructed);
+    }
 
-    public static IGroupFacts For(ProgramSolution? sol, IReadOnlyList<TypeDesc> constructed) =>
-        Off ? NoGroups.Instance : Provider != null ? Provider(sol, constructed) : SimpleGroups.Build(sol, constructed);
+    /// <summary>The CoreLib has the group fallback's runtime (Il2Native.Runtime.Rt.ArenaLink).</summary>
+    static bool HasGroupRuntime(IReadOnlyList<TypeDesc> constructed) =>
+        constructed.Count > 0 && constructed[0].Context.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8, throwIfNotFound: false) is MetadataType rt
+        && rt.GetMethods().Any(m => m.GetName() == "ArenaLink");
 
     /// <summary>A store of a reference value at this node (the value stored, and the slot's type); null when the node is
     /// no such store.</summary>

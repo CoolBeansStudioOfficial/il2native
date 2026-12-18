@@ -229,11 +229,6 @@ public sealed partial class ProgramSolution
 
     // ------------------------------------------------------------------ the type sets' side (TypeSets.cs's state)
 
-    /// <summary>The CoreLib has the group fallback's runtime (Il2Native.Runtime.Rt.ArenaLink).</summary>
-    static bool HasGroupRuntime(IReadOnlyList<TypeDesc> constructed) =>
-        constructed.Count > 0 && constructed[0].Context.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8, throwIfNotFound: false) is MetadataType rt
-        && rt.GetMethods().Any(m => m.GetName() == "ArenaLink");
-
     /// <summary>A key's solved set joined with the slot-like keys that may alias it (as a read sees it); null: Top.</summary>
     IdSet? HoldsIds(MemKey k)
     {
@@ -281,10 +276,6 @@ public sealed partial class ProgramSolution
     /// per body (its fresh-object analysis is a fixed point capped like InitStores'), one Tarjan.</summary>
     internal void SolveGroups()
     {
-        // (lowering reads the groups through Memory/StoreKinds.cs: these facts for the solutions that have them)
-        // (a CoreLib without the group runtime, the IL tests' stub: no groups, the cycles leak as before the group machinery)
-        StoreKinds.Provider ??= (sol, constructed) => !HasGroupRuntime(constructed) ? NoGroups.Instance
-            : sol?.GroupFacts is { } gf ? new GroupFactsAdapter(gf) : SimpleGroups.Build(sol, constructed);
         GroupFacts = null;
         // (the solution is frozen when the solve ends and lowering reads it on several threads: the whole-program
         // reflection flag is computed here, never on first read during lowering)
