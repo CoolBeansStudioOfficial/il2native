@@ -294,6 +294,10 @@ internal static class ResidentWasmChecks
         results.Add((42, 0));
         images.Add(Entry(GenericPrograms.EchoTwoWidths));
         results.Add((GenericPrograms.EchoTwoWidths(), 0));
+        images.Add(Entry(GenericPrograms.Combined));
+        results.Add((GenericPrograms.Combined(), 0));
+        images.Add(Entry(GenericPrograms.ConstrainedCall));
+        results.Add((GenericPrograms.ConstrainedCall(), IntegerGraph.Unsupported));
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
         var faults = new Dictionary<int, int>();
@@ -485,7 +489,8 @@ internal static class ResidentWasmChecks
 
     private static IEnumerable<(byte[] Image, int Expected)> WideProgramCases() =>
         FinallyCases().Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
-            .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()));
+            .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()))
+            .Append((Entry(GenericPrograms.Combined), GenericPrograms.Combined()));
 
     internal static object Vectors()
     {

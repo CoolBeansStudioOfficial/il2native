@@ -38,13 +38,7 @@ internal static class EntryDependencies
 
         // MethodList starts are nondecreasing. Empty types share the next start,
         // so the last start at or before the entry determines its owner.
-        T end = op.Add(methodCount, one);
-        TypeState<T> types = default;
-        types[Previous] = zero; types[ModuleEnd] = end; types[OwnerRid] = zero;
-        types[OwnerStart] = zero; types[OwnerEnd] = end; types[TablesValid] = valid;
-        T column = op.Add(layout[0], op.Subtract(layout[2], layout[3]));
-        op.Fold(op.IfEqual(valid, one, typeCount, zero), types,
-            new TypeStep<T, TOps, TSource>(op, image, column, layout[2], layout[3], entry, end));
+        TypeState<T> types = ScanTypes(op, image, layout, entry, methodCount, valid);
 
         T owner = types[OwnerRid];
         T tablesOk = types[TablesValid];
@@ -71,6 +65,34 @@ internal static class EntryDependencies
         output[1] = op.IfEqual(ok, one, module[Initializer], zero);
         output[2] = op.IfEqual(ok, one, declaring[Initializer], zero);
         output[3] = op.IfEqual(ok, one, op.Or(op.Literal(0x02000000), owner), zero);
+    }
+
+    internal static T DeclaringType<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> layout,
+        T method, T methodCount, T active)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T zero = op.Literal(0), one = op.Literal(1);
+        T width = layout[3], count = layout[1];
+        T valid = op.IfEqual(width, op.Literal(2), active, op.IfEqual(width, op.Literal(4), active, zero));
+        valid = op.IfLess(layout[2], width, zero, valid);
+        valid = op.IfLess(op.Subtract(method, one), methodCount, valid, zero);
+        valid = op.IfFits(layout[0], count, layout[2], image.Length, valid, zero);
+        var owner = ScanTypes(op, image, layout, method, methodCount, valid);
+        return op.IfEqual(owner[TablesValid], one, owner[OwnerRid], zero);
+    }
+
+    private static TypeState<T> ScanTypes<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> layout,
+        T entry, T methodCount, T valid)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T zero = op.Literal(0), one = op.Literal(1), end = op.Add(methodCount, one);
+        TypeState<T> types = default;
+        types[Previous] = zero; types[ModuleEnd] = end; types[OwnerRid] = zero;
+        types[OwnerStart] = zero; types[OwnerEnd] = end; types[TablesValid] = valid;
+        T column = op.Add(layout[0], op.Subtract(layout[2], layout[3]));
+        op.Fold(op.IfEqual(valid, one, layout[1], zero), types,
+            new TypeStep<T, TOps, TSource>(op, image, column, layout[2], layout[3], entry, end));
+        return types;
     }
 
     private static T ReadIndex<T, TOps, TSource>(TOps op, TSource image, T at, T width)

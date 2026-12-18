@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Il2Native.Compiler.Resident;
 
 // Read the checked MethodSpec envelope (ECMA-335 II.22.29 and II.23.2.15).
@@ -73,29 +75,22 @@ internal static class GenericMethodSpec
         // row nor its blob offset participates. Zero leaves binding open.
         T definitionToken = op.IfEqual(kind, zero, ownerToken, zero);
         T argument = op.IfEqual(primitive, one, firstType, zero);
-        T closed = ClosedScalarTemplate(op, image, generics, definition, definitionToken, ownerSig, ownerLength, argument);
+        T closed = ClosedScalarTemplate(op, image, generics, info[8..16], metadata[2], definition, definitionToken, ownerSig, ownerLength, argument);
         return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end), Keep(definitionToken), Keep(argument), Keep(closed));
     }
 
-    // Initial executable slice: one unconstrained method parameter on a
+    // Initial executable slice: one proven primitive method parameter on a
     // nongeneric declaring type, with a static i32() or substituted T(T) signature.
     // The normal IL importer still verifies the body after instantiation.
     private static T ClosedScalarTemplate<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> generics,
-        T definition, T token, T signature, T length, T argument)
+        ReadOnlySpan<T> layout, T methodCount, T definition, T token, T signature, T length, T argument)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T C(uint n) => op.Literal(n);
         T zero = C(0), one = C(1);
         T Eq(T value, uint n) => op.IfEqual(value, C(n), one, zero);
         var read = new ImageReader<T, TOps, TSource>(op, image);
-        var parameter = generics[MetadataRows.GenericParam..MetadataRows.MethodSpec];
-        var constraints = generics[MetadataRows.GenericConstraint..];
-        T row = parameter[0], width = parameter[3], at = op.Add(row, C(4));
-        T owner = op.IfEqual(width, C(2), read.U16(at), read.U32(at));
-        T rid = op.And(token, C(0xffffff));
-        T belongs = op.IfEqual(owner, op.Or(op.ShiftLeft(rid, 1), one), one, zero);
-        T facts = op.And(Eq(parameter[1], 1), Eq(constraints[1], 0));
-        facts = op.And(facts, op.And(Eq(read.U32(row), 0), belongs));
+
         T prefix = read.U32(signature);
         T closedConstant = op.And(Eq(length, 4), Eq(prefix, 0x08000110));
         T closedUnary = op.And(Eq(length, 7), Eq(prefix, 0x1e010110));
@@ -106,10 +101,72 @@ internal static class GenericMethodSpec
         closedUnary = op.And(closedUnary, integer);
         T status = IntegerSignatures.CheckMethod(op, read.U16(definition, 6), read.U16(definition, 4), zero);
         T known = op.And(Eq(Eq(token, 0), 0), Eq(Eq(argument, 0), 0));
-        T legal = op.And(known, op.And(facts, Eq(status, 0)));
         T shape = op.IfEqual(closedConstant, one, C(ParameterlessScalar),
             op.IfEqual(closedUnary, one, C(SubstitutedUnary), zero));
-        return op.IfEqual(legal, one, shape, zero);
+        T candidate = op.And(op.And(known, Eq(status, 0)), Eq(Eq(shape, 0), 0));
+        T rid = op.And(token, C(0xffffff));
+        T owner = EntryDependencies.DeclaringType(op, image, layout, rid, methodCount, candidate);
+        T active = op.And(candidate, Eq(Eq(owner, 0), 0));
+        T parameter = FindParameter(op, image, generics, owner, rid, active);
+        return op.IfEqual(parameter, zero, zero, shape);
+    }
+
+    [InlineArray(2)]
+    private struct ParameterProof<T> { private T first; }
+
+    private static T FindParameter<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> generics,
+        T owner, T method, T active)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T zero = op.Literal(0), one = op.Literal(1);
+        var parameters = generics[MetadataRows.GenericParam..MetadataRows.MethodSpec];
+        var constraints = generics[MetadataRows.GenericConstraint..];
+        ParameterProof<T> state = default;
+        state[0] = state[1] = zero;
+        T methodOwner = op.Or(op.ShiftLeft(method, 1), one), typeOwner = op.ShiftLeft(owner, 1);
+        op.Fold(op.IfEqual(active, one, parameters[1], zero), state,
+            new Parameter<T, TOps, TSource>(op, image, parameters[0], parameters[2], parameters[3], typeOwner, methodOwner));
+        T found = op.IfEqual(state[0], zero, zero, op.IfEqual(state[1], zero, one, zero));
+        op.Fold(op.IfEqual(found, one, constraints[1], zero), state,
+            new Constraint<T, TOps, TSource>(op, image, constraints[0], constraints[2], constraints[3]));
+        return op.IfEqual(state[1], zero, state[0], zero);
+    }
+
+    private readonly ref struct Parameter<T, TOps, TSource>(TOps op, TSource source, T table, T stride, T width,
+        T typeOwner, T methodOwner) : IRowStep<T>
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = op.Literal(0), one = op.Literal(1);
+            var read = new ImageReader<T, TOps, TSource>(op, image);
+            T row = op.Add(table, op.Multiply(index, stride));
+            T owner = op.IfEqual(width, op.Literal(2), read.U16(row, 4), read.U32(row, 4));
+            T target = op.IfEqual(owner, methodOwner, one, zero);
+            // An exact CLI primitive value type satisfies new() without
+            // resolving a nominal constraint. Other flags still need proof.
+            T number = read.U16(row), flags = read.U16(row, 2);
+            T unsupported = op.And(flags, op.Literal(0xffef));
+            T clean = op.IfEqual(number, zero, op.IfEqual(unsupported, zero,
+                op.IfEqual(state[0], zero, one, zero), zero), zero);
+            T invalid = op.IfEqual(owner, typeOwner, one, op.IfEqual(clean, one, zero, target));
+            state[0] = op.IfEqual(op.And(target, clean), one, op.Add(index, one), state[0]);
+            state[1] = op.Or(state[1], invalid);
+        }
+    }
+
+    private readonly ref struct Constraint<T, TOps, TSource>(TOps op, TSource source, T table, T stride, T width)
+        : IRowStep<T> where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        public void Apply(T index, scoped Span<T> state)
+        {
+            var read = new ImageReader<T, TOps, TSource>(op, image);
+            T row = op.Add(table, op.Multiply(index, stride));
+            T owner = op.IfEqual(width, op.Literal(2), read.U16(row), read.U32(row));
+            state[1] = op.IfEqual(owner, state[0], op.Literal(1), state[1]);
+        }
     }
 
     private static T Prefix<T, TOps>(TOps op, T lead) where TOps : IWordOps<T> =>
