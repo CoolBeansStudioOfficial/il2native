@@ -2,18 +2,18 @@ using System.Runtime.CompilerServices;
 
 namespace Il2Native.Compiler.Resident;
 
-// Reference-free integer programs have no ownership actions. Block arguments
+// Each method carries its verified region obligation. Block arguments
 // at equal stack depth share a register, so every edge transfers its prefix
 // without copies. Calls receive a contiguous range and a frozen method index.
 internal static class RegisterPlan
 {
     internal const int Kind = 0, Immediate = 1, High = 2, Storage = 3, Left = 4, Right = 5,
         Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
-    internal const int Method = 4; // first instruction, span, parameters, total registers
+    internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint NoEntry = 15, Unresolved = 16;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
 
-    [InlineArray(2)]
+    [InlineArray(3)]
     private struct State<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps dst, TOps src, int graphWidth, ReadOnlySpan<T> closure, Span<T> status)
@@ -24,11 +24,12 @@ internal static class RegisterPlan
         T count = src.Load(end);
         State<T> state = default;
         state[0] = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
-        state[1] = zero;
+        state[1] = state[2] = zero;
         dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
             new LowerMethod<T, TOps>(dst, src, end, count));
         dst.Store(dst.Literal((uint)(dst.Capacity - 1)), dst.IfEqual(state[0], zero, count, zero), one);
         status[0] = state[0];
+        status[1] = state[2];
     }
 
     private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, T end, T count) : IRowStep<T>
@@ -43,13 +44,17 @@ internal static class RegisterPlan
             T graph = op.Multiply(start, C(IntegerGraph.Stride));
             T locals = op.And(src.Load(op.Add(graph, C(IntegerGraph.Frame))), C(65535));
             T frame = op.Add(args, locals);
+            var proof = FrameOwnership.Verify(src, graph, length, count);
+            state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
+            state[2] = op.Or(state[2], proof.Managed);
             state[1] = C(0);
-            op.Fold(length, state, new Lower<T, TOps>(op, src, count, start, args, frame));
+            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, count, start, args, frame));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
             op.Store(slot, start, C(1));
             op.Store(op.Add(slot, C(1)), length, C(1));
             op.Store(op.Add(slot, C(2)), args, C(1));
             op.Store(op.Add(slot, C(3)), op.Add(frame, state[1]), C(1));
+            op.Store(op.Add(slot, C(4)), proof.Owns, C(1));
         }
     }
 

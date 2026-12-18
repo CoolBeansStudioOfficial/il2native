@@ -4,17 +4,18 @@ namespace Il2Native.Compiler.Resident;
 
 // CLI storage types remain distinct across frame and call boundaries. The
 // evaluation stack widens small integers to i32 and ignores signedness.
-internal readonly record struct IntegerList<T>(T Status, T Count, T Start, T Result);
+internal readonly record struct IntegerList<T>(T Status, T Count, T Start, T End, T Result);
 
 internal static class IntegerSignatures
 {
     internal const uint Malformed = 8, Unsupported = 9;
     internal const uint Void = 1, Boolean = 2, Char = 3, I1 = 4, U1 = 5, I2 = 6, U2 = 7,
-        I4 = 8, U4 = 9, I8 = 10, U8 = 11;
+        I4 = 8, U4 = 9, I8 = 10, U8 = 11, IntArray = 0x1d;
 
     internal static T Stack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
         op.IfLess(type, op.Literal(Boolean), op.Literal(0),
-            op.IfLess(type, op.Literal(I8), op.Literal(1), op.Literal(2)));
+            op.IfLess(type, op.Literal(I8), op.Literal(1),
+                op.IfEqual(type, op.Literal(IntArray), op.Literal(3), op.Literal(2))));
 
     internal static T Blob<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> info, T at)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
@@ -24,16 +25,35 @@ internal static class IntegerSignatures
         return op.IfEqual(info[6], op.Literal(2), read.U16(sig), read.U32(sig));
     }
 
-    [InlineArray(1)]
+    [InlineArray(2)]
     private struct Check<T> { private T first; }
 
-    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source, T start)
+    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source)
         : IRowStep<T> where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
-        public void Apply(T i, scoped Span<T> state) =>
-            state[0] = op.IfLess(op.Subtract(image.Read8(op.Add(start, i)), op.Literal(Boolean)),
-                op.Literal(U8 - Boolean + 1), state[0], op.Literal(Unsupported));
+        public void Apply(T i, scoped Span<T> state)
+        {
+            T type = image.Read8(state[1]), one = op.Literal(1);
+            T array = op.IfEqual(type, op.Literal(IntArray), one, op.Literal(0));
+            T valid = op.IfLess(op.Subtract(type, op.Literal(Boolean)), op.Literal(U8 - Boolean + 1),
+                one, op.IfEqual(image.Read8(op.Add(state[1], one)), op.Literal(I4), array, op.Literal(0)));
+            state[0] = op.IfEqual(valid, one, state[0], op.Literal(Unsupported));
+            state[1] = op.Add(state[1], op.Add(one, array));
+        }
+    }
+
+    internal static T Slot<T, TOps, TSource>(TOps op, TSource image, T start, T end, T count, T ordinal)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        // Keep the fixed-width scalar signature lookup constant-time.
+        T fixedWidth = op.IfEqual(op.Add(start, count), end, op.Literal(1), op.Literal(0));
+        Check<T> cursor = default;
+        cursor[0] = op.Literal(0);
+        cursor[1] = op.IfEqual(fixedWidth, op.Literal(1), op.Add(start, ordinal), start);
+        op.Fold(op.IfEqual(fixedWidth, op.Literal(1), op.Literal(0), ordinal), cursor,
+            new Element<T, TOps, TSource>(op, image));
+        return image.Read8(cursor[1]);
     }
 
     internal static T CheckMethod<T, TOps>(TOps op, T attrs, T impl, T status) where TOps : IWordOps<T>
@@ -60,7 +80,7 @@ internal static class IntegerSignatures
         T status = op.IfEqual(init, one, list.Status, op.Literal(Unsupported));
         status = op.IfEqual(enabled, one, status, op.Literal(Malformed));
         status = op.IfEqual(token, zero, zero, status);
-        return new(status, op.IfEqual(status, zero, list.Count, zero), list.Start, zero);
+        return new(status, op.IfEqual(status, zero, list.Count, zero), list.Start, list.End, zero);
     }
 
     internal static IntegerList<T> List<T, TOps, TSource>(TOps op, TSource image,
@@ -84,7 +104,7 @@ internal static class IntegerSignatures
         T fixedBytes = op.Add(C(locals ? 1u : 2u), countWidth);
         T invalid = C(Malformed), unsupported = C(Unsupported);
         T status = op.IfEqual(read.Byte(payload), C(locals ? 7u : 0u), zero, unsupported);
-        status = op.IfEqual(length, op.Add(fixedBytes, count), status, unsupported);
+        status = op.IfLess(length, op.Add(fixedBytes, count), unsupported, status);
         status = op.IfLess(C(65535), count, unsupported, status);
         T result = locals ? zero : image.Read8(op.Add(countAt, countWidth));
         if (!locals)
@@ -96,9 +116,11 @@ internal static class IntegerSignatures
         status = op.IfFits(heap, size, one, image.Length, status, invalid);
         Check<T> check = default;
         check[0] = status;
-        op.Fold(op.IfEqual(status, zero, count, zero), check,
-            new Element<T, TOps, TSource>(op, image, op.Add(payload, fixedBytes)));
-        return new(check[0], op.IfEqual(check[0], zero, count, zero), op.Add(payload, fixedBytes), result);
+        check[1] = op.Add(payload, fixedBytes);
+        op.Fold(op.IfEqual(status, zero, count, zero), check, new Element<T, TOps, TSource>(op, image));
+        T end = op.Add(payload, length);
+        status = op.IfEqual(check[0], zero, op.IfEqual(check[1], end, zero, unsupported), check[0]);
+        return new(status, op.IfEqual(status, zero, count, zero), op.Add(payload, fixedBytes), end, result);
     }
 
     // ECMA-335 compressed unsigned integer. The caller distinguishes zero from an invalid prefix.

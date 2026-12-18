@@ -46,6 +46,9 @@ internal static class ResidentWasmChecks
 
     internal static void Run()
     {
+        var managed = PeBatch.Pack([File.ReadAllBytes(typeof(Radix).Assembly.Location)]).ExecuteScalar();
+        if (managed.Closure[0] != 0 || managed.Graph[^1] != 5)
+            throw new Exception("Managed sorter did not close over its five methods");
         var (_, cases) = Compile();
         byte[] image = File.ReadAllBytes(typeof(Fixture).Assembly.Location);
         byte[] module = ResidentCompiler.CompileWasm(image);

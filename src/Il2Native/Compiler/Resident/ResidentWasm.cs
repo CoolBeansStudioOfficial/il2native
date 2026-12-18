@@ -11,12 +11,13 @@ internal static class ResidentWasm
     [InlineArray(1)]
     internal struct Cursor<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps dst, TOps src, int planWidth, T prior,
+    internal static void Define<T, TOps>(TOps dst, TOps src, int planWidth, ReadOnlySpan<T> lowered,
         WasmTarget target, Span<T> publication) where TOps : IQueueWords<T>
     {
         T C(uint n) => dst.Literal(n);
         T zero = C(0), one = C(1), end = C((uint)(planWidth - 1));
         T count = src.Load(end);
+        T prior = dst.IfEqual(lowered[1], zero, lowered[0], dst.IfEqual(lowered[0], zero, C(20), lowered[0]));
         T total = dst.Add(count, C(2));
         var w = new WasmWriter<T, TOps>(dst, zero);
         foreach (byte b in "\0asm\u0001\0\0\0"u8) w.B(b);

@@ -79,7 +79,7 @@ internal static class MetadataRows
         Span<T> row, Span<T> signature, Span<T> layout)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 8)
+        if (header.Length != 8 || row.Length != 8 || signature.Length != 8 || layout.Length != 14)
             throw new ArgumentException("Invalid metadata row width");
         var read = new ImageReader<T, TOps, TSource>(op, image);
         T C(uint n) => op.Literal(n);
@@ -139,6 +139,7 @@ internal static class MetadataRows
             position = op.Add(position, op.Multiply(rows, stride));
         }
         Advance(modules, op.Add(op.Add(two, strings), op.Multiply(C(3), guids)));
+        T refsAt = position;
         Advance(refs, op.Add(scope, names));
         T typeOffset = position;
         Advance(types, typeStride);
@@ -168,6 +169,31 @@ internal static class MetadataRows
         Advance(counts[16], op.Add(four, fieldWidth));
         T localOffset = position;
         Advance(locals, blobs);
+        // Walk the remaining tables up to AssemblyRef for primitive TypeRef
+        // resolution. Keep failures local to consumers of this extra layout.
+        T methodTablesOk = tablesOk;
+        T events = counts[20], properties = counts[23], modulesRef = counts[26];
+        Advance(counts[18], op.Add(typeWidth, Width(events)));
+        Advance(counts[19], Width(events));
+        Advance(events, op.Add(two, op.Add(strings, typeRef)));
+        Advance(counts[21], op.Add(typeWidth, Width(properties)));
+        Advance(counts[22], Width(properties));
+        Advance(properties, op.Add(two, op.Add(strings, blobs)));
+        Advance(counts[24], op.Add(two, op.Add(methodWidth, Width(Max(events, properties), 32768))));
+        Advance(counts[25], op.Add(typeWidth, op.Multiply(two, Width(Max(methods, memberRefs), 32768))));
+        Advance(modulesRef, strings);
+        Advance(counts[27], blobs);
+        Advance(counts[28], op.Add(op.Add(two, Width(Max(fields, methods), 32768)), op.Add(strings, Width(modulesRef))));
+        Advance(counts[29], op.Add(four, fieldWidth));
+        Advance(counts[30], C(8));
+        Advance(counts[31], four);
+        Advance(counts[32], op.Add(C(16), op.Add(blobs, names)));
+        Advance(counts[33], four);
+        Advance(counts[34], C(12));
+        T assembliesAt = position, assemblyStride = op.Add(C(12), op.Add(names, op.Add(blobs, blobs)));
+        Advance(counts[35], assemblyStride);
+        T assemblies = op.IfEqual(tablesOk, one, counts[35], zero);
+        tablesOk = methodTablesOk;
 
         T token = header[6], rid = op.And(token, C(0xffffff));
         T entry = op.Add(methodOffset, op.Multiply(op.Subtract(rid, one), methodStride));
@@ -213,5 +239,11 @@ internal static class MetadataRows
         layout[5] = Entry(streams[Strings + 1]);
         layout[6] = Entry(strings);
         layout[7] = Entry(rid);
+        layout[8] = Entry(refsAt);
+        layout[9] = Entry(refs);
+        layout[10] = Entry(scope);
+        layout[11] = Entry(assembliesAt);
+        layout[12] = Entry(assemblies);
+        layout[13] = Entry(assemblyStride);
     }
 }

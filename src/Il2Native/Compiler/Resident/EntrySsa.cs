@@ -7,7 +7,7 @@ internal static class EntrySsa
         ReadOnlySpan<T> signature, ReadOnlySpan<T> headers, ReadOnlySpan<T> raw, Span<T> body, Span<T> row)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
-        if (metadata.Length != 8 || signature.Length != 16 || raw.Length != 8 || body.Length != 8 || row.Length != 8)
+        if (metadata.Length != 8 || signature.Length != 22 || raw.Length != 8 || body.Length != 8 || row.Length != 8)
             throw new ArgumentException("Invalid SSA row width");
 
         var graph = MethodQueue.Import(op, capacity, image, metadata, signature, headers, raw);

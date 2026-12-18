@@ -3,9 +3,10 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="Input/**/*.cs;Library/**/*.cs;Bridge/**/*.cs;Multi/**/*.cs" />
+    <Compile Remove="Managed/**/*.cs;Input/**/*.cs;Library/**/*.cs;Bridge/**/*.cs;Multi/**/*.cs" />
     <ProjectReference Include="Multi/Multi.csproj" />
     <ProjectReference Include="Library/Library.csproj" Aliases="library" />
+    <ProjectReference Include="Managed/Managed.csproj" />
     <ProjectReference Include="Input/Input.csproj" />
     <ProjectReference Include="../../src/Il2Native/Compiler/Il2Native.Compiler.csproj" />
   </ItemGroup>

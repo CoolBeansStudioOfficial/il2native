@@ -28,7 +28,7 @@ internal sealed class PeBatch
 
     private static readonly RowSlot Headers = new(0, 8, "headers");
     private static readonly RowSlot Methods = new(1, 8, "methods");
-    private static readonly RowSlot Signatures = new(2, 16, "signatures");
+    private static readonly RowSlot Signatures = new(2, 22, "signatures");
     private static readonly RowSlot Raw = new(3, 8, "raw");
     private static readonly RowSlot Bodies = new(4, 8, "bodies");
     private static readonly RowSlot Ssa = new(5, 8, "ssa");
@@ -40,7 +40,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
     private readonly RowSlot graph, methodDependencies, registers, modules;
-    private static readonly RowSlot Lowered = new(15, 1, "lowered");
+    private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
     private readonly WasmTarget? target;
     private readonly int graphCapacity;
@@ -119,7 +119,7 @@ internal sealed class PeBatch
         {
             var output = frame.WritePart(methodDependencies, parts, i, out T part);
             DependencyMap.Resolve(frame.Source(graph), frame.Image, frame.Read(Methods),
-                frame.Read(Signatures)[8..], graph.Width, part, output);
+                frame.Read(Signatures)[8..16], graph.Width, part, output);
         }
         frame.EndMap();
         DependencyMap.Join<T, TOps>(frame.Source(methodDependencies), frame.Write(Dependencies));
@@ -145,7 +145,7 @@ internal sealed class PeBatch
                 frame.Read(Closure), frame.Write(Lowered));
             frame.EndMap();
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), registers.Width,
-                frame.Read(Lowered)[0], target, frame.Write(Publication));
+                frame.Read(Lowered), target, frame.Write(Publication));
             frame.EndMap();
         }
         frame.Write(Marks)[0] = frame.Read(target is null ? Closure : Publication)[0];
