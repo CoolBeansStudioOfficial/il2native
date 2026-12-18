@@ -88,7 +88,7 @@ public sealed partial class IlCompiler
     public int DataflowPrimaryMisses { get; private set; }
     /// <summary>After a Dataflow compile: the primary misses of every lowering, the ones the engine resumed from included (761).</summary>
     public int DataflowRequests { get; private set; }
-    int _earlierPrimaryMisses;
+
     /// <summary>A test's switch (761): no lowering needs are declared, so the check must find the requests.</summary>
     public bool DataflowNoNeeds;
     /// <summary>After a Dataflow compile: the methods lowered as a trap because no receiver reaches them (NoReceiver).</summary>
@@ -508,8 +508,7 @@ public sealed partial class IlCompiler
         if (trace) Report("fixed point");
         // (lowering's imports go to a cache of their own, which reads the engine's: the engine never takes one of lowering's)
         using var lowerCache = x.Facts.Cache is { } engineCache ? new ImportCache(engineCache) { HasPlugins = engineCache.HasPlugins, PluginConfig = engineCache.PluginConfig } : null;
-        _earlierPrimaryMisses = 0;
-        IlCompiler? earlier = null;
+        int earlierPrimaryMisses = 0;
         // (discovery rounds: after a lowering that constructed types the fixed point did not mark, the next lowerings only find what
         // else lowering asks for (a naive plan, and once the plan keys are marked no site tokens, groups or signatures) while they find
         // constructions; then the full one.
@@ -522,27 +521,13 @@ public sealed partial class IlCompiler
             if (lastDiscovery) discCount++;
             bool discovery = discoverNext && !s_noDiscoveryRounds;
             lastDiscovery = discovery;
-            // (an earlier lowering's primary misses, which the engine resumed from: counted for DataflowRequests)
-            if (earlier != null) foreach (var m in earlier.FlowMisses) if (m.Primary) _earlierPrimaryMisses++;
             var c = FreshRound(1 + resume, true);
-            earlier = c;
             c.Facts.Cache = lowerCache;
             c._flow = r;
             c.Facts.NoIdioms = x.Facts.NoIdioms;
             // (lowering's own imports and fact reads see the final facts, read-only, Top read as Bottom)
             c.Facts.Previous = RoundFacts.FromScanResult(r, c.Facts.PreinitStatic);
-            // (the solve covers every live method and constructed type: lowering takes their imports from it)
-            c._seedMethods = [];
-            c._seedTypes = [];
-            foreach (var n in r.LiveNodes)
-                if (n is MethodNode mn) c._seedMethods.Add(mn.Method);
-                else if (n is ConstructedNode cn) c._seedTypes.Add(cn.Type);
-            // (the seeds with a caller the solver's reach doesn't see: a live edge into them that isn't one the reach makes too (a root,
-            // lowering's late imports and plan keys, reflection, lowering's needs, a replacement: MethodSource.ReachFinds). They stay
-            // external roots of lowering's solve, unknown arguments, even when the reach finds them)
-            c._externalSeeds = [];
-            foreach (var (_, to, why) in r.LiveEdges)
-                if (to is MethodNode tm && !MethodSource.ReachFinds(why)) c._externalSeeds.Add(tm.Method);
+            c._scanReachInputs = new ScanReachInputs(r);
             c._resumeLeft = resume - discCount < MaxResumes;
             c.Discovery = discovery;
             // (a discovery round's solve is light (no site tokens, groups, freeze or signatures) once a full solve found every plan key
@@ -550,6 +535,7 @@ public sealed partial class IlCompiler
             c.LightSolve = discovery && keysSettled;
             var before = RoundFacts.Current;
             RoundFacts.Current = new FinalView(r);
+            bool published = false;
             try
             {
                 c.ReachPhase(entry);
@@ -691,7 +677,7 @@ public sealed partial class IlCompiler
                 c._solver?.CheckEncodable();
                 var lowered = c.SealLowProgram();
                 DataflowResumes = resume - discCount;
-                ReportMisses(c, entry);
+                ReportMisses(c, entry, earlierPrimaryMisses);
                 c.ReportRequiresWarnings(r);
                 Diagnostics.AddRange(c.Diagnostics);
                 FinalTypes = c.FinalTypeMap(); FinalEscape = c._escape;
@@ -709,9 +695,24 @@ public sealed partial class IlCompiler
                             Console.Error.WriteLine($"dataflow reads: {n}{(r.IsLive(n) ? "" : " (not live)")} args({args}) :: {string.Join(" | ", r.Reads(n))}");
                         }
                 if (Environment.GetEnvironmentVariable("IL2NATIVE_DATAFLOW_GRAPH") is { Length: > 0 } g) { using var w = new System.IO.StreamWriter(g); r.WriteGraph(w); }
+                published = true;
                 return lowered;
             }
-            finally { RoundFacts.Current = before; }
+            finally
+            {
+                RoundFacts.Current = before;
+                if (!published)
+                {
+                    // Retain the audit count, not a compiler, solution or live
+                    // scan projection from an abandoned legacy round.
+                    foreach (var m in c.FlowMisses) if (m.Primary) earlierPrimaryMisses++;
+                    c._solver = null;
+                    c.Solution = null;
+                    c._flow = null;
+                    c._scanReachInputs = null;
+                    c.Facts.Previous = null;
+                }
+            }
         }
     }
 
@@ -816,7 +817,7 @@ public sealed partial class IlCompiler
 
     /// <summary>Lowering's requests outside the fixed point (2.4): a hard error under IL2NATIVE_DATAFLOW_CHECK=1, listed with
     /// =log; counted on stderr and in IL2NATIVE_DATAFLOW_REQUIRE_LOG (one line per compile).</summary>
-    void ReportMisses(IlCompiler c, MethodDesc? entry)
+    void ReportMisses(IlCompiler c, MethodDesc? entry, int earlierPrimaryMisses)
     {
         var all = c.FlowMisses;
         var misses = new List<(DepNode Node, MethodDesc? By, string What, bool Primary)>();
@@ -825,7 +826,7 @@ public sealed partial class IlCompiler
         foreach (var m in misses) shown.Add((m.Node + " <- " + (m.By?.ToString() ?? "") + " " + m.What).Replace('\t', ' ').Replace('\n', ' '));
         var listed = new List<string>(misses.Count);
         foreach (var m in misses) listed.Add($"  {m.Node} <- {(m.By != null ? m.By + " " : "")}{m.What}");
-        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowRequests = _earlierPrimaryMisses + misses.Count; DataflowTraps = c.DataflowTraps;
+        DataflowMisses = all.Count; DataflowPrimaryMisses = misses.Count; DataflowRequests = earlierPrimaryMisses + misses.Count; DataflowTraps = c.DataflowTraps;
         if (s_requireLog != null)
             lock (s_requireLogLock)
                 System.IO.File.AppendAllLines(s_requireLog, [$"{Program(entry)}\t{misses.Count}\t{all.Count}\t" +

@@ -101,7 +101,7 @@ public sealed class Engine
     readonly Dictionary<int, ScanRead[]> _prevReadsOf = new();
     readonly Dictionary<int, HashSet<DepNode>> _replacementsOf = new();
     // each node's dependencies as its last processing declared them (static targets; conditionals with their condition)
-    Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> _lastDeps = new();
+    Dictionary<int, List<ScanDependency>> _lastDeps = new();
     List<(DepNode Node, string Reason)> _roots = [];
 
     // the check: each node's last dependencies, set members and contributions
@@ -323,22 +323,24 @@ public sealed class Engine
     void Replay(int id, Ctx ctx)
     {
         HashSet<object>? deps = _depsOf != null ? [] : null;
-        var last = new List<(DepNode, DepNode?, string)>();
+        var last = new List<ScanDependency>();
         _lastDeps[id] = last;
         Dictionary<Cell, object>? contribs = _contribOf != null ? new() : null;
         HashSet<DepNode>? replaced = null;
         foreach (var op in ctx.Ops)
             switch (op.Kind)
             {
-                case OpKind.Static or OpKind.Replacement:
+                case OpKind.Static or OpKind.Replacement or OpKind.Managed or OpKind.ManagedReplacement:
                     deps?.Add(op.Target!);
-                    if (op.Kind == OpKind.Replacement && deps != null) (replaced ??= []).Add(op.Target!);
-                    last.Add((op.Target!, null, op.Reason!));
+                    if (op.Kind is OpKind.Replacement or OpKind.ManagedReplacement && deps != null) (replaced ??= []).Add(op.Target!);
+                    last.Add(op.Kind is OpKind.Managed or OpKind.ManagedReplacement
+                        ? ScanDependency.Managed(op.Target!, op.Reason!)
+                        : ScanDependency.Guarded(op.Target!, null, op.Reason!));
                     Mark(op.Target!, id, op.Reason!);
                     break;
                 case OpKind.Conditional:
                     deps?.Add(("if", op.Condition!, op.Target!));
-                    last.Add((op.Target!, op.Condition!, op.Reason!));
+                    last.Add(ScanDependency.Guarded(op.Target!, op.Condition!, op.Reason!));
                     if (_ids.ContainsKey(op.Condition!)) Mark(op.Target!, id, op.Reason!);
                     else
                     {
@@ -561,7 +563,7 @@ public sealed class Engine
     }
     static readonly bool s_noSetIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SET_INDEX") == "1";
 
-    enum OpKind : byte { Static, Conditional, Contribute, ContributeTypes, Add, Replacement }
+    enum OpKind : byte { Static, Conditional, Contribute, ContributeTypes, Add, Replacement, Managed, ManagedReplacement }
 
     readonly record struct Op(OpKind Kind, DepNode? Target = null, DepNode? Condition = null, string? Reason = null, Cell Cell = default, Val Value = default, TypeSet Types = default, object? Member = null);
 
@@ -619,6 +621,8 @@ public sealed class Engine
         }
 
         public void Static(DepNode target, string reason) => Ops.Add(new(OpKind.Static, Target: target, Reason: reason));
+        public void ManagedDependency(DepNode target, string reason, bool replacement = false) =>
+            Ops.Add(new(replacement ? OpKind.ManagedReplacement : OpKind.Managed, Target: target, Reason: reason));
         public void Replacement(DepNode target, string reason) => Ops.Add(new(OpKind.Replacement, Target: target, Reason: reason));
         public void Conditional(DepNode condition, DepNode target, string reason) => Ops.Add(new(OpKind.Conditional, Target: target, Condition: condition, Reason: reason));
         public void Contribute(Cell c, Val v) => Ops.Add(new(OpKind.Contribute, Cell: c, Value: v));
