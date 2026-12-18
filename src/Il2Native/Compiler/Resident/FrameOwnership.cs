@@ -3,11 +3,9 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 namespace Il2Native.Compiler.Resident;
 
-// Region proof for nonescaping arrays of scalars. The allocating invocation,
-// not a mutable local, owns storage. All aliases borrow from that invocation.
-// The entire closed call graph is checked: no return, element write, or
-// unverified call may carry a reference out of the region. Recursion nests
-// regions. Every normal and fault exit must restore the same entry mark.
+// Scalar arrays cannot escape the closed graph. A call transfers protection
+// for last-use stack arguments to the callee. Other live aliases remain
+// protected by the caller's mark. Every exit restores the incoming mark.
 internal static class FrameOwnership
 {
     internal const uint Escape = 18, InvalidPlan = 19;
@@ -44,7 +42,9 @@ internal static class FrameOwnership
             T row = op.Multiply(pos, C(Stride));
             T depth = Read(row, In);
             T kind = op.IfEqual(depth, zero, zero, Read(row, Kind));
-            T owner = op.IfEqual(kind, C(NewArray), one, zero);
+            // Forwarders must protect incoming arguments across nested calls
+            // even if they allocate no storage of their own.
+            T owner = op.IfEqual(kind, C(NewArray), one, op.IfEqual(kind, C(Call), one, zero));
             // Check support along every outgoing edge. Only a definition can
             // supply a successor demand absent at entry. Every load must
             // have support even when its result immediately dies.

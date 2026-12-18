@@ -26,6 +26,8 @@ internal static class ResidentWasmChecks
         results.Add((Radix.Main(), 0));
         var faults = new Dictionary<int, int>();
         foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive, ArrayPrograms.LoopAllocation,
+            ArrayPrograms.SwitchBorrow, ArrayPrograms.WideBorrow,
+            ArrayPrograms.Transfer, ArrayPrograms.CallerAlias, ArrayPrograms.LastUse, ArrayPrograms.RecursiveTransfer,
             ArrayPrograms.Direct, ArrayPrograms.Wrapped, ArrayPrograms.Gaps, ArrayPrograms.StackRoots, ArrayPrograms.LoopAlias,
             ArrayPrograms.Empty, ArrayPrograms.Singleton, ArrayPrograms.Large, ArrayPrograms.Below,
             ArrayPrograms.Above, ArrayPrograms.Missing, ArrayPrograms.EmptyWrite, ArrayPrograms.Negative })
@@ -127,6 +129,12 @@ internal static class ResidentWasmChecks
         byte[] rewind = ResidentCompiler.CompileWasm(Entry(ArrayPrograms.LoopAllocation),
             new WasmTarget(StackBytes: 804));
         var limits = new[] {
+            (Program: (Func<int>)ArrayPrograms.SwitchBorrow, Bytes: 24008),
+            (Program: (Func<int>)ArrayPrograms.WideBorrow, Bytes: 24008),
+            (Program: (Func<int>)ArrayPrograms.Transfer, Bytes: 20004),
+            (Program: (Func<int>)ArrayPrograms.CallerAlias, Bytes: 24008),
+            (Program: (Func<int>)ArrayPrograms.LastUse, Bytes: 12004),
+            (Program: (Func<int>)ArrayPrograms.RecursiveTransfer, Bytes: 12004),
             (Program: (Func<int>)ArrayPrograms.Direct, Bytes: 20004),
             (Program: (Func<int>)ArrayPrograms.Wrapped, Bytes: 20004),
             (Program: (Func<int>)ArrayPrograms.LoopAlias, Bytes: 32008),

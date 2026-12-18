@@ -134,7 +134,7 @@ internal static class ResidentWasm
             {
                 T mark = w.Begin();
                 T registers = src.Load(op.Add(entry, C(3)));
-                T mode = src.Load(op.Add(entry, C(4)));
+                T mode = op.IfEqual(managed, C(1), src.Load(op.Add(entry, C(4))), C(0));
                 T owns = op.IfEqual(mode, C(0), C(0), C(1));
                 w.Byte(op.Add(C(2), owns), C(1));
                 w.U(op.Subtract(registers, args)); w.B(0x7e);

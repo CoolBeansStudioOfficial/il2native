@@ -83,7 +83,14 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T allocate = Eq(kind, NewArray);
         T place = op.And(Eq(mode, 1), op.Or(call, allocate));
         Restore(ref w, place);
-        T roots = op.IfEqual(place, one, Field(RegisterPlan.High), zero);
+        // A wide callee cannot name every incoming reference in its plan.
+        // Keep all of its arguments below the mark in that case.
+        T callee = op.Subtract(C((uint)(src.Capacity - 1)),
+            op.Multiply(op.Add(literal, one), C(RegisterPlan.Method)));
+        T calleeMode = src.Load(op.Add(callee, C(4)));
+        T transfer = op.IfEqual(calleeMode, C(FrameOwnership.Preserve), zero, call);
+        T mask = op.IfEqual(transfer, one, Field(RegisterPlan.CallerRoots), Field(RegisterPlan.High));
+        T roots = op.IfEqual(place, one, mask, zero);
         T search = op.And(allocate, op.IfEqual(roots, zero, zero, one));
         w.Optional(search, 0x03, 0x40);
         Protection<T> pending = default;

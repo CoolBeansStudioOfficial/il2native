@@ -79,6 +79,84 @@ public static class ArrayPrograms
     public static int Direct() => Touch(new int[5000]) + Touch(new int[5000]);
     public static int Wrapped() => Make() + Make();
 
+    static int Finish(int[] a)
+    {
+        int result = Touch(a);
+        return result + Make();
+    }
+
+    static int Relay(int[] a) => Finish(a);
+
+    public static int Transfer() => Relay(new int[5000]);
+
+    static int ContinueWith(int[] a)
+    {
+        int result = Touch(a);
+        var next = new int[3000];
+        next[0] = 10;
+        return result + next[0];
+    }
+
+    public static int CallerAlias()
+    {
+        var a = new int[3000];
+        int value = ContinueWith(a);
+        return value + a[0];
+    }
+
+    public static int LastUse() => ContinueWith(new int[3000]);
+
+    static int Across(int[] a, int depth)
+    {
+        if (depth == 0) return Touch(a);
+        int before = a[0];
+        var child = new int[3000];
+        child[0] = depth;
+        return before + Across(child, depth - 1);
+    }
+
+    public static int RecursiveTransfer() => Across(new int[3000], 20);
+
+    static int Pick(int selector)
+    {
+        var prior = new int[3000];
+        prior[0] = 42;
+        var current = new int[3000];
+        current[0] = 11;
+        switch (selector)
+        {
+            case 0: return current[0];
+            case 1: return 23;
+            case 2: return prior[0];
+            case 3: return -2;
+            case 4: return 0;
+            default: return current[0] + 1;
+        }
+    }
+
+    public static int SwitchBorrow() => Pick(2) + Pick(0) + Pick(9);
+
+    // More than 32 registers force the conservative callee contract.
+    static int WideFrame(int[] values, int a, int b, int c, int d, int e, int f, int g,
+        int h, int i, int j, int k, int l, int m, int n, int o, int p, int q, int r,
+        int s, int t, int u, int v, int w, int x, int y, int z, int aa, int ab, int ac, int ad)
+    {
+        var scratch = new int[3000];
+        scratch[0] = a + ad;
+        return values[0] + scratch[0];
+    }
+
+    static int Bridge(int[] values) => WideFrame(values,
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+        17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
+
+    public static int WideBorrow()
+    {
+        var values = new int[3000];
+        values[0] = 11;
+        return Bridge(values);
+    }
+
     public static int Gaps()
     {
         var x = new int[2000];

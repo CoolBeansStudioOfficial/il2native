@@ -9,6 +9,7 @@ internal static class RegisterPlan
 {
     internal const int Kind = 0, Immediate = 1, High = 2, Storage = 3, Left = 4, Right = 5,
         Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
+    internal const int CallerRoots = Second; // calls have no second successor
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint NoEntry = 15, Unresolved = 16;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
@@ -97,7 +98,14 @@ internal static class RegisterPlan
             op.Store(op.Add(dst, C(Right)), Register(Field(row, IntegerGraph.Right)), one);
             op.Store(op.Add(dst, C(Destination)), Register(size), one);
             op.Store(op.Add(dst, C(First)), op.Subtract(Field(row, IntegerGraph.First), one), one);
-            op.Store(op.Add(dst, C(Second)), op.Subtract(Field(row, IntegerGraph.Second), one), one);
+            // Stack arguments above the unchanged prefix become the callee's
+            // responsibility. A surviving frame alias or stack duplicate
+            // independently keeps the original allocation protected.
+            T firstArg = Register(Field(row, IntegerGraph.Left));
+            T prefix = op.Subtract(ReferenceLiveness.Bit(op, firstArg), one);
+            T retained = op.IfEqual(Field(row, IntegerGraph.Arity), zero, roots, op.And(roots, prefix));
+            op.Store(op.Add(dst, C(Second)), op.IfEqual(call, one, retained,
+                op.Subtract(Field(row, IntegerGraph.Second), one)), one);
             op.Store(op.Add(dst, C(Result)), Field(row, IntegerGraph.ResultType), one);
             op.Store(op.Add(dst, C(Input)), input, one);
             op.Store(op.Add(dst, C(Arity)), Field(row, IntegerGraph.Arity), one);
