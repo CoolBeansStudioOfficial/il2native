@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.ExceptionServices;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Reach;
+using Il2Native.IL.Types;
 using Internal.IL;
 using Internal.TypeSystem;
 
@@ -33,12 +34,16 @@ public sealed class ImportedMethod
     /// import it again (IL2NATIVE_MEM_REIMPORT=1).</summary>
     public Il2Native.IL.Ir.ImportFacts? Facts;
     internal ResourceStrings? Resources;
+    internal DefinitionSources? Sources;
     public ImportedMethod(MethodDesc m) { Method = m; }
 
-    /// <summary>The body for lowering: the one kept, or the same one imported again from the IL and the decisions.</summary>
+    internal Body? ReadBody() => Body ?? (Il != null && Error == null && !Substituted
+        ? Importer.Import(Method, Il, Sources?.Read(Il) ?? MethodSourceShape.Read(Il), Facts, Resources) : null);
+
+    /// <summary>The body for lowering: the one kept, or a private body from the same definition source and decisions.</summary>
     public Body? TakeBody()
     {
-        var b = Body ?? (Il != null && Error == null && !Substituted ? Importer.Import(Method, Il, Facts, Resources) : null);
+        var b = ReadBody();
         Body = null;
         return b;
     }

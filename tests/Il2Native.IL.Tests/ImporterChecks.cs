@@ -31,6 +31,7 @@ static class ImporterChecks
             public static object Field(Box b) => b.Value;
             public static void Store(Box b, object o) { b.Value = o; }
             public static long Wide(int a, long b) => a + b;
+            public static int Generic<T>(bool b) => b ? 1 : 2;
         }
         public class Box { public object Value; }
         public class Program { public static void Main() { } }
@@ -59,6 +60,40 @@ static class ImporterChecks
         c.True("a truncated switch cannot publish a control directory", truncated);
     }
 
+    sealed class GeneratedBody(MethodDesc owner, byte[] bytes) : MethodIL
+    {
+        public override MethodDesc OwningMethod => owner;
+        public override int MaxStack => 1;
+        public override bool IsInitLocals => false;
+        public override byte[] GetILBytes() => bytes;
+        public override LocalVariableDefinition[] GetLocals() => [];
+        public override ILExceptionRegion[] GetExceptionRegions() => [];
+        public override object GetObject(int token, NotFoundBehavior notFoundBehavior) => throw new NotSupportedException();
+    }
+
+    static void CheckDefinitionSources(Checks c, IlContext ctx, EcmaMethod method)
+    {
+        c.Section("front end: one lexical source per metadata definition and build");
+        var sources = new DefinitionSources(ctx);
+        var i4 = ctx.GetWellKnownType(WellKnownType.Int32);
+        var str = ctx.GetWellKnownType(WellKnownType.String);
+        var opened = new MethodSourceShape[24];
+        Parallel.For(0, opened.Length, i =>
+        {
+            var target = ctx.GetInstantiatedMethod(method, new Instantiation(i % 2 == 0 ? i4 : str));
+            opened[i] = sources.Read(new InstantiatedMethodIL(target, EcmaMethodIL.Create(method)));
+        });
+        c.True("independent readers and closed arguments receive exactly one published definition source",
+            sources.Count == 1 && opened.All(shape => ReferenceEquals(shape, opened[0])));
+        var a = sources.Read(new GeneratedBody(method, [0x2a]));
+        var b = sources.Read(new GeneratedBody(method, [0x2b, 0, 0x2a]));
+        c.True("a shared member identity does not merge distinct generated bodies",
+            sources.Count == 1 && a.Transfers[0].Kind == TransferKind.Exit && b.Transfers[0].Kind == TransferKind.Jump);
+        sources.Clear();
+        c.True("the next lifetime does not keep the old definition entries",
+            sources.Count == 0 && !ReferenceEquals(sources.Read(EcmaMethodIL.Create(method)), opened[0]));
+    }
+
     public static void Run(Checks c)
     {
         CheckLexicalTransfers(c);
@@ -69,6 +104,7 @@ static class ImporterChecks
         ctx.SetCoreLib();
         var m = ctx.Load("shapes");
         var type = (MetadataType)m.GetType(""u8, "M"u8);
+        CheckDefinitionSources(c, ctx, (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Generic"));
         Body Import(string name)
         {
             var md = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == name);

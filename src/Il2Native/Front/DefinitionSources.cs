@@ -1,0 +1,37 @@
+using System.Collections.Concurrent;
+using Internal.IL;
+using Internal.TypeSystem;
+using Internal.TypeSystem.Ecma;
+
+namespace Il2Native.IL.Types;
+
+// A build owns its lexical sources. NativeAOT's EcmaMethod identity is unique
+// for the module, version and token in this context; a binding of its generic
+// arguments does not change the bytes or branch offsets. A rewritten or
+// generated MethodIL that is not a metadata definition gets its own source.
+internal sealed class DefinitionSources(TypeSystemContext context)
+{
+    readonly ConcurrentDictionary<EcmaMethod, Lazy<MethodSourceShape>> _sources = new();
+
+    internal MethodSourceShape Read(MethodIL method)
+    {
+        var definition = method switch
+        {
+            EcmaMethodIL ecma => ecma,
+            InstantiatedMethodIL bound => bound.GetMethodILDefinition() as EcmaMethodIL,
+            _ => null,
+        };
+        if (definition == null) return MethodSourceShape.Read(method);
+        var owner = definition.OwningMethod;
+        if (!ReferenceEquals(owner.Context, context))
+            throw new InvalidOperationException("A definition came from another compilation's type context.");
+        // GetOrAdd can construct several lazies, but only the published one
+        // reads the IL. Independent definitions still decode concurrently.
+        return _sources.GetOrAdd(owner, static (_, body) =>
+            new Lazy<MethodSourceShape>(() => MethodSourceShape.Read(body)), definition).Value;
+    }
+
+    internal int Count => _sources.Count;
+
+    internal void Clear() => _sources.Clear();
+}

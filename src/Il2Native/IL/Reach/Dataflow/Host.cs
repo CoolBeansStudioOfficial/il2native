@@ -150,7 +150,11 @@ public sealed partial class IlCompiler : IDataflowHost
     }
 
     /// <summary>The engine run from the entry (and this compile's other roots) alone, without compiling: the dataflow checks'.</summary>
-    public Result DataflowRun(MethodDesc? entry, EngineOptions options, IEnumerable<IDependencySource>? sources = null) => MethodSource.Probe(this, entry == null ? [] : [entry], sources, options: options);
+    public Result DataflowRun(MethodDesc? entry, EngineOptions options, IEnumerable<IDependencySource>? sources = null)
+    {
+        try { return MethodSource.Probe(this, entry == null ? [] : [entry], sources, options: options); }
+        finally { _attempt.Sources.Clear(); }
+    }
 
     /// <summary>EngineOptions.ImportConfig for this compile (MethodSource.ImportConfig).</summary>
     internal string DataflowImportConfig()

@@ -24,6 +24,7 @@ public sealed class ProgramFacts : ISccpOracle
     static readonly bool s_noModeRead = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MODE_READ") == "1";
     public readonly Substitutions Substitutions;
     internal ResourceStrings Resources { get; }
+    readonly DefinitionSources? _sources;
     public readonly PureCalls Pure;
     /// <summary>The round before's facts (null in the first round).</summary>
     public RoundFacts? Previous;
@@ -37,9 +38,10 @@ public sealed class ProgramFacts : ISccpOracle
     readonly Dictionary<MethodDesc, HashSet<MethodDesc>> _directCallees = new();
 
     public ProgramFacts() : this(new Substitutions(), null) { }
-    internal ProgramFacts(Substitutions substitutions, ResourceStrings? resources)
+    internal ProgramFacts(Substitutions substitutions, ResourceStrings? resources, DefinitionSources? sources = null)
     {
         Substitutions = substitutions;
+        _sources = sources;
         Resources = resources ?? new ResourceStrings(substitutions);
         Pure = new PureCalls(substitutions, Resources);
     }
@@ -61,7 +63,7 @@ public sealed class ProgramFacts : ISccpOracle
 
     Body Imported(MethodDesc m, MethodIL il, ref MethodSourceShape? source, ImportFacts? facts = null)
     {
-        var body = Importer.Import(m, il, source ??= MethodSourceShape.Read(il), facts, Resources);
+        var body = Importer.Import(m, il, source ??= _sources?.Read(il) ?? MethodSourceShape.Read(il), facts, Resources);
         return Rewrite is { } rewrite ? rewrite(m, body) : body;
     }
 

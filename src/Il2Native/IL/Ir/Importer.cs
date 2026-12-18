@@ -999,12 +999,12 @@ public sealed partial class Importer
 
                 case ILOpcode.br: case ILOpcode.br_s: case ILOpcode.leave: case ILOpcode.leave_s:
                 {
-                    int to = rd.ReadBranchDestination(op);
                     bool leave = op is ILOpcode.leave or ILOpcode.leave_s;
                     if (leave) S.Clear();
                     // (a leave out of no region that is left, the regions of empty finally blocks being dropped: a branch)
                     if (leave && I.Regions().Length != I._il.GetExceptionRegions().Length)
                     {
+                        int to = B.Succs[0].ILStart;
                         bool exits = false;
                         for (var r = I.Innermost(_at); r != null && r.Kind != RegionKind.Root; r = r.Parent)
                             if (!(r.Start <= to && to < r.End)) exits = true;
@@ -1016,7 +1016,6 @@ public sealed partial class Importer
                 }
                 case ILOpcode.brfalse: case ILOpcode.brfalse_s: case ILOpcode.brtrue: case ILOpcode.brtrue_s:
                 {
-                    rd.ReadBranchDestination(op);
                     var v = Pop();
                     Node cond = v;
                     if (op is ILOpcode.brfalse or ILOpcode.brfalse_s) cond = CompareWith(CmpOp.Eq, v, ZeroOf(v));
@@ -1030,7 +1029,6 @@ public sealed partial class Importer
                 }
                 case >= ILOpcode.beq_s and <= ILOpcode.blt_un_s: case >= ILOpcode.beq and <= ILOpcode.blt_un:
                 {
-                    rd.ReadBranchDestination(op);
                     int k = op >= ILOpcode.beq ? op - ILOpcode.beq : op - ILOpcode.beq_s;
                     var cmp = k switch
                     {
@@ -1048,8 +1046,6 @@ public sealed partial class Importer
                 }
                 case ILOpcode.switch_:
                 {
-                    uint n = rd.ReadILUInt32();
-                    for (uint i = 0; i < n; i++) rd.ReadILUInt32();
                     var v = Pop();
                     if (v.SType is not (StackType.Int32 or StackType.NativeInt)) throw Invalid("switch on a " + v.SType);
                     I.EndStack(B, S, B.Succs);

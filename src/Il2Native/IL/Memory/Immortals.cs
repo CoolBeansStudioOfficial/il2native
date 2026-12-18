@@ -119,7 +119,7 @@ public sealed partial class ProgramSolution
         if (m.GetTypicalMethodDefinition() is not Internal.TypeSystem.Ecma.EcmaMethod typical) return null;
         Internal.IL.MethodIL il = Internal.IL.EcmaMethodIL.Create(typical);
         if (m != typical) il = new Internal.IL.InstantiatedMethodIL(m, il);
-        return Il2Native.IL.Ir.Importer.Import(m, il, resources: ResourcePolicy);
+        return ImportForAnalysis(m, il);
     }
 
     /// <summary>Whether a method other than `except` constructs the type (the summaries' constructed types).</summary>

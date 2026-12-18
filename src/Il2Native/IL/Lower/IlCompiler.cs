@@ -122,13 +122,15 @@ public sealed partial class IlCompiler
         internal readonly Features Features;
         internal readonly Substitutions Substitutions;
         internal readonly ResourceStrings Resources;
+        internal readonly DefinitionSources Sources;
 
-        internal BuildAttempt(TargetCapabilities target, Features features)
+        internal BuildAttempt(IlContext context, TargetCapabilities target, Features features)
         {
             Target = target ?? throw new ArgumentNullException(nameof(target));
             Features = features;
             Substitutions = new Substitutions(features);
             Resources = new ResourceStrings(Substitutions);
+            Sources = new DefinitionSources(context);
         }
         internal readonly AttemptFeatureFacts FeatureFacts = new();
         internal PreinitManager? Preinit;
@@ -139,7 +141,7 @@ public sealed partial class IlCompiler
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
     public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null)
-        : this(ctx, new BuildAttempt(target, features ?? Features.Default)) { }
+        : this(ctx, new BuildAttempt(ctx, target, features ?? Features.Default)) { }
 
     IlCompiler(IlContext ctx, BuildAttempt attempt)
     {
@@ -147,7 +149,7 @@ public sealed partial class IlCompiler
             throw new ArgumentException("The target's pointer width must match the type-system layout.", nameof(ctx));
         _ctx = ctx;
         _attempt = attempt;
-        Facts = new ProgramFacts(attempt.Substitutions, attempt.Resources);
+        Facts = new ProgramFacts(attempt.Substitutions, attempt.Resources, attempt.Sources);
         Module.Tags.Add(ExceptionTag);
         Module.Globals.Add(StackPointer);
         // (the frame promotion follows it: IL/Opt/FrameSlots.cs; FunctionLowering records each frame's places)
@@ -323,7 +325,7 @@ public sealed partial class IlCompiler
     void ReachPhase(MethodDesc? entry)
     {
         _entryMethod = entry;
-        _solver = new Il2Native.IL.Memory.Solver(this, Facts.Resources) { Entry = entry, Discovery = LightSolve };
+        _solver = new Il2Native.IL.Memory.Solver(this, Facts.Resources, _attempt.Sources) { Entry = entry, Discovery = LightSolve };
         if (_flow != null) _solver.ImportBatch = ReachImports();
         if (entry != null) _solver.Root(entry);
         foreach (var (_, m) in AllExports(entry)) _solver.Root(m);

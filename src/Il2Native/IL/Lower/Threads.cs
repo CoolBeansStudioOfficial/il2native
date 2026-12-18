@@ -41,6 +41,13 @@ public sealed partial class IlCompiler
 
     internal LoweredProgram Lower(MethodDesc? entry)
     {
+        if (_keepGenerations) return LowerWithLegacyRestarts(entry);
+        try { return LowerWithLegacyRestarts(entry); }
+        finally { _attempt.Sources.Clear(); }
+    }
+
+    LoweredProgram LowerWithLegacyRestarts(MethodDesc? entry)
+    {
         _attempt.CompletedImports = null;
         // (a program that asks GC.GetGeneration: the allocator records each object's birth, Boundary/GenTable.cs. A program assembly that
         // refers to it starts the build with it on; any other way it comes to be reached (a library, a delegate, reflection) is seen by

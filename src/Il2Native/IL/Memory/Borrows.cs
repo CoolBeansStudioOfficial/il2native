@@ -1375,7 +1375,7 @@ sealed class ProgramBorrows
             if (ctor.GetTypicalMethodDefinition() is not EcmaMethod typical) return false;
             MethodIL il = EcmaMethodIL.Create(typical);
             if (ctor != typical) il = new InstantiatedMethodIL(ctor, il);
-            body = Importer.Import(ctor, il, resources: _s.ResourcePolicy);
+            body = _s.ImportForAnalysis(ctor, il);
         }
         catch (Exception) { return false; }
         var looping = Looping(body);

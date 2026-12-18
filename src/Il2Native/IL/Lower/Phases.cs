@@ -20,7 +20,7 @@ public sealed partial class IlCompiler : IReachHost
     /// its own. A failure is kept for lowering to rethrow where the method is lowered.</summary>
     ImportedMethod ImportMethod(MethodDesc m)
     {
-        var u = new ImportedMethod(m) { Resources = Facts.Resources };
+        var u = new ImportedMethod(m) { Resources = Facts.Resources, Sources = _attempt.Sources };
         // (IL2NATIVE_SIZE_CUT=text|text..., a measurement aid only, it changes behaviour: each method whose name contains
         // one of the texts has no body (it traps), so what only it reached is not emitted)
         if (s_sizeCut != null && m.ToString() is { } mn && s_sizeCut.Any(c => mn.Contains(c, System.StringComparison.Ordinal))) return u;
