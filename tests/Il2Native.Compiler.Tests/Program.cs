@@ -24,12 +24,19 @@ if (args is ["--pe-vectors", var peOutput])
     PeHeaderChecks.Run(peOutput);
     return;
 }
-PeHeaderChecks.Run(null);
-ResidentWasmChecks.Run();
-EntryExecutionChecks.Run();
-ClosureChecks.Run();
-CompactionChecks.Run(null);
-FreezeChecks.Run();
+RunResidentChecks();
+if (args is ["--resident-only"]) return;
+
+static void RunResidentChecks()
+{
+    PeHeaderChecks.Run(null);
+    ResidentWasmChecks.Run();
+    EntryExecutionChecks.Run();
+    ClosureChecks.Run();
+    CompactionChecks.Run(null);
+    FreezeChecks.Run();
+}
+
 Console.WriteLine("Legacy Compilation.CompileWasm comparisons (excluded from resident coverage)");
 var bytes = Compile();
 using var contractInput = File.OpenRead(typeof(Fixture).Assembly.Location);

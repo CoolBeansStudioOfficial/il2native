@@ -1,0 +1,38 @@
+# Focused scalar checks for the resident rewrite, independent of the legacy
+# CLI/framework jobs. Hardware WebGPU and full conformance are separate evidence.
+name: resident compiler
+on:
+  push:
+    branches: [codex/rewrite]
+    paths:
+      - '.github/workflows/resident.yml'
+      - '**/Directory.Build.props'
+      - '**/Directory.Build.targets'
+      - '**/Directory.Packages.props'
+      - 'global.json'
+      - 'src/Il2Native/Compiler/**'
+      - 'tests/Il2Native.Compiler.Tests/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: resident-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scalar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Resident scalar checks against .NET
+        run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release -- --resident-only
