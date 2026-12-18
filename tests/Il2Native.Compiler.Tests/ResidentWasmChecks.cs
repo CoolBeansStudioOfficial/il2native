@@ -12,12 +12,19 @@ internal static class ResidentWasmChecks
 {
     private sealed record Case(int Expected, uint Status, byte[] Bytes, int Fault, bool Library, ResidentDiagnostic? Diagnostic);
 
+    private static PEReader OpenRuntimeAssembly(Type phaseType, string requiredName)
+    {
+        var assembly = phaseType.Assembly;
+        if (assembly.GetName().Name != requiredName)
+            throw new Exception($"{phaseType.Name} executes in {assembly.GetName().Name}, not {requiredName}");
+        return new PEReader(File.OpenRead(assembly.Location));
+    }
+
     internal static void CheckEncoderInputs()
     {
         if (typeof(Il2Native.Compiler.Tests.ScalarBaseline.BaselineCompilation).Assembly == typeof(ResidentCompiler).Assembly)
             throw new Exception("The independent scalar baseline must not ship in the resident compiler assembly");
-        using var independent = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
-            "architecture", "Il2Native.Compiler.Wasm.dll")));
+        using var independent = OpenRuntimeAssembly(typeof(ResidentWasm), "Il2Native.Compiler.Wasm");
         var metadata = independent.GetMetadataReader();
         static HashSet<string> References(MetadataReader module) => module.AssemblyReferences
             .Select(h => module.GetString(module.GetAssemblyReference(h).Name))
@@ -27,27 +34,25 @@ internal static class ResidentWasmChecks
         if (!References(metadata).SetEquals([primitives, lowContract]) ||
             !metadata.TypeDefinitions.Any(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "ResidentWasm"))
             throw new Exception("The WASM emitter may see only primitives and the low IR contract");
-        if (typeof(PeBatch).Assembly.GetReferencedAssemblies().Any(name =>
-            name.Name is primitives or scanContract or lowContract or "Il2Native.Compiler.Wasm" or "Il2Native.Compiler.Middle" or "Il2Native.Compiler.Front"))
-            throw new Exception("The compiler API must not load the build-time boundary projects");
-        using var middle = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
-            "architecture", "Il2Native.Compiler.Middle.dll")));
+        using var runner = OpenRuntimeAssembly(typeof(PeBatch), "Il2Native.Compiler");
+        if (!References(runner.GetMetadataReader()).SetEquals([primitives, scanContract, lowContract,
+            "Il2Native.Compiler.Wasm", "Il2Native.Compiler.Middle", "Il2Native.Compiler.Front"]))
+            throw new Exception("The resident runner must invoke the separately compiled phases");
+        using var middle = OpenRuntimeAssembly(typeof(ResidentFreeze), "Il2Native.Compiler.Middle");
         var semantic = middle.GetMetadataReader();
         if (!References(semantic).SetEquals([primitives, scanContract, lowContract]) ||
             !new[] { "EntryClosure", "EntryGraphPublication", "DeclarationScan", "ResidentFreeze", "ResidentSolution", "MemoryPlacement", "RegisterPlan" }.All(type =>
                 semantic.TypeDefinitions.Any(h => semantic.GetString(semantic.GetTypeDefinition(h).Name) == type)))
             throw new Exception("Freeze, solution and lowering must compile against shared contracts alone");
-        using var front = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
-            "architecture", "Il2Native.Compiler.Front.dll")));
+        using var front = OpenRuntimeAssembly(typeof(MetadataRows), "Il2Native.Compiler.Front");
         var importer = front.GetMetadataReader();
         if (!References(importer).SetEquals([primitives, scanContract]) ||
             !new[] { "MetadataRows", "IntegerGraph", "MemberBinding", "TemplateImporter", "IByteSlice" + "`1" }.All(type =>
                 importer.TypeDefinitions.Any(h => importer.GetString(importer.GetTypeDefinition(h).Name) == type)))
             throw new Exception("The IL importer may see only primitives and the scan contract");
-        foreach (var name in new[] { lowContract, scanContract })
+        foreach (var (type, name) in new[] { (typeof(LowStorage), lowContract), (typeof(SsaStorage), scanContract) })
         {
-            using var boundary = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
-                "architecture", name + ".dll")));
+            using var boundary = OpenRuntimeAssembly(type, name);
             if (!References(boundary.GetMetadataReader()).SetEquals([primitives]))
                 throw new Exception("The scan and low IR contracts must not know about each other");
         }

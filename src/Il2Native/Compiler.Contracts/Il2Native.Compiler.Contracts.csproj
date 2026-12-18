@@ -3,6 +3,8 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Il2Native.Compiler" />
+    <InternalsVisibleTo Include="Il2Native.Compiler.Tests" />
     <Compile Include="RowPrimitives.cs;ResidentOps.cs;ExportDirectory.cs" />
     <InternalsVisibleTo Include="Il2Native.Compiler.ScanContract" />
     <InternalsVisibleTo Include="Il2Native.Compiler.LowContract" />

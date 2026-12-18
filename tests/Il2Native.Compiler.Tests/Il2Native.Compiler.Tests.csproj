@@ -11,19 +11,4 @@
     <ProjectReference Include="Input/Input.csproj" />
     <ProjectReference Include="../../src/Il2Native/Compiler/Il2Native.Compiler.csproj" />
   </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="../../src/Il2Native/Compiler.Front/Il2Native.Compiler.Front.csproj"
-                      ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
-    <ProjectReference Include="../../src/Il2Native/Compiler.Middle/Il2Native.Compiler.Middle.csproj"
-                      ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
-    <ProjectReference Include="../../src/Il2Native/Compiler.Backend/Il2Native.Compiler.Wasm.csproj"
-                      ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
-    <ProjectReference Include="../../src/Il2Native/Compiler.ScanContract/Il2Native.Compiler.ScanContract.csproj"
-                      ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
-    <ProjectReference Include="../../src/Il2Native/Compiler.LowContract/Il2Native.Compiler.LowContract.csproj"
-                      ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
-  </ItemGroup>
-  <Target Name="CopyResidentBoundaryProof" AfterTargets="CopyFilesToOutputDirectory">
-    <Copy SourceFiles="@(ResidentBoundaryProof)" DestinationFolder="$(OutDir)architecture" />
-  </Target>
 </Project>

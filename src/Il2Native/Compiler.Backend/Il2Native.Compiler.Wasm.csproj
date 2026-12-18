@@ -3,6 +3,8 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Il2Native.Compiler" />
+    <InternalsVisibleTo Include="Il2Native.Compiler.Tests" />
     <Compile Include="*.cs" />
     <ProjectReference Include="../Compiler.Contracts/Il2Native.Compiler.Contracts.csproj" />
     <ProjectReference Include="../Compiler.LowContract/Il2Native.Compiler.LowContract.csproj" />

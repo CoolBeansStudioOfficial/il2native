@@ -1,12 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <!-- Check each end independently against shared contracts alone.
-         Bundle the same sources here to avoid per-process assembly loading
-         at the in-process compiler API. This is not a second emitter. -->
-    <ProjectReference Include="../Compiler.Backend/Il2Native.Compiler.Wasm.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="../Compiler.Middle/Il2Native.Compiler.Middle.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="../Compiler.Front/Il2Native.Compiler.Front.csproj" ReferenceOutputAssembly="false" />
-    <Compile Include="../Compiler.Backend/*.cs;../Compiler.Middle/*.cs;../Compiler.Front/*.cs;../Compiler.Contracts/*.cs;../Compiler.ScanContract/*.cs;../Compiler.LowContract/*.cs" />
+    <!-- Only the pipeline composition root references all phases. The actual runner
+         uses the separately compiled implementations, not bundled phase sources. -->
+    <ProjectReference Include="../Compiler.Front/Il2Native.Compiler.Front.csproj" />
+    <ProjectReference Include="../Compiler.Middle/Il2Native.Compiler.Middle.csproj" />
+    <ProjectReference Include="../Compiler.Backend/Il2Native.Compiler.Wasm.csproj" />
     <InternalsVisibleTo Include="Il2Native.Compiler.Tests" />
   </ItemGroup>
 </Project>
