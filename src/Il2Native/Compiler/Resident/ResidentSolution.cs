@@ -6,7 +6,6 @@ namespace Il2Native.Compiler.Resident;
 // the middle end: register selection and instruction emission cannot feed it.
 internal static class ResidentSolution
 {
-    internal const uint NoEntry = 15;
     private const int Header = 2, Stride = 4;
     private const int Error = 1, Mode = 2, Managed = 3;
     internal static int Width(int capacity) => checked(Header + capacity * Stride);
@@ -17,14 +16,13 @@ internal static class ResidentSolution
     internal static T Method<T, TOps>(TOps op, T ordinal) where TOps : IWordOps<T> =>
         op.Add(op.Literal(Header), op.Multiply(ordinal, op.Literal(Stride)));
 
-    internal static void Define<T, TOps>(TOps dst, TOps graph, TOps live, int graphWidth, int capacity,
-        ReadOnlySpan<T> closure) where TOps : IIndexedWords<T>
+    internal static void Define<T, TOps>(TOps dst, ResidentFreeze.View<T, TOps> program, TOps live)
+        where TOps : IIndexedWords<T>
     {
         T zero = dst.Literal(0), one = dst.Literal(1);
-        T end = dst.Literal((uint)(graphWidth - 1)), count = graph.Load(end);
-        T prior = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
-        T protectedCalls = graph.Load(dst.Literal((uint)MethodQueue.EffectFlagIndex(capacity)));
-        T effectError = ResidentEffects.Verify(dst, graph, end, count, dst.IfEqual(prior, zero, protectedCalls, zero));
+        T end = program.End, count = program.Count, prior = program.Prior;
+        var graph = program.Graph;
+        T effectError = ResidentEffects.Verify(dst, graph, end, count, program.ProtectedCalls);
         T status = dst.IfEqual(prior, zero, effectError, prior);
         T published = dst.IfEqual(status, zero, count, zero);
         State<T> state = default;

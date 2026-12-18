@@ -36,13 +36,25 @@ internal static class ResidentWasmChecks
         var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output));
         if (program.Kernels[dispatch.Kernel].UsesArena)
             throw new Exception("WASM encoding received the raw assembly arena");
-        int solved = program.Slots.Single(slot => slot.Name == "solution").Id;
+        int Slot(string name) => program.Slots.Single(slot => slot.Name == name).Id;
+        int Producer(int slot) => Array.FindIndex(program.Dispatches, d =>
+            d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(slot));
+        bool Uses(int index, int slot) => index >= 0 && program.Dispatches[index].Buffers
+            .Take(program.Kernels[program.Dispatches[index].Kernel].InputWidths.Length).Contains(slot);
+        int frozen = Slot("frozen"), freezeIndex = Producer(frozen);
+        int graph = Slot("graph"), closure = Slot("closure"), liveness = Producer(Slot("live"));
+        if (freezeIndex <= Producer(closure) || !Uses(freezeIndex, closure) || !Uses(freezeIndex, graph) ||
+            program.Kernels[program.Dispatches[freezeIndex].Kernel].UsesArena ||
+            liveness <= freezeIndex || !Uses(liveness, frozen) || Uses(liveness, closure))
+            throw new Exception("Liveness must consume the device-side freeze, not the unfinished scan");
+        int solved = Slot("solution");
         int lowered = program.Slots.Single(slot => slot.Name == "registers").Id;
         int solverIndex = Array.FindIndex(program.Dispatches,
             d => d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(solved));
         int lowerIndex = Array.FindIndex(program.Dispatches,
             d => d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(lowered));
-        if (solverIndex < 0 || lowerIndex <= solverIndex ||
+        if (solverIndex <= liveness || !Uses(solverIndex, frozen) || Uses(solverIndex, closure) ||
+            lowerIndex <= solverIndex || !Uses(lowerIndex, frozen) || Uses(lowerIndex, closure) ||
             !program.Dispatches[lowerIndex].Buffers.Take(program.Kernels[program.Dispatches[lowerIndex].Kernel].InputWidths.Length).Contains(solved) ||
             dispatch.Buffers.Contains(solved))
             throw new Exception("Semantic proofs must flow through lowering, not straight to the encoder");
@@ -1054,13 +1066,72 @@ internal static class ResidentWasmChecks
                 unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };
     }
 
-    private static ResidentSolution.View<uint, ScalarWords> Solve(ScalarWords graph, ScalarWords live,
-        int graphWidth, int capacity, ReadOnlySpan<uint> closure)
+    private static ResidentFreeze.View<uint, ScalarWords> Freeze(ScalarWords graph,
+        int capacity, ReadOnlySpan<uint> closure)
+    {
+        Span<uint> header = stackalloc uint[ResidentFreeze.Width];
+        ResidentFreeze.Define(default(ScalarWords), graph, capacity, closure, header);
+        return new(graph, header);
+    }
+
+    private static ResidentSolution.View<uint, ScalarWords> Solve(ResidentFreeze.View<uint, ScalarWords> program,
+        ScalarWords live, int capacity)
     {
         var words = new uint[ResidentSolution.Width(capacity)];
         var facts = new ScalarWords(words, 0, words.Length);
-        ResidentSolution.Define(facts, graph, live, graphWidth, capacity, closure);
+        ResidentSolution.Define(facts, program, live);
         return new(facts);
+    }
+
+    private static void VerifyFreezeGate()
+    {
+        const int capacity = PeHeaderChecks.GraphBudget;
+        var imported = PeBatch.Pack([Entry(ExceptionPrograms.FinallyViaCall)], capacity).ExecuteScalar();
+        int end = imported.GraphWidth - 1, method = end - MethodQueue.Fields;
+        uint token = imported.Graph[method];
+        int start = (int)imported.Graph[method + 2], length = (int)imported.Graph[method + 3];
+        int pc = Enumerable.Range(0, length).First(i =>
+        {
+            int row = (start + i) * IntegerGraph.Stride;
+            return imported.Graph[row] == IntegerGraph.Call && imported.Graph[row + IntegerGraph.In] != 0;
+        });
+        int call = (start + pc) * IntegerGraph.Stride + IntegerGraph.High;
+        if (imported.Closure[0] != 0 || imported.Graph[end] < 2 || imported.Graph[call] == 1)
+            throw new Exception("Missing direct-call freeze fixture");
+
+        void Check(uint expected, uint origin = 0, uint offset = 0, int index = -1, uint replacement = 0)
+        {
+            var data = (uint[])imported.Graph.Clone();
+            if (index >= 0) data[index] = replacement;
+            var graph = new ScalarWords(data, 0, data.Length);
+            Span<uint> header = stackalloc uint[ResidentFreeze.Width];
+            ResidentFreeze.Define(default(ScalarWords), graph, capacity, imported.Closure, header);
+            var program = new ResidentFreeze.View<uint, ScalarWords>(graph, header);
+            if (program.Prior != expected || program.Count != (expected == 0 ? imported.Graph[end] : 0) ||
+                header[4] != origin || header[5] != offset)
+                throw new Exception("Freeze did not publish the checked directory or the first failed declaration");
+
+            var masks = new uint[capacity];
+            Array.Fill(masks, 42u);
+            var live = new ScalarWords(masks, 0, capacity);
+            ReferenceLiveness.Define(live, program);
+            if (expected != 0 && masks.Any(mask => mask != 42))
+                throw new Exception("Liveness ran after a failed freeze");
+            var solution = Solve(program, live, capacity);
+            var lowered = new uint[RegisterPlan.Width(capacity)];
+            Span<uint> status = stackalloc uint[2];
+            RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live, solution, status);
+            if (solution.Prior != expected || status[0] != expected || (lowered[^1] == 0) != (expected != 0))
+                throw new Exception("An invalid freeze reached the solver or lowered publication");
+        }
+
+        Check(0);
+        Check(ResidentFreeze.UndeclaredCall, token, (uint)pc, call, 0);
+        Check(ResidentFreeze.UndeclaredCall, token, (uint)pc, call, imported.Graph[end] + 1);
+        Check(ResidentFreeze.UndeclaredCall, token, (uint)pc, call, 1); // in range, but the wrong declaration
+        Check(ResidentFreeze.InvalidDirectory, token, index: method + 3, replacement: uint.MaxValue);
+        Check(ResidentFreeze.InvalidDirectory, token, index: method + 2, replacement: 1);
+        Check(ResidentFreeze.InvalidDirectory, index: end, replacement: uint.MaxValue);
     }
 
     private static void VerifyLifetimePlan()
@@ -1070,18 +1141,18 @@ internal static class ResidentWasmChecks
         var graph = new ScalarWords(data.Graph, 0, data.GraphWidth);
         var masks = new uint[capacity];
         var live = new ScalarWords(masks, 0, capacity);
-        ReferenceLiveness.Define<uint, ScalarWords>(live, graph, data.GraphWidth, data.Closure);
+        var program = Freeze(graph, capacity, data.Closure);
+        ReferenceLiveness.Define(live, program);
         int site = Array.FindIndex(masks, mask => mask != 0);
         if (site < 0) throw new Exception("Missing loop lifetime");
         void Check(uint expected)
         {
             var words = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
-            var solution = Solve(graph, live, data.GraphWidth, capacity, data.Closure);
+            var solution = Solve(program, live, capacity);
             if (solution.Ownership(0).Error != expected)
                 throw new Exception("The semantic solution did not validate lifetime support");
-            RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(words, 0, words.Length), graph, live,
-                data.GraphWidth, solution, status);
+            RegisterPlan.Define(new ScalarWords(words, 0, words.Length), program, live, solution, status);
             if (status[0] != expected || (words[^1] == 0) != (expected != 0))
                 throw new Exception("Lifetime verification did not gate publication");
             if (expected != 0) return;
@@ -1122,8 +1193,9 @@ internal static class ResidentWasmChecks
             var lowered = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
             change(imported.Graph, row);
-            RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(lowered, 0, lowered.Length), graph, live,
-                imported.GraphWidth, Solve(graph, live, imported.GraphWidth, capacity, imported.Closure), status);
+            var program = Freeze(graph, capacity, imported.Closure);
+            RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live,
+                Solve(program, live, capacity), status);
             if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
                 throw new Exception("Unlowerable IR must not reach publication");
         }
@@ -1225,6 +1297,7 @@ internal static class ResidentWasmChecks
     {
         CheckCanonicalFloatStore();
         VerifyDiagnosticNames();
+        VerifyFreezeGate();
         VerifyLifetimePlan();
         VerifyOperationGate();
         var linked = Link().Module;

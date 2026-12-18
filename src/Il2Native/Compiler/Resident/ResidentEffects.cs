@@ -128,7 +128,7 @@ internal static class ResidentEffects
             T valid = plan.IfLess(callee, count, call, zero);
             T target = Row(plan, plan.IfEqual(valid, one, callee, zero));
             T effect = plan.And(plan.Load(target), plan.Literal(EffectMayThrow));
-            // Invalid indices still fail lowering. Never trust their effects.
+            // Freeze has already checked every reachable call ordinal.
             effect = plan.IfEqual(valid, one, effect, plan.Literal(EffectMayThrow));
             state[0] = plan.IfEqual(call, one, effect, zero);
             state[1] = plan.IfEqual(state[0], zero, state[1], zero);

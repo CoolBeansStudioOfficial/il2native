@@ -23,13 +23,13 @@ internal static class ReferenceLiveness
         return value;
     }
 
-    internal static void Define<T, TOps>(TOps dst, TOps src, int width, ReadOnlySpan<T> closure)
+    internal static void Define<T, TOps>(TOps dst, ResidentFreeze.View<T, TOps> program)
         where TOps : IIndexedWords<T>
     {
-        T end = dst.Literal((uint)(width - 1)), zero = dst.Literal(0);
+        T zero = dst.Literal(0);
         State<T> state = default;
         state[0] = state[1] = zero;
-        dst.Fold(dst.IfEqual(closure[0], zero, src.Load(end), zero), state, new Method<T, TOps>(dst, src, end));
+        dst.Fold(program.Count, state, new Method<T, TOps>(dst, program.Graph, program.End));
     }
 
     private readonly struct Method<T, TOps>(TOps dst, TOps src, T end) : IRowStep<T>

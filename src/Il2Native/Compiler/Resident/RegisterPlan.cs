@@ -21,7 +21,7 @@ internal static class RegisterPlan
     internal const int RegionActions = Second;
     internal const uint RewindBefore = 1, RestoreOnFault = 2, RestoreOnReturn = 4, CarryReturn = 8;
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
-    internal const uint Unresolved = 16, InvalidOperation = 23;
+    internal const uint InvalidOperation = 23;
     internal const uint HasArrays = 1, HasFaults = 2;
     internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
@@ -29,17 +29,17 @@ internal static class RegisterPlan
     [InlineArray(5)]
     private struct State<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps dst, TOps src, TOps live, int graphWidth,
+    internal static void Define<T, TOps>(TOps dst, ResidentFreeze.View<T, TOps> program, TOps live,
         ResidentSolution.View<T, TOps> solution, Span<T> status, bool native64 = false)
         where TOps : IIndexedWords<T>
     {
         T zero = dst.Literal(0), one = dst.Literal(1);
-        T end = dst.Literal((uint)(graphWidth - 1));
+        T end = program.End;
         T count = solution.Count;
         State<T> state = default;
         state[0] = solution.Prior;
         state[1] = state[2] = state[3] = state[4] = zero;
-        dst.Fold(count, state, new LowerMethod<T, TOps>(dst, src, live, solution, end, count, native64));
+        dst.Fold(count, state, new LowerMethod<T, TOps>(dst, program.Graph, live, solution, end, native64));
         T published = dst.IfEqual(state[0], zero, count, zero);
         T planEnd = dst.Literal((uint)(dst.Capacity - 1));
         dst.Fold(dst.IfEqual(state[2], one, published, zero), state,
@@ -96,7 +96,7 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, ResidentSolution.View<T, TOps> solution, T end, T count, bool native64) : IRowStep<T>
+    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, ResidentSolution.View<T, TOps> solution, T end, bool native64) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -113,7 +113,7 @@ internal static class RegisterPlan
             state[2] = op.Or(state[2], op.Multiply(proof.Managed, C(HasArrays)));
             state[4] = op.Or(state[4], op.Multiply(proof.Managed, C(HasFaults)));
             state[1] = state[3] = C(0);
-            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, count, start, length, args, frame, native64));
+            op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, start, length, args, frame, native64));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
             op.Store(slot, start, C(1));
             op.Store(op.Add(slot, C(1)), length, C(1));
@@ -123,7 +123,7 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct Lower<T, TOps>(TOps op, TOps src, TOps live, T count, T start, T length, T args, T frame, bool native64)
+    private readonly struct Lower<T, TOps>(TOps op, TOps src, TOps live, T start, T length, T args, T frame, bool native64)
         : IRowStep<T> where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -147,7 +147,6 @@ internal static class RegisterPlan
             T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
             state[3] = op.Or(state[3], resume);
             T id = op.Subtract(Field(row, IntegerGraph.High), one);
-            T missing = op.IfLess(id, count, zero, call);
             T end = op.IfEqual(kind, C(IntegerGraph.EndFinally), one, zero);
             T leave = op.IfEqual(kind, C(IntegerGraph.Leave), one, zero);
             T result = Field(row, IntegerGraph.ResultType);
@@ -167,7 +166,7 @@ internal static class RegisterPlan
             T badResume = op.Or(selectorInvalid, destinationInvalid);
             T invalid = op.IfEqual(depth, zero, zero,
                 op.IfEqual(known, one, op.Or(op.Or(badEdge, badHandlerStack), badResume), one));
-            T error = op.IfEqual(invalid, one, C(InvalidOperation), op.IfEqual(missing, one, C(Unresolved), zero));
+            T error = op.IfEqual(invalid, one, C(InvalidOperation), zero);
             state[0] = op.IfEqual(state[0], zero, error, state[0]);
             T local = op.IfLess(op.Subtract(kind, C(IntegerGraph.LoadLocal)), C(2), one, zero);
             literal = op.IfEqual(local, one, op.Add(literal, args), literal);

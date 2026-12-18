@@ -66,7 +66,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog, origins, solution;
+    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog, origins, solution, frozen;
     private readonly int assemblyCount;
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
@@ -77,7 +77,7 @@ internal sealed class PeBatch
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
         ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication, live, exports]),
         ..(assemblyCount == 0 ? Array.Empty<RowSlot>() : [catalog]),
-        ..(target is null ? Array.Empty<RowSlot>() : [origins, solution])];
+        ..(target is null ? Array.Empty<RowSlot>() : [origins, solution, frozen])];
 
     private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes, int assemblyCount = 0)
     {
@@ -95,6 +95,7 @@ internal sealed class PeBatch
             target.Validate();
             origins = new(assemblyCount == 0 ? 20 : 21, DiagnosticNames.Width, "diagnosticOrigins");
             solution = new(origins.Id + 1, ResidentSolution.Width(capacity), "solution");
+            frozen = new(solution.Id + 1, ResidentFreeze.Width, "frozen");
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");
@@ -247,12 +248,16 @@ internal sealed class PeBatch
         frame.EndMap();
         if (target is not null)
         {
-            ReferenceLiveness.Define(frame.Workspace(live), frame.Source(graph), graph.Width, frame.Read(Closure));
+            ResidentFreeze.Define(frame.Words, frame.Source(graph), graphCapacity, frame.Read(Closure), frame.Write(frozen));
             frame.EndMap();
-            ResidentSolution.Define(frame.Workspace(solution), frame.Source(graph), frame.Source(live),
-                graph.Width, graphCapacity, frame.Read(Closure));
+            ReferenceLiveness.Define(frame.Workspace(live),
+                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)));
             frame.EndMap();
-            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width,
+            ResidentSolution.Define(frame.Workspace(solution),
+                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live));
+            frame.EndMap();
+            RegisterPlan.Define(frame.Workspace(registers),
+                new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live),
                 new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
             frame.EndMap();
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), new ExportDirectory<T, TOps>(frame.Source(exports)), registers.Width,
@@ -262,6 +267,8 @@ internal sealed class PeBatch
             var words = frame.Words;
             var source = frame.Source(graph);
             T zero = words.Literal(0), token = source.Load(words.Literal((uint)MethodQueue.DiagnosticMethodIndex(graphCapacity)));
+            var freeze = frame.Read(frozen);
+            token = words.IfEqual(freeze[4], zero, token, freeze[4]);
             var (part, local) = linked ? ImageCatalog.Origin(frame.Source(catalog), token) : (zero, token);
             var origin = frame.Write(origins);
             origin[0] = words.IfEqual(token, zero, zero, part);

@@ -49,8 +49,8 @@ internal static class ResidentDiagnostics
             [IntegerGraph.Invalid] = Error("ILN1012", "Invalid reachable IL or inconsistent control flow."),
             [IntegerGraph.Unsupported] = Error("ILN1013", "Reachable IL requires semantics outside the supported resident subset."),
             [IntegerGraph.CapacityExceeded] = Error("ILN1014", "The resident IL graph exceeded its capacity."),
-            [ResidentSolution.NoEntry] = Error("ILN1015", "No eligible entry point or export was found."),
-            [RegisterPlan.Unresolved] = Error("ILN1016", "A call could not be resolved in the frozen method plan."),
+            [ResidentFreeze.NoEntry] = Error("ILN1015", "No eligible entry point or export was found."),
+            [ResidentFreeze.UndeclaredCall] = Error("ILN1016", "A reachable direct call has no matching declaration at Program freeze."),
             [ResidentWasm.OutputFull] = Error("ILN1017", "The WASM module exceeded the emission buffer."),
             [FrameOwnership.Escape] = Error("ILN1018", "An array lifetime could not be proved within the supported ownership model."),
             [FrameOwnership.InvalidPlan] = Error("ILN1019", "The array lifetime plan did not pass verification."),
@@ -58,6 +58,7 @@ internal static class ResidentDiagnostics
             [ExportRoots.Invalid] = Error("ILN1021", "Invalid or unsupported WASM export declaration."),
             [MemberBinding.Unresolved] = Error("ILN1022", "A referenced member could not be bound uniquely."),
             [RegisterPlan.InvalidOperation] = Error("ILN1023", "A reachable operation did not pass lowering verification."),
+            [ResidentFreeze.InvalidDirectory] = Error("ILN1024", "The scanned method directory failed Program freeze verification."),
             [uint.MaxValue] = Error("ILN1099", "The resident compiler could not validate its entry closure.")
         };
 
