@@ -118,6 +118,7 @@ public sealed partial class IlCompiler
     sealed class BuildAttempt(TargetCapabilities target)
     {
         internal TargetCapabilities Target { get; } = target ?? throw new ArgumentNullException(nameof(target));
+        internal readonly AttemptFeatureFacts FeatureFacts = new();
         internal PreinitManager? Preinit;
         internal Il2Native.IL.Reach.ImportCache? CompletedImports;
     }

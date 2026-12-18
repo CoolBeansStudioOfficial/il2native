@@ -47,71 +47,69 @@ public sealed partial class IlCompiler
         // the solve and the program is compiled again with it on)
         // (the same for AppDomain.FirstChanceException's handlers, Ir.Constants.FirstChance, and the frames' methods,
         // Ir.Constants.Frames: a program that refers to them starts with them on, any other way they are reached compiles it again)
-        if (!_keepGenerations) { s_solveSaw.Clear(); s_threadedSolve = false; }
+        if (!_keepGenerations) { _attempt.FeatureFacts.SolveSaw.Clear(); _attempt.FeatureFacts.ThreadedSolve = false; }
         for (int pass = 0; ; pass++)
         {
             LoweredProgram lowered; List<string> early;
             try { (lowered, early) = CompilePass(entry); }
             catch (PredictionMissed) when (!_keepGenerations && pass == 0)
             {
-                s_predicted = false;
+                _attempt.FeatureFacts.Predicted = false;
                 if (s_traceThreads) Console.Error.WriteLine($"features: {Seen.FirstChance} predicted and not reached by the first solve: compiled again without the guess");
-                s_speculationOff = true;
+                _attempt.FeatureFacts.SpeculationOff = true;
                 try { return CompilePass(entry).Program; }
-                finally { s_speculationOff = false; }
+                finally { _attempt.FeatureFacts.SpeculationOff = false; }
             }
             // (a feature or the threads turned on when the reach marked its method (EarlyStop), and no solve found it reached: the
             // program is compiled again with no early stop, so that the module is the one the solve's stops make)
-            if (_keepGenerations || pass > 0 || s_speculationOff || early.Count == 0 || Confirmed(early)) return lowered;
+            if (_keepGenerations || pass > 0 || _attempt.FeatureFacts.SpeculationOff || early.Count == 0 || Confirmed(early)) return lowered;
             if (s_traceThreads) Console.Error.WriteLine($"features: {string.Join(", ", early)} turned on at the mark and found by no solve: compiled again without early stops");
-            s_speculationOff = true;
+            _attempt.FeatureFacts.SpeculationOff = true;
             try { return CompilePass(entry).Program; }
-            finally { s_speculationOff = false; }
+            finally { _attempt.FeatureFacts.SpeculationOff = false; }
         }
     }
 
-    static bool Confirmed(List<string> early)
+    bool Confirmed(List<string> early)
     {
-        foreach (var f in early) if (f == "threads" ? !s_threadedSolve : !s_solveSaw.Contains(f)) return false;
+        foreach (var f in early) if (f == "threads" ? !_attempt.FeatureFacts.ThreadedSolve : !_attempt.FeatureFacts.SolveSaw.Contains(f)) return false;
         return true;
     }
 
-    /// <summary>The features a solve of this compile found reached (Seen's names), for the early stops' check.</summary>
-    static readonly HashSet<string> s_solveSaw = [];
-    /// <summary>The features (and "threads") turned on when the reach marked their method, in this top-level compile.</summary>
-    static readonly List<string> s_early = [];
-    static bool s_speculationOff;
-    /// <summary>This top-level compile's single-threaded build found the threads and was compiled again as the threaded one
-    /// (CompileCore): a feature restart after it is threaded from its start.</summary>
-    static bool s_threadsKnown;
-    static readonly bool s_noThreadedFeatureRestart = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADED_FEATURE_RESTART") == "1";
+    // Until scan declares all alternatives, the legacy restarts can share what
+    // they learned only inside this build. No other build can see these facts.
+    sealed class AttemptFeatureFacts
+    {
+        internal readonly HashSet<string> SolveSaw = [];
+        internal readonly List<string> Early = [];
+        internal bool SpeculationOff, ThreadsKnown, Predicted, ThreadedSolve;
 
-    /// <summary>The modules loaded when the top-level compile began, which RefersTo reads in a pass compiled again (Compile):
-    /// the pass before loaded more, and a fresh compile would not have seen their references.</summary>
-    static List<ModuleDesc>? s_refersModules;
-    /// <summary>The first-chance feature is on as a guess no solve has confirmed yet.</summary>
-    static bool s_predicted;
+        // Initial modules only: a legacy retry may already have loaded more.
+        internal List<ModuleDesc>? RefersModules;
+    }
+
+    static readonly bool s_noThreadedFeatureRestart = Environment.GetEnvironmentVariable("IL2NATIVE_NO_THREADED_FEATURE_RESTART") == "1";
     sealed class PredictionMissed : Exception;
 
     (LoweredProgram Program, List<string> Early) CompilePass(MethodDesc? entry)
     {
-        if (!_keepGenerations) s_predicted = false;
-        if (!_keepGenerations && !s_speculationOff) s_refersModules = null;
-        if (!_keepGenerations && !s_speculationOff && !s_noFeaturePrediction) s_refersModules = [.. _ctx.Modules];
-        if (!_keepGenerations) { s_early.Clear(); s_threadsKnown = false; }
+        if (!_keepGenerations) _attempt.FeatureFacts.Predicted = false;
+        if (!_keepGenerations && !_attempt.FeatureFacts.SpeculationOff) _attempt.FeatureFacts.RefersModules = null;
+        if (!_keepGenerations && !_attempt.FeatureFacts.SpeculationOff && !s_noFeaturePrediction) _attempt.FeatureFacts.RefersModules = [.. _ctx.Modules];
+        if (!_keepGenerations) { _attempt.FeatureFacts.Early.Clear(); _attempt.FeatureFacts.ThreadsKnown = false; }
         if (!_keepGenerations)
         {
             Ir.Constants.Generations = AsksGeneration();
             Ir.Constants.FirstChance = RefersTo(("System", "AppDomain", "add_FirstChanceException"));
             // (a library the program's assemblies refer to, loaded or not yet, that refers to it: the build starts with it on as
-            // a speculation a solve must confirm (s_early), else the program is compiled again without (Compile). The
+            // a speculation a solve must confirm, else the program is compiled again without (Compile). The
             // self-compile reached it through System.Diagnostics.DiagnosticSource 88 s into its reach, and threw that reach away)
-            if (!Ir.Constants.FirstChance && !s_speculationOff && !s_noFeaturePrediction
+            if (!Ir.Constants.FirstChance && !_attempt.FeatureFacts.SpeculationOff && !s_noFeaturePrediction
                 && ClosureRefersTo(("System", "AppDomain", "add_FirstChanceException"), ("System", "AppContext", "add_FirstChanceException")))
             {
                 Ir.Constants.FirstChance = true;
-                s_early.Add(Seen.FirstChance);
-                s_predicted = true;
+                _attempt.FeatureFacts.Early.Add(Seen.FirstChance);
+                _attempt.FeatureFacts.Predicted = true;
                 if (s_traceThreads) Console.Error.WriteLine($"features: {Seen.FirstChance} predicted from a library's references, on until a solve says otherwise");
             }
             Ir.Constants.Frames = RefersTo(FrameAskers);
@@ -124,7 +122,7 @@ public sealed partial class IlCompiler
             for (bool restart = false; ; restart = true)
             {
                 var lowered = CompileOnce(entry, restart);
-                if (lowered != null) return (lowered, [.. s_early]);
+                if (lowered != null) return (lowered, [.. _attempt.FeatureFacts.Early]);
             }
         }
         finally { if (!_keepGenerations) { Ir.Constants.Generations = false; Ir.Constants.FirstChance = false; Ir.Constants.Frames = false; } }
@@ -141,7 +139,7 @@ public sealed partial class IlCompiler
             // threaded build was this attempt's own restart (CompileCore) and the feature stopped it: a feature only adds to the
             // reach, so the single-threaded build with the feature on reaches the threads again (the self-compile: a third
             // restart, ~7 s of a reach thrown away). IL2NATIVE_NO_THREADED_FEATURE_RESTART=1: single-threaded again)
-            bool threaded = !_restarted && s_threadsKnown && !s_noThreadedFeatureRestart;
+            bool threaded = !_restarted && _attempt.FeatureFacts.ThreadsKnown && !s_noThreadedFeatureRestart;
             var again = NewRestart(_restarted || threaded);
             bool wasThreads = Ir.Constants.Threads;
             if (threaded) Ir.Constants.Threads = true;
@@ -156,7 +154,7 @@ public sealed partial class IlCompiler
         }
         catch (GenerationsSeen seen) when (!_keepGenerations)
         {
-            if (seen.Early) s_early.Add(seen.Message);
+            if (seen.Early) _attempt.FeatureFacts.Early.Add(seen.Message);
             if (s_traceThreads) Console.Error.WriteLine($"features: {seen.Message} reached{(seen.Early ? " (marked by the reach)" : "")}, compiled again with it on");
             switch (seen.Message)
             {
@@ -180,13 +178,13 @@ public sealed partial class IlCompiler
     void CheckGenerationsSeen()
     {
         if (Solution == null) return;
-        if (Solution.AsksGeneration) s_solveSaw.Add(Seen.Generations);
-        if (Solution.Reaches("System", "AppContext", "add_FirstChanceException")) s_solveSaw.Add(Seen.FirstChance);
-        if (Solution.Reaches("Il2Native.Runtime", "Meta", "FrameMethod")) s_solveSaw.Add(Seen.Frames);
+        if (Solution.AsksGeneration) _attempt.FeatureFacts.SolveSaw.Add(Seen.Generations);
+        if (Solution.Reaches("System", "AppContext", "add_FirstChanceException")) _attempt.FeatureFacts.SolveSaw.Add(Seen.FirstChance);
+        if (Solution.Reaches("Il2Native.Runtime", "Meta", "FrameMethod")) _attempt.FeatureFacts.SolveSaw.Add(Seen.Frames);
         // (a predicted feature (ClosureRefersTo) the first solve does not find reached: the guess was wrong, and the compile stops
         // here rather than after its lowering; Compile compiles again without the guess)
-        if (s_predicted && !Solution.Reaches("System", "AppContext", "add_FirstChanceException")) throw new PredictionMissed();
-        s_predicted = false;
+        if (_attempt.FeatureFacts.Predicted && !Solution.Reaches("System", "AppContext", "add_FirstChanceException")) throw new PredictionMissed();
+        _attempt.FeatureFacts.Predicted = false;
         if (!Ir.Constants.Generations && Solution.AsksGeneration) throw new GenerationsSeen(Seen.Generations);
         if (!Ir.Constants.FirstChance && Solution.Reaches("System", "AppContext", "add_FirstChanceException")) throw new GenerationsSeen(Seen.FirstChance);
         if (!Ir.Constants.Frames && Solution.Reaches("Il2Native.Runtime", "Meta", "FrameMethod")) throw new GenerationsSeen(Seen.Frames);
@@ -202,7 +200,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether a program assembly (not the core library) refers to one of these members.</summary>
     bool RefersTo(params (string Ns, string Type, string Name)[] members)
     {
-        foreach (var m in s_refersModules ?? (IEnumerable<ModuleDesc>)_ctx.Modules)
+        foreach (var m in _attempt.FeatureFacts.RefersModules ?? (IEnumerable<ModuleDesc>)_ctx.Modules)
         {
             if (m is not Internal.TypeSystem.Ecma.EcmaModule em || ReferenceEquals(em, _ctx.SystemModule)) continue;
             var md = em.MetadataReader;
@@ -275,7 +273,7 @@ public sealed partial class IlCompiler
     /// <summary>Whether a program assembly (not the core library) refers to System.GC.GetGeneration.</summary>
     bool AsksGeneration()
     {
-        foreach (var m in s_refersModules ?? (IEnumerable<ModuleDesc>)_ctx.Modules)
+        foreach (var m in _attempt.FeatureFacts.RefersModules ?? (IEnumerable<ModuleDesc>)_ctx.Modules)
         {
             if (m is not Internal.TypeSystem.Ecma.EcmaModule em || ReferenceEquals(em, _ctx.SystemModule)) continue;
             var md = em.MetadataReader;
@@ -300,8 +298,8 @@ public sealed partial class IlCompiler
         try { return CompileOnce(entry); }
         catch (ThreadsSeen seen)
         {
-            if (seen.Early) s_early.Add("threads");
-            s_threadsKnown = true;
+            if (seen.Early) _attempt.FeatureFacts.Early.Add("threads");
+            _attempt.FeatureFacts.ThreadsKnown = true;
             if (s_traceThreads) Console.Error.WriteLine($"threads: Threads.SpawnCore reached{(seen.Early ? " (marked by the reach)" : "")}, compiled again as the threaded build");
             Ir.Constants.Threads = true;
             try
@@ -317,9 +315,6 @@ public sealed partial class IlCompiler
     }
 
     static readonly bool s_noEarlyStops = Environment.GetEnvironmentVariable("IL2NATIVE_NO_EARLY_STOPS") == "1";
-    /// <summary>A solve of this top-level compile found the program threaded (CheckThreadsSeen).</summary>
-    static bool s_threadedSolve;
-
     /// <summary>The compile is stopped when the reach marks the method that makes it compiled again (Threads.SpawnCore in the
     /// single-threaded build's first compile, GC.GetGeneration, AppContext.add_FirstChanceException and Meta.FrameMethod when their
     /// feature is off), not at the solve after the whole reach and lowering's reach (the self-compile: two minutes of a reach
@@ -327,7 +322,7 @@ public sealed partial class IlCompiler
     /// IL2NATIVE_NO_EARLY_STOPS=1: stopped at the solve only.</summary>
     Action<Il2Native.IL.Reach.Dataflow.DepNode>? EarlyStop()
     {
-        if (s_noEarlyStops || s_speculationOff) return null;
+        if (s_noEarlyStops || _attempt.FeatureFacts.SpeculationOff) return null;
         bool threads = _round == 0 && !_restarted && !ThreadBuild && !NoThreads;
         return n =>
         {
@@ -343,7 +338,7 @@ public sealed partial class IlCompiler
     /// <summary>After a round's solve: the single-threaded build stops when the program can start a thread.</summary>
     void CheckThreadsSeen()
     {
-        if (Solution != null && Solution.Threaded) s_threadedSolve = true;
+        if (Solution != null && Solution.Threaded) _attempt.FeatureFacts.ThreadedSolve = true;
         if (Solution != null && Solution.Threaded && !ThreadBuild) throw new ThreadsSeen();
     }
 
