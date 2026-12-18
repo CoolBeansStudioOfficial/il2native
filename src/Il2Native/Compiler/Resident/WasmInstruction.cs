@@ -24,7 +24,10 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T call = Eq(kind, Call), ret = Eq(kind, Return);
         T load = op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal));
         T store = op.Or(Eq(kind, StoreArgument), Eq(kind, StoreLocal));
-        T floatStore = op.And(Eq(kind, StoreLocal), IntegerSignatures.IsFloat(op, storage));
+        T floatStorage = IntegerSignatures.IsFloat(op, storage);
+        T floatStore = op.And(op.Or(store, ret), floatStorage);
+        T floatArgument = op.And(Eq(kind, LoadArgument), floatStorage);
+        T singleStorage = Eq(storage, IntegerSignatures.R4);
         T branch = Range(kind, BranchEqual, 10), comparison = Range(kind, Equal, 5);
         T cond = Range(kind, IfFalse, 2), table = Eq(kind, Switch);
         T arithmetic = Range(kind, Add, 6), unary = Range(kind, Negate, 2);
@@ -103,7 +106,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         // Negation is 0-x, complement is -1 xor x.
         w.When(integerUnary, 0x42);
         w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), integerUnary);
-        w.Index(load, 0x20, literal);
+        // The private ABI carries float bits in i64 slots. Normalize a
+        // typed argument at use; its address is not exposed by this subset.
+        w.Index(op.And(load, Eq(floatArgument, 0)), 0x20, literal);
         T regularOperands = Eq(op.Or(floatStore, floatMath), 0);
         LoadInteger(ref w, op.And(hasLeft, regularOperands), left, widenLeft);
         w.When(op.Or(floatNegate, floatCompare), 0xbf);
@@ -201,7 +206,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(narrow, 0x42); w.Byte(distance, narrow);
         w.Byte(op.IfEqual(signed, one, C(0x87), C(0x88)), narrow);
         w.When(narrowResult, 0xa7); w.When(narrowResult, 0xac);
-        EmitFloatStore(ref w, floatStore, Eq(storage, IntegerSignatures.R4), left);
+        T floatSlot = op.IfEqual(floatArgument, one, literal, left);
+        EmitFloatStore(ref w, op.Or(floatStore, floatArgument), singleStorage, floatSlot);
         w.Index(store, 0x21, literal);
         w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(RegisterPlan.Destination));
         T empty = op.And(ret, nothing);

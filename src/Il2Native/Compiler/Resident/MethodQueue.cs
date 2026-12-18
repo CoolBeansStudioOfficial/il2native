@@ -164,7 +164,7 @@ internal static class MethodQueue
             T rid = op.And(local, C(0xffffff));
             T at = op.Add(methods[1], op.Multiply(op.Subtract(rid, one), methods[3]));
             T blob = IntegerSignatures.Blob(op, image, data, at);
-            var signature = IntegerSignatures.List(op, image, methods, blob, locals: false);
+            var signature = IntegerSignatures.List(op, image, methods, blob, locals: false, managedCall: true);
             T packed = op.Load(op.Add(job, C(11)));
             T substitution = op.ShiftRight(op.And(packed, C(CallSubstitutionMask)), 16);
             T ordinary = op.IfEqual(substitution, zero, one, zero);

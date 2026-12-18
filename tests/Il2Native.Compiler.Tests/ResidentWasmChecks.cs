@@ -317,7 +317,7 @@ internal static class ResidentWasmChecks
         results.Add((42, 0));
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
-        foreach (var test in FloatComparisons().Concat(FloatLocalCases()))
+        foreach (var test in FloatComparisons().Concat(FloatLocalCases()).Concat(FloatCallCases()))
         {
             images.Add(test.Image);
             results.Add((test.Expected, 0));
@@ -555,7 +555,7 @@ internal static class ResidentWasmChecks
     }
 
     private static IEnumerable<(byte[] Image, int Expected)> WideProgramCases() =>
-        FinallyCases().Concat(FloatComparisons()).Concat(FloatLocalCases()).Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
+        FinallyCases().Concat(FloatComparisons()).Concat(FloatLocalCases()).Concat(FloatCallCases()).Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
             .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()))
             .Append((Entry(GenericPrograms.Combined), GenericPrograms.Combined()))
             .Append((Entry(GenericPrograms.SymbolicFlow), GenericPrograms.SymbolicFlow()))
@@ -693,6 +693,19 @@ internal static class ResidentWasmChecks
             Literal(bytes, il, 16777216, true);
             Op(bytes, il, OpCodes.Ceq); Op(bytes, il, OpCodes.Ret);
         });
+    }
+
+    private static IEnumerable<(byte[] Image, int Expected)> FloatCallCases()
+    {
+        foreach (var (program, expected) in new (Func<int>, int)[]
+        {
+            (FloatPrograms.RoundTrip, 17), (FloatPrograms.Recursive, 40),
+            (FloatPrograms.NonFinite, 65), (FloatPrograms.ArgumentUpdates, 97)
+        })
+        {
+            if (program() != expected) throw new Exception("Incorrect managed float-call oracle");
+            yield return (Entry(program), expected);
+        }
     }
 
     private static IEnumerable<(byte[] Image, int Expected)> FloatLocalCases()

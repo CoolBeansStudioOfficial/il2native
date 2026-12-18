@@ -371,7 +371,7 @@ internal static class PeHeaderChecks
             (new(0, [0x17, 0x2a], Types: [10]), 12),
             (new(0, [0x17, 0x6a, 0x2a], Types: [10]), 12), // caller expects i32
             (new(0, [0x17, 0x6a, 0x0a, 0x06, 0x2a], 1), 12),
-            (new(0, [0x17, 0x2a], Types: [12]), 13), // floating point remains unsupported
+            (new(0, [0x17, 0x2a], Types: [12]), 12), // float result cannot return int32
             (new(1, [0x02, 0x2a]), 12), (new(0, [0x2a]), 12),
             (new(0, [0x17, 0x6b, 0xc3, 0x26, 0x17, 0x2a]), 13),
             (new(0, [..new byte[GraphBudget - 7], 0x17, 0x2a]), 14) })

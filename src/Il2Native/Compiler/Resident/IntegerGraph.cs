@@ -409,7 +409,7 @@ internal static class IntegerGraph
                 blob = op.IfEqual(external, C(1), indexBlob, blob);
                 valid = op.Or(valid, external);
             }
-            var args = IntegerSignatures.List(op, image, methods, op.IfEqual(valid, zero, zero, blob), false);
+            var args = IntegerSignatures.List(op, image, methods, op.IfEqual(valid, zero, zero, blob), locals: false, managedCall: true);
             T error = IntegerSignatures.CheckMethod(op, read.U16(at, 6), read.U16(at, 4), args.Status);
             error = op.IfEqual(external, C(1), args.Status, error);
             error = op.IfEqual(error, C(IntegerSignatures.Unsupported), C(Unsupported), error);
@@ -464,10 +464,14 @@ internal static class IntegerGraph
             type = op.IfEqual(state[3], zero, type, state[3]);
             state[2] = op.IfEqual(type, array, op.Subtract(at, one), at);
             T actual = Node(op, state[0], ResultType);
-            state[1] = op.IfEqual(actual, IntegerSignatures.Stack(op, type), state[1], op.Literal(1));
+            T expected = IntegerSignatures.Stack(op, type);
+            state[1] = op.IfEqual(SameStorageStack(op, actual, expected), one, state[1], one);
             state[0] = Node(op, state[0], Parent);
         }
     }
+
+    private static T SameStorageStack<T, TOps>(TOps op, T actual, T expected) where TOps : IWordOps<T> =>
+        op.IfEqual(actual, expected, op.Literal(1), op.And(IsFloatStack(op, actual), IsFloatStack(op, expected)));
 
     private readonly ref struct Visit<T, TOps, TSource>(TOps op, TSource source, T maxStack, T result, T size)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
@@ -573,8 +577,7 @@ internal static class IntegerGraph
             bad = op.Or(bad, op.And(floatInput, op.And(unary, Eq(allowedFloatUnary, 0))));
             bad = op.Or(bad, op.And(floatInput, condition));
             T store = op.Or(Eq(kind, StoreLocal), Eq(kind, StoreArgument));
-            T floatStore = op.And(Eq(kind, StoreLocal), op.And(floatInput, IsFloatStack(op, storage)));
-            T sameStorage = op.Or(floatStore, op.IfEqual(right, storage, one, zero));
+            T sameStorage = SameStorageStack(op, right, storage);
             bad = op.IfEqual(sameStorage, one, bad, op.Or(bad, op.Or(store, Eq(kind, Return))));
             State<T> consumed = default;
             T prefix = op.IfEqual(pops, zero, top, op.IfEqual(binary, one, Node(op, below, Parent), below));

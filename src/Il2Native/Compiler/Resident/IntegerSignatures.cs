@@ -43,7 +43,7 @@ internal static class IntegerSignatures
     [InlineArray(2)]
     private struct Check<T> { private T first; }
 
-    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source, T templateArgument, bool locals = false)
+    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source, T templateArgument, bool allowFloat = false)
         : IRowStep<T> where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -56,7 +56,7 @@ internal static class IntegerSignatures
             T symbolic = op.IfEqual(templateArgument, zero, zero, op.IfEqual(next, zero, variable, zero));
             T valid = op.IfLess(op.Subtract(type, op.Literal(Boolean)), op.Literal(U8 - Boolean + 1),
                 one, op.Or(symbolic, op.Or(IsNative(op, type), op.IfEqual(next, op.Literal(I4), array, zero))));
-            if (locals) valid = op.Or(valid, IsFloat(op, type));
+            if (allowFloat) valid = op.Or(valid, IsFloat(op, type));
             state[0] = op.IfEqual(valid, one, state[0], op.Literal(Unsupported));
             state[1] = op.Add(state[1], op.Add(one, op.Or(array, variable)));
         }
@@ -104,12 +104,12 @@ internal static class IntegerSignatures
     }
 
     internal static IntegerList<T> List<T, TOps, TSource>(TOps op, TSource image,
-        ReadOnlySpan<T> metadata, T index, bool locals)
+        ReadOnlySpan<T> metadata, T index, bool locals, bool managedCall = false)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct =>
-        List(op, image, metadata, index, locals, op.Literal(0));
+        List(op, image, metadata, index, locals, op.Literal(0), managedCall);
 
     private static IntegerList<T> List<T, TOps, TSource>(TOps op, TSource image,
-        ReadOnlySpan<T> metadata, T index, bool locals, T templateArgument)
+        ReadOnlySpan<T> metadata, T index, bool locals, T templateArgument, bool managedCall = false)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T C(uint n) => op.Literal(n);
@@ -138,7 +138,8 @@ internal static class IntegerSignatures
             T element = image.Read8(op.Add(payload, fixedBytes));
             T vector = op.IfEqual(element, C(I4), array, zero);
             status = op.IfLess(op.Subtract(result, one), C(U8), status,
-                op.IfEqual(op.Or(vector, IsNative(op, result)), one, status, unsupported));
+                op.IfEqual(op.Or(op.Or(vector, IsNative(op, result)), managedCall ? IsFloat(op, result) : zero),
+                    one, status, unsupported));
             fixedBytes = op.Add(fixedBytes, array);
         }
         status = op.IfEqual(lead, zero, status, op.IfEqual(count, zero, unsupported, status));
@@ -149,7 +150,7 @@ internal static class IntegerSignatures
         Check<T> check = default;
         check[0] = status;
         check[1] = op.Add(payload, fixedBytes);
-        op.Fold(op.IfEqual(status, zero, count, zero), check, new Element<T, TOps, TSource>(op, image, templateArgument, locals));
+        op.Fold(op.IfEqual(status, zero, count, zero), check, new Element<T, TOps, TSource>(op, image, templateArgument, locals || managedCall));
         T end = op.Add(payload, length);
         status = op.IfEqual(check[0], zero, op.IfEqual(check[1], end, zero, unsupported), check[0]);
         return new(status, op.IfEqual(status, zero, count, zero), op.Add(payload, fixedBytes), end, result);
