@@ -1,7 +1,5 @@
 import { prepareRowMap } from './row-map.mjs';
-import { prepareCompaction } from './webgpu.mjs';
-
-export class RowCapacityError extends RangeError {}
+import { prepareCompaction, WebGpuCapacityError } from './webgpu.mjs';
 
 // Execute a sequence of lane maps followed by stable compaction. All bindings
 // and dispatch sizes are fixed before upload. No row contents reach the host.
@@ -14,7 +12,7 @@ export function prepareRowProgram(device, plan) {
         if (id !== i || !Number.isSafeInteger(size) || size < 4)
             throw new RangeError('Invalid row storage');
         if (size > Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize))
-            throw new RowCapacityError('Row exceeds the device storage limits');
+            throw new WebGpuCapacityError('Row exceeds the device storage limits');
         return size;
     });
     if (slots[marks]?.width !== 1) throw new RangeError('Invalid compaction input');

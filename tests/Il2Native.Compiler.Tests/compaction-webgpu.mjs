@@ -384,6 +384,34 @@ try {
         const failed = compileResident(doomed, stable.upload);
         doomed.destroy();
         await rejectAttempt(failed, 'device-lost');
+        function deviceWithLimits(overrides) {
+            const limits = new Proxy(device.limits, {
+                get(target, key) {
+                    return Object.hasOwn(overrides, key) ? overrides[key] : Reflect.get(target, key, target);
+                }
+            });
+            return new Proxy(device, {
+                get(target, key) {
+                    if (key === 'limits') return limits;
+                    const value = Reflect.get(target, key, target);
+                    return typeof value === 'function' ? value.bind(target) : value;
+                }
+            });
+        }
+        await rejectAttempt(compileResident(deviceWithLimits({maxStorageBuffersPerShaderStage:1}), stable.upload), 'capacity');
+        await rejectAttempt(compileResident(deviceWithLimits({maxComputeWorkgroupsPerDimension:1}), stable.upload), 'capacity');
+        const readback = ['publication','diagnosticOrigins','modules']
+            .map(name => stablePlan.program.slots.find(slot => slot.name === name).id)
+            .reduce((n, id) => n + stableProgram.sizes[id], 0);
+        const maxIndividual = Math.max(stableImages.byteLength, stableProgram.parameters.byteLength, ...stableProgram.sizes);
+        if (readback <= maxIndividual) throw Error('Missing independent readback limit fixture');
+        await rejectAttempt(compileResident(deviceWithLimits({maxBufferSize:readback - 1}), stable.upload), 'capacity');
+        const padded = btoa(atob(stable.upload.arena).padEnd(maxIndividual + 4, String.fromCharCode(0)));
+        await rejectAttempt(compileResident(deviceWithLimits({maxStorageBufferBindingSize:maxIndividual}),
+            {...stable.upload, arena:padded}), 'capacity');
+        const badGeometry = structuredClone(stable.upload);
+        badGeometry.plan.program.kernels[0].team = 0;
+        await rejectAttempt(compileResident(device, badGeometry), 'invariant');
         const tooBig = structuredClone(stable.upload);
         tooBig.plan.program.slots[0].width = Math.floor(device.limits.maxStorageBufferBindingSize / (stablePlan.count * 4)) + 1;
         await rejectAttempt(compileResident(device, tooBig), 'capacity');

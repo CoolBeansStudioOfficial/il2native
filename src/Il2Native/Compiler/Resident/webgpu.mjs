@@ -50,6 +50,9 @@ fn Scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 const WORKGROUP_SIZE = 256;
 
+// A valid primitive request that exceeds the selected executor's resources.
+export class WebGpuCapacityError extends RangeError {}
+
 // Only immutable layout metadata enters this function. The caller owns the command
 // encoder, resident arena and parameter lifetime through submission.
 export function prepareCompaction(device, plan) {
@@ -109,8 +112,11 @@ export function prepareCompaction(device, plan) {
     if (byteLength > limits.maxStorageBufferBindingSize || byteLength > limits.maxBufferSize ||
         paramsBytes > limits.maxBufferSize ||
         paramsBytes > limits.maxStorageBufferBindingSize ||
+        WORKGROUP_SIZE > limits.maxComputeWorkgroupSizeX ||
+        WORKGROUP_SIZE > limits.maxComputeInvocationsPerWorkgroup ||
+        limits.maxStorageBuffersPerShaderStage < 2 ||
         Math.ceil(count / WORKGROUP_SIZE) > limits.maxComputeWorkgroupsPerDimension) {
-        throw new RangeError('plan exceeds WebGPU buffer or dispatch limits');
+        throw new WebGpuCapacityError('Compaction exceeds WebGPU buffer or dispatch limits');
     }
     const module = device.createShaderModule({ code: shader });
     const pipelines = new Map([...kernels].map(entryPoint => [entryPoint,

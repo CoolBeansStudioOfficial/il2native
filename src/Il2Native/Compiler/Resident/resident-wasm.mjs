@@ -1,4 +1,5 @@
-import { prepareRowProgram, RowCapacityError } from './row-program.mjs';
+import { prepareRowProgram } from './row-program.mjs';
+import { WebGpuCapacityError } from './webgpu.mjs';
 
 // Only device loss and capacity exhaustion permit an enclosing selector to
 // start another attempt. A malformed plan or invalid kernel is a defect.
@@ -63,15 +64,25 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
         scopes++;
         device.pushErrorScope('validation');
         scopes++;
+        const limits = device.limits;
+        if (images.byteLength < plan.count * 8 || images.byteLength % 4)
+            throw new RangeError('Invalid input arena size');
+        if (images.byteLength > Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize))
+            throw new WebGpuCapacityError('Input arena exceeds WebGPU storage limits');
         const compiler = prepareRowProgram(device, plan);
         const slots = new Map(plan.program.slots.map(s => [s.name, s.id]));
         const published = slots.get('publication'), modules = slots.get('modules');
-        const buffers = compiler.sizes.map(size => allocate(size));
-        const input = allocate(images.length), params = allocate(compiler.parameters.byteLength);
         const header = compiler.sizes[published], size = compiler.sizes[modules];
         const origins = slots.get('diagnosticOrigins');
         const originBytes = origins === undefined ? 0 : compiler.sizes[origins];
-        const read = allocate(header + originBytes + size, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
+        const readbackBytes = header + originBytes + size;
+        if (!Number.isSafeInteger(readbackBytes) || readbackBytes < 8)
+            throw new RangeError('Missing or invalid compiler publication');
+        if (readbackBytes > limits.maxBufferSize)
+            throw new WebGpuCapacityError('Combined publication exceeds WebGPU readback storage');
+        const buffers = compiler.sizes.map(size => allocate(size));
+        const input = allocate(images.length), params = allocate(compiler.parameters.byteLength);
+        const read = allocate(readbackBytes, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
         device.queue.writeBuffer(input, 0, images);
         device.queue.writeBuffer(params, 0, compiler.parameters);
         const enc = device.createCommandEncoder();
@@ -119,7 +130,7 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
     } catch (error) {
         if (error instanceof ResidentAttemptFailure) throw error;
         if (lossInfo) throw lostAttempt();
-        if (error instanceof RowCapacityError)
+        if (error instanceof WebGpuCapacityError)
             throw new ResidentAttemptFailure('capacity', error.message, error);
         throw new ResidentAttemptFailure('invariant', error.message, error);
     } finally {

@@ -1,3 +1,5 @@
+import { WebGpuCapacityError } from './webgpu.mjs';
+
 // A cooperative map assigns one entire workgroup to each row.
 export function prepareRowMap(device, count, {inputWidths, outputWidths, code, usesArena, parts = 1, team = 1}) {
     const groupSize = team > 1 ? team : 128;
@@ -5,16 +7,19 @@ export function prepareRowMap(device, count, {inputWidths, outputWidths, code, u
     const groups = team > 1 ? items : Math.ceil(items / groupSize);
     const widths = [...inputWidths, ...outputWidths];
     const limits = device.limits;
-    if (!Number.isSafeInteger(team) || team < 1 || team > limits.maxComputeWorkgroupSizeX ||
-        team > limits.maxComputeInvocationsPerWorkgroup || !Number.isSafeInteger(parts) || parts < 1 || items > 0xffffffff ||
-        !Number.isSafeInteger(count) || count < 1 || groups > limits.maxComputeWorkgroupsPerDimension ||
+    if (!Number.isSafeInteger(team) || team < 1 || !Number.isSafeInteger(parts) || parts < 1 ||
+        !Number.isSafeInteger(count) || count < 1)
+        throw new RangeError('Invalid row map dispatch geometry');
+    if (groupSize > limits.maxComputeWorkgroupSizeX || groupSize > limits.maxComputeInvocationsPerWorkgroup ||
+        items > 0xffffffff || groups > limits.maxComputeWorkgroupsPerDimension ||
         widths.length + Number(usesArena) > limits.maxStorageBuffersPerShaderStage)
-        throw new RangeError('Row map exceeds WebGPU dispatch limits');
+        throw new WebGpuCapacityError('Row map exceeds WebGPU dispatch limits');
     const sizes = widths.map(width => {
         const size = width * count * 4;
-        if (!Number.isSafeInteger(width) || width < 1 || size > limits.maxStorageBufferBindingSize ||
-            size > limits.maxBufferSize || size > 0x100000000 * 4)
-            throw new RangeError('Row map exceeds storage limits');
+        if (!Number.isSafeInteger(width) || width < 1)
+            throw new RangeError('Invalid row map width');
+        if (size > limits.maxStorageBufferBindingSize || size > limits.maxBufferSize || size > 0x100000000 * 4)
+            throw new WebGpuCapacityError('Row map exceeds WebGPU storage limits');
         return size;
     });
     const module = device.createShaderModule({code: code + `
@@ -40,8 +45,10 @@ ${team > 1 ? `fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
                 return {binding, resource:{buffer, size}};
             });
             if (usesArena) {
-                if (!arena || arena.size < count * 8 || arena.size > limits.maxStorageBufferBindingSize)
+                if (!arena || arena.size < count * 8)
                     throw new RangeError('Invalid row map arena');
+                if (arena.size > limits.maxStorageBufferBindingSize || arena.size > limits.maxBufferSize)
+                    throw new WebGpuCapacityError('Input arena exceeds WebGPU storage limits');
                 entries.push({binding:entries.length, resource:{buffer:arena}});
             }
             const group = device.createBindGroup({layout, entries});
