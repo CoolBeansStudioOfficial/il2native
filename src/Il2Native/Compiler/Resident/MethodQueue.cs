@@ -282,13 +282,16 @@ internal static class MethodQueue
             T source = op.Load(op.Add(job, C(12)));
             T copy = op.IfEqual(state[Error], zero, op.IfEqual(source, zero, zero,
                 op.Multiply(op.Load(op.Add(job, C(10))), C(Stride))), zero);
-            // The canonical job merged first, including its bound calls.
-            // Each closed method gets its own copy of that verified graph.
-            // Generic value witnesses stay symbolic until projection.
+            // The canonical job merged first. Exact calls stay bound in
+            // each copy; forwarded method-parameter calls are rebound below
+            // without reimporting the shared IL or changing the template.
             op.Fold(copy, state, new CopyTemplate<T, TOps>(op,
                 op.Multiply(op.Subtract(source, C(1)), C(Stride)), offset));
-            T count = op.IfEqual(state[Error], zero, op.Load(op.Add(job, C(7))), zero);
-            op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs));
+            T copied = op.IfEqual(source, zero, zero, C(1));
+            T count = op.IfEqual(state[Error], zero,
+                op.IfEqual(copied, C(1), op.Load(op.Add(job, C(10))), op.Load(op.Add(job, C(7)))), zero);
+            T substitution = op.And(op.Load(op.Add(job, C(11))), C(CallSubstitutionMask));
+            op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs, copied, substitution));
             state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
         }
     }
@@ -355,19 +358,29 @@ internal static class MethodQueue
         }
     }
 
-    private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first, T jobs) : IRowStep<T>
+    private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first, T jobs, T copied, T instanceSubstitution) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         public void Apply(T index, scoped Span<T> state)
         {
             T zero = op.Literal(0), one = op.Literal(1), stride = op.Literal(Stride);
             T candidate = op.Add(offset, op.Multiply(index, stride));
-            T pc = op.Load(op.Add(candidate, op.Literal(Queue)));
+            T pc = op.IfEqual(copied, one, index, op.Load(op.Add(candidate, op.Literal(Queue))));
             T row = op.Add(offset, op.Multiply(pc, stride));
             T token = op.Load(op.Add(row, op.Literal(Literal)));
             T packed = op.And(op.Load(op.Add(row, op.Literal(Arity))),
                 op.Literal(CallArityMask | CallSubstitutionMask));
-            T substitution = op.And(packed, op.Literal(CallSubstitutionMask));
+            T argument = op.And(packed, op.Literal(CallSubstitutionMask));
+            T forwarded = op.IfEqual(argument, op.Literal(IntegerSignatures.GenericParameter0 << 16), one, zero);
+            T live = op.IfEqual(op.Load(op.Add(row, op.Literal(In))), zero, zero, one);
+            T call = op.IfEqual(op.Load(row), op.Literal(Call), live, zero);
+            T active = op.IfEqual(copied, one, op.And(forwarded, call), one);
+            T missing = op.And(active, op.And(forwarded, op.IfEqual(instanceSubstitution, zero, one, zero)));
+            state[Error] = op.IfEqual(missing, one, op.Literal(Unsupported), state[Error]);
+            active = op.IfEqual(missing, one, zero, active);
+            token = op.IfEqual(active, one, token, zero);
+            T substitution = op.IfEqual(forwarded, one, instanceSubstitution, argument);
+            packed = op.Or(op.And(packed, op.Literal(CallArityMask)), substitution);
             T ordinary = op.IfEqual(substitution, zero, one, zero);
             // Storage can contain arbitrary previous-build data. A hint only
             // counts if it names the same token inside the initialized prefix.
@@ -378,18 +391,18 @@ internal static class MethodQueue
                 op.IfEqual(op.And(op.Load(op.Add(known, one)), op.Literal(CallSubstitutionMask)), zero, one, zero), zero);
             Instance<T> instance = default;
             instance[0] = op.IfEqual(op.And(ordinary, hintMatch), one, safe, state[Tail]);
-            op.Fold(op.IfEqual(ordinary, one, zero, state[Tail]), instance,
+            op.Fold(op.IfEqual(op.And(active, op.IfEqual(ordinary, one, zero, one)), one, state[Tail], zero), instance,
                 new FindInstance<T, TOps>(op, first, token, substitution, state[Tail]));
             T id = instance[0];
             T fresh = op.IfEqual(id, state[Tail], one, zero);
-            T append = op.IfLess(state[Tail], capacity, fresh, zero);
+            T append = op.IfLess(state[Tail], capacity, op.And(fresh, active), zero);
             op.Store(key, id, op.And(ordinary, append));
-            op.Store(op.Add(row, op.Literal(High)), op.Add(id, one), one);
+            op.Store(op.Add(row, op.Literal(High)), op.Add(id, one), active);
             T slot = op.Subtract(first, op.Multiply(state[Tail], op.Literal(Fields)));
             op.Store(slot, token, append);
             op.Store(op.Add(slot, one), packed, append);
             state[Tail] = op.Add(state[Tail], append);
-            state[Error] = op.IfEqual(append, fresh, state[Error], op.Literal(CapacityExceeded));
+            state[Error] = op.IfEqual(active, one, op.IfEqual(append, fresh, state[Error], op.Literal(CapacityExceeded)), state[Error]);
         }
     }
 }

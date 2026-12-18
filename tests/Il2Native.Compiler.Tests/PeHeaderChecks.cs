@@ -42,6 +42,7 @@ internal static class PeHeaderChecks
             (1, [0x0a, 1, 1], IntegerGraph.Invalid),     // Void is not an argument.
             (1, [0x0a, 1, 8, 10], IntegerGraph.Invalid), // Trailing type after a complete unary substitution.
             (1, [0x0a, 1, 0x1d, 8], IntegerGraph.Unsupported), // Array binding remains symbolic.
+            (1, [0x0a, 1, 0x1e, 0], IntegerGraph.Unsupported), // No method parameter in the caller.
             (1, [0x0a, 0x80, 1, 8], IntegerGraph.Invalid) // Noncanonical encoded arity.
         })
             vectors.Add(Rejected(Valid(EntryImages.Build(42, wideHeaps: rid == 2,

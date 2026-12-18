@@ -10,8 +10,16 @@ internal static class GenericMethodSpec
 {
     internal const uint ParameterlessScalar = 1, SubstitutedUnary = 2;
 
-    internal static (T Valid, T Owner, T Arity, T Start, T End, T Definition, T PrimitiveArgument, T ScalarShape) Read<T, TOps, TSource>(
-        TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token)
+    internal readonly record struct Spec<T>(T Valid, T Owner, T Arity, T Start, T End,
+        T Definition, T PrimitiveArgument, T ScalarShape);
+
+    internal static Spec<T> Read<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
+        ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct =>
+        Read(op, image, metadata, info, generics, token, op.Literal(0));
+
+    internal static Spec<T> Read<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
+        ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token, T templateArgument)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T C(uint n) => op.Literal(n);
@@ -74,9 +82,12 @@ internal static class GenericMethodSpec
         // exact key for this small closed subset. Neither the MethodSpec
         // row nor its blob offset participates. Zero leaves binding open.
         T definitionToken = op.IfEqual(kind, zero, ownerToken, zero);
-        T argument = op.IfEqual(primitive, one, firstType, zero);
+        T typeIndex = read.Byte(op.IfEqual(op.IfLess(one, bytes, valid, zero), one, start, zero), 1);
+        T forwarded = op.IfEqual(arity, one, op.IfEqual(bytes, two,
+            op.IfEqual(firstType, C(0x1e), op.IfEqual(typeIndex, zero, templateArgument, zero), zero), zero), zero);
+        T argument = op.IfEqual(primitive, one, firstType, forwarded);
         T closed = ScalarShape(op, image, ownerSig, ownerLength, argument);
-        return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end), Keep(definitionToken), Keep(argument), Keep(closed));
+        return new(valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end), Keep(definitionToken), Keep(argument), Keep(closed));
     }
 
     // Initial executable slice: one proven primitive method parameter on a
@@ -97,7 +108,7 @@ internal static class GenericMethodSpec
         closedUnary = op.And(closedUnary, Eq(read.Byte(signature, 6), 0));
         T integer = op.IfLess(op.Subtract(argument, C(IntegerSignatures.Boolean)), C(10), one, zero);
         integer = op.Or(integer, op.IfLess(op.Subtract(argument, C(IntegerSignatures.NativeInt)), C(2), one, zero));
-        closedUnary = op.And(closedUnary, integer);
+        closedUnary = op.And(closedUnary, op.Or(integer, Eq(argument, IntegerSignatures.GenericParameter0)));
         T shape = op.IfEqual(closedConstant, one, C(ParameterlessScalar),
             op.IfEqual(closedUnary, one, C(SubstitutedUnary), zero));
         return op.IfEqual(argument, zero, zero, shape);

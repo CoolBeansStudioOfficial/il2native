@@ -300,6 +300,14 @@ internal static class ResidentWasmChecks
         results.Add((GenericPrograms.ConstrainedCall(), IntegerGraph.Unsupported));
         images.Add(Entry(GenericPrograms.SymbolicFlow));
         results.Add((GenericPrograms.SymbolicFlow(), 0));
+        var forwarded = Entry(GenericPrograms.ForwardedFlow);
+        var closure = PeBatch.Pack([forwarded], PeHeaderChecks.GraphBudget).ExecuteScalar();
+        if (closure.Graph[^1] != 6)
+            throw new Exception("Forwarded recursive instances did not close by definition and substitution");
+        images.Add(forwarded);
+        results.Add((GenericPrograms.ForwardedFlow(), 0));
+        images.Add(Entry(GenericPrograms.ForwardedLater));
+        results.Add((GenericPrograms.ForwardedLater(), 0));
         images.Add(EntryImages.Build(0, false, maxStack: 2, genericMetadata: true,
             unconstrainedGeneric: true, genericIdentity: true, genericArithmetic: true,
             instructions: [0x1f, 21, 0x28, 1, 0, 0, 0x2b, 0x2a]));
@@ -511,7 +519,9 @@ internal static class ResidentWasmChecks
             .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()))
             .Append((Entry(GenericPrograms.Combined), GenericPrograms.Combined()))
             .Append((Entry(GenericPrograms.SymbolicFlow), GenericPrograms.SymbolicFlow()))
-            .Append((SubstitutedGenericCalls(locals: true), 42));
+            .Append((SubstitutedGenericCalls(locals: true), 42))
+            .Append((Entry(GenericPrograms.ForwardedFlow), GenericPrograms.ForwardedFlow()))
+            .Append((Entry(GenericPrograms.ForwardedLater), GenericPrograms.ForwardedLater()));
 
     internal static object Vectors()
     {

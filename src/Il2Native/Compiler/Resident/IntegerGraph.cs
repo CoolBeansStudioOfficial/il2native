@@ -68,7 +68,7 @@ internal static class IntegerGraph
         op.Store(op.Literal(Frame), op.Or(op.ShiftLeft(arguments.Count, 16), locals.Count), limit);
         T instructions = decode[Count];
         T valid = op.IfEqual(decode[Error], zero, limit, zero);
-        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature, generics, linked));
+        op.Fold(valid, decode, new CheckTargets<T, TOps, TSource>(op, image, body[2], size, metadata, signature, generics, linked, templateArgument));
         op.Fold(op.IfEqual(decode[Error], zero, protectedBody, zero), decode,
             new FinallyEdges.Prepare<T, TOps, TSource>(op, image, body));
 
@@ -245,7 +245,7 @@ internal static class IntegerGraph
     }
 
     private readonly ref struct CheckTargets<T, TOps, TSource>(TOps op, TSource source, T start, T size,
-        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, ReadOnlySpan<T> generics, bool linked)
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, ReadOnlySpan<T> generics, bool linked, T templateArgument)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -271,7 +271,7 @@ internal static class IntegerGraph
             T call = op.IfEqual(kind, op.Literal(Call), one, zero);
             T spec = op.And(call, op.IfEqual(op.ShiftRight(operand, 24), op.Literal(0x2b), one, zero));
             op.Fold(op.Subtract(call, spec), binding, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
-            op.Fold(spec, binding, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand, row, linked));
+            op.Fold(spec, binding, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand, row, linked, templateArgument));
             op.Store(op.Add(row, op.Literal(Right)), binding[Error], op.Or(allocation, call));
             T count = op.IfEqual(kind, op.Literal(Switch), operand, zero);
             T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
@@ -280,7 +280,7 @@ internal static class IntegerGraph
     }
 
     private readonly ref struct CheckMethodSpec<T, TOps, TSource>(TOps op, TSource source,
-        ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token, T row, bool linked) : IRowStep<T>
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token, T row, bool linked, T templateArgument) : IRowStep<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -288,7 +288,7 @@ internal static class IntegerGraph
         public void Apply(T index, scoped Span<T> state)
         {
             T zero = op.Literal(0);
-            var spec = GenericMethodSpec.Read(op, image, methods, signature, tables, token);
+            var spec = GenericMethodSpec.Read(op, image, methods, signature, tables, token, templateArgument);
             T one = op.Literal(1);
             T target = linked ? spec.Owner : spec.Definition;
             T accepted = op.IfEqual(target, zero, zero, op.IfEqual(spec.ScalarShape, zero, zero, one));
