@@ -560,6 +560,23 @@ internal static class ResidentWasmChecks
                 data.GraphWidth, capacity, data.Closure, status);
             if (status[0] != expected || (words[^1] == 0) != (expected != 0))
                 throw new Exception("Lifetime verification did not gate publication");
+            if (expected != 0) return;
+            bool allocated = false, returned = false;
+            for (int row = 0; row < capacity * RegisterPlan.Stride; row += RegisterPlan.Stride)
+            {
+                uint action = words[row + RegisterPlan.RegionActions];
+                if (words[row] == IntegerGraph.NewArray)
+                {
+                    const uint required = RegisterPlan.RewindBefore | RegisterPlan.RestoreOnFault;
+                    if ((action & required) != required) throw new Exception("Allocation lost its planned cleanup");
+                    allocated = true;
+                }
+                if (words[row] != IntegerGraph.Return) continue;
+                if ((action & RegisterPlan.RestoreOnReturn) == 0)
+                    throw new Exception("Return lost its planned cleanup");
+                returned = true;
+            }
+            if (!allocated || !returned) throw new Exception("Missing cleanup plan witnesses");
         }
         Check(0);
         masks[site] = 0;

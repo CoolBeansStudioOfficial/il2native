@@ -9,9 +9,10 @@ internal static class RegisterPlan
 {
     internal const int Kind = 0, Immediate = 1, High = 2, Storage = 3, Left = 4, Right = 5,
         Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
-    // Calls and allocations have no second successor. Scratch caller roots
-    // become the frozen rewind action once every callee mode is known.
-    internal const int RewindBefore = Second;
+    // Calls, array operations and returns have no second successor.
+    // Scratch caller roots become verified actions after callee modes are known.
+    internal const int RegionActions = Second;
+    internal const uint RewindBefore = 1, RestoreOnFault = 2, RestoreOnReturn = 4, CarryReturn = 8;
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint NoEntry = 15, Unresolved = 16, InvalidOperation = 23;
     internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
@@ -76,10 +77,19 @@ internal static class RegisterPlan
             T callee = op.Subtract(end, op.Multiply(op.Add(id, one), C(Method)));
             T calleeMode = op.And(op.Load(op.Add(callee, C(4))), C(OwnershipMask));
             T transfer = op.IfEqual(calleeMode, C(FrameOwnership.Preserve), zero, call);
-            T action = op.Add(row, C(RewindBefore)), mask = op.Add(row, C(High));
+            T action = op.Add(row, C(RegionActions)), mask = op.Add(row, C(High));
             T retained = op.IfEqual(transfer, one, op.Load(action), op.Load(mask));
             op.Store(mask, op.IfEqual(rewind, one, retained, zero), boundary);
-            op.Store(action, rewind, boundary);
+            T array = op.IfLess(op.Subtract(kind, C(IntegerGraph.NewArray)), C(4), one, zero);
+            T faultable = op.Or(call, array);
+            T ret = op.IfEqual(kind, C(IntegerGraph.Return), one, zero);
+            T owns = op.IfEqual(mode, zero, zero, one);
+            T fault = op.IfEqual(op.And(owns, faultable), one, C(RestoreOnFault), zero);
+            T exit = op.IfEqual(op.And(owns, ret), one, C(RestoreOnReturn), zero);
+            T returnedArray = op.IfEqual(op.Load(op.Add(row, C(Storage))),
+                C(IntegerSignatures.IntArray), one, zero);
+            T carry = op.IfEqual(op.And(op.And(owns, ret), returnedArray), one, C(CarryReturn), zero);
+            op.Store(action, op.Or(op.Or(rewind, fault), op.Or(exit, carry)), op.Or(faultable, ret));
         }
     }
 
