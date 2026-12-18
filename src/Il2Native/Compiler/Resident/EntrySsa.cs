@@ -21,7 +21,7 @@ internal static class EntrySsa
         var method = IntegerSignatures.List(op, image, metadata, signature[0], locals: false);
         T unsupported = op.Literal(IntegerSignatures.Unsupported);
         T Require(T value, T expected, T status) => op.IfEqual(value, expected, status, unsupported);
-        T status = Require(method.Result, op.Literal(IntegerSignatures.I4), Require(method.Count, zero, zero));
+        T status = Require(method.Result, op.Literal(SsaStorage.I4), Require(method.Count, zero, zero));
         status = IntegerSignatures.CheckMethod(op, signature[1], signature[2], status);
         status = op.IfEqual(method.Status, zero, status, method.Status);
         T selected = op.IfEqual(status, zero, one, op.IfEqual(signature[3], zero, one, zero));

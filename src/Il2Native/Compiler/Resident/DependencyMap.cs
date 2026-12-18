@@ -14,7 +14,7 @@ internal static class DependencyMap
     {
         T end = op.Literal((uint)(graphWidth - 1)), count = op.Load(end);
         T active = op.IfLess(part, count, op.Literal(1), op.Literal(0));
-        T slot = op.Subtract(end, op.Multiply(op.Add(part, op.Literal(1)), op.Literal(MethodQueue.Fields)));
+        T slot = op.Subtract(end, op.Multiply(op.Add(part, op.Literal(1)), op.Literal(MethodDirectory.Fields)));
         T rid = op.And(op.Load(slot), op.Literal(0xffffff));
         EntryDependencies.Define(op, image, methods, layout, rid, active, output[..4]);
         output[4] = count;
@@ -26,7 +26,7 @@ internal static class DependencyMap
     {
         T end = op.Literal((uint)(graphWidth - 1)), count = op.Load(end);
         T active = op.IfLess(part, count, op.Literal(1), op.Literal(0));
-        T slot = op.Subtract(end, op.Multiply(op.Add(part, op.Literal(1)), op.Literal(MethodQueue.Fields)));
+        T slot = op.Subtract(end, op.Multiply(op.Add(part, op.Literal(1)), op.Literal(MethodDirectory.Fields)));
         T token = op.Load(slot);
         ImageCatalog.Record<T> row = default;
         ImageCatalog.Locate(catalog, token, row);

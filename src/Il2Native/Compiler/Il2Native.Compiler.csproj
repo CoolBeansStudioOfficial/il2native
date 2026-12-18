@@ -1,10 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <!-- The standalone back end must compile against only its contracts.
+    <!-- The isolated middle and back end must each compile against shared contracts alone.
          Bundle the same sources here to avoid per-process assembly loading
          at the in-process compiler API. This is not a second emitter. -->
     <ProjectReference Include="../Compiler.Backend/Il2Native.Compiler.Wasm.csproj" ReferenceOutputAssembly="false" />
-    <Compile Include="../Compiler.Backend/*.cs;../Compiler.Contracts/*.cs" />
+    <ProjectReference Include="../Compiler.Middle/Il2Native.Compiler.Middle.csproj" ReferenceOutputAssembly="false" />
+    <Compile Include="../Compiler.Backend/*.cs;../Compiler.Middle/*.cs;../Compiler.Contracts/*.cs" />
     <InternalsVisibleTo Include="Il2Native.Compiler.Tests" />
   </ItemGroup>
 </Project>

@@ -1,6 +1,7 @@
+using static Il2Native.Compiler.Resident.MethodDirectory;
 using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Runtime.CompilerServices;
-using static Il2Native.Compiler.Resident.IntegerGraph;
+using static Il2Native.Compiler.Resident.SsaRows;
 
 namespace Il2Native.Compiler.Resident;
 
@@ -10,7 +11,6 @@ namespace Il2Native.Compiler.Resident;
 // The final word publishes its length only after successful traversal.
 internal static class MethodQueue
 {
-    internal const int Fields = 4;
     internal const uint ReusedTemplate = 0x40000000;
     // Each worker receives one body row, arity, start and reserved length.
     // Its summary replaces the body row before the ordered join.
@@ -20,9 +20,7 @@ internal static class MethodQueue
     internal static int Width(int bytes, int maxImage) =>
         checked(bytes * (Stride + Fields) + Scratch + maxImage / 14 + 1);
     private const int Tail = 0, Used = 1, Error = 2, ProtectedCalls = 3, Head = 10, SymbolicInstances = 11;
-    // After the ordered join, the first worker slot becomes a program fact.
-    internal static int EffectFlagIndex(int bytes) => checked(bytes * Stride);
-    internal static int DiagnosticMethodIndex(int bytes) => checked(EffectFlagIndex(bytes) + 1);
+    internal static int DiagnosticMethodIndex(int bytes) => checked(MethodDirectory.EffectFlagIndex(bytes) + 1);
     private const int DiagnosticMethod = 12;
     [InlineArray(13)]
     private struct State<T> { private T first; }
@@ -123,7 +121,7 @@ internal static class MethodQueue
             T length = op.IfEqual(template, one, op.Load(op.Add(known, C(3))), entrySize);
             T start = state[Used], remaining = op.Subtract(capacity, start);
             T size = op.IfLess(remaining, length, zero, length);
-            T copyStatus = op.IfEqual(size, length, zero, C(CapacityExceeded));
+            T copyStatus = op.IfEqual(size, length, zero, C(IntegerGraph.CapacityExceeded));
             for (int i = 0; i < 8; i++)
             {
                 T import = op.IfEqual(main, one, entry[i], body[i]);
@@ -171,8 +169,8 @@ internal static class MethodQueue
             T ordinary = op.IfEqual(substitution, zero, one, zero);
             T count = op.And(packed, C(CallArityMask));
             T symbolic = op.And(op.IfEqual(ordinary, one, zero, one), op.IfEqual(count, one, one, zero));
-            T templateArgument = op.IfEqual(symbolic, one, C(IntegerSignatures.GenericParameter0), zero);
-            T result = op.IfEqual(symbolic, one, templateArgument, C(IntegerSignatures.I4));
+            T templateArgument = op.IfEqual(symbolic, one, C(SsaStorage.GenericParameter0), zero);
+            T result = op.IfEqual(symbolic, one, templateArgument, C(SsaStorage.I4));
             // The reference carries a checked ABI shape. Verify the actual
             // definition and its constraints before importing any IL.
             signature = signature with
@@ -185,7 +183,7 @@ internal static class MethodQueue
             var args = signature with
             {
                 Count = op.IfEqual(token, rootInfo[3], zero, signature.Count),
-                Result = op.IfEqual(token, rootInfo[3], C(IntegerSignatures.I4), signature.Result)
+                Result = op.IfEqual(token, rootInfo[3], C(SsaStorage.I4), signature.Result)
             };
             T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
             T template = op.Load(op.Add(job, C(12)));
@@ -329,8 +327,8 @@ internal static class MethodQueue
         {
             T row = op.Multiply(op.Add(start, pc), C(Stride));
             T storage = op.Add(row, C(Storage)), result = op.Add(row, C(ResultType));
-            T replaceStorage = op.IfEqual(op.Load(storage), C(IntegerSignatures.GenericParameter0), C(1), C(0));
-            T replaceResult = op.IfEqual(op.Load(result), C(IntegerSignatures.GenericStackType), C(1), C(0));
+            T replaceStorage = op.IfEqual(op.Load(storage), C(SsaStorage.GenericParameter0), C(1), C(0));
+            T replaceResult = op.IfEqual(op.Load(result), C(SsaStorage.GenericStackType), C(1), C(0));
             op.Store(storage, substitution, replaceStorage);
             op.Store(result, IntegerSignatures.Stack(op, substitution), replaceResult);
         }
@@ -382,7 +380,7 @@ internal static class MethodQueue
             T call = op.IfEqual(op.Load(row), op.Literal(Call), live, zero);
             T active = op.IfEqual(copied, one, op.And(forwarded, call), one);
             T missing = op.And(active, op.And(forwarded, op.IfEqual(instanceSubstitution, zero, one, zero)));
-            state[Error] = op.IfEqual(missing, one, op.Literal(Unsupported), state[Error]);
+            state[Error] = op.IfEqual(missing, one, op.Literal(IntegerGraph.Unsupported), state[Error]);
             active = op.IfEqual(missing, one, zero, active);
             token = op.IfEqual(active, one, token, zero);
 
@@ -407,7 +405,7 @@ internal static class MethodQueue
             op.Store(slot, token, append);
             op.Store(op.Add(slot, one), packed, append);
             state[Tail] = op.Add(state[Tail], append);
-            state[Error] = op.IfEqual(active, one, op.IfEqual(append, fresh, state[Error], op.Literal(CapacityExceeded)), state[Error]);
+            state[Error] = op.IfEqual(active, one, op.IfEqual(append, fresh, state[Error], op.Literal(IntegerGraph.CapacityExceeded)), state[Error]);
         }
     }
 }

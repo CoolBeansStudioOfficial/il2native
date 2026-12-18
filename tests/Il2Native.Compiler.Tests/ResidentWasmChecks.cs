@@ -25,30 +25,42 @@ internal static class ResidentWasmChecks
             !metadata.TypeDefinitions.Any(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "ResidentWasm"))
             throw new Exception("Resident back end must compile independently against only shared compiler contracts");
         if (typeof(PeBatch).Assembly.GetReferencedAssemblies().Any(name =>
-            name.Name is contract or "Il2Native.Compiler.Wasm"))
+            name.Name is contract or "Il2Native.Compiler.Wasm" or "Il2Native.Compiler.Middle"))
             throw new Exception("The compiler API must not load either build-time boundary project");
+        using var middle = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
+            "architecture", "Il2Native.Compiler.Middle.dll")));
+        var semantic = middle.GetMetadataReader();
+        if (semantic.AssemblyReferences.Select(h => semantic.GetString(semantic.GetAssemblyReference(h).Name))
+                .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
+            !new[] { "ResidentFreeze", "ResidentSolution", "RegisterPlan" }.All(type =>
+                semantic.TypeDefinitions.Any(h => semantic.GetString(semantic.GetTypeDefinition(h).Name) == type)))
+            throw new Exception("Freeze, solution and lowering must compile against shared contracts alone");
+        foreach (var module in new[] { metadata, semantic })
+            if (module.TypeReferences.Any(h => module.GetString(module.GetTypeReference(h).Namespace)
+                .StartsWith("System.Reflection.Metadata", StringComparison.Ordinal)))
+                throw new Exception("IL metadata APIs are reserved for the front end");
         var words = new ScalarWords([], 0, 0);
         (uint Cli, uint Mode)[] storage =
         [
-            (IntegerSignatures.Void, LowStorage.NoValue),
-            (IntegerSignatures.Boolean, LowStorage.Truncate8Zero),
-            (IntegerSignatures.Char, LowStorage.Truncate16Zero),
-            (IntegerSignatures.I1, LowStorage.Truncate8Signed),
-            (IntegerSignatures.U1, LowStorage.Truncate8Zero),
-            (IntegerSignatures.I2, LowStorage.Truncate16Signed),
-            (IntegerSignatures.U2, LowStorage.Truncate16Zero),
-            (IntegerSignatures.U4, LowStorage.Identity),
-            (IntegerSignatures.U8, LowStorage.UnsignedWide),
-            (IntegerSignatures.R4, LowStorage.RoundToSingle),
-            (IntegerSignatures.R8, LowStorage.Double),
-            (IntegerSignatures.IntArray, LowStorage.Reference)
+            (SsaStorage.Void, LowStorage.NoValue),
+            (SsaStorage.Boolean, LowStorage.Truncate8Zero),
+            (SsaStorage.Char, LowStorage.Truncate16Zero),
+            (SsaStorage.I1, LowStorage.Truncate8Signed),
+            (SsaStorage.U1, LowStorage.Truncate8Zero),
+            (SsaStorage.I2, LowStorage.Truncate16Signed),
+            (SsaStorage.U2, LowStorage.Truncate16Zero),
+            (SsaStorage.U4, LowStorage.Identity),
+            (SsaStorage.U8, LowStorage.UnsignedWide),
+            (SsaStorage.R4, LowStorage.RoundToSingle),
+            (SsaStorage.R8, LowStorage.Double),
+            (SsaStorage.IntArray, LowStorage.Reference)
         ];
         foreach (var (cli, mode) in storage)
             if (RegisterPlan.NormalizeStorage(words, cli, false) != mode ||
                 RegisterPlan.NormalizeStorage(words, cli, true) != mode)
                 throw new Exception("Storage type did not lower to the expected target-neutral action");
-        if (RegisterPlan.NormalizeStorage(words, IntegerSignatures.NativeUInt, false) != LowStorage.Identity ||
-            RegisterPlan.NormalizeStorage(words, IntegerSignatures.NativeUInt, true) != LowStorage.UnsignedWide)
+        if (RegisterPlan.NormalizeStorage(words, SsaStorage.NativeUInt, false) != LowStorage.Identity ||
+            RegisterPlan.NormalizeStorage(words, SsaStorage.NativeUInt, true) != LowStorage.UnsignedWide)
             throw new Exception("Native integer storage lost its bound pointer width");
         foreach (bool native64 in new[] { false, true })
         foreach (uint width in new uint[] { 1, 2, 4 })
@@ -393,14 +405,14 @@ internal static class ResidentWasmChecks
         var result = PeBatch.Pack([image], PeHeaderChecks.GraphBudget, new WasmTarget()).ExecuteScalar();
         if (result.Graph[^1] != 4) throw new Exception("Closed instantiations did not receive exact shared ordinals");
         int end = result.Graph.Length - 1;
-        int i4 = end - MethodQueue.Fields * 2, i8 = end - MethodQueue.Fields * 3;
+        int i4 = end - MethodDirectory.Fields * 2, i8 = end - MethodDirectory.Fields * 3;
         if (result.Graph[i4] != result.Graph[i8] ||
             result.Graph[i4 + 1] != 8u << 16 || result.Graph[i8 + 1] != (10u << 16 | MethodQueue.ReusedTemplate))
             throw new Exception("The closed directory conflated a definition with its substitutions or imported the template twice");
         foreach (int instance in new[] { i4, i8 })
         {
-            int firstInstruction = (int)result.Graph[instance + 2] * IntegerGraph.Stride;
-            if (result.Graph[firstInstruction] != ResidentOps.Call || result.Graph[firstInstruction + IntegerGraph.High] != 4)
+            int firstInstruction = (int)result.Graph[instance + 2] * SsaRows.Stride;
+            if (result.Graph[firstInstruction] != ResidentOps.Call || result.Graph[firstInstruction + SsaRows.High] != 4)
                 throw new Exception("A shared template lost its frozen call binding");
         }
         var linked = PeBatch.LinkBatch([[image]], new WasmTarget()).ExecuteScalar();
@@ -638,9 +650,9 @@ internal static class ResidentWasmChecks
         var module = imported.Artifact(0);
         int tail = imported.Graph.Length - 1;
         var closed = Enumerable.Range(1, (int)imported.Graph[tail])
-            .Select(i => tail - i * MethodQueue.Fields)
+            .Select(i => tail - i * MethodDirectory.Fields)
             .Select(slot => (Definition: imported.Graph[slot],
-                Substitution: imported.Graph[slot + 1] & IntegerGraph.CallSubstitutionMask))
+                Substitution: imported.Graph[slot + 1] & SsaRows.CallSubstitutionMask))
             .Where(key => key.Substitution != 0).ToArray();
         if (closed.Length != 2 || closed[0].Definition != closed[1].Definition ||
             closed[0].Substitution != 8u << 16 || closed[1].Substitution != 10u << 16)
@@ -1224,12 +1236,12 @@ internal static class ResidentWasmChecks
         var byId = new (uint, uint, uint, uint, uint, uint)[count];
         for (int i = 0; i < count; i++)
         {
-            int entry = end - (i + 1) * MethodQueue.Fields;
+            int entry = end - (i + 1) * MethodDirectory.Fields;
             uint global = result.Graph[entry] & 0xffffffu;
             int slot = Array.FindLastIndex(bases, basis => basis < global);
             var v = versions[slot];
             expected[i] = (v[1], v[2], v[3], v[4], global - bases[slot],
-                result.Graph[entry + 1] & IntegerGraph.CallSubstitutionMask);
+                result.Graph[entry + 1] & SsaRows.CallSubstitutionMask);
             uint id = ResidentMethodIds.Stable(ids, (uint)i);
             if (id >= count || ResidentMethodIds.Physical(ids, id) != i)
                 throw new Exception("Frozen identity maps are not inverse dense permutations");
@@ -1242,7 +1254,7 @@ internal static class ResidentWasmChecks
 
     private static void VerifyUnlinkedMethodIds()
     {
-        const int capacity = 40, width = capacity * (IntegerGraph.Stride + MethodQueue.Fields) + 1;
+        const int capacity = 40, width = capacity * (SsaRows.Stride + MethodDirectory.Fields) + 1;
         var random = new Random(12018);
         var keys = Enumerable.Range(0, 37).Select(i => (Rid: (uint)(1 + i / 4), Shape: (uint)(i % 4) << 16)).ToArray();
         var physical = keys.ToArray();
@@ -1253,7 +1265,7 @@ internal static class ResidentWasmChecks
             graph[^1] = (uint)physical.Length;
             for (int i = 0; i < physical.Length; i++)
             {
-                int entry = width - 1 - (i + 1) * MethodQueue.Fields;
+                int entry = width - 1 - (i + 1) * MethodDirectory.Fields;
                 graph[entry] = 0x06000000 | physical[i].Rid;
                 graph[entry + 1] = physical[i].Shape;
                 graph[entry + 2] = (uint)i;
@@ -1268,8 +1280,8 @@ internal static class ResidentWasmChecks
                     throw new Exception("Discovery order changed a frozen method id");
 
             // Inject the same declared key at two body ordinals.
-            graph[width - 1 - 2 * MethodQueue.Fields] = graph[width - 1 - MethodQueue.Fields];
-            graph[width - 2 * MethodQueue.Fields] = graph[width - MethodQueue.Fields];
+            graph[width - 1 - 2 * MethodDirectory.Fields] = graph[width - 1 - MethodDirectory.Fields];
+            graph[width - 2 * MethodDirectory.Fields] = graph[width - MethodDirectory.Fields];
             var duplicate = Freeze(new ScalarWords(graph, 0, width), capacity, [0u, 1u]).Program;
             if (duplicate.Prior != ResidentFreeze.DuplicateIdentity || duplicate.Count != 0)
                 throw new Exception("Duplicate semantic method key acquired a physical tie-break");
@@ -1280,15 +1292,15 @@ internal static class ResidentWasmChecks
     {
         const int capacity = PeHeaderChecks.GraphBudget;
         var imported = PeBatch.Pack([Entry(ExceptionPrograms.FinallyViaCall)], capacity).ExecuteScalar();
-        int end = imported.GraphWidth - 1, method = end - MethodQueue.Fields;
+        int end = imported.GraphWidth - 1, method = end - MethodDirectory.Fields;
         uint token = imported.Graph[method];
         int start = (int)imported.Graph[method + 2], length = (int)imported.Graph[method + 3];
         int pc = Enumerable.Range(0, length).First(i =>
         {
-            int row = (start + i) * IntegerGraph.Stride;
-            return imported.Graph[row] == ResidentOps.Call && imported.Graph[row + IntegerGraph.In] != 0;
+            int row = (start + i) * SsaRows.Stride;
+            return imported.Graph[row] == ResidentOps.Call && imported.Graph[row + SsaRows.In] != 0;
         });
-        int call = (start + pc) * IntegerGraph.Stride + IntegerGraph.High;
+        int call = (start + pc) * SsaRows.Stride + SsaRows.High;
         if (imported.Closure[0] != 0 || imported.Graph[end] < 2 || imported.Graph[call] == 1)
             throw new Exception("Missing direct-call freeze fixture");
 
@@ -1331,17 +1343,17 @@ internal static class ResidentWasmChecks
         // the closed instantiation while keeping the arity and token equal.
         var generic = PeBatch.Pack([Entry(GenericPrograms.EchoTwoWidths)], capacity).ExecuteScalar();
         int genericEnd = generic.GraphWidth - 1;
-        int EntryAt(int index) => genericEnd - (index + 1) * MethodQueue.Fields;
+        int EntryAt(int index) => genericEnd - (index + 1) * MethodDirectory.Fields;
         var directCalls = Enumerable.Range(0, (int)generic.Graph[EntryAt(0) + 3])
-            .Select(i => (Pc: i, Row: ((int)generic.Graph[EntryAt(0) + 2] + i) * IntegerGraph.Stride))
-            .Where(site => generic.Graph[site.Row + IntegerGraph.In] != 0 && generic.Graph[site.Row] == ResidentOps.Call)
+            .Select(i => (Pc: i, Row: ((int)generic.Graph[EntryAt(0) + 2] + i) * SsaRows.Stride))
+            .Where(site => generic.Graph[site.Row + SsaRows.In] != 0 && generic.Graph[site.Row] == ResidentOps.Call)
             .ToArray();
         var different = (from first in directCalls
                          from second in directCalls
-                         where generic.Graph[first.Row + IntegerGraph.High] != generic.Graph[second.Row + IntegerGraph.High] &&
-                            generic.Graph[first.Row + IntegerGraph.Literal] == generic.Graph[second.Row + IntegerGraph.Literal]
+                         where generic.Graph[first.Row + SsaRows.High] != generic.Graph[second.Row + SsaRows.High] &&
+                            generic.Graph[first.Row + SsaRows.Literal] == generic.Graph[second.Row + SsaRows.Literal]
                          select (first, second)).First();
-        int firstTarget = different.first.Row + IntegerGraph.High, secondTarget = different.second.Row + IntegerGraph.High;
+        int firstTarget = different.first.Row + SsaRows.High, secondTarget = different.second.Row + SsaRows.High;
         var genericGraph = new ScalarWords(generic.Graph, 0, generic.GraphWidth);
         Span<uint> genericHeader = stackalloc uint[ResidentFreeze.Width];
         var genericIds = new ScalarWords(new uint[ResidentMethodIds.Width(capacity)], 0, ResidentMethodIds.Width(capacity));
@@ -1420,34 +1432,34 @@ internal static class ResidentWasmChecks
                 throw new Exception("Unlowerable IR must not reach publication");
         }
         foreach (uint unsupported in new[] { ResidentOps.Throw, ResidentOps.DeferredNumeric, uint.MaxValue, 0u })
-            Check(EntryImages.Build(42, false), _ => 0, (graph, row) => graph[row + IntegerGraph.Kind] = unsupported);
+            Check(EntryImages.Build(42, false), _ => 0, (graph, row) => graph[row + SsaRows.Kind] = unsupported);
         int Find(uint[] graph, uint kind)
         {
-            for (int row = 0; row < graph.Length - IntegerGraph.Stride; row += IntegerGraph.Stride)
-                if (graph[row + IntegerGraph.Kind] == kind && graph[row + IntegerGraph.In] != 0)
+            for (int row = 0; row < graph.Length - SsaRows.Stride; row += SsaRows.Stride)
+                if (graph[row + SsaRows.Kind] == kind && graph[row + SsaRows.In] != 0)
                     return row;
             return -1;
         }
         byte[] overflow = EntryImages.Build(0, false, maxStack: 2, instructions: [0x17, 0x17, 0xd8, 0x2a]);
         Check(overflow, graph => Find(graph, ResidentOps.MultiplyOvf),
-            (graph, row) => graph[row + IntegerGraph.Right] = uint.MaxValue);
+            (graph, row) => graph[row + SsaRows.Right] = uint.MaxValue);
         byte[] conversion = EntryImages.Build(0, false, maxStack: 1, instructions: [0x17, 0xb7, 0x2a]);
         Check(conversion, graph => Find(graph, ResidentOps.ConvertOvf),
-            (graph, row) => graph[row + IntegerGraph.Storage] = uint.MaxValue);
+            (graph, row) => graph[row + SsaRows.Storage] = uint.MaxValue);
         Check(conversion, graph => Find(graph, ResidentOps.ConvertOvf),
-            (graph, row) => graph[row + IntegerGraph.Left] = uint.MaxValue);
+            (graph, row) => graph[row + SsaRows.Left] = uint.MaxValue);
         byte[] division = EntryImages.Build(0, false, maxStack: 2, instructions: [0x17, 0x17, 0x5b, 0x2a]);
         Check(division, graph => Find(graph, ResidentOps.Divide),
-            (graph, row) => graph[row + IntegerGraph.Left] = 0);
+            (graph, row) => graph[row + SsaRows.Left] = 0);
         Check(division, graph => Find(graph, ResidentOps.Divide),
-            (graph, row) => graph[row + IntegerGraph.Right] = uint.MaxValue);
+            (graph, row) => graph[row + SsaRows.Right] = uint.MaxValue);
         Check(Entry(ExceptionPrograms.SimpleFinallyOnLeave), graph => Find(graph, ResidentOps.EndFinally),
-            (graph, row) => graph[row + IntegerGraph.First] = 0);
+            (graph, row) => graph[row + SsaRows.First] = 0);
         var nested = Entry(ExceptionPrograms.NestedFinallyOnLeave);
         Check(nested, graph => Find(graph, ResidentOps.EndFinally),
-            (graph, row) => graph[row + IntegerGraph.FinallyResumeSelector] = 2);
+            (graph, row) => graph[row + SsaRows.FinallyResumeSelector] = 2);
         Check(nested, graph => Find(graph, ResidentOps.Leave),
-            (graph, row) => graph[row + IntegerGraph.InnerFinallyTarget] = uint.MaxValue);
+            (graph, row) => graph[row + SsaRows.InnerFinallyTarget] = uint.MaxValue);
     }
 
     private static void VerifyHostContract(byte[] ordinary, byte[] requiresEh, byte[] requiresAll, int expected)

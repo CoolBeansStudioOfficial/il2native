@@ -1,3 +1,4 @@
+using static Il2Native.Compiler.Resident.SsaRows;
 using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Runtime.CompilerServices;
 
@@ -13,54 +14,13 @@ namespace Il2Native.Compiler.Resident;
 // edge. A store substitutes its operand at the specified index for that edge.
 internal static class IntegerGraph
 {
-    // High holds the upper word of an i64 constant or the resolved one-based
-    // directory index of a live call after discovery.
-    internal const int Kind = 0, Literal = 1, First = 2, Second = 3, In = 4,
-        Left = 5, Right = 6, Out = 7, ResultType = 8, Queue = 9, Frame = 10, Arity = 11,
-        Storage = 12, High = 13, Top = 14, Parent = 15, Stride = 16;
-    // A Leave has no call arity and never defines an SSA stack value. A
-    // second resume edge may use those otherwise empty words.
-    internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
-    internal const int FinallyResumeSelector = High; // endfinally only
-    internal const uint ProtectedCall = 0x80000000, CallArityMask = 0xffff, CallSubstitutionMask = 0x00ff0000;
-    internal const uint CallShapeMask = CallArityMask | CallSubstitutionMask;
-
-    // A forwarded generic parameter is bound against the caller, not against
-    // a provisional callee row. Scan uses this key and freeze checks it.
-    internal static (T Shape, T Substitution, T Forwarded) BindCallShape<T, TOps>(TOps op, T site, T caller)
-        where TOps : IWordOps<T>
-    {
-        T arity = op.And(site, op.Literal(CallArityMask));
-        T argument = op.And(site, op.Literal(CallSubstitutionMask));
-        T forwarded = op.IfEqual(argument, op.Literal(IntegerSignatures.GenericParameter0 << 16),
-            op.Literal(1), op.Literal(0));
-        T closed = op.IfEqual(forwarded, op.Literal(1), op.And(caller, op.Literal(CallSubstitutionMask)), argument);
-        return (op.Or(arity, closed), closed, forwarded);
-    }
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
-    internal static T FaultableInteger<T, TOps>(TOps op, T kind, T result) where TOps : IWordOps<T> =>
-        op.IfEqual(FloatDivision(op, kind, result), op.Literal(1), op.Literal(0), FaultableInteger(op, kind));
-
-    // The untyped EH shape check deliberately remains conservative until
-    // it can consume the typed exceptional-continuation proof.
-    internal static T FaultableInteger<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
-        op.Or(FaultableBinary(op, kind), CheckedConversion(op, kind));
-
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
     private struct State<T> { private T first; }
 
     [InlineArray(7)]
     private struct RouteState<T> { private T first; }
-
-    internal static (T Target, T Next) FinallyContinuation<T, TOps>(TOps src, T start, T head, T inner)
-        where TOps : IIndexedWords<T>
-    {
-        T row = src.Multiply(src.Add(start, src.Subtract(head, src.Literal(1))), src.Literal(Stride));
-        T target = src.IfEqual(inner, src.Literal(1), src.Literal(InnerFinallyTarget), src.Literal(Literal));
-        T link = src.IfEqual(inner, src.Literal(1), src.Literal(InnerFinallyLink), src.Literal(High));
-        return (src.Load(src.Add(row, target)), src.Load(src.Add(row, link)));
-    }
 
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, IntegerList<T> arguments, IntegerList<T> locals,
@@ -184,24 +144,24 @@ internal static class IntegerGraph
             kind = op.IfEqual(Range(code, 0x62, 3), one, op.Add(C(ShiftLeft), op.Subtract(code, C(0x62))), kind);
             // conv.i1/i2/i4/i8 and conv.u1/u2/u4/u8 select a storage type.
             T conversion = op.IfEqual(Range(code, 0x67, 4), one,
-                op.Add(C(IntegerSignatures.I1), op.ShiftLeft(op.Subtract(code, C(0x67)), 1)), zero);
-            conversion = op.IfEqual(code, C(0x6d), C(IntegerSignatures.U4), conversion);
-            conversion = op.IfEqual(code, C(0x6e), C(IntegerSignatures.U8), conversion);
-            conversion = op.IfEqual(code, C(0xd1), C(IntegerSignatures.U2), conversion);
-            conversion = op.IfEqual(code, C(0xd2), C(IntegerSignatures.U1), conversion);
-            conversion = op.IfEqual(code, C(0xd3), C(IntegerSignatures.NativeInt), conversion);
-            conversion = op.IfEqual(code, C(0xe0), C(IntegerSignatures.NativeUInt), conversion);
+                op.Add(C(SsaStorage.I1), op.ShiftLeft(op.Subtract(code, C(0x67)), 1)), zero);
+            conversion = op.IfEqual(code, C(0x6d), C(SsaStorage.U4), conversion);
+            conversion = op.IfEqual(code, C(0x6e), C(SsaStorage.U8), conversion);
+            conversion = op.IfEqual(code, C(0xd1), C(SsaStorage.U2), conversion);
+            conversion = op.IfEqual(code, C(0xd2), C(SsaStorage.U1), conversion);
+            conversion = op.IfEqual(code, C(0xd3), C(SsaStorage.NativeInt), conversion);
+            conversion = op.IfEqual(code, C(0xe0), C(SsaStorage.NativeUInt), conversion);
             kind = op.IfEqual(conversion, zero, kind, C(ConvertInteger));
             T checkedUn = Range(code, 0x82, 10);
             T checkedSigned = op.Or(Range(code, 0xb3, 8), Range(code, 0xd4, 2));
             T checkedFixed = op.IfEqual(Range(code, 0x82, 4), one,
-                op.Add(C(IntegerSignatures.I1), op.ShiftLeft(op.Subtract(code, C(0x82)), 1)),
-                op.Add(C(IntegerSignatures.U1), op.ShiftLeft(op.Subtract(code, C(0x86)), 1)));
+                op.Add(C(SsaStorage.I1), op.ShiftLeft(op.Subtract(code, C(0x82)), 1)),
+                op.Add(C(SsaStorage.U1), op.ShiftLeft(op.Subtract(code, C(0x86)), 1)));
             T checkedType = op.IfEqual(Range(code, 0x8a, 2), one,
-                op.Add(C(IntegerSignatures.NativeInt), op.Subtract(code, C(0x8a))), checkedFixed);
+                op.Add(C(SsaStorage.NativeInt), op.Subtract(code, C(0x8a))), checkedFixed);
             T signedType = op.IfEqual(Range(code, 0xd4, 2), one,
-                op.Add(C(IntegerSignatures.NativeInt), op.Subtract(code, C(0xd4))),
-                op.Add(C(IntegerSignatures.I1), op.Subtract(code, C(0xb3))));
+                op.Add(C(SsaStorage.NativeInt), op.Subtract(code, C(0xd4))),
+                op.Add(C(SsaStorage.I1), op.Subtract(code, C(0xb3))));
             conversion = op.IfEqual(checkedUn, one, checkedType, op.IfEqual(checkedSigned, one, signedType, conversion));
             kind = op.IfEqual(checkedUn, one, C(ConvertOvfUn), op.IfEqual(checkedSigned, one, C(ConvertOvf), kind));
 
@@ -332,7 +292,7 @@ internal static class IntegerGraph
             // closure assigns the closed instance its own ordinal.
             op.Store(op.Add(row, op.Literal(Literal)), target, accepted);
             op.Store(op.Add(row, op.Literal(Arity)), op.Or(op.ShiftLeft(spec.PrimitiveArgument, 16), unary), accepted);
-            T result = op.IfEqual(unary, one, spec.PrimitiveArgument, op.Literal(IntegerSignatures.I4));
+            T result = op.IfEqual(unary, one, spec.PrimitiveArgument, op.Literal(SsaStorage.I4));
             op.Store(op.Add(row, op.Literal(Storage)), result, accepted);
         }
     }
@@ -347,7 +307,7 @@ internal static class IntegerGraph
             T field = op.Add(row, op.Literal(Literal));
             T valid = element.Int32(op.Load(field));
             state[Error] = op.IfEqual(valid, op.Literal(1), state[Error], op.Literal(Unsupported));
-            op.Store(field, op.Literal(IntegerSignatures.I4), valid);
+            op.Store(field, op.Literal(SsaStorage.I4), valid);
         }
     }
 
@@ -430,7 +390,7 @@ internal static class IntegerGraph
         {
             T zero = op.Literal(0), one = op.Literal(1);
             T at = op.IfEqual(state[3], zero, op.Subtract(state[2], one), one);
-            T array = op.Literal(IntegerSignatures.IntArray);
+            T array = op.Literal(SsaStorage.IntArray);
             T type = op.IfEqual(image.Read8(op.Subtract(at, one)), array, array, image.Read8(at));
             type = op.IfEqual(state[3], zero, type, state[3]);
             state[2] = op.IfEqual(type, array, op.Subtract(at, one), at);
@@ -565,9 +525,9 @@ internal static class IntegerGraph
             // Basic data flow is independent of the substitution. Numeric,
             // indirect and conditional uses require an operation proven for
             // that substitution instead of assuming the first caller's type.
-            T symbolicRight = op.And(Eq(Eq(need, 0), 0), Eq(right, IntegerSignatures.GenericStackType));
-            T symbolicLeft = op.And(op.Or(binary, op.Or(get, put)), Eq(left, IntegerSignatures.GenericStackType));
-            T symbolicThird = op.And(put, Eq(third, IntegerSignatures.GenericStackType));
+            T symbolicRight = op.And(Eq(Eq(need, 0), 0), Eq(right, SsaStorage.GenericStackType));
+            T symbolicLeft = op.And(op.Or(binary, op.Or(get, put)), Eq(left, SsaStorage.GenericStackType));
+            T symbolicThird = op.And(put, Eq(third, SsaStorage.GenericStackType));
             T symbolicUse = op.Or(symbolicRight, op.Or(symbolicLeft, symbolicThird));
             T symbolicFlow = op.Or(op.Or(Eq(kind, Dup), Eq(kind, Pop)),
                 op.Or(store, op.Or(Eq(kind, Return), Eq(kind, Call))));

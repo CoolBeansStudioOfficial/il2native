@@ -1,3 +1,4 @@
+using static Il2Native.Compiler.Resident.SsaStorage;
 using System.Runtime.CompilerServices;
 
 namespace Il2Native.Compiler.Resident;
@@ -8,12 +9,7 @@ internal readonly record struct IntegerList<T>(T Status, T Count, T Start, T End
 
 internal static class IntegerSignatures
 {
-    internal const uint Malformed = 8, Unsupported = 9;
-    internal const uint Void = 1, Boolean = 2, Char = 3, I1 = 4, U1 = 5, I2 = 6, U2 = 7,
-        I4 = 8, U4 = 9, I8 = 10, U8 = 11, R4 = 12, R8 = 13, NativeInt = 0x18, NativeUInt = 0x19, IntArray = 0x1d;
-
-    internal const uint GenericParameter0 = 0xfe, GenericStackType = 5; // symbolic until instance projection
-
+    internal const uint Malformed = 8, Unsupported = SsaStorage.UnsupportedSignature;
     internal static T Stack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
         op.IfEqual(type, op.Literal(GenericParameter0), op.Literal(GenericStackType),
             op.IfEqual(IsFloat(op, type), op.Literal(1),
@@ -24,7 +20,7 @@ internal static class IntegerSignatures
         op.IfLess(op.Subtract(type, op.Literal(R4)), op.Literal(2), op.Literal(1), op.Literal(0));
 
     private static T ConcreteStack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
-        op.IfLess(type, op.Literal(Boolean), op.Literal(0),
+        op.IfLess(type, op.Literal(SsaStorage.Boolean), op.Literal(0),
             op.IfLess(type, op.Literal(I8), op.Literal(1),
                 op.IfEqual(type, op.Literal(IntArray), op.Literal(3),
                     op.IfLess(op.Subtract(type, op.Literal(NativeInt)), op.Literal(2), op.Literal(4), op.Literal(2)))));
@@ -54,7 +50,7 @@ internal static class IntegerSignatures
             T array = op.IfEqual(type, op.Literal(IntArray), one, zero);
             T variable = op.IfEqual(type, op.Literal(0x1e), one, zero);
             T symbolic = op.IfEqual(templateArgument, zero, zero, op.IfEqual(next, zero, variable, zero));
-            T valid = op.IfLess(op.Subtract(type, op.Literal(Boolean)), op.Literal(U8 - Boolean + 1),
+            T valid = op.IfLess(op.Subtract(type, op.Literal(SsaStorage.Boolean)), op.Literal(U8 - SsaStorage.Boolean + 1),
                 one, op.Or(symbolic, op.Or(IsNative(op, type), op.IfEqual(next, op.Literal(I4), array, zero))));
             if (allowFloat) valid = op.Or(valid, IsFloat(op, type));
             state[0] = op.IfEqual(valid, one, state[0], op.Literal(Unsupported));

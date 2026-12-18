@@ -88,9 +88,9 @@ internal static class MemberBinding
         private T C(uint n) => op.Literal(n);
         public void Apply(T index, scoped Span<T> state)
         {
-            T zero = C(0), one = C(1), stride = C(IntegerGraph.Stride);
-            T pc = op.Load(op.Add(op.Add(offset, op.Multiply(index, stride)), C(IntegerGraph.Queue)));
-            T field = op.Add(op.Add(offset, op.Multiply(pc, stride)), C(IntegerGraph.Literal));
+            T zero = C(0), one = C(1), stride = C(SsaRows.Stride);
+            T pc = op.Load(op.Add(op.Add(offset, op.Multiply(index, stride)), C(SsaRows.Queue)));
+            T field = op.Add(op.Add(offset, op.Multiply(pc, stride)), C(SsaRows.Literal));
             T token = op.Load(field);
             T local = op.Add(data[2], token);
             Match<T> match = default;

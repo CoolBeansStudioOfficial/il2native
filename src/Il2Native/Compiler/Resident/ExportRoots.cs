@@ -81,7 +81,7 @@ internal static class ExportRoots
             T status = IntegerSignatures.CheckMethod(op, read.U16(method, 6), read.U16(method, 4), args.Status);
             valid = op.IfEqual(status, zero, valid, zero);
             valid = op.IfEqual(op.Add(args.Start, args.Count), args.End, valid, zero);
-            valid = op.IfEqual(args.Result, C(IntegerSignatures.IntArray), zero, valid);
+            valid = op.IfEqual(args.Result, C(SsaStorage.IntArray), zero, valid);
 
             T value = types.Index(op.Add(ctorAt, info[28]), info[6]);
             var attr = String(op.Add(m[4], value), op.Add(m[4], m[5]));
@@ -160,7 +160,7 @@ internal static class ExportRoots
     {
         T C(uint value) => op.Literal(value);
         T stack = IntegerSignatures.Stack(op, type);
-        return op.IfEqual(type, C(IntegerSignatures.Void), C(ExportDirectory<T, TOps>.Void),
+        return op.IfEqual(type, C(SsaStorage.Void), C(ExportDirectory<T, TOps>.Void),
             op.IfEqual(stack, C(1), C(ExportDirectory<T, TOps>.Int32),
                 op.IfEqual(stack, C(4), C(ExportDirectory<T, TOps>.NativeInt), C(ExportDirectory<T, TOps>.Int64))));
     }

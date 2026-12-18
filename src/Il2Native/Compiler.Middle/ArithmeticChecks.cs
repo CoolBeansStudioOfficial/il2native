@@ -27,10 +27,10 @@ internal static class ArithmeticChecks
 
     private static readonly (uint Type, long Min, ulong Max)[] ConversionBounds =
     [
-        (IntegerSignatures.I1, sbyte.MinValue, (ulong)sbyte.MaxValue), (IntegerSignatures.U1, 0, byte.MaxValue),
-        (IntegerSignatures.I2, short.MinValue, (ulong)short.MaxValue), (IntegerSignatures.U2, 0, ushort.MaxValue),
-        (IntegerSignatures.I4, int.MinValue, int.MaxValue), (IntegerSignatures.U4, 0, uint.MaxValue),
-        (IntegerSignatures.I8, long.MinValue, long.MaxValue), (IntegerSignatures.U8, 0, ulong.MaxValue)
+        (SsaStorage.I1, sbyte.MinValue, (ulong)sbyte.MaxValue), (SsaStorage.U1, 0, byte.MaxValue),
+        (SsaStorage.I2, short.MinValue, (ulong)short.MaxValue), (SsaStorage.U2, 0, ushort.MaxValue),
+        (SsaStorage.I4, int.MinValue, int.MaxValue), (SsaStorage.U4, 0, uint.MaxValue),
+        (SsaStorage.I8, long.MinValue, long.MaxValue), (SsaStorage.U8, 0, ulong.MaxValue)
     ];
 
     internal static ConversionCheck<T> Conversion<T, TOps>(TOps op, T kind, T input, T storage, bool native64)
@@ -38,10 +38,10 @@ internal static class ArithmeticChecks
     {
         T C(uint n) => op.Literal(n);
         T zero = C(0), one = C(1);
-        T target = op.IfEqual(storage, C(IntegerSignatures.NativeInt),
-            C(native64 ? IntegerSignatures.I8 : IntegerSignatures.I4), storage);
-        target = op.IfEqual(storage, C(IntegerSignatures.NativeUInt),
-            C(native64 ? IntegerSignatures.U8 : IntegerSignatures.U4), target);
+        T target = op.IfEqual(storage, C(SsaStorage.NativeInt),
+            C(native64 ? SsaStorage.I8 : SsaStorage.I4), storage);
+        target = op.IfEqual(storage, C(SsaStorage.NativeUInt),
+            C(native64 ? SsaStorage.U8 : SsaStorage.U4), target);
         T floating = ResidentOps.IsFloatStack(op, input);
         T unsignedSource = op.IfEqual(kind, C(ResidentOps.ConvertOvfUn), one, zero);
         T input32 = op.IfEqual(input, one, one, native64 ? zero : op.IfEqual(input, C(4), one, zero));

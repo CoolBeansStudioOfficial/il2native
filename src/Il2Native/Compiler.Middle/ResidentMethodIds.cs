@@ -56,7 +56,7 @@ internal static class ResidentMethodIds
         private T C(uint n) => dst.Literal(n);
         public void Apply(T ordinal, scoped Span<T> st)
         {
-            T entry = dst.Subtract(end, dst.Multiply(dst.Add(ordinal, C(1)), C(MethodQueue.Fields)));
+            T entry = dst.Subtract(end, dst.Multiply(dst.Add(ordinal, C(1)), C(MethodDirectory.Fields)));
             T rid = dst.And(graph.Load(entry), C(0xffffff));
             T module = C(0), local = rid;
             if (moduleCount != 0)
@@ -66,11 +66,11 @@ internal static class ResidentMethodIds
                 best[1] = C((uint)moduleCount);
                 best[2] = C((uint)(System.Numerics.BitOperations.Log2((uint)moduleCount) + 1));
                 dst.Fold(best[2], best, new FindModule<T, TOps>(dst, modules, rid), 2);
-                T scope = dst.Multiply(dst.Subtract(best[0], C(1)), C(CanonicalModules.Width));
+                T scope = dst.Multiply(dst.Subtract(best[0], C(1)), C(ModuleRanks.Width));
                 module = modules.Load(dst.Add(scope, C(1)));
                 local = dst.Subtract(rid, modules.Load(scope));
             }
-            T shape = dst.And(graph.Load(dst.Add(entry, C(1))), C(IntegerGraph.CallSubstitutionMask));
+            T shape = dst.And(graph.Load(dst.Add(entry, C(1))), C(SsaRows.CallSubstitutionMask));
             T key = dst.Or(dst.ShiftLeft(local, 8), dst.ShiftRight(shape, 16));
             st[2] = dst.Or(st[2], Less(dst, module, key, st[0], st[1]));
             st[0] = module;
@@ -87,7 +87,7 @@ internal static class ResidentMethodIds
         public void Apply(T index, scoped Span<T> best)
         {
             T mid = op.ShiftRight(op.Add(best[0], best[1]), 1);
-            T row = op.Multiply(mid, op.Literal(CanonicalModules.Width));
+            T row = op.Multiply(mid, op.Literal(ModuleRanks.Width));
             T basis = modules.Load(row), zero = op.Literal(0), one = op.Literal(1);
             T fits = op.IfLess(basis, rid, one, zero);
             best[0] = op.IfEqual(fits, one, op.Add(mid, one), best[0]);

@@ -5,5 +5,6 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <InternalsVisibleTo Include="Il2Native.Compiler.Wasm" />
+    <InternalsVisibleTo Include="Il2Native.Compiler.Middle" />
   </ItemGroup>
 </Project>

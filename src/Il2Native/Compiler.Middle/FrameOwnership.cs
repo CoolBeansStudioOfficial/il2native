@@ -1,6 +1,6 @@
 using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Runtime.CompilerServices;
-using static Il2Native.Compiler.Resident.IntegerGraph;
+using static Il2Native.Compiler.Resident.SsaRows;
 
 namespace Il2Native.Compiler.Resident;
 
@@ -54,7 +54,7 @@ internal static class FrameOwnership
             T slot = Read(row, Literal);
             T local = op.IfLess(op.Subtract(kind, C(LoadLocal)), C(2), one, zero);
             T bit = ReferenceLiveness.Bit(op, op.Add(slot, op.Multiply(local, args)));
-            T reference = op.IfEqual(Read(row, Storage), C(IntegerSignatures.IntArray), bit, zero);
+            T reference = op.IfEqual(Read(row, Storage), C(SsaStorage.IntArray), bit, zero);
             T supply = op.IfEqual(kind, C(StoreLocal), reference, op.IfEqual(kind, C(StoreArgument), reference, zero));
             T demand = op.IfEqual(kind, C(LoadLocal), reference, op.IfEqual(kind, C(LoadArgument), reference, zero));
             required = op.Or(required, demand);
@@ -119,7 +119,7 @@ internal static class FrameOwnership
             T safe = op.Or(Is(Call), op.Or(discard, Is(ArrayLength)));
             safe = op.Or(safe, op.Or(Is(IfTrue), Is(IfFalse)));
             safe = op.Or(safe, op.Or(Is(Equal), op.Or(Is(BranchEqual), Is(BranchNe))));
-            safe = op.IfEqual(storage, C(IntegerSignatures.IntArray),
+            safe = op.IfEqual(storage, C(SsaStorage.IntArray),
                 op.Or(safe, op.Or(Is(Return), op.Or(Is(StoreLocal), Is(StoreArgument)))), safe);
             safe = op.IfEqual(i, C(1), op.Or(safe, Is(LoadElement)), safe);
             safe = op.IfEqual(i, C(2), op.Or(safe, Is(StoreElement)), safe);

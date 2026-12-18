@@ -32,7 +32,7 @@ internal static class ResidentEffects
         ResidentSolution.Method(op, ResidentMethodIds.Stable(ids, ordinal));
 
     private static T SourceRow<T, TOps>(TOps op, T end, T ordinal) where TOps : IWordOps<T> =>
-        op.Subtract(end, op.Multiply(op.Add(ordinal, op.Literal(1)), op.Literal(MethodQueue.Fields)));
+        op.Subtract(end, op.Multiply(op.Add(ordinal, op.Literal(1)), op.Literal(MethodDirectory.Fields)));
 
     private readonly struct Seed<T, TOps>(TOps plan, TOps graph, TOps ids, T graphEnd)
         : IRowStep<T> where TOps : IIndexedWords<T>
@@ -58,16 +58,16 @@ internal static class ResidentEffects
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = plan.Literal(0);
-            T row = plan.Multiply(plan.Add(start, pc), plan.Literal(IntegerGraph.Stride));
-            T live = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.In)));
+            T row = plan.Multiply(plan.Add(start, pc), plan.Literal(SsaRows.Stride));
+            T live = graph.Load(plan.Add(row, plan.Literal(SsaRows.In)));
             T kind = plan.IfEqual(live, zero, zero, graph.Load(row));
             T direct = plan.IfLess(plan.Subtract(kind, plan.Literal(ResidentOps.NewArray)), plan.Literal(4),
                 plan.Literal(EffectMayThrow), zero);
-            T result = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.ResultType)));
-            direct = plan.Or(direct, plan.Multiply(IntegerGraph.FaultableInteger(plan, kind, result), plan.Literal(EffectMayThrow)));
+            T result = graph.Load(plan.Add(row, plan.Literal(SsaRows.ResultType)));
+            direct = plan.Or(direct, plan.Multiply(SsaRows.FaultableInteger(plan, kind, result), plan.Literal(EffectMayThrow)));
             T calls = plan.IfEqual(kind, plan.Literal(ResidentOps.Call), plan.Literal(EffectHasCall), zero);
-            T arity = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.Arity)));
-            T protectedSite = plan.And(arity, plan.Literal(IntegerGraph.ProtectedCall));
+            T arity = graph.Load(plan.Add(row, plan.Literal(SsaRows.Arity)));
+            T protectedSite = plan.And(arity, plan.Literal(SsaRows.ProtectedCall));
             T guarded = plan.IfEqual(calls, zero, zero,
                 plan.IfEqual(protectedSite, zero, zero, plan.Literal(EffectHasProtectedCall)));
             state[0] = plan.Or(state[0], plan.Or(direct, plan.Or(calls, guarded)));
@@ -115,16 +115,16 @@ internal static class ResidentEffects
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = plan.Literal(0), one = plan.Literal(1);
-            T row = plan.Multiply(plan.Add(start, pc), plan.Literal(IntegerGraph.Stride));
-            T live = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.In)));
+            T row = plan.Multiply(plan.Add(start, pc), plan.Literal(SsaRows.Stride));
+            T live = graph.Load(plan.Add(row, plan.Literal(SsaRows.In)));
             T kind = graph.Load(row);
             T call = plan.IfEqual(kind, plan.Literal(ResidentOps.Call), plan.IfEqual(live, zero, zero, one), zero);
             if (protectedOnly)
             {
-                T flags = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.Arity)));
-                call = plan.IfEqual(plan.And(flags, plan.Literal(IntegerGraph.ProtectedCall)), zero, zero, call);
+                T flags = graph.Load(plan.Add(row, plan.Literal(SsaRows.Arity)));
+                call = plan.IfEqual(plan.And(flags, plan.Literal(SsaRows.ProtectedCall)), zero, zero, call);
             }
-            T callee = plan.Subtract(graph.Load(plan.Add(row, plan.Literal(IntegerGraph.High))), one);
+            T callee = plan.Subtract(graph.Load(plan.Add(row, plan.Literal(SsaRows.High))), one);
             T valid = plan.IfLess(callee, count, call, zero);
             T target = Row(plan, ids, plan.IfEqual(valid, one, callee, zero));
             T effect = plan.And(plan.Load(target), plan.Literal(EffectMayThrow));
@@ -150,7 +150,7 @@ internal static class ResidentEffects
             calls[0] = zero;
             calls[1] = plan.IfEqual(plan.And(flags, plan.Literal(proof)), plan.Literal(proof), length, zero);
             plan.Fold(calls[1], calls, new CallEdge<T, TOps>(plan, graph, ids, start, count, protectedOnly: true), 1);
-            state[0] = plan.IfEqual(calls[0], zero, state[0], plan.Literal(IntegerSignatures.Unsupported));
+            state[0] = plan.IfEqual(calls[0], zero, state[0], plan.Literal(SsaStorage.UnsupportedSignature));
         }
     }
 }

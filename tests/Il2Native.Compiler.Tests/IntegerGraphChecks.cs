@@ -2,6 +2,7 @@ using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Reflection;
 using System.Runtime.Loader;
 using Il2Native.Compiler.Resident;
+using static Il2Native.Compiler.Resident.SsaRows;
 using static Il2Native.Compiler.Resident.IntegerGraph;
 
 internal static class IntegerGraphChecks
@@ -197,7 +198,7 @@ internal static class IntegerGraphChecks
             int offset = 0;
             for (int i = 0; i < order.Length; i++)
             {
-                int slot = end - (i + 1) * MethodQueue.Fields;
+                int slot = end - (i + 1) * MethodDirectory.Fields;
                 int rid = order[i];
                 int length = rid == 1 ? sample.Il.Length : sample.Callees![rid - 2].Il.Length;
                 if (graph[slot] != 0x06000000 + rid || graph[slot + 2] != offset || graph[slot + 3] != length)
@@ -229,7 +230,7 @@ internal static class IntegerGraphChecks
             BindingFlags.Public | BindingFlags.NonPublic)
             .Where(m => m.Name != "Unused" && !m.Name.StartsWith("Export", StringComparison.Ordinal))
             .ToDictionary(m => (uint)m.MetadataToken);
-        if (result.Graph[end] != methods.Count || result.Graph[end - MethodQueue.Fields] != token)
+        if (result.Graph[end] != methods.Count || result.Graph[end - MethodDirectory.Fields] != token)
             throw new Exception($"Incomplete fixture directory (status {result.Ssa[0]})");
 
         // Compare every reached method separately. Main's checksum alone could
@@ -240,7 +241,7 @@ internal static class IntegerGraphChecks
         int cases = 0;
         for (int i = 0; i < result.Graph[end]; i++)
         {
-            int slot = end - MethodQueue.Fields * (i + 1);
+            int slot = end - MethodDirectory.Fields * (i + 1);
             uint target = result.Graph[slot];
             if (!methods.Remove(target, out var method)) throw new Exception($"Unexpected method {target:x}");
             var parameters = method.GetParameters();
@@ -280,12 +281,12 @@ internal static class IntegerGraphChecks
 
     private static long Narrow(long value, uint type) => unchecked(type switch
     {
-        IntegerSignatures.Boolean or IntegerSignatures.U1 => (byte)value,
-        IntegerSignatures.I1 => (sbyte)value, IntegerSignatures.I2 => (short)value,
-        IntegerSignatures.Char or IntegerSignatures.U2 => (ushort)value,
-        IntegerSignatures.I4 or IntegerSignatures.U4 => (int)value,
-        IntegerSignatures.I8 or IntegerSignatures.U8 => value,
-        IntegerSignatures.Void => 0,
+        SsaStorage.Boolean or SsaStorage.U1 => (byte)value,
+        SsaStorage.I1 => (sbyte)value, SsaStorage.I2 => (short)value,
+        SsaStorage.Char or SsaStorage.U2 => (ushort)value,
+        SsaStorage.I4 or SsaStorage.U4 => (int)value,
+        SsaStorage.I8 or SsaStorage.U8 => value,
+        SsaStorage.Void => 0,
         _ => throw new Exception($"Unexpected storage type {type}")
     });
 
@@ -293,10 +294,10 @@ internal static class IntegerGraphChecks
     private static long Evaluate(uint[] graph, int root, int end, uint token, long[] parameters, int depth)
     {
         if (depth > 64) throw new Exception("Unexpected recursion");
-        int slot = end - MethodQueue.Fields;
-        while (slot >= end - MethodQueue.Fields * (int)graph[end] && graph[slot] != token)
-            slot -= MethodQueue.Fields;
-        if (slot < end - MethodQueue.Fields * (int)graph[end] || graph[slot + 1] != parameters.Length)
+        int slot = end - MethodDirectory.Fields;
+        while (slot >= end - MethodDirectory.Fields * (int)graph[end] && graph[slot] != token)
+            slot -= MethodDirectory.Fields;
+        if (slot < end - MethodDirectory.Fields * (int)graph[end] || graph[slot + 1] != parameters.Length)
             throw new Exception("Invalid call target");
         int start = root + (int)graph[slot + 2] * Stride, length = (int)graph[slot + 3];
         if (graph[start + Frame] >> 16 != parameters.Length) throw new Exception("Invalid frame");
@@ -326,7 +327,7 @@ internal static class IntegerGraphChecks
                 Call => Evaluate(graph, root, end, Field(Literal), Field(Arity) == 0 ? [] :
                     args[((int)Field(Left) - 1)..(int)Field(Right)], depth + 1),
                 Constant64 => (long)Field(High) << 32 | Field(Literal),
-                ConvertInteger => storage == IntegerSignatures.U8 ? (long)Unsigned(a) : Narrow(a, storage),
+                ConvertInteger => storage == SsaStorage.U8 ? (long)Unsigned(a) : Narrow(a, storage),
                 ShiftLeft => wide ? a << (int)b : (int)a << (int)b,
                 ShiftRight => wide ? a >> (int)b : (int)a >> (int)b,
                 ShiftRightUn => wide ? a >>> (int)b : (int)a >>> (int)b,

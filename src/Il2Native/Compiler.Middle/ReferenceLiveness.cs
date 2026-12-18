@@ -1,6 +1,6 @@
 using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Runtime.CompilerServices;
-using static Il2Native.Compiler.Resident.IntegerGraph;
+using static Il2Native.Compiler.Resident.SsaRows;
 
 namespace Il2Native.Compiler.Resident;
 
@@ -38,7 +38,7 @@ internal static class ReferenceLiveness
     {
         public void Apply(T index, scoped Span<T> state)
         {
-            T entry = dst.Subtract(end, dst.Multiply(dst.Add(index, dst.Literal(1)), dst.Literal(MethodQueue.Fields)));
+            T entry = dst.Subtract(end, dst.Multiply(dst.Add(index, dst.Literal(1)), dst.Literal(MethodDirectory.Fields)));
             T args = dst.And(src.Load(dst.Add(entry, dst.Literal(1))), dst.Literal(CallArityMask));
             T start = src.Load(dst.Add(entry, dst.Literal(2))), length = src.Load(dst.Add(entry, dst.Literal(3)));
             state[0] = dst.Literal(0);
@@ -58,7 +58,7 @@ internal static class ReferenceLiveness
             T pos = dst.Add(start, pc);
             dst.Store(pos, dst.Literal(0), dst.Literal(1));
             T storage = src.Load(dst.Add(dst.Multiply(pos, dst.Literal(Stride)), dst.Literal(Storage)));
-            state[0] = dst.IfEqual(storage, dst.Literal(IntegerSignatures.IntArray), dst.Literal(1), state[0]);
+            state[0] = dst.IfEqual(storage, dst.Literal(SsaStorage.IntArray), dst.Literal(1), state[0]);
         }
     }
 
@@ -140,7 +140,7 @@ internal static class ReferenceLiveness
             T store = dst.IfEqual(kind, C(StoreLocal), C(1), dst.IfEqual(kind, C(StoreArgument), C(1), C(0)));
             T changed = dst.IfEqual(load, C(1), dst.Or(after, bit),
                 dst.IfEqual(store, C(1), dst.Subtract(after, dst.And(after, bit)), after));
-            T before = dst.IfEqual(src.Load(dst.Add(row, C(Storage))), C(IntegerSignatures.IntArray), changed, after);
+            T before = dst.IfEqual(src.Load(dst.Add(row, C(Storage))), C(SsaStorage.IntArray), changed, after);
             before = dst.IfEqual(active, C(0), C(0), before);
             state[0] = dst.IfEqual(dst.Load(pos), before, state[0], C(1));
             dst.Store(pos, before, C(1));

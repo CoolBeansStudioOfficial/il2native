@@ -1,6 +1,6 @@
 using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Runtime.CompilerServices;
-using static Il2Native.Compiler.Resident.IntegerGraph;
+using static Il2Native.Compiler.Resident.SsaRows;
 
 namespace Il2Native.Compiler.Resident;
 
@@ -155,7 +155,7 @@ internal static class FinallyEdges
             // propagate to callers without requiring this handler to unwind.
             T arrayOp = op.IfLess(op.Subtract(kind, C(NewArray)), C(5), one, zero);
             safeOp = op.Or(safeOp, op.And(outside, op.Or(arrayOp, FaultableInteger(op, kind))));
-            T nonReference = Eq(Eq(Field(row, Storage), IntegerSignatures.IntArray), 0);
+            T nonReference = Eq(Eq(Field(row, Storage), SsaStorage.IntArray), 0);
             safeOp = op.And(safeOp, op.Or(outside, nonReference));
 
             state[Shape] = op.IfEqual(kind, zero, state[Shape], op.And(state[Shape], op.And(safeOp, validFlow)));

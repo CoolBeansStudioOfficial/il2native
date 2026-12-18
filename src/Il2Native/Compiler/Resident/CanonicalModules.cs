@@ -8,8 +8,6 @@ namespace Il2Native.Compiler.Resident;
 // them with a bundle slot or a worker number.
 internal static class CanonicalModules
 {
-    internal const int Width = 2; // method RID base, canonical rank
-
     [InlineArray(1)]
     private struct State<T> { private T first; }
 

@@ -106,9 +106,9 @@ internal static class GenericMethodSpec
         T closedUnary = op.And(Eq(length, 7), Eq(prefix, 0x1e010110));
         closedUnary = op.And(closedUnary, Eq(read.U16(signature, 4), 0x1e00));
         closedUnary = op.And(closedUnary, Eq(read.Byte(signature, 6), 0));
-        T integer = op.IfLess(op.Subtract(argument, C(IntegerSignatures.Boolean)), C(10), one, zero);
-        integer = op.Or(integer, op.IfLess(op.Subtract(argument, C(IntegerSignatures.NativeInt)), C(2), one, zero));
-        closedUnary = op.And(closedUnary, op.Or(integer, Eq(argument, IntegerSignatures.GenericParameter0)));
+        T integer = op.IfLess(op.Subtract(argument, C(SsaStorage.Boolean)), C(10), one, zero);
+        integer = op.Or(integer, op.IfLess(op.Subtract(argument, C(SsaStorage.NativeInt)), C(2), one, zero));
+        closedUnary = op.And(closedUnary, op.Or(integer, Eq(argument, SsaStorage.GenericParameter0)));
         T shape = op.IfEqual(closedConstant, one, C(ParameterlessScalar),
             op.IfEqual(closedUnary, one, C(SubstitutedUnary), zero));
         return op.IfEqual(argument, zero, zero, shape);

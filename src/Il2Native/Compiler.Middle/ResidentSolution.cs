@@ -52,10 +52,10 @@ internal static class ResidentSolution
 
         public void Apply(T ordinal, scoped Span<T> state)
         {
-            T entry = dst.Subtract(end, dst.Multiply(dst.Add(ordinal, C(1)), C(MethodQueue.Fields)));
-            T args = dst.And(graph.Load(dst.Add(entry, C(1))), C(IntegerGraph.CallArityMask));
+            T entry = dst.Subtract(end, dst.Multiply(dst.Add(ordinal, C(1)), C(MethodDirectory.Fields)));
+            T args = dst.And(graph.Load(dst.Add(entry, C(1))), C(SsaRows.CallArityMask));
             T start = graph.Load(dst.Add(entry, C(2))), length = graph.Load(dst.Add(entry, C(3)));
-            T frameWord = dst.Add(dst.Multiply(start, C(IntegerGraph.Stride)), C(IntegerGraph.Frame));
+            T frameWord = dst.Add(dst.Multiply(start, C(SsaRows.Stride)), C(SsaRows.Frame));
             T locals = dst.And(graph.Load(frameWord), C(65535));
             var proof = FrameOwnership.Verify(graph, live, start, length, count, args, dst.Add(args, locals));
             T row = Method(dst, ResidentMethodIds.Stable(ids, ordinal));

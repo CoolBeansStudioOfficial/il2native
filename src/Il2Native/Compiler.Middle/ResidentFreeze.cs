@@ -34,13 +34,13 @@ internal static class ResidentFreeze
         output[0] = status;
         output[1] = words.IfEqual(status, zero, count, zero);
         output[2] = end;
-        output[3] = words.IfEqual(status, zero, graph.Load(words.Literal((uint)MethodQueue.EffectFlagIndex(capacity))), zero);
+        output[3] = words.IfEqual(status, zero, graph.Load(words.Literal((uint)MethodDirectory.EffectFlagIndex(capacity))), zero);
         output[4] = state[2];
         output[5] = state[3];
     }
 
     private static T Entry<T, TOps>(TOps words, T end, T ordinal) where TOps : IWordOps<T> =>
-        words.Subtract(end, words.Multiply(words.Add(ordinal, words.Literal(1)), words.Literal(MethodQueue.Fields)));
+        words.Subtract(end, words.Multiply(words.Add(ordinal, words.Literal(1)), words.Literal(MethodDirectory.Fields)));
 
     internal readonly struct View<T, TOps>(TOps graph, ReadOnlySpan<T> header) where TOps : IIndexedWords<T>
     {
@@ -82,7 +82,7 @@ internal static class ResidentFreeze
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = C(0), one = C(1);
-            T row = words.Multiply(words.Add(start, pc), C(IntegerGraph.Stride));
+            T row = words.Multiply(words.Add(start, pc), C(SsaRows.Stride));
             T active = words.IfEqual(graph.Load(row), C(ResidentOps.Call), one, zero);
             words.Fold(active, state, new CheckCall<T, TOps>(words, graph, row, pc, end, count, caller, callerShape));
         }
@@ -95,16 +95,16 @@ internal static class ResidentFreeze
         public void Apply(T unused, scoped Span<T> state)
         {
             T zero = C(0), one = C(1);
-            T live = graph.Load(words.Add(row, C(IntegerGraph.In)));
-            T target = words.Subtract(graph.Load(words.Add(row, C(IntegerGraph.High))), one);
+            T live = graph.Load(words.Add(row, C(SsaRows.In)));
+            T target = words.Subtract(graph.Load(words.Add(row, C(SsaRows.High))), one);
             T inRange = words.IfLess(target, count, one, zero);
             T entry = Entry(words, end, words.IfEqual(inRange, one, target, zero));
-            var (shape, substitution, forwarded) = IntegerGraph.BindCallShape(words,
-                graph.Load(words.Add(row, C(IntegerGraph.Arity))), callerShape);
+            var (shape, substitution, forwarded) = SsaRows.BindCallShape(words,
+                graph.Load(words.Add(row, C(SsaRows.Arity))), callerShape);
             T legal = words.IfEqual(substitution, zero, words.IfEqual(forwarded, one, zero, inRange), inRange);
-            T calleeShape = words.And(graph.Load(words.Add(entry, one)), C(IntegerGraph.CallShapeMask));
+            T calleeShape = words.And(graph.Load(words.Add(entry, one)), C(SsaRows.CallShapeMask));
             T matches = words.IfEqual(shape, calleeShape, legal, zero);
-            T declared = words.IfEqual(graph.Load(words.Add(row, C(IntegerGraph.Literal))), graph.Load(entry), matches, zero);
+            T declared = words.IfEqual(graph.Load(words.Add(row, C(SsaRows.Literal))), graph.Load(entry), matches, zero);
             T missing = words.IfEqual(declared, one, zero, words.IfEqual(live, zero, zero, one));
             T first = words.IfEqual(state[0], zero, missing, zero);
             state[0] = words.IfEqual(first, one, C(UndeclaredCall), state[0]);

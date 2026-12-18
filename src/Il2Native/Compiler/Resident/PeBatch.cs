@@ -99,7 +99,7 @@ internal sealed class PeBatch
             frozen = new(solution.Id + 1, ResidentFreeze.Width, "frozen");
             semanticIds = new(frozen.Id + 1, ResidentMethodIds.Width(capacity), "semanticIds");
             if (assemblyCount != 0) moduleOrder = new(semanticIds.Id + 1,
-                checked(assemblyCount * CanonicalModules.Width), "moduleOrder");
+                checked(assemblyCount * ModuleRanks.Width), "moduleOrder");
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");

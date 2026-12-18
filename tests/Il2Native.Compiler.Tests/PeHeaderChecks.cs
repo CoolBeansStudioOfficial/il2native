@@ -518,8 +518,8 @@ internal static class PeHeaderChecks
                     var lane = result.Graph.AsSpan(i * result.GraphWidth, result.GraphWidth);
                     int methods = checked((int)lane[^1]);
                     if (methods < 1) throw new Exception("Missing method directory");
-                    var directory = lane[^(methods * MethodQueue.Fields + 1)..];
-                    int size = checked((int)(directory[2] + directory[3]) * IntegerGraph.Stride);
+                    var directory = lane[^(methods * MethodDirectory.Fields + 1)..];
+                    int size = checked((int)(directory[2] + directory[3]) * SsaRows.Stride);
                     return new { lane = i, words = lane[..size].ToArray(), directory = directory.ToArray() };
                 }).ToArray();
             var exceptionWords = new WgslWords();
