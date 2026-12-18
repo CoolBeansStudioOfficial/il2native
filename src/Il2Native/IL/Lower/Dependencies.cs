@@ -147,6 +147,10 @@ public sealed partial class IlCompiler
         switch (n)
         {
             case RootNode:
+                // A planned build can use this family regardless of what ownership proves.
+                // Declare it in scan, not by returning from solve to add it as a root.
+                if (Il2Native.IL.Memory.Pipeline.Planned)
+                    sink.Static(new KeyNode(PlanKeepers), "ownership keeper alternatives");
                 // (the runtime's entry points the generated code always calls: Finish, MainExport, the throw hook and catch, Filters.cs, DebugInfo.cs)
                 Helper(sink, "Il2Native.Runtime", "Rt", "FreeObject", "destroy's free (Finish)");
                 Helper(sink, "Il2Native.Runtime", "ThrowHelpers", "NullReference", "rt.non_null (Finish)");
@@ -287,7 +291,6 @@ public sealed partial class IlCompiler
     IEnumerable<DepNode> PlanKeys()
     {
         if (Groups.Any) yield return new KeyNode(PlanGroups);
-        if (Il2Native.IL.Memory.Pipeline.Planned) yield return new KeyNode(PlanKeepers);
         // (the plan has part pairs: Parts.cs's runtime. IL2NATIVE_NO_SCAN_PARTS=1: lowering asks for it)
         if (!s_noScanParts && Groups.AnyParts) yield return new KeyNode(PlanParts);
     }

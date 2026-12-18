@@ -101,6 +101,17 @@ static class NeedsChecks
         var dir = RuntimePrograms.Dir();
         if (dir == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
 
+        // The stub has no cycle-group runtime. A default planned build must not restart
+        // merely to discover its already configured keeper family.
+        var stub = Path.Combine(Build.Dir, "needs-stub-fw");
+        Directory.CreateDirectory(stub);
+        var stubLibrary = Path.Combine(stub, "System.Private.CoreLib.dll");
+        if (!File.Exists(stubLibrary)) File.Copy(Build.CoreLib(), stubLibrary);
+        var (singleScan, single) = Compile(stub, "n759_no_plan_feedback",
+            "static class P { static void Main() { } }", cm => cm.DataflowCheck = "1");
+        c.True("759 the configured keeper family needs no return from solve to scan",
+            singleScan != null && single!.DataflowResumes == 0 && single.DataflowRequests == 0);
+
         var (shapes, sc) = Compile(dir, "n760", Shapes, cm => cm.DataflowCheck = "1");
         c.True($"760 every helper the IR's shape asks for is declared ({sc?.DataflowPrimaryMisses} misses)", shapes != null && sc!.DataflowMisses == 0);
         if (shapes != null) c.Eq("760 the program prints what .NET prints", EndToEnd.Run(shapes, "n760", false), ShapesOut);
