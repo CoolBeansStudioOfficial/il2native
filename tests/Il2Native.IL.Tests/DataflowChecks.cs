@@ -195,6 +195,11 @@ static class DataflowChecks
             // monotone. The program's output against .NET is f750 in the end-to-end group.)
             var f750Rel = System.IO.Path.Combine("tests", "Il2Native.IL.Tests", "FrameworkPrograms", "f750_format_hole_falls.cs");
             var r759v = OnFramework("df759v", System.IO.File.ReadAllText(System.IO.File.Exists(f750Rel) ? f750Rel : System.IO.Path.Combine(EndToEnd.RepoRoot, f750Rel)));
+            var represented = r759v.NodesOf<MethodNode>().First(n => n.Method.GetName() == "Main").Method.OwningType;
+            var runtimeType = represented.Context.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: true);
+            var typeObject = Val.TypeObject(represented);
+            c.True("759 a known Type object weakens to its RuntimeType without losing the class",
+                Equals(typeObject.Obj, represented) && Val.Meet(typeObject, Val.Exact(runtimeType)).Equals(Val.Exact(runtimeType)));
             c.True("759 a value rise downstream of a lost replacement is accepted and counted, not a node not monotone",
                 r759v.ValueRises > 0 && r759v.NotMonotone.Count == 0);
             var set = r755e.NodesOf<MethodNode>().FirstOrDefault(n => n.Method.GetName() == "Set" && n.Method.OwningType.ToString()!.Contains("ManualResetEventSlim") && n.Method.Signature.Length == 1);

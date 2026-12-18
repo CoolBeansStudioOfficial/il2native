@@ -392,7 +392,7 @@ public sealed class ProgramFacts : ISccpOracle
         string owner = ot.GetNamespace() + "." + ot.GetName();
         if (owner == "System.Object" && m.GetName() == "GetType" && args[0].State == Val.S.NonNull && args[0].Type is MetadataType exact && args[0].Obj == null
             && !exact.IsNullable && !exact.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) && !exact.IsCanonicalSubtype(Internal.TypeSystem.CanonicalFormKind.Any))
-            return Val.Object(exact, null);
+            return Val.TypeObject(exact);
         if (owner is "System.Type" or "System.RuntimeType" or "System.Reflection.MemberInfo" && args[0].Obj is MetadataType t && PlainName(t) is var (ns, name, full))
             return m.GetName() switch
             {
@@ -419,7 +419,7 @@ public sealed class ProgramFacts : ISccpOracle
         if (m.Signature.Length == 3 && !(args[2].IsConst && args[2].V == 0)) return null;
         if (FlowBuilder.FindType(m.Context, name) is not { } t || t.IsByRef || t.IsPointer || t.IsFunctionPointer
             || t.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) || ContainsByRefOrPointer(t)) return null;
-        return Val.Object(t, null);
+        return Val.TypeObject(t);
 
         // (a by-ref or a pointer anywhere, or a generic instance: an instance a name gives may be one the program never makes,
         // whose type object has no reflection data of its own here (its name, its arguments); the runtime's call makes it whole)

@@ -26,6 +26,11 @@ public readonly struct Val : IEquatable<Val>
     Val(S s, long v, Internal.TypeSystem.TypeDesc? t = null, long hi = 0, object? obj = null) { State = s; V = v; Type = t; Hi = hi; Obj = obj; }
     /// <summary>A known object (Obj), of the exact type t when given.</summary>
     public static Val Object(object obj, Internal.TypeSystem.TypeDesc? t) => new(S.NonNull, 0, t, 0, obj);
+
+    // The represented type is the object identity, not its runtime class.
+    // Keep both so that losing the identity only weakens a RuntimeType fact.
+    internal static Val TypeObject(Internal.TypeSystem.TypeDesc represented) =>
+        Object(represented, represented.Context.SystemModule.GetType("System"u8, "RuntimeType"u8, throwIfNotFound: false));
     public static readonly Val Top = new(S.Top, 0), Bottom = new(S.Bottom, 0), NonNull = new(S.NonNull, 0), Null = new(S.Const, 0);
     public static Val Of(long v) => new(S.Const, v);
     public static Val Exact(Internal.TypeSystem.TypeDesc t) => new(S.NonNull, 0, t);
@@ -506,7 +511,7 @@ public sealed class Sccp
             // (a universal value's box may be null, like a Nullable's: Kinds.BoxMayBeNull)
             case Opc.Box: return (n.X is TypeDesc bt && Kinds.BoxMayBeNull(bt) || n.Type is { IsNullable: true }) && !(s_exactBoxBreak && n.X is TypeDesc { IsNullable: true }) ? Val.Bottom
                 : !s_noExactBox && n.X is TypeDesc { IsValueType: true } vt && !vt.ContainsSignatureVariables(treatGenericParameterLikeSignatureVariable: true) ? Val.Exact(vt) : Val.NonNull;
-            case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && n.I == 0 && !s_noTypeObjects ? Val.Object(tt, null) : Val.NonNull;
+            case Opc.TypeOf: return n.X is Internal.TypeSystem.TypeDesc tt && n.I == 0 && !s_noTypeObjects ? Val.TypeObject(tt) : Val.NonNull;
             case Opc.LdStr when n.X is string lit && !s_noTypeObjects: return Val.Object(lit, n.Type);
             case Opc.LdStr: case Opc.NewArr: return n.Type is { } st ? Val.Exact(st) : Val.NonNull;
             case Opc.NewObj: return n.Kind == VK.Ref ? (n.Type is { } nt ? Val.Exact(nt) : Val.NonNull) : Val.Bottom;
