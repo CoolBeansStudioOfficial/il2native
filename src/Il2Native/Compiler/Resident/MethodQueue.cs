@@ -16,7 +16,9 @@ internal static class MethodQueue
     // without inspecting metadata before executor selection.
     internal static int Width(int bytes, int maxImage) =>
         checked(bytes * (Stride + Fields) + Scratch + maxImage / 14 + 1);
-    private const int Tail = 0, Used = 1, Error = 2, Head = 10;
+    private const int Tail = 0, Used = 1, Error = 2, ProtectedCalls = 3, Head = 10;
+    // After the ordered join, the first worker slot becomes a program fact.
+    internal static int EffectFlagIndex(int bytes) => checked(bytes * Stride);
     [InlineArray(11)]
     private struct State<T> { private T first; }
     [InlineArray(8)]
@@ -43,6 +45,7 @@ internal static class MethodQueue
             new ImportBody<T, TOps, TSource>(op, image, metadata, info, generics, jobs, linked, catalog),
             new Merge<T, TOps>(op, capacity, first, jobs));
         op.Store(end, state[Tail], one);
+        op.Store(jobs, state[ProtectedCalls], one);
         return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9]);
     }
 
@@ -162,6 +165,7 @@ internal static class MethodQueue
                 error = binding[0];
             }
             op.Store(op.Add(job, C(7)), calls[0], one);
+            op.Store(op.Add(job, C(8)), op.IfEqual(calls[0], zero, zero, body[6]), one);
             op.Store(job, error, one);
             op.Store(op.Add(job, one), graph.Instructions, one);
             op.Store(op.Add(job, C(2)), graph.Reached, one);
@@ -200,6 +204,7 @@ internal static class MethodQueue
         {
             T zero = C(0), job = op.Add(jobs, op.Multiply(index, C(Job)));
             state[Error] = op.IfEqual(state[Error], zero, op.Load(job), state[Error]);
+            state[ProtectedCalls] = op.Or(state[ProtectedCalls], op.Load(op.Add(job, C(8))));
             for (int i = 1; i <= 6; i++)
                 state[i + 3] = op.IfEqual(state[Head], zero, op.Load(op.Add(job, C((uint)i))), state[i + 3]);
             state[Head] = op.Add(state[Head], C(1));

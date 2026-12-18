@@ -420,7 +420,7 @@ internal static class ResidentWasmChecks
             var words = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
             RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(words, 0, words.Length), graph, live,
-                data.GraphWidth, data.Closure, status);
+                data.GraphWidth, capacity, data.Closure, status);
             if (status[0] != expected || (words[^1] == 0) != (expected != 0))
                 throw new Exception("Lifetime verification did not gate publication");
         }
@@ -445,7 +445,7 @@ internal static class ResidentWasmChecks
             Span<uint> status = stackalloc uint[2];
             change(imported.Graph, row);
             RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(lowered, 0, lowered.Length), graph, live,
-                imported.GraphWidth, imported.Closure, status);
+                imported.GraphWidth, capacity, imported.Closure, status);
             if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
                 throw new Exception("Unlowerable IR must not reach publication");
         }

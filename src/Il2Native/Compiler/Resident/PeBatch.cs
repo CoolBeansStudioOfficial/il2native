@@ -219,7 +219,7 @@ internal sealed class PeBatch
         {
             ReferenceLiveness.Define(frame.Workspace(live), frame.Source(graph), graph.Width, frame.Read(Closure));
             frame.EndMap();
-            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width,
+            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width, graphCapacity,
                 frame.Read(Closure), frame.Write(Lowered));
             frame.EndMap();
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), frame.Source(exports), Root(frame.Words, frame.Image, frame.Words.Literal(0)), registers.Width,
