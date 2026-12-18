@@ -38,7 +38,7 @@ internal static class ReferenceLiveness
         public void Apply(T index, scoped Span<T> state)
         {
             T entry = dst.Subtract(end, dst.Multiply(dst.Add(index, dst.Literal(1)), dst.Literal(MethodQueue.Fields)));
-            T args = src.Load(dst.Add(entry, dst.Literal(1)));
+            T args = dst.And(src.Load(dst.Add(entry, dst.Literal(1))), dst.Literal(CallArityMask));
             T start = src.Load(dst.Add(entry, dst.Literal(2))), length = src.Load(dst.Add(entry, dst.Literal(3)));
             state[0] = dst.Literal(0);
             dst.Fold(length, state, new Initialize<T, TOps>(dst, src, start));

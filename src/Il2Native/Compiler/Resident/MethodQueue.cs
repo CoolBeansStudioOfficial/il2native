@@ -4,14 +4,15 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 namespace Il2Native.Compiler.Resident;
 
 // Graphs grow from the front in IL byte units. A FIFO directory at the back
-// records token, arity, start and length in deterministic first-use order.
+// records definition token, (arity and closed substitution), start and length
+// in deterministic first-use order.
 // The final word publishes its length only after successful traversal.
 internal static class MethodQueue
 {
     internal const int Fields = 4;
     // Each worker receives one body row, arity, start and reserved length.
     // Its summary replaces the body row before the ordered join.
-    private const int Workers = 8, Job = 11, Scratch = Workers * Job;
+    private const int Workers = 8, Job = 12, Scratch = Workers * Job;
     // A MethodDef occupies at least 14 bytes. Reserve a reverse index by RID
     // without inspecting metadata before executor selection.
     internal static int Width(int bytes, int maxImage) =>
@@ -84,7 +85,8 @@ internal static class MethodQueue
             T token = op.IfEqual(main, one, root, op.Load(slot));
             T args = op.IfEqual(main, one, zero, op.Load(op.Add(slot, one)));
             op.Store(slot, token, one);
-            op.Store(Key(op, jobs, token), head, one);
+            T ordinary = op.IfEqual(op.And(args, C(CallSubstitutionMask)), zero, one, zero);
+            op.Store(Key(op, jobs, token), head, ordinary);
             op.Store(op.Add(slot, one), args, one);
             Row<T> selected = default, body = default;
             ImageCatalog.Record<T> record = default;
@@ -107,6 +109,7 @@ internal static class MethodQueue
             op.Store(op.Add(job, C(8)), token, one);
             op.Store(op.Add(job, C(9)), start, one);
             op.Store(op.Add(job, C(10)), size, one);
+            op.Store(op.Add(job, C(11)), op.And(args, C(CallSubstitutionMask)), one);
             state[Used] = op.Add(start, size);
         }
     }
@@ -135,6 +138,13 @@ internal static class MethodQueue
             T at = op.Add(methods[1], op.Multiply(op.Subtract(rid, one), methods[3]));
             T blob = IntegerSignatures.Blob(op, image, data, at);
             var signature = IntegerSignatures.List(op, image, methods, blob, locals: false);
+            T ordinary = op.IfEqual(op.Load(op.Add(job, C(11))), zero, one, zero);
+            // The closed generic call path already verified the scalar template.
+            signature = signature with
+            {
+                Count = op.IfEqual(ordinary, one, signature.Count, zero),
+                Result = op.IfEqual(ordinary, one, signature.Result, C(IntegerSignatures.I4))
+            };
             // EntrySsa separately validates the required parameterless i32 signature.
             // Decode its body under that contract even for a malformed entry blob.
             var args = signature with
@@ -222,6 +232,26 @@ internal static class MethodQueue
     private static T Key<T, TOps>(TOps op, T jobs, T token) where TOps : IIndexedWords<T> =>
         op.Add(op.Add(jobs, op.Literal(Scratch - 1)), op.And(token, op.Literal(0xffffff)));
 
+    [InlineArray(1)]
+    private struct Instance<T> { private T first; }
+
+    // The reverse RID index is still sufficient for nongeneric definitions.
+    // For the first closed subset, compare exact substitutions in the
+    // initialized prefix. No hash or MethodSpec alias establishes equality.
+    private readonly struct FindInstance<T, TOps>(TOps op, T first, T token, T substitution, T unfound)
+        : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T one = op.Literal(1), zero = op.Literal(0);
+            T slot = op.Subtract(first, op.Multiply(index, op.Literal(Fields)));
+            T sameToken = op.IfEqual(op.Load(slot), token, one, zero);
+            T existing = op.And(op.Load(op.Add(slot, one)), op.Literal(CallSubstitutionMask));
+            T matches = op.IfEqual(existing, substitution, sameToken, zero);
+            state[0] = op.IfEqual(state[0], unfound, op.IfEqual(matches, one, index, unfound), state[0]);
+        }
+    }
+
     private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first, T jobs) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
@@ -232,19 +262,29 @@ internal static class MethodQueue
             T pc = op.Load(op.Add(candidate, op.Literal(Queue)));
             T row = op.Add(offset, op.Multiply(pc, stride));
             T token = op.Load(op.Add(row, op.Literal(Literal)));
+            T packed = op.And(op.Load(op.Add(row, op.Literal(Arity))),
+                op.Literal(CallArityMask | CallSubstitutionMask));
+            T substitution = op.And(packed, op.Literal(CallSubstitutionMask));
+            T ordinary = op.IfEqual(substitution, zero, one, zero);
             // Storage can contain arbitrary previous-build data. A hint only
             // counts if it names the same token inside the initialized prefix.
             T key = Key(op, jobs, token), hint = op.Load(key);
             T safe = op.IfLess(hint, state[Tail], hint, zero);
             T known = op.Subtract(first, op.Multiply(safe, op.Literal(Fields)));
-            T fresh = op.IfEqual(op.Load(known), token, zero, one);
+            T hintMatch = op.IfEqual(op.Load(known), token,
+                op.IfEqual(op.And(op.Load(op.Add(known, one)), op.Literal(CallSubstitutionMask)), zero, one, zero), zero);
+            Instance<T> instance = default;
+            instance[0] = op.IfEqual(op.And(ordinary, hintMatch), one, safe, state[Tail]);
+            op.Fold(op.IfEqual(ordinary, one, zero, state[Tail]), instance,
+                new FindInstance<T, TOps>(op, first, token, substitution, state[Tail]));
+            T id = instance[0];
+            T fresh = op.IfEqual(id, state[Tail], one, zero);
             T append = op.IfLess(state[Tail], capacity, fresh, zero);
-            op.Store(key, state[Tail], append);
-            T id = op.IfEqual(fresh, one, state[Tail], safe);
+            op.Store(key, id, op.And(ordinary, append));
             op.Store(op.Add(row, op.Literal(High)), op.Add(id, one), one);
             T slot = op.Subtract(first, op.Multiply(state[Tail], op.Literal(Fields)));
             op.Store(slot, token, append);
-            op.Store(op.Add(slot, one), op.And(op.Load(op.Add(row, op.Literal(Arity))), op.Literal(CallArityMask)), append);
+            op.Store(op.Add(slot, one), packed, append);
             state[Tail] = op.Add(state[Tail], append);
             state[Error] = op.IfEqual(append, fresh, state[Error], op.Literal(CapacityExceeded));
         }

@@ -6,7 +6,7 @@ namespace Il2Native.Compiler.Resident;
 // still needs binding before a definition can be assigned.
 internal static class GenericMethodSpec
 {
-    internal static (T Valid, T Owner, T Arity, T Start, T End, T Definition, T PrimitiveArgument) Read<T, TOps, TSource>(
+    internal static (T Valid, T Owner, T Arity, T Start, T End, T Definition, T PrimitiveArgument, T ClosedScalar) Read<T, TOps, TSource>(
         TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
@@ -71,7 +71,33 @@ internal static class GenericMethodSpec
         // row nor its blob offset participates. Zero leaves binding open.
         T definitionToken = op.IfEqual(kind, zero, ownerToken, zero);
         T argument = op.IfEqual(primitive, one, firstType, zero);
-        return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end), Keep(definitionToken), Keep(argument));
+        T closed = ClosedScalarTemplate(op, image, generics, definition, definitionToken, ownerSig, ownerLength, argument);
+        return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end), Keep(definitionToken), Keep(argument), Keep(closed));
+    }
+
+    // Initial executable slice: one unconstrained method parameter on a
+    // nongeneric declaring type, with a parameterless static i32 signature.
+    // The normal IL importer still verifies the body after instantiation.
+    private static T ClosedScalarTemplate<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> generics,
+        T definition, T token, T signature, T length, T argument)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T C(uint n) => op.Literal(n);
+        T zero = C(0), one = C(1);
+        T Eq(T value, uint n) => op.IfEqual(value, C(n), one, zero);
+        var read = new ImageReader<T, TOps, TSource>(op, image);
+        var parameter = generics[MetadataRows.GenericParam..MetadataRows.MethodSpec];
+        var constraints = generics[MetadataRows.GenericConstraint..];
+        T row = parameter[0], width = parameter[3], at = op.Add(row, C(4));
+        T owner = op.IfEqual(width, C(2), read.U16(at), read.U32(at));
+        T rid = op.And(token, C(0xffffff));
+        T belongs = op.IfEqual(owner, op.Or(op.ShiftLeft(rid, 1), one), one, zero);
+        T facts = op.And(Eq(parameter[1], 1), Eq(constraints[1], 0));
+        facts = op.And(facts, op.And(Eq(read.U32(row), 0), belongs));
+        T exact = op.And(Eq(length, 4), Eq(read.U32(signature), 0x08000110));
+        T status = IntegerSignatures.CheckMethod(op, read.U16(definition, 6), read.U16(definition, 4), zero);
+        T known = op.And(Eq(Eq(token, 0), 0), Eq(Eq(argument, 0), 0));
+        return op.And(known, op.And(facts, op.And(exact, Eq(status, 0))));
     }
 
     private static T Prefix<T, TOps>(TOps op, T lead) where TOps : IWordOps<T> =>

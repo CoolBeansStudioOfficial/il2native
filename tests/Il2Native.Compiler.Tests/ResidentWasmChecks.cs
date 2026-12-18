@@ -223,12 +223,44 @@ internal static class ResidentWasmChecks
         yield return (Entry(ExceptionPrograms.FinallyWithMixedCalls), ExceptionPrograms.FinallyWithMixedCalls());
     }
 
+    private static byte[] ClosedPrimitiveInstances(bool wideHeaps = false)
+    {
+        // The repeated Int32 instantiation should reuse a single callee;
+        // Int64 gets a separate callee despite having the same IL definition.
+        byte[] image = EntryImages.Build(0, wideHeaps, maxStack: 2, genericMetadata: true, unconstrainedGeneric: true,
+            instructions: [0x28, 1, 0, 0, 0x2b, 0x28, 3, 0, 0, 0x2b, 0x58, 0x28, 1, 0, 0, 0x2b, 0x58, 0x2a]);
+        var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+        try
+        {
+            using var stream = new MemoryStream(image, writable: false);
+            if (context.LoadFromStream(stream).EntryPoint?.Invoke(null, null) is not 369)
+                throw new Exception("Incorrect CLR primitive MethodSpec oracle");
+        }
+        finally { context.Unload(); }
+        var result = PeBatch.Pack([image], PeHeaderChecks.GraphBudget, new WasmTarget()).ExecuteScalar();
+        if (result.Graph[^1] != 3) throw new Exception("Closed instantiations did not receive exact shared ordinals");
+        int end = result.Graph.Length - 1;
+        int i4 = end - MethodQueue.Fields * 2, i8 = end - MethodQueue.Fields * 3;
+        if (result.Graph[i4] != result.Graph[i8] ||
+            result.Graph[i4 + 1] != 8u << 16 || result.Graph[i8 + 1] != 10u << 16)
+            throw new Exception("The closed directory conflated a definition with its substitutions");
+        var linked = PeBatch.LinkBatch([[image]], new WasmTarget()).ExecuteScalar();
+        if (linked.Publication[0] != 0 || !linked.Artifact(0).SequenceEqual(result.Artifact(0)))
+            throw new Exception("Linked import changed local closed-instance identity");
+        return image;
+    }
+
     private static (PeBatch Batch, Case[] Cases) Compile()
     {
         var images = new List<byte[]> { File.ReadAllBytes(typeof(Fixture).Assembly.Location) };
         var results = new List<(int Value, uint Status)> { (Fixture.Main(), 0) };
         images.Add(File.ReadAllBytes(typeof(Radix).Assembly.Location));
         results.Add((Radix.Main(), 0));
+        foreach (bool wideHeaps in new[] { false, true })
+        {
+            images.Add(ClosedPrimitiveInstances(wideHeaps));
+            results.Add((369, 0));
+        }
         var faults = new Dictionary<int, int>();
         foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive, ArrayPrograms.LoopAllocation,
             ArrayPrograms.Escape, ArrayPrograms.Returned, ArrayPrograms.ReturnedAlias, ArrayPrograms.ReturnedNull,
@@ -416,13 +448,16 @@ internal static class ResidentWasmChecks
         return (lanes, module);
     }
 
+    private static IEnumerable<(byte[] Image, int Expected)> WideProgramCases() =>
+        FinallyCases().Append((ClosedPrimitiveInstances(), 369));
+
     internal static object Vectors()
     {
         var (batch, cases) = Compile();
         var linked = Link();
         var native = NativeCases().ToArray();
         var wideInputs = native.Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
-            .Concat(FinallyCases().Select(v => v.Image))
+            .Concat(WideProgramCases().Select(v => v.Image))
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64));
@@ -563,14 +598,14 @@ internal static class ResidentWasmChecks
             }).ToArray();
         var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
         var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
-        var wideFinally = FinallyCases().Select(test => new { test.Expected,
+        var widePrograms = WideProgramCases().Select(test => new { test.Expected,
             Bytes = ResidentCompiler.CompileWasm(test.Image, new WasmTarget(Width: AddressWidth.Bits64))
         }).ToArray();
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays,leavePlans,wideFinally} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays,leavePlans,widePrograms} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -618,7 +653,7 @@ internal static class ResidentWasmChecks
             run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
             for (const t of native64) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             for (const t of wideArrays) run(t.Bytes, 0, new WebAssembly.Memory({address:'i64', initial:1n}), t.Fault);
-            for (const t of wideFinally) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
+            for (const t of widePrograms) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wideSort, cases[1].Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             const narrowExports = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(nativeLibrary32, 'base64')),
@@ -633,7 +668,7 @@ internal static class ResidentWasmChecks
             assert.equal(wideExports.native_u(0x180000000n), 0x180000000n);
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays, leavePlans, wideFinally });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays, leavePlans, widePrograms });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {
@@ -643,6 +678,6 @@ internal static class ResidentWasmChecks
         if (node.ExitCode != 0) throw new Exception("Resident WASM execution failed");
         Console.WriteLine($"PASS: resident three-assembly calls = {linkedValue}, overloads, reference order, identity, ambiguity and cyclic scope checks.");
         Console.WriteLine($"PASS: {Bits.Length + Wide.Length} resident export comparisons each on executable and library.");
-        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2 + native64.Length + wideArrays.Length + wideFinally.Length} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
+        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2 + native64.Length + wideArrays.Length + widePrograms.Length} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
     }
 }

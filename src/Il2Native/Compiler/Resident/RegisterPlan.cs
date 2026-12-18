@@ -47,7 +47,7 @@ internal static class RegisterPlan
         public void Apply(T index, scoped Span<T> state)
         {
             T entry = op.Subtract(end, op.Multiply(op.Add(index, C(1)), C(MethodQueue.Fields)));
-            T args = src.Load(op.Add(entry, C(1)));
+            T args = op.And(src.Load(op.Add(entry, C(1))), C(IntegerGraph.CallArityMask));
             T start = src.Load(op.Add(entry, C(2))), length = src.Load(op.Add(entry, C(3)));
             T graph = op.Multiply(start, C(IntegerGraph.Stride));
             T locals = op.And(src.Load(op.Add(graph, C(IntegerGraph.Frame))), C(65535));

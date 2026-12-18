@@ -30,7 +30,7 @@ internal static class IntegerGraph
     // second resume edge may use those otherwise empty words.
     internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
     internal const int FinallyResumeSelector = High; // endfinally only
-    internal const uint ProtectedCall = 0x80000000, CallArityMask = ~ProtectedCall;
+    internal const uint ProtectedCall = 0x80000000, CallArityMask = 0xffff, CallSubstitutionMask = 0x00ff0000;
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
@@ -269,7 +269,7 @@ internal static class IntegerGraph
             T call = op.IfEqual(kind, op.Literal(Call), one, zero);
             T spec = op.And(call, op.IfEqual(op.ShiftRight(operand, 24), op.Literal(0x2b), one, zero));
             op.Fold(op.Subtract(call, spec), binding, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
-            op.Fold(spec, binding, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand));
+            op.Fold(spec, binding, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand, row));
             op.Store(op.Add(row, op.Literal(Right)), binding[Error], op.Or(allocation, call));
             T count = op.IfEqual(kind, op.Literal(Switch), operand, zero);
             T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
@@ -278,7 +278,7 @@ internal static class IntegerGraph
     }
 
     private readonly ref struct CheckMethodSpec<T, TOps, TSource>(TOps op, TSource source,
-        ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token) : IRowStep<T>
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token, T row) : IRowStep<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -287,10 +287,15 @@ internal static class IntegerGraph
         {
             T zero = op.Literal(0);
             var spec = GenericMethodSpec.Read(op, image, methods, signature, tables, token);
-            // Do not collapse an instance to its definition token. Binding the
-            // substitution into a template precedes support for executing it.
-            T status = op.IfEqual(spec.Valid, zero, op.Literal(Invalid), op.Literal(Unsupported));
+            T one = op.Literal(1), accepted = spec.ClosedScalar;
+            T status = op.IfEqual(spec.Valid, zero, op.Literal(Invalid),
+                op.IfEqual(accepted, one, zero, op.Literal(Unsupported)));
             state[Error] = op.IfEqual(state[Error], zero, status, state[Error]);
+            // Definition and substitution stay separate until the ordered
+            // closure assigns the closed instance its own ordinal.
+            op.Store(op.Add(row, op.Literal(Literal)), spec.Definition, accepted);
+            op.Store(op.Add(row, op.Literal(Arity)), op.ShiftLeft(spec.PrimitiveArgument, 16), accepted);
+            op.Store(op.Add(row, op.Literal(Storage)), op.Literal(IntegerSignatures.I4), accepted);
         }
     }
 
