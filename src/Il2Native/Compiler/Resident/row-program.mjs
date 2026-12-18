@@ -17,7 +17,7 @@ export function prepareRowProgram(device, plan) {
     if (slots[marks]?.width !== 1) throw new RangeError('Invalid compaction input');
     const maps = kernels.map(shader => prepareRowMap(device, count, shader));
     const ready = new Set();
-    const steps = dispatches.map(({kernel, buffers}) => {
+    const steps = dispatches.map(({kernel, buffers, update = -1}) => {
         const {inputWidths, outputWidths, usesArena} = kernels[kernel];
         const widths = [...inputWidths, ...outputWidths];
         if (buffers.length !== widths.length) throw new RangeError('Invalid dispatch arity');
@@ -25,7 +25,10 @@ export function prepareRowProgram(device, plan) {
             if (slots[id]?.width !== widths[i] || (i < inputWidths.length && !ready.has(id)))
                 throw new RangeError('Missing or incompatible row binding');
         });
-        for (const id of buffers.slice(inputWidths.length)) ready.add(id);
+        const outputs = buffers.slice(inputWidths.length);
+        if (update !== -1 && (!ready.has(update) || outputs[0] !== update || buffers.slice(0, inputWidths.length).includes(update)))
+            throw new RangeError('Invalid in-place row update');
+        for (const id of outputs) ready.add(id);
         return {map:maps[kernel], ids:buffers.slice(), usesArena};
     });
     if (!ready.has(marks)) throw new RangeError('Missing compaction input');

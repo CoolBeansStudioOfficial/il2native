@@ -48,10 +48,12 @@ internal struct WasmWriter<T, TOps>(TOps op, T start) where TOps : IQueueWords<T
         return mark;
     }
 
-    internal void End(T mark)
+    internal void End(T mark) => PatchLength(mark, Position, C(1));
+
+    internal void PatchLength(T mark, T end, T enabled)
     {
-        T length = op.Subtract(Position, op.Add(mark, C(5)));
-        Fixed32(mark, length, C(1));
+        T length = op.Subtract(end, op.Add(mark, C(5)));
+        Fixed32(mark, length, enabled);
     }
 
     private void Fixed32(T at, T value, T enabled)

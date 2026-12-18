@@ -65,6 +65,7 @@ internal static class RowMapChecks
         }
 
         var frame = new WgslFrame([slot]);
+        Reject(() => frame.Update(slot));
         Reject(() => frame.Read(slot));
         Reject(() => frame.Write(slot with { Width = 2 }));
         frame.Write(slot)[0] = frame.Words.Literal(7);
@@ -91,6 +92,16 @@ internal static class RowMapChecks
         RejectScalarWrite(() => scalarInput.Store(0, 0, 1));
         RejectScalarWrite(() => scalarInput.StoreByte(0, 0, 1));
         if (scalarInput.Load(0) != 7 || scalarInput.Load(1) != 0 || scalarBuffer[0][0] != 11) throw new Exception("A published scalar row was mutated");
+
+        var updater = new WgslFrame([slot]);
+        updater.Write(slot)[0] = updater.Words.Literal(7);
+        updater.EndMap();
+        var workspace = updater.Update(slot);
+        workspace.Store(workspace.Literal(0), workspace.Load(workspace.Literal(0)), workspace.Literal(1));
+        updater.EndMap();
+        var update = updater.Finish(slot).Dispatches[^1];
+        if (update.Update != slot.Id || !update.Buffers.SequenceEqual([slot.Id]))
+            throw new Exception("In-place update must use one declared read-write binding");
 
         var incomplete = new WgslFrame([slot]);
         incomplete.Write(slot);

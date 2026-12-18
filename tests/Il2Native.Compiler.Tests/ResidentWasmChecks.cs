@@ -47,6 +47,15 @@ internal static class ResidentWasmChecks
             if (module.TypeReferences.Any(h => module.GetString(module.GetTypeReference(h).Namespace)
                 .StartsWith("System.Reflection.Metadata", StringComparison.Ordinal)))
                 throw new Exception("IL metadata APIs are reserved for the front end");
+        // The linker must reject a detached or overlapping fragment range
+        // without ever receiving the low module or the IL input.
+        Span<uint> linkStatus = stackalloc uint[2];
+        uint[] fragments = [0, 40, 9, 14, 14, 20, 21, 26, 27, 32, 33, 40];
+        var moduleBytes = new ScalarWords(new uint[64], 0, 64);
+        ResidentWasm.Link(moduleBytes, fragments, new(false, 1, null, 32768, 32768, false, false, false), linkStatus);
+        if (linkStatus[0] != ResidentWasm.InvalidFragments || linkStatus[1] != 0)
+            throw new Exception("An overlapping section range was published");
+
         var words = new ScalarWords([], 0, 0);
         (uint Cli, uint Mode)[] storage =
         [
@@ -99,7 +108,7 @@ internal static class ResidentWasmChecks
         {
             ResidentPipelineChecks.Verify(rowProgram);
             var slotNames = rowProgram.Slots.ToDictionary(slot => slot.Id, slot => slot.Name);
-            var emitter = rowProgram.Dispatches.Single(d => d.Buffers.Any(id => slotNames[id] == "modules"));
+            var emitter = rowProgram.Dispatches.Single(d => d.Buffers.Any(id => slotNames[id] == "encoded") && d.Update == -1);
             var kernel = rowProgram.Kernels[emitter.Kernel];
             int analysisAt = Array.FindIndex(rowProgram.Dispatches, step =>
                 step.Buffers.Skip(rowProgram.Kernels[step.Kernel].InputWidths.Length)
@@ -114,12 +123,12 @@ internal static class ResidentWasmChecks
                 !emitter.Buffers.Take(kernel.InputWidths.Length).Select(id => slotNames[id])
                     .SequenceEqual(["registers", "exports", "lowered"]) ||
                 !emitter.Buffers.Skip(kernel.InputWidths.Length).Select(id => slotNames[id])
-                    .SequenceEqual(["modules", "publication"]))
+                    .SequenceEqual(["modules", "encoded"]))
                 throw new Exception("WASM encoding must receive only the verified low module");
         }
         ResidentPipelineChecks.RejectHiddenPlannerInput(program);
         int output = program.Slots.Single(slot => slot.Name == "modules").Id;
-        var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output));
+        var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output) && d.Update == -1);
         int Slot(string name) => program.Slots.Single(slot => slot.Name == name).Id;
         int Producer(int slot) => Array.FindIndex(program.Dispatches, d =>
             d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(slot));

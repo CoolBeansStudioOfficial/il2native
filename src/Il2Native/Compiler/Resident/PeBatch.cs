@@ -66,7 +66,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog, origins, solution, frozen, semanticIds, moduleOrder, jobs;
+    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog, origins, solution, frozen, semanticIds, moduleOrder, jobs, encoded;
     private readonly int assemblyCount;
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
@@ -77,7 +77,7 @@ internal sealed class PeBatch
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
         ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication, live, exports]),
         ..(assemblyCount == 0 ? Array.Empty<RowSlot>() : [catalog]),
-        ..(target is null ? Array.Empty<RowSlot>() : [origins, solution, frozen, semanticIds, jobs]),
+        ..(target is null ? Array.Empty<RowSlot>() : [origins, solution, frozen, semanticIds, jobs, encoded]),
         ..(target is not null && assemblyCount != 0 ? [moduleOrder] : Array.Empty<RowSlot>())];
 
     private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes, int assemblyCount = 0)
@@ -99,7 +99,8 @@ internal sealed class PeBatch
             frozen = new(solution.Id + 1, ResidentFreeze.Width, "frozen");
             semanticIds = new(frozen.Id + 1, ResidentMethodIds.Width(capacity), "semanticIds");
             jobs = new(semanticIds.Id + 1, ResidentJobs.Width, "jobs");
-            if (assemblyCount != 0) moduleOrder = new(jobs.Id + 1,
+            encoded = new(jobs.Id + 1, ResidentWasm.FragmentWords, "encoded");
+            if (assemblyCount != 0) moduleOrder = new(encoded.Id + 1,
                 checked(assemblyCount * ModuleRanks.Width), "moduleOrder");
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
@@ -310,12 +311,14 @@ internal sealed class PeBatch
                 new ResidentSolution.View<T, TOps>(frame.Source(solution), frame.Source(semanticIds)),
                 new ResidentJobs.View<T, TOps>(frame.Read(jobs)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
             frame.EndMap();
-            ResidentWasm.Define(frame.Workspace(modules),
+            WasmLayout layout = new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
+                target.StackBase, target.StackBytes, target.Memory64 == FeaturePolicy.Required,
+                target.BulkMemory == FeaturePolicy.Required, target.Exceptions == FeaturePolicy.Required);
+            ResidentWasm.Encode(frame.Workspace(modules),
                 new LowModule<T, TOps>(frame.Source(registers), new(frame.Source(exports)), frame.Read(Lowered)),
-                new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
-                    target.StackBase, target.StackBytes, target.Memory64 == FeaturePolicy.Required,
-                    target.BulkMemory == FeaturePolicy.Required, target.Exceptions == FeaturePolicy.Required),
-                frame.Write(Publication));
+                layout, frame.Write(encoded));
+            frame.EndMap();
+            ResidentWasm.Link(frame.Update(modules), frame.Read(encoded), layout, frame.Write(Publication));
             frame.EndMap();
         }
         frame.Write(Marks)[0] = frame.Read(target is null ? Closure : Publication)[0];

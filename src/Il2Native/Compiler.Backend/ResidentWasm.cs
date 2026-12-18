@@ -7,15 +7,16 @@ namespace Il2Native.Compiler.Resident;
 // canonical sign extension of i32 values. Main has the public () -> i32 ABI.
 internal static class ResidentWasm
 {
-    internal const uint OutputFull = 17, InvalidRegion = 20;
+    internal const uint OutputFull = 17, InvalidRegion = 20, InvalidFragments = 27;
+    internal const int FragmentWords = 12;
     // The two feature bytes use the same bit assignments. A feature used by
     // emitted code also becomes part of the minimum host contract.
     private const uint Memory64 = 1, BulkMemory = 2, ExceptionHandling = 4;
     [InlineArray(1)]
     internal struct Cursor<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps dst, LowModule<T, TOps> program,
-        WasmLayout target, Span<T> publication) where TOps : IQueueWords<T>
+    internal static void Encode<T, TOps>(TOps dst, LowModule<T, TOps> program,
+        WasmLayout target, Span<T> fragments) where TOps : IQueueWords<T>
     {
         var src = program.Functions;
         var roots = program.Exports;
@@ -47,7 +48,7 @@ internal static class ResidentWasm
         cursor[0] = w.Position;
         dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, managed, ExportSection.Types, target.Wide));
         w.Position = cursor[0];
-        w.End(types);
+        fragments[2] = types; fragments[3] = w.Position;
 
         w.B(2);
         T imports = w.Begin();
@@ -57,7 +58,7 @@ internal static class ResidentWasm
         w.B((target.Wide ? 4u : 0u) | (target.MaximumPages.HasValue ? 1u : 0u));
         WriteLimit(ref w, target.InitialPages);
         if (target.MaximumPages is long max) WriteLimit(ref w, max);
-        w.End(imports);
+        fragments[4] = imports; fragments[5] = w.Position;
 
         w.B(3);
         T functions = w.Begin();
@@ -65,7 +66,7 @@ internal static class ResidentWasm
         cursor[0] = w.Position;
         dst.Fold(total, cursor, new Function<T, TOps>(dst, src, end, helpers, managed, Section.Index));
         w.Position = cursor[0];
-        w.End(functions);
+        fragments[6] = functions; fragments[7] = w.Position;
 
         WasmArrays.Globals(ref w, faults, dst, target);
         w.B(7);
@@ -79,7 +80,7 @@ internal static class ResidentWasm
         cursor[0] = w.Position;
         dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, managed, ExportSection.Names));
         w.Position = cursor[0];
-        w.End(exports);
+        fragments[8] = exports; fragments[9] = w.Position;
 
         w.B(10);
         T code = w.Begin();
@@ -99,7 +100,33 @@ internal static class ResidentWasm
         dst.Fold(managed, cursor, new WasmArrays.Bodies<T, TOps>(dst, target));
         dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, faults, ExportSection.Bodies, target.Wide));
         w.Position = cursor[0];
-        w.End(code);
+        fragments[10] = code; fragments[11] = w.Position;
+        fragments[0] = prior;
+        fragments[1] = w.Position;
+    }
+
+    // Finish the unpublished stream with its checked section relocations.
+    // This pass sees only encoded ranges, the reserved byte storage and the
+    // immutable layout. It cannot inspect or re-run low IR or codegen.
+    internal static void Link<T, TOps>(TOps dst, ReadOnlySpan<T> fragments, WasmLayout target, Span<T> publication)
+        where TOps : IQueueWords<T>
+    {
+        T C(uint n) => dst.Literal(n);
+        T zero = C(0), one = C(1), previous = C(8), valid = one;
+        var w = new WasmWriter<T, TOps>(dst, fragments[1]);
+        for (int i = 2; i < FragmentWords; i += 2)
+        {
+            T mark = fragments[i], end = fragments[i + 1];
+            T ordered = dst.IfLess(previous, mark, one, zero);
+            T complete = dst.IfFits(mark, C(5), one, end, one, zero);
+            valid = dst.And(valid, dst.And(ordered, complete));
+            // Keep every speculative patch inside its own range. The final
+            // publication guard separately prevents publishing overflow.
+            w.PatchLength(mark, end, valid);
+            previous = end;
+        }
+        valid = dst.IfEqual(previous, fragments[1], valid, zero);
+        T prior = fragments[0];
 
         w.B(0);
         T version = w.Begin();
@@ -116,7 +143,8 @@ internal static class ResidentWasm
         w.B(used);
         w.End(version);
         T overflow = dst.IfLess(C(checked((uint)dst.Capacity * 4)), w.Position, C(OutputFull), zero);
-        T status = dst.IfEqual(prior, zero, overflow, prior);
+        T checkedStatus = dst.IfEqual(valid, one, overflow, C(InvalidFragments));
+        T status = dst.IfEqual(prior, zero, checkedStatus, prior);
         publication[0] = status;
         publication[1] = dst.IfEqual(status, zero, w.Position, zero);
     }

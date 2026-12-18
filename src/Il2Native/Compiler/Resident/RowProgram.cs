@@ -1,7 +1,7 @@
 namespace Il2Native.Compiler.Resident;
 
 internal readonly record struct RowSlot(int Id, int Width, string Name);
-internal sealed record RowDispatch(int Kernel, int[] Buffers);
+internal sealed record RowDispatch(int Kernel, int[] Buffers, int Update = -1);
 internal sealed record RowProgram(RowSlot[] Slots, RowShader[] Kernels, RowDispatch[] Dispatches, int Marks);
 
 // A map reads immutable rows and publishes its outputs together. EndMap is a
@@ -10,6 +10,8 @@ internal interface IRowFrame<T, TOps, TSource> where TSource : allows ref struct
 {
     TOps Words { get; }
     TOps Workspace(RowSlot slot);
+    // Consume a published row and update it in place using one read-write binding.
+    TOps Update(RowSlot slot);
     TOps Source(RowSlot slot);
     // Each part reads the parent row and owns a disjoint slice of its output.
     int Iterations(int parts);
@@ -25,6 +27,7 @@ internal readonly ref struct ScalarFrame(uint[][] buffers, int lane, ReadOnlySpa
 {
     public ScalarWords Words => default;
     public ScalarWords Workspace(RowSlot slot) => new(buffers[slot.Id], lane * slot.Width, slot.Width);
+    public ScalarWords Update(RowSlot slot) => Workspace(slot);
     public ScalarWords Source(RowSlot slot) => ScalarWords.Source(buffers[slot.Id], lane * slot.Width, slot.Width);
     public int Iterations(int parts) => parts;
     public Span<uint> WritePart(RowSlot slot, int parts, int iteration, out uint part)
@@ -49,6 +52,7 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
     private readonly List<int> outputs = [];
     private readonly List<string[]> values = [];
     private readonly HashSet<int> available = [];
+    private int update = -1;
     public WgslWords Words { get; private set; } = new();
     public WgslWords Image => Words;
 
@@ -61,6 +65,15 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
         values.Add([]);
         Words.Reserve(slot.Width);
         return Words;
+    }
+
+    public WgslWords Update(RowSlot slot)
+    {
+        if (!available.Contains(slot.Id) || update >= 0)
+            throw new InvalidOperationException("In-place update needs a single published input");
+        var workspace = Workspace(slot);
+        update = slot.Id;
+        return workspace;
     }
 
     public WgslWords Source(RowSlot slot)
@@ -122,10 +135,11 @@ internal sealed class WgslFrame(RowSlot[] slots) : IRowFrame<string, WgslWords, 
             kernel = kernels.Count;
             kernels.Add(shader);
         }
-        dispatches.Add(new(kernel, [..inputs, ..outputs]));
+        dispatches.Add(new(kernel, [..inputs, ..outputs], update));
         available.UnionWith(outputs);
         inputs.Clear();
         outputs.Clear();
+        update = -1;
         values.Clear();
         Words = new();
     }

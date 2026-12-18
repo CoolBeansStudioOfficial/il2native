@@ -33,7 +33,8 @@ internal static class ResidentPipelineChecks
             "graph,frozen,live,semanticIds -> solution",
             "exports,graph,frozen,solution -> jobs",
             "graph,frozen,live,solution,semanticIds,jobs -> registers,lowered",
-            "registers,exports,lowered -> modules,publication",
+            "registers,exports,lowered -> modules,encoded",
+            "encoded+update:modules -> modules,publication",
             "publication -> marks"
         ];
         var expected = front.Concat(tail).ToArray();
@@ -48,8 +49,11 @@ internal static class ResidentPipelineChecks
             var outputs = dispatch.Buffers.Skip(kernel.InputWidths.Length).ToArray();
             if (inputs.Any(id => !seen.Contains(id)) || outputs.Any(inputs.Contains))
                 throw new InvalidOperationException($"Resident pass {i} reads an unpublished or aliased row");
+            if (dispatch.Update != -1 && (!seen.Contains(dispatch.Update) || outputs.FirstOrDefault(-1) != dispatch.Update))
+                throw new InvalidOperationException($"Resident pass {i} updates an unpublished row");
+            var update = dispatch.Update == -1 ? "" : "+update:" + program.Slots[dispatch.Update].Name;
             var actual = (kernel.UsesArena ? "input+" : "") +
-                string.Join(',', inputs.Select(id => program.Slots[id].Name)) + " -> " +
+                string.Join(',', inputs.Select(id => program.Slots[id].Name)) + update + " -> " +
                 string.Join(',', outputs.Select(id => program.Slots[id].Name));
             if (actual != expected[i])
                 throw new InvalidOperationException($"Resident pass {i}: expected {expected[i]}; found {actual}");

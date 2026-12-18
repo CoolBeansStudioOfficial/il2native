@@ -61,6 +61,7 @@ internal static class ResidentDiagnostics
             [ResidentFreeze.InvalidDirectory] = Error("ILN1024", "The scanned method directory failed Program freeze verification."),
             [ResidentFreeze.DuplicateIdentity] = Error("ILN1025", "Two reached methods have the same canonical identity."),
             [ResidentJobs.Unrooted] = Error("ILN1026", "A planned job has no verified demand from a root."),
+            [ResidentWasm.InvalidFragments] = Error("ILN1027", "The encoded WASM section ranges do not form a linkable module."),
             [uint.MaxValue] = Error("ILN1099", "The resident compiler could not validate its entry closure.")
         };
 
