@@ -4,11 +4,21 @@ namespace Il2Native.Compiler.Resident;
 public sealed record ResidentDiagnostic(string Id, string Severity, string Message)
 {
     public ResidentDiagnosticOrigin? Origin { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ResidentDependencyMiss? DependencyMiss { get; init; }
 }
 
 /// <summary>A method definition in the input assembly array (root at index zero).</summary>
 public sealed record ResidentDiagnosticOrigin(uint AssemblyIndex, uint MethodToken,
     string? AssemblyName = null, string? MethodName = null);
+
+/// <summary>The exact direct-call declaration requested by a failed Program freeze.</summary>
+public sealed record ResidentDependencyMiss(uint IlOffset, uint AssemblyIndex, uint MethodToken,
+    uint BoundShape, uint SelectedOrdinalPlusOne)
+{
+    public string Rule => "DirectCallDeclaration";
+}
 
 /// <summary>The resident compiler rejected a compilation without publishing an artifact.</summary>
 public sealed class ResidentCompilationException : NotSupportedException
@@ -24,7 +34,10 @@ public sealed class ResidentCompilationException : NotSupportedException
         if (diagnostic.Origin is not { } origin) return message;
         string assembly = origin.AssemblyName ?? $"assembly[{origin.AssemblyIndex}]";
         string method = origin.MethodName is { } name ? $"{name} (0x{origin.MethodToken:X8})" : $"method 0x{origin.MethodToken:X8}";
-        return $"{assembly}!{method}: {message}";
+        string location = $"{assembly}!{method}";
+        if (diagnostic.DependencyMiss is { } miss)
+            return $"{location} IL_{miss.IlOffset:X4}: {message} Rule {miss.Rule}; expected assembly[{miss.AssemblyIndex}] method 0x{miss.MethodToken:X8} (shape 0x{miss.BoundShape:X8}, selected one-based ordinal {miss.SelectedOrdinalPlusOne}).";
+        return $"{location}: {message}";
     }
 }
 

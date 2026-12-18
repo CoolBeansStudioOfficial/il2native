@@ -19,7 +19,9 @@ internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodi
         return diagnostic with
         {
             Origin = new(Origins[at], token, Name(image, Origins[at + 2], Origins[at + 3]),
-                Name(image, Origins[at + 4], Origins[at + 5]))
+                Name(image, Origins[at + 4], Origins[at + 5])),
+            DependencyMiss = status == ResidentFreeze.UndeclaredCall ? new(
+                Origins[at + 6], Origins[at + 7], Origins[at + 8], Origins[at + 9], Origins[at + 10]) : null
         };
     }
 
@@ -280,24 +282,30 @@ internal sealed class PeBatch
             T zero = words.Literal(0), token = source.Load(words.Literal((uint)MethodDirectory.DiagnosticMethodIndex(graphCapacity)));
             var freeze = frame.Read(frozen);
             token = words.IfEqual(freeze[4], zero, token, freeze[4]);
-            var (part, local) = linked ? ImageCatalog.Origin(frame.Source(catalog), token) : (zero, token);
+            var identities = linked ? frame.Source(catalog) : default!;
+            var (part, local) = linked ? ImageCatalog.Origin(identities, token) : (zero, token);
             var origin = frame.Write(origins);
             origin[0] = words.IfEqual(token, zero, zero, part);
             origin[1] = words.IfEqual(token, zero, zero, local);
             if (linked)
             {
-                var identities = frame.Source(catalog);
                 ImageCatalog.Record<T> image = default;
                 ImageCatalog.Read(identities, words.Multiply(part, words.Literal(ImageCatalog.Width)), image);
                 var view = new ImageWindow<T, TOps, TSource>(words, frame.Image, image[0], image[1]);
                 DiagnosticNames.Define(words, view, image[0], origin[1],
-                    image[ImageCatalog.Methods..ImageCatalog.Info], image[ImageCatalog.Info..ImageCatalog.Nesting], origin[2..]);
+                    image[ImageCatalog.Methods..ImageCatalog.Info], image[ImageCatalog.Info..ImageCatalog.Nesting], origin[2..DiagnosticNames.NameWidth]);
             }
             else
             {
                 DiagnosticNames.Define(words, frame.Image, zero, origin[1],
-                    frame.Read(Methods), frame.Read(Signatures)[..30], origin[2..]);
+                    frame.Read(Methods), frame.Read(Signatures)[..30], origin[2..DiagnosticNames.NameWidth]);
             }
+            var (requestedAssembly, requested) = linked ? ImageCatalog.Origin(identities, freeze[6]) : (zero, freeze[6]);
+            origin[6] = freeze[5];
+            origin[7] = requestedAssembly;
+            origin[8] = requested;
+            origin[9] = freeze[7];
+            origin[10] = freeze[8];
             frame.EndMap();
             ReferenceLiveness.Define(frame.Workspace(live),
                 new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)));

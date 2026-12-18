@@ -109,6 +109,11 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
             const origin = methodToken ? {assemblyIndex:info.getUint32(row, true), methodToken,
                 assemblyName:name(8), methodName:name(16)} : null;
             const diagnostic = code && {...code, origin};
+            if (diagnostic?.id === 'ILN1016' && originStride >= 44) {
+                const read = offset => info.getUint32(row + offset, true);
+                diagnostic.dependencyMiss = {ilOffset:read(24), assemblyIndex:read(28), methodToken:read(32),
+                    boundShape:read(36), selectedOrdinalPlusOne:read(40), rule:'DirectCallDeclaration'};
+            }
             return {status, bytes:bytes.slice(start, start + length), diagnostic};
         });
     } catch (error) {

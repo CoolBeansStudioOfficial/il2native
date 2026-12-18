@@ -28,7 +28,7 @@ internal static class ResidentPipelineChecks
         string[] tail = [
             "signatures,bodies,ssa,dependencies,moduleBodies,ownerBodies -> closure",
             linked ? "graph,moduleOrder,closure -> semanticIds,frozen" : "graph,closure -> semanticIds,frozen",
-            linked ? "input+graph,frozen,catalog,catalog -> diagnosticOrigins" :
+            linked ? "input+graph,frozen,catalog -> diagnosticOrigins" :
                 "input+graph,frozen,methods,signatures -> diagnosticOrigins",
             "graph,frozen -> live",
             "graph,frozen,live,semanticIds -> solution",

@@ -352,6 +352,32 @@ try {
             throw Error('Failed attempt returned an artifact: ' + expected);
         }
         const fresh = await compileResident(device, stable.upload);
+        // One test-only dispatch corrupts lane zero after discovery. The actual
+        // freeze, diagnostics, planner, and final publisher are left untouched.
+        const broken = structuredClone(stable.upload);
+        const program = broken.plan.program;
+        const freezeSlot = program.slots.find(slot => slot.name === 'frozen');
+        const freezeAt = program.dispatches.findIndex(step => {
+            const kernel = program.kernels[step.kernel];
+            return step.buffers.slice(kernel.inputWidths.length).includes(freezeSlot.id);
+        });
+        if (freezeAt < 0) throw Error('Missing actual freeze dispatch');
+        const {cell, caller, witness} = stable.miss;
+        const edit = program.kernels.length;
+        program.kernels.push({inputWidths:[], outputWidths:[graphAudit.width], usesArena:false,
+            code:'@group(0) @binding(0) var<storage, read_write> g: array<u32>;' +
+                'fn apply_row(row: u32) { if (row == 0u) { g[' + cell + 'u] = 3u; } }'});
+        program.dispatches.splice(freezeAt, 0, {kernel:edit, buffers:[graphAudit.id], update:graphAudit.id});
+        const checked = await compileResident(device, broken);
+        const rejected = checked[0];
+        if (rejected.status !== 16 || rejected.bytes.length || rejected.diagnostic?.id !== 'ILN1016' ||
+            rejected.diagnostic?.origin?.methodToken !== caller ||
+            Object.entries(witness).some(([key, value]) => rejected.diagnostic.dependencyMiss?.[key] !== value))
+            throw Error('WebGPU freeze did not publish the exact missing-declaration witness');
+        for (const [index, lane] of checked.entries())
+            if (index && (lane.status || lane.bytes.length !== fresh[index].bytes.length ||
+                lane.bytes.some((v, i) => v !== fresh[index].bytes[i])))
+                throw Error('One rejected declaration changed another lane');
         const lostAdapter = await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
         if (!lostAdapter || lostAdapter.info.isFallbackAdapter) throw Error('No second hardware adapter handle');
         const doomed = await lostAdapter.requestDevice();

@@ -1234,9 +1234,19 @@ internal static class ResidentWasmChecks
                 if (ResidentMethodIds.Stable(ids, (uint)physical) != expected[lane][physical])
                     throw new Exception("The actual pipeline must assign canonical ids when calls arrive in reverse order");
         }
+        int entry = tested.GraphWidth - 1 - MethodDirectory.Fields;
+        int start = (int)tested.Graph[entry + 2];
+        int pc = Enumerable.Range(0, (int)tested.Graph[entry + 3]).First(i =>
+            tested.Graph[(start + i) * SsaRows.Stride] == ResidentOps.Call);
+        int call = (start + pc) * SsaRows.Stride;
+        uint target = tested.Graph[call + SsaRows.Literal];
+        uint shape = tested.Graph[call + SsaRows.Arity] & SsaRows.CallShapeMask;
+        if (target != 0x06000002u || tested.Graph[call + SsaRows.High] != 2)
+            throw new Exception("Missing chosen callee for the negative freeze fixture");
         return new { upload = ResidentCompiler.Upload(fixture), expected, stride = tested.MethodIdWidth,
             ordinalStride = ResidentMethodIds.OrdinalStride, inverse = ResidentMethodIds.InverseField,
-            decoded, templateIndex };
+            decoded, templateIndex, miss = new { cell = call + SsaRows.High, caller = tested.Graph[entry],
+                witness = new ResidentDependencyMiss((uint)pc, 0, target, shape, 3) } };
     }
 
     private static (ResidentFreeze.View<uint, ScalarWords> Program, ScalarWords Ids) Freeze(ScalarWords graph,
@@ -1365,6 +1375,26 @@ internal static class ResidentWasmChecks
             if (program.Prior != expected || program.Count != (expected == 0 ? imported.Graph[end] : 0) ||
                 header[4] != origin || header[5] != offset)
                 throw new Exception("Freeze did not publish the checked directory or the first failed declaration");
+            if (expected == ResidentFreeze.UndeclaredCall)
+            {
+                uint target = imported.Graph[call - SsaRows.High + SsaRows.Literal];
+                uint shape = imported.Graph[call - SsaRows.High + SsaRows.Arity] & SsaRows.CallShapeMask;
+                if (header[6] != target || header[7] != shape || header[8] != replacement)
+                    throw new Exception("Freeze lost the requested declaration or failed selection");
+                var originRow = new uint[DiagnosticNames.Width];
+                originRow[1] = origin;
+                originRow[6] = offset;
+                originRow[8] = target;
+                originRow[9] = shape;
+                originRow[10] = replacement;
+                var failure = imported with { Publication = [expected, 0], Origins = originRow };
+                var diagnostic = failure.Diagnostic(0);
+                var report = new ResidentCompilationException(diagnostic!).Message;
+                if (diagnostic?.DependencyMiss != new ResidentDependencyMiss(offset, 0, target, shape, replacement) ||
+                    !report.Contains($"IL_{offset:X4}", StringComparison.Ordinal) ||
+                    !report.Contains("DirectCallDeclaration", StringComparison.Ordinal))
+                    throw new Exception("Publication lost the dependency miss witness");
+            }
 
             var masks = new uint[capacity];
             Array.Fill(masks, 42u);

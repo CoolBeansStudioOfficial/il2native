@@ -9,9 +9,10 @@ namespace Il2Native.Compiler.Resident;
 internal static class ResidentFreeze
 {
     internal const uint NoEntry = 15, UndeclaredCall = 16, InvalidDirectory = 24, DuplicateIdentity = 25;
-    internal const int Width = 6; // status, method count, directory end, effects flag, caller token, IL offset
-
-    [InlineArray(4)]
+    internal const int Width = 9;
+    // Status, published count, directory end, effects flag, caller token,
+    // IL offset, requested definition, bound call shape, selected ordinal + 1.
+    [InlineArray(7)]
     private struct CheckState<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps words, TOps graph, TOps modules, int moduleCount, int capacity,
@@ -25,7 +26,7 @@ internal static class ResidentFreeze
         T invalid = words.Literal(InvalidDirectory);
         CheckState<T> state = default;
         state[0] = words.IfEqual(prior, zero, words.IfEqual(countOk, one, zero, invalid), prior);
-        state[1] = state[2] = state[3] = zero;
+        for (int i = 1; i < 7; i++) state[i] = zero;
         T active = words.IfEqual(state[0], zero, count, zero);
         words.Fold(active, state, new CheckMethod<T, TOps>(words, graph, end, count, limit));
         T reached = words.IfEqual(state[0], zero, count, zero);
@@ -35,8 +36,7 @@ internal static class ResidentFreeze
         output[1] = words.IfEqual(status, zero, count, zero);
         output[2] = end;
         output[3] = words.IfEqual(status, zero, graph.Load(words.Literal((uint)MethodDirectory.EffectFlagIndex(capacity))), zero);
-        output[4] = state[2];
-        output[5] = state[3];
+        for (int i = 4; i < Width; i++) output[i] = state[i - 2];
     }
 
     private static T Entry<T, TOps>(TOps words, T end, T ordinal) where TOps : IWordOps<T> =>
@@ -96,7 +96,8 @@ internal static class ResidentFreeze
         {
             T zero = C(0), one = C(1);
             T live = graph.Load(words.Add(row, C(SsaRows.In)));
-            T target = words.Subtract(graph.Load(words.Add(row, C(SsaRows.High))), one);
+            T selected = graph.Load(words.Add(row, C(SsaRows.High)));
+            T target = words.Subtract(selected, one);
             T inRange = words.IfLess(target, count, one, zero);
             T entry = Entry(words, end, words.IfEqual(inRange, one, target, zero));
             var (shape, substitution, forwarded) = SsaRows.BindCallShape(words,
@@ -104,12 +105,24 @@ internal static class ResidentFreeze
             T legal = words.IfEqual(substitution, zero, words.IfEqual(forwarded, one, zero, inRange), inRange);
             T calleeShape = words.And(graph.Load(words.Add(entry, one)), C(SsaRows.CallShapeMask));
             T matches = words.IfEqual(shape, calleeShape, legal, zero);
-            T declared = words.IfEqual(graph.Load(words.Add(row, C(SsaRows.Literal))), graph.Load(entry), matches, zero);
+            T requested = graph.Load(words.Add(row, C(SsaRows.Literal)));
+            T declared = words.IfEqual(requested, graph.Load(entry), matches, zero);
             T missing = words.IfEqual(declared, one, zero, words.IfEqual(live, zero, zero, one));
             T first = words.IfEqual(state[0], zero, missing, zero);
             state[0] = words.IfEqual(first, one, C(UndeclaredCall), state[0]);
-            state[2] = words.IfEqual(first, one, caller, state[2]);
-            state[3] = words.IfEqual(first, one, pc, state[3]);
+            words.Fold(first, state, new Miss<T>(caller, pc, requested, shape, selected));
+        }
+    }
+
+    private readonly struct Miss<T>(T caller, T pc, T requested, T shape, T selected) : IRowStep<T>
+    {
+        public void Apply(T unused, scoped Span<T> state)
+        {
+            state[2] = caller;
+            state[3] = pc;
+            state[4] = requested;
+            state[5] = shape;
+            state[6] = selected;
         }
     }
 }
