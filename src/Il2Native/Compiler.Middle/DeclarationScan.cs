@@ -152,4 +152,81 @@ internal static class DeclarationScan
             state[Error] = op.IfEqual(active, one, op.IfEqual(append, fresh, state[Error], op.Literal(SsaRows.CapacityExceeded)), state[Error]);
         }
     }
+
+    private readonly struct Seed<T, TOps>(TOps op, TOps exports, T first, T jobs) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T one = op.Literal(1), id = op.Add(index, exports.Load(op.Literal(2)));
+            T row = op.Add(op.Literal(ExportDirectory<T, TOps>.Header), op.Multiply(index, op.Literal(ExportDirectory<T, TOps>.Stride)));
+            T slot = op.Subtract(first, op.Multiply(id, op.Literal(Fields)));
+            T token = exports.Load(row);
+            op.Store(slot, token, one);
+            op.Store(op.Add(slot, one), exports.Load(op.Add(row, one)), one);
+            op.Store(Key(op, jobs, token), id, one);
+        }
+    }
+
+    internal readonly ref struct Reserve<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> rootBody,
+        T root, T capacity, T first, T jobs, bool includeExports, TOps exports, T extra)
+        : IRowStep<T> where TOps : IIndexedWords<T> where TSource : ITemplateBodySource<T>, allows ref struct
+    {
+        private readonly TSource imports = source;
+        private readonly ReadOnlySpan<T> entry = rootBody;
+        private T C(uint n) => op.Literal(n);
+
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = C(0), one = C(1), head = op.Add(state[Head], index);
+            // Seed the entire prefix before any worker may discover calls,
+            // including roots beyond the first cooperative workgroup.
+            if (includeExports)
+                op.Fold(op.IfEqual(head, zero, extra, zero), state, new Seed<T, TOps>(op, exports, first, jobs));
+            T slot = op.Subtract(first, op.Multiply(head, C(Fields)));
+            T main = op.IfEqual(root, zero, zero, op.IfEqual(head, zero, one, zero));
+            T token = op.IfEqual(main, one, root, op.Load(slot));
+            T args = op.IfEqual(main, one, zero, op.Load(op.Add(slot, one)));
+            op.Store(slot, token, one);
+            T ordinary = op.IfEqual(op.And(args, C(CallSubstitutionMask)), zero, one, zero);
+            T typed = op.IfEqual(op.And(args, C(CallArityMask)), one,
+                op.IfEqual(ordinary, one, zero, one), zero);
+            state[SymbolicInstances] = op.Or(state[SymbolicInstances], typed);
+            // Reserve runs in queue order, so a duplicate can see the
+            // canonical definition even within the same worker wave.
+            T key = Key(op, jobs, token), hint = op.Load(key);
+            T earlier = op.IfLess(hint, head, one, zero);
+            T known = op.Subtract(first, op.Multiply(op.IfEqual(earlier, one, hint, zero), C(Fields)));
+            T knownArgs = op.And(op.Load(op.Add(known, one)), C(CallSubstitutionMask));
+            T exact = op.IfEqual(op.Load(known), token,
+                op.IfEqual(knownArgs, zero, zero, earlier), zero);
+            T template = op.And(exact, op.IfEqual(ordinary, one, zero, one));
+            op.Store(key, head, op.IfEqual(template, one, zero, one));
+            T packed = op.IfEqual(template, one, op.Or(args, C(ReusedTemplate)), args);
+            op.Store(op.Add(slot, one), packed, one);
+            TemplateBody<T> body = default;
+            imports.Describe(token, op.Or(main, template), body);
+            T job = op.Add(jobs, op.Multiply(index, C(Job)));
+            T entrySize = op.IfEqual(main, one, entry[3], body[3]);
+            T length = op.IfEqual(template, one, op.Load(op.Add(known, C(3))), entrySize);
+            T start = state[Used], remaining = op.Subtract(capacity, start);
+            T size = op.IfLess(remaining, length, zero, length);
+            T copyStatus = op.IfEqual(size, length, zero, C(SsaRows.CapacityExceeded));
+            for (int i = 0; i < 8; i++)
+            {
+                T import = op.IfEqual(main, one, entry[i], body[i]);
+                T copy = i == 0 ? copyStatus : zero;
+                op.Store(op.Add(job, C((uint)i)), op.IfEqual(template, one, copy, import), one);
+            }
+            op.Store(op.Add(slot, C(2)), start, one);
+            op.Store(op.Add(slot, C(3)), length, one);
+            op.Store(op.Add(job, C(8)), token, one);
+            op.Store(op.Add(job, C(9)), start, one);
+            op.Store(op.Add(job, C(10)), size, one);
+            op.Store(op.Add(job, C(11)), args, one);
+            T source = op.Add(op.Load(op.Add(known, C(2))), one);
+            op.Store(op.Add(job, C(12)), op.IfEqual(template, one, source, zero), one);
+            state[Used] = op.Add(start, size);
+        }
+    }
 }

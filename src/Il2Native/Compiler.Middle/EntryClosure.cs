@@ -5,10 +5,6 @@ internal static class EntryClosure
 {
     internal const uint Library = 4;
 
-    internal static void Verify(ReadOnlySpan<uint> signature, ReadOnlySpan<uint> body,
-        ReadOnlySpan<uint> ssa, ReadOnlySpan<uint> dependencies,
-        ReadOnlySpan<uint> moduleBody, ReadOnlySpan<uint> ownerBody, Span<uint> output) =>
-        Define<uint, ScalarWords>(default, signature, body, ssa, dependencies, moduleBody, ownerBody, output);
 
     internal static void Define<T, TOps>(TOps op, ReadOnlySpan<T> signature, ReadOnlySpan<T> body,
         ReadOnlySpan<T> ssa, ReadOnlySpan<T> dependencies, ReadOnlySpan<T> moduleBody,

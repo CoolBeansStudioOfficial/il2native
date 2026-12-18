@@ -25,16 +25,24 @@ internal static class ResidentWasmChecks
             !metadata.TypeDefinitions.Any(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "ResidentWasm"))
             throw new Exception("Resident back end must compile independently against only shared compiler contracts");
         if (typeof(PeBatch).Assembly.GetReferencedAssemblies().Any(name =>
-            name.Name is contract or "Il2Native.Compiler.Wasm" or "Il2Native.Compiler.Middle"))
+            name.Name is contract or "Il2Native.Compiler.Wasm" or "Il2Native.Compiler.Middle" or "Il2Native.Compiler.Front"))
             throw new Exception("The compiler API must not load either build-time boundary project");
         using var middle = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
             "architecture", "Il2Native.Compiler.Middle.dll")));
         var semantic = middle.GetMetadataReader();
         if (semantic.AssemblyReferences.Select(h => semantic.GetString(semantic.GetAssemblyReference(h).Name))
                 .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
-            !new[] { "DeclarationScan", "ResidentFreeze", "ResidentSolution", "RegisterPlan" }.All(type =>
+            !new[] { "EntryClosure", "DeclarationScan", "ResidentFreeze", "ResidentSolution", "RegisterPlan" }.All(type =>
                 semantic.TypeDefinitions.Any(h => semantic.GetString(semantic.GetTypeDefinition(h).Name) == type)))
             throw new Exception("Freeze, solution and lowering must compile against shared contracts alone");
+        using var front = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
+            "architecture", "Il2Native.Compiler.Front.dll")));
+        var importer = front.GetMetadataReader();
+        if (importer.AssemblyReferences.Select(h => importer.GetString(importer.GetAssemblyReference(h).Name))
+                .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
+            !new[] { "MetadataRows", "IntegerGraph", "MemberBinding", "TemplateImporter", "IByteSlice" + "`1" }.All(type =>
+                importer.TypeDefinitions.Any(h => importer.GetString(importer.GetTypeDefinition(h).Name) == type)))
+            throw new Exception("IL import must compile without the middle or back end");
         foreach (var module in new[] { metadata, semantic })
             if (module.TypeReferences.Any(h => module.GetString(module.GetTypeReference(h).Namespace)
                 .StartsWith("System.Reflection.Metadata", StringComparison.Ordinal)))
@@ -407,7 +415,7 @@ internal static class ResidentWasmChecks
         int end = result.Graph.Length - 1;
         int i4 = end - MethodDirectory.Fields * 2, i8 = end - MethodDirectory.Fields * 3;
         if (result.Graph[i4] != result.Graph[i8] ||
-            result.Graph[i4 + 1] != 8u << 16 || result.Graph[i8 + 1] != (10u << 16 | MethodQueue.ReusedTemplate))
+            result.Graph[i4 + 1] != 8u << 16 || result.Graph[i8 + 1] != (10u << 16 | TemplateQueueLayout.ReusedTemplate))
             throw new Exception("The closed directory conflated a definition with its substitutions or imported the template twice");
         foreach (int instance in new[] { i4, i8 })
         {

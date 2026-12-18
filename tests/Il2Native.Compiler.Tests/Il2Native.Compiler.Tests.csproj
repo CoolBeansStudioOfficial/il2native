@@ -12,6 +12,8 @@
     <ProjectReference Include="../../src/Il2Native/Compiler/Il2Native.Compiler.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Il2Native/Compiler.Front/Il2Native.Compiler.Front.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
     <ProjectReference Include="../../src/Il2Native/Compiler.Middle/Il2Native.Compiler.Middle.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
     <ProjectReference Include="../../src/Il2Native/Compiler.Backend/Il2Native.Compiler.Wasm.csproj"

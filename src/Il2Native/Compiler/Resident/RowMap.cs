@@ -59,16 +59,6 @@ internal readonly struct ScalarWords(uint[] storage, int start, int capacity) : 
     public uint IfLess(uint a, uint b, uint yes, uint no) => a < b ? yes : no;
 }
 
-// A gather is confined to the current lane's byte slice. An absent or truncated
-// word yields zero. Consumers that admit zero as data must check bounds separately.
-internal interface IByteSlice<T>
-{
-    T Length { get; }
-    T Read8(T offset);
-    T IndexOfZero(T start, T length);
-    T Gather32(T start, T index, T stride);
-}
-
 internal readonly ref struct ScalarSlice(ReadOnlySpan<byte> source) : IByteSlice<uint>
 {
     private readonly ReadOnlySpan<byte> bytes = source;

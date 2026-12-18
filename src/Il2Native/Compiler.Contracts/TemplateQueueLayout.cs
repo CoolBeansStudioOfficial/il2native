@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Il2Native.Compiler.Resident;
 
 // Queue and cooperative worker handoff layout. Import workers publish their
@@ -5,5 +7,14 @@ namespace Il2Native.Compiler.Resident;
 internal static class TemplateQueueLayout
 {
     internal const int Workers = 8, Job = 13, Scratch = Workers * Job;
+    internal const uint ReusedTemplate = 0x40000000;
     internal const int Tail = 0, Used = 1, Error = 2, ProtectedCalls = 3, Head = 10, SymbolicInstances = 11, DiagnosticMethod = 12;
+}
+
+[InlineArray(8)]
+internal struct TemplateBody<T> { private T first; }
+
+internal interface ITemplateBodySource<T>
+{
+    void Describe(T definition, T suppressed, scoped Span<T> body);
 }
