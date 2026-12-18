@@ -3,12 +3,12 @@ using static Il2Native.Compiler.Resident.IntegerGraph;
 
 namespace Il2Native.Compiler.Resident;
 
-// Normal-unwind subset: one finally and one continuation, with no operation
+// Normal-unwind subset: one finally, with no operation
 // in the method that can throw in the supported integer model. Keep the IL
 // transfer kinds; prove and install their explicit edges before SSA traversal.
 internal static class FinallyEdges
 {
-    [InlineArray(3)]
+    [InlineArray(5)]
     private struct Plan<T> { private T first; }
 
     internal readonly ref struct Prepare<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> body)
@@ -43,12 +43,14 @@ internal static class FinallyEdges
 
             Plan<T> plan = default;
             plan[0] = shape;
-            plan[1] = plan[2] = zero;
+            plan[1] = plan[2] = plan[3] = plan[4] = zero;
             var region = new Region<T>(first, count, handler, handlerSize);
             op.Fold(op.IfEqual(shape, one, size, zero), plan, new Check<T, TOps>(op, region));
             T valid = op.And(plan[0], op.And(Eq(Eq(plan[1], 0), 0), plan[2]));
             // Commit the edges only after validation of the entire method.
-            op.Fold(op.IfEqual(valid, one, size, zero), plan, new Install<T, TOps>(op, region, plan[1]));
+            T publish = op.IfEqual(valid, one, size, zero);
+            op.Fold(publish, plan, new InstallLeaves<T, TOps>(op, region));
+            op.Fold(publish, plan, new InstallEnds<T, TOps>(op));
             state[1] = op.IfEqual(valid, one, state[1], C(IntegerSignatures.Unsupported));
         }
     }
@@ -94,27 +96,46 @@ internal static class FinallyEdges
             T flow = op.IfEqual(leave, one, allowedLeave, ordinary);
             flow = op.IfEqual(end, one, Eq(source, 2), flow);
             flow = op.IfEqual(kind, C(Return), Eq(source, 0), flow);
-            T compatible = op.IfEqual(state[1], zero, one, op.IfEqual(state[1], a, one, zero));
-            flow = op.IfEqual(exit, one, op.And(flow, compatible), flow);
+            T first = Eq(state[1], 0);
+            T different = op.IfEqual(state[1], a, zero, Eq(first, 0));
             T valid = op.And(safeOp, flow);
             state[0] = op.IfEqual(kind, zero, state[0], op.And(state[0], valid));
-            state[1] = op.IfEqual(exit, one, a, state[1]);
+            state[3] = op.Or(state[3], op.And(exit, different));
+            state[1] = op.IfEqual(op.And(exit, first), one, a, state[1]);
             state[2] = op.Or(state[2], end);
         }
     }
 
-    private readonly struct Install<T, TOps>(TOps op, Region<T> region, T continuation) : IRowStep<T>
+    private readonly struct InstallLeaves<T, TOps>(TOps op, Region<T> region) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T zero = op.Literal(0), one = op.Literal(1), row = op.Multiply(pc, op.Literal(Stride));
-            T field = op.Add(row, op.Literal(First)), kind = op.Load(row);
-            T source = region.Classify(op, pc), dest = region.Classify(op, op.Subtract(op.Load(field), one));
+            T field = op.Add(row, op.Literal(First)), kind = op.Load(row), target = op.Load(field);
+            T source = region.Classify(op, pc), dest = region.Classify(op, op.Subtract(target, one));
             T exit = op.IfEqual(kind, op.Literal(Leave),
                 op.IfEqual(source, one, op.IfEqual(dest, zero, one, zero), zero), zero);
-            T last = op.IfEqual(kind, op.Literal(EndFinally), one, zero);
-            op.Store(field, op.IfEqual(exit, one, op.Add(region.Handler, one), continuation), op.Or(exit, last));
+            T dynamic = op.And(exit, state[3]);
+            // Leave rows themselves carry the continuation list. First goes to
+            // the handler, Literal is the original target, High links an
+            // earlier leave. The first target is also a direct EndFinally edge.
+            T link = op.IfEqual(target, state[1], zero, dynamic);
+            op.Store(op.Add(row, op.Literal(Literal)), target, dynamic);
+            op.Store(op.Add(row, op.Literal(High)), state[4], link);
+            state[4] = op.IfEqual(link, one, op.Add(pc, one), state[4]);
+            op.Store(field, op.Add(region.Handler, one), exit);
+        }
+    }
+
+    private readonly struct InstallEnds<T, TOps>(TOps op) : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        public void Apply(T pc, scoped Span<T> state)
+        {
+            T zero = op.Literal(0), one = op.Literal(1), row = op.Multiply(pc, op.Literal(Stride));
+            T end = op.IfEqual(op.Load(row), op.Literal(EndFinally), one, zero);
+            op.Store(op.Add(row, op.Literal(First)), state[1], end);
+            op.Store(op.Add(row, op.Literal(Literal)), state[4], end);
         }
     }
 }

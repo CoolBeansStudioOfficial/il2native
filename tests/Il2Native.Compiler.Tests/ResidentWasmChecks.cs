@@ -180,6 +180,26 @@ internal static class ResidentWasmChecks
         return image;
     }
 
+    private static IEnumerable<(byte[] Image, int Expected)> FinallyDestinations()
+    {
+        foreach (int destinations in new[] { 1, 2, 3 })
+        foreach (int choice in Enumerable.Range(0, Math.Max(destinations, 2)))
+        {
+            var image = EntryImages.Build(0, false, maxStack: 2, locals: 1, exceptionPadding: 0,
+                finallyChoice: choice, splitFinallyContinuation: destinations >= 2, thirdFinallyContinuation: destinations == 3);
+            int expected = choice == 0 ? 25 : choice == 2 ? 245 : destinations >= 2 ? 135 : 35;
+            var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+            try
+            {
+                using var bytes = new MemoryStream(image, writable: false);
+                if (context.LoadFromStream(bytes).EntryPoint?.Invoke(null, null) is not int value || value != expected)
+                    throw new Exception("Incorrect .NET multi-leave fixture");
+            }
+            finally { context.Unload(); }
+            yield return (image, expected);
+        }
+    }
+
     private static (PeBatch Batch, Case[] Cases) Compile()
     {
         var images = new List<byte[]> { File.ReadAllBytes(typeof(Fixture).Assembly.Location) };
@@ -256,22 +276,10 @@ internal static class ResidentWasmChecks
         results.Add((25, 0));
         images.Add(Entry(ExceptionPrograms.FinallyViaCall));
         results.Add((ExceptionPrograms.FinallyViaCall(), 0));
-        foreach (bool split in new[] { false, true })
-        foreach (int choice in new[] { 0, 1 })
+        foreach (var (image, expected) in FinallyDestinations())
         {
-            var image = EntryImages.Build(0, false, maxStack: 2, locals: 1, exceptionPadding: 0,
-                finallyChoice: choice, splitFinallyContinuation: split);
-            int expected = choice == 0 ? 25 : split ? 135 : 35;
-            var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
-            try
-            {
-                using var bytes = new MemoryStream(image, writable: false);
-                if (context.LoadFromStream(bytes).EntryPoint?.Invoke(null, null) is not int value || value != expected)
-                    throw new Exception("Incorrect .NET multi-leave fixture");
-            }
-            finally { context.Unload(); }
             images.Add(image);
-            results.Add((expected, split ? IntegerSignatures.Unsupported : 0));
+            results.Add((expected, 0));
         }
 
         // First exercise the same fixtures under the CLR. The resident subset
@@ -373,7 +381,9 @@ internal static class ResidentWasmChecks
         var (batch, cases) = Compile();
         var linked = Link();
         var native = NativeCases().ToArray();
-        var wideInputs = native.Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image)).Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
+        var wideInputs = native.Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
+            .Concat(FinallyDestinations().Select(v => v.Image))
+            .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64));
         var wideOutput = wideNative.ExecuteScalar();
@@ -410,9 +420,39 @@ internal static class ResidentWasmChecks
         Check(FrameOwnership.InvalidPlan);
     }
 
+    private static void VerifyOperationGate()
+    {
+        const int capacity = PeHeaderChecks.GraphBudget;
+        void Check(byte[] image, Func<uint[], int> find, Action<uint[], int> change)
+        {
+            var imported = PeBatch.Pack([image], capacity).ExecuteScalar();
+            int row = find(imported.Graph);
+            if (imported.Closure[0] != 0 || row < 0) throw new Exception("Missing verified IR fixture");
+            var graph = new ScalarWords(imported.Graph, 0, imported.GraphWidth);
+            var live = new ScalarWords(new uint[capacity], 0, capacity);
+            var lowered = new uint[RegisterPlan.Width(capacity)];
+            Span<uint> status = stackalloc uint[2];
+            change(imported.Graph, row);
+            RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(lowered, 0, lowered.Length), graph, live,
+                imported.GraphWidth, imported.Closure, status);
+            if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
+                throw new Exception("Unlowerable IR must not reach publication");
+        }
+        foreach (uint unsupported in new[] { IntegerGraph.Throw, IntegerGraph.DeferredNumeric, uint.MaxValue, 0u })
+            Check(EntryImages.Build(42, false), _ => 0, (graph, row) => graph[row + IntegerGraph.Kind] = unsupported);
+        Check(Entry(ExceptionPrograms.SimpleFinallyOnLeave), graph =>
+        {
+            for (int row = 0; row < graph.Length - IntegerGraph.Stride; row += IntegerGraph.Stride)
+                if (graph[row + IntegerGraph.Kind] == IntegerGraph.EndFinally && graph[row + IntegerGraph.In] != 0)
+                    return row;
+            return -1;
+        }, (graph, row) => graph[row + IntegerGraph.First] = 0);
+    }
+
     internal static void Run()
     {
         VerifyLifetimePlan();
+        VerifyOperationGate();
         var linked = Link().Module;
         int linkedValue = ArrayPrograms.Linked();
         var managed = PeBatch.Pack([File.ReadAllBytes(typeof(Radix).Assembly.Location)]).ExecuteScalar();
@@ -476,11 +516,14 @@ internal static class ResidentWasmChecks
             }).ToArray();
         var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
         var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
+        var wideFinally = FinallyDestinations().Select(test => new { test.Expected,
+            Bytes = ResidentCompiler.CompileWasm(test.Image, new WasmTarget(Width: AddressWidth.Bits64))
+        }).ToArray();
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays,leavePlans} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays,leavePlans,wideFinally} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -528,6 +571,7 @@ internal static class ResidentWasmChecks
             run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
             for (const t of native64) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             for (const t of wideArrays) run(t.Bytes, 0, new WebAssembly.Memory({address:'i64', initial:1n}), t.Fault);
+            for (const t of wideFinally) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wideSort, cases[1].Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             const narrowExports = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(nativeLibrary32, 'base64')),
@@ -542,7 +586,7 @@ internal static class ResidentWasmChecks
             assert.equal(wideExports.native_u(0x180000000n), 0x180000000n);
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays, leavePlans });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays, leavePlans, wideFinally });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {
@@ -552,6 +596,6 @@ internal static class ResidentWasmChecks
         if (node.ExitCode != 0) throw new Exception("Resident WASM execution failed");
         Console.WriteLine($"PASS: resident three-assembly calls = {linkedValue}, overloads, reference order, identity, ambiguity and cyclic scope checks.");
         Console.WriteLine($"PASS: {Bits.Length + Wide.Length} resident export comparisons each on executable and library.");
-        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2 + native64.Length + wideArrays.Length} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
+        Console.WriteLine($"PASS: resident WASM {cases.Count(c => c.Status == 0)} wasm32 modules, {limits.Length} exact-fit/short lifetime pairs, {limits.Length + 2 + native64.Length + wideArrays.Length + wideFinally.Length} wasm64 fixtures, Main = {cases[0].Expected}, Radix = {cases[1].Expected}.");
     }
 }

@@ -12,6 +12,9 @@ internal static class ReferenceLiveness
     [InlineArray(2)]
     private struct State<T> { private T first; }
 
+    [InlineArray(3)]
+    private struct Route<T> { private T first; }
+
     internal static T Bit<T, TOps>(TOps op, T slot) where TOps : IWordOps<T>
     {
         T value = op.Literal(1);
@@ -78,7 +81,26 @@ internal static class ReferenceLiveness
         join[1] = plan.Literal(0);
         plan.Fold(plan.IfEqual(kind, plan.Literal(Switch), src.Load(plan.Add(row, plan.Literal(Literal))),
             plan.Literal(0)), join, edges);
-        return join[0];
+        T zero = plan.Literal(0);
+        Route<T> route = default;
+        route[0] = join[0];
+        route[1] = plan.IfEqual(kind, plan.Literal(EndFinally), src.Load(plan.Add(row, plan.Literal(Literal))), zero);
+        route[2] = plan.IfEqual(route[1], zero, zero, plan.Literal((uint)(src.Capacity / Stride)));
+        plan.Fold(route[2], route, new ReturnEdges<T, TOps>(plan, src, start), 2);
+        return route[0];
+    }
+
+    private readonly struct ReturnEdges<T, TOps>(TOps plan, TOps src, T start) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        public void Apply(T i, scoped Span<T> state)
+        {
+            T zero = plan.Literal(0), one = plan.Literal(1);
+            var (target, next) = FinallyContinuation(src, start, state[1]);
+            state[0] = plan.Or(state[0], plan.Load(plan.Add(start, plan.Subtract(target, one))));
+            state[1] = next;
+            state[2] = plan.IfEqual(next, zero, zero, state[2]);
+        }
     }
 
     private readonly struct Edges<T, TOps>(TOps plan, TOps src, T start, T row) : IRowStep<T>

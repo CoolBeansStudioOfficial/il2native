@@ -144,17 +144,19 @@ internal static class ResidentWasm
             {
                 T mark = w.Begin();
                 T registers = src.Load(op.Add(entry, C(3)));
-                T mode = op.IfEqual(managed, C(1), src.Load(op.Add(entry, C(4))), C(0));
+                T flags = src.Load(op.Add(entry, C(4)));
+                T resumes = op.IfEqual(op.And(flags, C(FinallyResume)), C(0), C(0), C(1));
+                T mode = op.IfEqual(managed, C(1), op.And(flags, C(OwnershipMask)), C(0));
                 T owns = op.IfEqual(mode, C(0), C(0), C(1));
                 w.Byte(op.Add(C(2), owns), C(1));
                 w.U(op.Subtract(registers, args)); w.B(0x7e);
-                w.B(1); w.B(0x7f);
+                w.U(op.Add(C(1), resumes)); w.B(0x7f);
                 w.Optional(owns, 1, 0x7e, 0x23, WasmArrays.Top);
-                w.Index(owns, 0x21, op.Add(registers, C(1)));
+                w.Index(owns, 0x21, op.Add(op.Add(registers, C(1)), resumes));
                 w.B(0x03); w.B(0x40);
                 state[0] = w.Position;
                 op.Fold(src.Load(op.Add(entry, C(1))), state,
-                    new Block<T, TOps>(op, src, src.Load(entry), registers, index, helpers, managed, owns, mode, wide));
+                    new Block<T, TOps>(op, src, src.Load(entry), registers, index, helpers, managed, owns, mode, resumes, wide));
                 w.Position = state[0];
                 w.B(0); w.B(0x0b); w.B(0); w.B(0x0b);
                 w.End(mark);
@@ -172,14 +174,14 @@ internal static class ResidentWasm
         }
     }
 
-    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T helpers, T managed, T owns, T mode, bool wide) : IRowStep<T>
+    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T helpers, T managed, T owns, T mode, T resumes, bool wide) : IRowStep<T>
         where TOps : IQueueWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {
             T row = op.Multiply(op.Add(start, pc), op.Literal(Stride));
             T enabled = op.IfEqual(src.Load(row), op.Literal(0), op.Literal(0), op.Literal(1));
-            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc, method, helpers, managed, owns, mode, wide));
+            op.Fold(enabled, state, new WasmInstruction<T, TOps>(op, src, row, ip, pc, method, helpers, managed, owns, mode, resumes, wide));
         }
     }
 }

@@ -31,6 +31,16 @@ internal static class IntegerGraph
     [InlineArray(4)]
     private struct State<T> { private T first; }
 
+    [InlineArray(6)]
+    private struct RouteState<T> { private T first; }
+
+    internal static (T Target, T Next) FinallyContinuation<T, TOps>(TOps src, T start, T head)
+        where TOps : IIndexedWords<T>
+    {
+        T row = src.Multiply(src.Add(start, src.Subtract(head, src.Literal(1))), src.Literal(Stride));
+        return (src.Load(src.Add(row, src.Literal(Literal))), src.Load(src.Add(row, src.Literal(High))));
+    }
+
     internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
         Import<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> body, IntegerList<T> arguments, IntegerList<T> locals,
             ReadOnlySpan<T> metadata, ReadOnlySpan<T> signature, ReadOnlySpan<T> generics, T available, bool linked = false)
@@ -64,7 +74,7 @@ internal static class IntegerGraph
         work[Cursor] = op.IfEqual(run, zero, zero, one);
         work[Error] = decode[Error];
         work[Count] = work[Last] = zero;
-        op.Fold(run, work, new Visit<T, TOps, TSource>(op, image, body[4], arguments.Result), tailSlot: Cursor);
+        op.Fold(run, work, new Visit<T, TOps, TSource>(op, image, body[4], arguments.Result, size), tailSlot: Cursor);
 
         // Preserve the compact constant summary as a projection of this graph.
         T shape = op.IfEqual(instructions, op.Literal(2), one, zero);
@@ -377,7 +387,7 @@ internal static class IntegerGraph
         }
     }
 
-    private readonly ref struct Visit<T, TOps, TSource>(TOps op, TSource source, T maxStack, T result)
+    private readonly ref struct Visit<T, TOps, TSource>(TOps op, TSource source, T maxStack, T result, T size)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -493,6 +503,27 @@ internal static class IntegerGraph
             edges.Connect(op.Load(Field(row, Second)), state);
             T cases = op.IfEqual(op.And(live, Eq(kind, Switch)), one, op.Load(Field(row, Literal)), zero);
             op.Fold(cases, state, edges);
+            // Only EndFinally has a continuation list; the normal SSA stack
+            // is empty along every resumed edge, just as on its direct edge.
+            T headRoute = op.IfEqual(op.And(live, Eq(kind, EndFinally)), one, op.Load(Field(row, Literal)), zero);
+            RouteState<T> route = default;
+            for (int field = 0; field < 4; field++) route[field] = state[field];
+            route[4] = headRoute;
+            route[5] = op.IfEqual(headRoute, zero, zero, size);
+            op.Fold(route[5], route, new FinallyTransfers<T, TOps>(op, edges), 5);
+            for (int field = 0; field < 4; field++) state[field] = route[field];
+        }
+    }
+
+    private readonly struct FinallyTransfers<T, TOps>(TOps op, Edges<T, TOps> edges) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        public void Apply(T i, scoped Span<T> state)
+        {
+            var (target, next) = FinallyContinuation(op, op.Literal(0), state[4]);
+            edges.Connect(target, state);
+            state[4] = next;
+            state[5] = op.IfEqual(next, op.Literal(0), op.Literal(0), state[5]);
         }
     }
 

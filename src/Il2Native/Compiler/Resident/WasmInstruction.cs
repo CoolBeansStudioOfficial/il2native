@@ -6,7 +6,7 @@ namespace Il2Native.Compiler.Resident;
 // Execute straight-line successors by falling through. Nonlinear edges update
 // the program counter and branch back to the enclosing dispatch loop.
 internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc,
-    T method, T helpers, T managed, T owns, T mode, bool wide) : IRowStep<T>
+    T method, T helpers, T managed, T owns, T mode, T resumes, bool wide) : IRowStep<T>
     where TOps : IQueueWords<T>
 {
     private T C(uint n) => op.Literal(n);
@@ -40,6 +40,14 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T first = Field(RegisterPlan.First);
         w.Pc(Eq(ret, 0), first);
         w.Index(Eq(ret, 0), 0x21, ip);
+        T resumeLocal = op.Add(ip, one), markLocal = op.Add(resumeLocal, resumes);
+        T routed = op.And(resumes, Eq(Eq(literal, 0), 0));
+        T saveResume = op.And(routed, Eq(kind, Leave));
+        T useResume = op.And(routed, Eq(kind, EndFinally));
+        w.Pc(saveResume, op.Subtract(literal, one));
+        w.Index(saveResume, 0x21, resumeLocal);
+        w.Index(useResume, 0x20, resumeLocal);
+        w.Index(useResume, 0x21, ip);
 
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
@@ -83,12 +91,12 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         // allocations may also reuse a gap below a surviving alias.
         T allocate = Eq(kind, NewArray);
         T place = op.And(Eq(mode, 1), op.Or(call, allocate));
-        Restore(ref w, place);
+        Restore(ref w, place, markLocal);
         // A wide callee cannot name every incoming reference in its plan.
         // Keep all of its arguments below the mark in that case.
         T callee = op.Subtract(C((uint)(src.Capacity - 1)),
             op.Multiply(op.Add(literal, one), C(RegisterPlan.Method)));
-        T calleeMode = src.Load(op.Add(callee, C(4)));
+        T calleeMode = op.And(src.Load(op.Add(callee, C(4))), C(RegisterPlan.OwnershipMask));
         T transfer = op.IfEqual(calleeMode, C(FrameOwnership.Preserve), zero, call);
         T mask = op.IfEqual(transfer, one, Field(RegisterPlan.CallerRoots), Field(RegisterPlan.High));
         T roots = op.IfEqual(place, one, mask, zero);
@@ -98,7 +106,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         pending[0] = w.Position;
         pending[1] = roots;
         op.Fold(op.PopCount(roots), pending,
-            new Protect(op, allocate, left, op.Add(helpers, one), op.Add(ip, C(1))));
+            new Protect(op, allocate, left, op.Add(helpers, one), markLocal));
         w.Position = pending[0];
         w.When(search, 0x0b);
         w.Index(call, 0x10, literal);
@@ -120,7 +128,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Optional(array, 0x24, WasmArrays.Method);
         w.Pc(array, pc);
         w.Optional(array, 0x24, WasmArrays.Offset);
-        Restore(ref w, op.And(check, owns));
+        Restore(ref w, op.And(check, owns), markLocal);
         w.Optional(check, 0x42, 0, 0x0f, 0x0b);
 
         // CLI small integers truncate at a storage boundary, then extend on
@@ -144,12 +152,12 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(RegisterPlan.Destination));
         T empty = op.And(ret, nothing);
         w.When(empty, 0x42); w.When(empty, 0);
-        Restore(ref w, op.And(ret, owns));
+        Restore(ref w, op.And(ret, owns), markLocal);
         // A returned owner outlives this invocation. Publish its extent
         // above the restored mark for callers with conservative frames.
         // A null or an alias below the mark needs no cursor adjustment.
         T carry = op.And(op.And(ret, owns), Eq(storage, IntegerSignatures.IntArray));
-        var returned = new Protect(op, zero, zero, op.Add(helpers, one), op.Add(ip, one));
+        var returned = new Protect(op, zero, zero, op.Add(helpers, one), markLocal);
         returned.Emit(ref w, left, carry);
         w.When(ret, 0x0f);
         // Leave and endfinally have explicit, verified continuation edges.
@@ -208,9 +216,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         }
     }
 
-    private void Restore(ref WasmWriter<T, TOps> w, T enabled)
+    private static void Restore(ref WasmWriter<T, TOps> w, T enabled, T mark)
     {
-        w.Index(enabled, 0x20, op.Add(ip, C(1)));
+        w.Index(enabled, 0x20, mark);
         w.Optional(enabled, 0x24, WasmArrays.Top);
     }
 

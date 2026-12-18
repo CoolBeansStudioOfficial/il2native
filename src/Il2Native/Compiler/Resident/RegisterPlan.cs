@@ -11,10 +11,11 @@ internal static class RegisterPlan
         Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
     internal const int CallerRoots = Second; // calls have no second successor
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
-    internal const uint NoEntry = 15, Unresolved = 16;
+    internal const uint NoEntry = 15, Unresolved = 16, InvalidOperation = 23;
+    internal const uint OwnershipMask = 3, FinallyResume = 4;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
 
-    [InlineArray(3)]
+    [InlineArray(4)]
     private struct State<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps dst, TOps src, TOps live, int graphWidth, ReadOnlySpan<T> closure, Span<T> status)
@@ -25,7 +26,7 @@ internal static class RegisterPlan
         T count = src.Load(end);
         State<T> state = default;
         state[0] = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
-        state[1] = state[2] = zero;
+        state[1] = state[2] = state[3] = zero;
         dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
             new LowerMethod<T, TOps>(dst, src, live, end, count));
         dst.Store(dst.Literal((uint)(dst.Capacity - 1)), dst.IfEqual(state[0], zero, count, zero), one);
@@ -48,14 +49,14 @@ internal static class RegisterPlan
             var proof = FrameOwnership.Verify(src, live, start, length, count, args, frame);
             state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
             state[2] = op.Or(state[2], proof.Managed);
-            state[1] = C(0);
+            state[1] = state[3] = C(0);
             op.Fold(op.IfEqual(state[0], C(0), length, C(0)), state, new Lower<T, TOps>(op, src, live, count, start, args, frame));
             T slot = op.Subtract(C((uint)(op.Capacity - 1)), op.Multiply(op.Add(index, C(1)), C(Method)));
             op.Store(slot, start, C(1));
             op.Store(op.Add(slot, C(1)), length, C(1));
             op.Store(op.Add(slot, C(2)), args, C(1));
             op.Store(op.Add(slot, C(3)), op.Add(frame, state[1]), C(1));
-            op.Store(op.Add(slot, C(4)), proof.Mode, C(1));
+            op.Store(op.Add(slot, C(4)), op.Or(proof.Mode, state[3]), C(1));
         }
     }
 
@@ -76,10 +77,23 @@ internal static class RegisterPlan
             T node = op.Multiply(op.Add(start, op.Subtract(top, one)), C(IntegerGraph.Stride));
             T input = op.IfEqual(top, zero, zero, Field(node, IntegerGraph.ResultType));
             T literal = Field(row, IntegerGraph.Literal);
+            T resume = op.IfEqual(kind, C(IntegerGraph.EndFinally),
+                op.IfEqual(literal, zero, zero, C(FinallyResume)), zero);
+            state[3] = op.Or(state[3], resume);
             T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
             T id = op.Subtract(Field(row, IntegerGraph.High), one);
             T missing = op.IfLess(id, count, zero, call);
-            state[0] = op.IfEqual(missing, one, C(Unresolved), state[0]);
+            T end = op.IfEqual(kind, C(IntegerGraph.EndFinally), one, zero);
+            T leave = op.IfEqual(kind, C(IntegerGraph.Leave), one, zero);
+            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one, end);
+            T outEmpty = op.IfEqual(Field(row, IntegerGraph.Out), one, one, zero);
+            T edgePresent = op.IfEqual(Field(row, IntegerGraph.First), zero, zero, one);
+            T badEdge = op.IfEqual(op.And(outEmpty, edgePresent), one, zero, op.Or(leave, end));
+            T badHandlerStack = op.IfEqual(depth, one, zero, end);
+            T invalid = op.IfEqual(depth, zero, zero,
+                op.IfEqual(known, one, op.Or(badEdge, badHandlerStack), one));
+            T error = op.IfEqual(invalid, one, C(InvalidOperation), op.IfEqual(missing, one, C(Unresolved), zero));
+            state[0] = op.IfEqual(state[0], zero, error, state[0]);
             T local = op.IfLess(op.Subtract(kind, C(IntegerGraph.LoadLocal)), C(2), one, zero);
             literal = op.IfEqual(local, one, op.Add(literal, args), literal);
             literal = op.IfEqual(call, one, id, literal);
