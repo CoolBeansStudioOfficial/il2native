@@ -141,7 +141,7 @@ try {
         }
     } else if (${peSources.size > 0}) {
         const {prepareRowProgram} = await import('./row-program.mjs');
-        const {plan, maps, wasm, graphRows, methodDependencies, signatures, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
+        const {plan, maps, exceptionMap, wasm, graphRows, methodDependencies, signatures, arena, expected, metadata, bodies, ssa, dependencies, closure, moduleBodies, ownerBodies, diagnostics} =
             await (await fetch('./pe.json')).json();
         const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
         device.pushErrorScope('validation');
@@ -150,28 +150,30 @@ try {
         dispatches = plan.program.dispatches.length;
         const storage = size => device.createBuffer({size, usage:U.STORAGE | U.COPY_SRC | U.COPY_DST});
         const {prepareRowMap} = await import('./row-map.mjs');
-        const samples = Uint8Array.from(atob(maps.arena), c => c.charCodeAt(0));
-        const data = storage(samples.byteLength);
-        const args = storage(maps.input.length * 4);
-        device.queue.writeBuffer(data, 0, samples);
-        device.queue.writeBuffer(args, 0, new Uint32Array(maps.input));
-        for (const {shader, answers} of maps.variants) {
-            const dst = storage(answers.length * 4);
-            const read = device.createBuffer({size:dst.size, usage:U.MAP_READ | U.COPY_DST});
-            const enc = device.createCommandEncoder();
-            prepareRowMap(device, answers.length / shader.outputWidths[0], shader).record(enc, data, args, dst);
-            enc.copyBufferToBuffer(dst, 0, read, 0, dst.size);
-            device.queue.submit([enc.finish()]);
-            await read.mapAsync(GPUMapMode.READ);
-            const values = new Uint32Array(read.getMappedRange());
-            answers.forEach((value,i) => {
-                if (values[i] !== value) throw Error('Row map mismatch at ' + i);
-            });
-            read.destroy();
-            dst.destroy();
+        for (const {arena: sampleArena, input: sampleInput, variants} of [maps, exceptionMap]) {
+            const samples = Uint8Array.from(atob(sampleArena), c => c.charCodeAt(0));
+            const data = storage(samples.byteLength);
+            const args = storage(sampleInput.length * 4);
+            device.queue.writeBuffer(data, 0, samples);
+            device.queue.writeBuffer(args, 0, new Uint32Array(sampleInput));
+            for (const {shader, answers} of variants) {
+                const dst = storage(answers.length * 4);
+                const read = device.createBuffer({size:dst.size, usage:U.MAP_READ | U.COPY_DST});
+                const enc = device.createCommandEncoder();
+                prepareRowMap(device, answers.length / shader.outputWidths[0], shader).record(enc, data, args, dst);
+                enc.copyBufferToBuffer(dst, 0, read, 0, dst.size);
+                device.queue.submit([enc.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const values = new Uint32Array(read.getMappedRange());
+                answers.forEach((value,i) => {
+                    if (values[i] !== value) throw Error('Row map mismatch at ' + i);
+                });
+                read.destroy();
+                dst.destroy();
+            }
+            data.destroy();
+            args.destroy();
         }
-        data.destroy();
-        args.destroy();
         const input = storage(images.length);
         const buffers = batch.sizes.map(storage);
         // A previous build may have left arbitrary words in reused storage.

@@ -32,6 +32,9 @@ internal static class EntryBody
         T noSections = TinyOrFat(one, Eq(op.And(flags, C(8)), 0));
         valid = op.IfEqual(codeSize, zero, zero, valid);
         valid = op.IfFits(headerSize, codeSize, one, section.Remaining, valid, zero);
+        T sections = op.And(active, op.And(valid, Eq(noSections, 0)));
+        valid = op.And(valid, MethodSections.Validate(op, image, start, section.Remaining,
+            op.Add(headerSize, codeSize), codeSize, sections));
 
         T code = op.Add(start, headerSize);
         T publish = op.And(valid, active);

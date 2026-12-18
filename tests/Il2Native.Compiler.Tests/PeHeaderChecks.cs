@@ -45,6 +45,65 @@ internal static class PeHeaderChecks
         vectors.Add(Rejected(Valid(EntryImages.Build(42, false,
             instructions: [0x28, 1, 0, 0, 0x2b, 0x2a], genericMetadata: true,
             useNonGenericOwner: true)), IntegerGraph.Invalid));
+        var exceptionInputs = new List<byte[]>();
+        var exceptionArgs = new List<uint>();
+        var exceptionAnswers = new List<uint>();
+        foreach (int padding in new[] { 0, 260 })
+        foreach (var kind in Enum.GetValues<ExceptionRegionKind>())
+        {
+            var image = EntryImages.Build(42, false, exceptionPadding: padding, exceptionKind: kind);
+            var sample = Valid(image);
+            using var pe = new PEReader(new MemoryStream(image));
+            var md = pe.GetMetadataReader();
+            var entry = md.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle((int)(sample.Expected[6] & 0xffffff)));
+            var section = pe.GetMethodBody(entry.RelativeVirtualAddress).ExceptionRegions.Single();
+            int aligned = (int)((sample.Bodies[2] + sample.Bodies[3] + 3) & ~3u);
+            bool fat = (image[aligned] & 0x40) != 0;
+            if (fat != (padding != 0) || section.Kind != kind || section.TryLength <= padding)
+                throw new Exception("Unexpected exception region fixture");
+            uint argument = kind switch
+            {
+                ExceptionRegionKind.Catch => (uint)MetadataTokens.GetToken(section.CatchType),
+                ExceptionRegionKind.Filter => (uint)section.FilterOffset,
+                _ => 0
+            };
+            var region = MethodSections.ReadClause<uint, ScalarWords, ScalarSlice>(default,
+                new ScalarSlice(image), (uint)(aligned + 4), fat ? 1u : 0u);
+            if (region != ((uint)kind, (uint)section.TryOffset, (uint)section.TryLength,
+                (uint)section.HandlerOffset, (uint)section.HandlerLength, argument))
+                throw new Exception("Resident exception clause disagreed with PEReader");
+            var runtime = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+            try
+            {
+                using var stream = new MemoryStream(image, writable: false);
+                var method = runtime.LoadFromStream(stream).EntryPoint ?? throw new Exception("Missing exception fixture entry");
+                if (method.Invoke(null, null) is not int executionResult || executionResult != 42)
+                    throw new Exception("Exception fixture did not execute correctly under .NET");
+            }
+            finally { runtime.Unload(); }
+            vectors.Add(Rejected(sample, IntegerSignatures.Unsupported));
+            exceptionInputs.Add(image);
+            exceptionArgs.AddRange([(uint)(aligned + 4), fat ? 1u : 0u]);
+            exceptionAnswers.AddRange([(uint)kind, (uint)section.TryOffset, (uint)section.TryLength,
+                (uint)section.HandlerOffset, (uint)section.HandlerLength, argument]);
+
+            var brokenChain = image.ToArray();
+            brokenChain[aligned] |= 0x80; // The next header exists but has zero size.
+            vectors.Add(Rejected(sample with { Image = brokenChain, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
+            var shortSection = image.ToArray();
+            shortSection[aligned + 1]--;
+            vectors.Add(Rejected(sample with { Image = shortSection, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
+            var longHandler = image.ToArray();
+            if (fat) BinaryPrimitives.WriteUInt32LittleEndian(longHandler.AsSpan(aligned + 20), uint.MaxValue);
+            else longHandler[aligned + 11] = byte.MaxValue;
+            vectors.Add(Rejected(sample with { Image = longHandler, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
+            if (kind == ExceptionRegionKind.Filter)
+            {
+                var badFilter = image.ToArray();
+                BinaryPrimitives.WriteUInt32LittleEndian(badFilter.AsSpan(aligned + (fat ? 24 : 12)), (uint)section.HandlerOffset);
+                vectors.Add(Rejected(sample with { Image = badFilter, Bodies = [7, 0, 0, 0, 0, 0, 0, 0] }, 7));
+            }
+        }
         vectors.Add(Valid(EntryImages.Build(42, true)));
         vectors.Add(Valid(EntryImages.Build(42, false, moduleInitializer: true)));
         vectors.Add(Valid(EntryImages.Build(42, false, separateOwner: true)));
@@ -430,8 +489,22 @@ internal static class PeHeaderChecks
                     int size = checked((int)(directory[2] + directory[3]) * IntegerGraph.Stride);
                     return new { lane = i, words = lane[..size].ToArray(), directory = directory.ToArray() };
                 }).ToArray();
+            var exceptionWords = new WgslWords();
+            var exceptionOffsets = exceptionWords.Input(2);
+            var clause = MethodSections.ReadClause<string, WgslWords, WgslWords>(exceptionWords,
+                exceptionWords, exceptionOffsets[0], exceptionOffsets[1]);
+            var exceptionMap = new
+            {
+                arena = PeBatch.Pack(exceptionInputs.ToArray()).Bytes.ToArray(),
+                input = exceptionArgs,
+                variants = new[] { new {
+                    shader = exceptionWords.Finish([clause.Flags, clause.TryStart, clause.TrySize,
+                        clause.Handler, clause.HandlerSize, clause.TokenOrFilter]),
+                    answers = exceptionAnswers
+                } }
+            };
             var wasm = ResidentWasmChecks.Vectors();
-            var vector = new { plan, maps, wasm, graphRows, result.MethodDependencies, result.Signatures, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
+            var vector = new { plan, maps, exceptionMap, wasm, graphRows, result.MethodDependencies, result.Signatures, arena = batch.Bytes.ToArray(), expected, metadata = expectedMetadata,
                 bodies = expectedBodies, ssa, dependencies = expectedDependencies, closure = expectedClosure,
                 moduleBodies = expectedModuleBodies, ownerBodies = expectedOwnerBodies, diagnostics };
             File.WriteAllText(outputPath, JsonSerializer.Serialize(vector, options));

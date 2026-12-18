@@ -11,9 +11,10 @@ internal static class EntryImages
         bool wideStrings = false, bool wideBlobs = false,
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
-        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false)
+        int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally)
     {
-        separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata;
+        separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata ||
+            (exceptionPadding >= 0 && exceptionKind == ExceptionRegionKind.Catch);
         TypeDefinitionHandle owner = default;
         AssemblyReferenceHandle runtime = default;
         var metadata = new MetadataBuilder();
@@ -43,10 +44,10 @@ internal static class EntryImages
         }
         var bodies = new BlobBuilder();
         var stream = new MethodBodyStreamEncoder(bodies);
-        int Body(Action<InstructionEncoder> emit, int stack, int localCount = 0)
+        int Body(Action<InstructionEncoder> emit, int stack, int localCount = 0, ControlFlowBuilder? flow = null)
         {
             var il = new BlobBuilder();
-            var encoder = new InstructionEncoder(il);
+            var encoder = new InstructionEncoder(il, flow);
             emit(encoder);
             StandaloneSignatureHandle handle = default;
             if (localCount > 0)
@@ -83,8 +84,56 @@ internal static class EntryImages
         }
         int ReturnVoid() => Body(il => il.OpCode(ILOpCode.Ret), 0);
         int moduleInit = moduleInitializer ? ReturnVoid() : 0;
+        var exceptions = exceptionPadding >= 0 ? new ControlFlowBuilder() : null;
         var mainBody = Body(il =>
         {
+            if (exceptions is not null)
+            {
+                var tryStart = il.DefineLabel();
+                var tryEnd = il.DefineLabel();
+                var handlerStart = il.DefineLabel();
+                var handlerEnd = il.DefineLabel();
+                var filterStart = il.DefineLabel();
+                il.MarkLabel(tryStart);
+                for (int i = 0; i < exceptionPadding + 1; i++) il.OpCode(ILOpCode.Nop);
+                il.Branch(ILOpCode.Leave, handlerEnd);
+                il.MarkLabel(tryEnd);
+                il.MarkLabel(filterStart);
+                if (exceptionKind == ExceptionRegionKind.Filter)
+                {
+                    il.OpCode(ILOpCode.Pop);
+                    il.LoadConstantI4(1);
+                    il.OpCode(ILOpCode.Endfilter);
+                }
+                il.MarkLabel(handlerStart);
+                if (exceptionKind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter)
+                {
+                    il.OpCode(ILOpCode.Pop);
+                    il.Branch(ILOpCode.Leave, handlerEnd);
+                }
+                else il.OpCode(ILOpCode.Endfinally);
+                il.MarkLabel(handlerEnd);
+                il.LoadConstantI4(value);
+                il.OpCode(ILOpCode.Ret);
+                switch (exceptionKind)
+                {
+                    case ExceptionRegionKind.Catch:
+                        var type = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"),
+                            metadata.GetOrAddString("Exception"));
+                        exceptions.AddCatchRegion(tryStart, tryEnd, handlerStart, handlerEnd, type);
+                        break;
+                    case ExceptionRegionKind.Filter:
+                        exceptions.AddFilterRegion(tryStart, tryEnd, handlerStart, handlerEnd, filterStart);
+                        break;
+                    case ExceptionRegionKind.Fault:
+                        exceptions.AddFaultRegion(tryStart, tryEnd, handlerStart, handlerEnd);
+                        break;
+                    default:
+                        exceptions.AddFinallyRegion(tryStart, tryEnd, handlerStart, handlerEnd);
+                        break;
+                }
+                return;
+            }
             if (instructions is not null)
             {
                 il.CodeBuilder.WriteBytes(instructions);
@@ -92,7 +141,9 @@ internal static class EntryImages
             }
             il.LoadConstantI4(value);
             il.OpCode(ILOpCode.Ret);
-        }, maxStack, locals);
+        }, maxStack, locals, exceptions);
+        // Reserve room for a second-section header in malformed-chain tests.
+        if (exceptions is not null) bodies.WriteBytes(new byte[4]);
         if (moduleInitializer) AddCctor(moduleInit);
         var entry = metadata.AddMethodDefinition(MethodAttributes.Static | MethodAttributes.Public,
             MethodImplAttributes.IL, metadata.GetOrAddString("Main"), Signature(true),
