@@ -1,0 +1,51 @@
+namespace Il2Native.Compiler.Resident;
+
+/// <summary>A resident compilation error as published by the selected executor.</summary>
+public sealed record ResidentDiagnostic(string Id, string Severity, string Message);
+
+/// <summary>The resident compiler rejected a compilation without publishing an artifact.</summary>
+public sealed class ResidentCompilationException : NotSupportedException
+{
+    public ResidentDiagnostic Diagnostic { get; }
+
+    internal ResidentCompilationException(ResidentDiagnostic diagnostic)
+        : base($"{diagnostic.Severity} {diagnostic.Id}: {diagnostic.Message}") => Diagnostic = diagnostic;
+}
+
+// One presentation catalog serves both hosts. The executor selects the status;
+// formatting it after publication does not read or interpret intermediate state.
+internal static class ResidentDiagnostics
+{
+    internal static IReadOnlyDictionary<uint, ResidentDiagnostic> Catalog { get; } =
+        new Dictionary<uint, ResidentDiagnostic>
+        {
+            [1] = Error("ILN1001", "Invalid PE header."),
+            [2] = Error("ILN1002", "Invalid CLI header."),
+            [3] = Error("ILN1003", "Invalid metadata root."),
+            [4] = Error("ILN1004", "Invalid metadata stream directory."),
+            [5] = Error("ILN1005", "Invalid metadata tables."),
+            [6] = Error("ILN1006", "Invalid managed entry point metadata."),
+            [7] = Error("ILN1007", "Invalid method body or exception section."),
+            [IntegerSignatures.Malformed] = Error("ILN1008", "Invalid method or local signature."),
+            [IntegerSignatures.Unsupported] = Error("ILN1009", "Signature is outside the supported resident subset."),
+            [10] = Error("ILN1010", "Invalid entry point dependency metadata."),
+            [11] = Error("ILN1011", "A reachable initializer requires effects not supported by the resident compiler."),
+            [IntegerGraph.Invalid] = Error("ILN1012", "Invalid reachable IL or inconsistent control flow."),
+            [IntegerGraph.Unsupported] = Error("ILN1013", "Reachable IL requires semantics outside the supported resident subset."),
+            [IntegerGraph.CapacityExceeded] = Error("ILN1014", "The resident IL graph exceeded its capacity."),
+            [RegisterPlan.NoEntry] = Error("ILN1015", "No eligible entry point or export was found."),
+            [RegisterPlan.Unresolved] = Error("ILN1016", "A call could not be resolved in the frozen method plan."),
+            [ResidentWasm.OutputFull] = Error("ILN1017", "The WASM module exceeded the emission buffer."),
+            [FrameOwnership.Escape] = Error("ILN1018", "An array lifetime could not be proved within the supported ownership model."),
+            [FrameOwnership.InvalidPlan] = Error("ILN1019", "The array lifetime plan did not pass verification."),
+            [ResidentWasm.InvalidRegion] = Error("ILN1020", "The managed stack region has an invalid base or size for the target's initial memory."),
+            [ExportRoots.Invalid] = Error("ILN1021", "Invalid or unsupported WASM export declaration."),
+            [MemberBinding.Unresolved] = Error("ILN1022", "A referenced member could not be bound uniquely."),
+            [RegisterPlan.InvalidOperation] = Error("ILN1023", "A reachable operation did not pass lowering verification."),
+            [uint.MaxValue] = Error("ILN1099", "The resident compiler could not validate its entry closure.")
+        };
+
+    internal static ResidentDiagnostic Unknown { get; } = Error("ILN1000", "The executor published an unknown failure code.");
+
+    private static ResidentDiagnostic Error(string id, string message) => new(id, "error", message);
+}

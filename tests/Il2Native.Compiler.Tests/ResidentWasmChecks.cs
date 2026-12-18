@@ -10,7 +10,7 @@ using Il2Native.Compiler.Resident;
 
 internal static class ResidentWasmChecks
 {
-    private sealed record Case(int Expected, uint Status, byte[] Bytes, int Fault, bool Library);
+    private sealed record Case(int Expected, uint Status, byte[] Bytes, int Fault, bool Library, ResidentDiagnostic? Diagnostic);
 
     private static byte[] Entry(Func<int> program)
     {
@@ -436,7 +436,13 @@ internal static class ResidentWasmChecks
             if (output.Publication[2 * lane] != test.Status ||
                 (output.Publication[2 * lane + 1] == 0) != (test.Status != 0))
                 throw new Exception($"Unexpected module publication for lane {lane}: {output.Publication[2 * lane]}");
-            return new Case(test.Value, test.Status, test.Status == 0 ? output.Artifact(lane) : [], faults.GetValueOrDefault(lane), lane == library);
+            byte[] bytes = [];
+            ResidentDiagnostic? diagnostic = null;
+            try { bytes = output.Artifact(lane); }
+            catch (ResidentCompilationException rejected) when (test.Status != 0) { diagnostic = rejected.Diagnostic; }
+            if ((diagnostic is null) != (test.Status == 0) || diagnostic == ResidentDiagnostics.Unknown)
+                throw new Exception($"Missing stable diagnostic for status {test.Status}");
+            return new Case(test.Value, test.Status, bytes, faults.GetValueOrDefault(lane), lane == library, diagnostic);
         }).ToArray();
         if (output.Diagnostics[0] != cases.Count(c => c.Status != 0))
             throw new Exception("Compilation failures missing from diagnostics");

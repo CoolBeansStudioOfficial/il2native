@@ -10,7 +10,8 @@ internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodi
     internal byte[] Artifact(int lane)
     {
         uint status = Publication[2 * lane];
-        if (status != 0) throw new NotSupportedException($"Resident compilation failed with status {status}");
+        if (status != 0) throw new ResidentCompilationException(
+            ResidentDiagnostics.Catalog.GetValueOrDefault(status, ResidentDiagnostics.Unknown));
         int length = checked((int)Publication[2 * lane + 1]);
         byte[] bytes = new byte[length];
         for (int i = 0; i < length; i++)

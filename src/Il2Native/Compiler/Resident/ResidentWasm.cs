@@ -7,7 +7,7 @@ namespace Il2Native.Compiler.Resident;
 // canonical sign extension of i32 values. Main has the public () -> i32 ABI.
 internal static class ResidentWasm
 {
-    internal const uint OutputFull = 17;
+    internal const uint OutputFull = 17, InvalidRegion = 20;
     // The two feature bytes use the same bit assignments. A feature used by
     // emitted code also becomes part of the minimum host contract.
     private const uint Memory64 = 1, BulkMemory = 2, ExceptionHandling = 4;
@@ -22,7 +22,7 @@ internal static class ResidentWasm
         T count = src.Load(end);
         T managed = lowered[1], prior = lowered[0];
         if (!WasmArrays.Fits(target))
-            prior = dst.IfEqual(prior, zero, dst.IfEqual(managed, zero, zero, C(20)), prior);
+            prior = dst.IfEqual(prior, zero, dst.IfEqual(managed, zero, zero, C(InvalidRegion)), prior);
         T main = roots.Load(C(2)), helpers = dst.Add(dst.Add(count, main), one);
         T first = dst.Add(helpers, dst.Multiply(managed, C(WasmArrays.Helpers)));
         T named = dst.IfEqual(prior, zero, roots.Load(one), zero);

@@ -2,7 +2,7 @@ import { prepareRowProgram } from './row-program.mjs';
 
 // Run an entire pre-specialized compiler program. Only the publication table
 // and finished module storage leave the device, after the last dispatch.
-export async function compileResident(device, {plan, arena}) {
+export async function compileResident(device, {plan, arena, diagnostics, unknownDiagnostic}) {
     const images = Uint8Array.from(atob(arena), c => c.charCodeAt(0));
     const owned = [];
     function allocate(size, usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST) {
@@ -39,7 +39,8 @@ export async function compileResident(device, {plan, arena}) {
             const length = info.getUint32(i * 8 + 4, true);
             if (length > stride || (status === 0) !== (length > 0)) throw Error('Invalid module publication');
             const start = header + i * stride;
-            return {status, bytes:bytes.slice(start, start + length)};
+            const diagnostic = status === 0 ? null : (diagnostics?.[status] ?? unknownDiagnostic ?? null);
+            return {status, bytes:bytes.slice(start, start + length), diagnostic};
         });
     } finally {
         if (scope) await device.popErrorScope();

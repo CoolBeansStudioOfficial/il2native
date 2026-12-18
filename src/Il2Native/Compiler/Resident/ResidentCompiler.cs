@@ -23,7 +23,9 @@ public static class ResidentCompiler
         return new
         {
             plan = new { program = batch.WebGpuProgram(), d.Count, d.WordCount, d.Result, d.Steps },
-            arena = batch.Bytes.ToArray()
+            arena = batch.Bytes.ToArray(),
+            diagnostics = ResidentDiagnostics.Catalog,
+            unknownDiagnostic = ResidentDiagnostics.Unknown
         };
     }
 

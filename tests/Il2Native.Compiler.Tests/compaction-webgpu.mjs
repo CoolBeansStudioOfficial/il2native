@@ -278,8 +278,12 @@ try {
         executed++;
         await fetch('./linked', {method:'POST'});
         const artifacts = await compileResident(device, wasm.upload);
-        for (const [lane, {status, bytes}] of artifacts.entries()) {
+        for (const [lane, {status, bytes, diagnostic}] of artifacts.entries()) {
             const test = wasm.cases[lane];
+            for (const field of ["id", "severity", "message"]) {
+                if (diagnostic?.[field] !== test.diagnostic?.[field])
+                    throw Error("WASM diagnostic mismatch at lane " + lane + " field " + field);
+            }
             const reference = Uint8Array.from(atob(test.bytes), c => c.charCodeAt(0));
             if (status !== test.status || bytes.length !== reference.length || bytes.some((v,i) => v !== reference[i]))
                 throw Error('WASM mismatch at lane ' + lane + ' status ' + status + ' length ' + bytes.length +
