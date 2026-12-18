@@ -245,6 +245,22 @@ static class TypeSystemChecks
                 scan.Arg(method, 0).Equals(Val.NonNull) && plan.Arg(method, 0).Equals(Val.NonNull));
             view.Incoming = Val.Exact(first);
             c.True("independent exact call-site evidence still specializes during scan", scan.Arg(method, 0).Equals(Val.Exact(first)));
+            var context = (IlContext)method.Context;
+            var nestedMethod = first.GetMethods().Single(m => m.GetName() == "M");
+            var outer = new Il2Native.IL.Lower.IlCompiler(context, TestConfiguration.BuildTarget());
+            var inner = new Il2Native.IL.Lower.IlCompiler(context, TestConfiguration.BuildTarget());
+            outer.Facts.Previous = scan;
+            inner.Facts.Previous = scan;
+            ImportObservations? observedInner = null;
+            outer.Facts.Rewrite = (_, body) =>
+            {
+                observedInner = ((IDataflowHost)inner).ImportObserved(nestedMethod)?.TakeObservations();
+                return body;
+            };
+            var observedOuter = ((IDataflowHost)outer).ImportObserved(method)?.TakeObservations();
+            c.True("nested imports retain their own analysis instead of sharing a thread slot",
+                observedOuter?.FirstAnalysis?.Body.Method == method &&
+                observedInner?.FirstAnalysis?.Body.Method == nestedMethod);
         }
         finally { RoundFacts.Current = previous; }
     }

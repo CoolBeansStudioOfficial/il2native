@@ -16,10 +16,6 @@ namespace Il2Native.IL.Reach;
 /// import, as before, and one round). Each import also records this round's facts for the next.</summary>
 public sealed class ProgramFacts : ISccpOracle
 {
-    /// <summary>In the engine: this thread's last first import and its constant propagation, so that
-    /// MethodSource finds the executable calls of a final body that is the first without solving it again.</summary>
-    [ThreadStatic] static (Body Body, Sccp Sccp)? t_firstSolve;
-    internal static (Body Body, Sccp Sccp)? TakeFirstSolve() { var v = t_firstSolve; t_firstSolve = null; return v; }
     public static readonly bool Off = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SCCP") == "1";
     static readonly bool s_noModeRead = Environment.GetEnvironmentVariable("IL2NATIVE_NO_MODE_READ") == "1";
     public readonly Substitutions Substitutions;
@@ -61,13 +57,17 @@ public sealed class ProgramFacts : ISccpOracle
     /// null without plugins.</summary>
     public Func<MethodDesc, Body, Body>? Rewrite;
 
-    Body Imported(MethodDesc m, MethodIL il, ref MethodSourceShape? source, ImportFacts? facts = null)
+    Body Imported(MethodDesc m, MethodIL il, ref MethodSourceShape? source, ImportObservations? observations, ImportFacts? facts = null)
     {
-        var body = Importer.Import(m, il, source ??= _sources?.Read(il) ?? MethodSourceShape.Read(il), facts, Resources);
+        var body = Importer.Import(m, il, source ??= _sources?.Read(il) ?? MethodSourceShape.Read(il), facts, Resources, observations);
         return Rewrite is { } rewrite ? rewrite(m, body) : body;
     }
 
-    public Body Import(MethodDesc m, MethodIL il, Il2Native.IL.Memory.IReachHost host, out Il2Native.IL.Memory.MethodSummary? summary, out ImportFacts? facts)
+    public Body Import(MethodDesc m, MethodIL il, Il2Native.IL.Memory.IReachHost host,
+        out Il2Native.IL.Memory.MethodSummary? summary, out ImportFacts? facts) => Import(m, il, host, out summary, out facts, null);
+
+    internal Body Import(MethodDesc m, MethodIL il, Il2Native.IL.Memory.IReachHost host,
+        out Il2Native.IL.Memory.MethodSummary? summary, out ImportFacts? facts, ImportObservations? observations)
     {
         summary = null;
         facts = null;
@@ -77,8 +77,8 @@ public sealed class ProgramFacts : ISccpOracle
         {
             summary = hit.Summary; facts = hit.Facts;
             // (the same answers as when it was kept: the same idiom decisions)
-            var kept = Imported(m, il, ref source, facts);
-            if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(kept, Previous);
+            var kept = Imported(m, il, ref source, observations, facts);
+            if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(kept, Previous, observations);
             return kept;
         }
         // (the view's mode is the first read: with the same answers an optimistic view (the engine's live one) and a final one
@@ -87,18 +87,18 @@ public sealed class ProgramFacts : ISccpOracle
         // always did. The cache job's verify: G.Pick<__Canon>'s branches. IL2NATIVE_NO_MODE_READ=1: not recorded)
         var log = !Off && Cache != null && Previous != null ? new List<(char, object, int, string)>() : null;
         if (log != null && !s_noModeRead) log.Add(('o', m, 0, Previous!.Optimistic ? "1" : "0"));
-        var body = Imported(m, il, ref source);
+        var body = Imported(m, il, ref source, observations);
         // (a shape the program's facts let the compiler lower: the console idiom (Lower/ConsoleIdiom.cs); its reads of the
         // facts are recorded with the constant propagation's)
         if (log != null) Previous!.SetLog(log);
-        try { if (!Off && !NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(body, Previous); }
+        try { if (!Off && !NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(body, Previous, observations); }
         finally { if (log != null) Previous!.SetLog(null); }
         if (Off) { summary = Il2Native.IL.Memory.MethodSummary.Build(m, null, null, body, host); return body; }
         if (log != null) Previous!.SetLog(log);
         Sccp s;
         try { s = Sccp.Solve(body, this); }
         finally { if (log != null) Previous!.SetLog(null); }
-        if (Previous != null) t_firstSolve = (body, s);
+        if (observations != null && Previous != null) observations.FirstAnalysis = (body, s);
         // (set before the second import: when it throws, the caller still records what the first one saw)
         summary = Il2Native.IL.Memory.MethodSummary.FromConstants(m, body, s);
         facts = Sccp.Facts(body, s, Resources);
@@ -106,9 +106,9 @@ public sealed class ProgramFacts : ISccpOracle
         // (a decision to import with; the dispatch sites alone (ImportFacts.Sites) are no decision)
         if (facts is { IsEmpty: false })
         {
-            final = Imported(m, il, ref source, facts);
+            final = Imported(m, il, ref source, observations, facts);
             if (log != null) Previous!.SetLog(log);
-            try { if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(final, Previous); }
+            try { if (!NoIdioms) Il2Native.IL.Lower.ConsoleIdiom.Apply(final, Previous, observations); }
             finally { if (log != null) Previous!.SetLog(null); }
         }
         summary.AddEdges(final, host);

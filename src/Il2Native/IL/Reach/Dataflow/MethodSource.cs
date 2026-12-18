@@ -28,7 +28,7 @@ using Internal.TypeSystem;
 //   reflect's source may add more, into the same 'i' cell).
 // Every source that handles a node runs for it (Engine); the other pieces add to a method's processing through
 // IImportFacet (Facets, after the import). A helper a fact-guarded rule (the idioms) put in place of a call is declared
-// through IDepSink.Replacement (FactGuarded). Lowering is still fed by the rounds (piece needs makes the switch).
+// through IDepSink.Replacement, from its individual import's observations. Lowering is still fed by the rounds (piece needs makes the switch).
 // il2native's code.
 namespace Il2Native.IL.Reach.Dataflow;
 
@@ -37,6 +37,7 @@ public interface IDataflowHost : IReachHost
 {
     ProgramFacts ProgramFacts { get; }
     TypeSystemContext TypeSystem { get; }
+    internal ImportedMethod? ImportObserved(MethodDesc method) => Import(method);
     /// <summary>The compile-time run of a type's static constructor: the statics it leaves (null: it cannot run at compile time).</summary>
     PreinitStatics? Preinit(MetadataType t);
     /// <summary>The methods code outside the program calls: the entry, the exports, the plugins' and the state exports.</summary>
@@ -127,9 +128,9 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
     /// Constructs: the same for the types a newobj, newarr or box makes. Initializes: the same for MethodSummary.Initializes. Statics: the same for the static fields
     /// read, written or addressed (StaticsRead, StaticsWritten).
-    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first, IFactView facts)
+    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Analysis)? first, IFactView facts)
     {
-        var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
+        var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Analysis : Sccp.Solve(body, _host.ProgramFacts);
         var exec = new HashSet<Block>(sccp.ExecutableBlocks);
         var owner = body.Method.OwningType;
         HashSet<MethodDesc> calls = [], slots = [];
@@ -226,19 +227,13 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // Lowering lowers such a method as a trap, Result.NoReceiver.)
         if (NoReceiver(m, facts)) return;
         System.Threading.Interlocked.Increment(ref Imports);
-        IReadOnlyCollection<MethodDesc> introduced;
-        IReadOnlyList<(MethodDesc Call, bool Slot)> replacedCalls;
-        ImportedMethod? imported;
-        ProgramFacts.TakeFirstSolve();
-        FactGuarded.Begin();
-        try { imported = _host.Import(m); }
-        finally { introduced = FactGuarded.End(); replacedCalls = FactGuarded.EndReplaced(); }
-        var first = ProgramFacts.TakeFirstSolve();
+        var imported = _host.ImportObserved(m);
+        var observations = imported?.TakeObservations();
         // (not imported, or substituted: no return fact, so callers do not wait on a Top return forever)
         if (imported is not { Summary: { } s } u) { sink.Contribute(new Cell('r', m), Val.Bottom); return; }
         foreach (var f in Facets) f.Imported(m, u, s, facts, sink);
         // (the calls a fact-guarded rule replaced: kept on the summary, which a cache hit gives back without the rule running)
-        foreach (var (x, slot) in replacedCalls)
+        foreach (var (x, slot) in observations?.Replaced ?? Array.Empty<(MethodDesc, bool)>())
         {
             if (!s.ReplacedCalls.Contains(x)) s.ReplacedCalls.Add(x);
             if (slot && !s.ReplacedSlots.Contains(x)) s.ReplacedSlots.Add(x);
@@ -247,7 +242,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;
         var meets = s.ArgMeets;
-        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first, facts);
+        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, observations?.FirstAnalysis, facts);
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>();
         foreach (var x in meets) met.Add(x.Callee);
@@ -257,7 +252,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         // and function pointers; a call the facts introduced counts, one they removed is gone. A helper a
         // fact-guarded rule put in place of a call is a replacement.)
         var declared = new HashSet<MethodDesc>();
-        foreach (var c in InCallOrder(introduced, s.Calls))
+        foreach (var c in InCallOrder(observations?.Introduced ?? Array.Empty<MethodDesc>(), s.Calls))
         {
             // (a helper is declared only if the final body calls it in a block its propagation found executable: not one in an
             // unexecutable block (00:54), nor one the final body lacks, because an import that a later one replaced, for

@@ -15,7 +15,7 @@ on:
       - 'tools/check-wasm-host-contract.mjs'
       - 'tools/check-resident-boundaries.mjs'
       - 'il2native.sln'
-      - 'src/Il2Native/IL/Il2Native.IL.csproj'
+      - 'src/Il2Native/IL/**'
       - 'src/Il2Native/Core/Il2Native.Core.csproj'
       - 'src/Il2Native/BackEndContract/**'
       - 'src/Il2Native/Front/**'
@@ -29,6 +29,7 @@ on:
       - 'src/Il2Native/Compiler.Middle/**'
       - 'src/Il2Native/Compiler.ScanContract/**'
       - 'tests/Il2Native.Compiler.Tests/**'
+      - 'tests/Il2Native.IL.Tests/TypeSystemChecks.cs'
   workflow_dispatch:
 permissions:
   contents: read

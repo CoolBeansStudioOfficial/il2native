@@ -123,18 +123,19 @@ public sealed partial class Importer
     /// <summary>What a whole-program analysis proved about this method's code (ImportFacts.cs): branches that go one
     /// way, static calls with a known value. Null: none.</summary>
     readonly ImportFacts? _facts;
+    readonly ImportObservations? _observations;
 
     ResourceStrings? _resources;
 
     public static Body Import(MethodDesc method, MethodIL il, ImportFacts? facts = null, ResourceStrings? resources = null) =>
         Import(method, il, MethodSourceShape.Read(il), facts, resources);
 
-    internal static Body Import(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources) =>
-        new Importer(method, il, source, facts, resources).Run();
+    internal static Body Import(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources,
+        ImportObservations? observations = null) => new Importer(method, il, source, facts, resources, observations).Run();
 
-    Importer(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources)
+    Importer(MethodDesc method, MethodIL il, MethodSourceShape source, ImportFacts? facts, ResourceStrings? resources, ImportObservations? observations)
     {
-        _method = method; _il = il; _source = source; _ctx = method.Context; _facts = facts; _resources = resources;
+        _method = method; _il = il; _source = source; _ctx = method.Context; _facts = facts; _resources = resources; _observations = observations;
         _body.Method = method;
         var sig = method.Signature;
         bool hasThis = !sig.IsStatic;
@@ -1566,7 +1567,7 @@ public sealed partial class Importer
             {
                 Push(Add(Opc.LdStr, VK.Ref, StackType.ObjRef, Ctx.GetWellKnownType(WellKnownType.String)).WithX($"dataflow: no-way branch reached in {I._method} (IL2NATIVE_IL_DUMP shows its blocks)"));
                 Call(ff, false);
-                Il2Native.IL.Reach.Dataflow.FactGuarded.Add(ff);
+                I._observations?.AddHelper(ff);
             }
             Terminate(Opc.Unreachable);
         }
@@ -1656,8 +1657,8 @@ public sealed partial class Importer
             // (a lowering that read the facts: the engine's source may lose its helpers when they descend, Reach/Dataflow FactGuarded)
             if (byFacts)
             {
-                Il2Native.IL.Reach.Dataflow.FactGuarded.Add(concat);
-                for (int i = 0; i < argc; i++) if (typed[i] is { } ft && pieces.Contains(i)) Il2Native.IL.Reach.Dataflow.FactGuarded.Add(Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ft)));
+                I._observations?.AddHelper(concat);
+                for (int i = 0; i < argc; i++) if (typed[i] is { } ft && pieces.Contains(i)) I._observations?.AddHelper(Ctx.GetInstantiatedMethod(holeOf!, new Instantiation(ft)));
             }
             // (each typed hole once, in argument order: FormatHole.Of<T>, the value's ToString() or null)
             for (int i = 0; i < argc; i++)

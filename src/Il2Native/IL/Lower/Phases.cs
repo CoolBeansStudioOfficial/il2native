@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.ExceptionServices;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Memory;
+using Il2Native.IL.Reach.Dataflow;
 using Internal.IL;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
@@ -18,9 +19,10 @@ public sealed partial class IlCompiler : IReachHost
     /// <summary>A method's IL imported (the importer, the constant propagation, the import with its facts) and
     /// summarized, with nothing written to the module or to this round's facts: the reach phase does it in an order of
     /// its own. A failure is kept for lowering to rethrow where the method is lowered.</summary>
-    ImportedMethod ImportMethod(MethodDesc m)
+    ImportedMethod ImportMethod(MethodDesc m, bool observe = false)
     {
-        var u = new ImportedMethod(m) { Resources = Facts.Resources, Sources = _attempt.Sources };
+        var observations = observe ? new ImportObservations() : null;
+        var u = new ImportedMethod(m) { Resources = Facts.Resources, Sources = _attempt.Sources, Observations = observations };
         // (IL2NATIVE_SIZE_CUT=text|text..., a measurement aid only, it changes behaviour: each method whose name contains
         // one of the texts has no body (it traps), so what only it reached is not emitted)
         if (s_sizeCut != null && m.ToString() is { } mn && s_sizeCut.Any(c => mn.Contains(c, System.StringComparison.Ordinal))) return u;
@@ -44,12 +46,12 @@ public sealed partial class IlCompiler : IReachHost
         if (u.Il == null) return u;
         // (an ILLink substitution: the stub is the body, nothing is imported)
         if (Facts.Substitutions.Method(m) is not null) { u.Substituted = true; return u; }
-        try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts); }
+        try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts, observations); }
         catch (System.Exception e) when (u.Throws == null && ThrowingBodies.Applies(e))
         {
             // (IL .NET refuses: the body that throws what .NET throws, ThrowingBodies.cs)
             u.Il = ThrowingBodies.Body(m, e); u.Throws = e.Message;
-            try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts); }
+            try { u.Body = Facts.Import(m, u.Il, this, out u.Summary, out u.Facts, observations); }
             catch (System.Exception e2) { u.Error = ExceptionDispatchInfo.Capture(e2); }
         }
         catch (System.Exception e) { u.Error = ExceptionDispatchInfo.Capture(e); }
@@ -61,7 +63,11 @@ public sealed partial class IlCompiler : IReachHost
     static readonly string[]? s_sizeCut = System.Environment.GetEnvironmentVariable("IL2NATIVE_SIZE_CUT") is { Length: > 0 } cut ? cut.Split('|') : null;
     static readonly bool s_reimport =System.Environment.GetEnvironmentVariable("IL2NATIVE_MEM_REIMPORT") == "1";
 
-    ImportedMethod? IReachHost.Import(MethodDesc m)
+    ImportedMethod? IReachHost.Import(MethodDesc m) => ImportForReach(m, observe: false);
+
+    ImportedMethod? IDataflowHost.ImportObserved(MethodDesc m) => ImportForReach(m, observe: true);
+
+    ImportedMethod? ImportForReach(MethodDesc m, bool observe)
     {
         // (the functions FunctionFor makes without IL: an array's method, a delegate's Invoke, an import; a P/Invoke
         // or an internal call is the runtime's method that serves it, or, when none does, imported late)
@@ -69,7 +75,7 @@ public sealed partial class IlCompiler : IReachHost
         var typical = m.GetTypicalMethodDefinition();
         if (IsDelegateInvoke(m) && typical is EcmaMethod { IsRuntimeImplemented: true }) return null;
         if (typical is EcmaMethod em && (em.IsPInvoke || em.IsInternalCall || em.HasCustomAttribute("Il2Native.Runtime", "ImportAttribute"))) return null;
-        var u = ImportMethod(m);
+        var u = ImportMethod(m, observe);
         if (s_reimport) u.Body = null;
         return u;
     }

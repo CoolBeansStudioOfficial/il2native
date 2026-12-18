@@ -54,13 +54,15 @@ public static class ConsoleIdiom
     public static void Reset() { Applied = false; DecoderApplied = false; TextApplied = false; }
 
     /// <summary>Rewrites the encoder calls of the shape in the body, when the facts prove the encoder is the UTF-8 one.</summary>
-    public static void Apply(Body body, RoundFacts? facts)
+    public static void Apply(Body body, RoundFacts? facts) => Apply(body, facts, null);
+
+    internal static void Apply(Body body, RoundFacts? facts, ImportObservations? observations)
     {
         TypeNameIdiom.Apply(body);
         if (facts == null) return;
         var view = new RoundFactsView(facts);
-        if (!DecoderOff) ApplyDecoder(body, view);
-        if (!TextOff) ApplyText(body, view);
+        if (!DecoderOff) ApplyDecoder(body, view, observations);
+        if (!TextOff) ApplyText(body, view, observations);
         if (Off) return;
         Node[]? calls = null;
         foreach (var b in body.Blocks)
@@ -69,10 +71,10 @@ public static class ConsoleIdiom
         if (calls == null) return;
         var helper = Helper(body.Method.Context);
         if (helper == null || !Proven(body.Method.Context, view)) return;
-        FactGuarded.Add(helper);
+        observations?.AddHelper(helper);
         foreach (var n in calls)
         {
-            FactGuarded.Replaced((MethodDesc)n.X!, (CallKind)n.Sub != CallKind.Direct);
+            observations?.ReplacedCall((MethodDesc)n.X!, (CallKind)n.Sub != CallKind.Direct);
             n.X = helper;
             n.Sub = (byte)CallKind.Direct;
             n.Ovf = false;
@@ -89,7 +91,7 @@ public static class ConsoleIdiom
     /// every encoding constructed is of the UTF-8 family, none throws on invalid input (_isThrowException 0), and nothing
     /// sets a DecoderFallback (Encoding.set_DecoderFallback, the only way to change a read-only encoding's, on a Clone).
     /// IL2NATIVE_NO_UTF8_DECODER_IDIOM=1 turns it off.</summary>
-    static void ApplyDecoder(Body body, RoundFactsView facts)
+    static void ApplyDecoder(Body body, RoundFactsView facts, ImportObservations? observations)
     {
         Node[]? calls = null;
         foreach (var b in body.Blocks)
@@ -104,8 +106,8 @@ public static class ConsoleIdiom
             MethodDesc? h = null;
             foreach (var x in helper.GetMethods()) if (x.GetName() == name && x.Signature.IsStatic && x.Signature.Length == argc + 1) { h = x; break; }
             if (h == null) return;
-            FactGuarded.Add(h);
-            FactGuarded.Replaced((MethodDesc)n.X!, (CallKind)n.Sub != CallKind.Direct);
+            observations?.AddHelper(h);
+            observations?.ReplacedCall((MethodDesc)n.X!, (CallKind)n.Sub != CallKind.Direct);
             n.X = h;
             n.Sub = (byte)CallKind.Direct;
             n.Ovf = false;
@@ -121,7 +123,7 @@ public static class ConsoleIdiom
     /// with each lone surrogate as U+FFFD, which the boundary's writer writes as it is. The call becomes the constant
     /// true, so the constant propagation drops the stock writer's branch; unproven, the call stays (false: the stock
     /// writer). IL2NATIVE_NO_CONSOLE_TEXT=1 turns it off.</summary>
-    static void ApplyText(Body body, RoundFactsView facts)
+    static void ApplyText(Body body, RoundFactsView facts, ImportObservations? observations)
     {
         Node[]? calls = null;
         foreach (var b in body.Blocks)
@@ -133,7 +135,7 @@ public static class ConsoleIdiom
         var i32 = ctx.GetWellKnownType(WellKnownType.Int32);
         foreach (var n in calls)
         {
-            FactGuarded.Replaced((MethodDesc)n.X!, false);
+            observations?.ReplacedCall((MethodDesc)n.X!, false);
             n.Op = Opc.Const;
             n.Kind = VK.I32;
             n.SType = StackType.Int32;

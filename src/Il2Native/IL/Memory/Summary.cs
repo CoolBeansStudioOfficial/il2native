@@ -35,7 +35,15 @@ public sealed class ImportedMethod
     public Il2Native.IL.Ir.ImportFacts? Facts;
     internal ResourceStrings? Resources;
     internal DefinitionSources? Sources;
+    internal ImportObservations? Observations;
     public ImportedMethod(MethodDesc m) { Method = m; }
+
+    internal ImportObservations? TakeObservations()
+    {
+        var result = Observations;
+        Observations = null;
+        return result;
+    }
 
     internal Body? ReadBody() => Body ?? (Il != null && Error == null && !Substituted
         ? Importer.Import(Method, Il, Sources?.Read(Il) ?? MethodSourceShape.Read(Il), Facts, Resources) : null);
