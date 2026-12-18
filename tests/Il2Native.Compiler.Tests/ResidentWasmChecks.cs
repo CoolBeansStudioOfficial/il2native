@@ -97,6 +97,7 @@ internal static class ResidentWasmChecks
             PeBatch.Link(input, [reference], new(AddressWidth.Bits64)).WebGpuProgram()
         })
         {
+            ResidentPipelineChecks.Verify(rowProgram);
             var slotNames = rowProgram.Slots.ToDictionary(slot => slot.Id, slot => slot.Name);
             var emitter = rowProgram.Dispatches.Single(d => d.Buffers.Any(id => slotNames[id] == "modules"));
             var kernel = rowProgram.Kernels[emitter.Kernel];
@@ -116,6 +117,7 @@ internal static class ResidentWasmChecks
                     .SequenceEqual(["modules", "publication"]))
                 throw new Exception("WASM encoding must receive only the verified low module");
         }
+        ResidentPipelineChecks.RejectHiddenPlannerInput(program);
         int output = program.Slots.Single(slot => slot.Name == "modules").Id;
         var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output));
         int Slot(string name) => program.Slots.Single(slot => slot.Name == name).Id;
