@@ -2,30 +2,30 @@ using System.Runtime.CompilerServices;
 
 namespace Il2Native.Compiler.Resident;
 
-// Three header words (status, count, hasMain), then dense records in CustomAttribute
-// order. Names and primitive parameter lists are slices of the immutable PE.
+// Validate declarations at import, then materialize names and normalized signatures.
+// Later stages never need the CLI bytes for these facts.
 internal static class ExportRoots
 {
     internal const uint Invalid = 21;
-    internal const int Header = 3, Stride = 6;
-    internal const int Token = 0, Arity = 1, Parameters = 2, Result = 3, Name = 4, Length = 5;
+
 
     [InlineArray(2)]
     private struct Pair<T> { private T first; }
 
-    internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info)
-        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    internal static void Define<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
+        int slots, int imageWords)
+        where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         Pair<T> state = default;
         state[0] = state[1] = op.Literal(0);
-        op.Fold(info[26], state, new Attribute<T, TOps, TSource>(op, image, metadata, info));
+        op.Fold(info[26], state, new Attribute<T, TOps, TSource>(op, image, metadata, info, slots, imageWords));
         op.Store(op.Literal(2), op.IfEqual(info[3], op.Literal(0), op.Literal(0), op.Literal(1)), op.Literal(1));
         op.Store(op.Literal(0), state[0], op.Literal(1));
         op.Store(op.Literal(1), op.IfEqual(state[0], op.Literal(0), state[1], op.Literal(0)), op.Literal(1));
     }
 
     private readonly ref struct Attribute<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
-        ReadOnlySpan<T> layout) : IRowStep<T> where TOps : IIndexedWords<T>
+        ReadOnlySpan<T> layout, int slots, int imageWords) : IRowStep<T> where TOps : IQueueWords<T>
         where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly ReadOnlySpan<T> m = metadata, info = layout;
@@ -130,19 +130,59 @@ internal static class ExportRoots
             op.Fold(op.IfEqual(op.And(named, valid), one, length, zero), check,
                 new Utf8<T, TOps, TSource>(op, image, name));
             check[0] = op.IfEqual(check[1], zero, check[0], zero);
-            op.Fold(op.IfEqual(named, one, state[1], zero), check, new Unique<T, TOps, TSource>(op, image, token, name, length));
-            T room = op.IfLess(state[1], C((uint)((op.Capacity - Header) / Stride)), one, zero);
+            const int header = ExportDirectory<T, TOps>.Header, strideWords = ExportDirectory<T, TOps>.Stride;
+            // Separate packed payloads let declarations reuse a signature blob.
+            uint nameBase = checked((uint)((header + slots * strideWords) * 4));
+            uint typeBase = checked((nameBase + (uint)imageWords * 4) * 4);
+            op.Fold(op.IfEqual(named, one, state[1], zero), check,
+                new Unique<T, TOps, TSource>(op, image, token, name, length, C(nameBase)));
+            T room = op.IfLess(state[1], C((uint)slots), one, zero);
             T emit = op.And(named, op.And(room, check[0]));
-            T slot = Add(op.Multiply(state[1], C(Stride)), Header);
+            T slot = Add(op.Multiply(state[1], C(strideWords)), header);
+            T nameData = Add(name, nameBase), typeData = Add(args.Start, typeBase);
             op.Store(slot, token, emit);
-            op.Store(Add(slot, Arity), args.Count, emit);
-            op.Store(Add(slot, Parameters), args.Start, emit);
-            op.Store(Add(slot, Result), args.Result, emit);
-            op.Store(Add(slot, Name), name, emit);
-            op.Store(Add(slot, Length), length, emit);
+            op.Store(Add(slot, ExportDirectory<T, TOps>.Arity), args.Count, emit);
+            op.Store(Add(slot, ExportDirectory<T, TOps>.Parameters), typeData, emit);
+            op.Store(Add(slot, ExportDirectory<T, TOps>.Result), AbiType(op, args.Result), emit);
+            op.Store(Add(slot, ExportDirectory<T, TOps>.Name), nameData, emit);
+            op.Store(Add(slot, ExportDirectory<T, TOps>.Length), length, emit);
+            op.Fold(op.IfEqual(emit, one, length, zero), state,
+                new Materialize<T, TOps, TSource>(op, image, name, nameData, false));
+            op.Fold(op.IfEqual(emit, one, args.Count, zero), state,
+                new Materialize<T, TOps, TSource>(op, image, args.Start, typeData, true));
             state[1] = op.Add(state[1], emit);
             T bad = op.IfEqual(named, one, op.And(room, check[0]), valid);
             state[0] = op.IfEqual(match, one, op.IfEqual(bad, zero, C(Invalid), state[0]), state[0]);
+        }
+    }
+
+    private static T AbiType<T, TOps>(TOps op, T type) where TOps : IQueueWords<T>
+    {
+        T C(uint value) => op.Literal(value);
+        T stack = IntegerSignatures.Stack(op, type);
+        return op.IfEqual(type, C(IntegerSignatures.Void), C(ExportDirectory<T, TOps>.Void),
+            op.IfEqual(stack, C(1), C(ExportDirectory<T, TOps>.Int32),
+                op.IfEqual(stack, C(4), C(ExportDirectory<T, TOps>.NativeInt), C(ExportDirectory<T, TOps>.Int64))));
+    }
+
+    private readonly ref struct Materialize<T, TOps, TSource>(TOps op, TSource source, T start, T output, bool types)
+        : IRowStep<T> where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T value = image.Read8(op.Add(start, index));
+            T offset = op.Add(output, index), one = op.Literal(1);
+            if (!types)
+            {
+                op.StoreByte(offset, value, one);
+                return;
+            }
+            T slot = op.ShiftRight(offset, 4);
+            T word = op.Load(slot);
+            T clear = ExportDirectory<T, TOps>.ShiftPair(op, op.Literal(3), offset, right: false);
+            T kind = ExportDirectory<T, TOps>.ShiftPair(op, AbiType(op, value), offset, right: false);
+            op.Store(slot, op.Or(op.Subtract(word, op.And(word, clear)), kind), one);
         }
     }
 
@@ -180,15 +220,16 @@ internal static class ExportRoots
         }
     }
 
-    private readonly ref struct Unique<T, TOps, TSource>(TOps op, TSource source, T token, T name, T length)
+    private readonly ref struct Unique<T, TOps, TSource>(TOps op, TSource source, T token, T name, T length, T nameBase)
         : IRowStep<T> where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
         public void Apply(T i, scoped Span<T> state)
         {
-            T slot = op.Add(op.Literal(Header), op.Multiply(i, op.Literal(Stride)));
-            T other = op.Load(op.Add(slot, op.Literal(Name)));
-            T size = op.Load(op.Add(slot, op.Literal(Length)));
+            T slot = op.Add(op.Literal(ExportDirectory<T, TOps>.Header),
+                op.Multiply(i, op.Literal(ExportDirectory<T, TOps>.Stride)));
+            T other = op.Subtract(op.Load(op.Add(slot, op.Literal(ExportDirectory<T, TOps>.Name))), nameBase);
+            T size = op.Load(op.Add(slot, op.Literal(ExportDirectory<T, TOps>.Length)));
             state[0] = op.IfEqual(op.Load(slot), token, op.Literal(0), state[0]);
             state[1] = op.IfEqual(size, length, op.Literal(1), op.Literal(0));
             op.Fold(op.IfEqual(size, length, length, op.Literal(0)), state, new Compare<T, TOps, TSource>(op, image, name, other));

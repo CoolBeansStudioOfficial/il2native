@@ -12,6 +12,16 @@ internal static class ResidentWasmChecks
 {
     private sealed record Case(int Expected, uint Status, byte[] Bytes, int Fault, bool Library, ResidentDiagnostic? Diagnostic);
 
+    internal static void CheckEncoderInputs()
+    {
+        var input = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
+        var program = PeBatch.Pack([input], target: new()).WebGpuProgram();
+        int output = program.Slots.Single(slot => slot.Name == "modules").Id;
+        var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output));
+        if (program.Kernels[dispatch.Kernel].UsesArena)
+            throw new Exception("WASM encoding received the raw assembly arena");
+    }
+
     private static byte[] Entry(Func<int> program)
     {
         byte[] image = File.ReadAllBytes(typeof(ArrayPrograms).Assembly.Location);

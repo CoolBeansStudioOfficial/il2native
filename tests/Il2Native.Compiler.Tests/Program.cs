@@ -36,6 +36,7 @@ if (args is ["--resident-only"]) return;
 static void RunResidentChecks()
 {
     PeHeaderChecks.Run(null);
+    ResidentWasmChecks.CheckEncoderInputs();
     ResidentWasmChecks.Run();
     EntryExecutionChecks.Run();
     ClosureChecks.Run();

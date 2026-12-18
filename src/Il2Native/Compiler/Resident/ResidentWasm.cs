@@ -14,8 +14,8 @@ internal static class ResidentWasm
     [InlineArray(1)]
     internal struct Cursor<T> { private T first; }
 
-    internal static void Define<T, TOps, TSource>(TOps dst, TOps src, TOps roots, TSource image, int planWidth, ReadOnlySpan<T> lowered,
-        WasmTarget target, Span<T> publication) where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
+    internal static void Define<T, TOps>(TOps dst, TOps src, ExportDirectory<T, TOps> roots, int planWidth, ReadOnlySpan<T> lowered,
+        WasmTarget target, Span<T> publication) where TOps : IQueueWords<T>
     {
         T C(uint n) => dst.Literal(n);
         T zero = C(0), one = C(1), end = C((uint)(planWidth - 1));
@@ -25,9 +25,9 @@ internal static class ResidentWasm
         T prior = lowered[0];
         if (!WasmArrays.Fits(target))
             prior = dst.IfEqual(prior, zero, dst.IfEqual(managed, zero, zero, C(InvalidRegion)), prior);
-        T main = roots.Load(C(2)), helpers = dst.Add(dst.Add(count, main), one);
+        T main = roots.HasMain, helpers = dst.Add(dst.Add(count, main), one);
         T first = dst.Add(helpers, dst.Multiply(managed, C(WasmArrays.Helpers)));
-        T named = dst.IfEqual(prior, zero, roots.Load(one), zero);
+        T named = dst.IfEqual(prior, zero, roots.Count, zero);
         T total = dst.Add(first, named);
         var w = new WasmWriter<T, TOps>(dst, zero);
         foreach (byte b in "\0asm\u0001\0\0\0"u8) w.B(b);
@@ -43,7 +43,7 @@ internal static class ResidentWasm
         w.B(0x60); w.B(0); w.B(0);
         WasmArrays.Types(ref w, managed);
         cursor[0] = w.Position;
-        dst.Fold(named, cursor, new WasmExports<T, TOps, TSource>(dst, roots, image, first, managed, ExportSection.Types, target.Width == AddressWidth.Bits64));
+        dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, managed, ExportSection.Types, target.Width == AddressWidth.Bits64));
         w.Position = cursor[0];
         w.End(types);
 
@@ -75,7 +75,7 @@ internal static class ResidentWasm
         w.U(dst.Add(count, main));
         WasmArrays.Exports(ref w, faults);
         cursor[0] = w.Position;
-        dst.Fold(named, cursor, new WasmExports<T, TOps, TSource>(dst, roots, image, first, managed, ExportSection.Names));
+        dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, managed, ExportSection.Names));
         w.Position = cursor[0];
         w.End(exports);
 
@@ -95,7 +95,7 @@ internal static class ResidentWasm
         w.Bytes(2, 0, 0x0b);
         cursor[0] = w.Position;
         dst.Fold(managed, cursor, new WasmArrays.Bodies<T, TOps>(dst, target));
-        dst.Fold(named, cursor, new WasmExports<T, TOps, TSource>(dst, roots, image, first, faults, ExportSection.Bodies, target.Width == AddressWidth.Bits64));
+        dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, faults, ExportSection.Bodies, target.Width == AddressWidth.Bits64));
         w.Position = cursor[0];
         w.End(code);
 

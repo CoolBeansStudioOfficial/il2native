@@ -71,7 +71,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
     private readonly WasmTarget? target;
-    private readonly int graphCapacity;
+    private readonly int graphCapacity, exportSlots, exportImageWords;
 
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
@@ -97,7 +97,10 @@ internal sealed class PeBatch
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");
-            exports = new(19, checked(ExportRoots.Header + (directory - 1) * ExportRoots.Stride), "exports");
+            exportSlots = directory - 1;
+            exportImageWords = checked((maxImage + 3) / 4);
+            exports = new(19, checked(ExportDirectory<uint, ScalarWords>.Header +
+                exportSlots * ExportDirectory<uint, ScalarWords>.Stride + exportImageWords + (exportImageWords + 3) / 4), "exports");
             live = new(18, capacity, "live");
             modules = new(16, budget / 4, "modules");
         }
@@ -198,7 +201,7 @@ internal sealed class PeBatch
         frame.EndMap();
         if (target is not null)
         {
-            ExportRoots.Define(frame.Workspace(exports), Root(frame.Words, frame.Image, frame.Words.Literal(0)), frame.Read(Methods), frame.Read(Signatures));
+            ExportRoots.Define(frame.Workspace(exports), Root(frame.Words, frame.Image, frame.Words.Literal(0)), frame.Read(Methods), frame.Read(Signatures), exportSlots, exportImageWords);
             frame.EndMap();
         }
         EntryBody.Define(frame.Words, Root(frame.Words, frame.Image, frame.Words.Literal(0)), frame.Read(Headers), frame.Read(Methods), frame.Write(Raw));
@@ -248,7 +251,7 @@ internal sealed class PeBatch
             RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width, graphCapacity,
                 frame.Read(Closure), frame.Write(Lowered));
             frame.EndMap();
-            ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), frame.Source(exports), Root(frame.Words, frame.Image, frame.Words.Literal(0)), registers.Width,
+            ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), new ExportDirectory<T, TOps>(frame.Source(exports)), registers.Width,
                 frame.Read(Lowered), target, frame.Write(Publication));
             frame.EndMap();
             // Read only by the final diagnostic consumer, never by the host mid-build.

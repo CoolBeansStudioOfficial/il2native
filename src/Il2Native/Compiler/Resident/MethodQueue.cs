@@ -64,7 +64,7 @@ internal static class MethodQueue
         public void Apply(T index, scoped Span<T> state)
         {
             T one = op.Literal(1), id = op.Add(index, exports.Load(op.Literal(2)));
-            T row = op.Add(op.Literal(ExportRoots.Header), op.Multiply(index, op.Literal(ExportRoots.Stride)));
+            T row = op.Add(op.Literal(ExportDirectory<T, TOps>.Header), op.Multiply(index, op.Literal(ExportDirectory<T, TOps>.Stride)));
             T slot = op.Subtract(first, op.Multiply(id, op.Literal(Fields)));
             T token = exports.Load(row);
             op.Store(slot, token, one);

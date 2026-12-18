@@ -1,33 +1,28 @@
-using static Il2Native.Compiler.Resident.ExportRoots;
-using static Il2Native.Compiler.Resident.IntegerSignatures;
-
 namespace Il2Native.Compiler.Resident;
 
 internal enum ExportSection { Types, Names, Bodies }
 
 // Keep the public numeric ABI separate from the internal all-i64 convention.
 // The directory prefix is optional Main followed by the named roots in attribute order.
-internal readonly ref struct WasmExports<T, TOps, TSource>(TOps op, TOps roots, TSource source, T first,
+internal readonly struct WasmExports<T, TOps>(TOps op, ExportDirectory<T, TOps> roots, T first,
     T faults, ExportSection section, bool wide = false) : IRowStep<T>
-    where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
+    where TOps : IQueueWords<T>
 {
-    private readonly TSource image = source;
     private T C(uint value) => op.Literal(value);
-    private T Field(T row, uint offset) => roots.Load(op.Add(row, C(offset)));
 
     private static T Narrow(TOps words, T type, bool wide)
     {
         T one = words.Literal(1), zero = words.Literal(0);
-        T kind = Stack(words, type);
-        T native32 = wide ? zero : words.IfEqual(kind, words.Literal(4), one, zero);
-        return words.IfEqual(kind, one, one, native32);
+        T native32 = wide ? zero : words.IfEqual(type, words.Literal(ExportDirectory<T, TOps>.NativeInt), one, zero);
+        return words.IfEqual(type, words.Literal(ExportDirectory<T, TOps>.Int32), one, native32);
     }
 
     public void Apply(T index, scoped Span<T> state)
     {
-        T row = op.Add(C(Header), op.Multiply(index, C(Stride)));
-        T args = Field(row, Arity), start = Field(row, Parameters), result = Field(row, Result);
-        T empty = op.IfEqual(result, C(IntegerSignatures.Void), C(1), C(0));
+        T args = roots.Field(index, ExportDirectory<T, TOps>.Arity);
+        T start = roots.Field(index, ExportDirectory<T, TOps>.Parameters);
+        T result = roots.Field(index, ExportDirectory<T, TOps>.Result);
+        T empty = op.IfEqual(result, C(ExportDirectory<T, TOps>.Void), C(1), C(0));
         var w = new WasmWriter<T, TOps>(op, state[0]);
         T mark = C(0);
         switch (section)
@@ -37,8 +32,8 @@ internal readonly ref struct WasmExports<T, TOps, TSource>(TOps op, TOps roots, 
                 w.U(args);
                 break;
             case ExportSection.Names:
-                args = Field(row, Length);
-                start = Field(row, Name);
+                args = roots.Field(index, ExportDirectory<T, TOps>.Length);
+                start = roots.Field(index, ExportDirectory<T, TOps>.Name);
                 w.U(args);
                 break;
             case ExportSection.Bodies:
@@ -49,7 +44,7 @@ internal readonly ref struct WasmExports<T, TOps, TSource>(TOps op, TOps roots, 
                 break;
         }
         state[0] = w.Position;
-        op.Fold(args, state, new Item(op, image, start, section, wide));
+        op.Fold(args, state, new Item(op, roots, start, section, wide));
         w.Position = state[0];
         switch (section)
         {
@@ -64,7 +59,7 @@ internal readonly ref struct WasmExports<T, TOps, TSource>(TOps op, TOps roots, 
                 break;
             case ExportSection.Bodies:
                 w.B(0x10);
-                w.U(op.Add(index, roots.Load(C(2))));
+                w.U(op.Add(index, roots.HasMain));
                 w.When(empty, 0x1a);
                 w.When(Narrow(op, result, wide), 0xa7);
                 w.B(0x0b);
@@ -74,15 +69,14 @@ internal readonly ref struct WasmExports<T, TOps, TSource>(TOps op, TOps roots, 
         state[0] = w.Position;
     }
 
-    private readonly ref struct Item(TOps words, TSource source, T start, ExportSection section, bool wide) : IRowStep<T>
+    private readonly struct Item(TOps words, ExportDirectory<T, TOps> directory, T start, ExportSection section, bool wide) : IRowStep<T>
     {
-        private readonly TSource image = source;
         public void Apply(T index, scoped Span<T> state)
         {
             var ops = words;
             T C(uint v) => ops.Literal(v);
             var w = new WasmWriter<T, TOps>(words, state[0]);
-            T value = image.Read8(words.Add(start, index));
+            T value = section == ExportSection.Names ? directory.Byte(start, index) : directory.ParameterType(start, index);
             if (section == ExportSection.Names) w.Byte(value, C(1));
             else if (section == ExportSection.Types)
                 w.Byte(words.IfEqual(Narrow(words, value, wide), C(1), C(0x7f), C(0x7e)), C(1));
