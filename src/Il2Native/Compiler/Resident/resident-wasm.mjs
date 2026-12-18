@@ -19,13 +19,16 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
         const buffers = compiler.sizes.map(size => allocate(size));
         const input = allocate(images.length), params = allocate(compiler.parameters.byteLength);
         const header = compiler.sizes[published], size = compiler.sizes[modules];
-        const read = allocate(header + size, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
+        const origins = slots.get('diagnosticOrigins');
+        const originBytes = origins === undefined ? 0 : compiler.sizes[origins];
+        const read = allocate(header + originBytes + size, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
         device.queue.writeBuffer(input, 0, images);
         device.queue.writeBuffer(params, 0, compiler.parameters);
         const enc = device.createCommandEncoder();
         compiler.record(enc, input, buffers, params);
         enc.copyBufferToBuffer(buffers[published], 0, read, 0, header);
-        enc.copyBufferToBuffer(buffers[modules], 0, read, header, size);
+        if (originBytes) enc.copyBufferToBuffer(buffers[origins], 0, read, header, originBytes);
+        enc.copyBufferToBuffer(buffers[modules], 0, read, header + originBytes, size);
         device.queue.submit([enc.finish()]);
         scope = false;
         const error = await device.popErrorScope();
@@ -38,8 +41,11 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
             const status = info.getUint32(i * 8, true);
             const length = info.getUint32(i * 8 + 4, true);
             if (length > stride || (status === 0) !== (length > 0)) throw Error('Invalid module publication');
-            const start = header + i * stride;
-            const diagnostic = status === 0 ? null : (diagnostics?.[status] ?? unknownDiagnostic ?? null);
+            const start = header + originBytes + i * stride;
+            const code = status === 0 ? null : (diagnostics?.[status] ?? unknownDiagnostic ?? null);
+            const methodToken = originBytes ? info.getUint32(header + i * 8 + 4, true) : 0;
+            const origin = methodToken ? {assemblyIndex:info.getUint32(header + i * 8, true), methodToken} : null;
+            const diagnostic = code && {...code, origin};
             return {status, bytes:bytes.slice(start, start + length), diagnostic};
         });
     } finally {

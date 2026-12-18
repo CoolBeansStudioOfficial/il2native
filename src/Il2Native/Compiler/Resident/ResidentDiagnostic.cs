@@ -1,7 +1,13 @@
 namespace Il2Native.Compiler.Resident;
 
 /// <summary>A resident compilation error as published by the selected executor.</summary>
-public sealed record ResidentDiagnostic(string Id, string Severity, string Message);
+public sealed record ResidentDiagnostic(string Id, string Severity, string Message)
+{
+    public ResidentDiagnosticOrigin? Origin { get; init; }
+}
+
+/// <summary>A method definition in the input assembly array (root at index zero).</summary>
+public sealed record ResidentDiagnosticOrigin(uint AssemblyIndex, uint MethodToken);
 
 /// <summary>The resident compiler rejected a compilation without publishing an artifact.</summary>
 public sealed class ResidentCompilationException : NotSupportedException
@@ -9,7 +15,15 @@ public sealed class ResidentCompilationException : NotSupportedException
     public ResidentDiagnostic Diagnostic { get; }
 
     internal ResidentCompilationException(ResidentDiagnostic diagnostic)
-        : base($"{diagnostic.Severity} {diagnostic.Id}: {diagnostic.Message}") => Diagnostic = diagnostic;
+        : base(Format(diagnostic)) => Diagnostic = diagnostic;
+
+    private static string Format(ResidentDiagnostic diagnostic)
+    {
+        string message = $"{diagnostic.Severity} {diagnostic.Id}: {diagnostic.Message}";
+        return diagnostic.Origin is { } origin
+            ? $"assembly[{origin.AssemblyIndex}] method 0x{origin.MethodToken:X8}: {message}"
+            : message;
+    }
 }
 
 // One presentation catalog serves both hosts. The executor selects the status;

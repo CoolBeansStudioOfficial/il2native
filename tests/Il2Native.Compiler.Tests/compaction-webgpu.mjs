@@ -263,7 +263,19 @@ try {
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
         await fetch('./imported', {method:'POST'});
         const {compileResident} = await import('./resident-wasm.mjs');
-        const [linked, wrong, reverse, cyclic, constrained] = await compileResident(device, wasm.linked.upload);
+        const linkedArtifacts = await compileResident(device, wasm.linked.upload);
+        const [linked, wrong, reverse, cyclic, constrained] = linkedArtifacts;
+        function compareDiagnostic(actual, expected, label) {
+            for (const field of ["id", "severity", "message"]) {
+                if (actual?.[field] !== expected?.[field]) throw Error(label + " diagnostic " + field);
+            }
+            for (const field of ["assemblyIndex", "methodToken"]) {
+                if (actual?.origin?.[field] !== expected?.origin?.[field]) throw Error(label + " diagnostic origin " + field);
+            }
+        }
+        for (const [lane, {diagnostic}] of linkedArtifacts.entries()) {
+            compareDiagnostic(diagnostic, wasm.linked.diagnostics[lane], "Linked lane " + lane);
+        }
         const expectedModule = Uint8Array.from(atob(wasm.linked.module), c => c.charCodeAt(0));
         if (linked.status !== 0 || linked.bytes.length !== expectedModule.length ||
             linked.bytes.some((v,i) => v !== expectedModule[i])) throw Error('Linked artifact mismatch ' + linked.status);
@@ -280,10 +292,7 @@ try {
         const artifacts = await compileResident(device, wasm.upload);
         for (const [lane, {status, bytes, diagnostic}] of artifacts.entries()) {
             const test = wasm.cases[lane];
-            for (const field of ["id", "severity", "message"]) {
-                if (diagnostic?.[field] !== test.diagnostic?.[field])
-                    throw Error("WASM diagnostic mismatch at lane " + lane + " field " + field);
-            }
+            compareDiagnostic(diagnostic, test.diagnostic, "Single-assembly lane " + lane);
             const reference = Uint8Array.from(atob(test.bytes), c => c.charCodeAt(0));
             if (status !== test.status || bytes.length !== reference.length || bytes.some((v,i) => v !== reference[i]))
                 throw Error('WASM mismatch at lane ' + lane + ' status ' + status + ' length ' + bytes.length +

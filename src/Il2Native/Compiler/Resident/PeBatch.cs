@@ -5,13 +5,20 @@ namespace Il2Native.Compiler.Resident;
 internal sealed record ImportResult(uint[] Headers, uint[] Metadata, uint[] Bodies, uint[] Ssa,
     uint[] Dependencies, uint[] ModuleBodies, uint[] OwnerBodies, uint[] Closure, uint[] Diagnostics, uint[] Graph, int GraphWidth,
     uint[] MethodDependencies, int DependencyWidth, uint[] Publication, uint[] Modules, int ModuleWords,
-    uint[] Signatures)
+    uint[] Signatures, uint[] Origins)
 {
-    internal byte[] Artifact(int lane)
+    internal ResidentDiagnostic? Diagnostic(int lane)
     {
         uint status = Publication[2 * lane];
-        if (status != 0) throw new ResidentCompilationException(
-            ResidentDiagnostics.Catalog.GetValueOrDefault(status, ResidentDiagnostics.Unknown));
+        if (status == 0) return null;
+        var diagnostic = ResidentDiagnostics.Catalog.GetValueOrDefault(status, ResidentDiagnostics.Unknown);
+        uint token = Origins[2 * lane + 1];
+        return token == 0 ? diagnostic : diagnostic with { Origin = new(Origins[2 * lane], token) };
+    }
+
+    internal byte[] Artifact(int lane)
+    {
+        if (Diagnostic(lane) is { } diagnostic) throw new ResidentCompilationException(diagnostic);
         int length = checked((int)Publication[2 * lane + 1]);
         byte[] bytes = new byte[length];
         for (int i = 0; i < length; i++)
@@ -42,7 +49,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog;
+    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog, origins;
     private readonly int assemblyCount;
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
@@ -52,7 +59,8 @@ internal sealed class PeBatch
     private RowSlot[] Slots() => [Headers, Methods, Signatures, Raw, Bodies, Ssa, Dependencies,
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
         ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication, live, exports]),
-        ..(assemblyCount == 0 ? Array.Empty<RowSlot>() : [catalog])];
+        ..(assemblyCount == 0 ? Array.Empty<RowSlot>() : [catalog]),
+        ..(target is null ? Array.Empty<RowSlot>() : [origins])];
 
     private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes, int assemblyCount = 0)
     {
@@ -68,6 +76,7 @@ internal sealed class PeBatch
         if (target is not null)
         {
             target.Validate();
+            origins = new(assemblyCount == 0 ? 20 : 21, 2, "diagnosticOrigins");
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");
@@ -226,6 +235,15 @@ internal sealed class PeBatch
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), frame.Source(exports), Root(frame.Words, frame.Image, frame.Words.Literal(0)), registers.Width,
                 frame.Read(Lowered), target, frame.Write(Publication));
             frame.EndMap();
+            // Read only by the final diagnostic consumer, never by the host mid-build.
+            var words = frame.Words;
+            var source = frame.Source(graph);
+            T zero = words.Literal(0), token = source.Load(words.Literal((uint)MethodQueue.DiagnosticMethodIndex(graphCapacity)));
+            var (part, local) = linked ? ImageCatalog.Origin(frame.Source(catalog), token) : (zero, token);
+            var origin = frame.Write(origins);
+            origin[0] = words.IfEqual(token, zero, zero, part);
+            origin[1] = words.IfEqual(token, zero, zero, local);
+            frame.EndMap();
         }
         frame.Write(Marks)[0] = frame.Read(target is null ? Closure : Publication)[0];
         frame.EndMap();
@@ -252,6 +270,7 @@ internal sealed class PeBatch
         return new(buffers[Headers.Id], buffers[Methods.Id], buffers[Bodies.Id], buffers[Ssa.Id],
             buffers[Dependencies.Id], buffers[ModuleBodies.Id], buffers[OwnerBodies.Id], buffers[Closure.Id],
             scratch[Diagnostics.Result..], buffers[graph.Id], graph.Width, buffers[methodDependencies.Id], methodDependencies.Width,
-            target is null ? [] : buffers[Publication.Id], target is null ? [] : buffers[modules.Id], modules.Width, buffers[Signatures.Id]);
+            target is null ? [] : buffers[Publication.Id], target is null ? [] : buffers[modules.Id], modules.Width, buffers[Signatures.Id],
+            target is null ? [] : buffers[origins.Id]);
     }
 }

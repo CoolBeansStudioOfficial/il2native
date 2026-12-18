@@ -65,11 +65,19 @@ internal static class ImageCatalog
 
     internal static void Locate<T, TOps>(TOps catalog, T token, Span<T> record) where TOps : IIndexedWords<T>
     {
+        var (part, _) = Origin(catalog, token);
+        Read(catalog, catalog.Multiply(part, catalog.Literal(Width)), record);
+    }
+
+    internal static (T Part, T Token) Origin<T, TOps>(TOps catalog, T token) where TOps : IIndexedWords<T>
+    {
         Position<T> pos = default;
         pos[0] = catalog.Literal(0);
         catalog.Fold(catalog.Literal((uint)(catalog.Capacity / Width)), pos,
             new Search<T, TOps>(catalog, catalog.And(token, catalog.Literal(0xffffff))));
-        Read(catalog, pos[0], record);
+        T row = catalog.Multiply(pos[0], catalog.Literal(Width));
+        T basis = catalog.Load(catalog.Add(row, catalog.Literal(2)));
+        return (pos[0], catalog.Subtract(token, basis));
     }
 
     private readonly struct Search<T, TOps>(TOps op, T rid) : IRowStep<T> where TOps : IIndexedWords<T>
@@ -78,7 +86,7 @@ internal static class ImageCatalog
         {
             T row = op.Multiply(i, op.Literal(Width));
             T offset = op.Load(op.Add(row, op.Literal(2)));
-            state[0] = op.IfLess(offset, rid, row, state[0]);
+            state[0] = op.IfLess(offset, rid, i, state[0]);
         }
     }
 }

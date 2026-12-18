@@ -456,7 +456,7 @@ internal static class ResidentWasmChecks
         from count in new[] { 0, 1, 3 }
         select new[] { x.ToString(), count.ToString(), Fixture.Accumulate(count, x).ToString() }).ToArray();
 
-    private static (PeBatch Batch, byte[] Module) Link()
+    private static (PeBatch Batch, byte[] Module, ResidentDiagnostic?[] Diagnostics) Link()
     {
         var root = Entry(ArrayPrograms.Linked);
         var bridge = File.ReadAllBytes(typeof(Samples.Numeric).Assembly.Location);
@@ -510,14 +510,23 @@ internal static class ResidentWasmChecks
             BinaryPrimitives.WriteUInt16LittleEndian(cyclicScope.AsSpan(at), checked((ushort)((rid << 2) | 3)));
         }
         var lanes = PeBatch.LinkBatch([[root, bridge, leaf], [root, bridge, wrongVersion], [root, leaf, bridge],
-            [cyclicScope, bridge, leaf], [Entry(ArrayPrograms.LinkedConstraint), bridge, leaf]], new());
+            [cyclicScope, bridge, leaf], [Entry(ArrayPrograms.LinkedConstraint), bridge, leaf],
+            [root, wrongVersion, bridge]], new());
         var results = lanes.ExecuteScalar();
         if (!results.Artifact(0).SequenceEqual(module) || !results.Artifact(2).SequenceEqual(module) ||
             results.Publication[2] != MemberBinding.Unresolved || results.Publication[3] != 0 ||
             results.Publication[6] != MemberBinding.Unresolved || results.Publication[7] != 0 ||
             results.Publication[8] != IntegerGraph.Unsupported || results.Publication[9] != 0)
             throw new Exception("Cross-lane binding error");
-        return (lanes, module);
+        var origins = Enumerable.Range(0, lanes.Count).Select(results.Diagnostic).ToArray();
+        uint compute = (uint)typeof(Samples.Numeric).GetMethod(nameof(Samples.Numeric.Compute), [typeof(int), typeof(int)])!.MetadataToken;
+        uint constrained = (uint)typeof(Samples.Numeric).GetMethod(nameof(Samples.Numeric.NeedsStruct))!.MetadataToken;
+        if (origins[0] is not null || origins[2] is not null || origins[1]?.Origin != new ResidentDiagnosticOrigin(1, compute) ||
+            origins[3]?.Origin != new ResidentDiagnosticOrigin(0, (uint)((Func<int>)ArrayPrograms.Linked).Method.MetadataToken) ||
+            origins[4]?.Origin != new ResidentDiagnosticOrigin(1, constrained) ||
+            origins[5]?.Origin != new ResidentDiagnosticOrigin(2, compute))
+            throw new Exception("Wrong diagnostic origin for root or linked method: " + JsonSerializer.Serialize(origins));
+        return (lanes, module, origins);
     }
 
     private static IEnumerable<(byte[] Image, int Expected)> WideProgramCases() =>
@@ -560,7 +569,7 @@ internal static class ResidentWasmChecks
         var (wideNative, artifacts) = WideNativeOutput();
         return new { upload = ResidentCompiler.Upload(batch), cases, Bits, Wide,
             wideNative = new { upload = ResidentCompiler.Upload(wideNative), artifacts },
-            linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module,
+            linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module, linked.Diagnostics,
                 unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };
     }
 
@@ -716,7 +725,8 @@ internal static class ResidentWasmChecks
             Exceptions: FeaturePolicy.Required), [1, 1, 64, 7, 1]);
         VerifyHostContract(module, requiresEh, requiresAll, cases[0].Expected);
         var shortBuffer = PeBatch.Pack([image], target: new(), outputBytes: 64).ExecuteScalar();
-        if (shortBuffer.Publication is not [ResidentWasm.OutputFull, 0] || shortBuffer.Diagnostics[0] != 1)
+        if (shortBuffer.Publication is not [ResidentWasm.OutputFull, 0] || shortBuffer.Diagnostics[0] != 1 ||
+            shortBuffer.Diagnostic(0)?.Origin is not null)
             throw new Exception("Partial module published");
         byte[] wide = ResidentCompiler.CompileWasm(image, new WasmTarget(Width: AddressWidth.Bits64,
             InitialPages: 2, MaximumPages: 3, Exceptions: FeaturePolicy.Forbidden, BulkMemory: FeaturePolicy.Forbidden));

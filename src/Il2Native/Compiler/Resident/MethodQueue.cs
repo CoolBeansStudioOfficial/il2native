@@ -21,12 +21,14 @@ internal static class MethodQueue
     private const int Tail = 0, Used = 1, Error = 2, ProtectedCalls = 3, Head = 10, SymbolicInstances = 11;
     // After the ordered join, the first worker slot becomes a program fact.
     internal static int EffectFlagIndex(int bytes) => checked(bytes * Stride);
-    [InlineArray(12)]
+    internal static int DiagnosticMethodIndex(int bytes) => checked(EffectFlagIndex(bytes) + 1);
+    private const int DiagnosticMethod = 12;
+    [InlineArray(13)]
     private struct State<T> { private T first; }
     [InlineArray(8)]
     private struct Row<T> { private T first; }
 
-    internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value)
+    internal static (T Status, T Instructions, T Reached, T Edges, T LastOffset, T ConstantShape, T Value, T DiagnosticToken)
         Import<T, TOps, TSource>(TOps op, int budget, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info,
             ReadOnlySpan<T> headers, ReadOnlySpan<T> generics, ReadOnlySpan<T> raw, bool includeExports, TOps exports, bool linked, TOps catalog)
         where TOps : IQueueWords<T> where TSource : IByteSlice<T>, allows ref struct
@@ -37,7 +39,7 @@ internal static class MethodQueue
         T first = op.Subtract(end, op.Literal(Fields));
         T jobs = op.Multiply(capacity, op.Literal(Stride));
         State<T> state = default;
-        for (int i = 0; i < 12; i++) state[i] = zero;
+        for (int i = 0; i < 13; i++) state[i] = zero;
         state[Tail] = op.IfEqual(info[3], zero, zero, one);
         T extra = includeExports ? exports.Load(one) : zero;
         state[Error] = includeExports ? exports.Load(zero) : zero;
@@ -53,7 +55,7 @@ internal static class MethodQueue
         op.Fold(project, state, new SpecializeInstance<T, TOps>(op, first));
         op.Store(end, state[Tail], one);
         op.Store(jobs, state[ProtectedCalls], one);
-        return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9]);
+        return (state[Error], state[4], state[5], state[6], state[7], state[8], state[9], state[DiagnosticMethod]);
     }
 
     private readonly struct Seed<T, TOps>(TOps op, TOps exports, T first, T jobs) : IRowStep<T>
@@ -273,7 +275,10 @@ internal static class MethodQueue
         public void Apply(T index, scoped Span<T> state)
         {
             T zero = C(0), job = op.Add(jobs, op.Multiply(index, C(Job)));
-            state[Error] = op.IfEqual(state[Error], zero, op.Load(job), state[Error]);
+            T firstError = op.IfEqual(state[Error], zero, C(1), zero);
+            T slot = op.Subtract(first, op.Multiply(state[Head], C(Fields)));
+            T token = op.Load(slot);
+            state[Error] = op.IfEqual(firstError, C(1), op.Load(job), state[Error]);
             state[ProtectedCalls] = op.Or(state[ProtectedCalls], op.Load(op.Add(job, C(8))));
             for (int i = 1; i <= 6; i++)
                 state[i + 3] = op.IfEqual(state[Head], zero, op.Load(op.Add(job, C((uint)i))), state[i + 3]);
@@ -292,6 +297,8 @@ internal static class MethodQueue
                 op.IfEqual(copied, C(1), op.Load(op.Add(job, C(10))), op.Load(op.Add(job, C(7)))), zero);
             T substitution = op.And(op.Load(op.Add(job, C(11))), C(CallSubstitutionMask));
             op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs, copied, substitution));
+            T locate = op.IfEqual(state[Error], zero, zero, firstError);
+            state[DiagnosticMethod] = op.IfEqual(locate, C(1), token, state[DiagnosticMethod]);
             state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
         }
     }

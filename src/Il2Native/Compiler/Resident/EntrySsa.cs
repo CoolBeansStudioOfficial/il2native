@@ -24,6 +24,9 @@ internal static class EntrySsa
         T status = Require(method.Result, op.Literal(IntegerSignatures.I4), Require(method.Count, zero, zero));
         status = IntegerSignatures.CheckMethod(op, signature[1], signature[2], status);
         status = op.IfEqual(method.Status, zero, status, method.Status);
+        T selected = op.IfEqual(status, zero, one, op.IfEqual(signature[3], zero, one, zero));
+        T token = op.IfEqual(body[0], zero, op.IfEqual(selected, one, graph.DiagnosticToken, zero), zero);
+        op.Store(op.Literal((uint)MethodQueue.DiagnosticMethodIndex(capacity)), token, one);
         status = op.IfEqual(status, zero, graph.Status, status);
         status = op.IfEqual(signature[3], zero, graph.Status, status);
         status = op.IfEqual(body[0], zero, status, body[0]);
