@@ -46,10 +46,21 @@ in a separate WASM host with imported linear memory and matches the .NET result.
   reference order preserved the bytes. A wrong-version reference prevented
   publication in its lane while neighboring compilations succeeded.
 
-Cross-assembly calls currently cover public static methods on top-level types
-in unsigned, neutral-culture assemblies with supported numeric and array
-signatures. General type identity, nested types, generics, objects, dispatch,
-exceptions, collections and broader library support remain open.
+- By `83d51b51`, normal exits run one or two verified finally handlers, whether
+  nested or separate, with distinct continuations and call-site effect checks.
+  Exceptional unwinding and the CLI two-pass filter order remain unsupported.
+- By `77f76b56`, the resident compiler imports a supported generic method
+  definition once and keeps its closed primitive instances distinct. Fixtures
+  exercise typed arguments, returns and locals, linked calls, and forwarded
+  substitutions through recursive calls and later worker rounds. The focused
+  run passed 174 scalar wasm32 modules, 64 wasm64 fixtures and 175 hardware
+  WebGPU executions, with 666 PE/CLI rows checked.
+
+Cross-assembly calls currently cover public static methods on supported types
+in unsigned, neutral-culture assemblies, including the verified primitive
+generic subset. General type identity and layout, generic types and nominal
+constraints, objects, dispatch, full exceptions, collections and broader
+library support remain open. These slices are not the Milestone 3 exit audit.
 
 ### 4. Memory model
 
