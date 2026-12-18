@@ -13,5 +13,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Il2Native/Driver/Il2Native.Driver.csproj" />
+    <ProjectReference Include="../Il2Native/Wasm/Il2Native.Wasm.csproj" />
   </ItemGroup>
 </Project>

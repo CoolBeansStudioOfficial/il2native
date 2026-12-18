@@ -33,10 +33,8 @@ public sealed class CompileOptions
     public IReadOnlyList<string> KeepMetadata { get; init; } = [];
     /// <summary>Plugin libraries, loaded in-process.</summary>
     public IReadOnlyList<string> Plugins { get; init; } = [];
-    /// <summary>When set, the module's sourceMappingURL section names the source map there (SPEC 4.2).</summary>
+    /// <summary>Optional location of the published source map (SPEC 4.2).</summary>
     public string? SourceMapUrl { get; init; }
-    /// <summary>The Web API binding backend: "js" (the default).</summary>
-    public string WebBinding { get; init; } = "js";
 }
 
 /// <summary>What a compile gives: the module, its diagnostics, its source map, and the files a host needs beside it.</summary>
@@ -47,10 +45,9 @@ public sealed class CompileResult
     public IReadOnlyList<Diagnostic> Diagnostics { get; init; } = [];
     /// <summary>Source Map v3 of the module (byte offsets to source lines).</summary>
     public string? SourceMap { get; init; }
-    /// <summary>Files to place in the module's directory: native libraries' WASM, host-import modules' JavaScript.</summary>
+    /// <summary>Target-specific files to publish next to the artifact.</summary>
     public IReadOnlyList<string> Files { get; init; } = [];
-    /// <summary>Files the compiler wrote, to place in the module's directory: (name, content), e.g. the Web API bindings'
-    /// web.glue.mjs.</summary>
+    /// <summary>Generated companion files to publish next to the artifact.</summary>
     public IReadOnlyList<(string Name, byte[] Content)> GeneratedFiles { get; init; } = [];
     public bool Success => Module.Length > 0 && !Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error);
 }
@@ -58,16 +55,13 @@ public sealed class CompileResult
 /// <summary>The compiler as a library (SPEC 2). The command line (src/Il2Native.Cli) builds a project and calls this.</summary>
 public static class Il2NativeCompiler
 {
-    public static CompileResult Compile(CompileOptions o)
+    public static CompileResult Compile(CompileOptions o, IBackEnd backEnd)
     {
         var mainPath = Path.GetFullPath(o.MainAssembly);
         if (!File.Exists(Path.Combine(o.Framework, "System.Private.CoreLib.dll")))
             return Failed("IL2N0003", $"no framework directory with System.Private.CoreLib.dll: {o.Framework}");
-        var backEnd = new Il2Native.Wasm.WasmTarget();
-        if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
-            return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
-        var typeTarget = backEnd.TypeSystemTarget;
-        var target = DescribeTarget(backEnd, webBackend);
+        var target = backEnd.Configure();
+        if (target.Error is { } error) return new() { Diagnostics = [error] };
         var appDir = Path.GetDirectoryName(mainPath)!;
         var frameworkFiles = Directory.GetFiles(o.Framework, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
         var names = frameworkFiles.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -82,8 +76,8 @@ public static class Il2NativeCompiler
         var natives = Path.Combine(o.Framework, "il2native.natives.txt");
         var assets = PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
             appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!));
-        var assemblies = AssemblyImport.Load(typeTarget, mainPath, appFiles, frameworkFiles);
-        var c = new IlCompiler(assemblies, target, features) { Checked = o.Checked, MaxPages = o.MaxPages };
+        var assemblies = AssemblyImport.Load(target.Layout, mainPath, appFiles, frameworkFiles);
+        var c = new IlCompiler(assemblies, target.Capabilities, features) { Checked = o.Checked, MaxPages = o.MaxPages };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
 
         if (o.StateExports) c.StateExports = true;
@@ -98,9 +92,6 @@ public static class Il2NativeCompiler
             Module = output.Bytes, Diagnostics = output.Diagnostics, SourceMap = output.SourceMap, Files = output.Files, GeneratedFiles = output.GeneratedFiles
         };
     }
-
-    internal static TargetCapabilities DescribeTarget(IBackEnd backEnd, IHostGlue? glue) =>
-        new(backEnd.PointerSize, backEnd.MaxBranchTableTargets, glue?.Description);
 
     internal static NativeInputs PrepareNativeInputs(IBackEnd backEnd, string? runtimeTable, IEnumerable<string> appDirectories)
     {

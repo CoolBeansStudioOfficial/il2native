@@ -22,6 +22,7 @@
   <ItemGroup>
     <Compile Include="../../src/Il2Native.Cli/Program.cs" />
     <ProjectReference Include="Driver/Driver.csproj" />
+    <ProjectReference Include="Wasm/Wasm.csproj" />
     <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-*" />
     <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="10.0.0-*" />
   </ItemGroup>

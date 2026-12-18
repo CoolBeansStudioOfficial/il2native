@@ -63,7 +63,7 @@ static class FeatureInputChecks
 
         CompileResult Compile()
         {
-            var result = Il2NativeCompiler.Compile(options);
+            var result = Il2NativeCompiler.Compile(options, TestConfiguration.NewBackEnd());
             if (!result.Success) throw new InvalidOperationException(string.Join("; ", result.Diagnostics));
             return result;
         }

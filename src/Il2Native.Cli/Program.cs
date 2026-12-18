@@ -96,8 +96,8 @@ try
     var result = Il2Native.IL.Il2NativeCompiler.Compile(new Il2Native.IL.CompileOptions
     {
         MainAssembly = assembly, Framework = framework, ExtraAssemblies = extra, Checked = isChecked, MaxPages = maxPages,
-        StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl, WebBinding = webBinding!,
-    });
+        StateExports = stateExports, KeepMetadata = keepMetadata, Plugins = plugins, SourceMapUrl = sourceMapUrl,
+    }, new Il2Native.Wasm.WasmTarget(webBinding!));
     foreach (var d in result.Diagnostics) Console.Error.WriteLine(d);
     if (!result.Success) return 1;
     var outDir = Path.GetDirectoryName(Path.GetFullPath(output))!;

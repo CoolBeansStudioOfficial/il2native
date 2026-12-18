@@ -12,6 +12,5 @@
     <Compile Include="../../../src/Il2Native/Wasm/**/*.cs" Exclude="../../../src/Il2Native/Wasm/obj/**;../../../src/Il2Native/Wasm/bin/**" />
     <ProjectReference Include="../BackEndContract/BackEndContract.csproj" />
     <ProjectReference Include="../Core/Core.csproj" />
-    <InternalsVisibleTo Include="Il2Native.Driver" />
   </ItemGroup>
 </Project>

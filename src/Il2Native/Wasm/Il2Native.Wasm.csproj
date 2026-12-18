@@ -10,7 +10,6 @@
   <ItemGroup>
     <ProjectReference Include="../BackEndContract/Il2Native.BackEndContract.csproj" />
     <ProjectReference Include="../Core/Il2Native.Core.csproj" />
-    <InternalsVisibleTo Include="Il2Native.Driver" />
     <InternalsVisibleTo Include="Il2Native.IL.Tests" />
   </ItemGroup>
 </Project>

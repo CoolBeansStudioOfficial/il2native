@@ -36,11 +36,7 @@ static class TypeSystemChecks
         internal LowModule? Consumed { get; private set; }
         internal int Discoveries { get; private set; }
         internal NativeLibraryFiles NativeFiles { get; } = new();
-        public string Target => real.Target;
-        public int PointerSize => real.PointerSize;
-        public int MaxBranchTableTargets => real.MaxBranchTableTargets;
-        public IReadOnlyList<string> HostGlues => real.HostGlues;
-        public IHostGlue? HostGlue(string name) => real.HostGlue(name);
+        public BackEndConfiguration Configure() => real.Configure();
         public NativeLibraryFiles FindNativeLibraries(string dir)
         {
             Discoveries++;
@@ -98,9 +94,19 @@ static class TypeSystemChecks
         c.True("the active middle end cannot reference a callable backend",
             !middleRefs.Any(a => a.Name is "Il2Native.BackEndContract" or "Il2Native.Wasm" or "Il2Native.Driver") &&
             typeof(IBackEnd).Assembly != typeof(LowModule).Assembly);
+        c.True("the public composition root is built without the concrete backend",
+            typeof(Il2NativeCompiler).Assembly.GetReferencedAssemblies().All(a => a.Name != "Il2Native.Wasm"));
         c.True("type-system context takes only the target descriptor",
             typeof(IlContext).GetConstructors().SelectMany(x => x.GetParameters()).Select(x => x.ParameterType)
                 .SequenceEqual([typeof(TargetDetails)]));
+        var selected = new RecordingBackEnd(firstWriter);
+        var fromPublicApi = Il2NativeCompiler.Compile(new CompileOptions
+        {
+            MainAssembly = prog, Framework = Path.GetDirectoryName(lib)!, Assemblies = [],
+        }, selected);
+        c.True("the public entry point invokes only its supplied encoder with verified low code",
+            fromPublicApi.Success && selected.Encodes == 1 &&
+            selected.Consumed is { ValidateAlways: true, ValidationProblems.Count: 0 });
         var recording = new RecordingBackEnd(firstWriter);
         ArtifactSection authored = new("example.payload", [0, 255, 1], "test", "il2native.section:example.payload");
         var lowering = new Il2Native.IL.Lower.IlCompiler(loaded with { ArtifactSections = [authored] }, TestConfiguration.BuildTarget(recording), null);

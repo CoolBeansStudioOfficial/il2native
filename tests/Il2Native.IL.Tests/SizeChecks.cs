@@ -22,7 +22,7 @@ static class SizeChecks
         {
             var dir = Path.Combine(Build.Dir, "size-" + name);
             var dll = Build.Compile(name, [source], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray(), dir: dir);
-            var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [] });
+            var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [] }, TestConfiguration.NewBackEnd());
             if (!result.Success) { c.True($"{name} compiles: " + string.Join("; ", result.Diagnostics), false); continue; }
             c.True($"{name}: {result.Module.Length:N0} bytes, under NetWasm's {NetWasmHello:N0}", result.Module.Length < NetWasmHello);
         }

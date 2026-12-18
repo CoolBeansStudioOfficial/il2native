@@ -1,27 +1,22 @@
 #nullable enable
 using System.Collections.Generic;
+using Internal.TypeSystem;
 
 namespace Il2Native.IL.Ir;
 
 /// <summary>Callable backend interface, visible to the driver and emitters only (SPEC 2, 11).</summary>
 public interface IBackEnd
 {
-    /// <summary>The target's name (wasm32).</summary>
-    string Target { get; }
-    /// <summary>The bytes a pointer takes on the target: the layouts are computed for it.</summary>
-    int PointerSize { get; }
-    /// <summary>The most targets a branch table (BrTable) may have on the target: a dispatch wider than that is a chain of
-    /// tests.</summary>
-    int MaxBranchTableTargets { get; }
+    /// <summary>Resolve this backend's options before the front end opens the program.</summary>
+    BackEndConfiguration Configure();
     BackEndOutput Compile(LowModule module, BackEndOptions options);
-    /// <summary>The host glues the target has for host bindings (HostBindings.cs), by name; the first is the default.</summary>
-    IReadOnlyList<string> HostGlues { get; }
-    /// <summary>The host glue of the name, null when the target has none of it.</summary>
-    IHostGlue? HostGlue(string name);
     /// <summary>The native libraries' builds for the target in the directory (and where the target's packages put
     /// them under it), with the host code of host-import modules.</summary>
     NativeLibraryFiles FindNativeLibraries(string dir);
 }
+
+/// <summary>Only layout and capability facts cross into the front and middle ends.</summary>
+public sealed record BackEndConfiguration(TargetDetails Layout, TargetCapabilities Capabilities, Diagnostic? Error = null);
 
 public sealed class BackEndOptions
 {

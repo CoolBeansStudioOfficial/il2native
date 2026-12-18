@@ -207,15 +207,18 @@ internal sealed class LowTranslation
 }
 
 /// <summary>The WASM back end as the compiler's target (wasm32: pointers of 4 bytes).</summary>
-public sealed class WasmTarget : IBackEnd
+public sealed class WasmTarget(string hostAbi = "js") : IBackEnd
 {
-    public string Target => "wasm32";
-    public int PointerSize => TypeSystemTarget.PointerSize;
-    internal TargetDetails TypeSystemTarget => new(TargetArchitecture.Wasm32, TargetOS.Browser, TargetAbi.Unknown);
-    /// <summary>V8 refuses a br_table of more targets (kV8MaxWasmFunctionBrTableSize): the module always loads.</summary>
-    public int MaxBranchTableTargets => 65520;
-    public IReadOnlyList<string> HostGlues => ["js"];
-    public IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
+    static IHostGlue? HostGlue(string name) => name switch { "js" => new HostGlueJs(), _ => null };
+
+    public BackEndConfiguration Configure()
+    {
+        var layout = new TargetDetails(TargetArchitecture.Wasm32, TargetOS.Browser, TargetAbi.Unknown);
+        var glue = HostGlue(hostAbi);
+        // V8's kV8MaxWasmFunctionBrTableSize bounds the branch-table capability.
+        return new(layout, new(layout.PointerSize, 65520, glue?.Description),
+            glue == null ? new(DiagnosticSeverity.Error, "IL2N0005", $"no web binding backend '{hostAbi}' (there is: js)") : null);
+    }
     public NativeLibraryFiles FindNativeLibraries(string dir) => NativeLibraries.Find(dir);
     public BackEndOutput Compile(LowModule module, BackEndOptions options)
     {
@@ -225,7 +228,7 @@ public sealed class WasmTarget : IBackEnd
         var result = new BackEndOutput { Bytes = bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems, Diagnostics = o.Diagnostics, Files = module.Linkage.Assets };
         if (result.Problems.Count == 0 && module.HostBindings is { } bindings)
         {
-            if (HostGlue(bindings.Target.Name) is not { } glue || glue.Description != bindings.Target)
+            if (HostGlue(hostAbi) is not { } glue || glue.Description != bindings.Target)
                 throw new InvalidOperationException("The low module's host ABI does not match the selected target.");
             result.GeneratedFiles = [(bindings.Target.FileName, glue.Generate(bindings.Bindings, bindings.Layout))];
         }

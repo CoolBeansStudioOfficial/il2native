@@ -56,11 +56,11 @@ static class ModuleSectionChecks
             resources: [Resource("il2native.section:my.payload", payload), Resource("il2native.section:il2native.version", [9])]);
         var incompatible = Il2NativeCompiler.Compile(new CompileOptions
         {
-            MainAssembly = Path.Combine(dir, "does-not-exist.dll"), Framework = fw, Assemblies = [], WebBinding = "invalid-host-abi"
-        });
+            MainAssembly = Path.Combine(dir, "does-not-exist.dll"), Framework = fw, Assemblies = []
+        }, new Il2Native.Wasm.WasmTarget("invalid-host-abi"));
         c.True("the selected backend rejects incompatible configuration before the front end opens input",
             !incompatible.Success && incompatible.Diagnostics.Single().Id == "IL2N0005");
-        var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked, SourceMapUrl = "sections.wasm.map" });
+        var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked, SourceMapUrl = "sections.wasm.map" }, TestConfiguration.NewBackEnd());
         if (!result.Success) { c.True("the program compiles: " + string.Join("; ", result.Diagnostics), false); return; }
         var wasm = result.Module;
         var mod = Parse(wasm);
