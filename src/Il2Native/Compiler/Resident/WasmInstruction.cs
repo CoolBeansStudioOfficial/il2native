@@ -6,7 +6,7 @@ namespace Il2Native.Compiler.Resident;
 // Execute straight-line successors by falling through. Nonlinear edges update
 // the program counter and branch back to the enclosing dispatch loop.
 internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip, T pc,
-    T method, T helpers, T managed, T owns, T mode, T resumes, bool wide) : IRowStep<T>
+    T method, T helpers, T managed, T owns, T resumes, bool wide) : IRowStep<T>
     where TOps : IQueueWords<T>
 {
     private T C(uint n) => op.Literal(n);
@@ -95,16 +95,10 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         // Scalar arrays have no finalizers. Calls need the high-water mark;
         // allocations may also reuse a gap below a surviving alias.
         T allocate = Eq(kind, NewArray);
-        T place = op.And(Eq(mode, 1), op.Or(call, allocate));
+        T boundary = op.Or(call, allocate);
+        T place = op.IfEqual(op.And(boundary, managed), one, Field(RegisterPlan.RewindBefore), zero);
         Restore(ref w, place, markLocal);
-        // A wide callee cannot name every incoming reference in its plan.
-        // Keep all of its arguments below the mark in that case.
-        T callee = op.Subtract(C((uint)(src.Capacity - 1)),
-            op.Multiply(op.Add(literal, one), C(RegisterPlan.Method)));
-        T calleeMode = op.And(src.Load(op.Add(callee, C(4))), C(RegisterPlan.OwnershipMask));
-        T transfer = op.IfEqual(calleeMode, C(FrameOwnership.Preserve), zero, call);
-        T mask = op.IfEqual(transfer, one, Field(RegisterPlan.CallerRoots), Field(RegisterPlan.High));
-        T roots = op.IfEqual(place, one, mask, zero);
+        T roots = op.IfEqual(place, one, Field(RegisterPlan.High), zero);
         T search = op.And(allocate, op.IfEqual(roots, zero, zero, one));
         w.Optional(search, 0x03, 0x40);
         Protection<T> pending = default;

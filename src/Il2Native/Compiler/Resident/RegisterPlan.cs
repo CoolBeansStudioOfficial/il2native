@@ -9,7 +9,9 @@ internal static class RegisterPlan
 {
     internal const int Kind = 0, Immediate = 1, High = 2, Storage = 3, Left = 4, Right = 5,
         Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
-    internal const int CallerRoots = Second; // calls have no second successor
+    // Calls and allocations have no second successor. Scratch caller roots
+    // become the frozen rewind action once every callee mode is known.
+    internal const int RewindBefore = Second;
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint NoEntry = 15, Unresolved = 16, InvalidOperation = 23;
     internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
@@ -35,9 +37,50 @@ internal static class RegisterPlan
         state[0] = dst.IfEqual(state[0], zero, effects, state[0]);
         dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
             new LowerMethod<T, TOps>(dst, src, live, end, count));
-        dst.Store(dst.Literal((uint)(dst.Capacity - 1)), dst.IfEqual(state[0], zero, count, zero), one);
+        T published = dst.IfEqual(state[0], zero, count, zero);
+        T planEnd = dst.Literal((uint)(dst.Capacity - 1));
+        dst.Fold(dst.IfEqual(state[2], one, published, zero), state,
+            new FinishMethod<T, TOps>(dst, planEnd));
+        dst.Store(planEnd, published, one);
         status[0] = state[0];
         status[1] = state[2];
+    }
+
+    private readonly struct FinishMethod<T, TOps>(TOps op, T end) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T slot = op.Subtract(end, op.Multiply(op.Add(index, C(1)), C(Method)));
+            T mode = op.And(op.Load(op.Add(slot, C(4))), C(OwnershipMask));
+            op.Fold(op.Load(op.Add(slot, C(1))), state,
+                new FinishBoundary<T, TOps>(op, end, op.Load(slot), mode));
+        }
+    }
+
+    private readonly struct FinishBoundary<T, TOps>(TOps op, T end, T start, T mode) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+        public void Apply(T pc, scoped Span<T> state)
+        {
+            T zero = C(0), one = C(1), row = op.Multiply(op.Add(start, pc), C(Stride));
+            T kind = op.Load(row);
+            T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
+            T boundary = op.Or(call, op.IfEqual(kind, C(IntegerGraph.NewArray), one, zero));
+            T rewind = op.IfEqual(mode, one, boundary, zero);
+            // Call ordinals were checked while building the plan. Do not
+            // interpret an unrelated immediate as a method reference.
+            T id = op.IfEqual(call, one, op.Load(op.Add(row, C(Immediate))), zero);
+            T callee = op.Subtract(end, op.Multiply(op.Add(id, one), C(Method)));
+            T calleeMode = op.And(op.Load(op.Add(callee, C(4))), C(OwnershipMask));
+            T transfer = op.IfEqual(calleeMode, C(FrameOwnership.Preserve), zero, call);
+            T action = op.Add(row, C(RewindBefore)), mask = op.Add(row, C(High));
+            T retained = op.IfEqual(transfer, one, op.Load(action), op.Load(mask));
+            op.Store(mask, op.IfEqual(rewind, one, retained, zero), boundary);
+            op.Store(action, rewind, boundary);
+        }
     }
 
     private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, T end, T count) : IRowStep<T>
