@@ -1136,6 +1136,11 @@ internal static class ResidentWasmChecks
                     return row;
             return -1;
         }
+        byte[] conversion = EntryImages.Build(0, false, maxStack: 1, instructions: [0x17, 0xb7, 0x2a]);
+        Check(conversion, graph => Find(graph, IntegerGraph.ConvertOvf),
+            (graph, row) => graph[row + IntegerGraph.Storage] = uint.MaxValue);
+        Check(conversion, graph => Find(graph, IntegerGraph.ConvertOvf),
+            (graph, row) => graph[row + IntegerGraph.Left] = uint.MaxValue);
         byte[] division = EntryImages.Build(0, false, maxStack: 2, instructions: [0x17, 0x17, 0x5b, 0x2a]);
         Check(division, graph => Find(graph, IntegerGraph.Divide),
             (graph, row) => graph[row + IntegerGraph.Left] = 0);

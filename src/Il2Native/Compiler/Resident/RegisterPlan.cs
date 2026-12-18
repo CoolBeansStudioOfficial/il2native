@@ -11,6 +11,9 @@ internal static class RegisterPlan
         Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
     // Integral binary-division rows have no immediate, storage or call arity.
     internal const int FaultKinds = Arity, PairLeftLow = Immediate, PairLeftHigh = High, PairRight = Storage;
+    // A checked conversion has one operand, no immediate and no call arity.
+    internal const int RangeMinLow = Immediate, RangeMinHigh = High, RangeLimitLow = Right, RangeLimitHigh = Arity;
+    internal const int ConversionFlags = Input;
     // Calls, array operations and returns have no second successor.
     // Scratch caller roots become verified actions after callee modes are known.
     internal const int RegionActions = Second;
@@ -204,6 +207,29 @@ internal static class RegisterPlan
             op.Fold(ArithmeticChecks.IsIntegralDivision(op, kind, result), state,
                 new LowerDivision<T, TOps>(op, dst, kind, result,
                     Field(row, IntegerGraph.Left), Field(row, IntegerGraph.Right), length, native64));
+            op.Fold(IntegerGraph.CheckedConversion(op, kind), state,
+                new LowerConversion<T, TOps>(op, dst, kind, input, Field(row, IntegerGraph.Storage),
+                    Field(row, IntegerGraph.Left), length, native64));
+        }
+    }
+
+    private readonly struct LowerConversion<T, TOps>(TOps op, T row, T kind, T input, T storage, T lhs, T length, bool native64)
+        : IRowStep<T> where TOps : IIndexedWords<T>
+    {
+        private T C(uint n) => op.Literal(n);
+
+        public void Apply(T index, scoped Span<T> state)
+        {
+            T zero = C(0), one = C(1);
+            var check = ArithmeticChecks.Conversion(op, kind, input, storage, native64);
+            T operand = op.IfLess(op.Subtract(lhs, one), length, one, zero);
+            T error = op.IfEqual(op.And(check.Valid, operand), one, zero, C(InvalidOperation));
+            state[0] = op.IfEqual(state[0], zero, error, state[0]);
+            op.Store(op.Add(row, C(ConversionFlags)), check.Flags, one);
+            op.Store(op.Add(row, C(RangeMinLow)), check.MinLow, one);
+            op.Store(op.Add(row, C(RangeMinHigh)), check.MinHigh, one);
+            op.Store(op.Add(row, C(RangeLimitLow)), check.LimitLow, one);
+            op.Store(op.Add(row, C(RangeLimitHigh)), check.LimitHigh, one);
         }
     }
 
