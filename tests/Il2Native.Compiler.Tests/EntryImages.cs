@@ -12,7 +12,7 @@ internal static class EntryImages
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
         int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally, bool intArrayFixture = false,
-        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false)
+        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false, bool genericCallsHelper = false)
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata || intArrayFixture ||
             (exceptionPadding >= 0 && exceptionKind == ExceptionRegionKind.Catch);
@@ -230,7 +230,9 @@ internal static class EntryImages
             var generic = metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static,
                 MethodImplAttributes.IL, name, sig, Body(il =>
                 {
-                    il.LoadConstantI4(123);
+                    if (genericCallsHelper)
+                        il.Call(MetadataTokens.MethodDefinitionHandle(MetadataTokens.GetRowNumber(entry) + 1));
+                    else il.LoadConstantI4(123);
                     il.OpCode(ILOpCode.Ret);
                 }, 1), MetadataTokens.ParameterHandle(1));
             var parameter = metadata.AddGenericParameter(generic, GenericParameterAttributes.None,

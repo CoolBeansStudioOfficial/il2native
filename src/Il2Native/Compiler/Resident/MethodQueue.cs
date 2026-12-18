@@ -10,9 +10,10 @@ namespace Il2Native.Compiler.Resident;
 internal static class MethodQueue
 {
     internal const int Fields = 4;
+    internal const uint ReusedTemplate = 0x40000000;
     // Each worker receives one body row, arity, start and reserved length.
     // Its summary replaces the body row before the ordered join.
-    private const int Workers = 8, Job = 12, Scratch = Workers * Job;
+    private const int Workers = 8, Job = 13, Scratch = Workers * Job;
     // A MethodDef occupies at least 14 bytes. Reserve a reverse index by RID
     // without inspecting metadata before executor selection.
     internal static int Width(int bytes, int maxImage) =>
@@ -86,30 +87,46 @@ internal static class MethodQueue
             T args = op.IfEqual(main, one, zero, op.Load(op.Add(slot, one)));
             op.Store(slot, token, one);
             T ordinary = op.IfEqual(op.And(args, C(CallSubstitutionMask)), zero, one, zero);
-            op.Store(Key(op, jobs, token), head, ordinary);
-            op.Store(op.Add(slot, one), args, one);
+            // Reserve runs in queue order, so a duplicate can see the
+            // canonical definition even within the same worker wave.
+            T key = Key(op, jobs, token), hint = op.Load(key);
+            T earlier = op.IfLess(hint, head, one, zero);
+            T known = op.Subtract(first, op.Multiply(op.IfEqual(earlier, one, hint, zero), C(Fields)));
+            T knownArgs = op.And(op.Load(op.Add(known, one)), C(CallSubstitutionMask));
+            T exact = op.IfEqual(op.Load(known), token,
+                op.IfEqual(knownArgs, zero, zero, earlier), zero);
+            T template = op.And(exact, op.IfEqual(ordinary, one, zero, one));
+            op.Store(key, head, op.IfEqual(template, one, zero, one));
+            T packed = op.IfEqual(template, one, op.Or(args, C(ReusedTemplate)), args);
+            op.Store(op.Add(slot, one), packed, one);
             Row<T> selected = default, body = default;
             ImageCatalog.Record<T> record = default;
             if (linked) ImageCatalog.Locate(catalog, token, record);
             var view = new ImageWindow<T, TOps, TSource>(op, image, record[0], record[1], linked);
             T local = linked ? op.Subtract(token, record[2]) : token;
             DependencyMethod.Define(op, view, linked ? record[ImageCatalog.Methods..ImageCatalog.Info] : methods,
-                op.IfEqual(main, one, zero, local), selected);
+                op.IfEqual(op.Or(main, template), one, zero, local), selected);
             EntryBody.Define(op, view, linked ? record[ImageCatalog.Header..ImageCatalog.Methods] : header, selected, body);
             T job = op.Add(jobs, op.Multiply(index, C(Job)));
+            T entrySize = op.IfEqual(main, one, entry[3], body[3]);
+            T length = op.IfEqual(template, one, op.Load(op.Add(known, C(3))), entrySize);
+            T start = state[Used], remaining = op.Subtract(capacity, start);
+            T size = op.IfLess(remaining, length, zero, length);
+            T copyStatus = op.IfEqual(size, length, zero, C(CapacityExceeded));
             for (int i = 0; i < 8; i++)
             {
-                body[i] = op.IfEqual(main, one, entry[i], body[i]);
-                op.Store(op.Add(job, C((uint)i)), body[i], one);
+                T import = op.IfEqual(main, one, entry[i], body[i]);
+                T copy = i == 0 ? copyStatus : zero;
+                op.Store(op.Add(job, C((uint)i)), op.IfEqual(template, one, copy, import), one);
             }
-            T start = state[Used], remaining = op.Subtract(capacity, start);
-            T size = op.IfLess(remaining, body[3], zero, body[3]);
             op.Store(op.Add(slot, C(2)), start, one);
-            op.Store(op.Add(slot, C(3)), body[3], one);
+            op.Store(op.Add(slot, C(3)), length, one);
             op.Store(op.Add(job, C(8)), token, one);
             op.Store(op.Add(job, C(9)), start, one);
             op.Store(op.Add(job, C(10)), size, one);
             op.Store(op.Add(job, C(11)), op.And(args, C(CallSubstitutionMask)), one);
+            T source = op.Add(op.Load(op.Add(known, C(2))), one);
+            op.Store(op.Add(job, C(12)), op.IfEqual(template, one, source, zero), one);
             state[Used] = op.Add(start, size);
         }
     }
@@ -161,12 +178,15 @@ internal static class MethodQueue
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[0], zero, error, body[0]);
+            T template = op.Load(op.Add(job, C(12)));
+            error = op.IfEqual(template, zero, error, body[0]);
 
             // Stack propagation is complete. Reuse its queue column to compact
             // live call offsets in IL order, independently in each worker.
             CallCount<T> calls = default;
             calls[0] = calls[1] = zero;
-            op.Fold(op.IfEqual(error, zero, available, zero), calls, new Collect<T, TOps>(op, offset));
+            T scan = op.IfEqual(template, zero, op.IfEqual(error, zero, available, zero), zero);
+            op.Fold(scan, calls, new Collect<T, TOps>(op, offset));
             if (linked)
             {
                 CallCount<T> binding = default;
@@ -223,10 +243,25 @@ internal static class MethodQueue
                 state[i + 3] = op.IfEqual(state[Head], zero, op.Load(op.Add(job, C((uint)i))), state[i + 3]);
             state[Head] = op.Add(state[Head], C(1));
             T offset = op.Multiply(op.Load(op.Add(job, C(9))), C(Stride));
+            T source = op.Load(op.Add(job, C(12)));
+            T copy = op.IfEqual(state[Error], zero, op.IfEqual(source, zero, zero,
+                op.Multiply(op.Load(op.Add(job, C(10))), C(Stride))), zero);
+            // The canonical job merged first, including its bound calls.
+            // This verified scalar template has no substitution-dependent
+            // operations. Each closed method gets its own read-only copy.
+            op.Fold(copy, state, new CopyTemplate<T, TOps>(op,
+                op.Multiply(op.Subtract(source, C(1)), C(Stride)), offset));
             T count = op.IfEqual(state[Error], zero, op.Load(op.Add(job, C(7))), zero);
             op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs));
             state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
         }
+    }
+
+    private readonly struct CopyTemplate<T, TOps>(TOps op, T source, T target) : IRowStep<T>
+        where TOps : IIndexedWords<T>
+    {
+        public void Apply(T index, scoped Span<T> state) =>
+            op.Store(op.Add(target, index), op.Load(op.Add(source, index)), op.Literal(1));
     }
 
     private static T Key<T, TOps>(TOps op, T jobs, T token) where TOps : IIndexedWords<T> =>

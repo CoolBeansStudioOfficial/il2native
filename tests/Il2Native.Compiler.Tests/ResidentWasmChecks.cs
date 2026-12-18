@@ -227,7 +227,8 @@ internal static class ResidentWasmChecks
     {
         // The repeated Int32 instantiation should reuse a single callee;
         // Int64 gets a separate callee despite having the same IL definition.
-        byte[] image = EntryImages.Build(0, wideHeaps, maxStack: 2, genericMetadata: true, unconstrainedGeneric: true,
+        byte[] image = EntryImages.Build(0, wideHeaps, maxStack: 2, genericMetadata: true,
+            unconstrainedGeneric: true, genericCallsHelper: true, callees: [new(0, [0x1f, 123, 0x2a])],
             instructions: [0x28, 1, 0, 0, 0x2b, 0x28, 3, 0, 0, 0x2b, 0x58, 0x28, 1, 0, 0, 0x2b, 0x58, 0x2a]);
         var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
         try
@@ -238,12 +239,18 @@ internal static class ResidentWasmChecks
         }
         finally { context.Unload(); }
         var result = PeBatch.Pack([image], PeHeaderChecks.GraphBudget, new WasmTarget()).ExecuteScalar();
-        if (result.Graph[^1] != 3) throw new Exception("Closed instantiations did not receive exact shared ordinals");
+        if (result.Graph[^1] != 4) throw new Exception("Closed instantiations did not receive exact shared ordinals");
         int end = result.Graph.Length - 1;
         int i4 = end - MethodQueue.Fields * 2, i8 = end - MethodQueue.Fields * 3;
         if (result.Graph[i4] != result.Graph[i8] ||
-            result.Graph[i4 + 1] != 8u << 16 || result.Graph[i8 + 1] != 10u << 16)
-            throw new Exception("The closed directory conflated a definition with its substitutions");
+            result.Graph[i4 + 1] != 8u << 16 || result.Graph[i8 + 1] != (10u << 16 | MethodQueue.ReusedTemplate))
+            throw new Exception("The closed directory conflated a definition with its substitutions or imported the template twice");
+        foreach (int instance in new[] { i4, i8 })
+        {
+            int firstInstruction = (int)result.Graph[instance + 2] * IntegerGraph.Stride;
+            if (result.Graph[firstInstruction] != IntegerGraph.Call || result.Graph[firstInstruction + IntegerGraph.High] != 4)
+                throw new Exception("A shared template lost its frozen call binding");
+        }
         var linked = PeBatch.LinkBatch([[image]], new WasmTarget()).ExecuteScalar();
         if (linked.Publication[0] != 0 || !linked.Artifact(0).SequenceEqual(result.Artifact(0)))
             throw new Exception("Linked import changed local closed-instance identity");
