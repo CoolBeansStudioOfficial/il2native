@@ -24,6 +24,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T call = Eq(kind, Call), ret = Eq(kind, Return);
         T load = op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal));
         T store = op.Or(Eq(kind, StoreArgument), Eq(kind, StoreLocal));
+        T floatStore = op.And(Eq(kind, StoreLocal), IntegerSignatures.IsFloat(op, storage));
         T branch = Range(kind, BranchEqual, 10), comparison = Range(kind, Equal, 5);
         T cond = Range(kind, IfFalse, 2), table = Eq(kind, Switch);
         T arithmetic = Range(kind, Add, 6), unary = Range(kind, Negate, 2);
@@ -100,7 +101,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(integerUnary, 0x42);
         w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), integerUnary);
         w.Index(load, 0x20, literal);
-        LoadInteger(ref w, hasLeft, left, widenLeft);
+        LoadInteger(ref w, op.And(hasLeft, Eq(floatStore, 0)), left, widenLeft);
         w.When(op.Or(floatNegate, floatCompare), 0xbf);
         T narrowBinary = op.Or(shortShift, op.And(division, narrowResult));
         w.When(narrowBinary, 0xa7);
@@ -193,6 +194,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(narrow, 0x42); w.Byte(distance, narrow);
         w.Byte(op.IfEqual(signed, one, C(0x87), C(0x88)), narrow);
         w.When(narrowResult, 0xa7); w.When(narrowResult, 0xac);
+        EmitFloatStore(ref w, floatStore, Eq(storage, IntegerSignatures.R4), left);
         w.Index(store, 0x21, literal);
         w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(RegisterPlan.Destination));
         T empty = op.And(ret, nothing);
@@ -261,9 +263,23 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         }
     }
 
-    // Float values only travel between SSA registers in this slice. No
-    // float storage or ABI boundary is admitted, and comparisons do not
-    // expose NaN payloads.
+    // Transient F values and typed local slots use i64 bit carriers.
+    // Narrow and canonicalize at the local storage boundary, not on dup,
+    // branch transfer, or unrelated integer operations.
+    private void EmitFloatStore(ref WasmWriter<T, TOps> w, T enabled, T single, T slot)
+    {
+        w.Index(enabled, 0x20, slot);
+        w.Integer(enabled, C(uint.MaxValue), C(0x7fffffff));
+        w.When(enabled, 0x83); // discard sign
+        w.Integer(enabled, C(0), C(0x7ff00000));
+        w.Optional(enabled, 0x56, 0x04, 0x7e); // magnitude > infinity: NaN
+        w.Integer(enabled, C(0), C(0x7ff80000)); // positive quiet NaN, in the widened carrier
+        w.When(enabled, 0x05);
+        w.Index(enabled, 0x20, slot);
+        w.Optional(op.And(enabled, single), 0xbf, 0xb6, 0xbb, 0xbd); // f64 -> f32 -> carrier
+        w.When(enabled, 0x0b);
+    }
+
     private void EmitFloatConversion(ref WasmWriter<T, TOps> w, T enabled, T kind, T fromFloat, T input32)
     {
         T r4 = Eq(kind, ConvertR4);

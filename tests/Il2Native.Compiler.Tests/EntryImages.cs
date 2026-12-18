@@ -12,7 +12,7 @@ internal static class EntryImages
         bool moduleInitializer = false, bool ownerInitializer = false, bool separateOwner = false,
         int emptyTypes = 0, int helpers = 0, bool neighborInitializer = false, byte[]? instructions = null,
         int locals = 0, bool initLocals = true, IntegerGraphChecks.Callee[]? callees = null, bool genericMetadata = false, byte[]? methodSpec = null, bool useNonGenericOwner = false, bool nativeLocals = false, int exceptionPadding = -1, ExceptionRegionKind exceptionKind = ExceptionRegionKind.Finally, bool intArrayFixture = false,
-        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false, bool genericCallsHelper = false, bool genericIdentity = false, bool genericArithmetic = false, bool genericLocal = false, string entryName = "Main")
+        int finallyChoice = -1, bool splitFinallyContinuation = false, bool thirdFinallyContinuation = false, bool unconstrainedGeneric = false, bool genericCallsHelper = false, bool genericIdentity = false, bool genericArithmetic = false, bool genericLocal = false, string entryName = "Main", bool floatLocals = false, bool doubleLocals = false)
     {
         separateOwner |= ownerInitializer || emptyTypes > 0 || neighborInitializer || genericMetadata || intArrayFixture ||
             (exceptionPadding >= 0 && exceptionKind == ExceptionRegionKind.Catch);
@@ -65,6 +65,8 @@ internal static class EntryImages
                     if (symbolicLocals && i == 1) local.GenericMethodTypeParameter(0);
                     else if (intArrayFixture) local.SZArray().Int32();
                     else if (nativeLocals) local.IntPtr();
+                    else if (floatLocals) local.Single();
+                    else if (doubleLocals) local.Double();
                     else local.Int32();
                 }
                 handle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(signature));

@@ -79,7 +79,9 @@ internal struct WasmWriter<T, TOps>(TOps op, T start) where TOps : IQueueWords<T
         {
             int shift = i * 7;
             T bits = shift >= 32 ? op.ShiftRight(hi, shift - 32) : op.ShiftRight(lo, shift);
-            if (i == 4) bits = op.Or(bits, op.ShiftLeft(hi, 4));
+            // Only three bits cross the word boundary into this byte.
+            // Mask before shuffling so constant WGSL operands cannot overflow.
+            if (i == 4) bits = op.Or(bits, op.ShiftLeft(op.And(hi, C(7)), 4));
             Byte(op.Or(bits, C(128)), enabled);
         }
         Byte(op.IfLess(hi, C(0x80000000), C(0), C(127)), enabled);

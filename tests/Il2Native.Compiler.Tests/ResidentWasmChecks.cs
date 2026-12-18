@@ -316,7 +316,7 @@ internal static class ResidentWasmChecks
         results.Add((42, 0));
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
-        foreach (var test in FloatComparisons())
+        foreach (var test in FloatComparisons().Concat(FloatLocalCases()))
         {
             images.Add(test.Image);
             results.Add((test.Expected, 0));
@@ -552,7 +552,7 @@ internal static class ResidentWasmChecks
     }
 
     private static IEnumerable<(byte[] Image, int Expected)> WideProgramCases() =>
-        FinallyCases().Concat(FloatComparisons()).Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
+        FinallyCases().Concat(FloatComparisons()).Concat(FloatLocalCases()).Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
             .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()))
             .Append((Entry(GenericPrograms.Combined), GenericPrograms.Combined()))
             .Append((Entry(GenericPrograms.SymbolicFlow), GenericPrograms.SymbolicFlow()))
@@ -640,6 +640,67 @@ internal static class ResidentWasmChecks
             Literal(bytes, il, 16777216, true);
             Op(bytes, il, OpCodes.Ceq); Op(bytes, il, OpCodes.Ret);
         });
+    }
+
+    private static IEnumerable<(byte[] Image, int Expected)> FloatLocalCases()
+    {
+        foreach (bool single in new[] { true, false })
+        foreach (var (value, initialized, wideIndex) in new (double, bool, bool)[]
+        {
+            (0, false, false), (16777217, true, false), (double.Epsilon, true, false),
+            (double.MaxValue, true, true), (-0.0, true, true),
+            (BitConverter.Int64BitsToDouble(unchecked((long)0xfff0000000000042)), true, false),
+            (BitConverter.Int64BitsToDouble(0x7ff8000000000069), true, true)
+        })
+        {
+            var oracle = new DynamicMethod("FloatLocal", typeof(int), Type.EmptyTypes);
+            ILGenerator il = oracle.GetILGenerator();
+            int slot = wideIndex ? 4 : 0;
+            for (int i = 0; i <= slot; i++) il.DeclareLocal(single ? typeof(float) : typeof(double));
+            var bytes = new List<byte>();
+            void Literal(double number)
+            {
+                long bits = BitConverter.DoubleToInt64Bits(number);
+                bytes.Add(0x23);
+                for (int i = 0; i < 8; i++) bytes.Add(unchecked((byte)(bits >> (8 * i))));
+                il.Emit(OpCodes.Ldc_R8, number);
+            }
+            if (initialized)
+            {
+                Literal(value);
+                if (wideIndex) { il.Emit(OpCodes.Stloc_S, (byte)slot); bytes.AddRange([0x13, (byte)slot]); }
+                else { il.Emit(OpCodes.Stloc_0); bytes.Add(0x0a); }
+            }
+            if (wideIndex) { il.Emit(OpCodes.Ldloc, (short)slot); bytes.AddRange([0xfe, 12, (byte)slot, 0]); }
+            else { il.Emit(OpCodes.Ldloc_0); bytes.Add(0x06); }
+            double stored = single ? (float)value : value;
+            Literal(stored);
+            il.Emit(double.IsNaN(stored) ? OpCodes.Clt_Un : OpCodes.Ceq);
+            il.Emit(OpCodes.Ret);
+            bytes.AddRange([0xfe, double.IsNaN(stored) ? (byte)5 : (byte)1, 0x2a]);
+            byte[] image = EntryImages.Build(0, false, maxStack: 2, instructions: bytes.ToArray(),
+                locals: slot + 1, floatLocals: single, doubleLocals: !single);
+            yield return (image, oracle.CreateDelegate<Func<int>>()());
+        }
+    }
+
+    private static void CheckCanonicalFloatStore()
+    {
+        // Functionally the current subset can test unordered values but
+        // cannot observe payloads. Check the backend guard and its exact
+        // positive quiet-NaN constant independently of the input payload.
+        byte[] canonicalBranch = [0x56, 0x04, 0x7e, 0x42, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+            0xfc, 0xff, 0, 0x05];
+        foreach (var width in new[] { AddressWidth.Bits32, AddressWidth.Bits64 })
+        foreach (bool single in new[] { true, false })
+        {
+            // ldc.r8 negative signaling NaN; stloc; ldc.i4.0; ret.
+            byte[] image = EntryImages.Build(0, false, instructions: [0x23, 0x42, 0, 0, 0, 0, 0, 0xf0, 0xff,
+                0x0a, 0x16, 0x2a], locals: 1, floatLocals: single, doubleLocals: !single);
+            byte[] module = ResidentCompiler.CompileWasm(image, new WasmTarget(Width: width));
+            if (module.AsSpan().IndexOf(canonicalBranch) < 0)
+                throw new Exception("Float store did not emit the deterministic NaN guard");
+        }
     }
 
     private static IEnumerable<(byte[] Image, int Expected, int Fault)> FaultableIntegerCases()
@@ -1035,6 +1096,7 @@ internal static class ResidentWasmChecks
 
     internal static void Run()
     {
+        CheckCanonicalFloatStore();
         VerifyDiagnosticNames();
         VerifyLifetimePlan();
         VerifyOperationGate();

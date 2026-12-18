@@ -10,12 +10,16 @@ internal static class IntegerSignatures
 {
     internal const uint Malformed = 8, Unsupported = 9;
     internal const uint Void = 1, Boolean = 2, Char = 3, I1 = 4, U1 = 5, I2 = 6, U2 = 7,
-        I4 = 8, U4 = 9, I8 = 10, U8 = 11, NativeInt = 0x18, NativeUInt = 0x19, IntArray = 0x1d;
+        I4 = 8, U4 = 9, I8 = 10, U8 = 11, R4 = 12, R8 = 13, NativeInt = 0x18, NativeUInt = 0x19, IntArray = 0x1d;
 
     internal const uint GenericParameter0 = 0xfe, GenericStackType = 5; // symbolic until instance projection
 
     internal static T Stack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
-        op.IfEqual(type, op.Literal(GenericParameter0), op.Literal(GenericStackType), ConcreteStack(op, type));
+        op.IfEqual(type, op.Literal(GenericParameter0), op.Literal(GenericStackType),
+            op.IfEqual(IsFloat(op, type), op.Literal(1), op.Literal(IntegerGraph.FloatStack), ConcreteStack(op, type)));
+
+    internal static T IsFloat<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
+        op.IfLess(op.Subtract(type, op.Literal(R4)), op.Literal(2), op.Literal(1), op.Literal(0));
 
     private static T ConcreteStack<T, TOps>(TOps op, T type) where TOps : IWordOps<T> =>
         op.IfLess(type, op.Literal(Boolean), op.Literal(0),
@@ -37,7 +41,7 @@ internal static class IntegerSignatures
     [InlineArray(2)]
     private struct Check<T> { private T first; }
 
-    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source, T templateArgument)
+    private readonly ref struct Element<T, TOps, TSource>(TOps op, TSource source, T templateArgument, bool locals = false)
         : IRowStep<T> where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -50,6 +54,7 @@ internal static class IntegerSignatures
             T symbolic = op.IfEqual(templateArgument, zero, zero, op.IfEqual(next, zero, variable, zero));
             T valid = op.IfLess(op.Subtract(type, op.Literal(Boolean)), op.Literal(U8 - Boolean + 1),
                 one, op.Or(symbolic, op.Or(IsNative(op, type), op.IfEqual(next, op.Literal(I4), array, zero))));
+            if (locals) valid = op.Or(valid, IsFloat(op, type));
             state[0] = op.IfEqual(valid, one, state[0], op.Literal(Unsupported));
             state[1] = op.Add(state[1], op.Add(one, op.Or(array, variable)));
         }
@@ -142,7 +147,7 @@ internal static class IntegerSignatures
         Check<T> check = default;
         check[0] = status;
         check[1] = op.Add(payload, fixedBytes);
-        op.Fold(op.IfEqual(status, zero, count, zero), check, new Element<T, TOps, TSource>(op, image, templateArgument));
+        op.Fold(op.IfEqual(status, zero, count, zero), check, new Element<T, TOps, TSource>(op, image, templateArgument, locals));
         T end = op.Add(payload, length);
         status = op.IfEqual(check[0], zero, op.IfEqual(check[1], end, zero, unsupported), check[0]);
         return new(status, op.IfEqual(status, zero, count, zero), op.Add(payload, fixedBytes), end, result);
