@@ -80,32 +80,6 @@ public sealed partial class IlCompiler
 
     // ------------------------------------------------------------------ native libraries
 
-    readonly HashSet<string> _libraries = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<(string, string), (string type, string method)> _pinvokes = new();
-    readonly Dictionary<(string, string, string), (string type, string method)> _internalCalls = new();
-
-    /// <summary>Reads the binding table of the runtime-provided native libraries (the framework's il2native.natives.txt).</summary>
-    public void LoadNatives(string path)
-    {
-        _nativePaths.Add(path);
-        // (the native libraries beside the framework's table: the browser pack's libraries' own, as WebAssembly side modules)
-        FindNativeLibraries([System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!]);
-        foreach (var raw in File.ReadAllLines(path))
-        {
-            var line = raw.Trim('\r');
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-            var p = line.Split('\t');
-            switch (p[0])
-            {
-                case "library": _libraries.Add(Strip(p[1])); break;
-                case "pinvoke": _pinvokes[(Strip(p[1]), p[2])] = (p[3], p[4]); break;
-                case "internalcall": _internalCalls[(p[1], p[2], p[3])] = (p[4], p[5]); break;
-            }
-        }
-    }
-
-    static string Strip(string lib) => lib.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || lib.EndsWith(".so") ? Path.GetFileNameWithoutExtension(lib) : lib;
-
     MethodDesc CoreByMetadataName(string type, string method)
     {
         var parts = type.Split('/');
@@ -128,12 +102,12 @@ public sealed partial class IlCompiler
         {
             var md = em.GetPInvokeMethodMetadata();
             var entry = string.IsNullOrEmpty(md.Name) ? em.GetName() : md.Name;
-            return _pinvokes.TryGetValue((Strip(md.Module), entry), out var target) ? CoreByMetadataName(target.type, target.method) : null;
+            return _nativeInputs.Bindings.Invokes.TryGetValue((RuntimeNativeBindings.Strip(md.Module), entry), out var target) ? CoreByMetadataName(target.type, target.method) : null;
         }
         if (em.IsInternalCall)
         {
             var key = (((EcmaModule)em.Module).Assembly.GetName().Name!, MetadataName((MetadataType)em.OwningType), em.GetName());
-            return _internalCalls.TryGetValue(key, out var target) ? CoreByMetadataName(target.type, target.method) : null;
+            return _nativeInputs.Bindings.InternalCalls.TryGetValue(key, out var target) ? CoreByMetadataName(target.type, target.method) : null;
         }
         return null;
     }
@@ -143,12 +117,12 @@ public sealed partial class IlCompiler
         if (em.IsPInvoke)
         {
             var md = em.GetPInvokeMethodMetadata();
-            var lib = Strip(md.Module);
+            var lib = RuntimeNativeBindings.Strip(md.Module);
             var entry = string.IsNullOrEmpty(md.Name) ? em.GetName() : md.Name;
-            if (_pinvokes.TryGetValue((lib, entry), out var target)) return FunctionFor(CoreByMetadataName(target.type, target.method));
+            if (_nativeInputs.Bindings.Invokes.TryGetValue((lib, entry), out var target)) return FunctionFor(CoreByMetadataName(target.type, target.method));
             // (a runtime-provided library may have more entry points in a WASM build beside the framework: libSystem.IO.Compression.Native's Brotli)
-            if (_libraries.Contains(lib) && LinkedNativeFunction(m, em, md, entry) is { } beside) return beside;
-            if (_libraries.Contains(lib)) return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
+            if (_nativeInputs.Bindings.Libraries.Contains(lib) && LinkedNativeFunction(m, em, md, entry) is { } beside) return beside;
+            if (_nativeInputs.Bindings.Libraries.Contains(lib)) return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
             if (LinkedNativeFunction(m, em, md, entry) is { } linked) return linked; // (a library shipped as WASM: NativeLibraries.cs)
             Warn(DiagnosticIds.LibraryWithoutWasm, $"P/Invoke into '{md.Module}' ({entry}): the library has no WASM build in {(PackageOf((EcmaModule)em.Module) is { } pkg ? "the package " + pkg : "the assembly " + ((EcmaModule)em.Module).Assembly.GetName().Name)}; the call throws DllNotFoundException", m);
             return Thrower(m, "System", "DllNotFoundException", $"Unable to load shared library '{md.Module}' or one of its dependencies.");
@@ -156,7 +130,7 @@ public sealed partial class IlCompiler
         if (em.IsInternalCall)
         {
             var key = (((EcmaModule)em.Module).Assembly.GetName().Name!, MetadataName((MetadataType)em.OwningType), em.GetName());
-            if (_internalCalls.TryGetValue(key, out var target)) return FunctionFor(CoreByMetadataName(target.type, target.method));
+            if (_nativeInputs.Bindings.InternalCalls.TryGetValue(key, out var target)) return FunctionFor(CoreByMetadataName(target.type, target.method));
             return null;
         }
         return null;

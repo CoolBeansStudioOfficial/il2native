@@ -269,7 +269,6 @@ public sealed partial class IlCompiler
         // (what the set-up gave this compiler: the exports and the program's module, the kept metadata, the libraries)
         again.ExportModules.AddRange(ExportModules); again.ProgramModule = ProgramModule; again.KeepMetadata.AddRange(KeepMetadata); CarryOverLibraries(again);
         again.Plugins.AddRange(Plugins);
-        foreach (var p in _nativePaths) again.LoadNatives(p);
         return again;
     }
 

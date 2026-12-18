@@ -288,7 +288,6 @@ public sealed partial class IlCompiler
 
     /// <summary>This round's module is the one encoded (PlanContext.FinalRound; true without rounds).</summary>
     internal bool FinalRound = true;
-    readonly List<string> _nativePaths = [];
 
     /// <summary>One round over the whole program, in the three phases: reach (every method
     /// reached is imported and summarized, nothing lowered: Memory/Solver.cs), the solve, then lowering from main in

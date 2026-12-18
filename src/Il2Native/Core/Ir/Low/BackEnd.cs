@@ -41,16 +41,13 @@ public sealed class BackEndOutput
 }
 
 /// <summary>A native library's build for the target (SPEC 9), as the back end read it: its memory and table, the
-/// functions it exports (their types), and the imports nothing provides. Base and Used are the middle end's: where its
-/// memory goes, and whether the program calls it.</summary>
+/// functions it exports (their types), and the imports nothing provides.</summary>
 public sealed class NativeLibrary
 {
     public required string Name, Path;
     public int MemorySize, MemoryAlign, TableSize;
     public readonly Dictionary<string, LowSig> Functions = new(System.StringComparer.Ordinal);
     public readonly List<string> Unresolved = [];
-    public IAddress? Base;
-    public bool Used;
 }
 
 /// <summary>What the back end found in a directory: the native libraries' builds for the target, and the host code of

@@ -44,25 +44,35 @@ public sealed partial class IlCompiler
     /// <summary>The stack a native library gets for its own calls (it does not share the module's).</summary>
     const int NativeStackSize = 64 * 1024;
 
-    readonly Dictionary<string, NativeLibrary> _nativeLibraries = new(StringComparer.OrdinalIgnoreCase);
-    readonly List<string> _libraryDirs = [];
-
-    /// <summary>The native libraries' builds for the target in these directories, and the host-import modules' host
-    /// code beside them: the back end finds and reads them (IBackEnd.FindNativeLibraries).</summary>
-    public void FindNativeLibraries(IEnumerable<string> dirs)
+    sealed class LibraryUse(NativeAsset definition)
     {
-        foreach (var d in dirs)
+        public NativeAsset Definition { get; } = definition;
+        public IAddress? Base;
+        public bool Used;
+    }
+
+    readonly Dictionary<string, LibraryUse> _nativeLibraries = new(StringComparer.OrdinalIgnoreCase);
+    NativeInputs _nativeInputs = NativeInputs.Empty;
+    bool _nativeInputsSet;
+
+    internal void UseNativeInputs(NativeInputs inputs)
+    {
+        if (_nativeInputsSet) throw new InvalidOperationException("Native inputs are supplied once.");
+        _nativeInputsSet = true;
+        _nativeInputs = inputs;
+        AddNativeAssets(inputs.Framework);
+        AddNativeAssets(inputs.Application);
+    }
+
+    void AddNativeAssets(NativeAssets assets)
+    {
+        foreach (var (module, file) in assets.HostModules) _hostGlue.TryAdd(module, file);
+        foreach (var definition in assets.Libraries)
         {
-            if (_libraryDirs.Contains(d)) continue;
-            _libraryDirs.Add(d);
-            var found = BackEnd.FindNativeLibraries(d);
-            foreach (var (module, file) in found.HostModules) _hostGlue.TryAdd(module, file);
-            foreach (var lib in found.Libraries)
-            {
-                var stem = System.IO.Path.GetFileNameWithoutExtension(lib.Path);
-                _nativeLibraries.TryAdd(stem, lib);
-                if (stem.StartsWith("lib", StringComparison.Ordinal) && stem.Length > 3) _nativeLibraries.TryAdd(stem[3..], lib);
-            }
+            var lib = new LibraryUse(definition);
+            var stem = System.IO.Path.GetFileNameWithoutExtension(definition.Path);
+            _nativeLibraries.TryAdd(stem, lib);
+            if (stem.StartsWith("lib", StringComparison.Ordinal) && stem.Length > 3) _nativeLibraries.TryAdd(stem[3..], lib);
         }
     }
 
@@ -74,29 +84,18 @@ public sealed partial class IlCompiler
     /// <summary>The host-import modules any round imported (shared by the rounds, as the linked libraries are).</summary>
     SortedSet<string> _hostModules = new(StringComparer.Ordinal);
 
-    void CarryOverLibraries(IlCompiler next) { next._linkedLibraries = _linkedLibraries; next._hostModules = _hostModules; next._webOutput = _webOutput; next.WebBackend = WebBackend; next.FindNativeLibraries(_libraryDirs); }
+    void CarryOverLibraries(IlCompiler next) { next._linkedLibraries = _linkedLibraries; next._hostModules = _hostModules; next._webOutput = _webOutput; next.WebBackend = WebBackend; next.UseNativeInputs(_nativeInputs); }
 
-    /// <summary>Copies the WASM builds of the libraries the module links next to it, where the host looks.</summary>
     /// <summary>The files a host needs beside the module: the native libraries' WASM builds any round linked and the
     /// JavaScript of the host-import modules the program uses.</summary>
     public IEnumerable<string> FilesBesideModule()
     {
-        foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Path))) yield return lib.Path;
+        foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used || _linkedLibraries.Contains(l.Definition.Path))) yield return lib.Definition.Path;
         foreach (var mod in _hostModules) if (_hostGlue.TryGetValue(mod, out var glue)) yield return glue;
     }
 
-    /// <summary>Copies FilesBesideModule into the module's directory.</summary>
-    public void CopyNativeLibraries(string dir)
-    {
-        foreach (var f in FilesBesideModule())
-        {
-            var to = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(f));
-            if (!string.Equals(System.IO.Path.GetFullPath(f), System.IO.Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase)) File.Copy(f, to, true);
-        }
-    }
-
     /// <summary>The library a P/Invoke's module name names: `name`, `libname`, with or without an extension.</summary>
-    NativeLibrary? LinkedLibrary(string module)
+    LibraryUse? LinkedLibrary(string module)
     {
         var n = System.IO.Path.GetFileName(module);
         foreach (var ext in new[] { ".dll", ".so", ".dylib", ".wasm" })
@@ -116,12 +115,12 @@ public sealed partial class IlCompiler
         if (em.HasCustomAttribute("System.Runtime.InteropServices", "WasmImportLinkageAttribute")) return HostImportFunction(m, em, md, entry);
         var lib = LinkedLibrary(md.Module);
         if (lib == null) return null;
-        if (lib.Unresolved.Count > 0)
+        if (!lib.Definition.Unresolved.IsEmpty)
         {
-            Warn(DiagnosticIds.LibraryUnresolvedImports, $"P/Invoke into '{md.Module}' ({entry}): its WASM build {System.IO.Path.GetFileName(lib.Path)} needs {string.Join(", ", lib.Unresolved.Take(5))}, which nothing provides; the call throws DllNotFoundException", m);
+            Warn(DiagnosticIds.LibraryUnresolvedImports, $"P/Invoke into '{md.Module}' ({entry}): its WASM build {System.IO.Path.GetFileName(lib.Definition.Path)} needs {string.Join(", ", lib.Definition.Unresolved.Take(5))}, which nothing provides; the call throws DllNotFoundException", m);
             return Thrower(m, "System", "DllNotFoundException", $"Unable to load shared library '{md.Module}' or one of its dependencies.");
         }
-        if (!lib.Functions.TryGetValue(entry, out var nativeType))
+        if (!lib.Definition.Functions.TryGetValue(entry, out var nativeType))
         {
             Warn(DiagnosticIds.EntryPointMissing, $"P/Invoke into '{md.Module}' ({entry}): its WASM build exports no '{entry}'; the call throws EntryPointNotFoundException", m);
             return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}'.");
@@ -133,13 +132,13 @@ public sealed partial class IlCompiler
             return Thrower(m, "System", "NotSupportedException", $"il2native does not marshal {plan.Unsupported} for a P/Invoke yet ({m}).");
         }
         var wanted = new LowSig((plan.Return.Kind == MK.StructIndirect ? [VK.I32] : Array.Empty<VK>()).Concat(plan.Params.SelectMany(p => p.Native)).ToArray(), plan.Return.Native);
-        if (!wanted.Equals(nativeType))
+        if (!nativeType.Matches(wanted))
         {
-            Warn(DiagnosticIds.EntryPointSignature, $"P/Invoke {m}: '{entry}' of {System.IO.Path.GetFileName(lib.Path)} is ({string.Join(", ", nativeType.Params)}) -> ({string.Join(", ", nativeType.Results)}), the declaration marshals to ({string.Join(", ", wanted.Params)}) -> ({string.Join(", ", wanted.Results)}); the call throws EntryPointNotFoundException", m);
+            Warn(DiagnosticIds.EntryPointSignature, $"P/Invoke {m}: '{entry}' of {System.IO.Path.GetFileName(lib.Definition.Path)} is ({string.Join(", ", nativeType.Params)}) -> ({string.Join(", ", nativeType.Results)}), the declaration marshals to ({string.Join(", ", wanted.Params)}) -> ({string.Join(", ", wanted.Results)}); the call throws EntryPointNotFoundException", m);
             return Thrower(m, "System", "EntryPointNotFoundException", $"Unable to find an entry point named '{entry}' in shared library '{md.Module}' with the signature the declaration marshals to.");
         }
         ReserveLibrary(lib);
-        var import = Module.AddImport(lib.Name, entry, $"native {lib.Name}.{entry}", wanted);
+        var import = Module.AddImport(lib.Definition.Name, entry, $"native {lib.Definition.Name}.{entry}", wanted);
         return EmitNativeStub(m, plan, import, md.Flags.SetLastError);
     }
 
@@ -160,14 +159,14 @@ public sealed partial class IlCompiler
         return EmitNativeStub(m, plan, import, md.Flags.SetLastError);
     }
 
-    void ReserveLibrary(NativeLibrary lib)
+    void ReserveLibrary(LibraryUse lib)
     {
         if (lib.Used) return;
         lib.Used = true;
-        _linkedLibraries.Add(lib.Path);
-        int align = Math.Max(16, 1 << Math.Min(lib.MemoryAlign, 12));
-        int size = (lib.MemorySize + 15) / 16 * 16 + NativeStackSize;
-        lib.Base = NamedStatic("native." + lib.Name, size, align);
+        _linkedLibraries.Add(lib.Definition.Path);
+        int align = Math.Max(16, 1 << Math.Min(lib.Definition.MemoryAlign, 12));
+        int size = (lib.Definition.MemorySize + 15) / 16 * 16 + NativeStackSize;
+        lib.Base = NamedStatic("native." + lib.Definition.Name, size, align);
         _nativeSection = true;
     }
 
@@ -186,11 +185,11 @@ public sealed partial class IlCompiler
         if (glue.Length > 0) Module.Sections.Add(new LowSection("il2native.hostimports", Encoding.UTF8.GetBytes(glue.ToString())));
         if (!_nativeLibraries.Values.Any(l => l.Used)) return;
         var sb = new StringBuilder();
-        foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used).OrderBy(l => l.Name, StringComparer.Ordinal))
+        foreach (var lib in _nativeLibraries.Values.Distinct().Where(l => l.Used).OrderBy(l => l.Definition.Name, StringComparer.Ordinal))
         {
             int b = lib.Base!.Address;
-            int low = b + (lib.MemorySize + 15) / 16 * 16;
-            sb.Append(lib.Name).Append('\t').Append(System.IO.Path.GetFileName(lib.Path)).Append('\t').Append(b).Append('\t').Append(low).Append('\t').Append(low + NativeStackSize).Append('\t').Append(lib.TableSize).Append('\n');
+            int low = b + (lib.Definition.MemorySize + 15) / 16 * 16;
+            sb.Append(lib.Definition.Name).Append('\t').Append(System.IO.Path.GetFileName(lib.Definition.Path)).Append('\t').Append(b).Append('\t').Append(low).Append('\t').Append(low + NativeStackSize).Append('\t').Append(lib.Definition.TableSize).Append('\n');
         }
         Module.Sections.Add(new LowSection("il2native.natives", Encoding.UTF8.GetBytes(sb.ToString())));
     }

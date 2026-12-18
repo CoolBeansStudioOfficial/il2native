@@ -40,7 +40,7 @@ public sealed partial class IlCompiler
         IlCompiler Analysis()
         {
             var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, _pluginAnalysis = true };
-            foreach (var p in _nativePaths) x.LoadNatives(p);
+            x.UseNativeInputs(_nativeInputs with { Application = NativeAssets.Empty });
             return x;
         }
         var ps = Il2Native.IL.Memory.ProgramState.Of(_ctx);

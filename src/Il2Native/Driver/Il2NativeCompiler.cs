@@ -93,8 +93,8 @@ public static class Il2NativeCompiler
         if (o.StateExports) c.StateExports = true;
         foreach (var p in o.Plugins) c.Plugins.AddRange(Plugins.PluginLoader.Load(p));
         var natives = Path.Combine(o.Framework, "il2native.natives.txt");
-        if (File.Exists(natives)) c.LoadNatives(natives);
-        c.FindNativeLibraries(appFiles.Append(mainPath).Select(Path.GetDirectoryName).Distinct()!);
+        c.UseNativeInputs(PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
+            appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!)));
         if (entry == null && !c.HasExports(null))
             return Failed("IL2N0004", $"{mainPath} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
         var lowered = c.Lower(entry);
@@ -108,6 +108,17 @@ public static class Il2NativeCompiler
         {
             Module = bytes, Diagnostics = diagnostics, SourceMap = output.SourceMap, Files = files, GeneratedFiles = generated
         };
+    }
+
+    internal static NativeInputs PrepareNativeInputs(IBackEnd backEnd, string? runtimeTable, IEnumerable<string> appDirectories)
+    {
+        string? framework = runtimeTable == null ? null : Path.GetDirectoryName(Path.GetFullPath(runtimeTable))!;
+        // The framework's assets are considered first. Each directory is read
+        // only here; private reach/lowering rounds reuse the same input facts.
+        var fixedAssets = framework == null ? NativeAssets.Empty : NativeAssets.From([backEnd.FindNativeLibraries(framework)]);
+        var bindings = runtimeTable == null ? RuntimeNativeBindings.Empty : RuntimeNativeBindings.From(File.ReadAllLines(runtimeTable));
+        var appAssets = NativeAssets.From(appDirectories.Distinct().Where(d => d != framework).Select(backEnd.FindNativeLibraries));
+        return new(fixedAssets, appAssets, bindings);
     }
 
     internal static BackEndOutput Encode(LoweredProgram program, IBackEnd backEnd)

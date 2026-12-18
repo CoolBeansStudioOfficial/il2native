@@ -33,12 +33,18 @@ static class TypeSystemChecks
     {
         internal int Encodes { get; private set; }
         internal LowModule? Consumed { get; private set; }
+        internal int Discoveries { get; private set; }
+        internal NativeLibraryFiles NativeFiles { get; } = new();
         public string Target => real.Target;
         public int PointerSize => real.PointerSize;
         public int MaxBranchTableTargets => real.MaxBranchTableTargets;
         public IReadOnlyList<string> HostGlues => real.HostGlues;
         public IHostGlue? HostGlue(string name) => real.HostGlue(name);
-        public NativeLibraryFiles FindNativeLibraries(string dir) => real.FindNativeLibraries(dir);
+        public NativeLibraryFiles FindNativeLibraries(string dir)
+        {
+            Discoveries++;
+            return NativeFiles;
+        }
         public BackEndOutput Compile(LowModule module, BackEndOptions options)
         {
             Encodes++;
@@ -82,7 +88,19 @@ static class TypeSystemChecks
                 .SequenceEqual([typeof(TargetDetails)]));
         var recording = new RecordingBackEnd(firstWriter);
         var lowering = new Il2Native.IL.Lower.IlCompiler(ctx, recording);
+        var sideModule = new NativeLibrary { Name = "boundary", Path = "libboundary.wasm" };
+        sideModule.Functions["ping"] = new LowSig([VK.I32], [VK.I64]);
+        recording.NativeFiles.Libraries.Add(sideModule);
+        var nativeInputs = Il2NativeCompiler.PrepareNativeInputs(recording, null, ["app", "app"]);
+        sideModule.Functions["ping"].Params[0] = VK.F32;
+        sideModule.Functions.Clear();
+        recording.NativeFiles.Libraries.Clear();
+        var known = nativeInputs.Application.Libraries.Single();
+        c.True("native inputs snapshot the signature and read each directory once",
+            known.Functions["ping"].Params.SequenceEqual([VK.I32]) && recording.Discoveries == 1);
+        lowering.UseNativeInputs(nativeInputs);
         var lowered = lowering.Lower(m.EntryPoint);
+        c.True("lowering and encoding do not need to discover libraries again", recording.Discoveries == 1);
         c.True("the verified low result does not invoke the encoder",
             recording.Encodes == 0 && lowered.Module.ValidateAlways && lowered.Module.ValidationProblems.Count == 0);
         c.True("the low handoff does not carry middle-end callbacks",
@@ -90,7 +108,7 @@ static class TypeSystemChecks
             !lowered.Module.TypeIds.IsEmpty);
         var emitted = Il2NativeCompiler.Encode(lowered, recording);
         c.True("only the driver encodes the exact low module, once",
-            recording.Encodes == 1 && ReferenceEquals(recording.Consumed, lowered.Module) &&
+            recording.Encodes == 1 && recording.Discoveries == 1 && ReferenceEquals(recording.Consumed, lowered.Module) &&
             emitted.Bytes.Length > 0 && emitted.Problems.Count == 0);
         c.Eq("IntPtr size", ((DefType)ctx.GetWellKnownType(WellKnownType.IntPtr)).InstanceFieldSize.AsInt, 4);
 
