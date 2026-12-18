@@ -155,17 +155,18 @@ internal static class MethodQueue
             // Stack propagation is complete. Reuse its queue column to compact
             // live call offsets in IL order, independently in each worker.
             CallCount<T> calls = default;
-            calls[0] = zero;
+            calls[0] = calls[1] = zero;
             op.Fold(op.IfEqual(error, zero, available, zero), calls, new Collect<T, TOps>(op, offset));
             if (linked)
             {
                 CallCount<T> binding = default;
                 binding[0] = error;
+                binding[1] = zero;
                 op.Fold(calls[0], binding, new MemberBinding.Bind<T, TOps, TSource>(op, catalog, bytes, record, offset));
                 error = binding[0];
             }
             op.Store(op.Add(job, C(7)), calls[0], one);
-            op.Store(op.Add(job, C(8)), op.IfEqual(calls[0], zero, zero, body[6]), one);
+            op.Store(op.Add(job, C(8)), calls[1], one);
             op.Store(job, error, one);
             op.Store(op.Add(job, one), graph.Instructions, one);
             op.Store(op.Add(job, C(2)), graph.Reached, one);
@@ -176,7 +177,7 @@ internal static class MethodQueue
         }
     }
 
-    [InlineArray(1)]
+    [InlineArray(2)]
     private struct CallCount<T> { private T first; }
 
     private readonly struct Collect<T, TOps>(TOps op, T offset) : IRowStep<T> where TOps : IIndexedWords<T>
@@ -190,6 +191,9 @@ internal static class MethodQueue
             // Signature offsets are import scratch, including in dead blocks.
             op.Store(op.Add(row, op.Literal(High)), zero, isCall);
             T call = op.And(isCall, live);
+            T flags = op.Load(op.Add(row, op.Literal(Arity)));
+            T guarded = op.IfEqual(op.And(flags, op.Literal(ProtectedCall)), zero, zero, call);
+            state[1] = op.Or(state[1], guarded);
             T slot = op.Add(offset, op.Multiply(state[0], stride));
             op.Store(op.Add(slot, op.Literal(Queue)), pc, call);
             state[0] = op.Add(state[0], call);
@@ -240,7 +244,7 @@ internal static class MethodQueue
             op.Store(op.Add(row, op.Literal(High)), op.Add(id, one), one);
             T slot = op.Subtract(first, op.Multiply(state[Tail], op.Literal(Fields)));
             op.Store(slot, token, append);
-            op.Store(op.Add(slot, one), op.Load(op.Add(row, op.Literal(Arity))), append);
+            op.Store(op.Add(slot, one), op.And(op.Load(op.Add(row, op.Literal(Arity))), op.Literal(CallArityMask)), append);
             state[Tail] = op.Add(state[Tail], append);
             state[Error] = op.IfEqual(append, fresh, state[Error], op.Literal(CapacityExceeded));
         }

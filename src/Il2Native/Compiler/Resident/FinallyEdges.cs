@@ -132,7 +132,13 @@ internal static class FinallyEdges
             T safeOp = op.IfLess(kind, C(NewArray), one, zero);
             safeOp = op.And(safeOp, Eq(Eq(kind, Switch), 0));
             safeOp = op.Or(safeOp, op.Or(leave, end));
-            safeOp = op.And(safeOp, Eq(Eq(Field(row, Storage), IntegerSignatures.IntArray), 0));
+            T outside = Eq(outer.Classify(op, pc), 0);
+            // Effects in the same method but outside the protected region
+            // propagate to callers without requiring this handler to unwind.
+            T arrayOp = op.IfLess(op.Subtract(kind, C(NewArray)), C(5), one, zero);
+            safeOp = op.Or(safeOp, op.And(outside, arrayOp));
+            T nonReference = Eq(Eq(Field(row, Storage), IntegerSignatures.IntArray), 0);
+            safeOp = op.And(safeOp, op.Or(outside, nonReference));
 
             state[Shape] = op.IfEqual(kind, zero, state[Shape], op.And(state[Shape], op.And(safeOp, validFlow)));
             Record(state, Outer, exitOuter, endOuter, a);
@@ -191,6 +197,13 @@ internal static class FinallyEdges
             state[InnerRouteHead] = op.IfEqual(innerLink, one, op.Add(pc, one), state[InnerRouteHead]);
             T handler = op.IfEqual(exitInner, one, inner.Handler, outer.Handler);
             op.Store(field, op.Add(handler, one), op.Or(exit, exitInner));
+            // A contained inner try and handler are both inside the outer
+            // protected region. Only those calls require an unwind proof.
+            T protection = outer.Classify(op, pc);
+            T call = op.IfEqual(kind, op.Literal(Call), one, zero);
+            T requiresProof = op.IfEqual(protection, zero, zero, call);
+            T arity = op.Add(row, op.Literal(Arity));
+            op.Store(arity, op.Or(op.Load(arity), op.Literal(ProtectedCall)), requiresProof);
         }
 
         private T Exit(Region<T> region, T pc, T target, T kind)

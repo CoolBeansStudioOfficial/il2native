@@ -54,6 +54,55 @@ public static class ExceptionPrograms
         return array[0] + FinallyWithPureCall();
     }
 
+    public static int FinallyWithOutsideArrays()
+    {
+        var retained = new int[1];
+        retained[0] = 4;
+        int state = 1;
+        try { state = PureChain(state); }
+        finally { state = state * 10 + 5; }
+        var after = new int[1];
+        after[0] = state;
+        return retained[0] + after[0];
+    }
+
+    public static int FinallyCallsCalleeWithOutsideArrays()
+    {
+        int state = 1;
+        try { state = FinallyWithOutsideArrays(); }
+        finally { state++; }
+        return state;
+    }
+
+    public static int FinallyWithProtectedArray()
+    {
+        int state = 1;
+        try
+        {
+            var values = new int[1];
+            values[0] = state + 2;
+            state = values[0];
+        }
+        finally { state = state * 10 + 5; }
+        return state;
+    }
+
+    public static int FinallyWithPostCleanupCall()
+    {
+        int state = 1;
+        try { state = 3; }
+        finally { state = state * 10 + 5; }
+        return state + ArrayChain(1);
+    }
+
+    public static int FinallyWithMixedCalls()
+    {
+        int state = 1;
+        try { state = PureChain(state); }
+        finally { state = state * 10 + 5; }
+        return state + ArrayChain(1);
+    }
+
     public static int FinallyWithEffectfulCall()
     {
         int state = 1;

@@ -215,6 +215,13 @@ internal static class ResidentWasmChecks
         }
     }
 
+    private static IEnumerable<(byte[] Image, int Expected)> FinallyCases()
+    {
+        foreach (var test in FinallyDestinations().Concat(NestedFinallyCases())) yield return test;
+        yield return (Entry(ExceptionPrograms.FinallyWithOutsideArrays), ExceptionPrograms.FinallyWithOutsideArrays());
+        yield return (Entry(ExceptionPrograms.FinallyWithMixedCalls), ExceptionPrograms.FinallyWithMixedCalls());
+    }
+
     private static (PeBatch Batch, Case[] Cases) Compile()
     {
         var images = new List<byte[]> { File.ReadAllBytes(typeof(Fixture).Assembly.Location) };
@@ -295,6 +302,11 @@ internal static class ResidentWasmChecks
         {
             (ExceptionPrograms.FinallyWithPureCall, 35, 0),
             (ExceptionPrograms.FinallyWithUnrelatedArray, 42, 0),
+            (ExceptionPrograms.FinallyWithPostCleanupCall, 39, 0),
+            (ExceptionPrograms.FinallyWithOutsideArrays, 39, 0),
+            (ExceptionPrograms.FinallyWithProtectedArray, 35, IntegerSignatures.Unsupported),
+            (ExceptionPrograms.FinallyCallsCalleeWithOutsideArrays, 40, IntegerSignatures.Unsupported),
+            (ExceptionPrograms.FinallyWithMixedCalls, 39, 0),
             (ExceptionPrograms.FinallyWithEffectfulCall, 45, IntegerSignatures.Unsupported)
         })
         {
@@ -408,7 +420,7 @@ internal static class ResidentWasmChecks
         var linked = Link();
         var native = NativeCases().ToArray();
         var wideInputs = native.Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
-            .Concat(FinallyDestinations().Concat(NestedFinallyCases()).Select(v => v.Image))
+            .Concat(FinallyCases().Select(v => v.Image))
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64));
@@ -549,7 +561,7 @@ internal static class ResidentWasmChecks
             }).ToArray();
         var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
         var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
-        var wideFinally = FinallyDestinations().Concat(NestedFinallyCases()).Select(test => new { test.Expected,
+        var wideFinally = FinallyCases().Select(test => new { test.Expected,
             Bytes = ResidentCompiler.CompileWasm(test.Image, new WasmTarget(Width: AddressWidth.Bits64))
         }).ToArray();
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };

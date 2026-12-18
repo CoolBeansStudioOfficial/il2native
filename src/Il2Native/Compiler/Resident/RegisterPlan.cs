@@ -131,12 +131,13 @@ internal static class RegisterPlan
             // independently keeps the original allocation protected.
             T firstArg = Register(Field(row, IntegerGraph.Left));
             T prefix = op.Subtract(ReferenceLiveness.Bit(op, firstArg), one);
-            T retained = op.IfEqual(Field(row, IntegerGraph.Arity), zero, roots, op.And(roots, prefix));
+            T arity = op.And(Field(row, IntegerGraph.Arity), C(IntegerGraph.CallArityMask));
+            T retained = op.IfEqual(arity, zero, roots, op.And(roots, prefix));
             op.Store(op.Add(dst, C(Second)), op.IfEqual(call, one, retained,
                 op.Subtract(Field(row, IntegerGraph.Second), one)), one);
             op.Store(op.Add(dst, C(Result)), Field(row, IntegerGraph.ResultType), one);
             op.Store(op.Add(dst, C(Input)), input, one);
-            op.Store(op.Add(dst, C(Arity)), Field(row, IntegerGraph.Arity), one);
+            op.Store(op.Add(dst, C(Arity)), arity, one);
         }
     }
 }
