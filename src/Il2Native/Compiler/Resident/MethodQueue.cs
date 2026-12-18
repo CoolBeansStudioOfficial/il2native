@@ -170,7 +170,8 @@ internal static class MethodQueue
             T symbolic = op.And(op.IfEqual(ordinary, one, zero, one), op.IfEqual(count, one, one, zero));
             T templateArgument = op.IfEqual(symbolic, one, C(IntegerSignatures.GenericParameter0), zero);
             T result = op.IfEqual(symbolic, one, templateArgument, C(IntegerSignatures.I4));
-            // The call path verified the closed template before appending it.
+            // The reference carries a checked ABI shape. Verify the actual
+            // definition and its constraints before importing any IL.
             signature = signature with
             {
                 Count = op.IfEqual(ordinary, one, signature.Count, count),
@@ -184,17 +185,26 @@ internal static class MethodQueue
                 Result = op.IfEqual(token, rootInfo[3], C(IntegerSignatures.I4), signature.Result)
             };
             T start = op.Load(op.Add(job, C(9))), available = op.Load(op.Add(job, C(10)));
+            T template = op.Load(op.Add(job, C(12)));
+            var parameters = linked ? record[ImageCatalog.Generics..] : rootGenerics;
+            T checkDefinition = op.IfEqual(ordinary, one, zero, op.IfEqual(template, zero, one, zero));
+            CallCount<T> proof = default;
+            proof[0] = proof[1] = zero;
+            op.Fold(checkDefinition, proof,
+                new CheckTemplate<T, TOps, ImageWindow<T, TOps, TSource>>(op, image, methods, data, parameters, local, substitution));
+            T shape = op.IfEqual(symbolic, one, C(GenericMethodSpec.SubstitutedUnary), C(GenericMethodSpec.ParameterlessScalar));
+            T verified = op.IfEqual(checkDefinition, one, op.IfEqual(proof[0], shape, one, zero), one);
             var locals = IntegerSignatures.Locals(op, image, methods, data, body[5], body[7], templateArgument);
             T offset = op.Multiply(start, C(Stride));
 
             var window = new WordWindow<T, TOps>(op, offset, op.Multiply(available, C(Stride)));
             var graph = IntegerGraph.Import<T, WordWindow<T, TOps>, ImageWindow<T, TOps, TSource>>(window, image, body, args,
-                locals, methods, data, linked ? record[ImageCatalog.Generics..] : rootGenerics, available, templateArgument, linked);
+                locals, methods, data, parameters, op.IfEqual(verified, one, available, zero), templateArgument, linked);
             T error = op.IfEqual(locals.Status, zero, graph.Status, locals.Status);
+            error = op.IfEqual(verified, one, error, C(IntegerGraph.Unsupported));
 
             error = op.IfEqual(body[3], zero, C(IntegerSignatures.Unsupported), error);
             error = op.IfEqual(body[0], zero, error, body[0]);
-            T template = op.Load(op.Add(job, C(12)));
             error = op.IfEqual(template, zero, error, body[0]);
 
             // Stack propagation is complete. Reuse its queue column to compact
@@ -221,6 +231,16 @@ internal static class MethodQueue
             op.Store(op.Add(job, C(5)), graph.ConstantShape, one);
             op.Store(op.Add(job, C(6)), graph.Value, one);
         }
+    }
+
+    private readonly ref struct CheckTemplate<T, TOps, TSource>(TOps op, TSource source, ReadOnlySpan<T> metadata,
+        ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T definition, T substitution) : IRowStep<T>
+        where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        private readonly TSource image = source;
+        private readonly ReadOnlySpan<T> methods = metadata, layout = info, parameters = generics;
+        public void Apply(T index, scoped Span<T> state) =>
+            state[0] = GenericMethodSpec.VerifyDefinition(op, image, methods, layout, parameters, definition, substitution);
     }
 
     [InlineArray(2)]

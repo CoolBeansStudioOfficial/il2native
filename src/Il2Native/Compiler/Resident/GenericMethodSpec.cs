@@ -10,7 +10,7 @@ internal static class GenericMethodSpec
 {
     internal const uint ParameterlessScalar = 1, SubstitutedUnary = 2;
 
-    internal static (T Valid, T Owner, T Arity, T Start, T End, T Definition, T PrimitiveArgument, T ClosedScalar) Read<T, TOps, TSource>(
+    internal static (T Valid, T Owner, T Arity, T Start, T End, T Definition, T PrimitiveArgument, T ScalarShape) Read<T, TOps, TSource>(
         TOps op, TSource image, ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
@@ -75,15 +75,14 @@ internal static class GenericMethodSpec
         // row nor its blob offset participates. Zero leaves binding open.
         T definitionToken = op.IfEqual(kind, zero, ownerToken, zero);
         T argument = op.IfEqual(primitive, one, firstType, zero);
-        T closed = ClosedScalarTemplate(op, image, generics, info[8..16], metadata[2], definition, definitionToken, ownerSig, ownerLength, argument);
+        T closed = ScalarShape(op, image, ownerSig, ownerLength, argument);
         return (valid, Keep(ownerToken), Keep(arity), Keep(start), Keep(end), Keep(definitionToken), Keep(argument), Keep(closed));
     }
 
     // Initial executable slice: one proven primitive method parameter on a
     // nongeneric declaring type, with a static i32() or substituted T(T) signature.
     // The normal IL importer still verifies the body after instantiation.
-    private static T ClosedScalarTemplate<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> generics,
-        ReadOnlySpan<T> layout, T methodCount, T definition, T token, T signature, T length, T argument)
+    private static T ScalarShape<T, TOps, TSource>(TOps op, TSource image, T signature, T length, T argument)
         where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
     {
         T C(uint n) => op.Literal(n);
@@ -99,13 +98,31 @@ internal static class GenericMethodSpec
         T integer = op.IfLess(op.Subtract(argument, C(IntegerSignatures.Boolean)), C(10), one, zero);
         integer = op.Or(integer, op.IfLess(op.Subtract(argument, C(IntegerSignatures.NativeInt)), C(2), one, zero));
         closedUnary = op.And(closedUnary, integer);
-        T status = IntegerSignatures.CheckMethod(op, read.U16(definition, 6), read.U16(definition, 4), zero);
-        T known = op.And(Eq(Eq(token, 0), 0), Eq(Eq(argument, 0), 0));
         T shape = op.IfEqual(closedConstant, one, C(ParameterlessScalar),
             op.IfEqual(closedUnary, one, C(SubstitutedUnary), zero));
-        T candidate = op.And(op.And(known, Eq(status, 0)), Eq(Eq(shape, 0), 0));
+        return op.IfEqual(argument, zero, zero, shape);
+    }
+
+    // Run only against the resolved definition, before the first template
+    // import. The caller's reference signature does not prove constraints.
+    internal static T VerifyDefinition<T, TOps, TSource>(TOps op, TSource image, ReadOnlySpan<T> metadata,
+        ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token, T argument)
+        where TOps : IWordOps<T> where TSource : IByteSlice<T>, allows ref struct
+    {
+        T C(uint n) => op.Literal(n);
+        T zero = C(0), one = C(1);
+        T Eq(T value, uint n) => op.IfEqual(value, C(n), one, zero);
+        var read = new ImageReader<T, TOps, TSource>(op, image);
         T rid = op.And(token, C(0xffffff));
-        T owner = EntryDependencies.DeclaringType(op, image, layout, rid, methodCount, candidate);
+        T definition = op.Add(metadata[1], op.Multiply(op.Subtract(rid, one), metadata[3]));
+        T blob = IntegerSignatures.Blob(op, image, info, definition);
+        var (start, length) = Blob(op, image, metadata, blob);
+        T shape = ScalarShape(op, image, start, length, argument);
+        T status = IntegerSignatures.CheckMethod(op, read.U16(definition, 6), read.U16(definition, 4), zero);
+        T isMethod = Eq(op.ShiftRight(token, 24), 6);
+        T known = op.IfLess(op.Subtract(rid, one), metadata[2], isMethod, zero);
+        T candidate = op.And(op.And(known, Eq(status, 0)), Eq(Eq(shape, 0), 0));
+        T owner = EntryDependencies.DeclaringType(op, image, info[8..16], rid, metadata[2], candidate);
         T active = op.And(candidate, Eq(Eq(owner, 0), 0));
         T parameter = FindParameter(op, image, generics, owner, rid, active);
         return op.IfEqual(parameter, zero, zero, shape);

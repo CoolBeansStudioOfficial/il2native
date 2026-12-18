@@ -448,7 +448,17 @@ internal static class ResidentWasmChecks
         var bridge = File.ReadAllBytes(typeof(Samples.Numeric).Assembly.Location);
         var leaf = File.ReadAllBytes(typeof(Fixture).Assembly.Location);
         var batch = PeBatch.Link(root, [bridge, leaf], new());
-        var module = batch.ExecuteScalar().Artifact(0);
+        var imported = batch.ExecuteScalar();
+        var module = imported.Artifact(0);
+        int tail = imported.Graph.Length - 1;
+        var closed = Enumerable.Range(1, (int)imported.Graph[tail])
+            .Select(i => tail - i * MethodQueue.Fields)
+            .Select(slot => (Definition: imported.Graph[slot],
+                Substitution: imported.Graph[slot + 1] & IntegerGraph.CallSubstitutionMask))
+            .Where(key => key.Substitution != 0).ToArray();
+        if (closed.Length != 2 || closed[0].Definition != closed[1].Definition ||
+            closed[0].Substitution != 8u << 16 || closed[1].Substitution != 10u << 16)
+            throw new Exception("Linked calls did not bind to one definition with two distinct substitutions");
         if (!module.SequenceEqual(ResidentCompiler.CompileWasm(root, [leaf, bridge], new())))
             throw new Exception("Reference order affected linked artifact");
         var wrongVersion = leaf.ToArray();
@@ -486,11 +496,12 @@ internal static class ResidentWasmChecks
             BinaryPrimitives.WriteUInt16LittleEndian(cyclicScope.AsSpan(at), checked((ushort)((rid << 2) | 3)));
         }
         var lanes = PeBatch.LinkBatch([[root, bridge, leaf], [root, bridge, wrongVersion], [root, leaf, bridge],
-            [cyclicScope, bridge, leaf]], new());
+            [cyclicScope, bridge, leaf], [Entry(ArrayPrograms.LinkedConstraint), bridge, leaf]], new());
         var results = lanes.ExecuteScalar();
         if (!results.Artifact(0).SequenceEqual(module) || !results.Artifact(2).SequenceEqual(module) ||
             results.Publication[2] != MemberBinding.Unresolved || results.Publication[3] != 0 ||
-            results.Publication[6] != MemberBinding.Unresolved || results.Publication[7] != 0)
+            results.Publication[6] != MemberBinding.Unresolved || results.Publication[7] != 0 ||
+            results.Publication[8] != IntegerGraph.Unsupported || results.Publication[9] != 0)
             throw new Exception("Cross-lane binding error");
         return (lanes, module);
     }
@@ -517,7 +528,7 @@ internal static class ResidentWasmChecks
             wideNative = new { upload = ResidentCompiler.Upload(wideNative),
                 artifacts = wideInputs.Select((v, i) => wideOutput.Artifact(i)).ToArray() },
             linked = new { upload = ResidentCompiler.Upload(linked.Batch), linked.Module,
-                unresolved = MemberBinding.Unresolved, expected = ArrayPrograms.Linked() } };
+                unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };
     }
 
     private static void VerifyLifetimePlan()

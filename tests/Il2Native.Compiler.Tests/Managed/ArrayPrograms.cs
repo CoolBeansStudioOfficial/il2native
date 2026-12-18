@@ -31,8 +31,11 @@ public static class ArrayPrograms
         left += Samples.Left.Middle.Numeric.Compute(0x1234, 5);
         left -= Samples.Right.Middle.Numeric.Compute(0x5678, 9);
         long right = Samples.Numeric.Compute(-4294967297L, 3);
-        return left + (int)right + Samples.Numeric.Compute(123, 9);
+        return left + (int)right + Samples.Numeric.Compute(123, 9) +
+            Samples.Numeric.Echo(17) + (int)Samples.Numeric.Echo(29L);
     }
+
+    public static int LinkedConstraint() => Samples.Numeric.NeedsStruct<int>();
 
     static int Use(int[] old, int[] current)
     {

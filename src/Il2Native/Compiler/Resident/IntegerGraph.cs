@@ -271,7 +271,7 @@ internal static class IntegerGraph
             T call = op.IfEqual(kind, op.Literal(Call), one, zero);
             T spec = op.And(call, op.IfEqual(op.ShiftRight(operand, 24), op.Literal(0x2b), one, zero));
             op.Fold(op.Subtract(call, spec), binding, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
-            op.Fold(spec, binding, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand, row));
+            op.Fold(spec, binding, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand, row, linked));
             op.Store(op.Add(row, op.Literal(Right)), binding[Error], op.Or(allocation, call));
             T count = op.IfEqual(kind, op.Literal(Switch), operand, zero);
             T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
@@ -280,7 +280,7 @@ internal static class IntegerGraph
     }
 
     private readonly ref struct CheckMethodSpec<T, TOps, TSource>(TOps op, TSource source,
-        ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token, T row) : IRowStep<T>
+        ReadOnlySpan<T> metadata, ReadOnlySpan<T> info, ReadOnlySpan<T> generics, T token, T row, bool linked) : IRowStep<T>
         where TOps : IIndexedWords<T> where TSource : IByteSlice<T>, allows ref struct
     {
         private readonly TSource image = source;
@@ -290,14 +290,15 @@ internal static class IntegerGraph
             T zero = op.Literal(0);
             var spec = GenericMethodSpec.Read(op, image, methods, signature, tables, token);
             T one = op.Literal(1);
-            T accepted = op.IfEqual(spec.ClosedScalar, zero, zero, one);
-            T unary = op.IfEqual(spec.ClosedScalar, op.Literal(GenericMethodSpec.SubstitutedUnary), one, zero);
+            T target = linked ? spec.Owner : spec.Definition;
+            T accepted = op.IfEqual(target, zero, zero, op.IfEqual(spec.ScalarShape, zero, zero, one));
+            T unary = op.IfEqual(spec.ScalarShape, op.Literal(GenericMethodSpec.SubstitutedUnary), one, zero);
             T status = op.IfEqual(spec.Valid, zero, op.Literal(Invalid),
                 op.IfEqual(accepted, one, zero, op.Literal(Unsupported)));
             state[Error] = op.IfEqual(state[Error], zero, status, state[Error]);
             // Definition and substitution stay separate until the ordered
             // closure assigns the closed instance its own ordinal.
-            op.Store(op.Add(row, op.Literal(Literal)), spec.Definition, accepted);
+            op.Store(op.Add(row, op.Literal(Literal)), target, accepted);
             op.Store(op.Add(row, op.Literal(Arity)), op.Or(op.ShiftLeft(spec.PrimitiveArgument, 16), unary), accepted);
             T result = op.IfEqual(unary, one, spec.PrimitiveArgument, op.Literal(IntegerSignatures.I4));
             op.Store(op.Add(row, op.Literal(Storage)), result, accepted);

@@ -263,7 +263,7 @@ try {
         for (const buffer of [upload,input,params,...buffers,result]) buffer.destroy();
         await fetch('./imported', {method:'POST'});
         const {compileResident} = await import('./resident-wasm.mjs');
-        const [linked, wrong, reverse, cyclic] = await compileResident(device, wasm.linked.upload);
+        const [linked, wrong, reverse, cyclic, constrained] = await compileResident(device, wasm.linked.upload);
         const expectedModule = Uint8Array.from(atob(wasm.linked.module), c => c.charCodeAt(0));
         if (linked.status !== 0 || linked.bytes.length !== expectedModule.length ||
             linked.bytes.some((v,i) => v !== expectedModule[i])) throw Error('Linked artifact mismatch ' + linked.status);
@@ -271,6 +271,7 @@ try {
             reverse.bytes.some((v,i) => v !== expectedModule[i])) throw Error('Reference order changed artifact');
         if (wrong.status !== wasm.linked.unresolved || wrong.bytes.length) throw Error('Wrong assembly identity accepted');
         if (cyclic.status !== wasm.linked.unresolved || cyclic.bytes.length) throw Error('Cyclic TypeRef scope accepted');
+        if (constrained.status !== wasm.linked.unsupported || constrained.bytes.length) throw Error('Unproved linked constraint accepted');
         const multi = await WebAssembly.instantiate(linked.bytes, {env:{memory:new WebAssembly.Memory({initial:1})}});
         multi.instance.exports.start();
         if (multi.instance.exports.main() !== wasm.linked.expected) throw Error('Wrong linked result');
