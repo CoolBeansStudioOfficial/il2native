@@ -127,8 +127,8 @@ public sealed class RoundFacts
         return v;
     }
 
-    /// <summary>An argument: as the live view's (an instance method's this from the classes constructed under its
-    /// owner, read coarsely: none, the one, or many), then the argument's cell (Top: no call seen yet).</summary>
+    /// <summary>A call argument. For an instance receiver, scan can use call-site evidence, but only a closed
+    /// constructed-class inventory can supply an exact receiver by exclusion.</summary>
     Val ArgCore(MethodDesc m, int i)
     {
         var v = View;
@@ -143,11 +143,17 @@ public sealed class RoundFacts
             if (!DispatchFacts.NoImplReceivers && v.Arg(m, 0) is { State: Val.S.NonNull or Val.S.Typed, Type: MetadataType { IsValueType: false, IsDelegate: false } x } && !x.IsString
                 && x.CanCastTo(owner)) return Val.Exact(x);
             if (v.Ask(AliasedCell, s => Coarse.Contains(s, owner), AskHint.Contains(owner))) return Val.NonNull;
-            var one = v.Ask(new Cell('c', owner), static s =>
+            var cell = new Cell('c', owner);
+            // An open inventory going empty -> singleton must not erase an already
+            // declared general dispatch. During scan only its existence matters.
+            if (Optimistic)
+                return v.Ask(cell, static s => new Coarse.YesNo(s.Any(IsReceiverClass)), AskHint.YesStays) ? Val.NonNull : Val.Top;
+
+            var one = v.Ask(cell, static s =>
             {
                 // (the first two reference types that are not arrays: enough for none, one or many)
                 var two = new List<object>(2);
-                foreach (var t in s) if (t is MetadataType { IsValueType: false } && !((TypeDesc)t).IsArray) { two.Add(t); if (two.Count == 2) break; }
+                foreach (var t in s) if (IsReceiverClass(t)) { two.Add(t); if (two.Count == 2) break; }
                 return Coarse.Single(two);
             }, AskHint.Single);
             if (one.Count == 0) return Val.Top;
@@ -160,6 +166,8 @@ public sealed class RoundFacts
         if (s_argsOnly != null && !m.ToString()!.Contains(s_argsOnly)) return Val.Bottom;
         return v.Arg(m, i);
     }
+
+    static bool IsReceiverClass(object type) => type is MetadataType { IsValueType: false, IsArray: false };
 
     /// <summary>A method of il2native's runtime: the generated code calls it with arguments of its own (ProgramFacts.Close's rule).</summary>
     internal static bool RuntimeOwned(MethodDesc m) => m.OwningType is MetadataType t && (t.GetNamespace().StartsWith("Il2Native.Runtime", StringComparison.Ordinal)

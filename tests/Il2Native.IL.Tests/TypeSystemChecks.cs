@@ -136,7 +136,7 @@ static class TypeSystemChecks
         c.Eq("IntPtr size", ((DefType)ctx.GetWellKnownType(WellKnownType.IntPtr)).InstanceFieldSize.AsInt, 4);
 
         c.Section("reach: receiver facts and discovered classes");
-        CheckReceiverFacts(c, T("Base").GetMethods().Single(m => m.GetName() == "M"));
+        CheckReceiverFacts(c, T("Base").GetMethods().Single(m => m.GetName() == "M"), T("Mid"), T("Leaf"));
         c.Section("type system: instance layout (header 12 bytes, NativeAOT's auto layout)");
         var a = T("A");
         var offs = new[] { "d", "c", "b", "a" }.Select(f => (f, Off(a, f))).ToArray();
@@ -216,7 +216,7 @@ static class TypeSystemChecks
         for (int i = 1; i < o.Length; i++) if (o[i - 1].off + o[i - 1].size > o[i].off) return false;
         return true;
     }
-    static void CheckReceiverFacts(Checks c, MethodDesc method)
+    static void CheckReceiverFacts(Checks c, MethodDesc method, TypeDesc first, TypeDesc second)
     {
         var view = new ReceiverView();
         var arg = new Node { Op = Opc.Arg, I = 0 };
@@ -229,13 +229,32 @@ static class TypeSystemChecks
             !MethodSource.HasReceiver(method, phi, Val.Top, view));
         c.True("an independently known receiver still declares its slot",
             MethodSource.HasReceiver(method, phi, Val.Bottom, view));
+
+        var previous = RoundFacts.Current;
+        RoundFacts.Current = view;
+        try
+        {
+            var scan = new RoundFacts { Optimistic = true };
+            var plan = new RoundFacts();
+            c.True("an empty scan inventory supplies no constructed receiver", scan.Arg(method, 0).State == Val.S.Top);
+            view.Constructed = [first];
+            c.True("a provisional singleton keeps the scan receiver general", scan.Arg(method, 0).Equals(Val.NonNull));
+            c.True("a closed singleton can still specialize during planning", plan.Arg(method, 0).Equals(Val.Exact(first)));
+            view.Constructed = [first, second];
+            c.True("a late subclass leaves the scan receiver general and weakens the closed result",
+                scan.Arg(method, 0).Equals(Val.NonNull) && plan.Arg(method, 0).Equals(Val.NonNull));
+            view.Incoming = Val.Exact(first);
+            c.True("independent exact call-site evidence still specializes during scan", scan.Arg(method, 0).Equals(Val.Exact(first)));
+        }
+        finally { RoundFacts.Current = previous; }
     }
     sealed class ReceiverView : IFactView
     {
         internal Val Incoming = Val.Top;
         public Val Value(Cell c) => c.Kind == 'a' ? Incoming : Val.Top;
         public TypeSet Types(Cell c) => TypeSet.Top;
-        public IReadOnlyCollection<object> Set(Cell c) => [];
+        internal IReadOnlyCollection<object> Constructed = [];
+        public IReadOnlyCollection<object> Set(Cell c) => c.Kind == 'c' ? Constructed : [];
         public bool IsMarked(DepNode n) => false;
     }
 }

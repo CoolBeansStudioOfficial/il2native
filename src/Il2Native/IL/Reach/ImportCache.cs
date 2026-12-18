@@ -233,7 +233,7 @@ public sealed class ImportCache : IDisposable
             }
             else if (settings.Mode != CacheMode.Off && m.Context is Il2Native.IL.Types.IlContext ctx)
             {
-                _persisted = PersistedImports.Open(settings, ctx, _featureKey, HasPlugins ? PluginConfig : null);
+                _persisted = PersistedImports.Open(settings, ctx, _featureKey, HasPlugins ? PluginConfig : null, lowering: ReadFrom != null);
                 OpenedConfig = _persisted?.StoreConfiguration;
             }
             Volatile.Write(ref _persistedTried, true);
@@ -305,11 +305,11 @@ public sealed class ImportCache : IDisposable
         internal ConfigKey StoreConfiguration { get; }
 
         /// <summary>The store for the compile whose type system is <paramref name="ctx"/>; null when it cannot be used.</summary>
-        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig = null)
+        public static PersistedImports? Open(CacheSettings settings, Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig = null, bool lowering = false)
         {
             try
             {
-                var (key, isFramework, programTags, fwDir) = Config(ctx, featureKey, pluginConfig);
+                var (key, isFramework, programTags, fwDir) = Config(ctx, featureKey, pluginConfig, lowering);
                 var store = CacheStore.OpenDefault(fwDir, key, settings);
                 return store == null ? null : new PersistedImports(store, key, ctx, isFramework, programTags, settings);
             }
@@ -328,7 +328,7 @@ public sealed class ImportCache : IDisposable
         /// system module's directory, its natives and substitutions lists); the program tier's (every other assembly);
         /// and every switch an import depends on that is no fact (the IL2NATIVE_* environment, the feature switches,
         /// Constants' build flags).</summary>
-        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig)
+        static (ConfigKey Key, Func<ModuleDesc, bool> IsFramework, HashSet<string> ProgramTags, string FwDir) Config(Il2Native.IL.Types.IlContext ctx, string featureKey, string? pluginConfig, bool lowering)
         {
             var sys = (EcmaModule)ctx.SystemModule;
             var sysPath = ctx.PathOf(sys.Assembly.GetName().Name!) ?? throw new IOException("the core library has no file");
@@ -347,6 +347,9 @@ public sealed class ImportCache : IDisposable
             foreach (var p in prog) programTags.Add("[" + Trim(Path.GetFileNameWithoutExtension(p)) + "]");
             var switches = ConfigKey.SwitchesFromEnvironment(
                 ("query", "import" + ImportCodec.Version),
+                // Each phase owns its persistent variant slots. A lowering write
+                // must not replace a scan entry, even when their method keys match.
+                ("phase", lowering ? "lowering" : "scan"),
                 ("features", featureKey),
                 ("checked", Constants.CheckedBuild ? "1" : "0"), ("counted", Constants.ObjectsCounted ? "1" : "0"),
                 ("threads", Constants.Threads ? "1" : "0"), ("generations", Constants.Generations ? "1" : "0"),
