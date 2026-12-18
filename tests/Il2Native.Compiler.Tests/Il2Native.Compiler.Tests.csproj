@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../tools/run-resident.mjs" Link="run-resident.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Remove="Managed/**/*.cs;Input/**/*.cs;Library/**/*.cs;Bridge/**/*.cs;Multi/**/*.cs" />
     <ProjectReference Include="Multi/Multi.csproj" />
     <ProjectReference Include="Library/Library.csproj" Aliases="library" />

@@ -10,6 +10,7 @@ on:
       - '**/Directory.Build.targets'
       - '**/Directory.Packages.props'
       - 'global.json'
+      - 'tools/run-resident.mjs'
       - 'src/Il2Native/Compiler/**'
       - 'tests/Il2Native.Compiler.Tests/**'
   workflow_dispatch:

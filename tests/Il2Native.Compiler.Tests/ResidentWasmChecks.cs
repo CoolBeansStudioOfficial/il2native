@@ -621,6 +621,48 @@ internal static class ResidentWasmChecks
             (graph, row) => graph[row + IntegerGraph.InnerFinallyTarget] = uint.MaxValue);
     }
 
+    private static void VerifyHostContract(byte[] ordinary, byte[] requiresEh, byte[] requiresAll, int expected)
+    {
+        string file = Path.GetTempFileName();
+        try
+        {
+            (int ExitCode, string Output, string Error) Run(byte[] bytes, bool disableEh = false)
+            {
+                File.WriteAllBytes(file, bytes);
+                var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+                if (disableEh) start.ArgumentList.Add("--no-experimental-wasm-exnref");
+                start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "run-resident.mjs"));
+                start.ArgumentList.Add(file);
+                using var node = Process.Start(start)!;
+                var output = node.StandardOutput.ReadToEndAsync();
+                var error = node.StandardError.ReadToEndAsync();
+                if (!node.WaitForExit(10000))
+                {
+                    node.Kill();
+                    throw new Exception("Resident host did not finish");
+                }
+                return (node.ExitCode, output.GetAwaiter().GetResult().Trim(), error.GetAwaiter().GetResult());
+            }
+
+            string value = expected.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (Run(ordinary, disableEh: true) != (0, value, "") || Run(requiresAll) != (0, value, ""))
+                throw new Exception("Resident host failed to run a module with supported capabilities");
+
+            var unsupported = Run(requiresEh, disableEh: true);
+            if (unsupported.ExitCode != 1 || unsupported.Output.Length != 0 ||
+                !unsupported.Error.Contains("Resident module requires unsupported exnref exception handling", StringComparison.Ordinal))
+                throw new Exception($"Resident host accepted or misdiagnosed an unavailable capability: {unsupported}");
+
+            var inconsistent = (byte[])requiresEh.Clone();
+            inconsistent[^1] = 2; // Claims use of a feature missing from the minimum contract.
+            var invalid = Run(inconsistent);
+            if (invalid.ExitCode != 1 || invalid.Output.Length != 0 ||
+                !invalid.Error.Contains("Unknown resident ABI or feature contract", StringComparison.Ordinal))
+                throw new Exception($"Resident host accepted or misdiagnosed an invalid contract: {invalid}");
+        }
+        finally { File.Delete(file); }
+    }
+
     internal static void Run()
     {
         VerifyLifetimePlan();
@@ -636,19 +678,21 @@ internal static class ResidentWasmChecks
         if (!module.SequenceEqual(cases[0].Bytes)) throw new Exception("Placement changed module bytes");
         // The ABI section must distinguish the actual instruction subset
         // from a caller-requested minimum host capability.
-        void CheckCapabilities(WasmTarget target, byte[] expected)
+        byte[] CheckCapabilities(WasmTarget target, byte[] expected)
         {
             var bytes = ResidentCompiler.CompileWasm(image, target);
             int name = bytes.AsSpan().LastIndexOf("il2native"u8);
             if (name < 0 || !bytes.AsSpan(name + 9).SequenceEqual(expected))
                 throw new Exception("Incorrect WASM host capability contract");
+            return bytes;
         }
         CheckCapabilities(new(), [1, 1, 32, 0, 0]);
         CheckCapabilities(new(Memory64: FeaturePolicy.Required), [1, 1, 32, 1, 0]);
         CheckCapabilities(new(BulkMemory: FeaturePolicy.Required), [1, 1, 32, 2, 0]);
-        CheckCapabilities(new(Exceptions: FeaturePolicy.Required), [1, 1, 32, 4, 0]);
-        CheckCapabilities(new(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
+        byte[] requiresEh = CheckCapabilities(new(Exceptions: FeaturePolicy.Required), [1, 1, 32, 4, 0]);
+        byte[] requiresAll = CheckCapabilities(new(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
             Exceptions: FeaturePolicy.Required), [1, 1, 64, 7, 1]);
+        VerifyHostContract(module, requiresEh, requiresAll, cases[0].Expected);
         var shortBuffer = PeBatch.Pack([image], target: new(), outputBytes: 64).ExecuteScalar();
         if (shortBuffer.Publication is not [ResidentWasm.OutputFull, 0] || shortBuffer.Diagnostics[0] != 1)
             throw new Exception("Partial module published");
