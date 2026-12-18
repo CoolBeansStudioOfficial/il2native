@@ -30,7 +30,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T shift = Range(kind, ShiftLeft, 3), convert = Eq(kind, ConvertInteger);
         T narrowResult = wide ? Eq(result, 1) : op.Or(Eq(result, 1), Eq(result, 4));
         T shortShift = op.And(shift, narrowResult);
-        T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, shift));
+        T division = Division(op, kind);
+        T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, division)));
         T nothing = Eq(storage, IntegerSignatures.Void);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
         hasLeft = op.Or(hasLeft, op.And(ret, Eq(nothing, 0)));
@@ -54,6 +55,12 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(useResume, 0x20, op.Add(resumeLocal, nextInner));
         w.Index(useResume, 0x21, ip);
 
+        T array = Range(kind, NewArray, 4);
+        T action = op.IfEqual(op.And(managed, op.Or(op.Or(call, array), op.Or(ret, division))),
+            one, Field(RegisterPlan.RegionActions), zero);
+        T release = Eq(op.And(action, C(RegisterPlan.RestoreOnFault)), RegisterPlan.RestoreOnFault);
+        EmitDivisionGuards(ref w, kind, division, narrowResult, left, right, release, markLocal);
+
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
         T hi = op.IfEqual(small, one, op.Subtract(zero, op.ShiftRight(literal, 31)), Field(RegisterPlan.High));
@@ -63,16 +70,18 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), unary);
         w.Index(load, 0x20, literal);
         w.Index(hasLeft, 0x20, left);
-        w.When(shortShift, 0xa7);
+        T narrowBinary = op.Or(shortShift, op.And(division, narrowResult));
+        w.When(narrowBinary, 0xa7);
         w.Index(binary, 0x20, right);
-        w.When(shortShift, 0xa7);
+        w.When(narrowBinary, 0xa7);
 
         T math = op.Add(C(0x7c), op.Subtract(kind, C(Add)));
         math = op.IfEqual(Range(kind, And, 3), one, op.Add(C(0x83), op.Subtract(kind, C(And))), math);
         w.Byte(math, arithmetic);
         w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), unary);
         w.Byte(op.Add(op.IfEqual(shortShift, one, C(0x74), C(0x86)), op.Subtract(kind, C(ShiftLeft))), shift);
-        w.When(shortShift, 0xac);
+        w.Byte(op.Add(op.IfEqual(narrowResult, one, C(0x6d), C(0x7f)), op.Subtract(kind, C(Divide))), division);
+        w.When(narrowBinary, 0xac);
 
         T compare = C(0x51);
         foreach (var (id, opcode) in Comparisons)
@@ -96,9 +105,6 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         // allocations may also reuse a gap below a surviving alias.
         T allocate = Eq(kind, NewArray);
         T boundary = op.Or(call, allocate);
-        T array = Range(kind, NewArray, 4);
-        T action = op.IfEqual(op.And(managed, op.Or(op.Or(call, array), ret)),
-            one, Field(RegisterPlan.RegionActions), zero);
         T place = op.And(boundary, Eq(op.And(action, C(RegisterPlan.RewindBefore)), RegisterPlan.RewindBefore));
         Restore(ref w, place, markLocal);
         T roots = op.IfEqual(place, one, Field(RegisterPlan.High), zero);
@@ -215,6 +221,34 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
             w.Index(active, 0x10, helper);
             w.Optional(active, 0x42, 1, 0x7c, 0x42, 2, 0x86, 0x7c);
         }
+    }
+
+    private void EmitDivisionGuards(ref WasmWriter<T, TOps> w, T kind, T division, T narrow,
+        T left, T right, T release, T mark)
+    {
+        w.Index(division, 0x20, right);
+        w.When(division, 0x50); // i64.eqz: narrow registers are already canonical
+        FaultIf(ref w, division, WasmArrays.DivideByZero, release, mark);
+
+        T signed = op.And(division, Eq(op.And(op.Subtract(kind, C(Divide)), C(1)), 0));
+        // The CLR reports signed MinValue / -1 and MinValue % -1 as overflow.
+        // Wasm signed rem returns zero in this case, so both need the guard.
+        w.Index(signed, 0x20, left);
+        w.Integer(signed, op.IfEqual(narrow, C(1), C(0x80000000), C(0)),
+            op.IfEqual(narrow, C(1), C(uint.MaxValue), C(0x80000000)));
+        w.When(signed, 0x51);
+        w.Index(signed, 0x20, right);
+        w.Optional(signed, 0x42, 0x7f, 0x51, 0x71);
+        FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
+    }
+
+    private void FaultIf(ref WasmWriter<T, TOps> w, T enabled, byte code, T release, T mark)
+    {
+        w.Optional(enabled, 0x04, 0x40, 0x41, code, 0x24, WasmArrays.Fault);
+        w.Pc(enabled, method); w.Optional(enabled, 0x24, WasmArrays.Method);
+        w.Pc(enabled, pc); w.Optional(enabled, 0x24, WasmArrays.Offset);
+        Restore(ref w, op.And(enabled, release), mark);
+        w.Optional(enabled, 0x42, 0, 0x0f, 0x0b);
     }
 
     private static void Restore(ref WasmWriter<T, TOps> w, T enabled, T mark)

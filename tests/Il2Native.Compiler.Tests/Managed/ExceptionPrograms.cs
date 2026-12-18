@@ -74,6 +74,22 @@ public static class ExceptionPrograms
         return state;
     }
 
+    private static int DivideSmall(int value) => -19 / value;
+
+    public static int ArrayThenDivide()
+    {
+        var values = new int[1];
+        return DivideSmall(values[0]);
+    }
+
+    public static int FinallyCallsDivision()
+    {
+        int state = 4;
+        try { state = DivideSmall(state); }
+        finally { state++; }
+        return state;
+    }
+
     public static int FinallyWithProtectedArray()
     {
         int state = 1;

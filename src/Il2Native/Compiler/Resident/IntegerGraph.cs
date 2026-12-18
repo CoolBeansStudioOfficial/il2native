@@ -25,13 +25,17 @@ internal static class IntegerGraph
         Equal = 27, Greater = 28, GreaterUn = 29, Less = 30, LessUn = 31, Switch = 32,
         LoadLocal = 33, StoreLocal = 34, LoadArgument = 35, StoreArgument = 36, Call = 37,
         Constant64 = 38, ShiftLeft = 39, ShiftRight = 40, ShiftRightUn = 41, ConvertInteger = 42,
-        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50, EndFinally = 51;
+        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50, EndFinally = 51,
+        Divide = 52, DivideUn = 53, Remainder = 54, RemainderUn = 55;
     // A Leave has no call arity and never defines an SSA stack value. A
     // second resume edge may use those otherwise empty words.
     internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
     internal const int FinallyResumeSelector = High; // endfinally only
     internal const uint ProtectedCall = 0x80000000, CallArityMask = 0xffff, CallSubstitutionMask = 0x00ff0000;
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
+    internal static T Division<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+        op.IfLess(op.Subtract(kind, op.Literal(Divide)), op.Literal(4), op.Literal(1), op.Literal(0));
+
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
     private struct State<T> { private T first; }
@@ -155,7 +159,8 @@ internal static class IntegerGraph
             // These known one-byte operations need exception effects that the
             // resident subset cannot lower yet. Keep their instruction
             // boundaries even in dead blocks; only a reached use blocks SSA.
-            T deferredNumeric = op.Or(Range(code, 0x5b, 4), Range(code, 0xd6, 6));
+            T deferredNumeric = Range(code, 0xd6, 6);
+            kind = op.IfEqual(Range(code, 0x5b, 4), one, op.Add(C(Divide), op.Subtract(code, C(0x5b))), kind);
             kind = op.IfEqual(deferredNumeric, one, C(DeferredNumeric), kind);
             kind = op.IfEqual(Range(code, 0x5f, 3), one, op.Add(C(And), op.Subtract(code, C(0x5f))), kind);
             kind = op.IfEqual(code, C(0x65), C(Negate), kind);
@@ -429,7 +434,8 @@ internal static class IntegerGraph
             T depth = op.Subtract(op.Load(Field(row, In)), one);
             T arithmetic = op.IfLess(op.Subtract(kind, C(Add)), C(6), one, zero);
             T shift = op.IfLess(op.Subtract(kind, C(ShiftLeft)), C(3), one, zero);
-            arithmetic = op.Or(arithmetic, shift);
+            T division = Division(op, kind);
+            arithmetic = op.Or(arithmetic, op.Or(shift, division));
             T comparison = op.IfLess(op.Subtract(kind, C(Equal)), C(5), one, zero);
             T compareBranch = op.IfLess(op.Subtract(kind, C(BranchEqual)), C(10), one, zero);
             T binary = op.Or(op.Or(arithmetic, comparison), compareBranch);
@@ -516,7 +522,8 @@ internal static class IntegerGraph
             T symbolicFlow = op.Or(op.Or(Eq(kind, Dup), Eq(kind, Pop)),
                 op.Or(store, op.Or(Eq(kind, Return), Eq(kind, Call))));
             T unsupportedSymbolic = op.And(symbolicUse, Eq(symbolicFlow, 0));
-            T deferred = op.And(active, op.Or(unsupportedSymbolic, op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw))));
+            T unsupportedDivision = op.And(division, mixedNative);
+            T deferred = op.And(active, op.Or(op.Or(unsupportedSymbolic, unsupportedDivision), op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw))));
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);
             state[Error] = op.IfEqual(deferred, one, C(Unsupported), state[Error]);
             T live = op.And(active, op.And(Eq(bad, 0), Eq(deferred, 0)));

@@ -29,7 +29,7 @@ const result = instance.exports.main();
 const fault = instance.exports.fault?.value ?? 0;
 if (fault) {
     const names = ['','System.OverflowException','System.OutOfMemoryException',
-        'System.NullReferenceException','System.IndexOutOfRangeException'];
+        'System.NullReferenceException','System.IndexOutOfRangeException','System.DivideByZeroException'];
     const offset = instance.exports.faultOffset.value.toString(16).padStart(4,'0');
     console.error((names[fault] ?? 'Unknown managed fault') +
         ' at method #' + instance.exports.faultMethod.value + ' IL_' + offset);

@@ -30,9 +30,9 @@ public static class ResidentCompiler
     }
 
     /// <summary>Execute the complete resident definition on the scalar executor.</summary>
-    /// <remarks>For modules with array operations, inspect the exported fault
-    /// global after each entry or named export. Zero means success. Values 1..4 denote overflow,
-    /// region exhaustion, null reference and out of bounds. faultMethod is the
+    /// <remarks>For modules with faultable operations, inspect the exported fault
+    /// global after each entry or named export. Zero means success. Values 1..5 denote overflow,
+    /// region exhaustion, null reference, out of bounds and division by zero. faultMethod is the
     /// zero-based directory index and faultOffset is its IL byte offset.</remarks>
     public static byte[] CompileWasm(byte[] assembly, WasmTarget? target = null)
         => CompileWasm(assembly, [], target);

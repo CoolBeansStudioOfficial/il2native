@@ -317,6 +317,12 @@ internal static class ResidentWasmChecks
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
         var faults = new Dictionary<int, int>();
+        foreach (var test in DivisionCases())
+        {
+            faults[images.Count] = test.Fault;
+            images.Add(test.Image);
+            results.Add((test.Expected, 0));
+        }
         foreach (Func<int> program in new Func<int>[] { ArrayPrograms.Alias, ArrayPrograms.Recursive, ArrayPrograms.LoopAllocation,
             ArrayPrograms.Escape, ArrayPrograms.Returned, ArrayPrograms.ReturnedAlias, ArrayPrograms.ReturnedNull,
             ArrayPrograms.SwitchBorrow, ArrayPrograms.WideBorrow,
@@ -333,6 +339,13 @@ internal static class ResidentWasmChecks
             images.Add(Entry(program));
             results.Add((value, 0));
         }
+        try { ExceptionPrograms.ArrayThenDivide(); throw new Exception("Expected .NET divide-by-zero fault"); }
+        catch (DivideByZeroException) { }
+        faults[images.Count] = WasmArrays.DivideByZero;
+        images.Add(Entry(ExceptionPrograms.ArrayThenDivide));
+        results.Add((0, 0));
+        images.Add(Entry(ExceptionPrograms.FinallyCallsDivision));
+        results.Add((0, IntegerSignatures.Unsupported));
         faults[images.Count] = WasmArrays.Exhausted;
         images.Add(Entry(ArrayPrograms.Exhaust));
         results.Add((0, 0));
@@ -542,10 +555,42 @@ internal static class ResidentWasmChecks
             .Append((Entry(GenericPrograms.ForwardedFlow), GenericPrograms.ForwardedFlow()))
             .Append((Entry(GenericPrograms.ForwardedLater), GenericPrograms.ForwardedLater()));
 
+    private static IEnumerable<(byte[] Image, int Expected, int Fault)> DivisionCases()
+    {
+        foreach (bool wide in new[] { false, true })
+        foreach (var (op, code, a, b) in new (OpCode, byte, long, long)[]
+        {
+            (OpCodes.Div, 0x5b, -19, 4), (OpCodes.Rem, 0x5d, -19, 4),
+            (OpCodes.Div_Un, 0x5c, -1, 2), (OpCodes.Rem_Un, 0x5e, -1, 2),
+            (OpCodes.Div, 0x5b, 1, 0), (OpCodes.Rem_Un, 0x5e, 1, 0),
+            (OpCodes.Div, 0x5b, wide ? long.MinValue : int.MinValue, -1),
+            (OpCodes.Rem, 0x5d, wide ? long.MinValue : int.MinValue, -1)
+        })
+        {
+            var oracle = new DynamicMethod("Division", typeof(int), Type.EmptyTypes);
+            ILGenerator il = oracle.GetILGenerator();
+            var bytes = new List<byte>();
+            foreach (long operand in new[] { a, b })
+            {
+                bytes.Add(wide ? (byte)0x21 : (byte)0x20);
+                for (int i = 0; i < (wide ? 8 : 4); i++) bytes.Add(unchecked((byte)(operand >> (8 * i))));
+                if (wide) il.Emit(OpCodes.Ldc_I8, operand); else il.Emit(OpCodes.Ldc_I4, (int)operand);
+            }
+            il.Emit(op); bytes.Add(code);
+            if (wide) { il.Emit(OpCodes.Conv_I4); bytes.Add(0x69); }
+            il.Emit(OpCodes.Ret); bytes.Add(0x2a);
+            int value = 0, fault = 0;
+            try { value = oracle.CreateDelegate<Func<int>>()(); }
+            catch (DivideByZeroException) { fault = WasmArrays.DivideByZero; }
+            catch (OverflowException) { fault = WasmArrays.Overflow; }
+            yield return (EntryImages.Build(0, false, maxStack: 2, instructions: bytes.ToArray()), value, fault);
+        }
+    }
+
     private static (PeBatch Batch, byte[][] Artifacts) WideNativeOutput()
     {
         var wideInputs = NativeCases().Select(v => v.Image).Concat(NativeArrays().Select(v => v.Image))
-            .Concat(WideProgramCases().Select(v => v.Image))
+            .Concat(WideProgramCases().Select(v => v.Image)).Concat(DivisionCases().Select(v => v.Image))
             .Append(File.ReadAllBytes(typeof(Samples.NativeTransport).Assembly.Location)).ToArray();
         var wideNative = PeBatch.Pack(wideInputs, PeHeaderChecks.GraphBudget,
             new WasmTarget(Width: AddressWidth.Bits64, BulkMemory: FeaturePolicy.Required,
@@ -803,16 +848,18 @@ internal static class ResidentWasmChecks
                     Exact = ResidentCompiler.CompileWasm(input, new WasmTarget(StackBytes: test.Bytes)),
                     Short = ResidentCompiler.CompileWasm(input, new WasmTarget(StackBytes: test.Bytes - 1)) };
             }).ToArray();
+        var divisionRegion = ResidentCompiler.CompileWasm(Entry(ExceptionPrograms.ArrayThenDivide), new WasmTarget(StackBytes: 8));
         var nativeLibrary32 = ResidentCompiler.CompileWasm(nativeLibrary);
         var nativeLibrary64 = ResidentCompiler.CompileWasm(nativeLibrary, new WasmTarget(Width: AddressWidth.Bits64));
-        var widePrograms = WideProgramCases().Select(test => new { test.Expected,
+        var widePrograms = WideProgramCases().Select(test => (test.Image, test.Expected, Fault: 0))
+            .Concat(DivisionCases()).Select(test => new { test.Expected, test.Fault,
             Bytes = ResidentCompiler.CompileWasm(test.Image, new WasmTarget(Width: AddressWidth.Bits64))
         }).ToArray();
         var start = new ProcessStartInfo("node") { RedirectStandardInput = true };
         start.ArgumentList.Add("-e");
         start.ArgumentList.Add("""
             const assert = require('node:assert/strict');
-            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays,leavePlans,widePrograms} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const {linked,linkedValue,Bits,Wide,limits,cases,wide,exact,shortRegion,wideSort,rewind,loopValue,native64,nativeLibrary32,nativeLibrary64,wideArrays,leavePlans,widePrograms,divisionRegion} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
             function run(bytes, expected, memory, fault = 0, repeat = 2, limit = 32768) {
                 const mod = new WebAssembly.Module(Buffer.from(bytes,'base64'));
                 const instance = new WebAssembly.Instance(mod, {env:{memory}});
@@ -860,7 +907,8 @@ internal static class ResidentWasmChecks
             run(rewind, loopValue, new WebAssembly.Memory({initial:1}), 0, 3, 804);
             for (const t of native64) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             for (const t of wideArrays) run(t.Bytes, 0, new WebAssembly.Memory({address:'i64', initial:1n}), t.Fault);
-            for (const t of widePrograms) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
+            for (const t of widePrograms) run(t.Bytes, t.Expected, new WebAssembly.Memory({address:'i64', initial:1n}), t.Fault);
+            run(divisionRegion, 0, new WebAssembly.Memory({initial:1}), 5, 20, 8);
             run(wideSort, cases[1].Expected, new WebAssembly.Memory({address:'i64', initial:1n}));
             run(wide, cases[0].Expected, new WebAssembly.Memory({address:'i64', initial:2n, maximum:3n}));
             const narrowExports = new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(nativeLibrary32, 'base64')),
@@ -875,7 +923,7 @@ internal static class ResidentWasmChecks
             assert.equal(wideExports.native_u(0x180000000n), 0x180000000n);
             """);
         using var node = Process.Start(start)!;
-        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays, leavePlans, widePrograms });
+        JsonSerializer.Serialize(node.StandardInput.BaseStream, new { linked, linkedValue, Bits, Wide, limits, cases, wide, exact, shortRegion, wideSort, rewind, loopValue, native64, nativeLibrary32, nativeLibrary64, wideArrays, leavePlans, widePrograms, divisionRegion });
         node.StandardInput.Close();
         if (!node.WaitForExit(10000))
         {

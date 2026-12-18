@@ -7,7 +7,7 @@ internal static class WasmArrays
 {
     internal const byte Top = 0, Fault = 1, Method = 2, Offset = 3;
     internal const uint Helpers = 4;
-    internal const byte Overflow = 1, Exhausted = 2, Null = 3, Bounds = 4;
+    internal const byte Overflow = 1, Exhausted = 2, Null = 3, Bounds = 4, DivideByZero = 5;
 
     internal static bool Fits(WasmTarget target)
     {

@@ -3,8 +3,8 @@ using static Il2Native.Compiler.Resident.RegisterPlan;
 
 namespace Il2Native.Compiler.Resident;
 
-// The current resident vocabulary has two runtime effect sources: array
-// operations and direct calls. Seed each reached method from its owned IR,
+// Seed effects of array operations and integer division from owned IR;
+// track protected direct calls before computing their transitive effects,
 // then propagate the effect over the frozen call indices, including cycles.
 // Calls inside protected regions must have empty transitive effects.
 internal static class ResidentEffects
@@ -64,6 +64,7 @@ internal static class ResidentEffects
             T kind = plan.IfEqual(live, zero, zero, graph.Load(row));
             T direct = plan.IfLess(plan.Subtract(kind, plan.Literal(IntegerGraph.NewArray)), plan.Literal(4),
                 plan.Literal(EffectMayThrow), zero);
+            direct = plan.Or(direct, plan.Multiply(IntegerGraph.Division(plan, kind), plan.Literal(EffectMayThrow)));
             T calls = plan.IfEqual(kind, plan.Literal(IntegerGraph.Call), plan.Literal(EffectHasCall), zero);
             T arity = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.Arity)));
             T protectedSite = plan.And(arity, plan.Literal(IntegerGraph.ProtectedCall));
