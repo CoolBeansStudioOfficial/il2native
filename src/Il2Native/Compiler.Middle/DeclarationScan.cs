@@ -26,7 +26,8 @@ internal static class DeclarationScan
             for (int i = 1; i <= 6; i++)
                 state[i + 3] = op.IfEqual(state[Head], zero, op.Load(op.Add(job, C((uint)i))), state[i + 3]);
             state[Head] = op.Add(state[Head], C(1));
-            T offset = op.Multiply(op.Load(op.Add(job, C(9))), C(Stride));
+            T start = op.Load(op.Add(job, C(9)));
+            T offset = op.Multiply(start, C(Stride));
             T source = op.Load(op.Add(job, C(12)));
             T copy = op.IfEqual(state[Error], zero, op.IfEqual(source, zero, zero,
                 op.Multiply(op.Load(op.Add(job, C(10))), C(Stride))), zero);
@@ -39,7 +40,7 @@ internal static class DeclarationScan
             T count = op.IfEqual(state[Error], zero,
                 op.IfEqual(copied, C(1), op.Load(op.Add(job, C(10))), op.Load(op.Add(job, C(7)))), zero);
             T substitution = op.And(op.Load(op.Add(job, C(11))), C(CallSubstitutionMask));
-            op.Fold(count, state, new Discover<T, TOps>(op, offset, capacity, first, jobs, copied, substitution));
+            op.Fold(count, state, new Discover<T, TOps>(op, offset, start, capacity, first, jobs, copied, substitution));
             T locate = op.IfEqual(state[Error], zero, zero, firstError);
             state[DiagnosticMethod] = op.IfEqual(locate, C(1), token, state[DiagnosticMethod]);
             state[Tail] = op.IfEqual(state[Error], zero, state[Tail], zero);
@@ -108,7 +109,7 @@ internal static class DeclarationScan
         }
     }
 
-    private readonly struct Discover<T, TOps>(TOps op, T offset, T capacity, T first, T jobs, T copied, T instanceSubstitution) : IRowStep<T>
+    private readonly struct Discover<T, TOps>(TOps op, T offset, T start, T capacity, T first, T jobs, T copied, T instanceSubstitution) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         public void Apply(T index, scoped Span<T> state)
@@ -148,6 +149,8 @@ internal static class DeclarationScan
             T slot = op.Subtract(first, op.Multiply(state[Tail], op.Literal(Fields)));
             op.Store(slot, token, append);
             op.Store(op.Add(slot, one), packed, append);
+            T cause = op.Add(op.Add(start, pc), one);
+            op.Store(op.Add(slot, op.Literal(Cause)), cause, append);
             state[Tail] = op.Add(state[Tail], append);
             state[Error] = op.IfEqual(active, one, op.IfEqual(append, fresh, state[Error], op.Literal(SsaRows.CapacityExceeded)), state[Error]);
         }
@@ -164,6 +167,7 @@ internal static class DeclarationScan
             T token = exports.Load(row);
             op.Store(slot, token, one);
             op.Store(op.Add(slot, one), exports.Load(op.Add(row, one)), one);
+            op.Store(op.Add(slot, op.Literal(Cause)), op.Literal(0), one);
             op.Store(Key(op, jobs, token), id, one);
         }
     }
@@ -220,6 +224,7 @@ internal static class DeclarationScan
             }
             op.Store(op.Add(slot, C(2)), start, one);
             op.Store(op.Add(slot, C(3)), length, one);
+            op.Store(op.Add(slot, C(Cause)), zero, main);
             op.Store(op.Add(job, C(8)), token, one);
             op.Store(op.Add(job, C(9)), start, one);
             op.Store(op.Add(job, C(10)), size, one);

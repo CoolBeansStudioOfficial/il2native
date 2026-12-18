@@ -15,16 +15,16 @@ internal static class RegisterPlan
     private struct State<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps dst, ResidentFreeze.View<T, TOps> program, TOps live,
-        ResidentSolution.View<T, TOps> solution, Span<T> status, bool native64 = false)
+        ResidentSolution.View<T, TOps> solution, ResidentJobs.View<T, TOps> jobs, Span<T> status, bool native64 = false)
         where TOps : IIndexedWords<T>
     {
         T zero = dst.Literal(0), one = dst.Literal(1);
         T end = program.End;
-        T count = solution.Count;
+        T count = jobs.Count;
         State<T> state = default;
-        state[0] = solution.Prior;
+        state[0] = jobs.Status;
         state[1] = state[2] = state[3] = state[4] = zero;
-        dst.Fold(count, state, new LowerMethod<T, TOps>(dst, program.Graph, live, solution, end, native64));
+        dst.Fold(count, state, new LowerMethod<T, TOps>(dst, program.Graph, live, solution, jobs, end, native64));
         T published = dst.IfEqual(state[0], zero, count, zero);
         T planEnd = dst.Literal((uint)(dst.Capacity - 1));
         dst.Fold(dst.IfEqual(state[2], one, published, zero), state,
@@ -81,19 +81,20 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, ResidentSolution.View<T, TOps> solution, T end, bool native64) : IRowStep<T>
+    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, ResidentSolution.View<T, TOps> solution, ResidentJobs.View<T, TOps> jobs, T end, bool native64) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
         public void Apply(T index, scoped Span<T> state)
         {
-            T entry = op.Subtract(end, op.Multiply(op.Add(index, C(1)), C(MethodDirectory.Fields)));
+            T method = jobs.Body(index);
+            T entry = op.Subtract(end, op.Multiply(op.Add(method, C(1)), C(MethodDirectory.Fields)));
             T args = op.And(src.Load(op.Add(entry, C(1))), C(SsaRows.CallArityMask));
             T start = src.Load(op.Add(entry, C(2))), length = src.Load(op.Add(entry, C(3)));
             T graph = op.Multiply(start, C(SsaRows.Stride));
             T locals = op.And(src.Load(op.Add(graph, C(SsaRows.Frame))), C(65535));
             T frame = op.Add(args, locals);
-            var proof = solution.Ownership(index);
+            var proof = solution.Ownership(method);
             state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
             state[2] = op.Or(state[2], op.Multiply(proof.Managed, C(HasArrays)));
             state[4] = op.Or(state[4], op.Multiply(proof.Managed, C(HasFaults)));

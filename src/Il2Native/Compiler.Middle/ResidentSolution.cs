@@ -32,6 +32,9 @@ internal static class ResidentSolution
         dst.Store(one, published, one);
     }
 
+    internal static (T Status, T Count) ReadHeader<T, TOps>(TOps rows) where TOps : IIndexedWords<T> =>
+        (rows.Load(rows.Literal(0)), rows.Load(rows.Literal(1)));
+
     internal readonly struct View<T, TOps>(TOps rows, TOps ids) where TOps : IIndexedWords<T>
     {
         internal T Prior => rows.Load(rows.Literal(0));

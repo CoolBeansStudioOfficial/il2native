@@ -131,12 +131,14 @@ internal static class ResidentWasmChecks
             throw new Exception("Liveness must consume the device-side freeze, not the unfinished scan");
         int solved = Slot("solution");
         int lowered = program.Slots.Single(slot => slot.Name == "registers").Id;
+        int jobs = Slot("jobs"), planIndex = Producer(jobs);
         int solverIndex = Array.FindIndex(program.Dispatches,
             d => d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(solved));
         int lowerIndex = Array.FindIndex(program.Dispatches,
             d => d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(lowered));
         if (solverIndex <= liveness || !Uses(solverIndex, frozen) || Uses(solverIndex, closure) ||
-            lowerIndex <= solverIndex || !Uses(lowerIndex, frozen) || Uses(lowerIndex, closure) ||
+            planIndex <= solverIndex || !Uses(planIndex, solved) ||
+            lowerIndex <= planIndex || !Uses(lowerIndex, jobs) || !Uses(lowerIndex, frozen) || Uses(lowerIndex, closure) ||
             !program.Dispatches[lowerIndex].Buffers.Take(program.Kernels[program.Dispatches[lowerIndex].Kernel].InputWidths.Length).Contains(solved) ||
             dispatch.Buffers.Contains(solved))
             throw new Exception("Semantic proofs must flow through lowering, not straight to the encoder");
@@ -1232,6 +1234,14 @@ internal static class ResidentWasmChecks
         return new(facts, ids);
     }
 
+    private static ResidentJobs.View<uint, ScalarWords> Plan(ResidentFreeze.View<uint, ScalarWords> program,
+        ResidentSolution.View<uint, ScalarWords> solution)
+    {
+        Span<uint> rows = stackalloc uint[ResidentJobs.Width];
+        ResidentJobs.Define(default(ScalarWords), program, (solution.Prior, solution.Count), 1u, rows);
+        return new(rows);
+    }
+
     private static (uint M0, uint M1, uint M2, uint M3, uint Rid, uint Shape)[] VerifyLinkedMethodIds(
         ImportResult result, int lane, byte[][] modules)
     {
@@ -1334,7 +1344,7 @@ internal static class ResidentWasmChecks
             var solution = Solve(program, live, ids, capacity);
             var lowered = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
-            RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live, solution, status);
+            RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live, solution, Plan(program, solution), status);
             if (solution.Prior != expected || status[0] != expected || (lowered[^1] == 0) != (expected != 0))
                 throw new Exception("An invalid freeze reached the solver or lowered publication");
         }
@@ -1346,6 +1356,17 @@ internal static class ResidentWasmChecks
         Check(ResidentFreeze.InvalidDirectory, token, index: method + 3, replacement: uint.MaxValue);
         Check(ResidentFreeze.InvalidDirectory, token, index: method + 2, replacement: 1);
         Check(ResidentFreeze.InvalidDirectory, index: end, replacement: uint.MaxValue);
+
+        var unexplained = (uint[])imported.Graph.Clone();
+        unexplained[end - 2 * MethodDirectory.Fields + MethodDirectory.Cause] = 0;
+        var (checkedGraph, idsForDemand) = Freeze(new ScalarWords(unexplained, 0, unexplained.Length),
+            capacity, imported.Closure);
+        var liveForDemand = new ScalarWords(new uint[capacity], 0, capacity);
+        ReferenceLiveness.Define(liveForDemand, checkedGraph);
+        var solved = Solve(checkedGraph, liveForDemand, idsForDemand, capacity);
+        var rejected = Plan(checkedGraph, solved);
+        if (checkedGraph.Prior != 0 || solved.Prior != 0 || rejected.Status != ResidentJobs.Unrooted || rejected.Count != 0)
+            throw new Exception("Planning must withhold a frozen body without a root or verified incoming demand");
 
         // A valid index and matching MethodDef are not enough: change only
         // the closed instantiation while keeping the arity and token equal.
@@ -1392,7 +1413,7 @@ internal static class ResidentWasmChecks
             var solution = Solve(program, live, ids, capacity);
             if (solution.Ownership(0).Error != expected)
                 throw new Exception("The semantic solution did not validate lifetime support");
-            RegisterPlan.Define(new ScalarWords(words, 0, words.Length), program, live, solution, status);
+            RegisterPlan.Define(new ScalarWords(words, 0, words.Length), program, live, solution, Plan(program, solution), status);
             if (status[0] != expected || (words[^1] == 0) != (expected != 0))
                 throw new Exception("Lifetime verification did not gate publication");
             if (expected != 0) return;
@@ -1434,8 +1455,9 @@ internal static class ResidentWasmChecks
             Span<uint> status = stackalloc uint[2];
             change(imported.Graph, row);
             var (program, ids) = Freeze(graph, capacity, imported.Closure);
+            var solution = Solve(program, live, ids, capacity);
             RegisterPlan.Define(new ScalarWords(lowered, 0, lowered.Length), program, live,
-                Solve(program, live, ids, capacity), status);
+                solution, Plan(program, solution), status);
             if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
                 throw new Exception("Unlowerable IR must not reach publication");
         }

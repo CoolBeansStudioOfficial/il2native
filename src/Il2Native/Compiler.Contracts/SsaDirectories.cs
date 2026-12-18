@@ -2,7 +2,7 @@ namespace Il2Native.Compiler.Resident;
 
 internal static class MethodDirectory
 {
-    internal const int Fields = 4;
+    internal const int Cause = 4, Fields = 5;
     // Set by scan, after its last worker retires. Consumers read the
     // published flag, not the work queue.
     internal static int EffectFlagIndex(int capacity) => checked(capacity * SsaRows.Stride);
