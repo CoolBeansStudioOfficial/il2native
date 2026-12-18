@@ -14,15 +14,17 @@ internal static class ResidentWasm
     [InlineArray(1)]
     internal struct Cursor<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps dst, TOps src, ExportDirectory<T, TOps> roots, int planWidth, ReadOnlySpan<T> lowered,
+    internal static void Define<T, TOps>(TOps dst, LowModule<T, TOps> program,
         WasmLayout target, Span<T> publication) where TOps : IQueueWords<T>
     {
+        var src = program.Functions;
+        var roots = program.Exports;
         T C(uint n) => dst.Literal(n);
-        T zero = C(0), one = C(1), end = C((uint)(planWidth - 1));
+        T zero = C(0), one = C(1), end = C((uint)(src.Capacity - 1));
         T count = src.Load(end);
-        T managed = dst.And(lowered[1], C(HasArrays));
-        T faults = dst.IfEqual(dst.And(lowered[1], C(HasFaults)), zero, zero, one);
-        T prior = lowered[0];
+        T managed = dst.And(program.Flags, C(HasArrays));
+        T faults = dst.IfEqual(dst.And(program.Flags, C(HasFaults)), zero, zero, one);
+        T prior = program.Status;
         if (!WasmArrays.Fits(target))
             prior = dst.IfEqual(prior, zero, dst.IfEqual(managed, zero, zero, C(InvalidRegion)), prior);
         T main = roots.HasMain, helpers = dst.Add(dst.Add(count, main), one);

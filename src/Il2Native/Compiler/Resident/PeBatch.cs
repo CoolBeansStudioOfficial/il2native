@@ -260,8 +260,9 @@ internal sealed class PeBatch
                 new ResidentFreeze.View<T, TOps>(frame.Source(graph), frame.Read(frozen)), frame.Source(live),
                 new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
             frame.EndMap();
-            ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), new ExportDirectory<T, TOps>(frame.Source(exports)), registers.Width,
-                frame.Read(Lowered), new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
+            ResidentWasm.Define(frame.Workspace(modules),
+                new LowModule<T, TOps>(frame.Source(registers), new(frame.Source(exports)), frame.Read(Lowered)),
+                new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
                     target.StackBase, target.StackBytes, target.Memory64 == FeaturePolicy.Required,
                     target.BulkMemory == FeaturePolicy.Required, target.Exceptions == FeaturePolicy.Required),
                 frame.Write(Publication));

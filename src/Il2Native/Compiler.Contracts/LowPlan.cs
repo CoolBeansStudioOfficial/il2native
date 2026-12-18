@@ -20,3 +20,14 @@ internal static class LowPlan
     internal const uint HasArrays = 1, HasFaults = 2;
     internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
 }
+
+// The emission input: verified function rows, the verification result,
+// and the unchanged declared exports carried forward to this boundary.
+internal readonly struct LowModule<T, TOps>(TOps functions, ExportDirectory<T, TOps> exports,
+    ReadOnlySpan<T> verification) where TOps : IIndexedWords<T>
+{
+    internal TOps Functions => functions;
+    internal ExportDirectory<T, TOps> Exports => exports;
+    internal T Status { get; } = verification[0];
+    internal T Flags { get; } = verification[1];
+}

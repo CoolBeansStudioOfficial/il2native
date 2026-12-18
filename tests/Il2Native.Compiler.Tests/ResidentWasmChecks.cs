@@ -67,10 +67,27 @@ internal static class ResidentWasmChecks
             throw new Exception("IEEE division must not have managed integer guards");
         var input = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
         var program = PeBatch.Pack([input], target: new()).WebGpuProgram();
+        var reference = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Bridge.dll"));
+        foreach (var rowProgram in new[]
+        {
+            program,
+            PeBatch.Pack([input], target: new(AddressWidth.Bits64)).WebGpuProgram(),
+            PeBatch.Link(input, [reference], new()).WebGpuProgram(),
+            PeBatch.Link(input, [reference], new(AddressWidth.Bits64)).WebGpuProgram()
+        })
+        {
+            var slotNames = rowProgram.Slots.ToDictionary(slot => slot.Id, slot => slot.Name);
+            var emitter = rowProgram.Dispatches.Single(d => d.Buffers.Any(id => slotNames[id] == "modules"));
+            var kernel = rowProgram.Kernels[emitter.Kernel];
+            if (kernel.UsesArena ||
+                !emitter.Buffers.Take(kernel.InputWidths.Length).Select(id => slotNames[id])
+                    .SequenceEqual(["registers", "exports", "lowered"]) ||
+                !emitter.Buffers.Skip(kernel.InputWidths.Length).Select(id => slotNames[id])
+                    .SequenceEqual(["modules", "publication"]))
+                throw new Exception("WASM encoding must receive only the verified low module");
+        }
         int output = program.Slots.Single(slot => slot.Name == "modules").Id;
         var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output));
-        if (program.Kernels[dispatch.Kernel].UsesArena)
-            throw new Exception("WASM encoding received the raw assembly arena");
         int Slot(string name) => program.Slots.Single(slot => slot.Name == name).Id;
         int Producer(int slot) => Array.FindIndex(program.Dispatches, d =>
             d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(slot));
