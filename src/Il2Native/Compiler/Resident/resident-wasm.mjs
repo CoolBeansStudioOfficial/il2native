@@ -1,4 +1,33 @@
-import { prepareRowProgram } from './row-program.mjs';
+import { prepareRowProgram, RowCapacityError } from './row-program.mjs';
+
+// Only device loss and capacity exhaustion permit an enclosing selector to
+// start another attempt. A malformed plan or invalid kernel is a defect.
+export class ResidentAttemptFailure extends Error {
+    constructor(kind, message, cause) {
+        super(message, {cause});
+        this.name = 'ResidentAttemptFailure';
+        this.kind = kind;
+    }
+}
+
+// One observer per device; successful attempts unsubscribe rather than
+// retaining a new callback on the pending device-loss promise forever.
+const watchedDevices = new WeakMap();
+function watchLoss(device, notify) {
+    let state = watchedDevices.get(device);
+    if (!state) {
+        state = {info:null, listeners:new Set()};
+        watchedDevices.set(device, state);
+        device.lost.then(info => {
+            state.info = info;
+            for (const listener of state.listeners) listener(info);
+            state.listeners.clear();
+        });
+    }
+    if (state.info) notify(state.info);
+    else state.listeners.add(notify);
+    return () => state.listeners.delete(notify);
+}
 
 // Run an entire pre-specialized compiler program. Only the publication table
 // and finished module storage leave the device, after the last dispatch.
@@ -10,9 +39,30 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
         owned.push(buffer);
         return buffer;
     }
-    device.pushErrorScope('validation');
-    let scope = true;
+    let scopes = 0, lossInfo;
+    let finishWait;
+    const lost = new Promise(resolve => { finishWait = resolve; });
+    const detach = watchLoss(device, info => {
+        lossInfo = info;
+        finishWait({lost:true});
+    });
+    function lostAttempt() {
+        return new ResidentAttemptFailure('device-lost', lossInfo.message || 'WebGPU device lost', lossInfo);
+    }
+    async function untilLost(promise) {
+        const result = await Promise.race([Promise.resolve(promise).then(value => ({value})), lost]);
+        if (result.lost) throw lostAttempt();
+        return result.value;
+    }
+    function takeScope() {
+        scopes--;
+        return device.popErrorScope();
+    }
     try {
+        device.pushErrorScope('out-of-memory');
+        scopes++;
+        device.pushErrorScope('validation');
+        scopes++;
         const compiler = prepareRowProgram(device, plan);
         const slots = new Map(plan.program.slots.map(s => [s.name, s.id]));
         const published = slots.get('publication'), modules = slots.get('modules');
@@ -30,10 +80,10 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
         if (originBytes) enc.copyBufferToBuffer(buffers[origins], 0, read, header, originBytes);
         enc.copyBufferToBuffer(buffers[modules], 0, read, header + originBytes, size);
         device.queue.submit([enc.finish()]);
-        scope = false;
-        const error = await device.popErrorScope();
-        if (error) throw Error(error.message);
-        await read.mapAsync(GPUMapMode.READ);
+        const [invalid, memory] = await untilLost(Promise.all([takeScope(), takeScope()]));
+        if (invalid) throw new ResidentAttemptFailure('invariant', invalid.message, invalid);
+        if (memory) throw new ResidentAttemptFailure('capacity', memory.message, memory);
+        await untilLost(read.mapAsync(GPUMapMode.READ));
         const bytes = new Uint8Array(read.getMappedRange());
         const info = new DataView(bytes.buffer);
         const stride = size / plan.count, originStride = originBytes / plan.count;
@@ -61,8 +111,16 @@ export async function compileResident(device, {plan, arena, diagnostics, unknown
             const diagnostic = code && {...code, origin};
             return {status, bytes:bytes.slice(start, start + length), diagnostic};
         });
+    } catch (error) {
+        if (error instanceof ResidentAttemptFailure) throw error;
+        if (lossInfo) throw lostAttempt();
+        if (error instanceof RowCapacityError)
+            throw new ResidentAttemptFailure('capacity', error.message, error);
+        throw new ResidentAttemptFailure('invariant', error.message, error);
     } finally {
-        if (scope) await device.popErrorScope();
+        while (scopes > 0) await takeScope().catch(() => {});
+        detach();
+        finishWait({lost:false});
         for (const b of owned) b.destroy();
     }
 }

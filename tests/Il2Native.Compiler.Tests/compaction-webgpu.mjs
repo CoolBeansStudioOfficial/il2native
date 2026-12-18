@@ -283,7 +283,7 @@ try {
         versionRead.unmap();
         for (const buffer of [versionSource,versionTarget,versionRead]) buffer.destroy();
         await fetch('./imported', {method:'POST'});
-        const {compileResident} = await import('./resident-wasm.mjs');
+        const {compileResident, ResidentAttemptFailure} = await import('./resident-wasm.mjs');
         const linkedArtifacts = await compileResident(device, wasm.linked.upload);
         const [linked, wrong, reverse, cyclic, constrained] = linkedArtifacts;
         function compareDiagnostic(actual, expected, label) {
@@ -343,6 +343,32 @@ try {
         stableResult.unmap();
         for (const buffer of [stableInput,stableParams,...stableRows,stableResult]) buffer.destroy();
         await fetch('./stable', {method:'POST'});
+        async function rejectAttempt(promise, expected) {
+            try { await promise; }
+            catch (error) {
+                if (error instanceof ResidentAttemptFailure && error.kind === expected) return;
+                throw error;
+            }
+            throw Error('Failed attempt returned an artifact: ' + expected);
+        }
+        const fresh = await compileResident(device, stable.upload);
+        const lostAdapter = await navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+        if (!lostAdapter || lostAdapter.info.isFallbackAdapter) throw Error('No second hardware adapter handle');
+        const doomed = await lostAdapter.requestDevice();
+        const failed = compileResident(doomed, stable.upload);
+        doomed.destroy();
+        await rejectAttempt(failed, 'device-lost');
+        const tooBig = structuredClone(stable.upload);
+        tooBig.plan.program.slots[0].width = Math.floor(device.limits.maxStorageBufferBindingSize / (stablePlan.count * 4)) + 1;
+        await rejectAttempt(compileResident(device, tooBig), 'capacity');
+        const corrupt = structuredClone(stable.upload);
+        corrupt.plan.program.dispatches[0].buffers = [];
+        await rejectAttempt(compileResident(device, corrupt), 'invariant');
+        const retried = await compileResident(device, stable.upload);
+        for (const [lane, {status, bytes}] of retried.entries())
+            if (status || bytes.length !== fresh[lane].bytes.length || bytes.some((v,i) => v !== fresh[lane].bytes[i]))
+                throw Error('A fresh build observed a failed attempt in lane ' + lane);
+        await fetch('./attempts', {method:'POST'});
         const artifacts = await compileResident(device, wasm.upload);
         for (const [lane, {status, bytes, diagnostic}] of artifacts.entries()) {
             const test = wasm.cases[lane];
@@ -397,10 +423,12 @@ const server = createServer((req, res) => {
     if (req.method === 'POST' && !benchmark &&
         ((stage === 'import' && key === 'imported') || (stage === 'link' && key === 'linked') ||
          (stage === 'stable method audit' && key === 'stable') ||
+         (stage === 'failed attempt audit' && key === 'attempts') ||
          (stage === 'single-assembly compilation' && key === 'wasm32'))) {
         console.log('Completed WebGPU ' + stage);
         stage = key === 'imported' ? 'link' : key === 'linked' ? 'stable method audit' :
-                key === 'stable' ? 'single-assembly compilation' : 'wasm64 equivalence';
+                key === 'stable' ? 'failed attempt audit' :
+                key === 'attempts' ? 'single-assembly compilation' : 'wasm64 equivalence';
         timer.refresh();
         return res.end();
     }
