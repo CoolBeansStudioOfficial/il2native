@@ -33,7 +33,7 @@ for (const checked of [false, true]) {
   if (!existsSync(join(dirname(out), 'page.imports.mjs'))) { console.error('page.imports.mjs was not copied next to the module'); bad++; }
   const r = spawnSync(process.execPath, [join(root, 'host', 'run.mjs'), out], { encoding: 'utf8' });
   const got = r.stdout.replace(/\r\n/g, '\n');
-  // the package's custom section, written as given, and the version section (Sections.cs)
+  // the package's custom section, written as given, and the version section (WasmArtifactSections.cs)
   const mod = new WebAssembly.Module(readFileSync(out));
   const section = (n) => WebAssembly.Module.customSections(mod, n).map((b) => new TextDecoder().decode(b));
   if (section('demo.section').join() !== 'from HostImportLib') { console.error('demo.section:', section('demo.section')); bad++; }

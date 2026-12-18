@@ -63,8 +63,6 @@ public static class Il2NativeCompiler
         var mainPath = Path.GetFullPath(o.MainAssembly);
         if (!File.Exists(Path.Combine(o.Framework, "System.Private.CoreLib.dll")))
             return Failed("IL2N0003", $"no framework directory with System.Private.CoreLib.dll: {o.Framework}");
-        var typeTarget = new Internal.TypeSystem.TargetDetails(Internal.TypeSystem.TargetArchitecture.Wasm32,
-            Internal.TypeSystem.TargetOS.Browser, Internal.TypeSystem.TargetAbi.Unknown);
         var backEnd = new Il2Native.Wasm.WasmTarget();
         var appDir = Path.GetDirectoryName(mainPath)!;
         var frameworkFiles = Directory.GetFiles(o.Framework, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -77,10 +75,10 @@ public static class Il2NativeCompiler
             && !string.Equals(Path.GetFullPath(f), mainPath, StringComparison.OrdinalIgnoreCase) && AssemblyImport.IsManagedAssembly(f)).Concat(extra).ToList();
         // (the project's feature switches: its runtimeconfig.json's configProperties)
         var features = Reach.Features.FromRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
-        var assemblies = AssemblyImport.Load(typeTarget, mainPath, appFiles, frameworkFiles);
+        var assemblies = AssemblyImport.Load(backEnd.TypeSystemTarget, mainPath, appFiles, frameworkFiles);
         if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
             return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
-        var c = new IlCompiler(assemblies.Context, DescribeTarget(backEnd, webBackend), features) { Checked = o.Checked, MaxPages = o.MaxPages };
+        var c = new IlCompiler(assemblies.Context, DescribeTarget(backEnd, webBackend), features, assemblies.ArtifactSections) { Checked = o.Checked, MaxPages = o.MaxPages };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
         c.ProgramModule = assemblies.Main;
         c.ExportModules.AddRange(assemblies.RootModules);
@@ -92,12 +90,11 @@ public static class Il2NativeCompiler
         if (assemblies.Entry == null && !c.HasExports(null))
             return Failed("IL2N0004", $"{mainPath} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
         var lowered = c.Lower(assemblies.Entry);
-        var diagnostics = c.Diagnostics.Distinct().ToList();
         var files = c.FilesBesideModule().ToList();
         var output = Encode(lowered, backEnd, o.SourceMapUrl);
         return new CompileResult
         {
-            Module = output.Bytes, Diagnostics = diagnostics, SourceMap = output.SourceMap, Files = files, GeneratedFiles = output.GeneratedFiles
+            Module = output.Bytes, Diagnostics = c.Diagnostics.Concat(output.Diagnostics).Distinct().ToArray(), SourceMap = output.SourceMap, Files = files, GeneratedFiles = output.GeneratedFiles
         };
     }
 

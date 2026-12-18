@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 
 namespace Il2Native.IL.Ir;
@@ -166,6 +167,7 @@ public sealed class LowModule
     public readonly List<LowTag> Tags = [];
     public readonly List<LowData> Data = [];
     public readonly List<LowSection> Sections = [];
+    public ImmutableArray<ArtifactSection> ArtifactSections { get; internal set; } = [];
     public HostBindingPlan? HostBindings;
     /// <summary>The function table: the targets of indirect calls, by index.</summary>
     public readonly List<LowFunction> Table = [];

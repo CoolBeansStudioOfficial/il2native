@@ -39,6 +39,7 @@ public sealed class BackEndOutput
     /// <summary>Invalid code found: the build's errors.</summary>
     public List<string> Problems = [];
     public IReadOnlyList<(string Name, byte[] Content)> GeneratedFiles = [];
+    public IReadOnlyList<Diagnostic> Diagnostics = [];
 }
 
 /// <summary>Host glue code generation runs only after the low binding plan is complete.</summary>

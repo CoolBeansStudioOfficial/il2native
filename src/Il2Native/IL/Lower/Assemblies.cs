@@ -531,7 +531,7 @@ public sealed partial class IlCompiler
             {
                 var r = md.GetManifestResource(h);
                 var name = md.GetString(r.Name);
-                if (!r.Implementation.IsNil || name.StartsWith("ILLink.", StringComparison.Ordinal) || name.StartsWith(SectionResourcePrefix, StringComparison.Ordinal)) continue;
+                if (!r.Implementation.IsNil || name.StartsWith("ILLink.", StringComparison.Ordinal) || name.StartsWith(ArtifactSection.ResourcePrefix, StringComparison.Ordinal)) continue;
                 var dir = m.PEReader.PEHeaders.CorHeader!.ResourcesDirectory;
                 var block = m.PEReader.GetSectionData(dir.RelativeVirtualAddress);
                 var reader = block.GetReader((int)r.Offset, block.Length - (int)r.Offset);

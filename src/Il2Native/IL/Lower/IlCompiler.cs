@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
 using Il2Native.IL.Ir;
@@ -123,14 +124,16 @@ public sealed partial class IlCompiler
         internal readonly Substitutions Substitutions;
         internal readonly ResourceStrings Resources;
         internal readonly DefinitionSources Sources;
+        internal readonly ImmutableArray<ArtifactSection> ArtifactSections;
 
-        internal BuildAttempt(IlContext context, TargetCapabilities target, Features features)
+        internal BuildAttempt(IlContext context, TargetCapabilities target, Features features, ImmutableArray<ArtifactSection> artifactSections)
         {
             Target = target ?? throw new ArgumentNullException(nameof(target));
             Features = features;
             Substitutions = new Substitutions(features);
             Resources = new ResourceStrings(Substitutions);
             Sources = new DefinitionSources(context);
+            ArtifactSections = artifactSections;
         }
         internal readonly AttemptFeatureFacts FeatureFacts = new();
         internal PreinitManager? Preinit;
@@ -141,7 +144,10 @@ public sealed partial class IlCompiler
     internal Il2Native.IL.Reach.ImportCache? ScanImports => _attempt.CompletedImports;
 
     public IlCompiler(IlContext ctx, TargetCapabilities target, Features? features = null)
-        : this(ctx, new BuildAttempt(ctx, target, features ?? Features.Default)) { }
+        : this(ctx, target, features, []) { }
+
+    internal IlCompiler(IlContext ctx, TargetCapabilities target, Features? features, ImmutableArray<ArtifactSection> artifactSections)
+        : this(ctx, new BuildAttempt(ctx, target, features ?? Features.Default, artifactSections)) { }
 
     IlCompiler(IlContext ctx, BuildAttempt attempt)
     {
@@ -521,7 +527,7 @@ public sealed partial class IlCompiler
         if (KeepEscape && Solution != null) _escape = Solution.ThreadEscape;
         _solver = null; Solution = null; Facts.Cache = null;
         AddNativeLibrarySection(); // (where the native libraries' WASM goes: NativeLibraries.cs)
-        AddProgramSections(); // (the version section and the project's and packages' sections: Sections.cs)
+        Module.ArtifactSections = _attempt.ArtifactSections;
         PhaseLog.Mark($"r{_round} late parts, layout");
         Module.TypeIds = _finalIds;
         Module.ValidateAlways = true;

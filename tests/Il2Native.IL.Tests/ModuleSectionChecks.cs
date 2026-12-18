@@ -49,11 +49,20 @@ static class ModuleSectionChecks
         if (fw == null) { c.Info("no artifacts/framework (node tools/build-corelib.mjs): skipped"); return; }
         var dir = Path.Combine(Build.Dir, "sections");
         var refs = Directory.GetFiles(fw, "*.dll");
-        var dll = Build.Compile("sections", [Program], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray(), dir: dir);
+        byte[] payload = [0, 255, 128, 13, 10, 0];
+        Microsoft.CodeAnalysis.ResourceDescription Resource(string logicalName, byte[] content) =>
+            new(logicalName, () => new MemoryStream(content, writable: false), isPublic: true);
+        var dll = Build.Compile("sections", [Program], refs.Where(r => !Path.GetFileName(r).StartsWith("System.Private.CoreLib")).Append(Path.Combine(fw, "System.Private.CoreLib.dll")).ToArray(), dir: dir,
+            resources: [Resource("il2native.section:my.payload", payload), Resource("il2native.section:il2native.version", [9])]);
         var result = Il2NativeCompiler.Compile(new CompileOptions { MainAssembly = dll, Framework = fw, Assemblies = [], Checked = EndToEnd.s_checked, SourceMapUrl = "sections.wasm.map" });
         if (!result.Success) { c.True("the program compiles: " + string.Join("; ", result.Diagnostics), false); return; }
         var wasm = result.Module;
         var mod = Parse(wasm);
+        c.True("an authored section preserves binary payload bytes",
+            mod.Custom.TryGetValue("my.payload", out var bytes) && bytes.AsSpan().SequenceEqual(payload));
+        c.True("the WASM writer reports a reserved section at its originating assembly",
+            result.Diagnostics.Count(d => d.Id == "IL2N0002" && d.Severity == DiagnosticSeverity.Warning &&
+                d.Assembly == "sections" && d.Message.Contains("il2native.section:il2native.version")) == 1);
 
         // the name section
         string? NameOf(string prefix) => mod.Names.Values.FirstOrDefault(n => n.StartsWith(prefix, StringComparison.Ordinal));
@@ -96,7 +105,7 @@ static class ModuleSectionChecks
         // the version section, and the host's check of it
         var version = mod.Custom.TryGetValue("il2native.version", out var vb) ? Encoding.UTF8.GetString(vb) : "";
         c.True($"the version section records the compiler and ABI versions ({version.Replace("\n", "\\n")})",
-            System.Text.RegularExpressions.Regex.IsMatch(version, @"^il2native \S+\nabi " + Il2Native.IL.Lower.IlCompiler.AbiVersion + "\n$"));
+            System.Text.RegularExpressions.Regex.IsMatch(version, @"^il2native \S+\nabi " + Il2Native.Wasm.WasmArtifactSections.AbiVersion + "\n$"));
         Directory.CreateDirectory(dir);
         var good = Path.Combine(dir, "sections.wasm");
         File.WriteAllBytes(good, wasm);
@@ -104,8 +113,8 @@ static class ModuleSectionChecks
         c.True($"the host runs a module of its ABI (exit {code}: {output.Trim()})", code == 0 && output.Trim() == "big 15");
         // (the same module saying ABI 9: the digit changed in place, so the section keeps its length)
         var bad = (byte[])wasm.Clone();
-        var at = IndexOf(bad, Encoding.UTF8.GetBytes("\nabi " + Il2Native.IL.Lower.IlCompiler.AbiVersion + "\n"));
-        if (at < 0 || Il2Native.IL.Lower.IlCompiler.AbiVersion > 9) { c.True("the version section's ABI line is found", false); return; }
+        var at = IndexOf(bad, Encoding.UTF8.GetBytes("\nabi " + Il2Native.Wasm.WasmArtifactSections.AbiVersion + "\n"));
+        if (at < 0 || Il2Native.Wasm.WasmArtifactSections.AbiVersion > 9) { c.True("the version section's ABI line is found", false); return; }
         bad[at + 5] = (byte)'9';
         var badFile = Path.Combine(dir, "sections_abi9.wasm");
         File.WriteAllBytes(badFile, bad);

@@ -1,7 +1,9 @@
 #nullable enable
 using System.Collections.Generic;
 using System.Text;
+using Il2Native.IL;
 using Il2Native.IL.Ir;
+using Internal.TypeSystem;
 
 namespace Il2Native.Wasm;
 
@@ -23,6 +25,7 @@ public sealed class WasmOutput
     /// <summary>Source Map v3 of the module (columns are byte offsets in it).</summary>
     public string SourceMap = "";
     public List<string> ValidationProblems = [];
+    public readonly List<Diagnostic> Diagnostics = [];
 }
 
 /// <summary>The WASM back end (SPEC 2): it reads only the IR's low stage and makes a module of it. What it does is
@@ -47,6 +50,7 @@ public static class WasmBackEnd
         }
         var t = LowTranslation.Run(m);
         var w = t.Wasm;
+        WasmArtifactSections.Write(w, m.ArtifactSections, output.Diagnostics);
         w.ValidateAlways = validate;
         var enc = w.Encode(o.Optimize);
         output.Bytes = WasmDebugSections.With(enc, m, w, out output.SourceMap);
@@ -206,7 +210,8 @@ internal sealed class LowTranslation
 public sealed class WasmTarget : IBackEnd
 {
     public string Target => "wasm32";
-    public int PointerSize => 4;
+    public int PointerSize => TypeSystemTarget.PointerSize;
+    internal TargetDetails TypeSystemTarget => new(TargetArchitecture.Wasm32, TargetOS.Browser, TargetAbi.Unknown);
     /// <summary>V8 refuses a br_table of more targets (kV8MaxWasmFunctionBrTableSize): the module always loads.</summary>
     public int MaxBranchTableTargets => 65520;
     public IReadOnlyList<string> HostGlues => ["js"];
@@ -217,7 +222,7 @@ public sealed class WasmTarget : IBackEnd
         var o = WasmBackEnd.Compile(module, new WasmOptions { Optimize = options.Optimize });
         var bytes = options.SourceMapUrl is { } location && o.ValidationProblems.Count == 0 ?
             WithCustomSection(o.Bytes, "sourceMappingURL", Encoding.UTF8.GetBytes(location)) : o.Bytes;
-        var result = new BackEndOutput { Bytes = bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems };
+        var result = new BackEndOutput { Bytes = bytes, SourceMap = o.SourceMap, Problems = o.ValidationProblems, Diagnostics = o.Diagnostics };
         if (result.Problems.Count == 0 && module.HostBindings is { } bindings)
         {
             if (HostGlue(bindings.Target.Name) is not { } glue || glue.Description != bindings.Target)

@@ -26,7 +26,8 @@ static class Build
     }
 
     /// <summary>Compiles sources to Dir/name.dll (or another directory's, `dir`) with its portable PDB and returns the path.</summary>
-    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null)
+    public static string Compile(string name, string[] sources, string[] references, bool library = false, bool debug = false, string? dir = null,
+        IEnumerable<ResourceDescription>? resources = null)
     {
         dir ??= Dir;
         Directory.CreateDirectory(dir);
@@ -41,7 +42,7 @@ static class Build
         using (var ds = CreateFile(dll))
         using (var ps = CreateFile(pdb))
         {
-            var r = c.Emit(ds, ps, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb));
+            var r = c.Emit(ds, ps, manifestResources: resources, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb));
             var errors = r.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
             if (errors.Count > 0) throw new Exception($"{name} does not compile:\n" + string.Join("\n", errors.Take(20)));
         }

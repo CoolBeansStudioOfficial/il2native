@@ -98,7 +98,8 @@ static class TypeSystemChecks
             typeof(IlContext).GetConstructors().SelectMany(x => x.GetParameters()).Select(x => x.ParameterType)
                 .SequenceEqual([typeof(TargetDetails)]));
         var recording = new RecordingBackEnd(firstWriter);
-        var lowering = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget(recording));
+        ArtifactSection authored = new("example.payload", [0, 255, 1], "test", "il2native.section:example.payload");
+        var lowering = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget(recording), null, [authored]);
         var sideModule = new NativeLibrary { Name = "boundary", Path = "libboundary.wasm" };
         sideModule.Functions["ping"] = new LowSig([VK.I32], [VK.I64]);
         recording.NativeFiles.Libraries.Add(sideModule);
@@ -117,7 +118,13 @@ static class TypeSystemChecks
         c.True("the low handoff does not carry middle-end callbacks",
             lowered.Module.Canon == null && lowered.Module.LeafDestroy == null && lowered.Module.FlatDestroy == null &&
             !lowered.Module.TypeIds.IsEmpty);
+        c.True("the sealed low handoff preserves authored bytes without creating a WASM version section",
+            ReferenceEquals(lowered.Module.ArtifactSections.Single(), authored) &&
+            lowered.Module.Sections.All(s => s.Name != "il2native.version"));
         var emitted = Il2NativeCompiler.Encode(lowered, recording);
+        c.True("WASM encoding does not write its section names or flags back into the low module",
+            ReferenceEquals(lowered.Module.ArtifactSections.Single(), authored) &&
+            lowered.Module.Sections.All(s => s.Name != "il2native.version"));
         c.True("only the driver encodes the exact low module, once",
             recording.Encodes == 1 && recording.Discoveries == 1 && ReferenceEquals(recording.Consumed, lowered.Module) &&
             emitted.Bytes.Length > 0 && emitted.Problems.Count == 0);
