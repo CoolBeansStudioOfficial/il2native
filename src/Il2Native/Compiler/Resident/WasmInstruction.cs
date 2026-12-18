@@ -30,6 +30,11 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T checkedConversion = CheckedConversion(op, kind);
         T shift = Range(kind, ShiftLeft, 3), convert = op.Or(Eq(kind, ConvertInteger), checkedConversion);
         T input = Field(RegisterPlan.Input);
+        T floatInput = Eq(input, FloatStack);
+        T floatCompare = op.And(floatInput, op.Or(branch, comparison));
+        T floatNegate = op.And(floatInput, Eq(kind, Negate));
+        T integerUnary = op.And(unary, Eq(floatNegate, 0));
+        T floatConversion = Range(kind, ConvertR4, 3);
         T input32 = wide ? Eq(input, 1) : op.Or(Eq(input, 1), Eq(input, 4));
         T unsignedSource = Eq(kind, ConvertOvfUn);
         T narrowResult = wide ? Eq(result, 1) : op.Or(Eq(result, 1), Eq(result, 4));
@@ -46,7 +51,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T widenRight = op.And(widen, Eq(input, 1));
         T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, faultableBinary)));
         T nothing = Eq(storage, IntegerSignatures.Void);
-        T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(convert, Eq(kind, Dup)))));
+        T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(op.Or(convert, floatConversion), Eq(kind, Dup)))));
         hasLeft = op.Or(hasLeft, op.And(ret, Eq(nothing, 0)));
 
         w.Index(one, 0x20, ip); w.Pc(one, pc); w.B(0x46);
@@ -82,15 +87,20 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
         T hi = op.IfEqual(small, one, op.Subtract(zero, op.ShiftRight(literal, 31)), Field(RegisterPlan.High));
-        w.Integer(op.Or(small, Eq(kind, Constant64)), literal, hi);
+        T r4 = Eq(kind, ConstantR4);
+        w.Integer(op.Or(op.Or(small, Eq(kind, Constant64)), Eq(kind, ConstantR8)), literal, hi);
+        w.Integer(r4, literal, zero);
+        w.Optional(r4, 0xa7, 0xbe, 0xbb, 0xbd); // i32 bits -> f32 -> f64 bits
         // Negation is 0-x, complement is -1 xor x.
-        w.When(unary, 0x42);
-        w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), unary);
+        w.When(integerUnary, 0x42);
+        w.Byte(op.IfEqual(kind, C(Negate), zero, C(127)), integerUnary);
         w.Index(load, 0x20, literal);
         LoadInteger(ref w, hasLeft, left, widenLeft);
+        w.When(op.Or(floatNegate, floatCompare), 0xbf);
         T narrowBinary = op.Or(shortShift, op.And(division, narrowResult));
         w.When(narrowBinary, 0xa7);
         LoadInteger(ref w, binary, right, widenRight);
+        w.When(floatCompare, 0xbf);
         w.When(narrowBinary, 0xa7);
 
         T math = op.Add(C(0x7c), op.Subtract(kind, C(Add)));
@@ -98,7 +108,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Byte(math, arithmetic);
         w.Byte(sumOpcode, checkedSum);
         w.When(checkedProduct, 0x7e);
-        w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), unary);
+        w.Byte(op.IfEqual(kind, C(Negate), C(0x7d), C(0x85)), integerUnary);
+        w.Optional(floatNegate, 0x9a, 0xbd);
+        EmitFloatConversion(ref w, floatConversion, kind, floatInput, input32);
         w.Byte(op.Add(op.IfEqual(shortShift, one, C(0x74), C(0x86)), op.Subtract(kind, C(ShiftLeft))), shift);
         w.Byte(op.Add(op.IfEqual(narrowResult, one, C(0x6d), C(0x7f)), op.Subtract(kind, C(Divide))), division);
         w.When(narrowBinary, 0xac);
@@ -106,7 +118,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T compare = C(0x51);
         foreach (var (id, opcode) in Comparisons)
             compare = op.IfEqual(kind, C(id), C(opcode), compare);
-        w.Byte(compare, op.Or(branch, comparison));
+        w.Byte(compare, op.And(op.Or(branch, comparison), Eq(floatCompare, 0)));
+        EmitFloatCompare(ref w, kind, floatCompare);
         w.When(comparison, 0xad);
         w.When(cond, 0x50);
         w.When(Eq(kind, IfTrue), 0x45);
@@ -240,6 +253,46 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
             w.Optional(active, 0x42, 1, 0x7c, 0x42, 2, 0x86, 0x7c);
         }
     }
+
+    // Float values only travel between SSA registers in this slice. No
+    // float storage or ABI boundary is admitted, and comparisons do not
+    // expose NaN payloads.
+    private void EmitFloatConversion(ref WasmWriter<T, TOps> w, T enabled, T kind, T fromFloat, T input32)
+    {
+        T r4 = Eq(kind, ConvertR4);
+        T unsigned = Eq(kind, ConvertRUn);
+        T fromInteger = op.And(enabled, Eq(fromFloat, 0));
+        T narrow = op.And(fromInteger, input32);
+        T round = op.And(enabled, op.And(fromFloat, r4));
+        w.When(narrow, 0xa7);
+        T f32 = op.IfEqual(input32, C(1), C(0xb2), C(0xb4));
+        T f64 = op.Add(op.IfEqual(input32, C(1), C(0xb7), C(0xb9)), unsigned);
+        w.Byte(op.IfEqual(r4, C(1), f32, f64), fromInteger);
+        w.Optional(round, 0xbf, 0xb6);
+        w.When(op.And(enabled, r4), 0xbb);
+        w.When(op.Or(fromInteger, round), 0xbd);
+    }
+
+    private void EmitFloatCompare(ref WasmWriter<T, TOps> w, T kind, T enabled)
+    {
+        T opcode = C(0x61), inverted = C(0);
+        foreach (var (id, code, invert) in FloatComparisons)
+        {
+            T match = Eq(kind, id);
+            opcode = op.IfEqual(match, C(1), C(code), opcode);
+            inverted = op.IfEqual(match, C(1), C(invert), inverted);
+        }
+        w.Byte(opcode, enabled);
+        w.When(op.And(enabled, inverted), 0x45);
+    }
+
+    private static readonly (uint Id, uint Opcode, uint Invert)[] FloatComparisons =
+    [
+        (BranchNe, 0x62, 0), (BranchGe, 0x66, 0), (BranchGt, 0x64, 0),
+        (BranchLe, 0x65, 0), (BranchLt, 0x63, 0), (BranchGeUn, 0x63, 1),
+        (BranchGtUn, 0x65, 1), (BranchLeUn, 0x64, 1), (BranchLtUn, 0x66, 1),
+        (Greater, 0x64, 0), (GreaterUn, 0x65, 1), (Less, 0x63, 0), (LessUn, 0x66, 1)
+    ];
 
     private void EmitDivisionGuards(ref WasmWriter<T, TOps> w, T kind, T division, T narrow,
         T left, T right, T release, T mark)

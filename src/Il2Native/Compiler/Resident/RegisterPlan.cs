@@ -150,7 +150,7 @@ internal static class RegisterPlan
             T leave = op.IfEqual(kind, C(IntegerGraph.Leave), one, zero);
             T integerFault = IntegerGraph.FaultableInteger(op, kind);
             state[4] = op.Or(state[4], op.Multiply(integerFault, C(HasFaults)));
-            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one, op.Or(end, integerFault));
+            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one, op.Or(op.Or(end, integerFault), IntegerGraph.FloatOps(op, kind)));
             T outEmpty = op.IfEqual(Field(row, IntegerGraph.Out), one, one, zero);
             T edgePresent = op.IfEqual(Field(row, IntegerGraph.First), zero, zero, one);
             T badEdge = op.IfEqual(op.And(outEmpty, edgePresent), one, zero, op.Or(leave, end));

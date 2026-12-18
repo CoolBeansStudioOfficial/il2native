@@ -147,7 +147,7 @@ internal static class FinallyEdges
             validFlow = op.IfEqual(end, one, handlerEnd, validFlow);
             T safeOp = op.IfLess(kind, C(NewArray), one, zero);
             safeOp = op.And(safeOp, Eq(Eq(kind, Switch), 0));
-            safeOp = op.Or(safeOp, op.Or(leave, end));
+            safeOp = op.Or(safeOp, op.Or(op.Or(leave, end), FloatOps(op, kind)));
             T outside = op.And(Eq(primary.Classify(op, pc), 0),
                 op.IfEqual(pair, one, Eq(secondary.Classify(op, pc), 0), one));
             // Effects in the same method but outside the protected region

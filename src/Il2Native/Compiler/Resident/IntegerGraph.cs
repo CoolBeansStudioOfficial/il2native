@@ -28,7 +28,12 @@ internal static class IntegerGraph
         NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50, EndFinally = 51,
         Divide = 52, DivideUn = 53, Remainder = 54, RemainderUn = 55,
         AddOvf = 56, AddOvfUn = 57, SubtractOvf = 58, SubtractOvfUn = 59,
-        MultiplyOvf = 60, MultiplyOvfUn = 61, ConvertOvf = 62, ConvertOvfUn = 63;
+        MultiplyOvf = 60, MultiplyOvfUn = 61, ConvertOvf = 62, ConvertOvfUn = 63,
+        ConstantR4 = 64, ConstantR8 = 65, ConvertR4 = 66, ConvertR8 = 67, ConvertRUn = 68;
+    internal const uint FloatStack = 6; // transient CLI F, not a storage type
+
+    internal static T FloatOps<T, TOps>(TOps op, T kind) where TOps : IWordOps<T> =>
+        op.IfLess(op.Subtract(kind, op.Literal(ConstantR4)), op.Literal(5), op.Literal(1), op.Literal(0));
     // A Leave has no call arity and never defines an SSA stack value. A
     // second resume edge may use those otherwise empty words.
     internal const int InnerFinallyTarget = Arity, InnerFinallyLink = Parent;
@@ -139,9 +144,9 @@ internal static class IntegerGraph
             T shortSlot = op.Or(op.Or(Eq(code, 0x0e), Eq(code, 0x10)), op.Or(Eq(code, 0x11), Eq(code, 0x13)));
             T shortOperand = op.Or(shortSlot, op.Or(shortBranch, Eq(code, 0x1f)));
             T longOperand = op.Or(longBranch, op.Or(Eq(code, 0x20), Eq(code, 0x28)));
-            longOperand = op.Or(longOperand, Eq(code, 0x8d));
+            longOperand = op.Or(longOperand, op.Or(Eq(code, 0x22), Eq(code, 0x8d)));
             T length = op.IfEqual(shortOperand, one, C(2), op.IfEqual(longOperand, one, C(5), one));
-            length = op.IfEqual(code, C(0x21), C(9), length);
+            length = op.IfEqual(op.Or(Eq(code, 0x21), Eq(code, 0x23)), one, C(9), length);
             T arg = read.Byte(at, 1);
             T extended = Eq(code, 0xfe);
             T wideSlot = op.And(extended, op.Or(op.Or(Eq(arg, 9), Eq(arg, 11)), op.Or(Eq(arg, 12), Eq(arg, 14))));
@@ -173,20 +178,21 @@ internal static class IntegerGraph
             T compare = op.And(extended, Range(arg, 1, 5));
             kind = op.IfEqual(compare, one, op.Add(C(Equal - 1), arg), kind);
             kind = op.IfEqual(Range(code, 0x58, 3), one, op.Add(C(Add), op.Subtract(code, C(0x58))), kind);
-            // These known one-byte operations need exception effects that the
-            // resident subset cannot lower yet. Keep their instruction
-            // boundaries even in dead blocks; only a reached use blocks SSA.
-            T deferredNumeric = op.Or(Range(code, 0x6b, 2), Eq(code, 0x76)); // floating-point conversions
+            kind = op.IfEqual(code, C(0x6b), C(ConvertR4), kind);
+            kind = op.IfEqual(code, C(0x6c), C(ConvertR8), kind);
+            kind = op.IfEqual(code, C(0x76), C(ConvertRUn), kind);
+            kind = op.IfEqual(code, C(0xc3), C(DeferredNumeric), kind); // ckfinite requires an arithmetic fault
             kind = op.IfEqual(Range(code, 0xd8, 2), one, op.Add(C(MultiplyOvf), op.Subtract(code, C(0xd8))), kind);
             kind = op.IfEqual(Range(code, 0xd6, 2), one, op.Add(C(AddOvf), op.Subtract(code, C(0xd6))), kind);
             kind = op.IfEqual(Range(code, 0xda, 2), one, op.Add(C(SubtractOvf), op.Subtract(code, C(0xda))), kind);
             kind = op.IfEqual(Range(code, 0x5b, 4), one, op.Add(C(Divide), op.Subtract(code, C(0x5b))), kind);
-            kind = op.IfEqual(deferredNumeric, one, C(DeferredNumeric), kind);
             kind = op.IfEqual(Range(code, 0x5f, 3), one, op.Add(C(And), op.Subtract(code, C(0x5f))), kind);
             kind = op.IfEqual(code, C(0x65), C(Negate), kind);
             kind = op.IfEqual(code, C(0x66), C(Not), kind);
 
             kind = op.IfEqual(code, C(0x21), C(Constant64), kind);
+            kind = op.IfEqual(code, C(0x22), C(ConstantR4), kind);
+            kind = op.IfEqual(code, C(0x23), C(ConstantR8), kind);
             kind = op.IfEqual(Range(code, 0x62, 3), one, op.Add(C(ShiftLeft), op.Subtract(code, C(0x62))), kind);
             // conv.i1/i2/i4/i8 and conv.u1/u2/u4/u8 select a storage type.
             T conversion = op.IfEqual(Range(code, 0x67, 4), one,
@@ -262,9 +268,10 @@ internal static class IntegerGraph
             T second = op.IfEqual(op.And(branch, Eq(fall, 0)), one, destination, zero);
             op.Store(row, op.IfEqual(active, one, kind, zero), one);
             T immediate = op.IfEqual(op.Or(table, Eq(kind, Call)), one, word, op.IfEqual(kind, C(Constant), literal, zero));
-            immediate = op.IfEqual(op.Or(Eq(kind, Constant64), Eq(kind, NewArray)), one, word, immediate);
+            T wideImmediate = op.Or(Eq(kind, Constant64), Eq(kind, ConstantR8));
+            T floatConstant = op.Or(Eq(kind, ConstantR4), Eq(kind, ConstantR8));
+            immediate = op.IfEqual(op.Or(op.Or(wideImmediate, floatConstant), Eq(kind, NewArray)), one, word, immediate);
             immediate = op.IfEqual(slot, one, ordinal, immediate);
-            immediate = op.IfEqual(deferredNumeric, one, code, immediate);
             op.Store(op.Add(row, C(Literal)), op.IfEqual(active, one, immediate, zero), one);
             op.Store(op.Add(row, C(First)), op.IfEqual(active, one, first, zero), one);
             op.Store(op.Add(row, C(Second)), op.IfEqual(active, one, second, zero), one);
@@ -273,7 +280,7 @@ internal static class IntegerGraph
                 T value = field switch
                 {
                     Storage => storage,
-                    High => op.IfEqual(kind, C(Constant64), read.U32(at, 5), zero),
+                    High => op.IfEqual(wideImmediate, one, read.U32(at, 5), zero),
                     _ => zero
                 };
                 op.Store(op.Add(row, C((uint)field)), op.IfEqual(active, one, value, zero), one);
@@ -473,7 +480,8 @@ internal static class IntegerGraph
             T compareBranch = op.IfLess(op.Subtract(kind, C(BranchEqual)), C(10), one, zero);
             T binary = op.Or(op.Or(arithmetic, comparison), compareBranch);
             T unary = op.Or(Eq(kind, Negate), Eq(kind, Not));
-            unary = op.Or(unary, convert);
+            T floatConversion = op.IfLess(op.Subtract(kind, C(ConvertR4)), C(3), one, zero);
+            unary = op.Or(unary, op.Or(convert, floatConversion));
             T returns = IntegerSignatures.Stack(op, result);
             T retCount = op.IfEqual(returns, zero, zero, one);
             T storage = IntegerSignatures.Stack(op, op.Load(Field(row, Storage)));
@@ -502,6 +510,8 @@ internal static class IntegerGraph
             T typed = op.Or(op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal)),
                 op.Or(convert, Eq(kind, Call)));
             produced = op.IfEqual(typed, one, storage, produced);
+            T floatConstant = op.Or(Eq(kind, ConstantR4), Eq(kind, ConstantR8));
+            produced = op.IfEqual(op.Or(floatConversion, floatConstant), one, C(FloatStack), produced);
             // Stack kinds 3 and 4 are a managed int[] reference and a native integer.
             produced = op.IfEqual(op.Or(allocate, Eq(kind, Null)), one, C(3), produced);
             produced = op.IfEqual(length, one, C(4), op.IfEqual(get, one, one, produced));
@@ -529,8 +539,14 @@ internal static class IntegerGraph
             // integers remain a distinct numeric stack kind until lowering.
             T equality = op.Or(Eq(kind, Equal), op.Or(Eq(kind, BranchEqual), Eq(kind, BranchNe)));
             T numeric = op.Or(arithmetic, op.And(op.Or(comparison, compareBranch), Eq(equality, 0)));
-            bad = op.IfEqual(left, C(4), bad, op.IfLess(left, C(3), bad, op.Or(bad, numeric)));
+            T floatInput = Eq(right, FloatStack);
+            T floatCompare = op.And(Eq(left, FloatStack), op.Or(comparison, compareBranch));
+            T numericLeft = op.Or(op.IfLess(left, C(3), one, zero), op.Or(Eq(left, 4), floatCompare));
+            bad = op.IfEqual(numericLeft, one, bad, op.Or(bad, numeric));
             bad = op.IfEqual(right, C(3), op.Or(bad, unary), bad);
+            T allowedFloatUnary = op.Or(Eq(kind, Negate), op.Or(Eq(kind, ConvertR4), Eq(kind, ConvertR8)));
+            bad = op.Or(bad, op.And(floatInput, op.And(unary, Eq(allowedFloatUnary, 0))));
+            bad = op.Or(bad, op.And(floatInput, condition));
             T store = op.Or(Eq(kind, StoreLocal), Eq(kind, StoreArgument));
             bad = op.IfEqual(right, storage, bad, op.Or(bad, op.Or(store, Eq(kind, Return))));
             State<T> consumed = default;

@@ -316,6 +316,11 @@ internal static class ResidentWasmChecks
         results.Add((42, 0));
         images.Add(SubstitutedGenericCalls(mismatch: true));
         results.Add((0, IntegerGraph.Invalid));
+        foreach (var test in FloatComparisons())
+        {
+            images.Add(test.Image);
+            results.Add((test.Expected, 0));
+        }
         var faults = new Dictionary<int, int>();
         foreach (var test in FaultableIntegerCases().Concat(MixedNativeFaults(false)).Concat(CheckedConversionCases(wideTarget: false)))
         {
@@ -547,13 +552,95 @@ internal static class ResidentWasmChecks
     }
 
     private static IEnumerable<(byte[] Image, int Expected)> WideProgramCases() =>
-        FinallyCases().Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
+        FinallyCases().Concat(FloatComparisons()).Append((ClosedPrimitiveInstances(), 369)).Append((SubstitutedGenericCalls(), 42))
             .Append((Entry(GenericPrograms.EchoTwoWidths), GenericPrograms.EchoTwoWidths()))
             .Append((Entry(GenericPrograms.Combined), GenericPrograms.Combined()))
             .Append((Entry(GenericPrograms.SymbolicFlow), GenericPrograms.SymbolicFlow()))
             .Append((SubstitutedGenericCalls(locals: true), 42))
             .Append((Entry(GenericPrograms.ForwardedFlow), GenericPrograms.ForwardedFlow()))
             .Append((Entry(GenericPrograms.ForwardedLater), GenericPrograms.ForwardedLater()));
+
+    private static IEnumerable<(byte[] Image, int Expected)> FloatComparisons()
+    {
+        static (byte[] Image, int Expected) Build(Action<List<byte>, ILGenerator> body)
+        {
+            var oracle = new DynamicMethod("FloatComparison", typeof(int), Type.EmptyTypes);
+            var bytes = new List<byte>();
+            ILGenerator il = oracle.GetILGenerator();
+            body(bytes, il);
+            return (EntryImages.Build(0, false, maxStack: 2, instructions: bytes.ToArray()),
+                oracle.CreateDelegate<Func<int>>()());
+        }
+        static void Op(List<byte> bytes, ILGenerator il, OpCode code)
+        {
+            if (code.Size == 2) bytes.Add(0xfe);
+            bytes.Add(unchecked((byte)code.Value));
+            il.Emit(code);
+        }
+        static void Literal(List<byte> bytes, ILGenerator il, double value, bool r4)
+        {
+            if (r4) il.Emit(OpCodes.Ldc_R4, (float)value);
+            else il.Emit(OpCodes.Ldc_R8, value);
+            long bits = r4 ? BitConverter.SingleToInt32Bits((float)value) : BitConverter.DoubleToInt64Bits(value);
+            bytes.Add(r4 ? (byte)0x22 : (byte)0x23);
+            for (int i = 0; i < (r4 ? 4 : 8); i++) bytes.Add(unchecked((byte)(bits >> (i * 8))));
+        }
+
+        foreach (var (opcode, a, b, single) in new (OpCode, double, double, bool)[]
+        {
+            (OpCodes.Ceq, +0.0, -0.0, false), (OpCodes.Ceq, double.NaN, double.NaN, true),
+            (OpCodes.Cgt, double.NaN, 1, false), (OpCodes.Cgt_Un, 1, double.NaN, false),
+            (OpCodes.Clt, double.Epsilon, 0, false), (OpCodes.Clt_Un, double.NaN, 1, true),
+            (OpCodes.Clt_Un, 2, 1, false), (OpCodes.Cgt_Un, float.Epsilon, 0, true),
+            (OpCodes.Clt, float.NegativeInfinity, float.PositiveInfinity, true)
+        })
+            yield return Build((bytes, il) =>
+            {
+                Literal(bytes, il, a, single); Literal(bytes, il, b, single);
+                Op(bytes, il, opcode); Op(bytes, il, OpCodes.Ret);
+            });
+
+        foreach (var opcode in new[] { OpCodes.Beq_S, OpCodes.Bne_Un_S,
+            OpCodes.Bgt_S, OpCodes.Bge_S, OpCodes.Blt_S, OpCodes.Ble_S,
+            OpCodes.Bgt_Un_S, OpCodes.Bge_Un_S, OpCodes.Blt_Un_S, OpCodes.Ble_Un_S })
+        foreach (double a in new[] { double.NaN, 1.0, 2.0 })
+            yield return Build((bytes, il) =>
+            {
+                Literal(bytes, il, a, false); Literal(bytes, il, 1, false);
+                Label taken = il.DefineLabel();
+                il.Emit(opcode, taken);
+                bytes.AddRange([unchecked((byte)opcode.Value), 2]);
+                Op(bytes, il, OpCodes.Ldc_I4_0); Op(bytes, il, OpCodes.Ret);
+                il.MarkLabel(taken);
+                Op(bytes, il, OpCodes.Ldc_I4_1); Op(bytes, il, OpCodes.Ret);
+            });
+
+        foreach (var (opcode, value, wide, expected) in new (OpCode, long, bool, double)[]
+        {
+            (OpCodes.Conv_R4, 16777217, false, 16777216), (OpCodes.Conv_R8, 16777217, false, 16777217),
+            (OpCodes.Conv_R_Un, -1, false, uint.MaxValue), (OpCodes.Conv_R8, -1, false, -1),
+            (OpCodes.Conv_R_Un, -1, true, (double)ulong.MaxValue),
+            (OpCodes.Conv_R8, long.MinValue, true, long.MinValue),
+            (OpCodes.Conv_R4, (1L << 62) + (1L << 38) + 1, true, (float)((1L << 62) + (1L << 38) + 1))
+        })
+            yield return Build((bytes, il) =>
+            {
+                bytes.Add(wide ? (byte)0x21 : (byte)0x20);
+                for (int i = 0; i < (wide ? 8 : 4); i++) bytes.Add(unchecked((byte)(value >> (i * 8))));
+                if (wide) il.Emit(OpCodes.Ldc_I8, value); else il.Emit(OpCodes.Ldc_I4, (int)value);
+                Op(bytes, il, opcode);
+                Literal(bytes, il, expected, opcode == OpCodes.Conv_R4);
+                Op(bytes, il, OpCodes.Ceq); Op(bytes, il, OpCodes.Ret);
+            });
+
+        yield return Build((bytes, il) =>
+        {
+            Literal(bytes, il, -16777217, false);
+            Op(bytes, il, OpCodes.Neg); Op(bytes, il, OpCodes.Conv_R4);
+            Literal(bytes, il, 16777216, true);
+            Op(bytes, il, OpCodes.Ceq); Op(bytes, il, OpCodes.Ret);
+        });
+    }
 
     private static IEnumerable<(byte[] Image, int Expected, int Fault)> FaultableIntegerCases()
     {
