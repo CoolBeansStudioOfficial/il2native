@@ -1,0 +1,54 @@
+// Run after the normal resident build, which restores the phase projects.
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync, rmdirSync, unlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const folder = mkdtempSync(join(tmpdir(), 'il2native-boundary-'));
+const escapeXml = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+const src = join(folder, 'Rejected.cs');
+const targets = join(folder, 'Boundary.targets');
+
+const projects = {
+    Front:'Compiler.Front',
+    Middle:'Compiler.Middle',
+    Wasm:'Compiler.Backend'
+};
+const environment = {...process.env, DOTNET_CLI_UI_LANGUAGE:'en-US'};
+const type = name => 'internal static object Read() => typeof(' + name + ');';
+const probes = [
+    ['Front', 'LowPlan', 'CS0246', type('LowPlan')],
+    ['Middle', 'IntegerGraph', 'CS0246', type('IntegerGraph')],
+    ['Middle', 'WasmLayout', 'CS0246', type('WasmLayout')],
+    ['Wasm', 'SsaRows', 'CS0246', type('SsaRows')],
+    ['Wasm', 'TemplateQueueLayout', 'CS0246', type('TemplateQueueLayout')],
+    ['Wasm', 'Store', 'CS1061',
+        'internal static void Write<T,W>(LowModule<T,W> source,T i) where W : IByteWords<T> => source.Functions.Store(i,i,i);'],
+    ['Wasm', 'Drain', 'CS1061',
+        'internal static void Queue<T,W>(W output) where W : IByteWords<T> => output.Drain();']
+];
+
+try {
+    for (const [phase, symbol, error, body] of probes) {
+        const assembly = 'Il2Native.Compiler.' + phase;
+        const project = join('src', 'Il2Native', projects[phase], assembly + '.csproj');
+        writeFileSync(src, 'namespace Il2Native.Compiler.Resident; internal static class RejectedPhaseAccess { ' + body + ' }');
+        writeFileSync(targets, '<Project><ItemGroup Condition="\'$(MSBuildProjectName)\' == \'' + assembly + '\'">' +
+            '<Compile Include="' + escapeXml(src) + '" /></ItemGroup></Project>');
+        const result = spawnSync('dotnet', ['build', project, '-c', 'Release', '--no-restore', '--nologo', '-v:q',
+            '-p:CustomBeforeMicrosoftCommonTargets=' + targets], {cwd:root, encoding:'utf8', env:environment});
+        const output = [result.stdout, result.stderr].filter(Boolean).join('\n');
+        if (!result.status || !output.split('\n').some(line =>
+            line.includes('Rejected.cs') && line.includes('error ' + error) && line.includes(symbol))) {
+            throw Error(phase + ' must reject ' + symbol + ' with ' + error + '\n' + output, {cause:result.error});
+        }
+        console.log('PASS: ' + phase + ' rejects ' + symbol + ' (' + error + ')');
+    }
+} finally {
+    for (const file of [src, targets]) {
+        try { unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    rmdirSync(folder);
+}

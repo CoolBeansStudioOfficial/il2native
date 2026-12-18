@@ -11,7 +11,15 @@ on:
       - '**/Directory.Packages.props'
       - 'global.json'
       - 'tools/run-resident.mjs'
+      - 'tools/check-resident-boundaries.mjs'
+      - 'il2native.sln'
       - 'src/Il2Native/Compiler/**'
+      - 'src/Il2Native/Compiler.Backend/**'
+      - 'src/Il2Native/Compiler.Contracts/**'
+      - 'src/Il2Native/Compiler.Front/**'
+      - 'src/Il2Native/Compiler.LowContract/**'
+      - 'src/Il2Native/Compiler.Middle/**'
+      - 'src/Il2Native/Compiler.ScanContract/**'
       - 'tests/Il2Native.Compiler.Tests/**'
   workflow_dispatch:
 permissions:
@@ -39,6 +47,8 @@ jobs:
         run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release -- --resident-only
       - name: Hash published artifacts and record rejection statuses
         run: dotnet run --project tests/Il2Native.Compiler.Tests -c Release --no-build -- --resident-determinism resident-${{ runner.os }}.txt
+      - name: Reject forbidden cross-phase references in the actual projects
+        run: node tools/check-resident-boundaries.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: resident-${{ runner.os }}
