@@ -72,7 +72,25 @@ internal static class RowMapChecks
         Reject(() => frame.Finish(slot));
         frame.EndMap();
         frame.Read(slot);
+        var deviceInput = frame.Source(slot);
+        Reject(() => deviceInput.Store("0u", "0u", "1u"));
+        Reject(() => deviceInput.StoreByte("0u", "0u", "1u"));
         Reject(() => frame.Write(slot));
+
+        uint[][] scalarBuffer = [[11, 0]];
+        var scalar = new ScalarFrame(scalarBuffer, 1, []);
+        scalar.Workspace(slot).Store(0, 7, 1);
+        scalar.EndMap();
+        var scalarInput = scalar.Source(slot);
+        static void RejectScalarWrite(Action write)
+        {
+            try { write(); }
+            catch (IndexOutOfRangeException) { return; }
+            throw new Exception("A published scalar row accepted a write");
+        }
+        RejectScalarWrite(() => scalarInput.Store(0, 0, 1));
+        RejectScalarWrite(() => scalarInput.StoreByte(0, 0, 1));
+        if (scalarInput.Load(0) != 7 || scalarInput.Load(1) != 0 || scalarBuffer[0][0] != 11) throw new Exception("A published scalar row was mutated");
 
         var incomplete = new WgslFrame([slot]);
         incomplete.Write(slot);

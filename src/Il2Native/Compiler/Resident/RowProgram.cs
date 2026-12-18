@@ -25,7 +25,7 @@ internal readonly ref struct ScalarFrame(uint[][] buffers, int lane, ReadOnlySpa
 {
     public ScalarWords Words => default;
     public ScalarWords Workspace(RowSlot slot) => new(buffers[slot.Id], lane * slot.Width, slot.Width);
-    public ScalarWords Source(RowSlot slot) => Workspace(slot);
+    public ScalarWords Source(RowSlot slot) => ScalarWords.Source(buffers[slot.Id], lane * slot.Width, slot.Width);
     public int Iterations(int parts) => parts;
     public Span<uint> WritePart(RowSlot slot, int parts, int iteration, out uint part)
     {

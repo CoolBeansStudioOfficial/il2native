@@ -73,8 +73,13 @@ internal readonly struct ScalarWords(uint[] storage, int start, int capacity) : 
         }
     }
 
+    // The source flag is carried in the offset. Reads remove it; effective
+    // writes keep it, so the array's bounds check rejects the negative index.
+    // A valid in-lane index cannot carry into or out of the flag bit.
+    internal static ScalarWords Source(uint[] storage, int start, int capacity) =>
+        new(storage, start | int.MinValue, capacity);
     public int Capacity => capacity;
-    public uint Load(uint index) => index < capacity ? storage[start + (int)index] : 0;
+    public uint Load(uint index) => index < (uint)capacity ? storage[(start & int.MaxValue) + (int)index] : 0;
     public void Store(uint index, uint value, uint enabled)
     {
         if (enabled != 0 && index < capacity) storage[start + (int)index] = value;
@@ -213,7 +218,7 @@ internal sealed class WgslWords : IQueueWords<string>, IByteSlice<string>
     private bool byteWrites;
     public void StoreByte(string offset, string value, string enabled)
     {
-        if (Capacity == 0) throw new InvalidOperationException("Missing byte output");
+        if (source >= 0 || Capacity == 0) throw new InvalidOperationException("Missing byte output");
         byteWrites = true;
         body.Append($"    put_byte(lane, {offset}, {value}, {enabled});\n");
     }
