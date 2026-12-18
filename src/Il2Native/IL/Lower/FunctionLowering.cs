@@ -1621,7 +1621,7 @@ sealed partial class FunctionLowering
         }
         if (kind == CallKind.Direct && n.Ovf && n.A.Length > 0 && n.A[0].Kind == VK.Ref) { Get(n.A[0]); E.Call(C.Rt.NonNull); E.Drop(); }
         // (a call of a generic method over type arguments of shared code, a virtual one too: its caller leaves the record of its instantiation in the context global)
-        bool rdCall = n.I != 0 && RdTypeOf(n) != null && (kind == CallKind.Direct || RdRegistry.Get(n.I) is MethodDesc { HasInstantiation: true });
+        bool rdCall = n.I != 0 && RdTypeOf(n) != null && (kind == CallKind.Direct || _body.RuntimeTarget(n) is MethodDesc { HasInstantiation: true });
         if (kind == CallKind.Direct && !rdCall) C.CctorCheckForCall(E, m);
         if (kind != CallKind.Direct) EntryOnly(n);
         // (a call that adds an element to a part list or removes one: Lower/Parts.cs)
@@ -1811,7 +1811,7 @@ sealed partial class FunctionLowering
             else if (n.A[1].Op == Opc.LdFtn && fm0.Signature.IsStatic && RdTypeOf(n.A[1]) is { } rdOwner)
             {
                 // (a delegate to a static method of a template: its target is the Type of the instance it runs for, which the delegate's thunk puts in the context global: NativeAOT's instantiating stub)
-                E.Get(L(n)); PushContextValue(n.A[1]); E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", RdRegistry.Get(n.A[1].I) is MethodDesc { HasInstantiation: true } ? "ContextObject" : "ContextFor"))); E.Store(LOp.I32Store, tOff);
+                E.Get(L(n)); PushContextValue(n.A[1]); E.Call(C.FunctionFor(C.CoreMethod("Il2Native.Runtime", "DynTypes", _body.RuntimeTarget(n.A[1]) is MethodDesc { HasInstantiation: true } ? "ContextObject" : "ContextFor"))); E.Store(LOp.I32Store, tOff);
             }
             else
             {

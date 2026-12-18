@@ -23,7 +23,7 @@ public static class BodyCopy
         var nmap = new Dictionary<Node, Node>(ReferenceEqualityComparer.Instance);
         // (a low body's function is its own: the copy is of a high body, as the reach phase holds it)
         if (src.Stage != Stage.High) throw new InvalidOperationException("BodyCopy: a low-stage body (" + src.Method + ")");
-        var dst = new Body { Method = src.Method, Stage = src.Stage, Function = src.Function, UsesLocAlloc = src.UsesLocAlloc, FiltersOnePass = src.FiltersOnePass };
+        var dst = new Body { Method = src.Method, Stage = src.Stage, Function = src.Function, UsesLocAlloc = src.UsesLocAlloc, FiltersOnePass = src.FiltersOnePass, RuntimeTargets = src.RuntimeTargets };
         foreach (var v in src.Vars) { var c = new Var { Kind = v.Kind, Type = v.Type, InFrame = v.InFrame, ArgIndex = v.ArgIndex, Offset = v.Offset }; vmap[v] = c; dst.Vars.Add(c); }
         Region R(Region r)
         {
@@ -106,8 +106,8 @@ public static class BodyCopy
     static void Check()
     {
         static int Count(Type t) => t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic).Length;
-        // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 10 + the id counter)
-        if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 11)
+        // (Node: 24 named + the hash; Block: 8 + the hash; Region: 13; Var: 5; Body: 11 + the id counter)
+        if (Count(typeof(Node)) != 25 || Count(typeof(Block)) != 9 || Count(typeof(Region)) != 13 || Count(typeof(Var)) != 5 || Count(typeof(Body)) != 12)
             throw new InvalidOperationException($"BodyCopy: the IR's fields changed (Node {Count(typeof(Node))}, Block {Count(typeof(Block))}, Region {Count(typeof(Region))}, Var {Count(typeof(Var))}, Body {Count(typeof(Body))}): copy the new ones");
     }
 }

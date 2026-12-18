@@ -153,6 +153,7 @@ public sealed partial class Importer
         FindSlots();
         LinkBlocks();
         Fill();
+        _body.RuntimeTargets = _runtimeTargets?.ToImmutable() ?? [];
         RemoveTrivialPhis();
         _body.Blocks.RemoveAll(b => !_filled.Contains(b));
         BoolThreading.Run(_body); // (a condition materialized as 0 or 1 and branched on, as a Debug build writes it: BoolThreading.cs)
@@ -347,10 +348,21 @@ public sealed partial class Importer
     }
 
     MethodIL? _rdIl;
+    ImmutableArray<TypeSystemEntity>.Builder? _runtimeTargets;
+    Dictionary<TypeSystemEntity, int>? _runtimeTargetIndex;
+
+    int RecordRuntimeTarget(TypeSystemEntity target)
+    {
+        _runtimeTargetIndex ??= new();
+        if (_runtimeTargetIndex.TryGetValue(target, out int index)) return index;
+        _runtimeTargets ??= ImmutableArray.CreateBuilder<TypeSystemEntity>();
+        _runtimeTargets.Add(target);
+        return _runtimeTargetIndex[target] = _runtimeTargets.Count;
+    }
     bool _rdTried;
 
     /// <summary>For a method of a canonical template: the runtime-determined form of what an IL token names, when it differs (it names a type argument of the
-    /// template), as an index for Node.I (RdRegistry); else 0.</summary>
+    /// template), as an index in this body for Node.I; else 0.</summary>
     internal int RdIndexOf(int token)
     {
         if (!_rdTried)
@@ -368,9 +380,11 @@ public sealed partial class Importer
         {
             bool any = gm.OwningType.IsRuntimeDeterminedSubtype;
             for (int i = 0; i < gm.Instantiation.Length; i++) any |= gm.Instantiation[i].IsRuntimeDeterminedSubtype;
-            return any ? RdRegistry.Add(o) : 0;
+            return any ? RecordRuntimeTarget(gm) : 0;
         }
-        return o is TypeDesc { IsRuntimeDeterminedSubtype: true } or MethodDesc { OwningType.IsRuntimeDeterminedSubtype: true } or FieldDesc { OwningType.IsRuntimeDeterminedSubtype: true } ? RdRegistry.Add(o) : 0;
+        return o is TypeSystemEntity member && (member is TypeDesc { IsRuntimeDeterminedSubtype: true }
+            or MethodDesc { OwningType.IsRuntimeDeterminedSubtype: true }
+            or FieldDesc { OwningType.IsRuntimeDeterminedSubtype: true }) ? RecordRuntimeTarget(member) : 0;
     }
 
     /// <summary>In shared code, a callee whose owner or instantiation is partly canonical (Span&lt;Holder&lt;__Canon&gt;&gt;.get_Item) is the canonical form's (Span&lt;__Canon&gt;'s), as NativeAOT's

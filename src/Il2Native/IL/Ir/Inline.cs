@@ -601,6 +601,20 @@ public static class Inline
     static (Block, Node) Splice(Body body, Node call, Proto p, Dictionary<Node, SourceFact> facts, List<Block> touched, Dictionary<Node, Node> replaced)
     {
         var (cb, map) = Clone(p.Body);
+        // Body-local lookup operands must be rebased before the copied blocks
+        // join the caller. Other numeric operands are not runtime bindings.
+        if (!cb.RuntimeTargets.IsEmpty)
+        {
+            var targets = body.RuntimeTargets.ToBuilder();
+            foreach (var n in cb.Nodes())
+            {
+                if (cb.RuntimeTarget(n) is not { } target) continue;
+                int index = targets.IndexOf(target);
+                if (index < 0) { index = targets.Count; targets.Add(target); }
+                n.I = index + 1;
+            }
+            body.RuntimeTargets = targets.ToImmutable();
+        }
         foreach (var (src, copy) in map)
             facts[copy] = p.Facts.TryGetValue(src, out var sf) ? sf
                 : new SourceFact(p.Plan.Own[src], p.Plan.Allocs[src], p.Plan.Loads[src], p.Plan.Stores[src], p.Plan.Accesses[src], p.Plan.Args[src], p.Plan.Callees[src]);
@@ -709,7 +723,7 @@ public static class Inline
     {
         // (a root region of its own: planning the copy adds blocks to its region)
         var root = new Region { Kind = RegionKind.Root, Start = src.Root.Start, End = src.Root.End };
-        var dst = new Body { Method = src.Method, Root = root };
+        var dst = new Body { Method = src.Method, Root = root, RuntimeTargets = src.RuntimeTargets };
         dst.Regions.Add(root);
         foreach (var v in src.Vars) dst.Vars.Add(new Var { Kind = v.Kind, Type = v.Type, InFrame = v.InFrame, ArgIndex = v.ArgIndex });
         var bmap = new Dictionary<Block, Block>();

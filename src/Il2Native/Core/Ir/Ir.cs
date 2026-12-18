@@ -1,5 +1,6 @@
 #nullable enable
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Text;
 using Internal.TypeSystem;
 
@@ -183,6 +184,12 @@ public sealed class Body
     public Region Root = null!;
     public readonly List<Region> Regions = [];
     public Node[] Args = [];
+    /// <summary>Runtime-determined operands of the high body, indexed in lexical first-use order.
+    /// A lookup node's positive I is local to this immutable table, not a process-wide id.</summary>
+    internal ImmutableArray<TypeSystemEntity> RuntimeTargets = [];
+    internal TypeSystemEntity? RuntimeTarget(Node node) =>
+        node.Op is Opc.CastClass or Opc.IsInst or Opc.TypeOf or Opc.NewArr or Opc.NewObj or Opc.LdSFld or Opc.StSFld or Opc.LdSFldA or Opc.Call or Opc.LdFtn
+            && node.I > 0 && node.I <= RuntimeTargets.Length ? RuntimeTargets[(int)node.I - 1] : null;
     /// <summary>The IL locals and arguments that are not SSA values (written in a protected region or a finally, or
     /// whose address is taken): variables of their own, read and written by VarLd and VarSt.</summary>
     public readonly List<Var> Vars = [];
