@@ -55,7 +55,7 @@ internal sealed class PreinitManager
     }
 
     /// <summary>The implementation of a slot on objects of an exact type: IlCompiler's static lookup over the type's own
-    /// context. (No delegate and no compiler: the manager lives on the context, ctx.PreinitState, and must hold nothing of a
+    /// context. (No delegate and no compiler: the manager lives on the build attempt and must hold nothing of a
     /// round's compiler.)</summary>
     public MethodDesc? Implementation(TypeDesc exact, MethodDesc slot) => IlCompiler.ImplementationOn((Il2Native.IL.Types.IlContext)exact.Context, exact, slot);
 

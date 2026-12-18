@@ -199,7 +199,7 @@ static class SolverChecks
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(name).EntryPoint!;
-        var comp = new IlCompiler(ctx);
+        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd());
         ProgramSolution? sol = null;
         for (int round = 0; round < 2; round++)
         {
@@ -225,7 +225,7 @@ static class SolverChecks
             var ctx = new IlContext(TestConfiguration.Browser32);
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
-            var solver = new Solver(new IlCompiler(ctx));
+            var solver = new Solver(new IlCompiler(ctx, TestConfiguration.NewBackEnd()));
             solver.Root(ctx.Load("solver_comparers").EntryPoint!);
             solver.Reach();
             var made = solver.Solve().Constructed.Select(t => t.ToString()!).ToList();
@@ -375,7 +375,7 @@ static class SolverChecks
             ctx.AddAssemblies(refs.Append(dll));
             ctx.SetCoreLib();
             var entry = ctx.Load(name).EntryPoint!;
-            var comp = new IlCompiler(ctx);
+            var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd());
             // (two solves of one program: round 0, then a round that can rely on what round 0 reached)
             ProgramSolution? first = null, second = null;
             for (int round = 0; round < 2; round++)

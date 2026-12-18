@@ -44,6 +44,18 @@ static class TypeSystemChecks
         var otherLayout = new IlContext(nativeLayout);
         c.Eq("independent explicit layout", otherLayout.Target.PointerSize, 8);
         c.Eq("first layout stays unchanged", ctx.Target.PointerSize, 4);
+        c.True("metadata context owns no preinitialization memo", typeof(IlContext).GetField("PreinitState") == null);
+        var firstWriter = TestConfiguration.NewBackEnd();
+        var secondWriter = TestConfiguration.NewBackEnd();
+        var first = new Il2Native.IL.Lower.IlCompiler(ctx, firstWriter);
+        var second = new Il2Native.IL.Lower.IlCompiler(ctx, secondWriter);
+        c.True("each compilation receives its own back end",
+            ReferenceEquals(first.BackEnd, firstWriter) && ReferenceEquals(second.BackEnd, secondWriter) &&
+            !ReferenceEquals(first.BackEnd, second.BackEnd));
+        bool rejected = false;
+        try { _ = new Il2Native.IL.Lower.IlCompiler(otherLayout, firstWriter); }
+        catch (ArgumentException ex) { rejected = ex.ParamName == "ctx"; }
+        c.True("the build rejects a back end with another pointer width", rejected);
         c.True("type-system context takes only the target descriptor",
             typeof(IlContext).GetConstructors().SelectMany(x => x.GetParameters()).Select(x => x.ParameterType)
                 .SequenceEqual([typeof(TargetDetails)]));

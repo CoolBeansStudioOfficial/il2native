@@ -32,7 +32,7 @@ static class EndToEnd
         ctx.SetCoreLib();
         var m = ctx.Load(name);
         var entry = m.EntryPoint ?? throw new Exception(name + " has no entry point");
-        var c = new IlCompiler(ctx) { Checked = s_checked };
+        var c = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = s_checked };
         c.LiveCounter = ctx.SystemModule.GetType("Il2Native.Runtime"u8, "Rt"u8).GetMethods().First(x => x.GetName() == "get_LiveBlocks");
         var bytes = c.Compile(entry);
         warnings?.AddRange(c.Warnings);
@@ -183,7 +183,7 @@ static class EndToEnd
         ctx.SetCoreLib();
         var module = ctx.Load(name);
         var entry = module.EntryPoint!;
-        var comp = new IlCompiler(ctx) { Checked = s_checked, KeepEscape = true };
+        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = s_checked, KeepEscape = true };
         if (countObjects) comp.CountObjects = true;
         // ("// keep-metadata: Name": the project setting that keeps an assembly's or a type's metadata whole)
         foreach (var l in source.Split('\n')) if (l.TrimEnd().StartsWith("// keep-metadata: ", StringComparison.Ordinal)) comp.KeepMetadata.Add(l.TrimEnd()["// keep-metadata: ".Length..]);

@@ -113,9 +113,24 @@ public sealed partial class IlCompiler
     /// <summary>IL2NATIVE_IL_DUMP=name: the IR of the methods whose name contains it, on stderr.</summary>
     static readonly string? s_dump = Environment.GetEnvironmentVariable("IL2NATIVE_IL_DUMP") is { Length: > 0 } d ? d : null;
 
-    public IlCompiler(IlContext ctx)
+    // The driver chooses one back end. Private legacy passes share this build's
+    // preparation memo; a separately created compiler never inherits it.
+    sealed class BuildAttempt(IBackEnd backEnd)
     {
+        internal IBackEnd BackEnd { get; } = backEnd ?? throw new ArgumentNullException(nameof(backEnd));
+        internal PreinitManager? Preinit;
+    }
+
+    readonly BuildAttempt _attempt;
+
+    public IlCompiler(IlContext ctx, IBackEnd backEnd) : this(ctx, new BuildAttempt(backEnd)) { }
+
+    IlCompiler(IlContext ctx, BuildAttempt attempt)
+    {
+        if (attempt.BackEnd.PointerSize != ctx.Target.PointerSize)
+            throw new ArgumentException("The back end's pointer width must match the type-system layout.", nameof(ctx));
         _ctx = ctx;
+        _attempt = attempt;
         Module.Tags.Add(ExceptionTag);
         Module.Globals.Add(StackPointer);
         // (the frame promotion follows it: IL/Opt/FrameSlots.cs; FunctionLowering records each frame's places)
@@ -248,7 +263,7 @@ public sealed partial class IlCompiler
 
     IlCompiler FreshRound(int r, bool final)
     {
-        var x = new IlCompiler(_ctx) { BackEnd = BackEnd, StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
+        var x = new IlCompiler(_ctx, _attempt) { StackSize = StackSize, MaxPages = MaxPages, LiveCounter = LiveCounter, CountObjects = CountObjects, Lenient = Lenient, Checked = Checked, KeepEscape = KeepEscape, _round = r, FinalRound = final };
         CarryOver(x);
         PhaseLog.Track("c" + r, x);
         x.Facts.Cache = Facts.Cache;
@@ -459,7 +474,7 @@ public sealed partial class IlCompiler
 
     byte[] Emit(LowFunction? main)
     {
-        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, impl cache {_impl.Count}, preinit scans {(_ctx.PreinitState is Il2Native.IL.Lower.Preinit.PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
+        if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") is "1" or "wait") { Console.Error.WriteLine($"heapstat: live heap at the start of encode (after a full collection): {GC.GetTotalMemory(true) / (1 << 20)} MB, {_functions.Count} functions, pure memo {Facts.Pure.MemoCount}, pure bodies {Facts.Pure.BodyCount}, impl cache {_impl.Count}, preinit scans {(_attempt.Preinit is PreinitManager pmx ? pmx.ResultCounts.ToString() : "-")}"); if (Environment.GetEnvironmentVariable("IL2NATIVE_IL_HEAPSTAT") == "wait") System.Threading.Thread.Sleep(60000); }
         // (IL2NATIVE_THREADS_COMPARE=1: where the interim late-function rule (FunctionLowering.LateMethod) still decides something the
         // analysis does not cover: the lowered functions outside the solution's call graph, and the late seeds the analysis took in)
         if (ThreadBuild && Environment.GetEnvironmentVariable("IL2NATIVE_THREADS_COMPARE") == "1" && Solution is { } cs)
@@ -516,11 +531,7 @@ public sealed partial class IlCompiler
     }
 
     /// <summary>The target's back end (SPEC 2): the only way from the IR's low stage to an output. Set by the driver.</summary>
-    public IBackEnd BackEnd { get; init; } = DefaultBackEnd!;
-
-    /// <summary>The back end a compiler gets when its creator names none: set once by the host that links one in (the
-    /// driver, a test program). The middle end never names a target itself.</summary>
-    public static IBackEnd? DefaultBackEnd { get; set; }
+    public IBackEnd BackEnd => _attempt.BackEnd;
 
     /// <summary>The output's source map (SPEC 4.2): Source Map v3, as the back end writes it. Set by the compile; null before it.</summary>
     public string? SourceMap { get; private set; }

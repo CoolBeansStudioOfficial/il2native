@@ -149,7 +149,7 @@ static class DataflowChecks
                 var ctx = new Il2Native.IL.Types.IlContext(TestConfiguration.Browser32);
                 ctx.AddAssemblies(refs.Append(dll));
                 ctx.SetCoreLib();
-                return new Il2Native.IL.Lower.IlCompiler(ctx).DataflowRun(ctx.Load(name).EntryPoint!, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false, FreshFirst = false });
+                return new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.NewBackEnd()).DataflowRun(ctx.Load(name).EntryPoint!, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false, FreshFirst = false });
             }
             MethodNode? Live(Result r, string type, string name) => r.LiveNodes.OfType<MethodNode>().FirstOrDefault(n => n.Method.GetName() == name && n.Method.OwningType.ToString()!.Contains(type));
             var r755 = OnFramework("df755", "class P { static int Main() { System.ReadOnlySpan<char> s = \"ab\"; return s.ToString().Length; } }");
@@ -212,7 +212,7 @@ static class DataflowChecks
                 var dc = rt.GetMethods().First(m => m.GetName() == "CreateInstanceDefaultCtor");
                 // (the receiver exists: a RuntimeType constructed from the roots, by a second source)
                 var made = new Root((n, sink) => { if (n is RootNode) sink.Static(new ConstructedNode(rt), "a Type object"); });
-                var r755b = new Il2Native.IL.Lower.IlCompiler(ctx).DataflowRun(dc, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false }, [made]);
+                var r755b = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.NewBackEnd()).DataflowRun(dc, new EngineOptions { Check = true, CheckLog = true, CheckPrint = false }, [made]);
                 c.Eq("755 the return after a call to an intrinsic expanded where it is called is not Top", r755b.Value(new Cell('r', dc)).ToString(), "Bottom");
             }
         }

@@ -7,7 +7,6 @@ using Il2Native.IL.Tests;
 // exits with 70, and the error mode, which child processes inherit, turns off the hard-error and fault boxes)
 AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine($"unhandled: {e.ExceptionObject}"); Environment.Exit(70); };
 if (OperatingSystem.IsWindows()) NoDialogs.SetErrorMode(0x8003);
-Il2Native.IL.Lower.IlCompiler.DefaultBackEnd = new Il2Native.Wasm.WasmTarget();
 
 if (args.Length == 3 && args[0] == "compile")
 {
@@ -25,7 +24,7 @@ if (args.Length == 4 && args[0] == "framework")
     ctx.AddAssemblies(refs.Append(dll));
     ctx.SetCoreLib();
     var entry = ctx.Load(Path.GetFileNameWithoutExtension(args[2])).EntryPoint!;
-    var comp = new Il2Native.IL.Lower.IlCompiler(ctx) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };
+    var comp = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.NewBackEnd()) { Checked = Environment.GetEnvironmentVariable("IL2NATIVE_IL_CHECKED") == "1" };
     if (File.Exists(Path.Combine(dir, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(dir, "il2native.natives.txt"));
     File.WriteAllBytes(args[3], comp.Compile(entry));
     foreach (var w in comp.Warnings.Distinct().OrderBy(w => w)) Console.Error.WriteLine("warning: " + w);

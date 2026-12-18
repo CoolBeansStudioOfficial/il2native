@@ -16,16 +16,7 @@ namespace Il2Native.IL.Lower;
 // type has no run-time constructor and no check at its accesses.
 public sealed partial class IlCompiler
 {
-    PreinitManager PreMgr
-    {
-        get
-        {
-            if (_ctx.PreinitState is PreinitManager m) return m;
-            var mgr = new PreinitManager(_ctx, Facts.Substitutions);
-            _ctx.PreinitState = mgr;
-            return mgr;
-        }
-    }
+    PreinitManager PreMgr => _attempt.Preinit ??= new PreinitManager(_ctx, Facts.Substitutions);
 
     static readonly bool s_noWrittenCheck = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_WRITTEN_CHECK") == "1";
     static readonly bool s_noPreinitInline = Environment.GetEnvironmentVariable("IL2NATIVE_NO_PREINIT_INLINE") == "1";

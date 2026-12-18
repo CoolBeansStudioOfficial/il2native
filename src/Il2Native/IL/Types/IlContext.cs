@@ -29,9 +29,6 @@ public sealed class IlContext : MetadataTypeSystemContext
     /// <summary>The object header il2native's runtime uses: count, type id, hash code (12 bytes).</summary>
     public const int ObjectHeader = 12;
 
-    /// <summary>The static constructor preinterpreter's results for this compilation (Lower/Preinit/Manager.cs): they do
-    /// not depend on a round's facts, so every round reads them.</summary>
-    public object? PreinitState;
 
     /// <summary>Import and lay out metadata using the build's explicit type-system target, without an emitter.</summary>
     public IlContext(TargetDetails target) : base(target) { }

@@ -41,7 +41,7 @@ static class ReflectChecks
         ctx.AddAssemblies(refs.Append(dll));
         ctx.SetCoreLib();
         var entry = ctx.Load(asName).EntryPoint!;
-        var comp = new IlCompiler(ctx);
+        var comp = new IlCompiler(ctx, TestConfiguration.NewBackEnd());
         if (File.Exists(Path.Combine(fw, "il2native.natives.txt"))) comp.LoadNatives(Path.Combine(fw, "il2native.natives.txt"));
         var h = (IDataflowHost)comp;
         var rf = new ReflectionSource(h, h.TypeSystem);
