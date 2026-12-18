@@ -25,7 +25,7 @@ internal static class IntegerGraph
         Equal = 27, Greater = 28, GreaterUn = 29, Less = 30, LessUn = 31, Switch = 32,
         LoadLocal = 33, StoreLocal = 34, LoadArgument = 35, StoreArgument = 36, Call = 37,
         Constant64 = 38, ShiftLeft = 39, ShiftRight = 40, ShiftRightUn = 41, ConvertInteger = 42,
-        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49;
+        NewArray = 43, ArrayLength = 44, LoadElement = 45, StoreElement = 46, Null = 47, Leave = 48, DeferredNumeric = 49, Throw = 50;
     internal const uint Invalid = 12, Unsupported = 13, CapacityExceeded = 14;
     private const int Cursor = 0, Error = 1, Count = 2, Last = 3;
     [InlineArray(4)]
@@ -159,6 +159,7 @@ internal static class IntegerGraph
             kind = op.IfEqual(code, C(0x94), C(LoadElement), kind);
             kind = op.IfEqual(code, C(0x9e), C(StoreElement), kind);
             kind = op.IfEqual(code, C(0x14), C(Null), kind);
+            kind = op.IfEqual(code, C(0x7a), C(Throw), kind);
             T loadArg = op.Or(Range(code, 2, 4), op.Or(Eq(code, 0x0e), op.And(extended, Eq(arg, 9))));
             T storeArg = op.Or(Eq(code, 0x10), op.And(extended, Eq(arg, 11)));
             T loadLocal = op.Or(Range(code, 6, 4), op.Or(Eq(code, 0x11), op.And(extended, Eq(arg, 12))));
@@ -181,7 +182,7 @@ internal static class IntegerGraph
             storage = op.IfEqual(kind, C(Return), arguments.Result, storage);
 
             T jump = op.Or(Eq(kind, Jump), leave);
-            T fall = op.Or(jump, Eq(kind, Return));
+            T fall = op.Or(jump, op.Or(Eq(kind, Return), Eq(kind, Throw)));
             T badTarget = op.IfLess(target, size, zero, branch);
             T badFall = op.IfLess(next, size, zero, Eq(fall, 0));
             T error = op.IfEqual(op.Or(badTarget, badFall), zero, zero, C(Invalid));
@@ -237,14 +238,19 @@ internal static class IntegerGraph
                 T bad = op.IfEqual(op.Load(dest), zero, op.Literal(Invalid), state[Error]);
                 state[Error] = op.IfEqual(edge, zero, state[Error], bad);
             }
-            T allocation = op.IfEqual(op.Load(row), op.Literal(NewArray), op.Literal(1), zero);
-            op.Fold(allocation, state, new ResolveArray<T, TOps, TSource>(op, image, methods, info, row));
-            T call = op.IfEqual(op.Load(row), op.Literal(Call), op.Literal(1), zero);
-            T operand = op.Load(op.Add(row, op.Literal(Literal)));
-            T spec = op.And(call, op.IfEqual(op.ShiftRight(operand, 24), op.Literal(0x2b), op.Literal(1), zero));
-            op.Fold(op.Subtract(call, spec), state, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
-            op.Fold(spec, state, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand));
-            T count = op.IfEqual(op.Load(row), op.Literal(Switch), op.Load(op.Add(row, op.Literal(Literal))), zero);
+            // Decode operand envelopes once, but do not make a dead operand
+            // a semantic failure. Right is scratch until the SSA row is visited.
+            State<T> binding = default;
+            binding[0] = binding[1] = binding[2] = binding[3] = zero;
+            T one = op.Literal(1), kind = op.Load(row), operand = op.Load(op.Add(row, op.Literal(Literal)));
+            T allocation = op.IfEqual(kind, op.Literal(NewArray), one, zero);
+            op.Fold(allocation, binding, new ResolveArray<T, TOps, TSource>(op, image, methods, info, row));
+            T call = op.IfEqual(kind, op.Literal(Call), one, zero);
+            T spec = op.And(call, op.IfEqual(op.ShiftRight(operand, 24), op.Literal(0x2b), one, zero));
+            op.Fold(op.Subtract(call, spec), binding, new Resolve<T, TOps, TSource>(op, image, methods, info, row, linked));
+            op.Fold(spec, binding, new CheckMethodSpec<T, TOps, TSource>(op, image, methods, info, genericTables, operand));
+            op.Store(op.Add(row, op.Literal(Right)), binding[Error], op.Or(allocation, call));
+            T count = op.IfEqual(kind, op.Literal(Switch), operand, zero);
             T end = op.Subtract(op.Load(op.Add(row, op.Literal(First))), op.Literal(1));
             op.Fold(count, state, new CaseTarget<T, TOps, TSource>(op, image, start, size, pc, end));
         }
@@ -384,6 +390,8 @@ internal static class IntegerGraph
             T pc = op.Load(Cell(head, Queue));
             T row = op.Multiply(pc, C(Stride));
             T kind = op.Load(row);
+            state[Error] = op.IfEqual(active, one, op.Load(Field(row, Right)), state[Error]);
+            active = Eq(state[Error], 0);
             T depth = op.Subtract(op.Load(Field(row, In)), one);
             T arithmetic = op.IfLess(op.Subtract(kind, C(Add)), C(6), one, zero);
             T shift = op.IfLess(op.Subtract(kind, C(ShiftLeft)), C(3), one, zero);
@@ -462,7 +470,7 @@ internal static class IntegerGraph
             op.Fold(op.IfEqual(validate, one, pops, zero), consumed,
                 new Consume<T, TOps, TSource>(op, image));
             bad = op.Or(bad, consumed[1]);
-            T deferred = op.And(active, Eq(kind, DeferredNumeric));
+            T deferred = op.And(active, op.Or(Eq(kind, DeferredNumeric), Eq(kind, Throw)));
             state[Error] = op.IfEqual(op.And(active, bad), one, C(Invalid), state[Error]);
             state[Error] = op.IfEqual(deferred, one, C(Unsupported), state[Error]);
             T live = op.And(active, op.And(Eq(bad, 0), Eq(deferred, 0)));

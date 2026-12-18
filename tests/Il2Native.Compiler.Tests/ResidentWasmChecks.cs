@@ -237,7 +237,7 @@ internal static class ResidentWasmChecks
         foreach (var sample in IntegerGraphChecks.Valid())
         {
             images.Add(EntryImages.Build(0, false, maxStack: 8, instructions: sample.Il,
-                locals: sample.Locals, callees: sample.Callees));
+                locals: sample.Locals, callees: sample.Callees, genericMetadata: sample.GenericFixture));
             results.Add((sample.Result, 0));
         }
         foreach (var (input, narrow, _) in NativeCases())
@@ -249,6 +249,19 @@ internal static class ResidentWasmChecks
         {
             images.Add(input);
             results.Add((narrow, 0));
+        }
+        // First exercise the same fixtures under the CLR. The resident subset
+        // must not publish an artifact until its exception edges can preserve them.
+        foreach (var (program, expected) in new (Func<int>, int)[]
+        {
+            (ExceptionPrograms.FilterBeforeFinally, 42),
+            (ExceptionPrograms.FilterFailureContinuesSearch, 42),
+            (ExceptionPrograms.NestedFinallyOnLeave, 123)
+        })
+        {
+            if (program() != expected) throw new Exception($"Incorrect .NET exception oracle for {program.Method.Name}");
+            images.Add(Entry(program));
+            results.Add((expected, IntegerSignatures.Unsupported));
         }
         images.Add(EntryImages.Build(42, false, ownerInitializer: true));
         results.Add((0, 11));

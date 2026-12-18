@@ -332,14 +332,15 @@ internal static class PeHeaderChecks
         foreach (var sample in IntegerGraphChecks.Valid())
         {
             var vector = Valid(EntryImages.Build(0, sample.Locals == 257, maxStack: 8,
-                instructions: sample.Il, locals: sample.Locals, callees: sample.Callees));
+                instructions: sample.Il, locals: sample.Locals, callees: sample.Callees, genericMetadata: sample.GenericFixture));
             uint last = sample.Last ?? (uint)sample.Il.Length - 1;
+            uint owner = sample.GenericFixture ? 0x02000002u : 0x02000001u;
             graphs.Add(vectors.Count, sample);
             vectors.Add(vector with
             {
                 Summary = [0, 3, 1, sample.Instructions, 0, sample.Reached, sample.Edges, last],
-                Dependencies = [0, 0, 0, 0x02000001],
-                Closure = [0, 3, 0x06000001, 0x02000001, 1, sample.Instructions, 0, last]
+                Dependencies = [0, 0, 0, owner],
+                Closure = [0, 3, 0x06000001, owner, 1, sample.Instructions, 0, last]
             });
         }
         // Both siblings fail. Directory order decides which failure is reported.
