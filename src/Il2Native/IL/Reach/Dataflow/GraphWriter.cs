@@ -14,17 +14,16 @@ namespace Il2Native.IL.Reach.Dataflow;
 
 public static class GraphWriter
 {
-    internal static void Write(Engine e, TextWriter w)
+    internal static void Write(Result result, TextWriter w)
     {
-        var nodes = e.MarkedNodes;
+        var nodes = result.MarkedNodes;
         for (int i = 0; i < nodes.Count; i++)
         {
             w.Write("N\t"); w.Write(i); w.Write('\t'); w.WriteLine(Clean(nodes[i].ToString()));
             foreach (var f in FunctionNames(nodes[i])) { w.Write("F\t"); w.Write(i); w.Write('\t'); w.WriteLine(Clean(f)); }
         }
-        foreach (var (f, t, r) in e.LastEdges()) { w.Write("E\t"); w.Write(f); w.Write('\t'); w.Write(t); w.Write('\t'); w.WriteLine(Clean(r)); }
-        var live = e.Live();
-        for (int i = 0; i < nodes.Count; i++) if (!live.Contains(i)) { w.Write("L\t"); w.WriteLine(i); }
+        foreach (var (f, t, r) in result.LastEdges()) { w.Write("E\t"); w.Write(f); w.Write('\t'); w.Write(t); w.Write('\t'); w.WriteLine(Clean(r)); }
+        for (int i = 0; i < nodes.Count; i++) if (!result.IsLiveNode(i)) { w.Write("L\t"); w.WriteLine(i); }
     }
 
     /// <summary>The names of the functions lowering makes for a node (Lower/IlCompiler.cs: FunctionFor names a method's

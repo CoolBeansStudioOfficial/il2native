@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -54,12 +53,11 @@ public sealed record PreinitStatics(
     IReadOnlyList<(FieldDesc Field, Val Value)> Stores,
     bool Refused = false);
 
-public sealed class MethodSource : IDependencySource, ISummarySource
+public sealed class MethodSource : IDependencySource
 {
     internal static readonly Cell AllConstructed = new('x', "all");
     readonly IDataflowHost _host;
     readonly RoundFacts _view;
-    readonly ConcurrentDictionary<MethodDesc, MethodSummary> _summaries = new();
     readonly IReadOnlyList<MethodDesc> _roots;
     public int Imports, Hits;
     /// <summary>The other pieces' additions to a method's processing, in a fixed order (needs, reflect, generics), called after
@@ -80,8 +78,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     }
 
     public bool Handles(DepNode n) => n is MethodNode or ConstructedNode or SlotUseNode or SlotSetNode or GvmUseNode or InitNode or RootNode;
-
-    public MethodSummary? Summary(MethodDesc m) => _summaries.TryGetValue(m, out var s) ? s : null;
 
     public void Dependencies(DepNode n, IFactView facts, IDepSink sink)
     {
@@ -247,7 +243,6 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         var met = new HashSet<MethodDesc>();
         foreach (var x in meets) met.Add(x.Callee);
         u.Body = null;
-        _summaries[m] = s;
         // (the calls of the final body, the one lowering lowers, in the blocks its constant propagation found executable,
         // and function pointers; a call the facts introduced counts, one they removed is gone. A helper a
         // fact-guarded rule put in place of a call is a replacement.)
@@ -500,7 +495,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         e.Root(new RootNode("program"), "roots");
         var r = e.Run();
         int methods = 0, constructedTypes = 0, slotUses = 0, initNodes = 0, liveMethods = 0;
-        foreach (var n in e.MarkedNodes)
+        foreach (var n in r.Nodes)
             switch (n)
             {
                 case MethodNode: methods++; break;

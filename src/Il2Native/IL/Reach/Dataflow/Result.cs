@@ -1,69 +1,134 @@
 #nullable enable
+using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using Internal.TypeSystem;
 
-// The fixed point's result: the marked nodes and the final facts, read-only. Lowering reads
-// facts only through it (an IFactView), and lowers the import the fixed point last made (Summary).
 namespace Il2Native.IL.Reach.Dataflow;
 
+internal enum ReadKind : byte { Value, Types, Set, Marked, Ask }
+internal readonly record struct ScanRead(Cell Cell, ReadKind Kind, object? Answer, int Count = 0);
+
+// Engine shares these tables at publication; a legacy resume detaches its writable storage.
+internal sealed record ScanTables(IReadOnlyList<DepNode> Nodes, Dictionary<DepNode, int> Ids,
+    Dictionary<Cell, Val> Values, Dictionary<Cell, TypeSet> Types,
+    Dictionary<Cell, IReadOnlyCollection<object>> Sets, Dictionary<int, ScanRead[]> Reads,
+    Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> Dependencies,
+    IReadOnlyList<(DepNode Node, string Reason)> Roots, IReadOnlyList<string> NotMonotone, int ValueRises);
+
+/// <summary>Published scan facts and edges. There is no reference to the mutable scanner or its sources.</summary>
 public sealed class Result : IFactView
 {
-    readonly Engine _e;
-    internal Result(Engine e) { _e = e; }
+    readonly ScanTables _tables;
+    readonly Lazy<HashSet<int>> _live;
 
-    public bool IsMarked(DepNode n) => _e.Marked(n);
-    public Val Value(Cell c) => _e.ValueOf(c);
-    public TypeSet Types(Cell c) => _e.TypesOf(c);
-    public IReadOnlyCollection<object> Set(Cell c) => _e.SetOf(c);
+    internal Result(ScanTables tables)
+    {
+        _tables = tables;
+        _live = new(ComputeLive);
+    }
 
-    /// <summary>The marked nodes, in id order.</summary>
-    public IEnumerable<DepNode> Nodes => _e.MarkedNodes;
+    public bool IsMarked(DepNode n) => _tables.Ids.ContainsKey(n);
+    public Val Value(Cell c) => _tables.Values.TryGetValue(c, out var v) ? v : Val.Top;
+    public TypeSet Types(Cell c) => _tables.Types.TryGetValue(c, out var t) ? t : TypeSet.Top;
+    public IReadOnlyCollection<object> Set(Cell c) => _tables.Sets.TryGetValue(c, out var s) ? s : Array.Empty<object>();
+
+    /// <summary>The marked nodes, in this publication's id order.</summary>
+    public IEnumerable<DepNode> Nodes => _tables.Nodes;
+    internal IReadOnlyList<DepNode> MarkedNodes => _tables.Nodes;
     public IEnumerable<T> NodesOf<T>() where T : DepNode
     {
-        // a loop, not OfType: no LINQ in src/Il2Native/IL (LinqChecks, lead 212200); as lazy as OfType, in the same order
-        foreach (var n in _e.MarkedNodes) if (n is T t) yield return t;
+        foreach (var n in _tables.Nodes) if (n is T t) yield return t;
     }
-    HashSet<int>? _live;
-    /// <summary>The node is needed at the fixed point: the roots reach it through the nodes' last dependencies (Engine.Live).</summary>
-    public bool IsLive(DepNode n) { _live ??= _e.Live(); return _live.Contains(_e.IdOf(n)); }
-    /// <summary>The live nodes, in id order.</summary>
-    public IEnumerable<DepNode> LiveNodes { get { _live ??= _e.Live(); var nodes = _e.MarkedNodes; for (int i = 0; i < nodes.Count; i++) if (_live.Contains(i)) yield return nodes[i]; } }
 
-    /// <summary>The live edges: the roots' (From null), then each live node's last dependencies whose condition is live.</summary>
+    /// <summary>A node is live if the recorded roots reach it through the final dependencies and their guards.</summary>
+    public bool IsLive(DepNode n) => IsLiveNode(IdOf(n));
+    internal bool IsLiveNode(int id) => _live.Value.Contains(id);
+    public IEnumerable<DepNode> LiveNodes
+    {
+        get
+        {
+            var live = _live.Value;
+            for (int i = 0; i < _tables.Nodes.Count; i++) if (live.Contains(i)) yield return _tables.Nodes[i];
+        }
+    }
+
+    HashSet<int> ComputeLive()
+    {
+        var live = new HashSet<int>();
+        var work = new Stack<int>();
+        var waiting = new Dictionary<int, List<int>>();
+        void Reach(int i) { if (i >= 0 && live.Add(i)) { work.Push(i); if (waiting.Remove(i, out var w)) foreach (var x in w) Reach(x); } }
+        foreach (var (r, _) in _tables.Roots) Reach(IdOf(r));
+        while (work.Count > 0)
+        {
+            int i = work.Pop();
+            if (!_tables.Dependencies.TryGetValue(i, out var deps)) continue;
+            foreach (var (t, c, _) in deps)
+            {
+                int ti = IdOf(t);
+                if (c == null) { Reach(ti); continue; }
+                int ci = IdOf(c);
+                if (ci >= 0 && live.Contains(ci)) Reach(ti);
+                else if (ci >= 0) { if (!waiting.TryGetValue(ci, out var l)) waiting[ci] = l = []; l.Add(ti); }
+            }
+        }
+        return live;
+    }
+
+    /// <summary>Root edges and live-node dependencies, in id order, with live guards.</summary>
     public IEnumerable<(DepNode? From, DepNode To, string Reason)> LiveEdges
     {
         get
         {
-            _live ??= _e.Live();
-            var nodes = _e.MarkedNodes;
-            foreach (var (f, t, why) in _e.LiveEdges(_live)) if (t >= 0) yield return (f < 0 ? null : nodes[f], nodes[t], why);
+            var live = _live.Value;
+            foreach (var (root, why) in _tables.Roots)
+                if (IdOf(root) is int rootId and >= 0) yield return (null, _tables.Nodes[rootId], why);
+            for (int i = 0; i < _tables.Nodes.Count; i++)
+                if (live.Contains(i) && _tables.Dependencies.TryGetValue(i, out var deps))
+                    foreach (var (target, condition, why) in deps)
+                        if ((condition == null || live.Contains(IdOf(condition))) && IdOf(target) is int id and >= 0)
+                            yield return (_tables.Nodes[i], _tables.Nodes[id], why);
         }
     }
 
-    /// <summary>A marked instance method whose `this` is Top at the fixed point: no way in passes a receiver, so its body cannot
-    /// run and was not imported. Lowering lowers it as a trap that declares nothing.</summary>
-    public bool NoReceiver(MethodDesc m) => IsMarked(new MethodNode(m)) && MethodSource.NoReceiver(m, this);
-
-    /// <summary>The nodes the check found not monotone (IL2NATIVE_DATAFLOW_CHECK=log), in the order found.</summary>
-    public IReadOnlyList<string> NotMonotone => _e.ViolationsOf;
-    /// <summary>The value or type contributions the check accepted rising downstream of a lost replacement.</summary>
-    public int ValueRises => _e.ValueRises;
-
-    /// <summary>A node's id (its first-mark order), or -1.</summary>
-    public int IdOf(DepNode n) => _e.IdOf(n);
-
-    /// <summary>The reads the node's last processing made, in order, with their answers.</summary>
-    public IReadOnlyList<FactRead> Reads(DepNode n) => _e.ReadsOf(n);
-
-    /// <summary>The summary the last import of the method made (or the import cache's), or null: not imported.</summary>
-    public Il2Native.IL.Memory.MethodSummary? Summary(MethodDesc m)
+    internal IEnumerable<(int From, int To, string Reason)> LastEdges()
     {
-        foreach (var s in _e.Sources) if (s is ISummarySource ss && ss.Summary(m) is { } sum) return sum;
-        return null;
+        foreach (var (r, why) in _tables.Roots) yield return (-1, IdOf(r), why);
+        for (int i = 0; i < _tables.Nodes.Count; i++)
+            if (_tables.Dependencies.TryGetValue(i, out var deps))
+                foreach (var (t, c, why) in deps)
+                    if (c == null) yield return (i, IdOf(t), why);
+                    else if (IdOf(c) is int ci and >= 0) { yield return (i, IdOf(t), why); yield return (ci, IdOf(t), why + " (condition)"); }
     }
 
-    /// <summary>Every node, every edge with its reason (IL2NATIVE_DATAFLOW_GRAPH: tools/size-keep.mjs reads it).</summary>
-    public void WriteGraph(TextWriter w) => GraphWriter.Write(_e, w);
+    public bool NoReceiver(Internal.TypeSystem.MethodDesc m) => IsMarked(new MethodNode(m)) && MethodSource.NoReceiver(m, this);
+    public IReadOnlyList<string> NotMonotone => _tables.NotMonotone;
+    public int ValueRises => _tables.ValueRises;
+    public int IdOf(DepNode n) => _tables.Ids.TryGetValue(n, out var id) ? id : -1;
+
+    public IReadOnlyList<FactRead> Reads(DepNode n)
+    {
+        if (!_tables.Reads.TryGetValue(IdOf(n), out var recorded)) return Array.Empty<FactRead>();
+        var reads = new FactRead[recorded.Length];
+        for (int i = 0; i < recorded.Length; i++) reads[i] = new FactRead(recorded[i].Cell, Text(recorded[i]));
+        return reads;
+    }
+
+    string Text(ScanRead r) => r.Kind switch
+    {
+        ReadKind.Value => ((Val)r.Answer!).ToString(),
+        ReadKind.Types => ((TypeSet)r.Answer!).ToString(),
+        ReadKind.Set => Coarse.SetText(FirstOf(Set(r.Cell), r.Count)),
+        ReadKind.Marked => (bool)r.Answer! ? "1" : "0",
+        _ => r.Answer?.ToString() ?? "-",
+    };
+
+    static List<object> FirstOf(IReadOnlyCollection<object> set, int count)
+    {
+        var prefix = new List<object>(Math.Min(count, set.Count));
+        foreach (var member in set) { if (prefix.Count >= count) break; prefix.Add(member); }
+        return prefix;
+    }
+
+    public void WriteGraph(TextWriter w) => GraphWriter.Write(this, w);
 }

@@ -158,6 +158,8 @@ public sealed record AskHint(object? Key, Func<object?, bool>? Final)
     public static readonly AskHint YesStays = new(null, a => a is Coarse.YesNo { Value: true });
 }
 
+internal interface IIndexedFactSet { bool Has(object value); }
+
 public static class Coarse
 {
     /// <summary>A set's one member: Count 0 (none), 1 (One), 2 (many).</summary>
@@ -182,7 +184,7 @@ public static class Coarse
 
     public static YesNo Contains(IReadOnlyCollection<object> s, object x)
     {
-        if (s is Engine.MemberList ml) return new(ml.Has(x));
+        if (s is IIndexedFactSet facts) return new(facts.Has(x));
         foreach (var m in s) if (Equals(m, x)) return new(true);
         return new(false);
     }

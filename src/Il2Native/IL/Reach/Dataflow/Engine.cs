@@ -71,28 +71,22 @@ public sealed class SerialExecutor : IImportExecutor
 /// <summary>A monotonicity violation found by the check: a source is not monotone in the facts it reads.</summary>
 public sealed class DataflowCheckException(string message) : Exception(message);
 
-/// <summary>What a source of the engine can also give: the summary the last import of a method made (Result.Summary).</summary>
-public interface ISummarySource
-{
-    Il2Native.IL.Memory.MethodSummary? Summary(Internal.TypeSystem.MethodDesc m);
-}
-
 public sealed class Engine
 {
     readonly IReadOnlyList<IDependencySource> _sources;
     readonly EngineOptions _o;
 
     // the graph: interned nodes with ids in first-mark order, the edges with their reasons
-    readonly Dictionary<DepNode, int> _ids = new();
-    readonly List<DepNode> _nodes = [];
+    Dictionary<DepNode, int> _ids = new();
+    List<DepNode> _nodes = [];
     readonly Dictionary<DepNode, List<(DepNode Target, int From, string Reason)>> _pending = new();
-    readonly List<(int From, DepNode Condition, DepNode Target, string Reason)> _conditionals = [];
 
     // the facts: cells, who read each (plainly, or by a coarse question with the answer it got)
-    readonly Dictionary<Cell, Val> _values = new();
-    readonly Dictionary<Cell, TypeSet> _types = new();
-    readonly Dictionary<Cell, HashSet<object>> _sets = new();
-    readonly Dictionary<Cell, List<object>> _setOrder = new();
+    Dictionary<Cell, Val> _values = new();
+    Dictionary<Cell, TypeSet> _types = new();
+    Dictionary<Cell, IReadOnlyCollection<object>> _sets = new();
+    int _setGeneration;
+    bool _published;
     readonly Dictionary<Cell, int> _descents = new();
     readonly Dictionary<Cell, HashSet<int>> _readers = new();
     readonly Dictionary<Cell, Dictionary<int, List<Asked>>> _askers = new();
@@ -101,14 +95,14 @@ public sealed class Engine
     readonly Dictionary<int, List<(Cell, object)>> _keyedOf = new();
     internal static readonly bool s_noAskHints = Environment.GetEnvironmentVariable("IL2NATIVE_NO_ASK_HINTS") == "1";
     readonly Dictionary<int, List<Cell>> _readCells = new();
-    readonly Dictionary<int, Read[]> _readsOf = new();
+    Dictionary<int, ScanRead[]> _readsOf = new();
     // (with the check: each node's reads in the processing before its last, and the targets its last processing declared
     // as replacements)
-    readonly Dictionary<int, Read[]> _prevReadsOf = new();
+    readonly Dictionary<int, ScanRead[]> _prevReadsOf = new();
     readonly Dictionary<int, HashSet<DepNode>> _replacementsOf = new();
     // each node's dependencies as its last processing declared them (static targets; conditionals with their condition)
-    readonly Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> _lastDeps = new();
-    readonly List<(DepNode Node, string Reason)> _roots = [];
+    Dictionary<int, List<(DepNode Target, DepNode? Condition, string Reason)>> _lastDeps = new();
+    List<(DepNode Node, string Reason)> _roots = [];
 
     // the check: each node's last dependencies, set members and contributions
     readonly Dictionary<int, HashSet<object>>? _depsOf;
@@ -137,7 +131,6 @@ public sealed class Engine
 
     public EngineOptions Options => _o;
     public int NodeCount => _nodes.Count;
-    internal IReadOnlyList<IDependencySource> Sources => _sources;
 
     /// <summary>A root of the graph. Callable again after Run, to resume: the facts only descend and the marked set only
     /// grows, so a resumed run reaches the same fixed point as one that had the root from the start.</summary>
@@ -145,8 +138,28 @@ public sealed class Engine
     {
         bool known = false;
         foreach (var r in _roots) if (r.Node.Equals(n)) { known = true; break; }
-        if (!known) _roots.Add((n, reason));
+        if (known) return;
+        DetachPublication();
+        _roots.Add((n, reason));
         Mark(n, -1, reason);
+    }
+
+    // The finished pass transfers read-only access to its tables. The legacy
+    // resume path gets private tables before changing them; a result cannot
+    // follow the scanner's later work. Set contents detach only on their first write.
+    void DetachPublication()
+    {
+        if (!_published) return;
+        _published = false;
+        _ids = new(_ids);
+        _nodes = new(_nodes);
+        _values = new(_values);
+        _types = new(_types);
+        _sets = new(_sets);
+        _setGeneration++;
+        _readsOf = new(_readsOf);
+        _lastDeps = new(_lastDeps);
+        _roots = new(_roots);
     }
 
     void Mark(DepNode n, int from, string reason)
@@ -190,6 +203,7 @@ public sealed class Engine
         var sw = Stopwatch.StartNew();
         if (_runs++ > 0) Resumes++;
         int before = _nodes.Count;
+        if (_queue.Count > 0) DetachPublication();
         // (ranges are on in the engine's meets: Val.EngineThread)
         bool wasEngine = Val.EngineThread;
         Val.EngineThread = true;
@@ -198,7 +212,9 @@ public sealed class Engine
         sw.Stop();
         Ticks += sw.ElapsedTicks;
         if (_o.Trace) Console.Error.WriteLine($"dataflow: run {_runs}: {_nodes.Count - before} nodes marked, {_nodes.Count} in all; {Batches} batches, {Processed} processed, {Redone} redone, {Cutoffs} cut off; {sw.ElapsedMilliseconds} ms");
-        return new Result(this);
+        _published = true;
+        return new Result(new ScanTables(_nodes.AsReadOnly(), _ids, _values, _types, _sets, _readsOf,
+            _lastDeps, _roots.AsReadOnly(), Array.AsReadOnly(ViolationsOf.ToArray()), ValueRises));
     }
 
     void RunBatch()
@@ -266,19 +282,23 @@ public sealed class Engine
                 if (_keyed.TryGetValue(c, out var byKey) && byKey.TryGetValue(key, out var ids)) ids.Remove(id);
         var cells = new List<Cell>();
         var seen = new HashSet<Cell>();
+        int questionIndex = 0;
         foreach (var r in ctx.Reads)
         {
             if (seen.Add(r.Cell)) cells.Add(r.Cell);
-            if (r.Question == null)
+            if (r.Kind != ReadKind.Ask)
             {
                 if (!_readers.TryGetValue(r.Cell, out var rs)) _readers[r.Cell] = rs = [];
                 rs.Add(id);
+                continue;
             }
-            else if (r.Hint is { } h && (h.Final?.Invoke(r.Answer) == true || h.Key != null && r.Answer is Coarse.YesNo { Value: true }))
+
+            var subscription = ctx.Questions[questionIndex++];
+            if (subscription.Hint is { } h && (h.Final?.Invoke(r.Answer) == true || h.Key != null && r.Answer is Coarse.YesNo { Value: true }))
             {
                 // (an answer the set's growth cannot change: nothing to ask again)
             }
-            else if (r.Hint is { Key: { } key })
+            else if (subscription.Hint is { Key: { } key })
             {
                 // (no to Contains(key): only the addition of key can change it)
                 if (!_keyed.TryGetValue(r.Cell, out var byKey)) _keyed[r.Cell] = byKey = new();
@@ -291,11 +311,12 @@ public sealed class Engine
             {
                 if (!_askers.TryGetValue(r.Cell, out var a)) _askers[r.Cell] = a = new();
                 if (!a.TryGetValue(id, out var l)) a[id] = l = [];
-                l.Add(new Asked(r.Question, r.Answer));
+                l.Add(new Asked(subscription.Question, r.Answer));
             }
         }
         _readCells[id] = cells;
         if (_depsOf != null && _readsOf.TryGetValue(id, out var before)) _prevReadsOf[id] = before;
+        // Subscriber callbacks and hints stay in scan; consumers get recorded answers only.
         _readsOf[id] = ctx.Reads.ToArray();
     }
 
@@ -318,7 +339,6 @@ public sealed class Engine
                 case OpKind.Conditional:
                     deps?.Add(("if", op.Condition!, op.Target!));
                     last.Add((op.Target!, op.Condition!, op.Reason!));
-                    _conditionals.Add((id, op.Condition!, op.Target!, op.Reason!));
                     if (_ids.ContainsKey(op.Condition!)) Mark(op.Target!, id, op.Reason!);
                     else
                     {
@@ -412,9 +432,9 @@ public sealed class Engine
         if (!_prevReadsOf.TryGetValue(id, out var before) || !_readsOf.TryGetValue(id, out var now)) return false;
         // (per cell and kind, the reads in order: the i-th before against the i-th now, a read that appeared or went counts
         // as a change; a second Ask of one cell is another question.)
-        static Dictionary<(Cell, ReadKind), List<Read>> ByKey(IEnumerable<Read> reads)
+        static Dictionary<(Cell, ReadKind), List<ScanRead>> ByKey(IEnumerable<ScanRead> reads)
         {
-            var d = new Dictionary<(Cell, ReadKind), List<Read>>();
+            var d = new Dictionary<(Cell, ReadKind), List<ScanRead>>();
             foreach (var r in reads) { if (!d.TryGetValue((r.Cell, r.Kind), out var l)) d[(r.Cell, r.Kind)] = l = []; l.Add(r); }
             return d;
         }
@@ -460,7 +480,7 @@ public sealed class Engine
         if (_readers.TryGetValue(c, out var rs))
             foreach (var r in rs) if (_queue.Add(r)) Redone++;
         // (the askers of Contains(x) for the member just added: AddTo calls this after each addition)
-        if (_keyed.TryGetValue(c, out var byKey) && _setOrder.TryGetValue(c, out var order) && order.Count > 0 && byKey.Remove(order[^1], out var woken))
+        if (_keyed.TryGetValue(c, out var byKey) && _sets.TryGetValue(c, out var value) && value is FactMembers { Count: > 0 } order && byKey.Remove(order.Last, out var woken))
             foreach (var r in woken) if (_queue.Add(r)) Redone++;
         if (_askers.TryGetValue(c, out var a) && a.Count > 0)
         {
@@ -478,87 +498,8 @@ public sealed class Engine
 
     internal Val ValueOf(Cell c) => _values.TryGetValue(c, out var v) ? v : Val.Top;
     internal TypeSet TypesOf(Cell c) => _types.TryGetValue(c, out var v) ? v : TypeSet.Top;
-    internal IReadOnlyCollection<object> SetOf(Cell c) => _setOrder.TryGetValue(c, out var l) ? l : Array.Empty<object>();
+    internal IReadOnlyCollection<object> SetOf(Cell c) => _sets.TryGetValue(c, out var l) ? l : Array.Empty<object>();
     internal bool Marked(DepNode n) => _ids.ContainsKey(n);
-    internal IReadOnlyList<DepNode> MarkedNodes => _nodes;
-    internal IReadOnlyList<(int From, DepNode Condition, DepNode Target, string Reason)> Conditionals => _conditionals;
-    /// <summary>The nodes the roots reach through each node's last dependencies (a conditional one once its condition is live
-    /// too): what the fixed point needs. A node marked earlier that no node depends on any more (an import that, under
-    /// weaker facts, folded a call to its callee's constant return) is not in it; its contributions stay in the cells, which
-    /// only makes the facts weaker, so the result is still sound.</summary>
-    internal HashSet<int> Live()
-    {
-        var live = new HashSet<int>();
-        var work = new Stack<int>();
-        var waiting = new Dictionary<int, List<int>>();
-        void Reach(int i) { if (i >= 0 && live.Add(i)) { work.Push(i); if (waiting.Remove(i, out var w)) foreach (var x in w) Reach(x); } }
-        foreach (var (r, _) in _roots) Reach(IdOf(r));
-        while (work.Count > 0)
-        {
-            int i = work.Pop();
-            if (!_lastDeps.TryGetValue(i, out var deps)) continue;
-            foreach (var (t, c, _) in deps)
-            {
-                int ti = IdOf(t);
-                if (c == null) { Reach(ti); continue; }
-                int ci = IdOf(c);
-                if (ci >= 0 && live.Contains(ci)) Reach(ti);
-                else if (ci >= 0) { if (!waiting.TryGetValue(ci, out var l)) waiting[ci] = l = []; l.Add(ti); }
-            }
-        }
-        return live;
-    }
-
-    /// <summary>The live part of the graph: the roots' edges, then each live node's last dependencies in id order (a conditional one
-    /// once its condition is live too), each with its reason.</summary>
-    internal IEnumerable<(int From, int To, string Reason)> LiveEdges(HashSet<int> live)
-    {
-        foreach (var (r, why) in _roots) yield return (-1, IdOf(r), why);
-        for (int i = 0; i < _nodes.Count; i++)
-            if (live.Contains(i) && _lastDeps.TryGetValue(i, out var deps))
-                foreach (var (t, c, why) in deps)
-                    if (c == null || live.Contains(IdOf(c))) yield return (i, IdOf(t), why);
-    }
-
-    /// <summary>The graph as the fixed point leaves it: the roots' edges, then each node's last dependencies in id order (a
-    /// conditional one once its condition is marked), each with its reason.</summary>
-    internal IEnumerable<(int From, int To, string Reason)> LastEdges()
-    {
-        foreach (var (r, why) in _roots) yield return (-1, IdOf(r), why);
-        for (int i = 0; i < _nodes.Count; i++)
-            if (_lastDeps.TryGetValue(i, out var deps))
-                foreach (var (t, c, why) in deps)
-                    if (c == null) yield return (i, IdOf(t), why);
-                    else if (IdOf(c) is int ci and >= 0) { yield return (i, IdOf(t), why); yield return (ci, IdOf(t), why + " (condition)"); }
-    }
-
-    internal int IdOf(DepNode n) => _ids.TryGetValue(n, out var id) ? id : -1;
-    internal IReadOnlyList<FactRead> ReadsOf(DepNode n)
-    {
-        if (!_ids.TryGetValue(n, out var id) || !_readsOf.TryGetValue(id, out var r)) return Array.Empty<FactRead>();
-        var reads = new FactRead[r.Length];
-        for (int i = 0; i < r.Length; i++) reads[i] = new FactRead(r[i].Cell, Text(r[i]));
-        return reads;
-    }
-
-    /// <summary>The first count members of a set, in its order.</summary>
-    static List<object> FirstOf(IReadOnlyCollection<object> set, int count)
-    {
-        var l = new List<object>(Math.Min(count, set.Count));
-        foreach (var m in set) { if (l.Count >= count) break; l.Add(m); }
-        return l;
-    }
-
-    /// <summary>A read's answer as text (made only when asked: a set's members as they were then, the first Count of its
-    /// insertion-ordered list, which only grows).</summary>
-    string Text(Read r) => r.Kind switch
-    {
-        ReadKind.Value => ((Val)r.Answer!).ToString(),
-        ReadKind.Types => ((TypeSet)r.Answer!).ToString(),
-        ReadKind.Set => Coarse.SetText(FirstOf(SetOf(r.Cell), r.Count)),
-        ReadKind.Marked => (bool)r.Answer! ? "1" : "0",
-        _ => r.Answer?.ToString() ?? "-",
-    };
 
     void MeetValue(Cell c, Val v)
     {
@@ -586,18 +527,37 @@ public sealed class Engine
 
     void AddTo(Cell c, object member)
     {
-        if (!_sets.TryGetValue(c, out var s)) { _sets[c] = s = []; _setOrder[c] = s_noSetIndex ? [] : new MemberList(s); }
-        if (!s.Add(member)) return;
-        _setOrder[c].Add(member);
-        Changed(c);
+        var set = _sets.TryGetValue(c, out var existing) ? (FactMembers)existing : null;
+        if (set is null) _sets[c] = set = new(_setGeneration);
+        else if (set.Generation != _setGeneration)
+        {
+            if (set.Contains(member)) return;
+            _sets[c] = set = set.Copy(_setGeneration);
+        }
+        if (set.Add(member)) Changed(c);
     }
 
-    /// <summary>A set cell's members in the order they came, with the cell's own hash set for membership: Coarse.Contains
-    /// answers from it rather than by a scan of the members (a constructed-types or implementations cell holds thousands,
-    /// and a self-compile asks it hundreds of thousands of times). IL2NATIVE_NO_SET_INDEX=1: the scan.</summary>
-    internal sealed class MemberList(HashSet<object> members) : List<object>
+    // Owns the same two fact indexes scan needs, but only exposes a read-only view.
+    sealed class FactMembers : IReadOnlyCollection<object>, IIndexedFactSet
     {
-        public bool Has(object x) => members.Contains(x);
+        readonly HashSet<object> _members;
+        readonly List<object> _order;
+        public readonly int Generation;
+        public FactMembers(int generation) { Generation = generation; _members = []; _order = []; }
+        FactMembers(FactMembers other, int generation) { Generation = generation; _members = new(other._members); _order = new(other._order); }
+        public int Count => _order.Count;
+        public object Last => _order[^1];
+        public FactMembers Copy(int generation) => new(this, generation);
+        public bool Contains(object item) => _members.Contains(item);
+        bool IIndexedFactSet.Has(object item) => s_noSetIndex ? _order.Contains(item) : Contains(item);
+        public bool Add(object item)
+        {
+            if (!_members.Add(item)) return false;
+            _order.Add(item);
+            return true;
+        }
+        public IEnumerator<object> GetEnumerator() => _order.GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
     static readonly bool s_noSetIndex = Environment.GetEnvironmentVariable("IL2NATIVE_NO_SET_INDEX") == "1";
 
@@ -605,15 +565,13 @@ public sealed class Engine
 
     readonly record struct Op(OpKind Kind, DepNode? Target = null, DepNode? Condition = null, string? Reason = null, Cell Cell = default, Val Value = default, TypeSet Types = default, object? Member = null);
 
-    enum ReadKind : byte { Value, Types, Set, Marked, Ask }
-
-    readonly record struct Read(Cell Cell, ReadKind Kind, object? Answer, int Count = 0, Func<IReadOnlyCollection<object>, object?>? Question = null, AskHint? Hint = null);
+    readonly record struct ReadSubscription(Func<IReadOnlyCollection<object>, object?> Question, AskHint? Hint);
 
     /// <summary>One node's processing: the view it reads through (each read answered from the cells as they stand and
     /// logged) and the sink it adds through (each call recorded, applied after the batch).</summary>
     /// <summary>The processings' read and op lists, used again from batch to batch (as Roslyn pools its builders): a new pair
     /// per processing, grown by doubling, was a gigabyte of garbage on a large program (f449).</summary>
-    readonly System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> _ctxLists = [];
+    readonly System.Collections.Concurrent.ConcurrentBag<(List<ScanRead>, List<ReadSubscription>, List<Op>)> _ctxLists = [];
     /// <summary>IL2NATIVE_NO_CTX_POOL=1: new lists for each processing.</summary>
     static readonly bool s_noCtxPool = Environment.GetEnvironmentVariable("IL2NATIVE_NO_CTX_POOL") == "1";
 
@@ -621,23 +579,24 @@ public sealed class Engine
     {
         readonly Engine e;
         readonly int id;
-        public readonly List<Read> Reads;
+        public readonly List<ScanRead> Reads;
+        public readonly List<ReadSubscription> Questions;
         public readonly List<Op> Ops;
         public int Id => id;
 
-        public Ctx(Engine e, int id, System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> pool)
+        public Ctx(Engine e, int id, System.Collections.Concurrent.ConcurrentBag<(List<ScanRead>, List<ReadSubscription>, List<Op>)> pool)
         {
             this.e = e; this.id = id;
-            if (!s_noCtxPool && pool.TryTake(out var l)) (Reads, Ops) = l;
-            else { Reads = []; Ops = []; }
+            if (!s_noCtxPool && pool.TryTake(out var l)) (Reads, Questions, Ops) = l;
+            else { Reads = []; Questions = []; Ops = []; }
         }
 
         /// <summary>The lists cleared and given back (one grown far past the usual is let go).</summary>
-        public void Recycle(System.Collections.Concurrent.ConcurrentBag<(List<Read>, List<Op>)> pool)
+        public void Recycle(System.Collections.Concurrent.ConcurrentBag<(List<ScanRead>, List<ReadSubscription>, List<Op>)> pool)
         {
-            if (Reads.Capacity > 4096 || Ops.Capacity > 4096) return;
-            Reads.Clear(); Ops.Clear();
-            pool.Add((Reads, Ops));
+            if (Reads.Capacity > 4096 || Questions.Capacity > 4096 || Ops.Capacity > 4096) return;
+            Reads.Clear(); Questions.Clear(); Ops.Clear();
+            pool.Add((Reads, Questions, Ops));
         }
 
         public Val Value(Cell c) { var v = e.ValueOf(c); Reads.Add(new(c, ReadKind.Value, v)); return v; }
@@ -647,13 +606,15 @@ public sealed class Engine
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question)
         {
             var a = question(e.SetOf(c));
-            Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s)));
+            Reads.Add(new(c, ReadKind.Ask, a));
+            Questions.Add(new(s => question(s), null));
             return a;
         }
         public T Ask<T>(Cell c, Func<IReadOnlyCollection<object>, T> question, AskHint hint)
         {
             var a = question(e.SetOf(c));
-            Reads.Add(new(c, ReadKind.Ask, a, 0, s => question(s), s_noAskHints ? null : hint));
+            Reads.Add(new(c, ReadKind.Ask, a));
+            Questions.Add(new(s => question(s), s_noAskHints ? null : hint));
             return a;
         }
 
