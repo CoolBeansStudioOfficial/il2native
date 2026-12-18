@@ -57,15 +57,20 @@ static class TypeSystemChecks
     {
         var lib = Build.CoreLib();
         var prog = Build.Program("types", Source);
-        var ctx = new IlContext(TestConfiguration.Browser32);
-        ctx.AddAssemblies([lib, prog]);
-        ctx.SetCoreLib();
-        var m = ctx.Load("types");
+        var loaded = AssemblyImport.Load(TestConfiguration.Browser32, prog, [], [lib]);
+        var ctx = loaded.Context;
+        var m = loaded.Main;
         MetadataType T(string name) => (MetadataType)m.GetType(""u8, System.Text.Encoding.UTF8.GetBytes(name));
         FieldDesc F(TypeDesc t, string name) => t.GetFields().Single(f => f.GetName() == name);
         int Off(TypeDesc t, string f) => IlContext.FieldOffset(F(t, f));
 
         c.Section("type system: wasm32 target");
+        c.True("the actual front assembly supplies the entry and cannot see middle or backend contracts",
+            loaded.Entry == m.EntryPoint && loaded.RootModules.IsEmpty &&
+            typeof(IlContext).Assembly.GetName().Name == "Il2Native.Front" &&
+            typeof(IlContext).Assembly.GetReferencedAssemblies()
+                .Where(a => a.Name?.StartsWith("Il2Native.", StringComparison.Ordinal) == true)
+                .Select(a => a.Name).SequenceEqual(["Il2Native.Core"]));
         c.Eq("pointer size", ctx.Target.PointerSize, 4);
         var nativeLayout = new TargetDetails(TargetArchitecture.X64, TargetOS.Linux, TargetAbi.NativeAot);
         var otherLayout = new IlContext(nativeLayout);

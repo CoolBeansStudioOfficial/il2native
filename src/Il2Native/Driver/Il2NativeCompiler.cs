@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection.Metadata;
 using System.Text;
 using Il2Native.IL.Ir;
 using Il2Native.IL.Lower;
@@ -67,7 +66,6 @@ public static class Il2NativeCompiler
             return Failed("IL2N0003", $"no framework directory with System.Private.CoreLib.dll: {o.Framework}");
         var typeTarget = new Internal.TypeSystem.TargetDetails(Internal.TypeSystem.TargetArchitecture.Wasm32,
             Internal.TypeSystem.TargetOS.Browser, Internal.TypeSystem.TargetAbi.Unknown);
-        var ctx = new IlContext(typeTarget);
         var backEnd = new Il2Native.Wasm.WasmTarget();
         var appDir = Path.GetDirectoryName(mainPath)!;
         var frameworkFiles = Directory.GetFiles(o.Framework, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -77,27 +75,24 @@ public static class Il2NativeCompiler
         var extraNames = extra.Select(f => Path.GetFileNameWithoutExtension(f)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var candidates = o.Assemblies?.Select(Path.GetFullPath) ?? Directory.GetFiles(appDir, "*.dll").OrderBy(f => f, StringComparer.OrdinalIgnoreCase);
         var appFiles = candidates.Where(f => !names.Contains(Path.GetFileNameWithoutExtension(f)) && !extraNames.Contains(Path.GetFileNameWithoutExtension(f))
-            && !string.Equals(Path.GetFullPath(f), mainPath, StringComparison.OrdinalIgnoreCase) && IsManaged(f)).Concat(extra).ToList();
-        ctx.AddAssemblies(appFiles.Concat(frameworkFiles).Append(mainPath));
-        ctx.SetCoreLib();
-        var main = ctx.Load(Path.GetFileNameWithoutExtension(mainPath));
-        var entry = main.EntryPoint;
+            && !string.Equals(Path.GetFullPath(f), mainPath, StringComparison.OrdinalIgnoreCase) && AssemblyImport.IsManagedAssembly(f)).Concat(extra).ToList();
+        var assemblies = AssemblyImport.Load(typeTarget, mainPath, appFiles, frameworkFiles);
         // (the project's feature switches: its runtimeconfig.json's configProperties)
         Reach.Features.LoadRuntimeConfig(Path.ChangeExtension(mainPath, ".runtimeconfig.json"));
         if (backEnd.HostGlue(o.WebBinding) is not { } webBackend)
             return Failed("IL2N0005", $"no web binding backend '{o.WebBinding}' (there is: {string.Join(", ", backEnd.HostGlues)})");
-        var c = new IlCompiler(ctx, DescribeTarget(backEnd, webBackend)) { Checked = o.Checked, MaxPages = o.MaxPages };
+        var c = new IlCompiler(assemblies.Context, DescribeTarget(backEnd, webBackend)) { Checked = o.Checked, MaxPages = o.MaxPages };
         c.KeepMetadata.AddRange(o.KeepMetadata.Distinct());
-        c.ProgramModule = main;
-        foreach (var f in appFiles) c.ExportModules.Add(ctx.Load(Path.GetFileNameWithoutExtension(f)));
+        c.ProgramModule = assemblies.Main;
+        c.ExportModules.AddRange(assemblies.RootModules);
         if (o.StateExports) c.StateExports = true;
         foreach (var p in o.Plugins) c.Plugins.AddRange(Plugins.PluginLoader.Load(p));
         var natives = Path.Combine(o.Framework, "il2native.natives.txt");
         c.UseNativeInputs(PrepareNativeInputs(backEnd, File.Exists(natives) ? natives : null,
             appFiles.Append(mainPath).Select(path => Path.GetDirectoryName(path)!)));
-        if (entry == null && !c.HasExports(null))
+        if (assemblies.Entry == null && !c.HasExports(null))
             return Failed("IL2N0004", $"{mainPath} has no Main and no assembly of the program has an export ([UnmanagedCallersOnly(EntryPoint = ...)])");
-        var lowered = c.Lower(entry);
+        var lowered = c.Lower(assemblies.Entry);
         var diagnostics = c.Diagnostics.Distinct().ToList();
         var files = c.FilesBesideModule().ToList();
         var output = Encode(lowered, backEnd);
@@ -133,16 +128,6 @@ public static class Il2NativeCompiler
     }
 
     static CompileResult Failed(string id, string message) => new() { Diagnostics = [new Diagnostic(DiagnosticSeverity.Error, id, message)] };
-
-    static bool IsManaged(string file)
-    {
-        try
-        {
-            using var pe = new System.Reflection.PortableExecutable.PEReader(File.OpenRead(file));
-            return pe.HasMetadata && pe.GetMetadataReader().IsAssembly;
-        }
-        catch (BadImageFormatException) { return false; }
-    }
 
     /// <summary>A module with one more custom section at its end.</summary>
     static byte[] WithCustomSection(byte[] module, string name, byte[] data)

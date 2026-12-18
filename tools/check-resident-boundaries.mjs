@@ -15,7 +15,9 @@ const projects = {
     Front:'Compiler.Front',
     Middle:'Compiler.Middle',
     Wasm:'Compiler.Backend',
-    Active:'IL'
+    Active:'IL',
+    ActiveFront:'Front',
+    ActiveWasm:'Wasm'
 };
 const environment = {...process.env, DOTNET_CLI_UI_LANGUAGE:'en-US'};
 const type = name => 'internal static object Read() => typeof(' + name + ');';
@@ -23,7 +25,10 @@ const active = process.argv[2] === '--active';
 if (process.argv.length > (active ? 3 : 2)) throw Error('Expected no argument, or --active');
 const probes = active ? [
     ['Active', 'IBackEnd', 'CS0246', type('IBackEnd')],
-    ['Active', 'IHostGlue', 'CS0246', type('IHostGlue')]
+    ['Active', 'IHostGlue', 'CS0246', type('IHostGlue')],
+    ['ActiveFront', 'IlCompiler', 'CS0234', type('global::Il2Native.IL.Lower.IlCompiler'), 'Lower'],
+    ['ActiveFront', 'IBackEnd', 'CS0246', type('IBackEnd')],
+    ['ActiveWasm', 'IlContext', 'CS0234', type('global::Il2Native.IL.Types.IlContext'), 'Types']
 ] : [
     ['Front', 'LowPlan', 'CS0246', type('LowPlan')],
     ['Middle', 'IntegerGraph', 'CS0246', type('IntegerGraph')],
@@ -37,17 +42,18 @@ const probes = active ? [
 ];
 
 try {
-    for (const [phase, symbol, error, body] of probes) {
-        const assembly = active ? 'Il2Native.IL' : 'Il2Native.Compiler.' + phase;
+    for (const [phase, symbol, error, body, rejectedName = symbol] of probes) {
+        const assembly = active ? 'Il2Native.' + projects[phase] : 'Il2Native.Compiler.' + phase;
         const project = join('src', 'Il2Native', projects[phase], assembly + '.csproj');
-        writeFileSync(src, 'namespace Il2Native.Compiler.Resident; internal static class RejectedPhaseAccess { ' + body + ' }');
+        const ns = active ? 'Il2Native.IL.Ir' : 'Il2Native.Compiler.Resident';
+        writeFileSync(src, 'namespace ' + ns + '; internal static class RejectedPhaseAccess { ' + body + ' }');
         writeFileSync(targets, '<Project><ItemGroup Condition="\'$(MSBuildProjectName)\' == \'' + assembly + '\'">' +
             '<Compile Include="' + escapeXml(src) + '" /></ItemGroup></Project>');
         const result = spawnSync('dotnet', ['build', project, '-c', 'Release', '--no-restore', '--nologo', '-v:q',
             '-p:CustomBeforeMicrosoftCommonTargets=' + targets], {cwd:root, encoding:'utf8', env:environment});
         const output = [result.stdout, result.stderr].filter(Boolean).join('\n');
         if (!result.status || !output.split('\n').some(line =>
-            line.includes('Rejected.cs') && line.includes('error ' + error) && line.includes(symbol))) {
+            line.includes('Rejected.cs') && line.includes('error ' + error) && line.includes(rejectedName))) {
             throw Error(phase + ' must reject ' + symbol + ' with ' + error + '\n' + output, {cause:result.error});
         }
         console.log('PASS: ' + phase + ' rejects ' + symbol + ' (' + error + ')');

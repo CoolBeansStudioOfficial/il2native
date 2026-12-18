@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="../../../src/Il2Native/IL/**/*.cs" Exclude="../../../src/Il2Native/IL/obj/**;../../../src/Il2Native/IL/bin/**" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <ProjectReference Include="../Front/Front.csproj" />
     <ProjectReference Include="../Core/Core.csproj" />
     <InternalsVisibleTo Include="Il2Native.Driver" />
   </ItemGroup>

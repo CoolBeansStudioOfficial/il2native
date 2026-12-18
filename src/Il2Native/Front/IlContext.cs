@@ -11,7 +11,7 @@ using Internal.TypeSystem.Ecma;
 namespace Il2Native.IL.Types;
 
 /// <summary>il2native's type system context over NativeAOT's (TypeSystem/): the program's assemblies, loaded by simple
-/// name from the files given, for a wasm32 target (pointers of 4 bytes, SPEC 4), with NativeAOT's metadata layout,
+/// name from the files given, with NativeAOT's explicit target layout,
 /// virtual and interface resolution and canonical forms (__Canon) for shared generic code.</summary>
 public sealed class IlContext : MetadataTypeSystemContext
 {
@@ -254,7 +254,7 @@ public sealed class IlContext : MetadataTypeSystemContext
 
     /// <summary>Where a universal template's objects keep their exact id: the word after the fields of its first base whose layout does not
     /// depend on a universal argument (its own fields, laid out at run time, follow the word).</summary>
-    internal static int UniversalHiddenOffset(TypeDesc t)
+    public static int UniversalHiddenOffset(TypeDesc t)
     {
         var b = t.BaseType;
         while (b != null && HasUniversal(b)) b = b.BaseType;
