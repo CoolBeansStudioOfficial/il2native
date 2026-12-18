@@ -17,32 +17,38 @@ internal static class ResidentWasmChecks
         using var independent = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
             "architecture", "Il2Native.Compiler.Wasm.dll")));
         var metadata = independent.GetMetadataReader();
-        var references = metadata.AssemblyReferences
-            .Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name)).ToArray();
-        const string contract = "Il2Native.Compiler.Contracts";
-        if (!references.Contains(contract) || references.Any(name =>
-            name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
+        static HashSet<string> References(MetadataReader module) => module.AssemblyReferences
+            .Select(h => module.GetString(module.GetAssemblyReference(h).Name))
+            .Where(name => name.StartsWith("Il2Native.", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        const string primitives = "Il2Native.Compiler.Contracts";
+        const string scanContract = "Il2Native.Compiler.ScanContract", lowContract = "Il2Native.Compiler.LowContract";
+        if (!References(metadata).SetEquals([primitives, lowContract]) ||
             !metadata.TypeDefinitions.Any(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "ResidentWasm"))
-            throw new Exception("Resident back end must compile independently against only shared compiler contracts");
+            throw new Exception("The WASM emitter may see only primitives and the low IR contract");
         if (typeof(PeBatch).Assembly.GetReferencedAssemblies().Any(name =>
-            name.Name is contract or "Il2Native.Compiler.Wasm" or "Il2Native.Compiler.Middle" or "Il2Native.Compiler.Front"))
-            throw new Exception("The compiler API must not load either build-time boundary project");
+            name.Name is primitives or scanContract or lowContract or "Il2Native.Compiler.Wasm" or "Il2Native.Compiler.Middle" or "Il2Native.Compiler.Front"))
+            throw new Exception("The compiler API must not load the build-time boundary projects");
         using var middle = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
             "architecture", "Il2Native.Compiler.Middle.dll")));
         var semantic = middle.GetMetadataReader();
-        if (semantic.AssemblyReferences.Select(h => semantic.GetString(semantic.GetAssemblyReference(h).Name))
-                .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
+        if (!References(semantic).SetEquals([primitives, scanContract, lowContract]) ||
             !new[] { "EntryClosure", "EntryGraphPublication", "DeclarationScan", "ResidentFreeze", "ResidentSolution", "MemoryPlacement", "RegisterPlan" }.All(type =>
                 semantic.TypeDefinitions.Any(h => semantic.GetString(semantic.GetTypeDefinition(h).Name) == type)))
             throw new Exception("Freeze, solution and lowering must compile against shared contracts alone");
         using var front = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
             "architecture", "Il2Native.Compiler.Front.dll")));
         var importer = front.GetMetadataReader();
-        if (importer.AssemblyReferences.Select(h => importer.GetString(importer.GetAssemblyReference(h).Name))
-                .Any(name => name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
+        if (!References(importer).SetEquals([primitives, scanContract]) ||
             !new[] { "MetadataRows", "IntegerGraph", "MemberBinding", "TemplateImporter", "IByteSlice" + "`1" }.All(type =>
                 importer.TypeDefinitions.Any(h => importer.GetString(importer.GetTypeDefinition(h).Name) == type)))
-            throw new Exception("IL import must compile without the middle or back end");
+            throw new Exception("The IL importer may see only primitives and the scan contract");
+        foreach (var name in new[] { lowContract, scanContract })
+        {
+            using var boundary = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
+                "architecture", name + ".dll")));
+            if (!References(boundary.GetMetadataReader()).SetEquals([primitives]))
+                throw new Exception("The scan and low IR contracts must not know about each other");
+        }
         foreach (var module in new[] { metadata, semantic })
             if (module.TypeReferences.Any(h => module.GetString(module.GetTypeReference(h).Namespace)
                 .StartsWith("System.Reflection.Metadata", StringComparison.Ordinal)))

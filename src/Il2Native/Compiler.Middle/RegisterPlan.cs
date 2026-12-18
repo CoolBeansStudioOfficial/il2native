@@ -117,7 +117,7 @@ internal static class RegisterPlan
             // Memory placement owns the high word at allocation and call
             // boundaries and the action word at exits or faultable operations.
             T boundary = op.IfEqual(kind, C(ResidentOps.NewArray), one, call);
-            T action = op.Or(FaultBoundary(op, kind, result), op.IfEqual(kind, C(ResidentOps.Return), one, zero));
+            T action = op.Or(ResidentEffects.FaultBoundary(op, kind, result), op.IfEqual(kind, C(ResidentOps.Return), one, zero));
             T high = op.IfEqual(leave, one, innerTarget, Field(row, SsaRows.High));
             T checkedBinary = op.Or(ResidentOps.CheckedSum(op, kind), ResidentOps.CheckedProduct(op, kind));
             T leftNodeId = Field(node, SsaRows.Parent);

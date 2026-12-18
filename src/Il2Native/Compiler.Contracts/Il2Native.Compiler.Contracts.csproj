@@ -3,7 +3,9 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="*.cs" />
+    <Compile Include="RowPrimitives.cs;ResidentOps.cs;ExportDirectory.cs" />
+    <InternalsVisibleTo Include="Il2Native.Compiler.ScanContract" />
+    <InternalsVisibleTo Include="Il2Native.Compiler.LowContract" />
     <InternalsVisibleTo Include="Il2Native.Compiler.Wasm" />
     <InternalsVisibleTo Include="Il2Native.Compiler.Middle" />
     <InternalsVisibleTo Include="Il2Native.Compiler.Front" />

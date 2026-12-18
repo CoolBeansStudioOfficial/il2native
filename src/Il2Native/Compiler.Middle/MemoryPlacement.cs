@@ -59,7 +59,7 @@ internal static class MemoryPlacement
             T boundary = dst.IfEqual(kind, C(NewArray), one, call);
             T rewind = dst.IfEqual(mode, one, boundary, zero);
             T ret = dst.IfEqual(kind, C(Return), one, zero);
-            T faultable = FaultBoundary(dst, kind, result);
+            T faultable = ResidentEffects.FaultBoundary(dst, kind, result);
             T owns = dst.IfEqual(mode, zero, zero, one);
             T returned = dst.IfEqual(graph.Load(dst.Add(row, C(SsaRows.Storage))), C(SsaStorage.IntArray), ret, zero);
             T action = dst.Or(dst.Or(dst.Multiply(rewind, C(RewindBefore)),

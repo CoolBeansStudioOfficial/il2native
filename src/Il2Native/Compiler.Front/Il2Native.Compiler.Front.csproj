@@ -5,5 +5,6 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <ProjectReference Include="../Compiler.Contracts/Il2Native.Compiler.Contracts.csproj" />
+    <ProjectReference Include="../Compiler.ScanContract/Il2Native.Compiler.ScanContract.csproj" />
   </ItemGroup>
 </Project>

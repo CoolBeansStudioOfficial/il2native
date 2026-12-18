@@ -6,7 +6,7 @@
     <ProjectReference Include="../Compiler.Backend/Il2Native.Compiler.Wasm.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../Compiler.Middle/Il2Native.Compiler.Middle.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../Compiler.Front/Il2Native.Compiler.Front.csproj" ReferenceOutputAssembly="false" />
-    <Compile Include="../Compiler.Backend/*.cs;../Compiler.Middle/*.cs;../Compiler.Front/*.cs;../Compiler.Contracts/*.cs" />
+    <Compile Include="../Compiler.Backend/*.cs;../Compiler.Middle/*.cs;../Compiler.Front/*.cs;../Compiler.Contracts/*.cs;../Compiler.ScanContract/*.cs;../Compiler.LowContract/*.cs" />
     <InternalsVisibleTo Include="Il2Native.Compiler.Tests" />
   </ItemGroup>
 </Project>

@@ -12,6 +12,15 @@ internal static class ResidentEffects
     [InlineArray(2)]
     private struct Pair<T> { private T first; }
 
+    // These operations carry an ownership action instead of a second edge.
+    internal static T FaultBoundary<T, TOps>(TOps op, T kind, T result) where TOps : IWordOps<T>
+    {
+        T zero = op.Literal(0), one = op.Literal(1);
+        T call = op.IfEqual(kind, op.Literal(ResidentOps.Call), one, zero);
+        T array = op.IfLess(op.Subtract(kind, op.Literal(ResidentOps.NewArray)), op.Literal(4), one, zero);
+        return op.Or(op.Or(call, array), SsaRows.FaultableInteger(op, kind, result));
+    }
+
     internal static T Verify<T, TOps>(TOps plan, TOps graph, TOps ids, T graphEnd, T count, T enabled)
         where TOps : IIndexedWords<T>
     {
