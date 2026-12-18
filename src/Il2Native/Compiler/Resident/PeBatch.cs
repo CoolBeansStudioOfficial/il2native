@@ -66,7 +66,7 @@ internal sealed class PeBatch
     private static readonly RowSlot Closure = new(10, 8, "closure");
     private static readonly RowSlot Marks = new(11, 1, "marks");
 
-    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog, origins;
+    private readonly RowSlot graph, methodDependencies, registers, modules, live, exports, catalog, origins, solution;
     private readonly int assemblyCount;
     private static readonly RowSlot Lowered = new(15, 2, "lowered");
     private static readonly RowSlot Publication = new(17, 2, "publication");
@@ -77,7 +77,7 @@ internal sealed class PeBatch
         Initializer, ModuleBodies, OwnerBodies, Closure, Marks, graph, methodDependencies,
         ..(target is null ? Array.Empty<RowSlot>() : [registers, Lowered, modules, Publication, live, exports]),
         ..(assemblyCount == 0 ? Array.Empty<RowSlot>() : [catalog]),
-        ..(target is null ? Array.Empty<RowSlot>() : [origins])];
+        ..(target is null ? Array.Empty<RowSlot>() : [origins, solution])];
 
     private PeBatch(int count, byte[] bytes, int capacity, int maxImage, WasmTarget? target, int? outputBytes, int assemblyCount = 0)
     {
@@ -94,6 +94,7 @@ internal sealed class PeBatch
         {
             target.Validate();
             origins = new(assemblyCount == 0 ? 20 : 21, DiagnosticNames.Width, "diagnosticOrigins");
+            solution = new(origins.Id + 1, ResidentSolution.Width(capacity), "solution");
             int budget = outputBytes ?? checked(capacity * 128 + 256);
             if (budget < 4 || budget % 4 != 0) throw new ArgumentOutOfRangeException(nameof(outputBytes));
             registers = new(14, RegisterPlan.Width(capacity), "registers");
@@ -248,8 +249,11 @@ internal sealed class PeBatch
         {
             ReferenceLiveness.Define(frame.Workspace(live), frame.Source(graph), graph.Width, frame.Read(Closure));
             frame.EndMap();
-            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width, graphCapacity,
-                frame.Read(Closure), frame.Write(Lowered));
+            ResidentSolution.Define(frame.Workspace(solution), frame.Source(graph), frame.Source(live),
+                graph.Width, graphCapacity, frame.Read(Closure));
+            frame.EndMap();
+            RegisterPlan.Define(frame.Workspace(registers), frame.Source(graph), frame.Source(live), graph.Width,
+                new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered));
             frame.EndMap();
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), new ExportDirectory<T, TOps>(frame.Source(exports)), registers.Width,
                 frame.Read(Lowered), target, frame.Write(Publication));

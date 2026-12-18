@@ -20,6 +20,16 @@ internal static class ResidentWasmChecks
         var dispatch = program.Dispatches.Single(d => d.Buffers.Contains(output));
         if (program.Kernels[dispatch.Kernel].UsesArena)
             throw new Exception("WASM encoding received the raw assembly arena");
+        int solved = program.Slots.Single(slot => slot.Name == "solution").Id;
+        int lowered = program.Slots.Single(slot => slot.Name == "registers").Id;
+        int solverIndex = Array.FindIndex(program.Dispatches,
+            d => d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(solved));
+        int lowerIndex = Array.FindIndex(program.Dispatches,
+            d => d.Buffers.Skip(program.Kernels[d.Kernel].InputWidths.Length).Contains(lowered));
+        if (solverIndex < 0 || lowerIndex <= solverIndex ||
+            !program.Dispatches[lowerIndex].Buffers.Take(program.Kernels[program.Dispatches[lowerIndex].Kernel].InputWidths.Length).Contains(solved) ||
+            dispatch.Buffers.Contains(solved))
+            throw new Exception("Semantic proofs must flow through lowering, not straight to the encoder");
     }
 
     private static byte[] Entry(Func<int> program)
@@ -1028,6 +1038,15 @@ internal static class ResidentWasmChecks
                 unresolved = MemberBinding.Unresolved, unsupported = IntegerGraph.Unsupported, expected = ArrayPrograms.Linked() } };
     }
 
+    private static ResidentSolution.View<uint, ScalarWords> Solve(ScalarWords graph, ScalarWords live,
+        int graphWidth, int capacity, ReadOnlySpan<uint> closure)
+    {
+        var words = new uint[ResidentSolution.Width(capacity)];
+        var facts = new ScalarWords(words, 0, words.Length);
+        ResidentSolution.Define(facts, graph, live, graphWidth, capacity, closure);
+        return new(facts);
+    }
+
     private static void VerifyLifetimePlan()
     {
         const int capacity = PeHeaderChecks.GraphBudget;
@@ -1042,8 +1061,11 @@ internal static class ResidentWasmChecks
         {
             var words = new uint[RegisterPlan.Width(capacity)];
             Span<uint> status = stackalloc uint[2];
+            var solution = Solve(graph, live, data.GraphWidth, capacity, data.Closure);
+            if (solution.Ownership(0).Error != expected)
+                throw new Exception("The semantic solution did not validate lifetime support");
             RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(words, 0, words.Length), graph, live,
-                data.GraphWidth, capacity, data.Closure, status);
+                data.GraphWidth, solution, status);
             if (status[0] != expected || (words[^1] == 0) != (expected != 0))
                 throw new Exception("Lifetime verification did not gate publication");
             if (expected != 0) return;
@@ -1085,7 +1107,7 @@ internal static class ResidentWasmChecks
             Span<uint> status = stackalloc uint[2];
             change(imported.Graph, row);
             RegisterPlan.Define<uint, ScalarWords>(new ScalarWords(lowered, 0, lowered.Length), graph, live,
-                imported.GraphWidth, capacity, imported.Closure, status);
+                imported.GraphWidth, Solve(graph, live, imported.GraphWidth, capacity, imported.Closure), status);
             if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
                 throw new Exception("Unlowerable IR must not reach publication");
         }

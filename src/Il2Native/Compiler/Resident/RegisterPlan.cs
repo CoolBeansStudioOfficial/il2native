@@ -14,7 +14,7 @@ internal static class RegisterPlan
     internal const int RegionActions = Second;
     internal const uint RewindBefore = 1, RestoreOnFault = 2, RestoreOnReturn = 4, CarryReturn = 8;
     internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
-    internal const uint NoEntry = 15, Unresolved = 16, InvalidOperation = 23;
+    internal const uint Unresolved = 16, InvalidOperation = 23;
     internal const uint HasArrays = 1, HasFaults = 2;
     internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
@@ -22,23 +22,17 @@ internal static class RegisterPlan
     [InlineArray(5)]
     private struct State<T> { private T first; }
 
-    internal static void Define<T, TOps>(TOps dst, TOps src, TOps live, int graphWidth, int capacity, ReadOnlySpan<T> closure, Span<T> status)
+    internal static void Define<T, TOps>(TOps dst, TOps src, TOps live, int graphWidth,
+        ResidentSolution.View<T, TOps> solution, Span<T> status)
         where TOps : IIndexedWords<T>
     {
         T zero = dst.Literal(0), one = dst.Literal(1);
         T end = dst.Literal((uint)(graphWidth - 1));
-        T count = src.Load(end);
+        T count = solution.Count;
         State<T> state = default;
-        state[0] = dst.IfEqual(closure[0], zero, dst.IfEqual(closure[1], zero, dst.Literal(NoEntry), zero), closure[0]);
+        state[0] = solution.Prior;
         state[1] = state[2] = state[3] = state[4] = zero;
-        // The transient effect rows occupy the future method-mode words.
-        // No ownership plan or physical register assignment runs until proof.
-        T effectFlag = src.Load(dst.Literal((uint)MethodQueue.EffectFlagIndex(capacity)));
-        T needsProof = dst.IfEqual(state[0], zero, effectFlag, zero);
-        T effects = ResidentEffects.Verify(dst, src, end, count, needsProof);
-        state[0] = dst.IfEqual(state[0], zero, effects, state[0]);
-        dst.Fold(dst.IfEqual(state[0], zero, count, zero), state,
-            new LowerMethod<T, TOps>(dst, src, live, end, count));
+        dst.Fold(count, state, new LowerMethod<T, TOps>(dst, src, live, solution, end, count));
         T published = dst.IfEqual(state[0], zero, count, zero);
         T planEnd = dst.Literal((uint)(dst.Capacity - 1));
         dst.Fold(dst.IfEqual(state[2], one, published, zero), state,
@@ -95,7 +89,7 @@ internal static class RegisterPlan
         }
     }
 
-    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, T end, T count) : IRowStep<T>
+    private readonly struct LowerMethod<T, TOps>(TOps op, TOps src, TOps live, ResidentSolution.View<T, TOps> solution, T end, T count) : IRowStep<T>
         where TOps : IIndexedWords<T>
     {
         private T C(uint n) => op.Literal(n);
@@ -107,7 +101,7 @@ internal static class RegisterPlan
             T graph = op.Multiply(start, C(IntegerGraph.Stride));
             T locals = op.And(src.Load(op.Add(graph, C(IntegerGraph.Frame))), C(65535));
             T frame = op.Add(args, locals);
-            var proof = FrameOwnership.Verify(src, live, start, length, count, args, frame);
+            var proof = solution.Ownership(index);
             state[0] = op.IfEqual(state[0], C(0), proof.Error, state[0]);
             state[2] = op.Or(state[2], op.Multiply(proof.Managed, C(HasArrays)));
             state[4] = op.Or(state[4], op.Multiply(proof.Managed, C(HasFaults)));

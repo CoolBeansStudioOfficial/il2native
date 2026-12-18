@@ -49,7 +49,7 @@ internal static class ResidentDiagnostics
             [IntegerGraph.Invalid] = Error("ILN1012", "Invalid reachable IL or inconsistent control flow."),
             [IntegerGraph.Unsupported] = Error("ILN1013", "Reachable IL requires semantics outside the supported resident subset."),
             [IntegerGraph.CapacityExceeded] = Error("ILN1014", "The resident IL graph exceeded its capacity."),
-            [RegisterPlan.NoEntry] = Error("ILN1015", "No eligible entry point or export was found."),
+            [ResidentSolution.NoEntry] = Error("ILN1015", "No eligible entry point or export was found."),
             [RegisterPlan.Unresolved] = Error("ILN1016", "A call could not be resolved in the frozen method plan."),
             [ResidentWasm.OutputFull] = Error("ILN1017", "The WASM module exceeded the emission buffer."),
             [FrameOwnership.Escape] = Error("ILN1018", "An array lifetime could not be proved within the supported ownership model."),

@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using static Il2Native.Compiler.Resident.RegisterPlan;
 
 namespace Il2Native.Compiler.Resident;
 
@@ -29,8 +28,8 @@ internal static class ResidentEffects
         return state[0];
     }
 
-    private static T Row<T, TOps>(TOps op, T end, T ordinal) where TOps : IWordOps<T> =>
-        op.Subtract(end, op.Multiply(op.Add(ordinal, op.Literal(1)), op.Literal(Method)));
+    private static T Row<T, TOps>(TOps op, T ordinal) where TOps : IWordOps<T> =>
+        ResidentSolution.Method(op, ordinal);
 
     private static T SourceRow<T, TOps>(TOps op, T end, T ordinal) where TOps : IWordOps<T> =>
         op.Subtract(end, op.Multiply(op.Add(ordinal, op.Literal(1)), op.Literal(MethodQueue.Fields)));
@@ -47,8 +46,8 @@ internal static class ResidentEffects
             Pair<T> seed = default;
             seed[0] = seed[1] = zero;
             plan.Fold(length, seed, new DirectEffects<T, TOps>(plan, graph, start));
-            T dest = Row(plan, plan.Literal((uint)(plan.Capacity - 1)), ordinal);
-            plan.Store(plan.Add(dest, plan.Literal(4)), seed[0], one);
+            T dest = Row(plan, ordinal);
+            plan.Store(dest, seed[0], one);
             state[0] = plan.Or(state[0], plan.And(seed[0], plan.Literal(EffectMayThrow)));
         }
     }
@@ -93,8 +92,7 @@ internal static class ResidentEffects
         public void Apply(T ordinal, scoped Span<T> state)
         {
             T zero = plan.Literal(0), one = plan.Literal(1);
-            T end = plan.Literal((uint)(plan.Capacity - 1));
-            T method = Row(plan, end, ordinal), flagsAt = plan.Add(method, plan.Literal(4));
+            T flagsAt = Row(plan, ordinal);
             T flags = plan.Load(flagsAt);
             T conditional = plan.And(flags, plan.Literal(EffectMayThrow | EffectHasCall));
             T scan = plan.IfEqual(conditional, plan.Literal(EffectHasCall), one, zero);
@@ -104,14 +102,14 @@ internal static class ResidentEffects
             Pair<T> calls = default;
             calls[0] = zero;
             calls[1] = plan.IfEqual(scan, one, length, zero);
-            plan.Fold(calls[1], calls, new CallEdge<T, TOps>(plan, graph, start, end, count, protectedOnly: false), 1);
+            plan.Fold(calls[1], calls, new CallEdge<T, TOps>(plan, graph, start, count, protectedOnly: false), 1);
             T updated = plan.Or(flags, calls[0]);
             plan.Store(flagsAt, updated, scan);
             state[0] = plan.IfEqual(updated, flags, state[0], one);
         }
     }
 
-    private readonly struct CallEdge<T, TOps>(TOps plan, TOps graph, T start, T end, T count, bool protectedOnly)
+    private readonly struct CallEdge<T, TOps>(TOps plan, TOps graph, T start, T count, bool protectedOnly)
         : IRowStep<T> where TOps : IIndexedWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
@@ -128,8 +126,8 @@ internal static class ResidentEffects
             }
             T callee = plan.Subtract(graph.Load(plan.Add(row, plan.Literal(IntegerGraph.High))), one);
             T valid = plan.IfLess(callee, count, call, zero);
-            T target = Row(plan, end, plan.IfEqual(valid, one, callee, zero));
-            T effect = plan.And(plan.Load(plan.Add(target, plan.Literal(4))), plan.Literal(EffectMayThrow));
+            T target = Row(plan, plan.IfEqual(valid, one, callee, zero));
+            T effect = plan.And(plan.Load(target), plan.Literal(EffectMayThrow));
             // Invalid indices still fail lowering. Never trust their effects.
             effect = plan.IfEqual(valid, one, effect, plan.Literal(EffectMayThrow));
             state[0] = plan.IfEqual(call, one, effect, zero);
@@ -143,16 +141,15 @@ internal static class ResidentEffects
         public void Apply(T ordinal, scoped Span<T> state)
         {
             const uint proof = EffectMayThrow | EffectHasProtectedCall;
-            T zero = plan.Literal(0), end = plan.Literal((uint)(plan.Capacity - 1));
-            T method = Row(plan, end, ordinal);
-            T flags = plan.Load(plan.Add(method, plan.Literal(4)));
+            T zero = plan.Literal(0);
+            T flags = plan.Load(Row(plan, ordinal));
             T source = SourceRow(plan, graphEnd, ordinal);
             T start = graph.Load(plan.Add(source, plan.Literal(2)));
             T length = graph.Load(plan.Add(source, plan.Literal(3)));
             Pair<T> calls = default;
             calls[0] = zero;
             calls[1] = plan.IfEqual(plan.And(flags, plan.Literal(proof)), plan.Literal(proof), length, zero);
-            plan.Fold(calls[1], calls, new CallEdge<T, TOps>(plan, graph, start, end, count, protectedOnly: true), 1);
+            plan.Fold(calls[1], calls, new CallEdge<T, TOps>(plan, graph, start, count, protectedOnly: true), 1);
             state[0] = plan.IfEqual(calls[0], zero, state[0], plan.Literal(IntegerSignatures.Unsupported));
         }
     }
