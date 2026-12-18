@@ -127,7 +127,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
     /// Slots: the same for the virtual and interface calls and ldvirtftn (a slot use only in blocks found not executable is out).
     /// Constructs: the same for the types a newobj, newarr or box makes. Initializes: the same for MethodSummary.Initializes. Statics: the same for the static fields
     /// read, written or addressed (StaticsRead, StaticsWritten).
-    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first)
+    (Func<MethodDesc, bool> Executable, List<(MethodDesc Callee, Val[] Args)> Meets, Func<MethodDesc, bool> Slots, Func<TypeDesc, bool> Constructs, Func<TypeDesc, bool> Initializes, Func<FieldDesc, bool> Statics) ExecutableCalls(Body body, (Body Body, Sccp Sccp)? first, IFactView facts)
     {
         var sccp = first is { } f && ReferenceEquals(f.Body, body) ? f.Sccp : Sccp.Solve(body, _host.ProgramFacts);
         var exec = new HashSet<Block>(sccp.ExecutableBlocks);
@@ -159,11 +159,10 @@ public sealed class MethodSource : IDependencySource, ISummarySource
                 if (n.X is not MethodDesc md) continue;
                 calls.Add(md);
                 if (n.Op == Opc.NewObj && md.OwningType is not ArrayType) calls.Add(_host.ConstructorTarget(md));
-                // (a dispatch whose receiver is Top has no receiver yet, so it cannot run yet: no slot use. Once the receiver has a value the
-                // call is a dispatch, or a direct call when the value is of one exact class (ProgramFacts.Devirtualize): either way the edges
-                // only grow, Top to a direct call to a dispatch, so the source stays monotone)
                 if (n.Op == Opc.Call && (CallKind)n.Sub != CallKind.Direct || n.Op == Opc.LdVirtFtn)
-                    if (!(n.Op == Opc.Call && n.A.Length > 0 && !ProgramFacts.NoExactDevirt && sccp.Operand(n, 0).State == Val.S.Top)) slots.Add(md);
+                    if (n.Op != Opc.Call || n.A.Length == 0 || ProgramFacts.NoExactDevirt ||
+                        HasReceiver(body.Method, n.A[0], sccp.Operand(n, 0), facts))
+                        slots.Add(md);
                 if (n.Op == Opc.Call && (CallKind)n.Sub == CallKind.Direct)
                 {
                     // (Generics.New<T..>("Name`n"): no node names the constructor it calls, MethodSummary.NewByName)
@@ -184,6 +183,13 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         }
         return (calls.Contains, meets, slots.Contains, made.Contains, inits.Contains, statics.Contains);
     }
+
+    // SCCP may see Top when the receiver's constructed-class inventory is
+    // empty. A live caller's argument still declares the dispatch as possible.
+    // This keeps the slot, not a fictitious constructed class or exact target.
+    internal static bool HasReceiver(MethodDesc owner, Node operand, Val refined, IFactView facts) =>
+        refined.State != Val.S.Top ||
+        operand is { Op: Opc.Arg, I: var index } && facts.Value(new Cell('a', owner, (int)index)).State != Val.S.Top;
 
     /// <summary>An edge of this source to a method that the memory solver's own reach also makes (Memory/Solver.cs Reach): a call of
     /// a summary (Calls), a constructed type's edges (Construct), a slot's implementation (Dispatch), a type's initializer (Initializes),
@@ -241,7 +247,7 @@ public sealed class MethodSource : IDependencySource, ISummarySource
         Func<TypeDesc, bool>? executableMade = null, executableInit = null;
         Func<FieldDesc, bool>? executableStatic = null;
         var meets = s.ArgMeets;
-        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first);
+        if (u.Body != null) (executable, meets, executableSlot, executableMade, executableInit, executableStatic) = ExecutableCalls(u.Body, first, facts);
         // (a called method's cells are never left Top: a declared call without arguments recorded here gets Bottom for each)
         var met = new HashSet<MethodDesc>();
         foreach (var x in meets) met.Add(x.Callee);

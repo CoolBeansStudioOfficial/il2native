@@ -1,4 +1,7 @@
 using Il2Native.IL.Types;
+using Il2Native.IL.Ir;
+using Il2Native.IL.Reach;
+using Il2Native.IL.Reach.Dataflow;
 using Internal.TypeSystem;
 using Internal.TypeSystem.Ecma;
 
@@ -61,6 +64,8 @@ static class TypeSystemChecks
                 .SequenceEqual([typeof(TargetDetails)]));
         c.Eq("IntPtr size", ((DefType)ctx.GetWellKnownType(WellKnownType.IntPtr)).InstanceFieldSize.AsInt, 4);
 
+        c.Section("reach: receiver facts and discovered classes");
+        CheckReceiverFacts(c, T("Base").GetMethods().Single(m => m.GetName() == "M"));
         c.Section("type system: instance layout (header 12 bytes, NativeAOT's auto layout)");
         var a = T("A");
         var offs = new[] { "d", "c", "b", "a" }.Select(f => (f, Off(a, f))).ToArray();
@@ -139,5 +144,27 @@ static class TypeSystemChecks
         var o = f.OrderBy(x => x.off).ToArray();
         for (int i = 1; i < o.Length; i++) if (o[i - 1].off + o[i - 1].size > o[i].off) return false;
         return true;
+    }
+    static void CheckReceiverFacts(Checks c, MethodDesc method)
+    {
+        var view = new ReceiverView();
+        var arg = new Node { Op = Opc.Arg, I = 0 };
+        var phi = new Node { Op = Opc.Phi };
+        c.True("a pending caller does not declare a dispatch", !MethodSource.HasReceiver(method, arg, Val.Top, view));
+        view.Incoming = Val.Bottom;
+        c.True("a live incoming receiver declares the slot despite an empty refined inventory",
+            MethodSource.HasReceiver(method, arg, Val.Top, view));
+        c.True("the incoming fact is not attributed to an unrelated value",
+            !MethodSource.HasReceiver(method, phi, Val.Top, view));
+        c.True("an independently known receiver still declares its slot",
+            MethodSource.HasReceiver(method, phi, Val.Bottom, view));
+    }
+    sealed class ReceiverView : IFactView
+    {
+        internal Val Incoming = Val.Top;
+        public Val Value(Cell c) => c.Kind == 'a' ? Incoming : Val.Top;
+        public TypeSet Types(Cell c) => TypeSet.Top;
+        public IReadOnlyCollection<object> Set(Cell c) => [];
+        public bool IsMarked(DepNode n) => false;
     }
 }

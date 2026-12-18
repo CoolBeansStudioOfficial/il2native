@@ -203,6 +203,10 @@ static class EndToEnd
         if (LeakCheckOn) Il2Native.IL.Ir.Constants.MemStats = true;
         try { bytes = Dump("fw." + name, comp.Compile(entry)); }
         finally { if (stress) Environment.SetEnvironmentVariable("IL2NATIVE_GC_STRESS", oldStress); IlCompiler.NoThreads = oldNoThreads; Il2Native.IL.Ir.Constants.MemStats = oldMemStats; }
+        // This fixture previously imported a virtual dependency after scan.
+        // The runtime output alone would not detect that regression.
+        if (name == "f110_preinit_data" && comp.DataflowRequests != 0)
+            throw new InvalidOperationException("f110 requested a dependency after scan.");
         if (Environment.GetEnvironmentVariable("IL2NATIVE_TEST_WARNINGS") == "1") foreach (var w in comp.Warnings.Distinct()) Console.WriteLine("   W: " + w);
         info = (comp.FinalTypes, module, comp.FinalEscape);
         comp.CopyNativeLibraries(Build.Dir); // (a framework library's native side module, beside the module the host runs: libSystem.IO.Compression.Native's Brotli)
