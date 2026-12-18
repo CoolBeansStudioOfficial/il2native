@@ -1,3 +1,4 @@
+using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Runtime.CompilerServices;
 using static Il2Native.Compiler.Resident.IntegerGraph;
 

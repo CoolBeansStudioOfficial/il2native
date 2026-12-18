@@ -261,7 +261,10 @@ internal sealed class PeBatch
                 new ResidentSolution.View<T, TOps>(frame.Source(solution)), frame.Write(Lowered), target.Width == AddressWidth.Bits64);
             frame.EndMap();
             ResidentWasm.Define(frame.Workspace(modules), frame.Source(registers), new ExportDirectory<T, TOps>(frame.Source(exports)), registers.Width,
-                frame.Read(Lowered), target, frame.Write(Publication));
+                frame.Read(Lowered), new(target.Width == AddressWidth.Bits64, target.InitialPages, target.MaximumPages,
+                    target.StackBase, target.StackBytes, target.Memory64 == FeaturePolicy.Required,
+                    target.BulkMemory == FeaturePolicy.Required, target.Exceptions == FeaturePolicy.Required),
+                frame.Write(Publication));
             frame.EndMap();
             // Read only by the final diagnostic consumer, never by the host mid-build.
             var words = frame.Words;

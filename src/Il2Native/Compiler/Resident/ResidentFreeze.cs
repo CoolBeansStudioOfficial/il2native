@@ -81,7 +81,7 @@ internal static class ResidentFreeze
         {
             T zero = C(0), one = C(1);
             T row = words.Multiply(words.Add(start, pc), C(IntegerGraph.Stride));
-            T active = words.IfEqual(graph.Load(row), C(IntegerGraph.Call), one, zero);
+            T active = words.IfEqual(graph.Load(row), C(ResidentOps.Call), one, zero);
             words.Fold(active, state, new CheckCall<T, TOps>(words, graph, row, pc, end, count, caller, callerShape));
         }
     }

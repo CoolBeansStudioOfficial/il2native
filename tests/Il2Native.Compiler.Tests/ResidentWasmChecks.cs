@@ -14,6 +14,19 @@ internal static class ResidentWasmChecks
 
     internal static void CheckEncoderInputs()
     {
+        using var independent = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory,
+            "architecture", "Il2Native.Compiler.Wasm.dll")));
+        var metadata = independent.GetMetadataReader();
+        var references = metadata.AssemblyReferences
+            .Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name)).ToArray();
+        const string contract = "Il2Native.Compiler.Contracts";
+        if (!references.Contains(contract) || references.Any(name =>
+            name.StartsWith("Il2Native.", StringComparison.Ordinal) && name != contract) ||
+            !metadata.TypeDefinitions.Any(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "ResidentWasm"))
+            throw new Exception("Resident back end must compile independently against only shared compiler contracts");
+        if (typeof(PeBatch).Assembly.GetReferencedAssemblies().Any(name =>
+            name.Name is contract or "Il2Native.Compiler.Wasm"))
+            throw new Exception("The compiler API must not load either build-time boundary project");
         var words = new ScalarWords([], 0, 0);
         (uint Cli, uint Mode)[] storage =
         [
@@ -42,15 +55,15 @@ internal static class ResidentWasmChecks
         {
             uint low = width == 1 || width == 4 && !native64 ? 0x80000000u : 0u;
             uint high = low == 0 ? 0x80000000u : uint.MaxValue;
-            var signed = new ConditionalFaults<uint>(ArithmeticChecks.DivideByZero, ArithmeticChecks.Overflow, low, high, uint.MaxValue);
+            var signed = new ConditionalFaults<uint>(LowNumeric.DivideByZero, LowNumeric.Overflow, low, high, uint.MaxValue);
             var unsigned = signed with { PairFault = 0 };
-            foreach (uint kind in new uint[] { IntegerGraph.Divide, IntegerGraph.Remainder })
+            foreach (uint kind in new uint[] { ResidentOps.Divide, ResidentOps.Remainder })
                 if (ArithmeticChecks.Division(words, kind, width, native64) != signed ||
                     ArithmeticChecks.Division(words, kind + 1, width, native64) != unsigned)
                     throw new Exception("Incorrect ordered signed or unsigned division guards");
         }
-        if (ArithmeticChecks.Division(words, IntegerGraph.Divide, IntegerGraph.SingleStack, false).ZeroFault != 0 ||
-            ArithmeticChecks.Division(words, IntegerGraph.Divide, IntegerGraph.FloatStack, true).PairFault != 0)
+        if (ArithmeticChecks.Division(words, ResidentOps.Divide, ResidentOps.SingleStack, false).ZeroFault != 0 ||
+            ArithmeticChecks.Division(words, ResidentOps.Divide, ResidentOps.FloatStack, true).PairFault != 0)
             throw new Exception("IEEE division must not have managed integer guards");
         var input = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Library.dll"));
         var program = PeBatch.Pack([input], target: new()).WebGpuProgram();
@@ -319,7 +332,7 @@ internal static class ResidentWasmChecks
         foreach (int instance in new[] { i4, i8 })
         {
             int firstInstruction = (int)result.Graph[instance + 2] * IntegerGraph.Stride;
-            if (result.Graph[firstInstruction] != IntegerGraph.Call || result.Graph[firstInstruction + IntegerGraph.High] != 4)
+            if (result.Graph[firstInstruction] != ResidentOps.Call || result.Graph[firstInstruction + IntegerGraph.High] != 4)
                 throw new Exception("A shared template lost its frozen call binding");
         }
         var linked = PeBatch.LinkBatch([[image]], new WasmTarget()).ExecuteScalar();
@@ -1115,7 +1128,7 @@ internal static class ResidentWasmChecks
         int pc = Enumerable.Range(0, length).First(i =>
         {
             int row = (start + i) * IntegerGraph.Stride;
-            return imported.Graph[row] == IntegerGraph.Call && imported.Graph[row + IntegerGraph.In] != 0;
+            return imported.Graph[row] == ResidentOps.Call && imported.Graph[row + IntegerGraph.In] != 0;
         });
         int call = (start + pc) * IntegerGraph.Stride + IntegerGraph.High;
         if (imported.Closure[0] != 0 || imported.Graph[end] < 2 || imported.Graph[call] == 1)
@@ -1162,7 +1175,7 @@ internal static class ResidentWasmChecks
         int EntryAt(int index) => genericEnd - (index + 1) * MethodQueue.Fields;
         var directCalls = Enumerable.Range(0, (int)generic.Graph[EntryAt(0) + 3])
             .Select(i => (Pc: i, Row: ((int)generic.Graph[EntryAt(0) + 2] + i) * IntegerGraph.Stride))
-            .Where(site => generic.Graph[site.Row + IntegerGraph.In] != 0 && generic.Graph[site.Row] == IntegerGraph.Call)
+            .Where(site => generic.Graph[site.Row + IntegerGraph.In] != 0 && generic.Graph[site.Row] == ResidentOps.Call)
             .ToArray();
         var different = (from first in directCalls
                          from second in directCalls
@@ -1204,17 +1217,17 @@ internal static class ResidentWasmChecks
                 throw new Exception("Lifetime verification did not gate publication");
             if (expected != 0) return;
             bool allocated = false, returned = false;
-            for (int row = 0; row < capacity * RegisterPlan.Stride; row += RegisterPlan.Stride)
+            for (int row = 0; row < capacity * LowPlan.Stride; row += LowPlan.Stride)
             {
-                uint action = words[row + RegisterPlan.RegionActions];
-                if (words[row] == IntegerGraph.NewArray)
+                uint action = words[row + LowPlan.RegionActions];
+                if (words[row] == ResidentOps.NewArray)
                 {
-                    const uint required = RegisterPlan.RewindBefore | RegisterPlan.RestoreOnFault;
+                    const uint required = LowPlan.RewindBefore | LowPlan.RestoreOnFault;
                     if ((action & required) != required) throw new Exception("Allocation lost its planned cleanup");
                     allocated = true;
                 }
-                if (words[row] != IntegerGraph.Return) continue;
-                if ((action & RegisterPlan.RestoreOnReturn) == 0)
+                if (words[row] != ResidentOps.Return) continue;
+                if ((action & LowPlan.RestoreOnReturn) == 0)
                     throw new Exception("Return lost its planned cleanup");
                 returned = true;
             }
@@ -1246,7 +1259,7 @@ internal static class ResidentWasmChecks
             if (status[0] != RegisterPlan.InvalidOperation || lowered[^1] != 0)
                 throw new Exception("Unlowerable IR must not reach publication");
         }
-        foreach (uint unsupported in new[] { IntegerGraph.Throw, IntegerGraph.DeferredNumeric, uint.MaxValue, 0u })
+        foreach (uint unsupported in new[] { ResidentOps.Throw, ResidentOps.DeferredNumeric, uint.MaxValue, 0u })
             Check(EntryImages.Build(42, false), _ => 0, (graph, row) => graph[row + IntegerGraph.Kind] = unsupported);
         int Find(uint[] graph, uint kind)
         {
@@ -1256,24 +1269,24 @@ internal static class ResidentWasmChecks
             return -1;
         }
         byte[] overflow = EntryImages.Build(0, false, maxStack: 2, instructions: [0x17, 0x17, 0xd8, 0x2a]);
-        Check(overflow, graph => Find(graph, IntegerGraph.MultiplyOvf),
+        Check(overflow, graph => Find(graph, ResidentOps.MultiplyOvf),
             (graph, row) => graph[row + IntegerGraph.Right] = uint.MaxValue);
         byte[] conversion = EntryImages.Build(0, false, maxStack: 1, instructions: [0x17, 0xb7, 0x2a]);
-        Check(conversion, graph => Find(graph, IntegerGraph.ConvertOvf),
+        Check(conversion, graph => Find(graph, ResidentOps.ConvertOvf),
             (graph, row) => graph[row + IntegerGraph.Storage] = uint.MaxValue);
-        Check(conversion, graph => Find(graph, IntegerGraph.ConvertOvf),
+        Check(conversion, graph => Find(graph, ResidentOps.ConvertOvf),
             (graph, row) => graph[row + IntegerGraph.Left] = uint.MaxValue);
         byte[] division = EntryImages.Build(0, false, maxStack: 2, instructions: [0x17, 0x17, 0x5b, 0x2a]);
-        Check(division, graph => Find(graph, IntegerGraph.Divide),
+        Check(division, graph => Find(graph, ResidentOps.Divide),
             (graph, row) => graph[row + IntegerGraph.Left] = 0);
-        Check(division, graph => Find(graph, IntegerGraph.Divide),
+        Check(division, graph => Find(graph, ResidentOps.Divide),
             (graph, row) => graph[row + IntegerGraph.Right] = uint.MaxValue);
-        Check(Entry(ExceptionPrograms.SimpleFinallyOnLeave), graph => Find(graph, IntegerGraph.EndFinally),
+        Check(Entry(ExceptionPrograms.SimpleFinallyOnLeave), graph => Find(graph, ResidentOps.EndFinally),
             (graph, row) => graph[row + IntegerGraph.First] = 0);
         var nested = Entry(ExceptionPrograms.NestedFinallyOnLeave);
-        Check(nested, graph => Find(graph, IntegerGraph.EndFinally),
+        Check(nested, graph => Find(graph, ResidentOps.EndFinally),
             (graph, row) => graph[row + IntegerGraph.FinallyResumeSelector] = 2);
-        Check(nested, graph => Find(graph, IntegerGraph.Leave),
+        Check(nested, graph => Find(graph, ResidentOps.Leave),
             (graph, row) => graph[row + IntegerGraph.InnerFinallyTarget] = uint.MaxValue);
     }
 

@@ -1,5 +1,5 @@
 using System.Runtime.CompilerServices;
-using static Il2Native.Compiler.Resident.IntegerGraph;
+using static Il2Native.Compiler.Resident.ResidentOps;
 
 namespace Il2Native.Compiler.Resident;
 
@@ -17,10 +17,10 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
     public void Apply(T index, scoped Span<T> state)
     {
         var w = new WasmWriter<T, TOps>(op, state[0]);
-        T zero = C(0), one = C(1), kind = Field(RegisterPlan.Kind);
-        T left = Field(RegisterPlan.Left), right = Field(RegisterPlan.Right);
-        T literal = Field(RegisterPlan.Immediate), storage = Field(RegisterPlan.StorageMode);
-        T result = Field(RegisterPlan.Result);
+        T zero = C(0), one = C(1), kind = Field(LowPlan.Kind);
+        T left = Field(LowPlan.Left), right = Field(LowPlan.Right);
+        T literal = Field(LowPlan.Immediate), storage = Field(LowPlan.StorageMode);
+        T result = Field(LowPlan.Result);
         T call = Eq(kind, Call), ret = Eq(kind, Return);
         T load = op.Or(Eq(kind, LoadArgument), Eq(kind, LoadLocal));
         T store = op.Or(Eq(kind, StoreArgument), Eq(kind, StoreLocal));
@@ -33,9 +33,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T arithmetic = Range(kind, Add, 6), unary = Range(kind, Negate, 2);
         T checkedConversion = CheckedConversion(op, kind);
         T shift = Range(kind, ShiftLeft, 3), convert = op.Or(Eq(kind, ConvertInteger), checkedConversion);
-        T flags = op.IfEqual(checkedConversion, one, Field(RegisterPlan.ConversionFlags), zero);
+        T flags = op.IfEqual(checkedConversion, one, Field(LowPlan.ConversionFlags), zero);
         T checkedBinary = op.Or(CheckedSum(op, kind), CheckedProduct(op, kind));
-        T input = op.IfEqual(op.Or(checkedConversion, checkedBinary), one, zero, Field(RegisterPlan.Input));
+        T input = op.IfEqual(op.Or(checkedConversion, checkedBinary), one, zero, Field(LowPlan.Input));
         T floatInput = IsFloatStack(op, input);
         T floatMath = op.And(IsFloatStack(op, result), FloatArithmeticOp(op, kind));
         T singleMath = op.And(floatMath, Eq(result, SingleStack));
@@ -52,11 +52,11 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T checkedProduct = CheckedProduct(op, kind);
         T faultableBinary = op.Or(division, op.Or(checkedSum, checkedProduct));
         T integerFault = op.Or(faultableBinary, checkedConversion);
-        T coercions = op.IfEqual(checkedBinary, one, Field(RegisterPlan.OverflowCoercions), zero);
-        T predicate = op.IfEqual(checkedBinary, one, Field(RegisterPlan.OverflowPredicate), zero);
-        T checkedNarrow = Eq(op.And(coercions, C(ArithmeticChecks.Narrow)), ArithmeticChecks.Narrow);
-        T widenLeft = Eq(op.And(coercions, C(ArithmeticChecks.WidenLeft)), ArithmeticChecks.WidenLeft);
-        T widenRight = Eq(op.And(coercions, C(ArithmeticChecks.WidenRight)), ArithmeticChecks.WidenRight);
+        T coercions = op.IfEqual(checkedBinary, one, Field(LowPlan.OverflowCoercions), zero);
+        T predicate = op.IfEqual(checkedBinary, one, Field(LowPlan.OverflowPredicate), zero);
+        T checkedNarrow = Eq(op.And(coercions, C(LowNumeric.Narrow)), LowNumeric.Narrow);
+        T widenLeft = Eq(op.And(coercions, C(LowNumeric.WidenLeft)), LowNumeric.WidenLeft);
+        T widenRight = Eq(op.And(coercions, C(LowNumeric.WidenRight)), LowNumeric.WidenRight);
         T binary = op.Or(op.Or(branch, comparison), op.Or(arithmetic, op.Or(shift, faultableBinary)));
         T nothing = Eq(storage, LowStorage.NoValue);
         T hasLeft = op.Or(binary, op.Or(op.Or(cond, unary), op.Or(store, op.Or(op.Or(convert, floatConversion), Eq(kind, Dup)))));
@@ -64,7 +64,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
 
         w.Index(one, 0x20, ip); w.Pc(one, pc); w.B(0x46);
         w.B(0x04); w.B(0x40);
-        T first = Field(RegisterPlan.First);
+        T first = Field(LowPlan.First);
         w.Pc(Eq(ret, 0), first);
         w.Index(Eq(ret, 0), 0x21, ip);
         T resumeLocal = op.Add(ip, one), markLocal = op.Add(resumeLocal, resumes);
@@ -72,7 +72,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T routed = op.And(hasResume, Eq(Eq(literal, 0), 0));
         T saveResume = op.And(routed, Eq(kind, Leave));
         T useResume = op.And(routed, Eq(kind, EndFinally));
-        T nextInner = Field(RegisterPlan.High);
+        T nextInner = Field(LowPlan.High);
         T saveInner = op.And(Eq(resumes, 2), op.And(Eq(kind, Leave), Eq(Eq(nextInner, 0), 0)));
         w.Pc(saveResume, op.Subtract(literal, one));
         w.Index(saveResume, 0x21, resumeLocal);
@@ -83,12 +83,12 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
 
         T array = Range(kind, NewArray, 4);
         T action = op.IfEqual(op.And(managed, op.Or(op.Or(call, array), op.Or(ret, integerFault))),
-            one, Field(RegisterPlan.RegionActions), zero);
-        T release = Eq(op.And(action, C(RegisterPlan.RestoreOnFault)), RegisterPlan.RestoreOnFault);
+            one, Field(LowPlan.RegionActions), zero);
+        T release = Eq(op.And(action, C(LowPlan.RestoreOnFault)), LowPlan.RestoreOnFault);
         state[0] = w.Position;
         op.Fold(division, state, new BinaryGuards(this, left, right, release, markLocal));
         w.Position = state[0];
-        T add = Range(predicate, ArithmeticChecks.SignedAdd, 2);
+        T add = Range(predicate, LowNumeric.SignedAdd, 2);
         T sumOpcode = op.IfEqual(add, one, C(0x7c), C(0x7d));
         state[0] = w.Position;
         op.Fold(checkedSum, state, new OverflowGuards(this, predicate, checkedNarrow, left, right,
@@ -96,16 +96,16 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         op.Fold(checkedProduct, state, new OverflowGuards(this, predicate, checkedNarrow, left, right,
             widenLeft, widenRight, release, markLocal, true));
         w.Position = state[0];
-        T checkedFloat = Eq(op.And(flags, C(ArithmeticChecks.Floating)), ArithmeticChecks.Floating);
-        T unsignedTarget = Eq(op.And(flags, C(ArithmeticChecks.UnsignedResult)), ArithmeticChecks.UnsignedResult);
-        T extendInput = Eq(op.And(flags, C(ArithmeticChecks.ZeroExtend32)), ArithmeticChecks.ZeroExtend32);
+        T checkedFloat = Eq(op.And(flags, C(LowNumeric.Floating)), LowNumeric.Floating);
+        T unsignedTarget = Eq(op.And(flags, C(LowNumeric.UnsignedResult)), LowNumeric.UnsignedResult);
+        T extendInput = Eq(op.And(flags, C(LowNumeric.ZeroExtend32)), LowNumeric.ZeroExtend32);
         state[0] = w.Position;
         op.Fold(checkedConversion, state, new ConversionGuards(this, flags, checkedFloat, extendInput, left, release, markLocal));
         w.Position = state[0];
 
         w.Optional(Eq(kind, Null), 0x42, 0);
         T small = Eq(kind, Constant);
-        T hi = op.IfEqual(small, one, op.Subtract(zero, op.ShiftRight(literal, 31)), Field(RegisterPlan.High));
+        T hi = op.IfEqual(small, one, op.Subtract(zero, op.ShiftRight(literal, 31)), Field(LowPlan.High));
         T r4 = Eq(kind, ConstantR4);
         w.Integer(op.Or(op.Or(small, Eq(kind, Constant64)), Eq(kind, ConstantR8)), literal, hi);
         w.Integer(r4, literal, zero);
@@ -152,22 +152,22 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.When(Eq(kind, IfTrue), 0x45);
         T conditional = op.Or(branch, cond);
         w.When(conditional, 0x04); w.When(conditional, 0x40);
-        w.Pc(conditional, Field(RegisterPlan.Second));
+        w.Pc(conditional, Field(LowPlan.Second));
         w.Index(conditional, 0x21, ip);
         w.When(conditional, 0x0b);
 
         state[0] = w.Position;
         op.Fold(op.IfEqual(table, one, literal, zero), state, new Case(op, src, row, ip, left));
-        op.Fold(op.IfEqual(call, one, Field(RegisterPlan.Arity), zero), state, new Argument(op, left));
+        op.Fold(op.IfEqual(call, one, Field(LowPlan.Arity), zero), state, new Argument(op, left));
         w.Position = state[0];
         // Reclaim at the next operation that can observe storage pressure.
         // Scalar arrays have no finalizers. Calls need the high-water mark;
         // allocations may also reuse a gap below a surviving alias.
         T allocate = Eq(kind, NewArray);
         T boundary = op.Or(call, allocate);
-        T place = op.And(boundary, Eq(op.And(action, C(RegisterPlan.RewindBefore)), RegisterPlan.RewindBefore));
+        T place = op.And(boundary, Eq(op.And(action, C(LowPlan.RewindBefore)), LowPlan.RewindBefore));
         Restore(ref w, place, markLocal);
-        T roots = op.IfEqual(place, one, Field(RegisterPlan.High), zero);
+        T roots = op.IfEqual(place, one, Field(LowPlan.High), zero);
         T search = op.And(allocate, op.IfEqual(roots, zero, zero, one));
         w.Optional(search, 0x03, 0x40);
         Protection<T> pending = default;
@@ -195,7 +195,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Optional(array, 0x24, WasmArrays.Method);
         w.Pc(array, pc);
         w.Optional(array, 0x24, WasmArrays.Offset);
-        Restore(ref w, op.And(check, Eq(op.And(action, C(RegisterPlan.RestoreOnFault)), RegisterPlan.RestoreOnFault)), markLocal);
+        Restore(ref w, op.And(check, Eq(op.And(action, C(LowPlan.RestoreOnFault)), LowPlan.RestoreOnFault)), markLocal);
         w.Optional(check, 0x42, 0, 0x0f, 0x0b);
 
         // The low IR selects how to normalize storage; only the WASM
@@ -214,14 +214,14 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T floatSlot = op.IfEqual(floatArgument, one, literal, left);
         EmitFloatStore(ref w, op.Or(floatStore, floatArgument), singleStorage, floatSlot);
         w.Index(store, 0x21, literal);
-        w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(RegisterPlan.Destination));
+        w.Index(op.IfEqual(result, zero, zero, one), 0x21, Field(LowPlan.Destination));
         T empty = op.And(ret, nothing);
         w.When(empty, 0x42); w.When(empty, 0);
-        Restore(ref w, Eq(op.And(action, C(RegisterPlan.RestoreOnReturn)), RegisterPlan.RestoreOnReturn), markLocal);
+        Restore(ref w, Eq(op.And(action, C(LowPlan.RestoreOnReturn)), LowPlan.RestoreOnReturn), markLocal);
         // A returned owner outlives this invocation. Publish its extent
         // above the restored mark for callers with conservative frames.
         // A null or an alias below the mark needs no cursor adjustment.
-        T carry = Eq(op.And(action, C(RegisterPlan.CarryReturn)), RegisterPlan.CarryReturn);
+        T carry = Eq(op.And(action, C(LowPlan.CarryReturn)), LowPlan.CarryReturn);
         var returned = new Protect(op, zero, zero, op.Add(helpers, one), markLocal);
         returned.Emit(ref w, left, carry);
         w.When(ret, 0x0f);
@@ -362,7 +362,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
     private T EmitBinaryGuards(T cursor, T left, T right, T release, T mark)
     {
         var w = new WasmWriter<T, TOps>(op, cursor);
-        T kinds = Field(RegisterPlan.FaultKinds);
+        T kinds = Field(LowPlan.FaultKinds);
         T fault = op.And(kinds, C(3));
         T enabled = Eq(Eq(fault, 0), 0);
         w.Index(enabled, 0x20, right);
@@ -372,10 +372,10 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         fault = op.ShiftRight(kinds, 2);
         enabled = Eq(Eq(fault, 0), 0);
         w.Index(enabled, 0x20, left);
-        w.Integer(enabled, Field(RegisterPlan.PairLeftLow), Field(RegisterPlan.PairLeftHigh));
+        w.Integer(enabled, Field(LowPlan.PairLeftLow), Field(LowPlan.PairLeftHigh));
         w.When(enabled, 0x51);
         w.Index(enabled, 0x20, right);
-        T rhs = Field(RegisterPlan.PairRight);
+        T rhs = Field(LowPlan.PairRight);
         // A target peephole for the common -1 constant, not a trap rule.
         T shortConst = Eq(rhs, uint.MaxValue);
         w.Optional(op.And(enabled, shortConst), 0x42, 0x7f);
@@ -385,7 +385,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         return w.Position;
     }
 
-    private T TransportFault(T fault) => op.IfEqual(fault, C(ArithmeticChecks.DivideByZero),
+    private T TransportFault(T fault) => op.IfEqual(fault, C(LowNumeric.DivideByZero),
         C(WasmArrays.DivideByZero), C(WasmArrays.Overflow));
 
     private void LoadInteger(ref WasmWriter<T, TOps> w, T enabled, T slot, T widen)
@@ -416,9 +416,9 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
     private void EmitSumGuard(ref WasmWriter<T, TOps> w, T predicate,
         T narrow, T left, T right, T widenLeft, T widenRight, T release, T mark)
     {
-        T enabled = C(1), add = Range(predicate, ArithmeticChecks.SignedAdd, 2);
+        T enabled = C(1), add = Range(predicate, LowNumeric.SignedAdd, 2);
         T opcode = op.IfEqual(add, enabled, C(0x7c), C(0x7d));
-        T unsigned = op.Or(Eq(predicate, ArithmeticChecks.UnsignedAdd), Eq(predicate, ArithmeticChecks.UnsignedSubtract));
+        T unsigned = op.Or(Eq(predicate, LowNumeric.UnsignedAdd), Eq(predicate, LowNumeric.UnsignedSubtract));
         T signed = op.And(enabled, Eq(unsigned, 0));
         T unsignedAdd = op.And(unsigned, add), unsignedSub = op.And(unsigned, Eq(add, 0));
         T computed = op.Or(signed, unsignedAdd);
@@ -448,7 +448,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         T left, T right, T widenLeft, T widenRight, T release, T mark)
     {
         T one = C(1), enabled = one, narrowProduct = narrow;
-        T signed = Eq(predicate, ArithmeticChecks.SignedMultiply);
+        T signed = Eq(predicate, LowNumeric.SignedMultiply);
 
         // A zero multiplicand cannot overflow. For nonzero a, the wrapped
         // product divided by a must equal b if and only if it did not wrap.
@@ -459,7 +459,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Index(signed, 0x20, left);
         w.Optional(signed, 0x42, 0x7f, 0x51);
         w.Index(signed, 0x20, right);
-        w.Integer(signed, Field(RegisterPlan.OverflowMinLow), Field(RegisterPlan.OverflowMinHigh));
+        w.Integer(signed, Field(LowPlan.OverflowMinLow), Field(LowPlan.OverflowMinHigh));
         w.Optional(signed, 0x51, 0x71);
         FaultIf(ref w, signed, WasmArrays.Overflow, release, mark);
 
@@ -468,7 +468,7 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         w.Byte(op.IfEqual(narrow, one, C(0x6c), C(0x7e)), enabled);
         LoadInteger(ref w, enabled, left, widenLeft); w.When(narrowProduct, 0xa7);
         T division = op.IfEqual(narrow, one, C(0x6d), C(0x7f));
-        w.Byte(op.Add(division, Eq(predicate, ArithmeticChecks.UnsignedMultiply)), enabled);
+        w.Byte(op.Add(division, Eq(predicate, LowNumeric.UnsignedMultiply)), enabled);
         LoadInteger(ref w, enabled, right, widenRight); w.When(narrowProduct, 0xa7);
         w.Byte(op.IfEqual(narrow, one, C(0x47), C(0x52)), enabled);
         FaultIf(ref w, enabled, WasmArrays.Overflow, release, mark);
@@ -486,10 +486,10 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
     {
         var w = new WasmWriter<T, TOps>(op, cursor);
         T integer = Eq(floating, 0), one = C(1);
-        T signedLower = Eq(op.And(flags, C(ArithmeticChecks.SignedLower)), ArithmeticChecks.SignedLower);
-        T unsignedUpper = Eq(op.And(flags, C(ArithmeticChecks.UnsignedUpper)), ArithmeticChecks.UnsignedUpper);
-        T lo = Field(RegisterPlan.RangeMinLow), hi = Field(RegisterPlan.RangeMinHigh);
-        T limitLo = Field(RegisterPlan.RangeLimitLow), limitHi = Field(RegisterPlan.RangeLimitHigh);
+        T signedLower = Eq(op.And(flags, C(LowNumeric.SignedLower)), LowNumeric.SignedLower);
+        T unsignedUpper = Eq(op.And(flags, C(LowNumeric.UnsignedUpper)), LowNumeric.UnsignedUpper);
+        T lo = Field(LowPlan.RangeMinLow), hi = Field(LowPlan.RangeMinHigh);
+        T limitLo = Field(LowPlan.RangeLimitLow), limitHi = Field(LowPlan.RangeLimitHigh);
 
         w.Index(signedLower, 0x20, input);
         w.Integer(signedLower, lo, hi);
@@ -557,8 +557,8 @@ internal readonly struct WasmInstruction<T, TOps>(TOps op, TOps src, T row, T ip
         public void Apply(T i, scoped Span<T> state)
         {
             T one = op.Literal(1);
-            T item = op.Add(row, op.Multiply(op.Add(i, one), op.Literal(RegisterPlan.Stride)));
-            T edge = src.Load(op.Add(item, op.Literal(RegisterPlan.Immediate)));
+            T item = op.Add(row, op.Multiply(op.Add(i, one), op.Literal(LowPlan.Stride)));
+            T edge = src.Load(op.Add(item, op.Literal(LowPlan.Immediate)));
             var w = new WasmWriter<T, TOps>(op, state[0]);
             w.Index(one, 0x20, selector); w.B(0xa7); w.Pc(one, i); w.B(0x46);
             w.B(0x04); w.B(0x40);

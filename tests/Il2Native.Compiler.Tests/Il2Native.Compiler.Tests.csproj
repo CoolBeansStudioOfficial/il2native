@@ -11,4 +11,11 @@
     <ProjectReference Include="Input/Input.csproj" />
     <ProjectReference Include="../../src/Il2Native/Compiler/Il2Native.Compiler.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Il2Native/Compiler.Backend/Il2Native.Compiler.Wasm.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="ResidentBoundaryProof" />
+  </ItemGroup>
+  <Target Name="CopyResidentBoundaryProof" AfterTargets="CopyFilesToOutputDirectory">
+    <Copy SourceFiles="@(ResidentBoundaryProof)" DestinationFolder="$(OutDir)architecture" />
+  </Target>
 </Project>

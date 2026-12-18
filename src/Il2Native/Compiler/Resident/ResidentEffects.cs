@@ -61,11 +61,11 @@ internal static class ResidentEffects
             T row = plan.Multiply(plan.Add(start, pc), plan.Literal(IntegerGraph.Stride));
             T live = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.In)));
             T kind = plan.IfEqual(live, zero, zero, graph.Load(row));
-            T direct = plan.IfLess(plan.Subtract(kind, plan.Literal(IntegerGraph.NewArray)), plan.Literal(4),
+            T direct = plan.IfLess(plan.Subtract(kind, plan.Literal(ResidentOps.NewArray)), plan.Literal(4),
                 plan.Literal(EffectMayThrow), zero);
             T result = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.ResultType)));
             direct = plan.Or(direct, plan.Multiply(IntegerGraph.FaultableInteger(plan, kind, result), plan.Literal(EffectMayThrow)));
-            T calls = plan.IfEqual(kind, plan.Literal(IntegerGraph.Call), plan.Literal(EffectHasCall), zero);
+            T calls = plan.IfEqual(kind, plan.Literal(ResidentOps.Call), plan.Literal(EffectHasCall), zero);
             T arity = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.Arity)));
             T protectedSite = plan.And(arity, plan.Literal(IntegerGraph.ProtectedCall));
             T guarded = plan.IfEqual(calls, zero, zero,
@@ -118,7 +118,7 @@ internal static class ResidentEffects
             T row = plan.Multiply(plan.Add(start, pc), plan.Literal(IntegerGraph.Stride));
             T live = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.In)));
             T kind = graph.Load(row);
-            T call = plan.IfEqual(kind, plan.Literal(IntegerGraph.Call), plan.IfEqual(live, zero, zero, one), zero);
+            T call = plan.IfEqual(kind, plan.Literal(ResidentOps.Call), plan.IfEqual(live, zero, zero, one), zero);
             if (protectedOnly)
             {
                 T flags = graph.Load(plan.Add(row, plan.Literal(IntegerGraph.Arity)));

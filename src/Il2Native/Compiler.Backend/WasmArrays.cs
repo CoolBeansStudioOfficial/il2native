@@ -9,7 +9,7 @@ internal static class WasmArrays
     internal const uint Helpers = 4;
     internal const byte Overflow = 1, Exhausted = 2, Null = 3, Bounds = 4, DivideByZero = 5;
 
-    internal static bool Fits(WasmTarget target)
+    internal static bool Fits(WasmLayout target)
     {
         if (target.StackBase < 4 || target.StackBytes < 4 || (target.StackBase & 3) != 0) return false;
         ulong limit = (ulong)target.StackBase + (uint)target.StackBytes;
@@ -24,7 +24,7 @@ internal static class WasmArrays
         w.Optional(enabled, 0x60, 3, 0x7e, 0x7e, 0x7e, 0); // write
     }
 
-    internal static void Globals<T, TOps>(ref WasmWriter<T, TOps> w, T enabled, TOps op, WasmTarget target)
+    internal static void Globals<T, TOps>(ref WasmWriter<T, TOps> w, T enabled, TOps op, WasmLayout target)
         where TOps : IQueueWords<T>
     {
         // Four mutable globals. The first is the region cursor, the others
@@ -42,12 +42,12 @@ internal static class WasmArrays
         w.Optional(enabled, "\u000bfaultOffset\u0003\u0003"u8);
     }
 
-    internal readonly struct Bodies<T, TOps>(TOps op, WasmTarget target) : IRowStep<T>
+    internal readonly struct Bodies<T, TOps>(TOps op, WasmLayout target) : IRowStep<T>
         where TOps : IQueueWords<T>
     {
         private void Address(ref WasmWriter<T, TOps> w)
         {
-            if (target.Width == AddressWidth.Bits32) w.B(0xa7);
+            if (!target.Wide) w.B(0xa7);
         }
 
         private static void FailIf(ref WasmWriter<T, TOps> w, byte fault, bool returnsValue = true)
@@ -63,7 +63,7 @@ internal static class WasmArrays
             T mark = w.Begin();
             w.Bytes(1, 2, 0x7e); // length parameter, base and cursor locals
             w.Bytes(0x20, 0);
-            if (target.Width == AddressWidth.Bits32) w.Bytes(0x42, 0, 0x53);
+            if (!target.Wide) w.Bytes(0x42, 0, 0x53);
             else
             {
                 // .NET checks the native length before using a 32-bit array

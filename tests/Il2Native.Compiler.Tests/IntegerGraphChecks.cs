@@ -1,3 +1,4 @@
+using static Il2Native.Compiler.Resident.ResidentOps;
 using System.Reflection;
 using System.Runtime.Loader;
 using Il2Native.Compiler.Resident;

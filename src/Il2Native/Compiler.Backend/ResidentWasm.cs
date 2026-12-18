@@ -1,5 +1,5 @@
 using System.Runtime.CompilerServices;
-using static Il2Native.Compiler.Resident.RegisterPlan;
+using static Il2Native.Compiler.Resident.LowPlan;
 
 namespace Il2Native.Compiler.Resident;
 
@@ -15,7 +15,7 @@ internal static class ResidentWasm
     internal struct Cursor<T> { private T first; }
 
     internal static void Define<T, TOps>(TOps dst, TOps src, ExportDirectory<T, TOps> roots, int planWidth, ReadOnlySpan<T> lowered,
-        WasmTarget target, Span<T> publication) where TOps : IQueueWords<T>
+        WasmLayout target, Span<T> publication) where TOps : IQueueWords<T>
     {
         T C(uint n) => dst.Literal(n);
         T zero = C(0), one = C(1), end = C((uint)(planWidth - 1));
@@ -43,7 +43,7 @@ internal static class ResidentWasm
         w.B(0x60); w.B(0); w.B(0);
         WasmArrays.Types(ref w, managed);
         cursor[0] = w.Position;
-        dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, managed, ExportSection.Types, target.Width == AddressWidth.Bits64));
+        dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, managed, ExportSection.Types, target.Wide));
         w.Position = cursor[0];
         w.End(types);
 
@@ -52,7 +52,7 @@ internal static class ResidentWasm
         w.B(1);
         foreach (byte b in "\u0003env\u0006memory"u8) w.B(b);
         w.B(2);
-        w.B((target.Width == AddressWidth.Bits64 ? 4u : 0u) | (target.MaximumPages.HasValue ? 1u : 0u));
+        w.B((target.Wide ? 4u : 0u) | (target.MaximumPages.HasValue ? 1u : 0u));
         WriteLimit(ref w, target.InitialPages);
         if (target.MaximumPages is long max) WriteLimit(ref w, max);
         w.End(imports);
@@ -83,7 +83,7 @@ internal static class ResidentWasm
         T code = w.Begin();
         w.U(total);
         cursor[0] = w.Position;
-        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, helpers, managed, Section.Body, target.Width == AddressWidth.Bits64, faults));
+        dst.Fold(count, cursor, new Function<T, TOps>(dst, src, end, helpers, managed, Section.Body, target.Wide, faults));
         w.Position = cursor[0];
         // main wraps the first directory method. No static initialization
         // effects are admitted yet, so start has no work.
@@ -95,21 +95,21 @@ internal static class ResidentWasm
         w.Bytes(2, 0, 0x0b);
         cursor[0] = w.Position;
         dst.Fold(managed, cursor, new WasmArrays.Bodies<T, TOps>(dst, target));
-        dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, faults, ExportSection.Bodies, target.Width == AddressWidth.Bits64));
+        dst.Fold(named, cursor, new WasmExports<T, TOps>(dst, roots, first, faults, ExportSection.Bodies, target.Wide));
         w.Position = cursor[0];
         w.End(code);
 
         w.B(0);
         T version = w.Begin();
         foreach (byte b in "\u0009il2native"u8) w.B(b);
-        w.B(1); w.B(1); w.B((uint)target.Width);
+        w.B(1); w.B(1); w.B(target.AddressBits);
         // The resident array backend emits scalar fills, and protected
         // normal exits use ordinary branches, not WASM exception opcodes.
-        uint used = target.Width == AddressWidth.Bits64 ? Memory64 : 0;
+        uint used = target.Wide ? Memory64 : 0;
         uint required = used;
-        if (target.Memory64 == FeaturePolicy.Required) required |= Memory64;
-        if (target.BulkMemory == FeaturePolicy.Required) required |= BulkMemory;
-        if (target.Exceptions == FeaturePolicy.Required) required |= ExceptionHandling;
+        if (target.RequireMemory64) required |= Memory64;
+        if (target.RequireBulkMemory) required |= BulkMemory;
+        if (target.RequireExceptions) required |= ExceptionHandling;
         w.B(required);
         w.B(used);
         w.End(version);

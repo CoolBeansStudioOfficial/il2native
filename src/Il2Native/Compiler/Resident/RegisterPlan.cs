@@ -1,3 +1,4 @@
+using static Il2Native.Compiler.Resident.LowPlan;
 using System.Runtime.CompilerServices;
 
 namespace Il2Native.Compiler.Resident;
@@ -7,23 +8,7 @@ namespace Il2Native.Compiler.Resident;
 // without copies. Calls receive a contiguous range and a frozen method index.
 internal static class RegisterPlan
 {
-    internal const int Kind = 0, Immediate = 1, High = 2, StorageMode = 3, Left = 4, Right = 5,
-        Destination = 6, First = 7, Second = 8, Result = 9, Input = 10, Arity = 11, Stride = 12;
-    // Integral binary-division rows have no immediate, storage or call arity.
-    internal const int FaultKinds = Arity, PairLeftLow = Immediate, PairLeftHigh = High, PairRight = StorageMode;
-    // A checked conversion has one operand, no immediate and no call arity.
-    internal const int RangeMinLow = Immediate, RangeMinHigh = High, RangeLimitLow = Right, RangeLimitHigh = Arity;
-    internal const int ConversionFlags = Input;
-    internal const int OverflowPredicate = Arity, OverflowCoercions = Input,
-        OverflowMinLow = Immediate, OverflowMinHigh = High;
-    // Calls, array operations and returns have no second successor.
-    // Scratch caller roots become verified actions after callee modes are known.
-    internal const int RegionActions = Second;
-    internal const uint RewindBefore = 1, RestoreOnFault = 2, RestoreOnReturn = 4, CarryReturn = 8;
-    internal const int Method = 5; // first instruction, span, parameters, total registers, frame owner
     internal const uint InvalidOperation = 23;
-    internal const uint HasArrays = 1, HasFaults = 2;
-    internal const uint OwnershipMask = 3, FinallyResume = 4, InnerFinallyResume = 8;
     internal static int Width(int capacity) => checked(capacity * (Stride + Method) + 1);
 
     [InlineArray(5)]
@@ -70,8 +55,8 @@ internal static class RegisterPlan
         {
             T zero = C(0), one = C(1), row = op.Multiply(op.Add(start, pc), C(Stride));
             T kind = op.Load(row);
-            T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
-            T boundary = op.Or(call, op.IfEqual(kind, C(IntegerGraph.NewArray), one, zero));
+            T call = op.IfEqual(kind, C(ResidentOps.Call), one, zero);
+            T boundary = op.Or(call, op.IfEqual(kind, C(ResidentOps.NewArray), one, zero));
             T rewind = op.IfEqual(mode, one, boundary, zero);
             // Call ordinals were checked while building the plan. Do not
             // interpret an unrelated immediate as a method reference.
@@ -82,10 +67,10 @@ internal static class RegisterPlan
             T action = op.Add(row, C(RegionActions)), mask = op.Add(row, C(High));
             T retained = op.IfEqual(transfer, one, op.Load(action), op.Load(mask));
             op.Store(mask, op.IfEqual(rewind, one, retained, zero), boundary);
-            T array = op.IfLess(op.Subtract(kind, C(IntegerGraph.NewArray)), C(4), one, zero);
+            T array = op.IfLess(op.Subtract(kind, C(ResidentOps.NewArray)), C(4), one, zero);
             T result = op.Load(op.Add(row, C(Result)));
             T faultable = op.Or(op.Or(call, array), IntegerGraph.FaultableInteger(op, kind, result));
-            T ret = op.IfEqual(kind, C(IntegerGraph.Return), one, zero);
+            T ret = op.IfEqual(kind, C(ResidentOps.Return), one, zero);
             T owns = op.IfEqual(mode, zero, zero, one);
             T fault = op.IfEqual(op.And(owns, faultable), one, C(RestoreOnFault), zero);
             T exit = op.IfEqual(op.And(owns, ret), one, C(RestoreOnReturn), zero);
@@ -142,18 +127,18 @@ internal static class RegisterPlan
             T literal = Field(row, IntegerGraph.Literal);
             T resumeSlot = Field(row, IntegerGraph.FinallyResumeSelector);
             T resumeFlag = op.IfEqual(resumeSlot, zero, C(FinallyResume), C(InnerFinallyResume));
-            T resume = op.IfEqual(kind, C(IntegerGraph.EndFinally),
+            T resume = op.IfEqual(kind, C(ResidentOps.EndFinally),
                 op.IfEqual(literal, zero, zero, resumeFlag), zero);
-            T call = op.IfEqual(kind, C(IntegerGraph.Call), one, zero);
+            T call = op.IfEqual(kind, C(ResidentOps.Call), one, zero);
             state[3] = op.Or(state[3], resume);
             T id = op.Subtract(Field(row, IntegerGraph.High), one);
-            T end = op.IfEqual(kind, C(IntegerGraph.EndFinally), one, zero);
-            T leave = op.IfEqual(kind, C(IntegerGraph.Leave), one, zero);
+            T end = op.IfEqual(kind, C(ResidentOps.EndFinally), one, zero);
+            T leave = op.IfEqual(kind, C(ResidentOps.Leave), one, zero);
             T result = Field(row, IntegerGraph.ResultType);
             T integerFault = IntegerGraph.FaultableInteger(op, kind, result);
             state[4] = op.Or(state[4], op.Multiply(integerFault, C(HasFaults)));
-            T supportedExtra = op.Or(IntegerGraph.FloatOps(op, kind), IntegerGraph.FloatDivision(op, kind, result));
-            T known = op.IfLess(op.Subtract(kind, one), C(IntegerGraph.Leave), one,
+            T supportedExtra = op.Or(ResidentOps.FloatOps(op, kind), ResidentOps.FloatDivision(op, kind, result));
+            T known = op.IfLess(op.Subtract(kind, one), C(ResidentOps.Leave), one,
                 op.Or(op.Or(end, integerFault), supportedExtra));
             T outEmpty = op.IfEqual(Field(row, IntegerGraph.Out), one, one, zero);
             T edgePresent = op.IfEqual(Field(row, IntegerGraph.First), zero, zero, one);
@@ -168,7 +153,7 @@ internal static class RegisterPlan
                 op.IfEqual(known, one, op.Or(op.Or(badEdge, badHandlerStack), badResume), one));
             T error = op.IfEqual(invalid, one, C(InvalidOperation), zero);
             state[0] = op.IfEqual(state[0], zero, error, state[0]);
-            T local = op.IfLess(op.Subtract(kind, C(IntegerGraph.LoadLocal)), C(2), one, zero);
+            T local = op.IfLess(op.Subtract(kind, C(ResidentOps.LoadLocal)), C(2), one, zero);
             literal = op.IfEqual(local, one, op.Add(literal, args), literal);
             literal = op.IfEqual(call, one, id, literal);
             T after = Field(row, IntegerGraph.Out);
@@ -177,11 +162,11 @@ internal static class RegisterPlan
             op.Store(dst, kind, one);
             op.Store(op.Add(dst, C(Immediate)), literal, one);
             // Calls and allocations have no high immediate after resolution.
-            T boundary = op.IfEqual(kind, C(IntegerGraph.NewArray), one, call);
+            T boundary = op.IfEqual(kind, C(ResidentOps.NewArray), one, call);
             T roots = FrameOwnership.Roots(src, op.Multiply(start, C(IntegerGraph.Stride)),
                 op.IfEqual(boundary, one, op.Subtract(depth, one), zero), top, frame, live.Load(pos));
             T high = op.IfEqual(leave, one, innerTarget, Field(row, IntegerGraph.High));
-            T checkedBinary = op.Or(IntegerGraph.CheckedSum(op, kind), IntegerGraph.CheckedProduct(op, kind));
+            T checkedBinary = op.Or(ResidentOps.CheckedSum(op, kind), ResidentOps.CheckedProduct(op, kind));
             T leftNodeId = Field(node, IntegerGraph.Parent);
             T leftNode = op.Multiply(op.Add(start, op.Subtract(leftNodeId, one)), C(IntegerGraph.Stride));
 
@@ -207,7 +192,7 @@ internal static class RegisterPlan
             op.Fold(ArithmeticChecks.IsIntegralDivision(op, kind, result), state,
                 new LowerDivision<T, TOps>(op, dst, kind, result,
                     Field(row, IntegerGraph.Left), Field(row, IntegerGraph.Right), length, native64));
-            op.Fold(IntegerGraph.CheckedConversion(op, kind), state,
+            op.Fold(ResidentOps.CheckedConversion(op, kind), state,
                 new LowerConversion<T, TOps>(op, dst, kind, input, storage,
                     Field(row, IntegerGraph.Left), length, native64));
             op.Fold(checkedBinary, state,
