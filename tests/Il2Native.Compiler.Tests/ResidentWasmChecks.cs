@@ -53,6 +53,12 @@ internal static class ResidentWasmChecks
             if (module.TypeReferences.Any(h => module.GetString(module.GetTypeReference(h).Namespace)
                 .StartsWith("System.Reflection.Metadata", StringComparison.Ordinal)))
                 throw new Exception("IL metadata APIs are reserved for the front end");
+        if (metadata.TypeReferences.Any(h => metadata.GetString(metadata.GetTypeReference(h).Name) == "IQueueWords" + "`1"))
+            throw new Exception("The WASM encoder may not acquire a compiler work queue");
+        if (typeof(LowFunctions<uint, ScalarWords>).GetMethods(
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.DeclaredOnly).Any(m => m.Name is not ("Load" or "get_Capacity")))
+            throw new Exception("The WASM function source may not expose a write capability");
         // The linker must reject a detached or overlapping fragment range
         // without ever receiving the low module or the IL input.
         Span<uint> linkStatus = stackalloc uint[2];
@@ -132,6 +138,10 @@ internal static class ResidentWasmChecks
                     .SequenceEqual(["modules", "encoded"]))
                 throw new Exception("WASM encoding must receive only the verified low module");
         }
+        WasmTarget alternative = new(InitialPages: 3, MaximumPages: 5, Exceptions: FeaturePolicy.Required,
+            StackBase: 65536, StackBytes: 8192, BulkMemory: FeaturePolicy.Required);
+        ResidentPipelineChecks.VerifyBackendPolicyIsolation(program,
+            PeBatch.Pack([input], target: alternative).WebGpuProgram());
         ResidentPipelineChecks.RejectHiddenPlannerInput(program);
         ResidentPipelineChecks.VerifyAttemptIsolation();
         int output = program.Slots.Single(slot => slot.Name == "modules").Id;

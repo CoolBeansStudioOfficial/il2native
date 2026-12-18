@@ -26,8 +26,16 @@ internal static class LowPlan
 internal readonly struct LowModule<T, TOps>(TOps functions, ExportDirectory<T, TOps> exports,
     ReadOnlySpan<T> verification) where TOps : IIndexedWords<T>
 {
-    internal TOps Functions => functions;
+    internal LowFunctions<T, TOps> Functions => new(functions);
     internal ExportDirectory<T, TOps> Exports => exports;
     internal T Status { get; } = verification[0];
     internal T Flags { get; } = verification[1];
+}
+
+// The verified registers are a source, not a general lane workspace. A back
+// end can load rows but cannot write them or ask the importer to enqueue work.
+internal readonly struct LowFunctions<T, TOps>(TOps rows) where TOps : IIndexedWords<T>
+{
+    internal int Capacity => rows.Capacity;
+    internal T Load(T index) => rows.Load(index);
 }

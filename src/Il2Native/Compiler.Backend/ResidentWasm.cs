@@ -16,7 +16,7 @@ internal static class ResidentWasm
     internal struct Cursor<T> { private T first; }
 
     internal static void Encode<T, TOps>(TOps dst, LowModule<T, TOps> program,
-        WasmLayout target, Span<T> fragments) where TOps : IQueueWords<T>
+        WasmLayout target, Span<T> fragments) where TOps : IByteWords<T>
     {
         var src = program.Functions;
         var roots = program.Exports;
@@ -109,7 +109,7 @@ internal static class ResidentWasm
     // This pass sees only encoded ranges, the reserved byte storage and the
     // immutable layout. It cannot inspect or re-run low IR or codegen.
     internal static void Link<T, TOps>(TOps dst, ReadOnlySpan<T> fragments, WasmLayout target, Span<T> publication)
-        where TOps : IQueueWords<T>
+        where TOps : IByteWords<T>
     {
         T C(uint n) => dst.Literal(n);
         T zero = C(0), one = C(1), previous = C(8), valid = one;
@@ -149,7 +149,7 @@ internal static class ResidentWasm
         publication[1] = dst.IfEqual(status, zero, w.Position, zero);
     }
 
-    private static void WriteLimit<T, TOps>(ref WasmWriter<T, TOps> w, long pages) where TOps : IQueueWords<T>
+    private static void WriteLimit<T, TOps>(ref WasmWriter<T, TOps> w, long pages) where TOps : IByteWords<T>
     {
         do
         {
@@ -161,8 +161,8 @@ internal static class ResidentWasm
 
     private enum Section { Type, Index, Body }
 
-    private readonly struct Function<T, TOps>(TOps op, TOps src, T end, T helpers, T managed, Section section, bool wide = false, T faults = default!) : IRowStep<T>
-        where TOps : IQueueWords<T>
+    private readonly struct Function<T, TOps>(TOps op, LowFunctions<T, TOps> src, T end, T helpers, T managed, Section section, bool wide = false, T faults = default!) : IRowStep<T>
+        where TOps : IByteWords<T>
     {
         private T C(uint n) => op.Literal(n);
         public void Apply(T index, scoped Span<T> state)
@@ -210,7 +210,7 @@ internal static class ResidentWasm
         }
     }
 
-    private readonly struct Repeat<T, TOps>(TOps op, T value) : IRowStep<T> where TOps : IQueueWords<T>
+    private readonly struct Repeat<T, TOps>(TOps op, T value) : IRowStep<T> where TOps : IByteWords<T>
     {
         public void Apply(T index, scoped Span<T> state)
         {
@@ -219,8 +219,8 @@ internal static class ResidentWasm
         }
     }
 
-    private readonly struct Block<T, TOps>(TOps op, TOps src, T start, T ip, T method, T helpers, T managed, T faults, T resumes, bool wide) : IRowStep<T>
-        where TOps : IQueueWords<T>
+    private readonly struct Block<T, TOps>(TOps op, LowFunctions<T, TOps> src, T start, T ip, T method, T helpers, T managed, T faults, T resumes, bool wide) : IRowStep<T>
+        where TOps : IByteWords<T>
     {
         public void Apply(T pc, scoped Span<T> state)
         {

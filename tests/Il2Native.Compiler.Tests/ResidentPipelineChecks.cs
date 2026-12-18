@@ -64,6 +64,30 @@ internal static class ResidentPipelineChecks
         }
     }
 
+    internal static void VerifyBackendPolicyIsolation(RowProgram baseline, RowProgram alternative)
+    {
+        Verify(alternative);
+        var encoded = baseline.Slots.Single(slot => slot.Name == "encoded").Id;
+        int encode = Array.FindIndex(baseline.Dispatches, d => d.Buffers[^1] == encoded);
+        if (encode <= 0 || !baseline.Slots.SequenceEqual(alternative.Slots))
+            throw new Exception("The end-to-end target fixtures must share the same row layout");
+        for (int i = 0; i < encode; i++)
+        {
+            var a = baseline.Dispatches[i];
+            var b = alternative.Dispatches[i];
+            var left = baseline.Kernels[a.Kernel];
+            var right = alternative.Kernels[b.Kernel];
+            if (a.Update != b.Update || !a.Buffers.SequenceEqual(b.Buffers) ||
+                left.UsesArena != right.UsesArena || left.Parts != right.Parts || left.Team != right.Team ||
+                !left.InputWidths.SequenceEqual(right.InputWidths) || !left.OutputWidths.SequenceEqual(right.OutputWidths) ||
+                left.Code != right.Code)
+                throw new Exception($"WASM layout options reached compiler pass {i} before encoding");
+        }
+        if (baseline.Kernels[baseline.Dispatches[encode].Kernel].Code ==
+            alternative.Kernels[alternative.Dispatches[encode].Kernel].Code)
+            throw new Exception("The WASM-only options were not observed at encoding");
+    }
+
     internal static void VerifyAttemptIsolation()
     {
         byte[] input = EntryImages.Build(42, false);

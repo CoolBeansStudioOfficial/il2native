@@ -6,7 +6,7 @@ internal enum ExportSection { Types, Names, Bodies }
 // The directory prefix is optional Main followed by the named roots in attribute order.
 internal readonly struct WasmExports<T, TOps>(TOps op, ExportDirectory<T, TOps> roots, T first,
     T faults, ExportSection section, bool wide = false) : IRowStep<T>
-    where TOps : IQueueWords<T>
+    where TOps : IByteWords<T>
 {
     private T C(uint value) => op.Literal(value);
 

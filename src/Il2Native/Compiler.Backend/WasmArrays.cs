@@ -16,7 +16,7 @@ internal static class WasmArrays
         return (limit - 1) / 65536 < (ulong)target.InitialPages && limit <= long.MaxValue;
     }
 
-    internal static void Types<T, TOps>(ref WasmWriter<T, TOps> w, T enabled) where TOps : IQueueWords<T>
+    internal static void Types<T, TOps>(ref WasmWriter<T, TOps> w, T enabled) where TOps : IByteWords<T>
     {
         w.Optional(enabled, 0x60, 1, 0x7e, 1, 0x7e); // allocate
         w.Optional(enabled, 0x60, 1, 0x7e, 1, 0x7e); // length
@@ -25,7 +25,7 @@ internal static class WasmArrays
     }
 
     internal static void Globals<T, TOps>(ref WasmWriter<T, TOps> w, T enabled, TOps op, WasmLayout target)
-        where TOps : IQueueWords<T>
+        where TOps : IByteWords<T>
     {
         // Four mutable globals. The first is the region cursor, the others
         // preserve the original fault and location across propagation.
@@ -35,7 +35,7 @@ internal static class WasmArrays
         for (int i = 0; i < 3; i++) w.Optional(enabled, 0x7f, 1, 0x41, 0, 0x0b);
     }
 
-    internal static void Exports<T, TOps>(ref WasmWriter<T, TOps> w, T enabled) where TOps : IQueueWords<T>
+    internal static void Exports<T, TOps>(ref WasmWriter<T, TOps> w, T enabled) where TOps : IByteWords<T>
     {
         w.Optional(enabled, "\u0005fault\u0003\u0001"u8);
         w.Optional(enabled, "\u000bfaultMethod\u0003\u0002"u8);
@@ -43,7 +43,7 @@ internal static class WasmArrays
     }
 
     internal readonly struct Bodies<T, TOps>(TOps op, WasmLayout target) : IRowStep<T>
-        where TOps : IQueueWords<T>
+        where TOps : IByteWords<T>
     {
         private void Address(ref WasmWriter<T, TOps> w)
         {

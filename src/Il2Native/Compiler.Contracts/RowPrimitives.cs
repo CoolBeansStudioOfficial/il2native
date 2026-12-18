@@ -42,9 +42,13 @@ internal interface IWorker<T>
     void Run(T index);
 }
 
-internal interface IQueueWords<T> : IIndexedWords<T>
+internal interface IByteWords<T> : IIndexedWords<T>
 {
     void StoreByte(T offset, T value, T enabled);
+}
+
+internal interface IQueueWords<T> : IByteWords<T>
+{
     void Drain<TPlan, TWork, TJoin>(int width, scoped Span<T> state, int head, int tail,
         TPlan plan, TWork work, TJoin join)
         where TPlan : IRowStep<T>, allows ref struct

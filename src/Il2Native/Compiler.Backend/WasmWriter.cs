@@ -2,7 +2,7 @@ namespace Il2Native.Compiler.Resident;
 
 // A byte cursor in executor storage. Length fixups occupy five bytes, the
 // permitted padded u32 encoding. No host-side relocation or concatenation.
-internal struct WasmWriter<T, TOps>(TOps op, T start) where TOps : IQueueWords<T>
+internal struct WasmWriter<T, TOps>(TOps op, T start) where TOps : IByteWords<T>
 {
     internal T Position = start;
     private T C(uint value) => op.Literal(value);
