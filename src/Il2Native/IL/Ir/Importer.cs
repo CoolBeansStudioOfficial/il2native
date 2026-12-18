@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Text;
 using Internal.IL;
@@ -60,13 +61,13 @@ public sealed partial class Importer
     /// Dictionary's struct enumerator ends in `finally { enumerator.Dispose(); }` with an empty Dispose. With no region the
     /// locals written in the loop stay SSA values (the planner sees through them), and nothing runs differently: an empty
     /// finally has no effect on either pass of an exception. IL2NATIVE_NO_EMPTY_FINALLY=1: kept.</summary>
-    ILExceptionRegion[]? _regions;
-    ILExceptionRegion[] Regions() => _regions ??= FilterRegions();
-    ILExceptionRegion[] FilterRegions()
+    ImmutableArray<ILExceptionRegion>? _regions;
+    ImmutableArray<ILExceptionRegion> Regions() => _regions ??= FilterRegions();
+    ImmutableArray<ILExceptionRegion> FilterRegions()
     {
-        var all = _il.GetExceptionRegions();
-        if (s_noEmptyFinally || all.Length == 0) return all;
-        return all.Where(r => !EmptyFinally(r)).ToArray();
+        var all = _source.ExceptionRegions;
+        if (s_noEmptyFinally || all.IsEmpty) return all;
+        return [.. all.Where(r => !EmptyFinally(r))];
     }
 
     bool EmptyFinally(ILExceptionRegion r)
@@ -276,35 +277,18 @@ public sealed partial class Importer
             _slotOf[v] = _body.Vars.Count;
             _body.Vars.Add(new Var { Kind = VK.Struct, Type = VarType(v), InFrame = v >= _nArgs, ArgIndex = v < _nArgs ? v : -1 });
         }
-        var rd = new ILReader(_code);
-        while (rd.HasNext)
+        foreach (var use in _source.VariableUses)
         {
-            int at = rd.Offset;
-            var op = rd.ReadILOpcode();
-            int v = -1;
-            bool addr = false;
-            switch (op)
-            {
-                case ILOpcode.stloc_0: case ILOpcode.stloc_1: case ILOpcode.stloc_2: case ILOpcode.stloc_3: v = _nArgs + (op - ILOpcode.stloc_0); break;
-                case ILOpcode.stloc_s: v = _nArgs + rd.ReadILByte(); break;
-                case ILOpcode.stloc: v = _nArgs + rd.ReadILUInt16(); break;
-                case ILOpcode.starg_s: v = rd.ReadILByte(); break;
-                case ILOpcode.starg: v = rd.ReadILUInt16(); break;
-                case ILOpcode.ldloca_s: v = _nArgs + rd.ReadILByte(); addr = true; break;
-                case ILOpcode.ldloca: v = _nArgs + rd.ReadILUInt16(); addr = true; break;
-                case ILOpcode.ldarga_s: v = rd.ReadILByte(); addr = true; break;
-                case ILOpcode.ldarga: v = rd.ReadILUInt16(); addr = true; break;
-                default: rd.Skip(op); break;
-            }
-            if (v < 0) continue;
-            if (addr)
+            if (use.IsRead) continue;
+            int v = use.Index + (use.IsLocal ? _nArgs : 0);
+            if (use.IsAddress)
             {
                 if (!_slotOf.TryGetValue(v, out int si)) { _slotOf[v] = si = _body.Vars.Count; _body.Vars.Add(new Var { Kind = Kinds.Of(VarType(v)), Type = VarType(v) }); }
                 if (_body.Vars[si].ArgIndex < 0) _body.Vars[si].InFrame = true;
                 continue;
             }
             bool protectedWrite = false;
-            for (var r = Innermost(at); r != null; r = r.Parent)
+            for (var r = Innermost(use.Offset); r != null; r = r.Parent)
                 if (r.Kind is RegionKind.Try or RegionKind.Finally or RegionKind.Fault or RegionKind.Filter) { protectedWrite = true; break; }
             if (protectedWrite && !_slotOf.ContainsKey(v))
             {
@@ -1003,7 +987,7 @@ public sealed partial class Importer
                     bool leave = op is ILOpcode.leave or ILOpcode.leave_s;
                     if (leave) S.Clear();
                     // (a leave out of no region that is left, the regions of empty finally blocks being dropped: a branch)
-                    if (leave && I.Regions().Length != I._il.GetExceptionRegions().Length)
+                    if (leave && I.Regions().Length != I._source.ExceptionRegions.Length)
                     {
                         int to = B.Succs[0].ILStart;
                         bool exits = false;

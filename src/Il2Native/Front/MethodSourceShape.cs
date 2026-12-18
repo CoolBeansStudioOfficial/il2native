@@ -7,23 +7,37 @@ internal enum TransferKind : byte { Jump, WhenTrue, WhenFalse, Compare, Switch, 
 
 internal readonly record struct ControlTransfer(TransferKind Kind, int End, int Previous, int TargetStart, int TargetCount);
 
-/// <summary>The lexical control transfers of a method, decoded without any build or reach facts.
-/// Ordered by instruction end. Targets preserve the IL switch case order (including duplicates).
-/// Exception boundaries and optimization decisions are not encoded as branches in this directory.</summary>
+internal enum VariableUseKind : byte { ReadArgument, WriteArgument, AddressArgument, ReadLocal, WriteLocal, AddressLocal }
+
+internal readonly record struct VariableUse(int Offset, ushort Index, VariableUseKind Kind)
+{
+    internal bool IsLocal => Kind >= VariableUseKind.ReadLocal;
+    internal bool IsRead => Kind is VariableUseKind.ReadArgument or VariableUseKind.ReadLocal;
+    internal bool IsAddress => Kind is VariableUseKind.AddressArgument or VariableUseKind.AddressLocal;
+}
+
+/// <summary>Lexical control transfers, exception regions and storage-use facts decoded without build or reach facts.
+/// Targets preserve switch case order and duplicates. Storage uses are in IL order; reads are needed for filters.</summary>
 internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArray<ControlTransfer> transfers,
-    ImmutableArray<int> targets)
+    ImmutableArray<int> targets, ImmutableArray<VariableUse> variableUses, ImmutableArray<ILExceptionRegion> exceptionRegions, bool hasFilters)
 {
     internal ReadOnlyMemory<byte> Bytes { get; } = bytes;
     internal ImmutableArray<ControlTransfer> Transfers { get; } = transfers;
+    internal ImmutableArray<VariableUse> VariableUses { get; } = variableUses;
+    internal ImmutableArray<ILExceptionRegion> ExceptionRegions { get; } = exceptionRegions;
+    internal bool HasFilters { get; } = hasFilters;
     internal ReadOnlySpan<int> Targets(ControlTransfer row) => targets.AsSpan(row.TargetStart, row.TargetCount);
 
-    internal static MethodSourceShape Read(MethodIL method) => Read(method.GetILBytes());
+    internal static MethodSourceShape Read(MethodIL method) => Read(method.GetILBytes(), [.. method.GetExceptionRegions()]);
 
-    internal static MethodSourceShape Read(ReadOnlyMemory<byte> bytes)
+    internal static MethodSourceShape Read(ReadOnlyMemory<byte> bytes, ImmutableArray<ILExceptionRegion> regions = default)
     {
+        if (regions.IsDefault) regions = [];
+        bool hasFilters = regions.Any(static region => region.Kind == ILExceptionRegionKind.Filter);
         var reader = new ILReader(bytes.Span);
         var transfers = ImmutableArray.CreateBuilder<ControlTransfer>();
         ImmutableArray<int>.Builder? targets = null;
+        ImmutableArray<VariableUse>.Builder? uses = null;
         int previous = -1;
         while (reader.HasNext)
         {
@@ -57,7 +71,11 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
             }
             else
             {
-                reader.Skip(op);
+                if (TryVariableUse(op, offset, ref reader, out var use))
+                {
+                    if (hasFilters || !use.IsRead) (uses ??= ImmutableArray.CreateBuilder<VariableUse>()).Add(use);
+                }
+                else reader.Skip(op);
                 if (op is not (ILOpcode.ret or ILOpcode.throw_ or ILOpcode.rethrow or ILOpcode.endfinally or ILOpcode.endfilter or ILOpcode.jmp))
                 {
                     previous = offset;
@@ -69,6 +87,37 @@ internal sealed class MethodSourceShape(ReadOnlyMemory<byte> bytes, ImmutableArr
             transfers.Add(new(kind, reader.Offset, previous, start, (targets?.Count ?? 0) - start));
             previous = offset;
         }
-        return new(bytes, transfers.ToImmutable(), targets?.ToImmutable() ?? []);
+        return new(bytes, transfers.ToImmutable(), targets?.ToImmutable() ?? [], uses?.ToImmutable() ?? [], regions, hasFilters);
+    }
+
+    static bool TryVariableUse(ILOpcode op, int offset, ref ILReader reader, out VariableUse use)
+    {
+        ushort index;
+        VariableUseKind kind;
+        switch (op)
+        {
+            case >= ILOpcode.ldarg_0 and <= ILOpcode.ldarg_3:
+                index = (ushort)(op - ILOpcode.ldarg_0); kind = VariableUseKind.ReadArgument; break;
+            case >= ILOpcode.ldloc_0 and <= ILOpcode.ldloc_3:
+                index = (ushort)(op - ILOpcode.ldloc_0); kind = VariableUseKind.ReadLocal; break;
+            case >= ILOpcode.stloc_0 and <= ILOpcode.stloc_3:
+                index = (ushort)(op - ILOpcode.stloc_0); kind = VariableUseKind.WriteLocal; break;
+            case ILOpcode.ldarg_s or ILOpcode.ldarg:
+                index = op == ILOpcode.ldarg_s ? reader.ReadILByte() : reader.ReadILUInt16(); kind = VariableUseKind.ReadArgument; break;
+            case ILOpcode.starg_s or ILOpcode.starg:
+                index = op == ILOpcode.starg_s ? reader.ReadILByte() : reader.ReadILUInt16(); kind = VariableUseKind.WriteArgument; break;
+            case ILOpcode.ldarga_s or ILOpcode.ldarga:
+                index = op == ILOpcode.ldarga_s ? reader.ReadILByte() : reader.ReadILUInt16(); kind = VariableUseKind.AddressArgument; break;
+            case ILOpcode.ldloc_s or ILOpcode.ldloc:
+                index = op == ILOpcode.ldloc_s ? reader.ReadILByte() : reader.ReadILUInt16(); kind = VariableUseKind.ReadLocal; break;
+            case ILOpcode.stloc_s or ILOpcode.stloc:
+                index = op == ILOpcode.stloc_s ? reader.ReadILByte() : reader.ReadILUInt16(); kind = VariableUseKind.WriteLocal; break;
+            case ILOpcode.ldloca_s or ILOpcode.ldloca:
+                index = op == ILOpcode.ldloca_s ? reader.ReadILByte() : reader.ReadILUInt16(); kind = VariableUseKind.AddressLocal; break;
+            default:
+                use = default; return false;
+        }
+        use = new(offset, index, kind);
+        return true;
     }
 }

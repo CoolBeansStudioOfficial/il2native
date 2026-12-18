@@ -58,6 +58,25 @@ static class ImporterChecks
         try { _ = MethodSourceShape.Read(new byte[] { 0x45, 2, 0, 0, 0, 1, 0, 0, 0 }); }
         catch (InvalidProgramException) { truncated = true; }
         c.True("a truncated switch cannot publish a control directory", truncated);
+
+        byte[] variables = [0x02, 0x09, 0x0c, 0x0f, 7, 0x10, 8, 0x11, 9, 0x12, 10, 0x13, 11,
+            0xfe, 0x09, 0x02, 0x01, 0xfe, 0x0a, 0x03, 0x01, 0xfe, 0x0b, 0x04, 0x01,
+            0xfe, 0x0c, 0x05, 0x01, 0xfe, 0x0d, 0x06, 0x01, 0xfe, 0x0e, 0x07, 0x01, 0x2a];
+        var filter = new ILExceptionRegion(ILExceptionRegionKind.Filter, 0, 1, 37, 1, 0, 1);
+        var withFilter = MethodSourceShape.Read(variables, [filter]);
+        c.True("the front-end source keeps exception region boundaries unchanged",
+            withFilter.HasFilters && withFilter.ExceptionRegions.Single().Equals(filter));
+        c.True("implicit, short and wide storage operands keep class, index and offset in IL order",
+            withFilter.VariableUses.SequenceEqual([
+                new VariableUse(0, 0, VariableUseKind.ReadArgument), new(1, 3, VariableUseKind.ReadLocal),
+                new(2, 2, VariableUseKind.WriteLocal), new(3, 7, VariableUseKind.AddressArgument),
+                new(5, 8, VariableUseKind.WriteArgument), new(7, 9, VariableUseKind.ReadLocal),
+                new(9, 10, VariableUseKind.AddressLocal), new(11, 11, VariableUseKind.WriteLocal),
+                new(13, 258, VariableUseKind.ReadArgument), new(17, 259, VariableUseKind.AddressArgument),
+                new(21, 260, VariableUseKind.WriteArgument), new(25, 261, VariableUseKind.ReadLocal),
+                new(29, 262, VariableUseKind.AddressLocal), new(33, 263, VariableUseKind.WriteLocal)]));
+        c.True("definitions without filters keep only storage writes and address-taking facts",
+            MethodSourceShape.Read(variables).VariableUses.SequenceEqual(withFilter.VariableUses.Where(u => !u.IsRead)));
     }
 
     sealed class GeneratedBody(MethodDesc owner, byte[] bytes) : MethodIL

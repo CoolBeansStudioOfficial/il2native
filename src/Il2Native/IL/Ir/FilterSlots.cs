@@ -1,5 +1,4 @@
 #nullable enable
-using Internal.IL;
 
 namespace Il2Native.IL.Ir;
 
@@ -12,30 +11,13 @@ public sealed partial class Importer
 {
     void FilterSlots()
     {
-        bool any = false;
-        foreach (var c in _il.GetExceptionRegions()) if (c.Kind == ILExceptionRegionKind.Filter) { any = true; break; }
-        if (!any) return;
-        var rd = new ILReader(_code);
-        while (rd.HasNext)
+        if (!_source.HasFilters) return;
+        foreach (var use in _source.VariableUses)
         {
-            int at = rd.Offset;
-            var op = rd.ReadILOpcode();
-            int v = -1;
-            switch (op)
-            {
-                case ILOpcode.ldloc_0: case ILOpcode.ldloc_1: case ILOpcode.ldloc_2: case ILOpcode.ldloc_3: v = _nArgs + (op - ILOpcode.ldloc_0); break;
-                case ILOpcode.stloc_0: case ILOpcode.stloc_1: case ILOpcode.stloc_2: case ILOpcode.stloc_3: v = _nArgs + (op - ILOpcode.stloc_0); break;
-                case ILOpcode.ldarg_0: case ILOpcode.ldarg_1: case ILOpcode.ldarg_2: case ILOpcode.ldarg_3: v = op - ILOpcode.ldarg_0; break;
-                case ILOpcode.ldloc_s: case ILOpcode.stloc_s: case ILOpcode.ldloca_s: v = _nArgs + rd.ReadILByte(); break;
-                case ILOpcode.ldloc: case ILOpcode.stloc: case ILOpcode.ldloca: v = _nArgs + rd.ReadILUInt16(); break;
-                case ILOpcode.ldarg_s: case ILOpcode.starg_s: case ILOpcode.ldarga_s: v = rd.ReadILByte(); break;
-                case ILOpcode.ldarg: case ILOpcode.starg: case ILOpcode.ldarga: v = rd.ReadILUInt16(); break;
-                default: rd.Skip(op); break;
-            }
-            if (v < 0) continue;
             bool inFilter = false;
-            for (var r = Innermost(at); r != null; r = r.Parent) if (r.Kind == RegionKind.Filter) { inFilter = true; break; }
+            for (var r = Innermost(use.Offset); r != null; r = r.Parent) if (r.Kind == RegionKind.Filter) { inFilter = true; break; }
             if (!inFilter) continue;
+            int v = use.Index + (use.IsLocal ? _nArgs : 0);
             if (!_slotOf.TryGetValue(v, out int si)) { _slotOf[v] = si = _body.Vars.Count; _body.Vars.Add(new Var { Kind = Kinds.Of(VarType(v)), Type = VarType(v) }); }
             if (_body.Vars[si].ArgIndex >= 0) { _body.FiltersOnePass = true; continue; }
             _body.Vars[si].InFrame = true;
