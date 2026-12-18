@@ -237,85 +237,57 @@ public sealed partial class IlCompiler
     {
         if (_creatorSites.TryGetValue(em, out var found)) return found;
         var list = new List<int>();
-        if (Internal.IL.EcmaMethodIL.Create(em) is { } il)
+        int lastConst = int.MinValue, lastLenArray = -1;
+        string? lastStr = null;
+        foreach (var hint in _attempt.Sources.ReadOperandHints(em))
         {
-            var bytes = il.GetILBytes();
-            // (the branch targets: a value seen just before one may not be the only one reaching it (`c ? 2 : 3`), so what was seen ends there)
-            var targets = new HashSet<int>();
-            var rd = new Internal.IL.ILReader(bytes);
-            while (rd.HasNext)
+            switch (hint.Kind)
             {
-                var op = rd.ReadILOpcode();
-                if (op is >= Internal.IL.ILOpcode.br_s and <= Internal.IL.ILOpcode.blt_un or Internal.IL.ILOpcode.leave or Internal.IL.ILOpcode.leave_s)
-                    targets.Add(rd.ReadBranchDestination(op));
-                else if (op == Internal.IL.ILOpcode.switch_)
-                {
-                    uint n = rd.ReadILUInt32();
-                    int end = rd.Offset + checked((int)(n * 4));
-                    for (uint i = 0; i < n; i++) targets.Add(end + (int)rd.ReadILUInt32());
-                }
-                else rd.Skip(op);
-            }
-            rd = new Internal.IL.ILReader(bytes);
-            int lastConst = int.MinValue, lastLenArray = -1;
-            string? lastStr = null; // (a constant name just before Type.GetType: constants between, its other arguments, keep it)
-            while (rd.HasNext)
-            {
-                if (targets.Contains(rd.Offset)) { lastConst = int.MinValue; lastLenArray = -1; lastStr = null; }
-                var op = rd.ReadILOpcode();
-                int c = op switch
-                {
-                    >= Internal.IL.ILOpcode.ldc_i4_0 and <= Internal.IL.ILOpcode.ldc_i4_8 => op - Internal.IL.ILOpcode.ldc_i4_0,
-                    Internal.IL.ILOpcode.ldc_i4_m1 => -1,
-                    Internal.IL.ILOpcode.ldc_i4_s => (sbyte)rd.ReadILByte(),
-                    Internal.IL.ILOpcode.ldc_i4 => (int)rd.ReadILUInt32(),
-                    _ => 0,
-                };
-                // (int.MinValue itself, "no constant" here, is no rank either)
-                if (op is >= Internal.IL.ILOpcode.ldc_i4_m1 and <= Internal.IL.ILOpcode.ldc_i4) { lastConst = c; continue; }
-                if (op == Internal.IL.ILOpcode.ldstr) { lastStr = il.GetObject(rd.ReadILToken(), NotFoundBehavior.ReturnNull) as string; lastConst = int.MinValue; lastLenArray = -1; continue; }
-                if (op == Internal.IL.ILOpcode.newarr)
-                {
-                    // (lengths as `new int[] { a, b, c }`: its size, when constant)
-                    var at = il.GetObject(rd.ReadILToken(), NotFoundBehavior.ReturnNull) as TypeDesc;
-                    lastLenArray = at != null && at.IsWellKnownType(WellKnownType.Int32) && lastConst is >= 0 ? lastConst : -1;
+                case SourceOperandKind.Integer:
+                    lastConst = hint.Integer;
+                    continue;
+                case SourceOperandKind.Text:
+                    lastStr = (string?)hint.Symbol;
+                    lastConst = int.MinValue;
+                    lastLenArray = -1;
+                    continue;
+                case SourceOperandKind.NewVector:
+                    lastLenArray = hint.Symbol is TypeDesc element && element.IsWellKnownType(WellKnownType.Int32) && lastConst >= 0
+                        ? lastConst : -1;
                     lastConst = int.MinValue;
                     continue;
-                }
-                if (op is Internal.IL.ILOpcode.call or Internal.IL.ILOpcode.callvirt or Internal.IL.ILOpcode.ldftn or Internal.IL.ILOpcode.ldvirtftn or Internal.IL.ILOpcode.newobj)
-                {
-                    var callee = il.GetObject(rd.ReadILToken(), NotFoundBehavior.ReturnNull) as MethodDesc;
-                    // (a call that may hand back another array ends the lengths array seen; RuntimeHelpers.InitializeArray fills it)
-                    if (callee?.GetName() != "InitializeArray" && !(callee != null && RankTaking(callee) && callee.GetName() == "CreateInstance" && callee.Signature[1] is ArrayType)) lastLenArray = -1;
+                case SourceOperandKind.Call:
+                case SourceOperandKind.Address:
+                    var callee = (MethodDesc?)hint.Symbol;
+                    bool address = hint.Kind == SourceOperandKind.Address;
+                    // The array initializer and rank-taking overload preserve
+                    // this candidate; other calls can replace the array.
+                    if (callee?.GetName() != "InitializeArray" && !(callee != null && RankTaking(callee) && callee.GetName() == "CreateInstance" && callee.Signature[1] is ArrayType))
+                        lastLenArray = -1;
                     if (callee is { } gt && IsTypeGetType(gt))
                     {
-                        // (a constant name: its ranks, none for a name with no md array; else every rank)
-                        bool known = op is not (Internal.IL.ILOpcode.ldftn or Internal.IL.ILOpcode.ldvirtftn) && lastStr != null;
+                        bool known = !address && lastStr != null;
                         if (known) list.AddRange(NameRanks(lastStr!)); else list.Add(-1);
                         if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {gt}: {(known ? "\"" + lastStr + "\" ranks " + string.Join(",", NameRanks(lastStr!)) : "rank any")}");
                     }
                     else if (callee is { } target && RankTaking(target))
                     {
                         var sig = target.Signature;
-                        int r = op is Internal.IL.ILOpcode.ldftn or Internal.IL.ILOpcode.ldvirtftn ? -1
+                        int r = address ? -1
                             : target.GetName() == "MakeArrayType" ? (lastConst == int.MinValue ? -1 : lastConst is >= 1 and <= MaxArrayRank ? lastConst : 0)
                             : sig[1] is ArrayType ? (lastLenArray < 0 ? -1 : lastLenArray is >= 1 and <= MaxArrayRank ? lastLenArray : 0)
                             : sig.Length - 1;
-                        // (0: a constant rank .NET refuses (0, negative, above 32: its exceptions), which makes nothing)
+                        // A constant rank the runtime rejects does not make an array.
                         if (r != 0) list.Add(r);
                         if (s_traceCreatorSites) Console.Error.WriteLine($"array creator site: {em} -> {target}: rank {(r < 0 ? "any" : r == 0 ? "none (.NET throws)" : r.ToString())}");
                     }
-                    lastConst = int.MinValue; lastStr = null;
-                    continue;
-                }
-                // (an element of the lengths array (dup, ldc, stelem) keeps the size seen; anything else that is not a constant ends it)
-                if (op is not (Internal.IL.ILOpcode.dup or Internal.IL.ILOpcode.stelem_i4 or Internal.IL.ILOpcode.ldtoken or Internal.IL.ILOpcode.ldloc_0 or Internal.IL.ILOpcode.ldloc_1
-                    or Internal.IL.ILOpcode.ldloc_2 or Internal.IL.ILOpcode.ldloc_3 or Internal.IL.ILOpcode.ldloc_s or Internal.IL.ILOpcode.ldarg_0
-                    or Internal.IL.ILOpcode.ldarg_1 or Internal.IL.ILOpcode.ldarg_2 or Internal.IL.ILOpcode.ldarg_3 or Internal.IL.ILOpcode.ldarg_s))
+                    break;
+                case SourceOperandKind.Reset:
                     lastLenArray = -1;
-                lastConst = int.MinValue; lastStr = null;
-                rd.Skip(op);
+                    break;
             }
+            lastConst = int.MinValue;
+            lastStr = null;
         }
         return _creatorSites[em] = list.ToArray();
     }

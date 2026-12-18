@@ -101,7 +101,7 @@ static class ImporterChecks
             endings.FinallyAt(2).Kind == FinallyTailKind.Other);
     }
 
-    sealed class GeneratedBody(MethodDesc owner, byte[] bytes) : MethodIL
+    sealed class GeneratedBody(MethodDesc owner, byte[] bytes, Func<int, object>? tokens = null) : MethodIL
     {
         public override MethodDesc OwningMethod => owner;
         public override int MaxStack => 1;
@@ -109,7 +109,29 @@ static class ImporterChecks
         public override byte[] GetILBytes() => bytes;
         public override LocalVariableDefinition[] GetLocals() => [];
         public override ILExceptionRegion[] GetExceptionRegions() => [];
-        public override object GetObject(int token, NotFoundBehavior notFoundBehavior) => throw new NotSupportedException();
+        public override object GetObject(int token, NotFoundBehavior notFoundBehavior) => tokens?.Invoke(token) ?? throw new NotSupportedException();
+    }
+
+    static void CheckArrayOperandHints(Checks c, IlContext ctx, EcmaMethod method)
+    {
+        var element = ctx.GetWellKnownType(WellKnownType.Int32);
+        object Token(int token) => token == 0x01000001 ? element : method;
+        // b ? 2 : 3 has two predecessors at the call. Neither literal is
+        // the lexical operand there, even though 2 occurs immediately before it.
+        var merge = new GeneratedBody(method, [0x02, 0x2d, 3, 0x19, 0x2b, 1, 0x18, 0x28, 1, 0, 0, 0x0a, 0x2a], Token);
+        var hints = SourceOperandHint.Read(merge, MethodSourceShape.Read(merge));
+        int call = hints.IndexOf(new SourceOperandHint(SourceOperandKind.Call, Symbol: method));
+        c.True("a branch target resets lexical input candidates before the call",
+            call > 0 && hints[call - 1].Kind == SourceOperandKind.Reset);
+
+        // new int[2] with an initialized element keeps a candidate vector length.
+        var fill = new GeneratedBody(method, [0x18, 0x8d, 1, 0, 0, 1, 0x25, 0x16, 0x17, 0x9e, 0x28, 1, 0, 0, 0x0a, 0x2a], Token);
+        hints = SourceOperandHint.Read(fill, MethodSourceShape.Read(fill));
+        call = hints.IndexOf(new SourceOperandHint(SourceOperandKind.Call, Symbol: method));
+        c.True("lexical vector initialization retains the length candidate and resolves its element type",
+            hints[0] == new SourceOperandHint(SourceOperandKind.Integer, 2) &&
+            hints[1] == new SourceOperandHint(SourceOperandKind.NewVector, Symbol: element) &&
+            call > 1 && hints[call - 1].Kind == SourceOperandKind.KeepVector);
     }
 
     static void CheckDefinitionSources(Checks c, IlContext ctx, EcmaMethod method)
@@ -145,7 +167,9 @@ static class ImporterChecks
         ctx.SetCoreLib();
         var m = ctx.Load("shapes");
         var type = (MetadataType)m.GetType(""u8, "M"u8);
-        CheckDefinitionSources(c, ctx, (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Generic"));
+        var generic = (EcmaMethod)type.GetMethods().Single(x => x.GetName() == "Generic");
+        CheckDefinitionSources(c, ctx, generic);
+        CheckArrayOperandHints(c, ctx, generic);
         var lexical = Build.Program("moduleLexical", """
             .assembly extern System.Private.CoreLib {}
             .assembly moduleLexical {}

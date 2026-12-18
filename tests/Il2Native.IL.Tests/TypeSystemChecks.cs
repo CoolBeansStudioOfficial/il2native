@@ -74,6 +74,7 @@ static class TypeSystemChecks
             typeof(IlContext).Assembly.GetReferencedAssemblies()
                 .Where(a => a.Name?.StartsWith("Il2Native.", StringComparison.Ordinal) == true)
                 .Select(a => a.Name).SequenceEqual(["Il2Native.Core"]));
+
         c.Eq("pointer size", ctx.Target.PointerSize, 4);
         var nativeLayout = new TargetDetails(TargetArchitecture.X64, TargetOS.Linux, TargetAbi.NativeAot);
         var otherLayout = new IlContext(nativeLayout);
@@ -102,7 +103,11 @@ static class TypeSystemChecks
                 .SequenceEqual([typeof(TargetDetails)]));
         var recording = new RecordingBackEnd(firstWriter);
         ArtifactSection authored = new("example.payload", [0, 255, 1], "test", "il2native.section:example.payload");
-        var lowering = new Il2Native.IL.Lower.IlCompiler(ctx, TestConfiguration.BuildTarget(recording), null, [authored]);
+        var lowering = new Il2Native.IL.Lower.IlCompiler(loaded with { ArtifactSections = [authored] }, TestConfiguration.BuildTarget(recording), null);
+        var source = Internal.IL.EcmaMethodIL.Create((EcmaMethod)loaded.Entry!);
+        c.True("the front publication supplies lexical sources and the middle's program roots",
+            loaded.Sources.Read(source).Bytes.Length > 0 && lowering.ProgramModule == m &&
+            lowering.ExportModules.SequenceEqual(loaded.RootModules));
         var sideModule = new NativeLibrary { Name = "boundary", Path = "libboundary.wasm" };
         sideModule.Functions["ping"] = new LowSig([VK.I32], [VK.I64]);
         recording.NativeFiles.Libraries.Add(sideModule);
